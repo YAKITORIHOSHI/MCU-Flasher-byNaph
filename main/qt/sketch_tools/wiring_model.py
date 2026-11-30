@@ -83,6 +83,16 @@ class WiringAnalysis:
     issues: tuple[PinIssue, ...]
 
 
+@dataclass(frozen=True)
+class _CppSource:
+    text: str
+    code: str
+    symbols: tuple[dict[str, set[str]], dict[str, set[str]]]
+    includes: tuple[Path, ...]
+    references: tuple[Reference, ...] = ()
+    issues: tuple[PinIssue, ...] = ()
+
+
 def _number(text):
     return int(text, 0 if text.startswith(("0x", "0X", "0b", "0B")) else 10)
 
@@ -155,12 +165,10 @@ def _merge_cpp_symbols(symbols):
     return definitions, objects
 
 
-def _project_includes(path, text, code, files):
+def _project_includes(path, text, code):
     for match in _INCLUDE.finditer(text):
         if code[match.start(1):match.end(1)] == match[1]:
-            candidate = path.parent / (match[2] or match[3])
-            if candidate in files:
-                yield candidate
+            yield path.parent / (match[2] or match[3])
 
 
 def _included_sources(roots, includes):
@@ -365,34 +373,62 @@ def _tagged_references(path, lines, definitions, issues):
         yield replace(record, path=path, declaration=name)
 
 
-def analyze_project_gpio(snapshots):
-    bounded = {path: text for path, text in snapshots.items() if len(text.encode("utf-8")) <= MAX_SOURCE_BYTES}
-    cpp = {path: cpp_code(text) for path, text in bounded.items() if path.suffix.lower() in CPP_EXTENSIONS}
-    symbols = {path: _cpp_symbols(code) for path, code in cpp.items()}
-    includes = {path: tuple(_project_includes(path, bounded[path], code, cpp)) for path, code in cpp.items()}
-    project_definitions, project_objects = _merge_cpp_symbols(symbols.values())
+def analyze_project_gpio(snapshots, *, cpp_cache=None):
+    bounded = {path: text for path, text in snapshots.items()
+               if (len(text) if text.isascii() else len(text.encode("utf-8"))) <= MAX_SOURCE_BYTES}
+    previous = cpp_cache if cpp_cache is not None else {}
+    cpp = {}
+    for path, text in bounded.items():
+        if path.suffix.lower() in CPP_EXTENSIONS:
+            cached = previous.get(path)
+            if cached is not None and cached.text == text:
+                cpp[path] = cached
+            else:
+                code = cpp_code(text)
+                cpp[path] = _CppSource(text, code, _cpp_symbols(code), tuple(_project_includes(path, text, code)))
+    # A changed header can alter pins in any source that includes it. Even
+    # independent sources may resolve an extern through the project fallback.
+    same_context = cpp.keys() == previous.keys() and all(
+        source.symbols == previous[path].symbols and source.includes == previous[path].includes
+        for path, source in cpp.items()
+    )
+    includes = {path: tuple(target for target in source.includes if target in cpp) for path, source in cpp.items()}
+    project_definitions, project_objects = _merge_cpp_symbols(source.symbols for source in cpp.values())
     ino_files = tuple(path for path in cpp if path.suffix.lower() == ".ino")
     refs, issues = [], []
     for path, text in bounded.items():
         tags = ()
+        file_issues = []
         if path in cpp:
+            source = cpp[path]
+            if same_context and source is previous[path]:
+                refs.extend(source.references)
+                issues.extend(source.issues)
+                continue
             # Arduino builds its .ino tabs together. Each C/C++ file also
             # sees its own includes, with unique project declarations as a
             # fallback for definitions provided through extern.
             visible = _included_sources(ino_files if path in ino_files else (path,), includes)
-            file_definitions, file_objects = _merge_cpp_symbols(symbols[other] for other in visible)
+            file_definitions, file_objects = _merge_cpp_symbols(cpp[other].symbols for other in visible)
             definitions = ChainMap(file_definitions, project_definitions)
             objects = ChainMap(file_objects, project_objects)
-            records = _cpp_pins(cpp[path], definitions, objects)
+            records = _cpp_pins(source.code, definitions, objects)
             if "<start-" in text.casefold():
-                tags = _tagged_references(path, _cpp_tag_lines(text, cpp[path]), definitions, issues)
+                tags = _tagged_references(path, _cpp_tag_lines(text, source.code), definitions, file_issues)
         elif path.suffix.lower() == ".py":
             records = _python_pins(text)
             if "<start-" in text.casefold():
-                tags = _tagged_references(path, _python_tag_lines(text), {}, issues)
+                tags = _tagged_references(path, _python_tag_lines(text), {}, file_issues)
         else:
             continue
-        refs.extend(sorted((*tags, *(replace(ref, path=path) for ref in records)), key=lambda ref: ref.line))
+        file_refs = tuple(sorted((*tags, *(replace(ref, path=path) for ref in records)), key=lambda ref: ref.line))
+        refs.extend(file_refs)
+        issues.extend(file_issues)
+        if path in cpp:
+            cpp[path] = replace(cpp[path], references=file_refs, issues=tuple(file_issues))
+    if cpp_cache is not None:
+        cpp_cache.clear()
+        cpp_cache.update(cpp)
     tagged = [ref for ref in refs if ref.declaration]
     tagged_names = {ref.declaration for ref in tagged} | {ref.argument for ref in tagged}
     tagged_aliases = {ref.pin_alias for ref in tagged if ref.pin_alias}

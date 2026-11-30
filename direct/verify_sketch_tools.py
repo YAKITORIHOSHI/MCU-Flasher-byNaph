@@ -34,7 +34,7 @@ from main.qt.main_window import MCUMainWindow
 from main.qt.signals import signals
 from main.qt.sketch_tools.boards import board_choice, reference_choice, reference_header
 from main.qt.sketch_tools.browser import register_preview_scheme
-from main.qt.sketch_tools.panel import _read_sketch
+from main.qt.sketch_tools.panel import _SketchReader
 from main.qt.sketch_tools.parts import sketch_diagram
 from main.qt.sketch_tools.public_catalog import read_public_catalog
 from main.qt.sketch_tools.serial_links import find_links
@@ -121,7 +121,7 @@ class SourceChecks(OwnedSketch):
 
     def test_esp32_diagrams_use_documented_headers_only_for_named_boards(self):
         self.main_source.write_text(ESP32_LED, encoding="utf-8")
-        _, analysis, _ = _read_sketch(self.project, {}, str(self.main_source))
+        _, analysis, _ = _SketchReader().read(self.project, {}, str(self.main_source))
         generic = board_choice("ESP32 Dev Module", ESP32)
         self.assertIsNone(generic.pinout)
         diagram = sketch_diagram(analysis.references, generic)
@@ -160,7 +160,7 @@ class SourceChecks(OwnedSketch):
         (self.project / "notes.py").write_text("PAGE = '''<main>Python preview</main>'''", encoding="utf-8")
         (self.project / "example.html").write_text("<b>Standalone</b>", encoding="utf-8")
         buffer = SOURCE.replace("Hello", "Unsaved")
-        pages, analysis, notice = _read_sketch(self.project, {str(self.main_source): buffer}, str(self.main_source))
+        pages, analysis, notice = _SketchReader().read(self.project, {str(self.main_source): buffer}, str(self.main_source))
         self.assertEqual([path.name for path, _ in pages], [self.main_source.name, "example.txt", "notes.py"])
         self.assertIn("Unsaved", pages[0][1].markup)
         self.assertEqual(notice, "")
@@ -197,7 +197,7 @@ class SourceChecks(OwnedSketch):
             encoding="utf-8",
         )
 
-        pages, analysis, _ = _read_sketch(self.project, {}, str(function))
+        pages, analysis, _ = _SketchReader().read(self.project, {}, str(function))
         self.assertEqual([path for path, _ in pages], [function])
         refs = {(ref.path, ref.argument): ref for ref in analysis.references}
         self.assertEqual(refs[function, "INDICATOR"].number, 13)
@@ -217,7 +217,7 @@ class SourceChecks(OwnedSketch):
         function.write_text(SPLIT_CPP, encoding="utf-8")
         self.main_source.write_text(SPLIT_INO, encoding="utf-8")
         updated = SPLIT_CPP.replace("Dashboard", "Unsaved dashboard")
-        pages, _, _ = _read_sketch(alias, {str(function.resolve()): updated}, str(alias / function.name))
+        pages, _, _ = _SketchReader().read(alias, {str(function.resolve()): updated}, str(alias / function.name))
         self.assertEqual([path for path, _ in pages], [alias / function.name])
         self.assertIn("Unsaved dashboard", pages[0][1].markup)
         self.assertEqual(function.read_text(encoding="utf-8"), SPLIT_CPP)
@@ -390,7 +390,10 @@ class WorkspaceChecks(OwnedSketch):
         self.assertEqual(viewer.page_picker.currentText(), "DASHBOARD · Function.cpp")
         self.assertIn("Dashboard", viewer._rendered)
         self.assertEqual(viewer.page_picker.itemText(1), "HELP · Header.h")
+        self.assertIsNone(wiring._drawing_data, "An inactive schematic must not build a diagram")
+        self.panel.setCurrentWidget(wiring)
         self.assertEqual(wiring._drawing_data["connections"][0][0], "mcu:13")
+        first_surface = wiring.surface
         reference = next(
             item for index in range(wiring.references.topLevelItemCount())
             if "pinMode" in (item := wiring.references.topLevelItem(index)).text(0)
@@ -400,14 +403,18 @@ class WorkspaceChecks(OwnedSketch):
             wiring.references.itemActivated.emit(reference, 0)
             go_to.assert_called_once_with(str(function), 4)
 
+        self.panel.setCurrentWidget(viewer)
+        self.assertIsNone(wiring.surface, "An inactive schematic must release its renderer")
+        until(lambda: not isValid(first_surface), "The inactive renderer is still alive")
         editor.bridge.set_active_file(str(header))
         until(lambda: self.panel._applied == self.panel._revision, "The active source change never settled")
         self.assertEqual(viewer.page_picker.currentText(), "DASHBOARD · Function.cpp")
         editor.bridge.snapshot_buffer(str(header), header_source.replace("= 13", "= 8"))
         editor.bridge.snapshot_buffer(str(function), SPLIT_CPP.replace("Dashboard", "Updated dashboard"))
-        until(lambda: viewer._rendered and "Updated dashboard" in viewer._rendered
-              and wiring._drawing_data["connections"][0][0] == "mcu:8",
-              "Both Workbench tabs should reflect the unsaved edits across the two source files")
+        until(lambda: viewer._rendered and "Updated dashboard" in viewer._rendered,
+              "HTML Preview did not reflect the unsaved edit")
+        self.panel.setCurrentWidget(wiring)
+        self.assertEqual(wiring._drawing_data["connections"][0][0], "mcu:8")
         self.assertEqual(header.read_text(encoding="utf-8"), header_source)
         self.assertEqual(function.read_text(encoding="utf-8"), SPLIT_CPP)
 
@@ -415,6 +422,18 @@ class WorkspaceChecks(OwnedSketch):
         editor.bridge.snapshot_buffer(str(header), "void configurePins();\n")
         until(lambda: not self.panel.isTabEnabled(1) and not self.panel.isTabEnabled(2),
               "Removing the last HTML and pin configuration should disable both tabs")
+
+    def test_preview_reload_reads_before_navigating(self):
+        self.window.toggle_ai_panel(True)
+        until(lambda: self.panel.isTabEnabled(1), "The sketch did not enable HTML Preview")
+        viewer = self.panel.viewer
+        self.panel.setCurrentWidget(viewer)
+        preview = until(lambda: viewer.preview, "The sketch did not open its preview")
+        original_revision = preview.revision
+        self.main_source.write_text(SOURCE.replace("Hello", "Reloaded"), encoding="utf-8")
+        viewer.reload_current()
+        until(lambda: "Reloaded" in (viewer._rendered or ""), "Reload did not read the changed source")
+        self.assertEqual(preview.revision, original_revision + 1, "Reload navigated to stale markup first")
 
     def test_schematic_requires_a_board_selected_in_controls(self):
         def select_board(name):
@@ -501,23 +520,27 @@ class WorkspaceChecks(OwnedSketch):
         until(lambda: javascript(surface, "document.querySelector('#viewport')?.dataset.groundSockets") == "mcu:GND.1,mcu:GND.2",
               "The components did not get separate ground routes")
         self.assertEqual(wiring._drawing_data["grounds"][1]["sinks"], [f"{led['id']}:K"])
-        self.assertEqual(javascript(surface, f"""
-          (() => {{
-            const viewport = document.querySelector('#viewport');
-            const endpoint = {json.dumps(led['id'] + ':A')};
-            const rect = document.querySelector('[data-endpoint="' + endpoint + '"]').getBoundingClientRect();
-            const scale = new DOMMatrixReadOnly(getComputedStyle(document.querySelector('#parts')).transform).a;
-            const tip = document.querySelector('#wire-tooltip');
-            for (const step of [6, 10, 14]) {{
-              viewport.dispatchEvent(new PointerEvent('pointermove', {{
-                clientX: rect.x + rect.width / 2 - step * scale, clientY: rect.y + rect.height / 2,
-                pointerType: 'mouse'
-              }}));
-              if (!tip.hidden) return tip.textContent;
-            }}
-            return '';
-          }})()
-        """), "GPIO 13")
+        hovered = ""
+        for step in (6, 10, 14):
+            javascript(surface, f"""
+              (() => {{
+                const viewport = document.querySelector('#viewport');
+                const endpoint = {json.dumps(led['id'] + ':A')};
+                const rect = document.querySelector('[data-endpoint="' + endpoint + '"]').getBoundingClientRect();
+                const scale = new DOMMatrixReadOnly(getComputedStyle(document.querySelector('#parts')).transform).a;
+                window.pointerSampled = false;
+                viewport.dispatchEvent(new PointerEvent('pointermove', {{
+                  clientX: rect.x + rect.width / 2 - {step} * scale, clientY: rect.y + rect.height / 2,
+                  pointerType: 'mouse'
+                }}));
+                requestAnimationFrame(() => {{ window.pointerSampled = true; }});
+              }})()
+            """)
+            until(lambda: javascript(surface, "pointerSampled"), "The hover frame was never sampled")
+            hovered = javascript(surface, "document.querySelector('#wire-tooltip:not([hidden])')?.textContent ?? ''")
+            if hovered:
+                break
+        self.assertEqual(hovered, "GPIO 13")
         self.assertEqual(javascript(surface, """
           (() => {
             const across = {net: 'signal', x1: 0, y1: 20, x2: 90, y2: 20};
@@ -549,8 +572,12 @@ class WorkspaceChecks(OwnedSketch):
         pictures = self.root / "Pictures" / "MCU Flasher Snapshots"
         with patch("main.qt.sketch_tools.wiring._snapshots_directory", return_value=pictures):
             wiring.save_button.click()
+            self.panel.setCurrentWidget(self.panel.viewer)
             pngs = until(lambda: list(pictures.glob("*.png")), "Save diagram did not export the PNG")
+        self.assertIsNone(wiring.surface, "The export must release the hidden renderer when it finishes")
         self.assertEqual(pngs[0].read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        self.panel.setCurrentWidget(wiring)
+        surface = wiring.surface
         until(lambda: wiring.board_picker.count() > 1500, "Public boards did not populate")
         self.backend.current_board = "ESP32-S3"
         signals.board_selected.emit({"board_name": self.backend.current_board})
@@ -566,6 +593,7 @@ class WorkspaceChecks(OwnedSketch):
         until(lambda: javascript(surface, "document.documentElement.dataset.theme === 'solarized_dark' && "
                                  "typeof exportWiringPng === 'function'"),
               "The schematic did not follow the workspace theme")
+        self.assertTrue(javascript(surface, "!customElements.get('wokwi-arduino-uno')"))
         QTest.qWait(100)
         capture(self.window, "workspace-schematic")
 

@@ -18,7 +18,7 @@ from .source import extract_pages, scan_project
 from .viewer import ViewerPane
 from .wiring import WiringPane
 from .wiring_dialogs import WorkbenchDialog, add_text_body, open_schematic_guide
-from .wiring_model import analyze_project_gpio
+from .wiring_model import WiringAnalysis, analyze_project_gpio
 
 
 _TABS = (
@@ -31,11 +31,24 @@ _ICON_CHIP_WIDTH = 38
 _NO_BOARD = "No board selected"
 
 
-def _read_sketch(root, buffers, preferred):
-    sources, notice = scan_project(root, buffers, preferred) if root is not None else ({}, "")
-    analysis = analyze_project_gpio(sources)
-    pages = tuple((path, page) for path, text in sources.items() for page in extract_pages(text, path.name))
-    return pages, analysis, notice
+class _SketchReader:
+    """Reuse analysis for the last bounded source snapshot on the scan worker."""
+
+    def __init__(self):
+        self._sources = {}
+        self._pages = {}
+        self._cpp = {}
+        self._analysis = WiringAnalysis((), ())
+
+    def read(self, root, buffers, preferred):
+        sources, notice = scan_project(root, buffers, preferred) if root is not None else ({}, "")
+        if sources != self._sources:
+            pages = {path: self._pages[path] if self._sources.get(path) == text else extract_pages(text, path.name)
+                     for path, text in sources.items()}
+            self._analysis = analyze_project_gpio(sources, cpp_cache=self._cpp)
+            self._pages, self._sources = pages, sources
+        pages = tuple((path, page) for path in sources for page in self._pages[path])
+        return pages, self._analysis, notice
 
 
 class _SideTabBar(WorkspaceTabBar):
@@ -83,9 +96,11 @@ class WorkspaceTools(PaneTabs):
         self._revision = 0
         self._applied = -1
         self._scanning = False
+        self._source_reader = _SketchReader()
+        self._reload_preview = False
         self._scan_timer = QTimer(self)
         self._scan_timer.setSingleShot(True)
-        self._scan_timer.setInterval(220)
+        self._scan_timer.setInterval(300)
         self._scan_timer.timeout.connect(self._start_scan)
         self._scan_finished.connect(self._finish_scan, Qt.ConnectionType.QueuedConnection)
 
@@ -100,7 +115,7 @@ class WorkspaceTools(PaneTabs):
         self._update_tab_availability()
         self.currentChanged.connect(self._sync_active_tool)
         self._bar.disabled_tab_clicked.connect(self._unavailable_tab_clicked)
-        self.viewer.reload_requested.connect(self.invalidate_source)
+        self.viewer.reload_requested.connect(self._reload_html)
         self.wiring.source_line_selected.connect(self._go_to_pin_reference)
         self._editor.bridge.source_snapshot_changed.connect(self.invalidate_source)
         self.refresh_board()
@@ -114,6 +129,7 @@ class WorkspaceTools(PaneTabs):
         if root != self._project and not payload.get("preserve_buffers"):
             self._pending_tab = None
             self._pending_device = None
+            self._reload_preview = False
             self._has_html = self._has_gpio = False
             self.viewer.reset_for_project()
             self.viewer.device_selected.emit(None)
@@ -148,6 +164,11 @@ class WorkspaceTools(PaneTabs):
     def _needs_scan(self):
         return self.isVisible() or self._pending_device is not None
 
+    def _reload_html(self):
+        self._reload_preview = True
+        self.invalidate_source()
+        self._start_scan()
+
     def _start_scan(self):
         if self._closed or not self._needs_scan() or self._scanning:
             return
@@ -159,7 +180,7 @@ class WorkspaceTools(PaneTabs):
 
         def read():
             try:
-                result = _read_sketch(root, buffers, preferred)
+                result = self._source_reader.read(root, buffers, preferred)
             except (OSError, ValueError, RecursionError):
                 result = None
             try:
@@ -184,7 +205,8 @@ class WorkspaceTools(PaneTabs):
         issues = analysis.issues if analysis is not None else ()
         self._has_html = bool(pages)
         self._has_gpio = any(ref.configured for ref in references)
-        self.viewer.set_pages(pages, notice)
+        reload_preview, self._reload_preview = self._reload_preview, False
+        self.viewer.set_pages(pages, notice, reload_preview=reload_preview)
         self.wiring.set_source(self._project, references, issues)
         pending_tab, self._pending_tab = self._pending_tab, None
         pending_device, self._pending_device = self._pending_device, None

@@ -127,8 +127,10 @@ removes only its card; never grey out or rebuild the whole list for it.
 Keep category removal feedback wrapped, drafts intact and sort/filter controls
 reachable in narrow windows.
 
-Assistant startup shows no elapsed-time counter; retain its static phase trace
-and slow-start help. New ticket opens only its dedicated dialog, with no inline
+Assistant startup uses the same Qt card on every desktop. Keep its static phase
+trace and slow-start help while the fitted Windows WebView renders behind it.
+Reveal the first interactive frame without an intermediate web loader.
+New ticket opens only its dedicated dialog, with no inline
 form or provisional card in the dashboard. Add a card after creation succeeds;
 cancelled and failed drafts leave the list intact. A failed cloud delete
 restores its card and gives clear feedback.

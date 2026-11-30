@@ -24,6 +24,7 @@ _TOKEN = re.compile(
     r"|(?<!\w)'(?:[^'\\\r\n]|\\.)+'",
     re.DOTALL,
 )
+_MASK_RUN = re.compile(r"[^\r\n]+")
 _HTML = re.compile(
     r"<\s*(?:!doctype\s+html\b|(?:html|head|body|main|section|article|nav|header|footer|div|span|"
     r"h[1-6]|p|button|input|select|option|label|textarea|form|table|ul|ol|li|a|img|svg|"
@@ -84,7 +85,7 @@ def scan_project(directory: Path, buffers: dict[str, str], preferred: str):
             if len(text) > MAX_SOURCE_BYTES:
                 skipped = True
                 continue
-            length = len(text.encode("utf-8"))
+            length = len(text) if text.isascii() else len(text.encode("utf-8"))
         except (ValueError, OSError):
             skipped = True
             continue
@@ -193,22 +194,24 @@ def _python_pages(text):
 
 def cpp_code(text):
     """Mask comments and literals while preserving source positions."""
-    return _TOKEN.sub(lambda match: re.sub(r"[^\r\n]", " ", match[0]), text)
+    return _TOKEN.sub(lambda match: _MASK_RUN.sub(lambda run: " " * len(run[0]), match[0]), text)
 
 
 def _cpp_pages(text):
-
-    breaks = [match.start() for match in re.finditer("\n", text)]
+    breaks = None
     pages = []
     parts = []
     start = end = 0
 
     def finish_literal_group():
+        nonlocal breaks
         if not parts:
             return
         markup = b"".join(parts).decode("utf-8", errors="replace")
         parts.clear()
         if _HTML.search(markup):
+            if breaks is None:
+                breaks = [match.start() for match in re.finditer("\n", text)]
             line = bisect_right(breaks, start) + 1
             name = _ASSIGNMENT.search(text[max(0, start - 256):start])
             pages.append(HtmlPage(name[1] if name else "HTML", line, markup))

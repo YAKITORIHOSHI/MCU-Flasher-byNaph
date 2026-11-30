@@ -177,6 +177,10 @@ class AssistantLoader(QFrame):
     def show_error(self, title: str, message: str) -> None:
         self._show(title, message, loading=False, error=True)
 
+    def set_reveal_available(self, available: bool) -> None:
+        self._can_reveal = available
+        self._tick()
+
     def finish(self) -> None:
         """The interface is on screen: stop the clock, leaving the cover hidden behind it."""
         self._show(self.title.text(), self._status_text, loading=False, error=False)

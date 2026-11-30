@@ -418,6 +418,16 @@ AssistantLoader shows plain status text without elapsed seconds. Its single-shot
 timer only schedules slow-start help; preserve that help, startup-output access
 and the parsed-screen readiness gate.
 
+Windows keeps the native Qt loader above its fitted WebView. The embedded page
+reports the first interactive paint separately from readiness and leaves the
+startup card to Qt. Restart covers the terminal with the same card.
+
+Workbench reuses exact source analysis for unchanged root files, invalidating
+GPIO resolution when declarations or include relationships change. HTML Reload
+waits for a fresh snapshot. Schematic builds only while selected, paints pointer
+updates once per frame and releases its browser when hidden and any PNG export
+has completed. Load the bundled Wokwi elements only for its two board drawings.
+
 Developer Access creates tickets only in CreateTicketDialog. Do not reintroduce
 the inline dashboard form or create a card before a successful save. Ignore
 duplicate save submissions while the request is active. The portal verifier

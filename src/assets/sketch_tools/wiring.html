@@ -90,6 +90,7 @@
   for (const [key, value] of Object.entries(theme)) root.style.setProperty('--' + key, value);
   const viewport = document.querySelector('#viewport');
   const canvas = document.querySelector('#wires');
+  const context = canvas.getContext('2d');
   const stage = document.querySelector('#parts');
   const pinLayer = document.querySelector('#pins');
   const status = document.querySelector('#status');
@@ -106,6 +107,10 @@
   let bounds;
   let transform;
   let hovered;
+  let highlighted = new Set();
+  let fitFrame = 0;
+  let hoverFrame = 0;
+  let pointer;
   let zoomStep = 0;
   let pan = [0, 0];
   let drag;
@@ -205,10 +210,10 @@
     const scale = zoom * Math.max(.01, Math.min(1.8, (width - margin) / fittedWidth, (height - margin) / fittedHeight));
     const x = (width - fittedWidth * scale) / 2 - bounds.left * scale + pan[0];
     const y = (height - fittedHeight * scale) / 2 - bounds.top * scale + pan[1];
-    transform = { scale, x, y };
+    const ratio = Math.min(2, devicePixelRatio);
+    transform = { scale, x, y, ratio, width, height };
     const position = 'translate(' + x + 'px,' + y + 'px) scale(' + scale + ')';
     stage.style.transform = pinLayer.style.transform = position;
-    const ratio = Math.min(2, devicePixelRatio);
     const pixelWidth = Math.round(width * ratio);
     const pixelHeight = Math.round(height * ratio);
     if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
@@ -217,11 +222,22 @@
     }
     canvas.style.width = width + 'px';
     canvas.style.height = height + 'px';
-    const context = canvas.getContext('2d');
+    paintWires();
+  }
+
+  function paintWires() {
+    const { scale, x, y, ratio } = transform;
     context.resetTransform();
-    context.clearRect(0, 0, pixelWidth, pixelHeight);
+    context.clearRect(0, 0, canvas.width, canvas.height);
     context.setTransform(scale * ratio, 0, 0, scale * ratio, x * ratio, y * ratio);
     SchematicRoutes.paint(context, routes, theme, scale, hovered?.net);
+  }
+
+  function scheduleFit() {
+    if (!fitFrame) fitFrame = requestAnimationFrame(() => {
+      fitFrame = 0;
+      fit();
+    });
   }
 
   function terminalName(endpointId) {
@@ -243,8 +259,16 @@
     if (hit?.net !== hovered?.net || hit?.target !== hovered?.target) {
       const route = hit ? routes.nets.get(hit.net) : null;
       const targets = hit?.target ? [hit.target] : route?.targets ?? [];
-      const highlighted = new Set(route ? [route.from, ...targets] : []);
-      for (const [key, mark] of pinElements) mark.dataset.wireHover = highlighted.has(key);
+      const next = new Set(route ? [route.from, ...targets] : []);
+      for (const key of highlighted) {
+        const mark = pinElements.get(key);
+        if (mark && !next.has(key)) mark.dataset.wireHover = false;
+      }
+      for (const key of next) {
+        const mark = pinElements.get(key);
+        if (mark && !highlighted.has(key)) mark.dataset.wireHover = true;
+      }
+      highlighted = next;
       wireTooltip.hidden = !route;
       if (route) {
         wireTooltip.dataset.ground = route.ground;
@@ -253,29 +277,31 @@
       const changedNet = hit?.net !== hovered?.net;
       hovered = hit;
       viewport.dataset.wireHover = Boolean(route);
-      if (changedNet) fit();
+      if (changedNet) paintWires();
     }
     if (!wireTooltip.hidden) {
       const edge = 8;
-      const left = Math.max(edge, Math.min(x + 13, viewport.clientWidth - wireTooltip.offsetWidth - edge));
+      const left = Math.max(edge, Math.min(x + 13, transform.width - wireTooltip.offsetWidth - edge));
       const below = y + 14;
-      const top = below + wireTooltip.offsetHeight + edge <= viewport.clientHeight ? below : y - wireTooltip.offsetHeight - 12;
+      const top = below + wireTooltip.offsetHeight + edge <= transform.height ? below : y - wireTooltip.offsetHeight - 12;
       wireTooltip.style.left = left + 'px';
       wireTooltip.style.top = Math.max(edge, top) + 'px';
     }
   }
 
-  function hoverWire(event) {
-    if (!transform || event.pointerType === 'touch') return;
+  function hoverWire() {
+    hoverFrame = 0;
+    if (!pointer || !transform || drag) return;
     const rect = viewport.getBoundingClientRect();
-    const x = event.clientX - rect.left;
-    const y = event.clientY - rect.top;
+    const x = pointer.clientX - rect.left;
+    const y = pointer.clientY - rect.top;
     const view = transform;
     showWire(SchematicRoutes.hitTest(routes, (x - view.x) / view.scale, (y - view.y) / view.scale, 5 / view.scale), x, y);
   }
 
   async function render() {
     let logicalCount = 0;
+    const batch = document.createDocumentFragment();
     for (const definition of diagram.parts) {
       const artwork = definition.type === 'esp32-board' ? WiringBoards.create(definition, theme) : null;
       const graphic = Boolean(artwork || (definition.mcu && customElements.get(definition.type)));
@@ -293,9 +319,10 @@
       } else {
         logicalCount += 1;
       }
-      stage.append(wrapper);
+      batch.append(wrapper);
       parts.set(definition.id, { ...definition, graphic, element, wrapper, badge });
     }
+    stage.append(batch);
     const visible = [...parts.values()];
     if (!visible.length) {
       status.textContent = 'No drawable parts';
@@ -309,6 +336,8 @@
       part.scale = part.graphic && visible.length > 1 ? Math.min(1, 206 / part.rawWidth) : 1;
       part.width = part.rawWidth * part.scale;
       part.height = part.rawHeight * part.scale;
+    }
+    for (const part of visible) {
       part.wrapper.style.width = part.width + 'px';
       part.wrapper.style.height = part.height + 'px';
       if (part.scale !== 1) part.element.style.transform = 'scale(' + part.scale + ')';
@@ -326,6 +355,7 @@
       }
     }
     const dots = [];
+    const marks = document.createDocumentFragment();
     for (const [name, point] of pinMarks) {
       if (!point) continue;
       const [id, pin] = name.split(':');
@@ -338,16 +368,18 @@
       mark.className = 'pin';
       mark.style.left = point.x + 'px';
       mark.style.top = point.y + 'px';
-      if (!point.connected) mark.title = terminalName(name);
-      mark.setAttribute('aria-label', terminalName(name));
+      const label = terminalName(name);
+      if (!point.connected) mark.title = label;
+      mark.setAttribute('aria-label', label);
       mark.dataset.endpoint = name;
       mark.dataset.visible = visiblePin;
       mark.dataset.used = used;
       mark.dataset.ground = ground;
       mark.dataset.connected = Boolean(point.connected);
-      pinLayer.append(mark);
+      marks.append(mark);
       pinElements.set(name, mark);
     }
+    pinLayer.append(marks);
     bounds = {
       left: Math.min(...extrema.map(([x]) => x)), top: Math.min(...extrema.map(([, y]) => y)) - 7,
       right: Math.max(...extrema.map(([x]) => x)), bottom: Math.max(...extrema.map(([, y]) => y)) + 7,
@@ -367,12 +399,13 @@
     viewport.dataset.groundSockets = diagram.grounds.map(group => group.source).join(',');
     viewport.dataset.resistors = routes.resistors.map(resistor => SchematicRoutes.ohms(resistor.resistance)).join(', ');
     fit();
-    new ResizeObserver(fit).observe(viewport);
+    new ResizeObserver(scheduleFit).observe(viewport);
     const artwork = await WiringExport.boardImage(board);
     window.exportWiringPng = () => WiringExport.png(bounds, routes, visible, dots, theme, artwork);
   }
 
   function setZoomStep(step) {
+    pointer = undefined;
     showWire(null);
     zoomStep = Math.max(-1, Math.min(maxZoomStep, step));
     if (zoomStep <= 0) {
@@ -395,20 +428,25 @@
   }, { passive: false });
   viewport.addEventListener('pointerdown', event => {
     if (zoomStep <= 0 || event.button !== 0) return;
+    pointer = undefined;
     showWire(null);
     drag = [event.clientX - pan[0], event.clientY - pan[1]];
     viewport.dataset.dragging = true;
     viewport.setPointerCapture(event.pointerId);
   });
   viewport.addEventListener('pointermove', event => {
-    if (!drag) {
-      hoverWire(event);
-      return;
+    if (drag) {
+      pan = [event.clientX - drag[0], event.clientY - drag[1]];
+      scheduleFit();
+    } else if (event.pointerType !== 'touch') {
+      pointer = event;
+      if (!hoverFrame) hoverFrame = requestAnimationFrame(hoverWire);
     }
-    pan = [event.clientX - drag[0], event.clientY - drag[1]];
-    fit();
   });
-  viewport.addEventListener('pointerleave', () => showWire(null));
+  viewport.addEventListener('pointerleave', () => {
+    pointer = undefined;
+    showWire(null);
+  });
   viewport.addEventListener('lostpointercapture', () => {
     drag = undefined;
     viewport.dataset.dragging = false;

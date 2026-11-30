@@ -15,7 +15,7 @@ from shiboken6 import isValid
 from PySide6.QtCore import (
     QBuffer, QIODevice, QPointF, QRectF, QSaveFile, QSignalBlocker, QStandardPaths, Qt, QTimer, Signal,
 )
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QStandardItem
 from PySide6.QtWebEngineCore import QWebEngineLoadingInfo
 from PySide6.QtWidgets import (
     QComboBox, QCompleter, QFrame, QHeaderView, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QStackedWidget,
@@ -30,7 +30,7 @@ from src.modules.sketch_tool_assets import ASSET_ROOT
 
 from .boards import HeaderPin, choices_from_catalog, logical_pin_label, merge_catalog_sources, reference_header
 from .browser import BrowserSurface
-from .parts import UNO_R3, ground_sockets, sketch_diagram
+from .parts import UNO_R3, WOKWI_BOARDS, ground_sockets, sketch_diagram
 from .public_catalog import read_public_catalog
 from .wiring_dialogs import GroundSocketsDialog, open_schematic_guide, open_wiring_notice
 from .wiring_theme import drawing_theme
@@ -50,10 +50,10 @@ _BOARD_SEARCH_ROLE = Qt.ItemDataRole.UserRole + 1
 _PATH_ROLE = _BOARD_SEARCH_ROLE + 1
 
 
-@lru_cache(maxsize=1)
-def _renderer():
+@lru_cache(maxsize=2)
+def _renderer(needs_wokwi):
     template = _TEMPLATE.read_text(encoding="utf-8")
-    return (template.replace("/* WOKWI_ELEMENTS */", _BUNDLE.read_text(encoding="utf-8"), 1)
+    return (template.replace("/* WOKWI_ELEMENTS */", _BUNDLE.read_text(encoding="utf-8") if needs_wokwi else "", 1)
             .replace("/* WIRING_ROUTES */", _ROUTES.read_text(encoding="utf-8"), 1)
             .replace("/* WIRING_BOARDS */", _BOARDS.read_text(encoding="utf-8"), 1)
             .replace("/* WIRING_EXPORT */", _EXPORT.read_text(encoding="utf-8"), 1))
@@ -212,6 +212,8 @@ class WiringPane(QWidget):
         self.surface = None
         self._rendered = None
         self._drawing_data = None
+        self._diagram_dirty = True
+        self._pending_saves = 0
         self._ground_selection = {}
         self._source_path = None
         self._references = ()
@@ -371,25 +373,28 @@ class WiringPane(QWidget):
             else:
                 current = replacement
         self._manual = current
+        first = QStandardItem("Follow sketch board")
+        first.setData("followsketchboard", _BOARD_SEARCH_ROLE)
+        items = [first]
+        selected = 0
+        for choice in choices:
+            title = choice.label
+            profile = choice.pinout
+            if profile and profile.numbering == "esp":
+                title += f" ({len(profile.left) + len(profile.right)}-pin)"
+            item = QStandardItem(title)
+            item.setData(choice, Qt.ItemDataRole.UserRole)
+            origin = "\nPublic catalog" if choice.public else ""
+            source = f"Pinout reference\n{profile.source_url}" if choice.reference_only else choice.target_text
+            item.setToolTip(f"{title}\n{source}{origin}")
+            search_terms = (title, choice.target_text, choice.board_id)
+            item.setData(" ".join(map(_search_key, search_terms)), _BOARD_SEARCH_ROLE)
+            if choice == current:
+                selected = len(items)
+            items.append(item)
         with QSignalBlocker(self.board_picker):
             self.board_picker.clear()
-            self.board_picker.addItem("Follow sketch board")
-            self.board_picker.setItemData(0, "followsketchboard", _BOARD_SEARCH_ROLE)
-            selected = 0
-            for choice in choices:
-                title = choice.label
-                profile = choice.pinout
-                if profile and profile.numbering == "esp":
-                    title += f" ({len(profile.left) + len(profile.right)}-pin)"
-                self.board_picker.addItem(title, choice)
-                index = self.board_picker.count() - 1
-                origin = "\nPublic catalog" if choice.public else ""
-                source = f"Pinout reference\n{profile.source_url}" if choice.reference_only else choice.target_text
-                self.board_picker.setItemData(index, f"{title}\n{source}{origin}", Qt.ItemDataRole.ToolTipRole)
-                search_terms = (title, choice.target_text, choice.board_id)
-                self.board_picker.setItemData(index, " ".join(map(_search_key, search_terms)), _BOARD_SEARCH_ROLE)
-                if choice == current:
-                    selected = index
+            self.board_picker.model().invisibleRootItem().appendRows(items)
             self.board_picker.setCurrentIndex(selected)
         count = len(self._choices)
         self.board_picker.setToolTip(
@@ -440,8 +445,10 @@ class WiringPane(QWidget):
                 self.board_picker.setToolTip("The board catalog could not be read.")
                 return
             self._catalog_revision = revision
+            previous = self._manual
             self._fill_board_picker()
-            self._refresh_board_view()
+            if self._manual != previous:
+                self._refresh_board_view()
         revision, rows = self._catalog_snapshot()
         if revision != self._catalog_revision:
             if self._board_executor is None:
@@ -460,20 +467,28 @@ class WiringPane(QWidget):
         if board is None:
             self.set_active(False)
             self._retire_surface()
-        if board is None or (self._manual or board) != self.board:
             self._refresh_board_view()
+        elif (self._manual or board) != self.board:
+            self._invalidate_diagram()
 
     def set_source(self, path, references, issues=()):
         if (path, references, issues) == (self._source_path, self._references, self._issues):
             return
         if path != self._source_path:
             self._ground_selection.clear()
+            self._retire_surface()
         self._source_path = path
         self._references = references
         self._issues = issues
-        self._refresh_board_view()
+        self._invalidate_diagram()
+
+    def _invalidate_diagram(self):
+        self._diagram_dirty = True
+        if self.active:
+            self._refresh_board_view()
 
     def _refresh_board_view(self):
+        self._diagram_dirty = False
         if not self.has_sketch_board:
             self.board = None
             self._drawing_data = None
@@ -498,13 +513,14 @@ class WiringPane(QWidget):
             self._drawing_data = None
         self.ground_button.setVisible(bool(self._drawing_data and self._drawing_data["grounds"]))
         references = self._references
+        items = []
         self.references.clear()
         for issue in self._issues[:50]:
             item = QTreeWidgetItem([f"Wiring comment · {issue.message}", str(issue.line)])
             item.setToolTip(0, f"{issue.path.name}\n{issue.message}")
             item.setData(0, Qt.ItemDataRole.UserRole, issue.line)
             item.setData(0, _PATH_ROLE, issue.path)
-            self.references.addTopLevelItem(item)
+            items.append(item)
         for ref in references[:500]:
             header = reference_header(ref, self.pin_map.pinout)
             name = header.label if header else logical_pin_label(ref, self.board)
@@ -513,15 +529,16 @@ class WiringPane(QWidget):
             item.setToolTip(0, f"{display}\n{ref.path.name}" if ref.path else display)
             item.setData(0, Qt.ItemDataRole.UserRole, ref.line)
             item.setData(0, _PATH_ROLE, ref.path)
-            self.references.addTopLevelItem(item)
-        if not self.references.topLevelItemCount():
+            items.append(item)
+        if not items:
             item = QTreeWidgetItem(["No literal GPIO references found", ""])
             item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            self.references.addTopLevelItem(item)
+            items.append(item)
         elif len(references) > 500:
             item = QTreeWidgetItem([f"{len(references) - 500} more references in this snapshot", ""])
             item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            self.references.addTopLevelItem(item)
+            items.append(item)
+        self.references.addTopLevelItems(items)
         if self._drawing_data is not None:
             self.drawing.setMinimumHeight(
                 _UNO_DRAWING_MINIMUM if self.board.target == UNO_R3 else _DRAWING_MINIMUM
@@ -535,6 +552,7 @@ class WiringPane(QWidget):
             self.caption.setToolTip(summary)
             self._render_if_needed()
             return
+        self._retire_surface()
         self.drawing.setMinimumHeight(self.pin_map.drawing_height())
         self.caption.setText(self.board.label)
         kind = "Documented header labels" if self.board.pinout else "Source pins arranged logically"
@@ -545,10 +563,14 @@ class WiringPane(QWidget):
     def set_active(self, active):
         self.active = active and self.has_sketch_board
         if self.active:
+            if self._diagram_dirty:
+                self._refresh_board_view()
             self.refresh_catalog()
             self._render_if_needed()
         else:
             self._board_timer.stop()
+            if not self._pending_saves:
+                self._retire_surface()
 
     def _save_snapshot(self):
         if not self.save_button.isEnabled() or self._source_path is None:
@@ -576,18 +598,27 @@ class WiringPane(QWidget):
             self._save_message("The drawing is unavailable")
             return
         revision, project = surface.revision, self._source_path
+        self._pending_saves += 1
+
         def completed(result):
-            if not isValid(self) or surface is not self.surface or project != self._source_path:
+            if not isValid(self) or surface is not self.surface:
                 return
-            if surface.revision != revision or self.drawing.currentWidget() is not surface:
-                self._save_message("The drawing changed before it could be saved")
-                return
-            prefix = "data:image/png;base64,"
+            self._pending_saves -= 1
             try:
-                data = b64decode(result[len(prefix):], validate=True) if isinstance(result, str) and result.startswith(prefix) else b""
-            except ValueError:
-                data = b""
-            self._write_diagram(path, data)
+                if project != self._source_path:
+                    return
+                if surface.revision != revision or self.drawing.currentWidget() is not surface:
+                    self._save_message("The drawing changed before it could be saved")
+                    return
+                prefix = "data:image/png;base64,"
+                try:
+                    data = b64decode(result[len(prefix):], validate=True) if isinstance(result, str) and result.startswith(prefix) else b""
+                except ValueError:
+                    data = b""
+                self._write_diagram(path, data)
+            finally:
+                if not self.active and not self._pending_saves:
+                    self._retire_surface()
 
         surface.browser_page.runJavaScript("window.exportWiringPng?.() ?? ''", completed)
 
@@ -658,7 +689,7 @@ class WiringPane(QWidget):
                 self.drawing.setCurrentWidget(self.surface)
             return
         try:
-            template = _renderer()
+            template = _renderer(self.board.target in WOKWI_BOARDS)
         except OSError:
             self.placeholder.setText("The offline schematic renderer is unavailable")
             self.drawing.setCurrentWidget(self.placeholder)
@@ -683,6 +714,7 @@ class WiringPane(QWidget):
 
     def _retire_surface(self):
         self._rendered = None
+        self._pending_saves = 0
         if self.surface is not None:
             surface, self.surface = self.surface, None
             self.drawing.removeWidget(surface)
@@ -690,7 +722,8 @@ class WiringPane(QWidget):
             surface.retire()
 
     def close_browser(self):
-        self.set_active(False)
+        self.active = False
+        self._board_timer.stop()
         if self._board_executor is not None:
             self._board_executor.shutdown(wait=False, cancel_futures=True)
         self._retire_surface()

@@ -134,17 +134,17 @@ def wait_for(predicate, message, timeout=12):
     raise AssertionError(message)
 
 
-def windows_page(*, inline=False, mode="light"):
+def windows_page(*, inline=False, mode="light", embedded=False):
     tree = ast.parse((ROOT / "src/modules/dedicated_AI.py").read_text(encoding="utf-8-sig"))
     wanted = [node for node in tree.body if
               (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
-               and target.id == "HTML_CONTENT_TEMPLATE" for target in node.targets))
+               and target.id in {"HTML_CONTENT_TEMPLATE", "STARTUP_COVER"} for target in node.targets))
               or (isinstance(node, ast.FunctionDef) and node.name in {"get_ai_html", "_resolve_ai_theme"})]
     # Importing the whole Windows helper would enforce its runtime and touch its live config.
     namespace = {"_assistant_font_size": lambda: 14}
     exec(compile(ast.Module(body=wanted, type_ignores=[]), "<assistant-page-fixture>", "exec"), namespace)
     with patch("main.core.theme.get_theme_mode", return_value=mode):
-        return namespace["get_ai_html"](inline=inline)
+        return namespace["get_ai_html"](inline=inline, embedded=embedded)
 
 
 class PageFixture(unittest.TestCase):
@@ -378,6 +378,19 @@ class WindowsPageChecks(PageFixture):
 
     def sent(self, kind):
         return [item for item in self.state("return fixtureSent;") if item.get("type") == kind]
+
+    def test_embedded_page_defers_the_reveal_to_the_workspace_loader(self):
+        self.load_page(windows_page(inline=True, embedded=True))
+        self.assertFalse(self.js("Boolean(document.getElementById('startup-cover'))"))
+        self.feed(BANNER, "\x1b[2J\x1b[H\x1b[?2004h", blank_frame())
+        self.assertEqual(self.sent("startup_painted"), [])
+        self.feed("\x1b[H\x1b[38;2;170;50;20m▪ Preparing the fixture assistant")
+        wait_for(lambda: self.sent("startup_painted"), "The workspace never received the first frame")
+        self.assertEqual(self.sent("startup_painted"), [{"type": "startup_painted", "generation": 0}])
+        self.assertEqual(self.sent("interface_ready"), [])
+        self.feed("\x1b]7337;restart\x07", "\x1b[2J\x1b[H\x1b[?2004h▪ Starting another session")
+        wait_for(lambda: len(self.sent("startup_painted")) == 2, "The restarted terminal did not report its frame")
+        self.assertEqual(self.sent("startup_painted")[-1]["generation"], 1)
 
     def test_cover_hides_cmd_output_until_the_interface_paints(self):
         self.load_page()
@@ -660,13 +673,28 @@ class WindowsServerChecks(unittest.TestCase):
                 yield json.dumps({"type": "page_ready"})
                 await attach
                 yield json.dumps({"type": "client_ready", "readiness": True, "cols": 73, "rows": 21})
+                yield json.dumps({"type": "startup_painted", "generation": 0})
+                record_phase()
                 yield json.dumps({"type": "interface_ready", "reason": "interface", "generation": 0})
                 record_phase()
+                cover = asyncio.create_task(self.cover_on_restart())
                 yield json.dumps({"type": "input", "data": "/exit\r"})
+                await cover
+                yield json.dumps({"type": "startup_painted", "generation": 0})
                 yield json.dumps({"type": "interface_ready", "reason": "interface", "generation": 0})
+                record_phase()
+                yield json.dumps({"type": "startup_painted", "generation": 1})
                 record_phase()
                 yield json.dumps({"type": "interface_ready", "reason": "interface", "generation": 1})
                 record_phase()
+
+            async def cover_on_restart(self):
+                for _ in range(40):
+                    if json.loads((root / "view.json").read_text())["phase"] == "loading":
+                        self.reset_before_cover = len(self.sent) > 1
+                        (root / "covered").touch()
+                        return
+                    await asyncio.sleep(.01)
 
             async def attach(self):
                 for _ in range(40):
@@ -685,7 +713,8 @@ class WindowsServerChecks(unittest.TestCase):
         self.assertFalse(socket.started_before_attach)
         self.assertEqual(json.loads(socket.sent[0]), {"type": "start", "viewport": [600, 360]})
         self.assertEqual(socket.sent[1:], ["\x1b]7337;restart\x07"])
-        self.assertEqual(states, ["page", "ready", "loading", "ready"])
+        self.assertFalse(socket.reset_before_cover, "The old terminal must remain painted until the loader covers it")
+        self.assertEqual(states, ["page", "painted", "ready", "loading", "painted", "ready"])
         self.assertEqual(spawn.call_args.kwargs["dimensions"], (21, 73))
         self.assertIn("terminal view disconnected", (root / "error.txt").read_text(encoding="utf-8"))
 
@@ -758,7 +787,7 @@ class WindowsPanelChecks(unittest.TestCase):
         native.GetWindowLong.return_value = 0
         native.IsWindowVisible.return_value = False
         constants = SimpleNamespace(**{name: 1 << index for index, name in enumerate((
-            "GWL_STYLE", "GWL_EXSTYLE", "WS_CLIPCHILDREN", "WS_CAPTION", "WS_THICKFRAME",
+            "GWL_STYLE", "GWL_EXSTYLE", "WS_CLIPCHILDREN", "WS_CLIPSIBLINGS", "WS_CAPTION", "WS_THICKFRAME",
             "WS_MINIMIZEBOX", "WS_MAXIMIZEBOX", "WS_SYSMENU", "WS_POPUP", "WS_BORDER",
             "WS_CHILD", "WS_EX_DLGMODALFRAME", "WS_EX_APPWINDOW", "WS_EX_WINDOWEDGE",
             "WS_EX_CLIENTEDGE", "WS_EX_LAYERED", "WS_EX_TOOLWINDOW", "SWP_FRAMECHANGED",
@@ -784,15 +813,34 @@ class WindowsPanelChecks(unittest.TestCase):
             panel._poll_for_ai_window()
         container = int(panel._embed_container.winId())
         native.SetParent.assert_called_once_with(99, container)
-        native.SetWindowLong.assert_any_call(container, constants.GWL_STYLE, constants.WS_CLIPCHILDREN)
-        for phase, badge in (("page", "Loading…"), ("ready", "Active"), ("loading", "Loading…")):
+        native.SetWindowLong.assert_any_call(
+            container, constants.GWL_STYLE, constants.WS_CLIPCHILDREN | constants.WS_CLIPSIBLINGS)
+        for phase, badge, covered in (("page", "Loading…", True), ("painted", "Loading…", False),
+                                       ("ready", "Active", False), ("loading", "Loading…", True)):
             self.report_phase(phase)
             panel._poll_for_ai_readiness()
-            self.assertIs(panel._stack.currentWidget(), panel._embed_container)
+            self.assertIs(panel._stack.currentWidget(), panel._loader_card if covered else panel._embed_container)
+            self.assertEqual(panel._loader_card.isVisible(), covered)
+            self.assertTrue(panel._embed_container.isVisible(), "The fitted terminal must render behind the card")
             self.assertEqual(json.loads((self.root / "embedded").read_text(encoding="utf-8")), [600, 360])
             self.assertEqual(panel._status_badge.text(), badge)
         native.ShowWindow.assert_called_once_with(99, constants.SW_SHOWNA)
         native.EnumChildWindows.assert_not_called()
+
+    def test_slow_output_uses_the_same_workspace_loader(self):
+        panel = self.panel
+        native, _ = self.owned_panel()
+        native.IsWindowVisible.return_value = True
+        panel._embed_ai_hwnd(99)
+        panel._loader_card._started_at -= 16
+        panel._loader_card._tick()
+        self.assertFalse(panel._loader_card.reveal_button.isVisibleTo(panel))
+        self.report_phase("page")
+        panel._poll_for_ai_readiness()
+        self.assertTrue(panel._loader_card.reveal_button.isVisibleTo(panel))
+        panel._loader_card.reveal_button.click()
+        self.assertIs(panel._stack.currentWidget(), panel._embed_container)
+        self.assertEqual(panel._status_badge.text(), "Loading…")
 
     def test_invisible_native_view_never_acknowledges_attach_and_offers_retry(self):
         panel = self.panel
@@ -877,7 +925,7 @@ class WindowsPanelChecks(unittest.TestCase):
         self.assertEqual(panel._status_badge.text(), "Stopped")
         self.assertTrue(panel._loader_card.retry_button.isVisibleTo(panel))
         self.assertFalse(panel._ready_poll_timer.isActive())
-        with patch.object(panel, "_start_ai") as start, patch("src.modules.dedicated_AI.close_active_opencode"):
+        with patch.object(panel, "_start_ai") as start:
             panel._loader_card.retry_button.click()
         start.assert_called_once()
         panel.hide()

@@ -15,7 +15,7 @@ from .pin_comments import group_name
 
 _GRAPHICS = ASSET_ROOT / "vendor/wokwi-parts-1.9.2.json"
 UNO_R3 = ("atmelavr", "uno")
-_MCU_GRAPHICS = {UNO_R3: "wokwi-arduino-uno", ESP32_DOIT: "wokwi-esp32-devkit-v1"}
+WOKWI_BOARDS = {UNO_R3: "wokwi-arduino-uno", ESP32_DOIT: "wokwi-esp32-devkit-v1"}
 _UNO_PIN_LABELS = {
     **{str(index): f"D{index}" for index in range(14)},
     "A5.2": "SCL", "A4.2": "SDA", "3.3V": "3V3",
@@ -65,7 +65,7 @@ def ground_sockets(board):
 @lru_cache(maxsize=1)
 def _physical_pins():
     return {row["type"]: tuple(row["pins"]) for row in json.loads(_GRAPHICS.read_text(encoding="utf-8"))
-            if row["type"] in _MCU_GRAPHICS.values()}
+            if row["type"] in WOKWI_BOARDS.values()}
 
 
 def _stable_id(prefix, value):
@@ -103,7 +103,7 @@ def _header_positions(profile):
 
 def sketch_diagram(references, board, ground_by_device=None):
     """Connect sketch signals and assign each device's ground to a board socket."""
-    graphic = _MCU_GRAPHICS.get(board.target) if board else None
+    graphic = WOKWI_BOARDS.get(board.target) if board else None
     profile = board.pinout if board else None
     esp32_pcb = board and not graphic and (board.generic_esp32 or (profile and profile.numbering == "esp"))
     sockets = ground_sockets(board)

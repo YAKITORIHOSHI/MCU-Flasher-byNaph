@@ -60,6 +60,10 @@ plain startup text cases, configured grid and scrollback/clipboard checks.
 Run the Windows page in Chromium with delayed viewport attachment. Require the
 initial grid, multiple visible truecolor frames, parsed-output acknowledgements,
 bracketed Unicode paste and rejection of stale readiness after restart.
+The owned Windows page has no loading card. Verify that the Qt card survives
+attachment and can reveal startup output without changing readiness. For
+Workbench, check split-source GPIO after edits, one navigation on HTML Reload,
+and browser retirement after a PNG export completes on a hidden Schematic tab.
 
 File-access checks cover writable shares that reject chmod, complete UTF-8/CRLF
 writes, retained originals on access/storage/replace failures and expected-byte

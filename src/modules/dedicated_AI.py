@@ -345,6 +345,26 @@ def _resolve_ai_theme() -> dict:
 
 
 # HTML Page containing xterm.js with native fallback terminal renderer
+STARTUP_COVER = """
+    <div id="startup-cover">
+        <div id="startup-card">
+            <span id="startup-mark" aria-hidden="true">__LOADER_MARK__</span>
+            <div id="startup-title">Starting __AGENT_NAME__</div>
+            <svg id="startup-trace" viewBox="0 0 132 16" role="img" aria-label="Startup progress, step 3 of 3">
+                <path d="M6 8h24l4-4h4l4 4h48l4-4h4l4 4h24" fill="none"
+                      stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                <g fill="currentColor" stroke="currentColor">
+                    <circle cx="6" cy="8" r="3.5" /><circle cx="66" cy="8" r="3.5" /><circle cx="126" cy="8" r="3.5" />
+                </g>
+            </svg>
+            <div id="startup-status" role="status">Loading your workspace…</div>
+            <div id="startup-hint" hidden>__AGENT_NAME__ is taking longer than usual. Its first run in a project can take a minute.</div>
+            <button id="startup-reveal" type="button" hidden>Show startup output</button>
+        </div>
+    </div>
+"""
+
+
 HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
 <html>
 <head>
@@ -370,7 +390,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             font-weight: 100 900;
             font-display: swap;
         }
-        /* Continue the workspace's loading card after the browser takes over. */
+        /* A standalone browser has no workspace to cover the terminal. */
         #startup-cover {
             position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 10; box-sizing: border-box;
             display: flex; padding: 16px; text-align: center; overflow: auto;
@@ -443,22 +463,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
     <script src="/terminal_links.js"></script>
 </head>
 <body>
-    <div id="startup-cover">
-        <div id="startup-card">
-            <span id="startup-mark" aria-hidden="true">__LOADER_MARK__</span>
-            <div id="startup-title">Starting __AGENT_NAME__</div>
-            <svg id="startup-trace" viewBox="0 0 132 16" role="img" aria-label="Startup progress, step 3 of 3">
-                <path d="M6 8h24l4-4h4l4 4h48l4-4h4l4 4h24" fill="none"
-                      stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-                <g fill="currentColor" stroke="currentColor">
-                    <circle cx="6" cy="8" r="3.5" /><circle cx="66" cy="8" r="3.5" /><circle cx="126" cy="8" r="3.5" />
-                </g>
-            </svg>
-            <div id="startup-status" role="status">Loading your workspace…</div>
-            <div id="startup-hint" hidden>__AGENT_NAME__ is taking longer than usual. Its first run in a project can take a minute.</div>
-            <button id="startup-reveal" type="button" hidden>Show startup output</button>
-        </div>
-    </div>
+    __STANDALONE_COVER__
     <div id="terminal-container" aria-label="Interactive AI Assistant terminal"></div>
     <div id="fallback-container">
         <div id="fallback-output">MCU Flash GUI — __AGENT_NAME__ AI Terminal\n---------------------------------------\nConnecting to PTY Session...\n</div>
@@ -543,8 +548,11 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         let parsedOutput = false;
         let settledReason = null;
         let generation = 0;
+        let frameShown = false;
 
         function coverStartup(status) {
+            frameShown = false;
+            if (!startupCover) return;
             startupStatus.textContent = status;
             startupHint.hidden = startupReveal.hidden = true;
             startupCover.hidden = false;
@@ -553,6 +561,8 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         }
 
         function showTerminal() {
+            frameShown = true;
+            if (!startupCover) return;
             clearTimeout(startupTimer);
             startupCover.hidden = true;
         }
@@ -562,8 +572,8 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                 settledReason = reason;
                 term.refresh(0, term.rows - 1);
             }, undefined, {inline});
-            coverStartup(startupStatus.textContent);
-            startupReveal.addEventListener('click', () => {
+            if (startupStatus) coverStartup(startupStatus.textContent);
+            startupReveal?.addEventListener('click', () => {
                 showTerminal();
                 term.focus();
             });
@@ -574,8 +584,9 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                     settledReason = null;
                     showTerminal();
                     send({ type: 'interface_ready', reason, generation });
-                } else if (!startupCover.hidden && AssistantReadiness.hasStartupFrame(term, inline)) {
+                } else if (!frameShown && AssistantReadiness.hasStartupFrame(term, inline)) {
                     showTerminal();
+                    if (!startupCover) send({ type: 'startup_painted', generation });
                 }
             });
             document.addEventListener('visibilitychange', () => {
@@ -594,7 +605,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             });
         } else {
             // Without a parsed screen nothing can tell when the interface has painted.
-            startupCover.hidden = true;
+            showTerminal();
         }
 
         const wsPort = parseInt(window.location.port || "80") + 1;
@@ -720,7 +731,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
 """
 
 
-def get_ai_html(agent_name: str = "OpenCode", inline: bool = False) -> str:
+def get_ai_html(agent_name: str = "OpenCode", inline: bool = False, *, embedded: bool = False) -> str:
     from main.core.theme import get_palette
     from main.qt.theme import css_color, glass_tokens
     from src.modules.runtime_resources import performance_profile
@@ -730,6 +741,7 @@ def get_ai_html(agent_name: str = "OpenCode", inline: bool = False) -> str:
     mode = theme["mode"]
     palette, glass = get_palette(mode), glass_tokens(mode)
     values = {
+        "__STANDALONE_COVER__": "" if embedded else STARTUP_COVER,
         "__AGENT_NAME__": agent_name,
         "__AGENT_INLINE__": "true" if inline else "false",
         "__THEME_BG__": theme["bg"],
@@ -950,12 +962,21 @@ class TerminalServer:
             nonlocal generation
             if page_reports_ready:
                 generation += 1
+                covered = self.owner / "covered" if self.owner is not None else None
                 with ready_marker_lock:
                     ready_marker_written[0] = False
                     try:
+                        if covered is not None:
+                            covered.unlink(missing_ok=True)
                         self._write_view_state("loading")
                     except OSError:
-                        pass
+                        covered = None
+                if covered is not None:
+                    # Keep the previous frame in place while Qt raises its
+                    # loading card. The workspace polls once a second when ready.
+                    deadline = time.monotonic() + 1.5
+                    while self.is_running and time.monotonic() < deadline and not covered.is_file():
+                        await asyncio.sleep(.025)
             notice = _RESTART_SEQUENCE if page_reports_ready else (
                 f"\r\n[MCU Flasher] /exit detected. Restarting {self.agent_name} "
                 "inside the protected AI container…\r\n"
@@ -1073,6 +1094,12 @@ class TerminalServer:
         # Handle WebSocket -> PTY
         from src.modules.project_terminal import _open_web_link, sanitize_terminal_input
         try:
+            if self.owner is not None and not page_reports_ready:
+                # The fallback has no painted-frame event. It can show output
+                # as soon as its fitted terminal has started.
+                with ready_marker_lock:
+                    if not ready_marker_written[0]:
+                        self._write_view_state("painted")
             async for message in messages:
                 try:
                     msg = json.loads(message)
@@ -1083,6 +1110,10 @@ class TerminalServer:
                 if msg.get('type') == 'interface_ready':
                     if msg.get('generation', 0) == generation:
                         write_ready_marker("interface-" + str(msg.get('reason', 'ready'))[:16])
+                elif msg.get('type') == 'startup_painted':
+                    if (self.owner is not None and page_reports_ready and msg.get('generation') == generation
+                            and not ready_marker_written[0]):
+                        self._write_view_state("painted")
                 elif msg.get('type') == 'ack':
                     count = msg.get('chars')
                     if type(count) is int and count > 0:
@@ -1133,7 +1164,8 @@ class TerminalServer:
     def run_http_server(self):
         from main.core.theme import Theme
 
-        page = get_ai_html(self.agent_name, bool(self.agent is not None and self.agent.inline))
+        page = get_ai_html(self.agent_name, bool(self.agent is not None and self.agent.inline),
+                           embedded=self.owner is not None)
         assets = {
             "/xterm/xterm.css": ("src/assets/xterm/xterm.css", "text/css"),
             "/xterm/xterm.js": ("src/assets/xterm/xterm.js", "application/javascript"),

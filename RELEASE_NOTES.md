@@ -51,12 +51,14 @@ see the [README](README.md).
 - **Workbench.** AI Assistant, HTML Preview, and Schematic share the
   collapsible right panel. HTML Preview renders embedded pages from the current
   sketch's source files and unsaved edits. Preview blocks device requests.
-  Live connects to the selected MCU web server.
+  Live connects to the selected MCU web server. Workbench reuses analysis of
+  unchanged source files, and Reload reads the latest HTML before rendering.
 - **Schematic (Beta).** Select a board and configure GPIO to generate a 2D
   wiring diagram from the sketch. Pin comments identify components and series
   resistors. Choose a ground socket for each component, hover to trace a wire,
   and save a PNG to MCU Flasher Snapshots in Pictures. Documented board layouts
   include the 38-pin ESP32-DevKitC V4 and the 32-pin ESP32-C6-DevKitC-1.
+  The diagram browser opens on demand and is released when you leave Schematic.
   Workbench dialogs fit the current monitor and display scaling.
 - **Terminals and AI assistant.** PowerShell and CMD on Windows, Bash on Linux,
   and the coding assistant you choose: OpenCode (built in), Claude, Codex,
@@ -65,8 +67,8 @@ see the [README](README.md).
   settings and sign-ins. The list shows only while the computer is online and
   returns by itself when it reconnects; its ⓘ opens a disclaimer stating that each
   tool belongs to its own maker, not to MCU Flasher. The Assistant starts the
-  selected CLI at the pane's size and shows its live colors and animation as
-  soon as the first interactive frame is drawn. It shares the Project
+  selected CLI at the pane's size behind one themed card and reveals its live
+  colors and animation on the first interactive frame. It shares the Project
   Terminal's scrollback, clipboard shortcuts and links. On Linux and macOS,
   Hermes and the tools it brings (about 3 GB) stay inside the app's `.ai-agents`
   folder. Each assistant on the computer gets the sketch's instructions and skills

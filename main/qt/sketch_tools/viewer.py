@@ -102,8 +102,10 @@ class ViewerPane(QWidget):
         self.content.addWidget(self.empty)
         layout.addWidget(self.content, 1)
 
-    def set_pages(self, pages, notice=""):
+    def set_pages(self, pages, notice="", *, reload_preview=False):
         if pages == self._pages and notice == self._source_notice:
+            if reload_preview:
+                self._render_preview(force=True)
             return
         self._pages, self._source_notice = pages, notice
         selected = 0
@@ -117,7 +119,7 @@ class ViewerPane(QWidget):
                     selected = index
             self.page_picker.setCurrentIndex(selected if pages else -1)
         self.page_picker.setEnabled(bool(pages) and self.live is None)
-        self._render_preview()
+        self._render_preview(force=reload_preview)
 
     def _choose_page(self, index):
         if 0 <= index < len(self._pages):
@@ -217,7 +219,6 @@ class ViewerPane(QWidget):
             self.live.load(QUrl(self.address.text()))
         else:
             self.reload_requested.emit()
-            self._render_preview(force=True)
 
     def apply_theme(self):
         for surface in (self.preview, self.live):

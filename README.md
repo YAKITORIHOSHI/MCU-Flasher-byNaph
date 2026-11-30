@@ -108,8 +108,12 @@ The window cannot be closed while firmware is being written, erased or
 recovered, so a board is never left half-flashed. A serial port selected in one
 window is shown as in use in the others.
 
+**AI Assistant** keeps one themed loading card until the agent starts drawing
+its interface. For a slow start, choose **Show startup output** on the card.
+
 **HTML Preview** uses the current source, including unsaved edits in headers and
-implementation files. **Preview** lets you try the page with device requests
+implementation files. **Reload** reads the latest source before refreshing the page.
+**Preview** lets you try the page with device requests
 blocked. Choose **Live** to interact with a running MCU web server. Public web
 links in Serial Monitor open in your default browser. Device links open the
 sketch's HTML Preview.
@@ -118,8 +122,9 @@ sketch's HTML Preview.
 Its **Instructions** show pin comments and supported component types. Select
 the exact model for a documented pin layout and choose a ground socket for
 each component. **Save diagram** writes a PNG to **MCU Flasher Snapshots** in
-your Pictures folder. Check the full circuit and any additional components
-before wiring it.
+your Pictures folder. When you leave Schematic it releases its browser, and
+the diagram fits the pane again when you return. Check the full circuit and any
+additional components before wiring it.
 
 Sketches can stay in writable SMB/network folders. Save, Save All and Auto-Save
 replace complete source files even when the share does not support Unix

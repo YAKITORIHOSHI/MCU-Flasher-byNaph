@@ -4,7 +4,7 @@
 main.qt.ai_panel — AI Assistant Panel for MCU Flasher by Naph.
 
   • Opening it offers the list of assistants; only a choice starts one. The
-    embedded page covers shell startup until the assistant itself paints.
+    workspace's loading card covers shell startup until the assistant paints.
   • Persistent background process: once started, toggling only hides or shows the panel
   • Automatic project realignment: session only resets when the active sketch project changes
   • Real interactive xterm.js + ConPTY terminal hosting via Win32 HWND embedding (SetParent)
@@ -21,7 +21,7 @@ from typing import Optional
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QFrame, QMessageBox, QStackedWidget, QSizePolicy,
+    QFrame, QMessageBox, QStackedLayout, QStackedWidget, QSizePolicy,
 )
 
 try:
@@ -43,7 +43,7 @@ from main.qt.theme import glass_tokens
 
 _this_file = Path(__file__).resolve()
 _project_root = _this_file.parent.parent.parent
-# After this long Qt shows the embedded page, whose own cover stays up until OpenCode paints.
+# The standalone compatibility path can fall back to the page's own cover.
 _READY_POLLS_BEFORE_PAGE = 120
 _READY_POLLS_AFTER_PAGE = 300
 _NATIVE_VIEW_RETRIES = 20
@@ -136,13 +136,17 @@ class AIPanel(QWidget):
 
         # ── Stacked View (Loading View & Embedded Terminal Container) ────────
         self._stack = QStackedWidget(self)
+        self._stack.layout().setStackingMode(QStackedLayout.StackingMode.StackAll)
 
         # 1. Loading View (Active while launching, attaching, or realigning)
-        # The page owns "Show startup output": before it appears there is nothing to show.
-        self._loader_card = AssistantLoader(can_reveal=False)
+        # The loader is a native sibling of the WebView host, so it can cover
+        # the fitted browser while xterm initializes and renders behind it.
+        self._loader_card = AssistantLoader(self._stack, can_reveal=False)
+        self._loader_card.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
         self._load_title, self._load_sub = self._loader_card.title, self._loader_card.status
         self._loader_card.show_idle("Open the assistant to start it in this project.")
         self._loader_card.retry_requested.connect(self._retry)
+        self._loader_card.reveal_requested.connect(self._reveal_embedded_view)
         self._stack.addWidget(self._loader_card)
 
         # 2. Native Embedding Container View
@@ -155,8 +159,17 @@ class AIPanel(QWidget):
         self._picker.chosen.connect(self.start_agent)
         self._stack.addWidget(self._chooser)
 
-        self._stack.setCurrentWidget(self._loader_card)
+        self._show_page(self._loader_card)
         main_layout.addWidget(self._stack, stretch=1)
+
+    def _show_page(self, page: QWidget) -> None:
+        self._loader_card.setVisible(page is self._loader_card)
+        self._chooser.setVisible(page is self._chooser)
+        self._embed_container.setVisible(page is self._embed_container or (
+            page is self._loader_card and self._is_embedded and self._tool_session is not None
+        ))
+        self._stack.setCurrentWidget(page)
+        page.raise_()
 
     def apply_theme(self, mode: str) -> None:
         self._theme = mode
@@ -287,7 +300,7 @@ class AIPanel(QWidget):
             return
         if self._stack.currentWidget() is not self._chooser:
             self._chooser.select(last_agent())
-            self._stack.setCurrentWidget(self._chooser)
+            self._show_page(self._chooser)
             self._set_badge("info", "Ready", "TEXT_DIM")
         self.set_responsive_width(self.width())
         if not self._picker.downloading:
@@ -343,7 +356,8 @@ class AIPanel(QWidget):
         self._ready_poll_timer.stop()
         self._ready_poll_attempts = 0
         self._ready_poll_timer.setInterval(100)
-        self._stack.setCurrentWidget(self._loader_card)
+        self._show_page(self._loader_card)
+        self._loader_card.set_reveal_available(False)
         self._set_badge("time", "Starting…", "TEXT_DIM")
         self._loader_card.show_progress("Preparing the terminal…", 0)
 
@@ -394,13 +408,11 @@ class AIPanel(QWidget):
             return
 
         self._embed_poll_timer.stop()
-        # Embed the window into the container in the background, but keep it hidden
         self._embed_ai_hwnd(hwnd)
         if not self._is_embedded:
             self._assistant_start_failed("Windows could not attach the assistant's view to this workspace.")
             return
 
-        # The page will take over the loading display once its terminal is initialized.
         self._loader_card.show_progress("Loading your workspace…", 2)
         self._ready_poll_attempts = 0
         self._ready_poll_timer.setInterval(100)
@@ -412,7 +424,7 @@ class AIPanel(QWidget):
             if diagnostic and diagnostic not in message:
                 message += "\n\n" + diagnostic
         self._stop_ai()
-        self._stack.setCurrentWidget(self._loader_card)
+        self._show_page(self._loader_card)
         self._set_badge("stop", "Stopped", "RED")
         self._loader_card.show_error(f"{self._agent.name} stopped", message)
 
@@ -423,10 +435,14 @@ class AIPanel(QWidget):
 
         try:
             container_hwnd = int(self._embed_container.winId())
-            # Clip the foreign browser out of Qt's background paints.
-            for parent_hwnd in (container_hwnd, int(self._stack.winId())):
+            # Clip the browser against the native loader above it and exclude
+            # both from their parent's backing-store paints.
+            for parent_hwnd, clip_style in (
+                (container_hwnd, win32con.WS_CLIPCHILDREN | win32con.WS_CLIPSIBLINGS),
+                (int(self._stack.winId()), win32con.WS_CLIPCHILDREN),
+            ):
                 parent_style = win32gui.GetWindowLong(parent_hwnd, win32con.GWL_STYLE)
-                win32gui.SetWindowLong(parent_hwnd, win32con.GWL_STYLE, parent_style | win32con.WS_CLIPCHILDREN)
+                win32gui.SetWindowLong(parent_hwnd, win32con.GWL_STYLE, parent_style | clip_style)
 
             # Strip caption/borders to embed as child control
             style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
@@ -447,11 +463,12 @@ class AIPanel(QWidget):
                 return
             self._ai_hwnd = hwnd
             self._is_embedded = True
+            self._show_page(self._loader_card)
         except Exception as e:
             print(f"[MCU Flasher] Error embedding AI window: {e}")
 
     def _poll_for_ai_readiness(self) -> None:
-        """Show an initialized page early and keep the badge tied to CLI readiness."""
+        """Reveal rendered output early and keep the badge tied to CLI readiness."""
         self._ready_poll_attempts += 1
 
         # If the background process died, stop and show error
@@ -513,10 +530,10 @@ class AIPanel(QWidget):
             self._assistant_start_failed("The assistant's terminal view was detached from this workspace.")
             return
 
-        attach = phase == "page" and self._view_phase != "page"
+        attach = phase == "page" and self._view_phase is None
         visible = self.isVisible() and not self.window().isMinimized()
-        if attach or (self._is_ready and visible and not win32gui.IsWindowVisible(hwnd)):
-            size = self._resize_embedded_ai() if self._is_ready else self._reveal_embedded_view()
+        if attach or (self._view_phase is not None and visible and not win32gui.IsWindowVisible(hwnd)):
+            size = self._resize_embedded_ai()
             if not size or min(size) <= 1 or (visible and not win32gui.IsWindowVisible(hwnd)):
                 self._view_failures += 1
                 if self._view_failures >= _NATIVE_VIEW_RETRIES:
@@ -533,10 +550,22 @@ class AIPanel(QWidget):
             except OSError as exc:
                 self._assistant_start_failed(f"The terminal view could not start: {exc}")
                 return
+            self._loader_card.set_reveal_available(True)
 
         recovered = self._view_failures > 0
         self._view_failures = 0
-        if self._is_ready and phase in ("page", "loading", "ready") and (phase != self._view_phase or recovered):
+        if phase in ("page", "loading", "painted", "ready") and (phase != self._view_phase or recovered):
+            if phase == "loading" and phase != self._view_phase:
+                self._is_ready = False
+                self._show_page(self._loader_card)
+                self._loader_card.show_progress(f"Starting a fresh {self._agent.name} session…", 2)
+                self._loader_card.repaint()
+                try:
+                    (directory / "covered").touch()
+                except OSError:
+                    pass  # The helper has a bounded wait for the loading card.
+            elif phase in ("painted", "ready") and not self._is_ready:
+                self._reveal_embedded_view()
             self._view_phase = phase
             if phase == "ready":
                 self._set_badge("connected", "Active", "GREEN")
@@ -548,7 +577,7 @@ class AIPanel(QWidget):
     def _reveal_embedded_view(self) -> Optional[tuple[int, int]]:
         self._is_ready = True
         self._loader_card.finish()
-        self._stack.setCurrentWidget(self._embed_container)
+        self._show_page(self._embed_container)
         size = self._resize_embedded_ai(show=True)
 
         # Deferred resize passes for smooth layout sync
@@ -567,7 +596,7 @@ class AIPanel(QWidget):
             from main.qt.responsive import native_client_size
             w, h = native_client_size(self._embed_container, win32gui)
 
-            should_show = self.isVisible() and self._is_ready and show is not False
+            should_show = self._embed_container.isVisible() and show is not False
             flags = win32con.SWP_FRAMECHANGED | win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
             if not should_show:
                 flags |= win32con.SWP_HIDEWINDOW
