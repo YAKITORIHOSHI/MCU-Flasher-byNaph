@@ -408,6 +408,32 @@ class WindowsPageChecks(PageFixture):
         ])
         self.assertEqual(self.sent("resize"), [])
 
+    def test_fit_timeout_does_not_start_a_terminal_with_no_viewport(self):
+        self.load_page(start=False)
+        self.js("document.getElementById('terminal-container').style.display='none'; true")
+        self.js("""fixtureSocket.onmessage({data:JSON.stringify({
+            type:'start', viewport:[innerWidth * devicePixelRatio, innerHeight * devicePixelRatio]
+        })}); true""")
+        self.linger(.5)
+        self.assertEqual(self.sent("client_ready"), [])
+        self.js("document.getElementById('terminal-container').style.removeProperty('display'); true")
+        wait_for(lambda: self.sent("client_ready"), "The terminal did not start after its viewport appeared")
+        self.assertEqual(len(self.sent("client_ready")), 1)
+
+    def test_readiness_waits_for_the_visible_render(self):
+        self.load_page()
+        self.js("""window.fixtureHidden = true;
+            Object.defineProperty(document, 'hidden', {get: () => fixtureHidden}); true""")
+        self.feed("\x1b[?1049h\x1b[?1003h", interface_frame())
+        self.linger(.65)
+        self.assertGreater(self.js("AssistantReadiness.paintedCells(fixtureTerminal)"), 0)
+        self.assertTrue(self.covered())
+        self.assertEqual(self.sent("interface_ready"), [])
+        self.js("window.fixtureHidden = false; document.dispatchEvent(new Event('visibilitychange')); true")
+        wait_for(lambda: self.sent("interface_ready"), "The visible render did not make the assistant ready")
+        self.assertFalse(self.covered())
+        self.assertIn("Ask anything", self.js("document.querySelector('.xterm-rows').textContent"))
+
     def test_inline_color_and_animation_are_visible_while_loading(self):
         self.load_page(inline=True)
         self.feed(BANNER)
@@ -460,7 +486,9 @@ class WindowsPageChecks(PageFixture):
         self.assertTrue(self.covered())
         self.js("document.getElementById('startup-reveal').click(); true")
         self.assertFalse(self.covered())
-        self.assertEqual(self.sent("interface_ready"), [{"type": "interface_ready", "reason": "user", "generation": 0}])
+        self.assertEqual(self.sent("interface_ready"), [])
+        self.feed("\x1b[?1049h\x1b[?1003h", interface_frame())
+        wait_for(lambda: self.sent("interface_ready"), "Opening startup output must still allow a real ready signal")
 
     def test_without_the_readiness_script_the_page_falls_back_to_visible(self):
         html = windows_template()
@@ -592,17 +620,22 @@ class WindowsServerChecks(unittest.TestCase):
                 for _ in range(40):
                     if (root / "view.json").is_file():
                         record_phase()
+                        (root / "embedded").write_text("[0, 0]", encoding="utf-8")
+                        await asyncio.sleep(.05)
+                        self.started_before_valid_viewport = bool(self.sent)
                         self.started_before_attach = spawn.called
                         (root / "embedded").write_text("[600, 360]", encoding="utf-8")
                         return
                     await asyncio.sleep(.01)
 
         socket, _ = self.run_socket(socket=AttachedSocket(self.marker))
+        self.assertFalse(socket.started_before_valid_viewport)
         self.assertFalse(socket.started_before_attach)
         self.assertEqual(json.loads(socket.sent[0]), {"type": "start", "viewport": [600, 360]})
         self.assertEqual(socket.sent[1:], ["\x1b]7337;restart\x07"])
         self.assertEqual(states, ["page", "ready", "loading", "ready"])
         self.assertEqual(spawn.call_args.kwargs["dimensions"], (21, 73))
+        self.assertIn("terminal view disconnected", (root / "error.txt").read_text(encoding="utf-8"))
 
     def test_ready_monitor_never_publishes_from_timing_for_a_reporting_page(self):
         socket, started = self.run_socket(dict(type="client_ready", readiness=True))
@@ -658,15 +691,98 @@ class WindowsPanelChecks(unittest.TestCase):
         self.panel._ready_poll_timer.start()
         self.addCleanup(self.panel._ready_poll_timer.stop)
 
+    def owned_panel(self):
+        panel = self.panel
+        panel._is_active = True
+        panel._tool_session = SimpleNamespace(directory=self.root, close=Mock(), diagnostic=lambda: "")
+        self.addCleanup(panel.shutdown)
+        panel.resize(460, 500)
+        panel.show()
+        self.addCleanup(panel.hide)
+        native = Mock()
+        native.IsWindow.return_value = True
+        native.GetParent.side_effect = lambda hwnd: int(panel._embed_container.winId())
+        native.GetClientRect.return_value = (0, 0, 600, 360)
+        native.GetWindowLong.return_value = 0
+        native.IsWindowVisible.return_value = False
+        constants = SimpleNamespace(**{name: 1 << index for index, name in enumerate((
+            "GWL_STYLE", "GWL_EXSTYLE", "WS_CLIPCHILDREN", "WS_CAPTION", "WS_THICKFRAME",
+            "WS_MINIMIZEBOX", "WS_MAXIMIZEBOX", "WS_SYSMENU", "WS_POPUP", "WS_BORDER",
+            "WS_CHILD", "WS_EX_DLGMODALFRAME", "WS_EX_APPWINDOW", "WS_EX_WINDOWEDGE",
+            "WS_EX_CLIENTEDGE", "WS_EX_LAYERED", "WS_EX_TOOLWINDOW", "SWP_FRAMECHANGED",
+            "SWP_NOZORDER", "SWP_NOACTIVATE", "SWP_HIDEWINDOW", "SW_SHOWNA",
+        ))})
+        for name, value in (("win32gui", native), ("win32con", constants)):
+            patched = patch.object(self.module, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        return native, constants
+
+    def report_phase(self, phase):
+        (self.root / "view.json").write_text(json.dumps({"phase": phase}), encoding="utf-8")
+
     def test_owned_page_attaches_while_the_badge_stays_loading(self):
         panel = self.panel
-        panel._tool_session = SimpleNamespace(directory=self.root, close=Mock())
+        native, constants = self.owned_panel()
+        native.ShowWindow.side_effect = lambda *_: setattr(native.IsWindowVisible, "return_value", True)
+        with patch("src.modules.windows_tool_session.owned_tool_window", return_value=99) as lookup:
+            panel._poll_for_ai_window()
+            lookup.assert_not_called()
+            self.report_phase("page")
+            panel._poll_for_ai_window()
+        container = int(panel._embed_container.winId())
+        native.SetParent.assert_called_once_with(99, container)
+        native.SetWindowLong.assert_any_call(container, constants.GWL_STYLE, constants.WS_CLIPCHILDREN)
         for phase, badge in (("page", "Loading…"), ("ready", "Active"), ("loading", "Loading…")):
-            (self.root / "view.json").write_text(json.dumps({"phase": phase}), encoding="utf-8")
+            self.report_phase(phase)
             panel._poll_for_ai_readiness()
             self.assertIs(panel._stack.currentWidget(), panel._embed_container)
-            self.assertTrue((self.root / "embedded").is_file())
+            self.assertEqual(json.loads((self.root / "embedded").read_text(encoding="utf-8")), [600, 360])
             self.assertEqual(panel._status_badge.text(), badge)
+        native.ShowWindow.assert_called_once_with(99, constants.SW_SHOWNA)
+        native.EnumChildWindows.assert_not_called()
+
+    def test_invisible_native_view_never_acknowledges_attach_and_offers_retry(self):
+        panel = self.panel
+        self.owned_panel()
+        panel._embed_ai_hwnd(99)
+        self.report_phase("page")
+        panel._poll_for_ai_readiness()
+        self.assertFalse((self.root / "embedded").is_file())
+        self.assertEqual(panel._status_badge.text(), "Loading…")
+        for _ in range(25):
+            if panel._ready_poll_timer.isActive():
+                panel._poll_for_ai_readiness()
+        self.assertEqual(panel._status_badge.text(), "Stopped")
+        self.assertIs(panel._stack.currentWidget(), panel._loader_card)
+        self.assertTrue(panel._loader_card.retry_button.isVisibleTo(panel))
+
+    def test_ready_report_waits_for_a_visible_view_and_detachment_stops_it(self):
+        panel = self.panel
+        native, _ = self.owned_panel()
+        panel._embed_ai_hwnd(99)
+        native.IsWindowVisible.return_value = True
+        self.report_phase("page")
+        panel._poll_for_ai_readiness()
+        self.report_phase("ready")
+        native.IsWindowVisible.return_value = False
+        panel._poll_for_ai_readiness()
+        self.assertEqual(panel._status_badge.text(), "Loading…")
+        native.IsWindowVisible.return_value = True
+        panel._poll_for_ai_readiness()
+        self.assertEqual(panel._status_badge.text(), "Active")
+        panel.hide()
+        native.IsWindowVisible.return_value = False
+        panel._poll_for_ai_readiness()
+        self.assertEqual(panel.running_session_name(), "OpenCode")
+        self.assertEqual(panel._status_badge.text(), "Active")
+        panel.show()
+        native.IsWindowVisible.return_value = True
+        native.GetParent.side_effect = None
+        native.GetParent.return_value = 0
+        panel._poll_for_ai_readiness()
+        self.assertEqual(panel._status_badge.text(), "Stopped")
+        self.assertIn("detached", panel._loader_card.status.text())
 
     def test_page_is_shown_only_after_a_long_wait_and_active_only_on_the_real_signal(self):
         panel = self.panel

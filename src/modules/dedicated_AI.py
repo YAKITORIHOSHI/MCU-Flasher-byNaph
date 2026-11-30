@@ -535,6 +535,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         let startupTimer = null;
         let readiness = null;
         let parsedOutput = false;
+        let settledReason = null;
         let generation = 0;
 
         function coverStartup(status) {
@@ -550,26 +551,36 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             startupCover.hidden = true;
         }
 
-        function liftStartupCover(reason) {
-            showTerminal();
-            if (term && document.hasFocus()) term.focus();
-            send({ type: 'interface_ready', reason, generation });
-        }
-
         if (term && window.AssistantReadiness) {
-            readiness = AssistantReadiness.create(term, liftStartupCover, undefined, {inline});
+            readiness = AssistantReadiness.create(term, reason => {
+                settledReason = reason;
+                term.refresh(0, term.rows - 1);
+            }, undefined, {inline});
             coverStartup(startupStatus.textContent);
-            startupReveal.addEventListener('click', () => liftStartupCover('user'));
+            startupReveal.addEventListener('click', () => {
+                showTerminal();
+                term.focus();
+            });
             term.onRender(() => {
-                if (!startupCover.hidden && parsedOutput && AssistantReadiness.hasStartupFrame(term, inline)) {
+                if (!parsedOutput || document.hidden) return;
+                if (settledReason && AssistantReadiness.paintedCells(term)) {
+                    const reason = settledReason;
+                    settledReason = null;
+                    showTerminal();
+                    send({ type: 'interface_ready', reason, generation });
+                } else if (!startupCover.hidden && AssistantReadiness.hasStartupFrame(term, inline)) {
                     showTerminal();
                 }
+            });
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden) term.refresh(0, term.rows - 1);
             });
             // The host announces /exit here: the next session needs the same cover,
             // and what is on screen now belongs to the session that is ending.
             term.parser.registerOscHandler(7337, () => {
                 generation++;
                 parsedOutput = false;
+                settledReason = null;
                 term.reset();
                 readiness.reset();
                 coverStartup('Starting a fresh __AGENT_NAME__ session…');
@@ -586,6 +597,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         let startRequested = false;
         let started = false;
         let expectedViewport = null;
+        let viewportWaitElapsed = false;
         let lastSize = '';
         let fitPending = false;
 
@@ -596,13 +608,14 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         socket.onopen = () => send({ type: 'page_ready' });
 
         function fitTerminal() {
-            if (!fitAddon || container.offsetWidth < 50 || container.offsetHeight < 50) return;
+            if (!fitAddon || container.offsetWidth < 50 || container.offsetHeight < 50) return false;
             fitAddon.fit();
+            return true;
         }
 
         function startTerminal() {
             if (started || socket.readyState !== WebSocket.OPEN) return;
-            fitTerminal();
+            if (term && (!fitAddon.proposeDimensions() || !fitTerminal())) return;
             const cols = term?.cols || 120;
             const rows = term?.rows || 30;
             lastSize = `${cols}x${rows}`;
@@ -614,7 +627,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             if (!startRequested || started) return;
             const [width, height] = expectedViewport;
             const scale = window.devicePixelRatio || 1;
-            if (!term || !width || !height ||
+            if (!term || !width || !height || viewportWaitElapsed ||
                 (Math.abs(innerWidth * scale - width) <= 3 && Math.abs(innerHeight * scale - height) <= 3)) {
                 startTerminal();
             }
@@ -633,7 +646,10 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                 // Fit after WebView2 receives the native resize. Hidden panes and
                 // mixed-DPI transitions can delay it or report a different scale.
                 requestAnimationFrame(startWhenViewportFits);
-                setTimeout(startTerminal, 400);
+                setTimeout(() => {
+                    viewportWaitElapsed = true;
+                    startWhenViewportFits();
+                }, 400);
                 return;
             }
             if (term) {
@@ -676,10 +692,13 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             fitPending = true;
             requestAnimationFrame(() => {
                 fitPending = false;
-                fitTerminal();
-                startWhenViewportFits();
+                if (!started) {
+                    startWhenViewportFits();
+                    return;
+                }
+                if (!fitTerminal()) return;
                 const size = `${term.cols}x${term.rows}`;
-                if (!started || size === lastSize) return;
+                if (size === lastSize) return;
                 lastSize = size;
                 send({ type: 'resize', cols: term.cols, rows: term.rows });
             });
@@ -786,12 +805,17 @@ class TerminalServer:
                         raise RuntimeError("The workspace did not attach the Assistant's terminal view.")
                     try:
                         viewport = json.loads(embedded.read_text(encoding="utf-8"))
-                        break
+                        if (isinstance(viewport, list) and len(viewport) == 2
+                                and all(type(size) is int and size > 1 for size in viewport)):
+                            break
                     except (OSError, ValueError):
                         pass
                     await asyncio.sleep(.025)
             await websocket.send(json.dumps({"type": "start", "viewport": viewport}))
-            page = json.loads(await asyncio.wait_for(anext(messages), timeout=10))
+            try:
+                page = json.loads(await asyncio.wait_for(anext(messages), timeout=10))
+            except TimeoutError as exc:
+                raise RuntimeError("The Assistant's terminal page did not report its fitted size.") from exc
         elif self.owner is not None:
             raise RuntimeError("The Assistant's terminal page could not prepare its view.")
         if page.get("type") != "client_ready":
@@ -1074,9 +1098,12 @@ class TerminalServer:
                         current_pty = self.pty
                     if current_pty:
                         current_pty.setwinsize(*self._dimensions(msg))
-        except Exception:
-            pass
+        except Exception as exc:
+            if self.is_running and self.owner is not None:
+                self.publish_error(f"{self.agent_name}'s terminal connection failed: {exc}")
         finally:
+            if self.is_running and self.owner is not None and not self.error:
+                self.publish_error(f"{self.agent_name}'s terminal view disconnected.")
             self.is_running = False
             output_progress.set()
             self.stop()
@@ -1364,7 +1391,9 @@ def run_standalone_ai(target_directory=None, agent_id="opencode"):
                 url=url,
                 width=1040,
                 height=680,
+                min_size=(1, 1) if owner is not None else (200, 100),
                 resizable=True,
+                shadow=owner is None,
                 # The workspace embeds this view after WebView2 creates it.
                 hidden=True,
                 focus=False,

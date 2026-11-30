@@ -46,6 +46,7 @@ _project_root = _this_file.parent.parent.parent
 # After this long Qt shows the embedded page, whose own cover stays up until OpenCode paints.
 _READY_POLLS_BEFORE_PAGE = 120
 _READY_POLLS_AFTER_PAGE = 300
+_NATIVE_VIEW_RETRIES = 20
 
 
 from main.qt.icons import IconLabel as QLabel
@@ -82,6 +83,7 @@ class AIPanel(QWidget):
         self._is_embedded = False
         self._is_ready = False
         self._view_phase = None
+        self._view_failures = 0
         self._ai_hwnd: Optional[int] = None
         self._agent = agent_spec(DEFAULT_AGENT)
         self._badge = ("info", "Ready", "TEXT_DIM")
@@ -337,6 +339,7 @@ class AIPanel(QWidget):
         # Update UI to loading state
         self._is_ready = False
         self._view_phase = None
+        self._view_failures = 0
         self._ready_poll_timer.stop()
         self._ready_poll_attempts = 0
         self._ready_poll_timer.setInterval(100)
@@ -371,6 +374,18 @@ class AIPanel(QWidget):
         if not self._proc or self._proc.poll() is not None:
             self._assistant_start_failed("The assistant process exited before opening its window.")
             return
+        if self._tool_session:
+            phase, error = self._read_tool_view(self._tool_session.directory)
+            if error:
+                self._assistant_start_failed(error)
+                return
+            # pywebview briefly shows the form with zero opacity and then hides
+            # it during startup. Let that finish before changing its Win32 styles.
+            if phase != "page":
+                if self._poll_attempts > 240:
+                    self._assistant_start_failed("The assistant's terminal page did not load in time.")
+                return
+
         from src.modules.windows_tool_session import owned_tool_window
         hwnd = owned_tool_window(self._proc, "MCU Flash GUI - OpenCode AI Assistant")
         if not hwnd:
@@ -408,6 +423,10 @@ class AIPanel(QWidget):
 
         try:
             container_hwnd = int(self._embed_container.winId())
+            # Clip the foreign browser out of Qt's background paints.
+            for parent_hwnd in (container_hwnd, int(self._stack.winId())):
+                parent_style = win32gui.GetWindowLong(parent_hwnd, win32con.GWL_STYLE)
+                win32gui.SetWindowLong(parent_hwnd, win32con.GWL_STYLE, parent_style | win32con.WS_CLIPCHILDREN)
 
             # Strip caption/borders to embed as child control
             style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
@@ -419,24 +438,15 @@ class AIPanel(QWidget):
 
             ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
             ex_style &= ~(win32con.WS_EX_DLGMODALFRAME | win32con.WS_EX_APPWINDOW |
-                          win32con.WS_EX_WINDOWEDGE | win32con.WS_EX_CLIENTEDGE)
+                          win32con.WS_EX_WINDOWEDGE | win32con.WS_EX_CLIENTEDGE | win32con.WS_EX_LAYERED)
             ex_style |= win32con.WS_EX_TOOLWINDOW
             win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
 
             win32gui.SetParent(hwnd, container_hwnd)
+            if win32gui.GetParent(hwnd) != container_hwnd:
+                return
             self._ai_hwnd = hwnd
             self._is_embedded = True
-
-            if not self._is_ready:
-                # Keep the window hidden until its own loading cover is initialized.
-                win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
-                self._resize_embedded_ai(show=False)
-                self._stack.setCurrentWidget(self._loader_card)
-            else:
-                self._stack.setCurrentWidget(self._embed_container)
-                self._resize_embedded_ai(show=True)
-                self._loader_card.finish()
-                self._set_badge("connected", "Active", "GREEN")
         except Exception as e:
             print(f"[MCU Flasher] Error embedding AI window: {e}")
 
@@ -475,30 +485,58 @@ class AIPanel(QWidget):
         elif self._is_ready and self._ready_poll_attempts >= _READY_POLLS_AFTER_PAGE:
             self._ready_poll_timer.stop()
 
-    def _poll_tool_view(self, directory: Path) -> None:
-        error = directory / "error.txt"
+    @staticmethod
+    def _read_tool_view(directory: Path) -> tuple[Optional[str], str]:
         try:
-            if error.is_file():
-                self._assistant_start_failed(error.read_text(encoding="utf-8"))
-                return
+            error = (directory / "error.txt").read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            error = ""
+        try:
             state = json.loads((directory / "view.json").read_text(encoding="utf-8"))
             phase = state.get("phase") if isinstance(state, dict) else None
         except (OSError, ValueError):
             phase = None
+        return phase, error
 
-        if phase in ("page", "loading", "ready") and phase != self._view_phase:
-            size = None
-            if not self._is_ready:
-                size = self._reveal_embedded_view()
-            elif phase == "page":
-                size = self._resize_embedded_ai(show=True)
-            if phase == "page":
-                try:
-                    # The renderer can receive this before WebView2 applies the native resize.
-                    (directory / "embedded").write_text(json.dumps(size or (0, 0)), encoding="utf-8")
-                except OSError as exc:
-                    self._assistant_start_failed(f"The terminal view could not start: {exc}")
-                    return
+    def _poll_tool_view(self, directory: Path) -> None:
+        phase, error = self._read_tool_view(directory)
+        if error:
+            self._assistant_start_failed(error)
+            return
+        hwnd = self._ai_hwnd
+        try:
+            attached = (hwnd and win32gui.IsWindow(hwnd)
+                        and win32gui.GetParent(hwnd) == int(self._embed_container.winId()))
+        except Exception:
+            attached = False
+        if not attached:
+            self._assistant_start_failed("The assistant's terminal view was detached from this workspace.")
+            return
+
+        attach = phase == "page" and self._view_phase != "page"
+        visible = self.isVisible() and not self.window().isMinimized()
+        if attach or (self._is_ready and visible and not win32gui.IsWindowVisible(hwnd)):
+            size = self._resize_embedded_ai() if self._is_ready else self._reveal_embedded_view()
+            if not size or min(size) <= 1 or (visible and not win32gui.IsWindowVisible(hwnd)):
+                self._view_failures += 1
+                if self._view_failures >= _NATIVE_VIEW_RETRIES:
+                    self._assistant_start_failed("Windows could not show the assistant's terminal in this pane.")
+                elif self._view_failures == 1:
+                    self._set_badge("time", "Loading…", "TEXT_DIM")
+                    self._ready_poll_timer.setInterval(100)
+                return
+        if attach:
+            try:
+                # Only acknowledge a successful native fit. WebView2 may apply
+                # the new bounds a little later on its own thread.
+                (directory / "embedded").write_text(json.dumps(size), encoding="utf-8")
+            except OSError as exc:
+                self._assistant_start_failed(f"The terminal view could not start: {exc}")
+                return
+
+        recovered = self._view_failures > 0
+        self._view_failures = 0
+        if self._is_ready and phase in ("page", "loading", "ready") and (phase != self._view_phase or recovered):
             self._view_phase = phase
             if phase == "ready":
                 self._set_badge("connected", "Active", "GREEN")
@@ -506,9 +544,6 @@ class AIPanel(QWidget):
             else:
                 self._set_badge("time", "Loading…", "TEXT_DIM")
                 self._ready_poll_timer.setInterval(100)
-        elif not self._is_ready and self._ready_poll_attempts >= _READY_POLLS_BEFORE_PAGE:
-            # Let the page show its connection failure or its slow-start help.
-            self._reveal_embedded_view()
 
     def _reveal_embedded_view(self) -> Optional[tuple[int, int]]:
         self._is_ready = True
@@ -517,8 +552,8 @@ class AIPanel(QWidget):
         size = self._resize_embedded_ai(show=True)
 
         # Deferred resize passes for smooth layout sync
-        QTimer.singleShot(60, lambda: self._resize_embedded_ai(show=True))
-        QTimer.singleShot(200, lambda: self._resize_embedded_ai(show=True))
+        QTimer.singleShot(60, self, self._resize_embedded_ai)
+        QTimer.singleShot(200, self, self._resize_embedded_ai)
         return size
 
     def _resize_embedded_ai(self, show: Optional[bool] = None) -> Optional[tuple[int, int]]:
@@ -534,25 +569,15 @@ class AIPanel(QWidget):
 
             should_show = self.isVisible() and self._is_ready and show is not False
             flags = win32con.SWP_FRAMECHANGED | win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
-            if should_show:
-                flags |= win32con.SWP_SHOWWINDOW
-            else:
+            if not should_show:
                 flags |= win32con.SWP_HIDEWINDOW
 
             hwnd = int(self._ai_hwnd)
+            # WinForms lays out its docked WebView2 control after the form is
+            # resized. Chromium owns the sizes of its descendant windows.
             win32gui.SetWindowPos(hwnd, 0, 0, 0, w, h, flags)
-
-            def _enum_child(c_hwnd, _):
-                try:
-                    win32gui.SetWindowPos(c_hwnd, 0, 0, 0, w, h, win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE)
-                except Exception:
-                    pass
-                return True
-
-            try:
-                win32gui.EnumChildWindows(hwnd, _enum_child, None)
-            except Exception:
-                pass
+            if should_show and not win32gui.IsWindowVisible(hwnd):
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOWNA)
             return w, h
         except Exception:
             return None
