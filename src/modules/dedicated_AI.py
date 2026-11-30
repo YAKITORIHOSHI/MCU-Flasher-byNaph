@@ -315,57 +315,28 @@ def is_opencode_installed() -> bool:
 active_ai_proc = None
 
 
-def _detect_system_theme() -> str:
-    try:
-        import winreg
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-        )
-        val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
-        winreg.CloseKey(key)
-        return "light" if val == 1 else "default"
-    except Exception:
-        return "default"
-
-
 def _resolve_ai_theme() -> dict:
-    theme = "light"     # Frost White until a theme is chosen.
-    repo_root = Path(__file__).resolve().parent.parent
-    for cfg in (
-        repo_root / "src" / "gui_config.json",
-        repo_root.parent / "src" / "gui_config.json",
-        Path.home() / ".mcu_gui_config.json"
-    ):
-        try:
-            if cfg.exists():
-                data = json.loads(cfg.read_text(encoding="utf-8"))
-                shared = data.get("shared", {})
-                if shared.get("theme_follow_system", False):
-                    theme = _detect_system_theme()
-                    break
-                m = shared.get("theme_mode", "light")
-                if m:
-                    theme = m
-                    break
-        except Exception:
-            pass
+    from main.core.theme import _palette_key, get_theme_mode
 
+    theme = _palette_key(get_theme_mode())
     if theme == "light":
         return {
+            "mode": theme,
             "bg": "#f8f9fa",
             "fg": "#24292f",
             "cursor": "#0969da",
             "selection": "#d0d7de"
         }
-    elif theme in ("solarized_dark", "solarized", "solarize_dark"):
+    if theme == "solarized_dark":
         return {
+            "mode": theme,
             "bg": "#002b36",
             "fg": "#ffffff",
             "cursor": "#39c5bb",
             "selection": "#073642"
         }
     return {
+        "mode": theme,
         "bg": "#0c0d10",
         "fg": "#cccccc",
         "cursor": "#ffffff",
@@ -393,21 +364,46 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             margin: 0; padding: 0;
             box-sizing: border-box;
         }
-        /* Keep shell startup text covered until the CLI paints its interface. */
+        @font-face {
+            font-family: Montserrat;
+            src: url('/assistant-loader-font.ttf') format('truetype');
+            font-weight: 100 900;
+            font-display: swap;
+        }
+        /* Continue the workspace's loading card after the browser takes over. */
         #startup-cover {
             position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 10; box-sizing: border-box;
-            display: flex; flex-direction: column; align-items: center; justify-content: center;
-            gap: 8px; padding: 16px; text-align: center; overflow: auto;
-            background: __THEME_BG__; color: __THEME_FG__;
+            display: flex; padding: 16px; text-align: center; overflow: auto;
+            background: __LOADER_BASE__;
+            background-image: linear-gradient(__LOADER_TINT__, __LOADER_TINT__),
+                              url('/glass/__LOADER_MODE__-frosted.png');
+            background-size: cover;
+            background-position: center;
+            color: __LOADER_TEXT__;
+            border: 1px solid __LOADER_RIM__; border-radius: 10px;
+            box-shadow: 0 0 0 10px __THEME_BG__;
             font-family: 'Montserrat', 'Segoe UI', sans-serif;
         }
-        #startup-cover[hidden], #startup-reveal[hidden], #startup-hint[hidden] { display: none; }
-        #startup-title { font-size: 15px; font-weight: 700; }
-        #startup-status, #startup-hint { font-size: 12px; opacity: .75; max-width: 460px; }
-        #startup-reveal {
-            margin-top: 4px; padding: 5px 12px; border-radius: 5px; cursor: pointer; font: inherit; font-size: 12px;
-            color: __THEME_FG__; background: transparent; border: 1px solid __THEME_FG__;
+        #startup-card {
+            box-sizing: border-box; width: min(460px, 100%); margin: auto;
+            display: grid; justify-items: center; gap: 8px; overflow-wrap: anywhere;
         }
+        #startup-cover[hidden], #startup-reveal[hidden], #startup-hint[hidden] { display: none; }
+        #startup-mark, #startup-trace { color: __LOADER_ACCENT__; }
+        #startup-mark svg { display: block; width: 36px; height: 36px; }
+        #startup-trace { width: min(132px, 100%); height: 16px; }
+        #startup-title { font-size: 15px; font-weight: 700; }
+        #startup-status, #startup-hint { color: __LOADER_DIM__; font-size: 12px; }
+        #startup-hint { font-size: 11px; }
+        #startup-reveal {
+            padding: 5px 12px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 12px;
+            color: inherit; background: __LOADER_TINT__; border: 1px solid __LOADER_RIM__;
+        }
+        #startup-reveal:focus-visible { outline: 2px solid __LOADER_ACCENT__; }
+        @media (max-width: 299px) { #startup-cover { padding-inline: 8px; } }
+        @media (max-height: 189px) { #startup-mark { display: none; } }
+        @media (max-height: 149px) { #startup-cover { padding-block: 6px; } }
+        @media (max-height: 109px) { #startup-trace { display: none; } }
         #fallback-container {
             display: none; width: 100% !important; height: 100% !important; box-sizing: border-box;
             padding: 12px; flex-direction: column; background: __THEME_BG__; color: #00ff66;
@@ -447,11 +443,21 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
     <script src="/terminal_links.js"></script>
 </head>
 <body>
-    <div id="startup-cover" role="status">
-        <div id="startup-title">Starting __AGENT_NAME__</div>
-        <div id="startup-status">Loading your workspace…</div>
-        <div id="startup-hint" hidden>__AGENT_NAME__ is taking longer than usual. Its first run in a project can take a minute.</div>
-        <button id="startup-reveal" type="button" hidden>Show startup output</button>
+    <div id="startup-cover">
+        <div id="startup-card">
+            <span id="startup-mark" aria-hidden="true">__LOADER_MARK__</span>
+            <div id="startup-title">Starting __AGENT_NAME__</div>
+            <svg id="startup-trace" viewBox="0 0 132 16" role="img" aria-label="Startup progress, step 3 of 3">
+                <path d="M6 8h24l4-4h4l4 4h48l4-4h4l4 4h24" fill="none"
+                      stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                <g fill="currentColor" stroke="currentColor">
+                    <circle cx="6" cy="8" r="3.5" /><circle cx="66" cy="8" r="3.5" /><circle cx="126" cy="8" r="3.5" />
+                </g>
+            </svg>
+            <div id="startup-status" role="status">Loading your workspace…</div>
+            <div id="startup-hint" hidden>__AGENT_NAME__ is taking longer than usual. Its first run in a project can take a minute.</div>
+            <button id="startup-reveal" type="button" hidden>Show startup output</button>
+        </div>
     </div>
     <div id="terminal-container" aria-label="Interactive AI Assistant terminal"></div>
     <div id="fallback-container">
@@ -715,20 +721,36 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
 
 
 def get_ai_html(agent_name: str = "OpenCode", inline: bool = False) -> str:
+    from main.core.theme import get_palette
+    from main.qt.theme import css_color, glass_tokens
     from src.modules.runtime_resources import performance_profile
+    from src.modules.svg_icons import svg_source
 
-    t = _resolve_ai_theme()
-    return (
-        HTML_CONTENT_TEMPLATE
-        .replace("__AGENT_NAME__", agent_name)
-        .replace("__AGENT_INLINE__", "true" if inline else "false")
-        .replace("__THEME_BG__", t["bg"])
-        .replace("__THEME_FG__", t["fg"])
-        .replace("__THEME_CURSOR__", t["cursor"])
-        .replace("__THEME_SELECTION__", t["selection"])
-        .replace("__SCROLLBACK__", str(performance_profile().terminal_scrollback))
-        .replace("__FONT_SIZE__", str(_assistant_font_size()))
-    )
+    theme = _resolve_ai_theme()
+    mode = theme["mode"]
+    palette, glass = get_palette(mode), glass_tokens(mode)
+    values = {
+        "__AGENT_NAME__": agent_name,
+        "__AGENT_INLINE__": "true" if inline else "false",
+        "__THEME_BG__": theme["bg"],
+        "__THEME_FG__": theme["fg"],
+        "__THEME_CURSOR__": theme["cursor"],
+        "__THEME_SELECTION__": theme["selection"],
+        "__SCROLLBACK__": str(performance_profile().terminal_scrollback),
+        "__FONT_SIZE__": str(_assistant_font_size()),
+        "__LOADER_MODE__": mode,
+        "__LOADER_BASE__": palette["BG_DARKEST"],
+        "__LOADER_TEXT__": palette["TEXT"],
+        "__LOADER_DIM__": palette["TEXT_DIM"],
+        "__LOADER_ACCENT__": palette["CYAN"],
+        "__LOADER_TINT__": css_color(glass["reading"]),
+        "__LOADER_RIM__": css_color(glass["reading_rim"]),
+        "__LOADER_MARK__": svg_source("ai"),
+    }
+    page = HTML_CONTENT_TEMPLATE
+    for token, value in values.items():
+        page = page.replace(token, value)
+    return page
 
 
 def _assistant_font_size() -> int:
@@ -1109,7 +1131,19 @@ class TerminalServer:
             self.stop()
 
     def run_http_server(self):
+        from main.core.theme import Theme
+
         page = get_ai_html(self.agent_name, bool(self.agent is not None and self.agent.inline))
+        assets = {
+            "/xterm/xterm.css": ("src/assets/xterm/xterm.css", "text/css"),
+            "/xterm/xterm.js": ("src/assets/xterm/xterm.js", "application/javascript"),
+            "/xterm/xterm-addon-fit.js": ("src/assets/xterm/xterm-addon-fit.js", "application/javascript"),
+            "/assistant_readiness.js": ("src/editor/assistant_readiness.js", "application/javascript"),
+            "/terminal_links.js": ("src/editor/terminal_links.js", "application/javascript"),
+            "/assistant-loader-font.ttf": ("src/fonts/Montserrat/Montserrat-VariableFont_wght.ttf", "font/ttf"),
+            **{f"/glass/{mode}-frosted.png": (f"src/assets/glass/{mode}-frosted.png", "image/png")
+               for mode in Theme.PALETTES},
+        }
 
         class Handler(SimpleHTTPRequestHandler):
             def do_GET(self):
@@ -1118,17 +1152,15 @@ class TerminalServer:
                     self.send_header('Content-type', 'text/html')
                     self.end_headers()
                     self.wfile.write(page.encode('utf-8'))
-                elif self.path in ('/xterm/xterm.css', '/xterm/xterm.js', '/xterm/xterm-addon-fit.js',
-                                   '/assistant_readiness.js', '/terminal_links.js'):
-                    folder = 'src/assets/xterm' if self.path.startswith('/xterm/') else 'src/editor'
-                    asset = SCRIPT_DIR / folder / self.path.rsplit('/', 1)[1]
+                elif self.path in assets:
+                    name, content_type = assets[self.path]
                     try:
-                        data = asset.read_bytes()
+                        data = (SCRIPT_DIR / name).read_bytes()
                     except OSError:
                         self.send_error(404)
                         return
                     self.send_response(200)
-                    self.send_header('Content-type', 'text/css' if asset.suffix == '.css' else 'application/javascript')
+                    self.send_header('Content-type', content_type)
                     self.end_headers()
                     self.wfile.write(data)
                 else:

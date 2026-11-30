@@ -134,10 +134,17 @@ def wait_for(predicate, message, timeout=12):
     raise AssertionError(message)
 
 
-def windows_template():
+def windows_page(*, inline=False, mode="light"):
     tree = ast.parse((ROOT / "src/modules/dedicated_AI.py").read_text(encoding="utf-8-sig"))
-    return next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
-                and any(isinstance(target, ast.Name) and target.id == "HTML_CONTENT_TEMPLATE" for target in node.targets))
+    wanted = [node for node in tree.body if
+              (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
+               and target.id == "HTML_CONTENT_TEMPLATE" for target in node.targets))
+              or (isinstance(node, ast.FunctionDef) and node.name in {"get_ai_html", "_resolve_ai_theme"})]
+    # Importing the whole Windows helper would enforce its runtime and touch its live config.
+    namespace = {"_assistant_font_size": lambda: 14}
+    exec(compile(ast.Module(body=wanted, type_ignores=[]), "<assistant-page-fixture>", "exec"), namespace)
+    with patch("main.core.theme.get_theme_mode", return_value=mode):
+        return namespace["get_ai_html"](inline=inline)
 
 
 class PageFixture(unittest.TestCase):
@@ -345,15 +352,12 @@ class OpenCodePageChecks(PageFixture):
 
 
 class WindowsPageChecks(PageFixture):
-    def load_page(self, html=None, *, inline=False, start=True):
-        html = html if html is not None else windows_template()
-        for key, value in (("__THEME_BG__", "#f8f9fa"), ("__THEME_FG__", "#24292f"),
-                           ("__THEME_CURSOR__", "#0969da"), ("__THEME_SELECTION__", "#d0d7de"),
-                           ("__FONT_SIZE__", "14"), ("__SCROLLBACK__", "5000"),
-                           ("__AGENT_INLINE__", str(inline).lower())):
-            html = html.replace(key, value)
+    def load_page(self, html=None, *, inline=False, start=True, mode="light"):
+        html = html if html is not None else windows_page(inline=inline, mode=mode)
         html = html.replace("/xterm/", "../assets/xterm/").replace("/assistant_readiness.js", "assistant_readiness.js")
         html = html.replace("/terminal_links.js", "terminal_links.js")
+        html = html.replace("/glass/", "../assets/glass/")
+        html = html.replace("/assistant-loader-font.ttf", "../fonts/Montserrat/Montserrat-VariableFont_wght.ttf")
         self.load_html(html)
         self.js("fixtureSocket.onopen(); true")
         if start:
@@ -477,7 +481,7 @@ class WindowsPageChecks(PageFixture):
                  "The new interface's generation was not reported")
 
     def test_slow_start_offers_the_output_on_request(self):
-        html = windows_template()
+        html = windows_page()
         self.assertIn("const START_SLOW_MS = 15000;", html)
         self.load_page(html.replace("const START_SLOW_MS = 15000;", "const START_SLOW_MS = 150;"))
         self.assertTrue(self.js("document.getElementById('startup-reveal').hidden"))
@@ -491,22 +495,70 @@ class WindowsPageChecks(PageFixture):
         wait_for(lambda: self.sent("interface_ready"), "Opening startup output must still allow a real ready signal")
 
     def test_without_the_readiness_script_the_page_falls_back_to_visible(self):
-        html = windows_template()
+        html = windows_page()
         self.assertIn('<script src="/assistant_readiness.js"></script>', html)
         self.load_page(html.replace('<script src="/assistant_readiness.js"></script>', ""))
         self.assertFalse(self.covered())
         self.assertFalse(self.sent("client_ready")[0]["readiness"])
 
-    def test_cover_uses_the_theme_and_fills_the_page(self):
+    def test_cover_restores_the_original_art_in_every_theme(self):
+        from PySide6.QtGui import QColor
+        from main.core.theme import get_palette
+        from src.modules.svg_icons import svg_source
+
+        expected_icon = svg_source("ai").split('<path d="', 1)[1].split('"', 1)[0]
+        for mode in ("light", "default", "solarized_dark"):
+            with self.subTest(theme=mode):
+                self.load_page(start=False, mode=mode)
+                data = self.state("""
+                  const cover = document.getElementById('startup-cover');
+                  const rect = cover.getBoundingClientRect();
+                  const style = getComputedStyle(cover);
+                  const mark = document.querySelector('#startup-mark svg');
+                  const trace = document.getElementById('startup-trace');
+                  return {background: style.backgroundColor, frost: style.backgroundImage, rim: style.borderRadius,
+                          width: rect.width - innerWidth, height: rect.height - innerHeight,
+                          top: document.elementFromPoint(innerWidth / 2, 4).closest('#startup-cover') !== null,
+                          title: document.getElementById('startup-title').textContent,
+                          icon: mark.querySelector('path').getAttribute('d'), iconWidth: mark.getBoundingClientRect().width,
+                          traceWidth: trace.getBoundingClientRect().width, pads: trace.querySelectorAll('circle').length,
+                          accent: getComputedStyle(trace).color, accessibleProgress: trace.getAttribute('aria-label')};
+                """)
+                palette = get_palette(mode)
+                self.assertEqual(data["background"], "rgb({}, {}, {})".format(*QColor(palette["BG_DARKEST"]).getRgb()[:3]))
+                self.assertIn(f"/glass/{mode}-frosted.png", data["frost"])
+                self.assertEqual(data["rim"], "10px")
+                self.assertEqual((data["width"], data["height"]), (0, 0))
+                self.assertTrue(data["top"], "The terminal must not paint above the cover")
+                self.assertEqual(data["title"], "Starting OpenCode")
+                self.assertEqual((data["icon"], data["iconWidth"]), (expected_icon, 36))
+                self.assertEqual((data["traceWidth"], data["pads"]), (132, 3))
+                self.assertEqual(data["accessibleProgress"], "Startup progress, step 3 of 3")
+                self.assertEqual(data["accent"], "rgb({}, {}, {})".format(*QColor(palette["CYAN"]).getRgb()[:3]))
+                wait_for(lambda: self.js("Array.from(document.fonts).some(face => face.status === 'loaded')"),
+                         "The loading card did not use its bundled font")
+
+    def test_short_cover_keeps_the_status_and_startup_output_action_reachable(self):
         self.load_page()
+        self.host.resize(170, 105)
+        wait_for(lambda: self.js("innerHeight") <= 109, "The compact browser viewport did not settle")
         data = self.state("""
-          const cover = document.getElementById('startup-cover'), rect = cover.getBoundingClientRect();
-          return {background: getComputedStyle(cover).backgroundColor, width: rect.width - innerWidth,
-                  height: rect.height - innerHeight, top: document.elementFromPoint(innerWidth / 2, 4).closest('#startup-cover') !== null};
+          const cover = document.getElementById('startup-cover');
+          const status = document.getElementById('startup-status').getBoundingClientRect();
+          document.getElementById('startup-hint').hidden = false;
+          const button = document.getElementById('startup-reveal');
+          button.hidden = false;
+          button.scrollIntoView({block: 'end'});
+          const rect = button.getBoundingClientRect();
+          return {mark: document.getElementById('startup-mark').getBoundingClientRect().height,
+                  trace: document.getElementById('startup-trace').getBoundingClientRect().height,
+                  status: status.top >= 0 && status.bottom <= innerHeight,
+                  vertical: cover.scrollHeight > cover.clientHeight,
+                  horizontal: cover.scrollWidth > cover.clientWidth,
+                  action: rect.top >= 0 && rect.bottom <= innerHeight};
         """)
-        self.assertEqual(data["background"], "rgb(248, 249, 250)")
-        self.assertEqual((data["width"], data["height"]), (0, 0))
-        self.assertTrue(data["top"], "The terminal must not paint above the cover")
+        self.assertEqual(data, {"mark": 0, "trace": 0, "status": True, "vertical": True, "horizontal": False,
+                                "action": True})
 
 
 class _Socket:
