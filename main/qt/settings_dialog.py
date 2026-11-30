@@ -862,6 +862,9 @@ class SettingsDialog(GlassDialog):
                     "Bootstrap will delete application-owned offline preparation records and retained offline "
                     "archives. Installed runtimes and toolchains, your projects, settings and AI edit history "
                     "will be kept.\n\nThe app will restart after your sketch files are saved. Continue?")
+            warning = getattr(self.parentWidget(), "project_session_warning", lambda: "")()
+            if warning:
+                message += "\n\n" + warning
             if QMessageBox.question(self, title, message,
                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:

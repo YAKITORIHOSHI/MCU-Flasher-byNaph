@@ -1,6 +1,6 @@
 ---
 name: mcu-flash-project-hygiene
-description: "Maintain hidden AI edit history and its reverts, per-user Windows components with remembered permission prompts, SMB-safe source saves and release packaging, automatic Lite board targets, one shared main/Lite package store, verified duplicate consolidation and read-only resource discovery. Maintain MCU Flasher metadata, protected caches/journals, atomic source saves, sync-lock handling, persistent per-user Ubuntu installation, Ghost Sketch ownership, account ticket deletion, dated source-revision records, package publication, isolated Lite process lifecycles, complete Bootstrap source inventories and public release integrity and Windows installer selection."
+description: "Maintain hidden AI edit history and its reverts, per-user Windows components with remembered permission prompts, SMB-safe source saves and release packaging, automatic Lite board targets, one shared main/Lite package store, verified duplicate consolidation and read-only resource discovery. Maintain MCU Flasher metadata, protected caches/journals, atomic source saves, sync-lock handling, persistent per-user Ubuntu installation, Ghost Sketch ownership, account ticket deletion, dated source-revision records, package publication, isolated Lite process lifecycles, complete Bootstrap source inventories and public release integrity and Windows installer selection. Preserve Ghost Sketch sources through session retirement and share owned Windows terminal drive mappings."
 ---
 
 # MCU Flasher Project Hygiene
@@ -130,6 +130,10 @@ exists; check only directory existence, never backup contents or `.state`.
 Automatic saved-session cleanup is separate from explicit discard. Release only
 the exact marked session when eligible; copy no recovery history into the saved
 project.
+Wait for the old terminal, Assistant and project preparation workers before the
+final acknowledged flush and source copy. Protect the temporary original through
+retirement failures. Delay deletion after discard or in-place switching until
+the sessions using the old project have stopped.
 Never clean another project or unrelated temporary storage. Verify with isolated
 Ghost fixtures, without generating metadata against live projects.
 
@@ -363,8 +367,10 @@ When replacing a named public release asset, build and verify the replacement
 from the exact tested commit first. Preserve the requested release/asset name,
 retain the old asset until the staged upload verifies, and verify the published
 size and SHA-256. Do not clean live state to prepare a ZIP. CMD's local supervisor
-storage is owned per terminal session; cleanup never touches project sources or
-pre-existing/reassigned network drives.
+storage is local and owned by the workspace. Terminal and Assistant CMD users
+lease the same temporary share mapping. After each helper's Job is empty, release
+its lease and verify the recorded drive still points to the original share before
+releasing the last mapping. Preserve existing and reassigned drives.
 Optional component and source refreshes always install; the app has no Skip
 Updates box and ignores a saved `skip_updates`. Only `MCU_FLASH_GUI_SKIP_UPDATES`
 (offline deployments) skips them, checked before optional mutations; required

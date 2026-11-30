@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -223,6 +223,25 @@ finally:
         self.assertIsNotNone(viewer.poll())
         self.assertIsNone(unowned.poll())
         unowned.terminate()
+
+
+class WindowsDownloaderChecks(unittest.TestCase):
+    def test_a_new_workspace_vetoes_the_forced_stop(self):
+        scratch = ROOT / "temp/audit/downloader-shutdown"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            root = Path(directory)
+            process = Mock()
+            process.wait.side_effect = subprocess.TimeoutExpired("fixture manager", 3)
+            with patch.object(download_dialog, "ROOT", root), \
+                    patch.object(download_dialog, "_manager_process", process), \
+                    patch("main.platforms.windows_download_manager.manager_window", return_value=(None, None)), \
+                    patch.object(lifecycle, "other_workspace_open", side_effect=[False, True]), \
+                    patch.object(download_dialog, "start_session_worker", side_effect=lambda name, work: work()):
+                download_dialog.stop_windows_download_manager()
+            process.wait.assert_called_once_with(timeout=3)
+            process.terminate.assert_not_called()
+            self.assertEqual((root / "index_json/.dm_force_exit").read_text(), str(os.getpid()))
 
 
 if __name__ == "__main__":

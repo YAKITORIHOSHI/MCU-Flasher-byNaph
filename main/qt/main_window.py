@@ -1322,8 +1322,34 @@ class MCUMainWindow(QMainWindow):
                 self._editor_panel.open_file(active)
         if hasattr(self, "_ai_panel"):
             self._ai_panel.reset_for_project(path)
-        if hasattr(self, "_terminal_panel") and getattr(self._terminal_panel, "_is_active", False):
+        if hasattr(self, "_terminal_panel"):
             self._terminal_panel.reset_for_project(path)
+
+    def project_session_warning(self):
+        shells = self._terminal_panel.running_session_names()
+        agent = self._ai_panel.running_session_name()
+        sessions = []
+        if shells:
+            names = ", ".join(shells[:6])
+            if len(shells) > 6:
+                names += f" and {len(shells) - 6} more"
+            sessions.append(f"terminal sessions ({names})")
+        if agent:
+            sessions.append(f"the {agent} Assistant session")
+        return f"This will end {' and '.join(sessions)}." if sessions else ""
+
+    def retire_project_sessions(self):
+        """Stop writers in the Ghost folder before taking its final source snapshot."""
+        workers = self._terminal_panel.reset_for_project(str(self._backend.sketch_dir_path))
+        restart, assistant_workers = self._ai_panel.retire_for_project_change()
+        return restart, (*workers, *assistant_workers)
+
+    def retiring_project_sessions(self):
+        return (*self._terminal_panel.retiring_sessions(), *self._ai_panel.retiring_sessions())
+
+    def resume_project_sessions(self, path, restart_assistant):
+        self._terminal_panel.reset_for_project(path)
+        self._ai_panel.resume_project(path, restart_assistant)
 
     def _set_project_window_title(self, name: str) -> None:
         link = getattr(self._backend, "_cloud_project_link", None)
@@ -1451,6 +1477,11 @@ class MCUMainWindow(QMainWindow):
         blocker = transition_blocker(self._backend)
         if blocker or self._is_busy():
             failed(blocker or "Wait for the current operation to finish before restarting.")
+            return
+        ghost = getattr(self, "_ghost_sketch", None)
+        if ghost is not None and ghost.temporary:
+            ghost.request_save(callback=saved, failure_callback=failed, leaving=True,
+                               confirmed_warning=self.project_session_warning())
             return
         self.setEnabled(False)
         try:
@@ -2241,16 +2272,18 @@ class MCUMainWindow(QMainWindow):
         self._save_geometry()
         # Clean up child panels
         self._workspace_tools.shutdown()
+        session_retirements = []
+        sessions_failed = False
         if hasattr(self, "_terminal_panel"):
             try:
-                self._terminal_panel._stop_shell()
+                session_retirements.extend(self._terminal_panel._stop_shell())
             except Exception:
-                pass
+                sessions_failed = True
         if hasattr(self, "_ai_panel"):
             try:
-                self._ai_panel._stop_ai()
+                session_retirements.extend(self._ai_panel.shutdown())
             except Exception:
-                pass
+                sessions_failed = True
         if getattr(self, "_detached_window", None) is not None and self._detached_window.isVisible():
             try:
                 # App is shutting down — drop the floating window without
@@ -2270,8 +2303,8 @@ class MCUMainWindow(QMainWindow):
             except Exception:
                 pass
 
-        if ghost is not None and (ghost.temporary or ghost.needs_recovery):
-            ghost.discard_after_close()
+        if ghost is not None and (ghost.temporary or ghost.needs_recovery) and not sessions_failed:
+            ghost.discard_after_close(session_retirements)
 
         # Signal any sleeping Download Manager process to terminate if this is the last window
         try:
@@ -2282,11 +2315,12 @@ class MCUMainWindow(QMainWindow):
                     from main.core.config import clean_instance_config
                     from src.modules.ubuntu_download_manager import quit_if_last_workspace
                     clean_instance_config()
-                    quit_if_last_workspace(_project_root, os.getpid())
+                    if not quit_if_last_workspace(_project_root, os.getpid()):
+                        from main.qt.download_dialog import stop_starting_posix_download_manager
+                        stop_starting_posix_download_manager()
                 else:
-                    exit_trigger = Path(_project_root) / "index_json" / ".dm_force_exit"
-                    exit_trigger.parent.mkdir(parents=True, exist_ok=True)
-                    exit_trigger.write_text("exit", encoding="utf-8")
+                    from main.qt.download_dialog import stop_windows_download_manager
+                    stop_windows_download_manager()
         except Exception:
             pass
 

@@ -1333,9 +1333,13 @@ class ProjectDialog(GlassDialog):
             ghost.confirm_leave(lambda ready: callback(ready, "", not ready))
             return
 
+        warning = getattr(parent, "project_session_warning", lambda: "")()
         dirty = bool(backend and any(getattr(backend, "modified_files", {}).values()))
         if not dirty:
-            callback(True, "", False)
+            from main.qt.session_confirmation import confirm_session_end
+            ready = not warning or confirm_session_end(
+                self, "Switch project?", warning, "End Sessions and Switch")
+            callback(ready, "", not ready)
             return
 
         prompt = _ProjectPrompt(self)
@@ -1343,9 +1347,8 @@ class ProjectDialog(GlassDialog):
         prompt.setIconPixmap(icon("warning", self._dialog_palette["YELLOW"], size=36).pixmap(36, 36))
         prompt.setWindowTitle("Unsaved Editor Changes")
         prompt.setText("The current project has unsaved editor changes.")
-        prompt.setInformativeText(
-            "Save them before switching, discard them and continue, or cancel this project change."
-        )
+        message = "Save them before switching, discard them and continue, or cancel this project change."
+        prompt.setInformativeText(message + ("\n\n" + warning if warning else ""))
         save = prompt.addButton("Save All", QMessageBox.ButtonRole.AcceptRole)
         save.setAccessibleName("Save all changes and continue")
         discard = prompt.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)

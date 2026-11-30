@@ -39,6 +39,27 @@
     return /^https?:\/\/[^\s]+$/i.test(url);
   }
 
+  function copyToBrowserClipboard(text) {
+    if (!text) return;
+    const fallback = () => {
+      const previous = document.activeElement;
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      try { document.execCommand("copy"); } catch (error) {}
+      area.remove();
+      previous?.focus({ preventScroll: true });
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(fallback);
+    } else {
+      fallback();
+    }
+  }
+
   /*
    * One logical line (a row plus the rows it wraps onto) with the buffer cell
    * of every UTF-16 unit, so wide characters and wrapped URLs map exactly.
@@ -98,7 +119,7 @@
 
   /*
    * host.openLink(url)    open an http(s) URL outside the terminal
-   * host.copyText(text)   place text on the clipboard
+   * host.copyText(text)   optional: override the browser clipboard
    * host.ctrlVPastes      optional: plain Ctrl+V pastes (Windows convention)
    * host.setPrimary(text) optional: X11/Wayland primary selection
    * host.pastePrimary()   optional: paste the primary selection (middle click)
@@ -143,7 +164,7 @@
 
     const copySelection = () => {
       const text = term.getSelection();
-      if (text) host.copyText(text);
+      if (text) (host.copyText || copyToBrowserClipboard)(text);
       return Boolean(text);
     };
 
@@ -213,4 +234,5 @@
     window.terminalSelectAll = () => term.selectAll();
     window.terminalOpenLink = (url) => open(url);
   };
+  window.mcuCopyTerminalText = copyToBrowserClipboard;
 })();

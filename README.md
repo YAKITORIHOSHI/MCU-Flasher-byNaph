@@ -125,6 +125,16 @@ Sketches can stay in writable SMB/network folders. Save, Save All and Auto-Save
 replace complete source files even when the share does not support Unix
 permissions. Failed saves keep the editor buffer available to retry.
 Ghost Sketch can also save into a new or empty folder on a network share.
+If terminal tabs or an Assistant session are running, **Save and Reset Sessions**
+ends them before copying the sources. **Cancel** keeps the sketch and sessions
+open. New terminal tabs open in the saved folder, and a visible Assistant that
+was running starts a fresh session there. Replacing a project in the same window
+or restarting that window also warns about sessions it will end.
+
+**AI Assistant** shows the selected agent's live terminal startup, including
+colors and any animation the agent draws. It starts the agent at the pane's
+size and shares the Project Terminal's scrollback, clipboard shortcuts and
+clickable links.
 
 **Settings** covers the theme, interface size, editor behaviour, compiler
 parallelism and serial options. To auto-save, enable **Auto-Save** and type a

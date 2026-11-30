@@ -23,18 +23,8 @@
     #assistant { box-sizing: border-box; background: var(--reading); border: 1px solid var(--reading-rim); border-radius: 10px; }
     /* FitAddon subtracts xterm padding; padding on its parent is grid space. */
     #assistant .xterm { height: 100%; padding: 8px; box-sizing: border-box; }
-    .xterm, .xterm-viewport, .xterm-screen {
-      overflow-y: hidden !important;
-      width: 100% !important;
-    }
-    #assistant .xterm-viewport {
-      scrollbar-width: none;
-    }
-    ::-webkit-scrollbar {
-      display: none !important;
-      width: 0px !important;
-      height: 0px !important;
-    }
+    #assistant .xterm-viewport { scrollbar-width: none; }
+    #assistant .xterm-viewport::-webkit-scrollbar { display: none; width: 0; height: 0; }
     #error { padding: 16px; color: var(--terminal-fg); font: 14px sans-serif; }
   </style>
   <script src="../assets/xterm/xterm.js"></script>
@@ -42,6 +32,7 @@
   <script src="qwebchannel.js"></script>
   <script src="glass_page.js"></script>
   <script src="assistant_readiness.js"></script>
+  <script src="terminal_links.js"></script>
 </head>
 <body>
   <div id="assistant" aria-label="Dedicated AI Assistant"></div>
@@ -56,50 +47,75 @@
         theme: {background: 'rgba(35, 51, 69, 0)', foreground: '#e3edf6', cursor: '#80d9ce'}});
       const fit = new FitAddon.FitAddon();
       term.loadAddon(fit);
-      term.open(document.getElementById('assistant'));
+      const host = document.getElementById('assistant');
+      term.open(host);
       const viewport = term.element.querySelector('.xterm-viewport');
       if (term._core?.viewport && viewport) {
-        term._core.viewport.scrollBarWidth = 0;
+        term._core.viewport.scrollBarWidth = Math.max(0, viewport.offsetWidth - viewport.clientWidth);
       }
       let bridge = null, generation = 0, lastSize = '', fitPending = false;
+      let configured = false, started = false;
+      let parsedGeneration = null, startupPresented = false;
       const inline = new URLSearchParams(location.search).get('inline') === '1';
       const readiness = AssistantReadiness.create(term, reason => {
         if (bridge) bridge.report_interface_ready(generation, reason);
       }, undefined, {inline});
+      term.onRender(() => {
+        if (startupPresented || parsedGeneration !== generation || !AssistantReadiness.hasStartupFrame(term, inline)) return;
+        startupPresented = true;
+        bridge.report_startup_painted?.(generation);
+      });
       window.focusOpenCode = () => term.focus();
       window.fitOpenCode = () => {
-        const host = document.getElementById('assistant');
         if (host.offsetWidth < 50 || host.offsetHeight < 50) return;
         fit.fit();
         const size = term.rows + 'x' + term.cols;
         if (bridge && size !== lastSize) { lastSize = size; bridge.resize(term.rows, term.cols); }
+        if (bridge && configured && !started) {
+          started = true;
+          bridge.start();
+        }
       };
       window.configureOpenCode = (theme, size, scrollback = 5000) => {
         term.options.theme = theme; term.options.fontSize = size; term.options.scrollback = scrollback;
         document.documentElement.style.setProperty('--terminal-fg', theme.foreground);
+        configured = true;
         window.fitOpenCode();
       };
       new QWebChannel(qt.webChannelTransport, channel => {
         bridge = channel.objects.assistantBridge;
+        if (bridge.copyText) {
+          window.mcuEnhanceTerminal?.(term, {
+            openLink: url => bridge.openLink(url),
+            copyText: text => bridge.copyText(text),
+            setPrimary: text => bridge.setPrimarySelection(text),
+            pastePrimary: () => bridge.primarySelection(text => { if (text) term.paste(text); }),
+          });
+        }
         bridge.reset_view.connect(epoch => {
-          generation = epoch; term.reset(); lastSize = ''; readiness.reset(); window.fitOpenCode();
+          generation = epoch;
+          parsedGeneration = null;
+          startupPresented = false;
+          term.reset(); lastSize = ''; readiness.reset(); window.fitOpenCode();
         });
         bridge.output.connect((epoch, data) => {
           if (epoch !== generation) return;
           term.write(data, () => {
             bridge.consumed(epoch, data.length);
-            if (epoch === generation) readiness.observe();
+            if (epoch === generation) {
+              parsedGeneration = epoch;
+              readiness.observe();
+            }
           });
         });
         term.onData(data => bridge.write(generation, data));
         window.fitOpenCode();
-        bridge.start();
       });
       new ResizeObserver(() => {
         if (fitPending) return;
         fitPending = true;
         requestAnimationFrame(() => { fitPending = false; window.fitOpenCode(); });
-      }).observe(document.getElementById('assistant'));
+      }).observe(host);
     })();
   </script>
 </body>

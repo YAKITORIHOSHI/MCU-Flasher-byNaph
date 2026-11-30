@@ -722,7 +722,8 @@ class PrimaryToolbar(QToolBar):
         from main.core.runtime_recovery import bootstrap_can_repair
 
         parent = self.window()
-        restart = getattr(self._workspace(), "restart_for_runtime_repair", None)
+        workspace = self._workspace()
+        restart = getattr(workspace, "restart_for_runtime_repair", None)
         repairable = bootstrap_can_repair(error) and callable(restart)
         box = QMessageBox(parent)
         box.setWindowTitle("Developer access unavailable")
@@ -737,12 +738,17 @@ class PrimaryToolbar(QToolBar):
                                "#141414",
                                size=48).pixmap(QSize(48, 48)))
         box.setText("The Developer Access window could not be opened.")
-        box.setInformativeText(
+        message = (
             "A required runtime component could not load. Repair and restart saves your sketch, "
             "then runs Bootstrap to repair dependencies."
             if repairable else
             "Retry after updating the application. Bootstrap cannot repair this application error."
         )
+        if repairable:
+            warning = getattr(workspace, "project_session_warning", lambda: "")()
+            if warning:
+                message += "\n\n" + warning
+        box.setInformativeText(message)
         box.setDetailedText(str(error))
         box.setStandardButtons(QMessageBox.StandardButton.Close)
         retry = box.addButton("Retry", QMessageBox.ButtonRole.ActionRole)
@@ -2182,10 +2188,14 @@ class ControlsBar(QWidget):
                                     "Save this Ghost Sketch to a folder first; the new interface size applies "
                                     "to every window opened after that.")
             return
+        message = ("The interface size takes effect when a window starts. Save your sketch and "
+                   "reopen this window at the new size now?\n\nOther open project windows change "
+                   "size the next time they open.")
+        warning = getattr(window, "project_session_warning", lambda: "")()
+        if warning:
+            message += "\n\n" + warning
         box = QMessageBox(QMessageBox.Icon.Question, "Apply the new interface size?",
-                          "The interface size takes effect when a window starts. Save your sketch and "
-                          "reopen this window at the new size now?\n\nOther open project windows change "
-                          "size the next time they open.", QMessageBox.StandardButton.NoButton, window)
+                          message, QMessageBox.StandardButton.NoButton, window)
         restart = box.addButton("Restart now", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(restart)

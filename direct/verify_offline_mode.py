@@ -484,7 +484,8 @@ class RestartChecks(unittest.TestCase):
 
     def test_host_restart_helper_waits_for_parent_before_bootstrap_and_preserves_project(self):
         import psutil
-        for host in ("win32", "linux"):
+        for host, script in (("win32", "direct/windows/run.vbs"), ("linux", "direct/ubuntu/run.sh"),
+                             ("darwin", "direct/macos/run.sh")):
             helper = self.helper()
             helper.sys = SimpleNamespace(platform=host)
             events = []
@@ -498,7 +499,7 @@ class RestartChecks(unittest.TestCase):
             command = launch.call_args.args[0]
             self.assertIn("--repair", command)
             self.assertEqual(command[-2:], ["--project", str(self.root / "Sketch With Spaces")])
-            self.assertTrue(command[1].endswith("run.vbs" if host == "win32" else "run.sh"))
+            self.assertEqual(Path(command[1]), self.root / script)
             if host == "win32":
                 self.assertTrue(command[0].endswith("wscript.exe"))
                 self.assertEqual(launch.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
@@ -507,6 +508,20 @@ class RestartChecks(unittest.TestCase):
                 self.assertTrue(launch.call_args.kwargs["start_new_session"])
             for key in ("MCU_FLASHER_WORKSPACE_RUNTIME", "MCU_FLASHER_OFFLINE_RUNTIME", "PIP_NO_INDEX"):
                 self.assertNotIn(key, launch.call_args.kwargs["env"])
+
+    def test_restart_from_ghost_waits_for_permanent_save_and_reopens_that_path(self):
+        self.window.project_session_warning = lambda: "This will end Bash."
+        ghost = SimpleNamespace(temporary=True, request_save=Mock())
+        self.window._ghost_sketch = ghost
+        self.request()
+        self.launch.assert_not_called()
+        self.window._editor_panel.trigger_save_all.assert_not_called()
+        save = ghost.request_save.call_args.kwargs
+        self.assertTrue(save["leaving"])
+        self.assertEqual(save["confirmed_warning"], "This will end Bash.")
+        self.window._backend.sketch_dir_path = self.root / "Saved Ghost"
+        save["callback"]()
+        self.assertEqual(self.launch.call_args.args[0][-2:], ["--project", str(self.root / "Saved Ghost")])
 
     def test_interface_size_restart_reopens_this_project_without_repair_despite_other_windows(self):
         self.blocker.return_value = "Close the other MCU Flasher project windows before changing offline mode."

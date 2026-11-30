@@ -34,6 +34,12 @@
     return cells;
   }
 
+  function hasStartupFrame(term, inline) {
+    // Inline TUIs such as Claude use the normal screen with bracketed paste.
+    const interactive = hasTakenOver(term) || (inline && term.modes?.bracketedPasteMode);
+    return interactive && paintedCells(term) >= MINIMUM_CELLS;
+  }
+
   const realClock = {
     now: () => Date.now(),
     setTimeout: (callback, delay) => setTimeout(callback, delay),
@@ -121,5 +127,5 @@
     };
   }
 
-  root.AssistantReadiness = {create, hasTakenOver, paintedCells};
+  root.AssistantReadiness = {create, hasTakenOver, paintedCells, hasStartupFrame};
 })(this);

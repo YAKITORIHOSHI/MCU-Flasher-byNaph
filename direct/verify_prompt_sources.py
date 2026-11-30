@@ -94,7 +94,7 @@ class PromptSourceChecks(unittest.TestCase):
                      PtyProcess=SimpleNamespace(spawn=Mock(return_value=pty)))
         exec(compile(ast.Module(body=[cls], type_ignores=[]), "<dedicated-server-fixture>", "exec"), scope)
         server = scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode")
-        socket = FixtureSocket(dict(type="input", data=INPUT))
+        socket = FixtureSocket(dict(type="client_ready", readiness=True), dict(type="input", data=INPUT))
         with patch.object(threading, "Thread"):
             asyncio.run(server.ws_handler(socket))
         self.assertEqual(pty.write.call_args_list[-1].args, (INPUT,))
@@ -155,8 +155,8 @@ class PromptSourceChecks(unittest.TestCase):
                     if (self.cache / "ai_prompt.json").exists():
                         sessions.append(self.payload()["session"])
 
-        socket = Recorder(dict(type="input", data="Blink the LED\r"), dict(type="input", data="Faster please\r"),
-                          dict(type="input", data="Print the state\r"))
+        socket = Recorder(dict(type="client_ready", readiness=True), dict(type="input", data="Blink the LED\r"),
+                          dict(type="input", data="Faster please\r"), dict(type="input", data="Print the state\r"))
         with patch.object(threading, "Thread"), \
                 patch("src.modules.ai_prompt_context.run_identity", side_effect=lambda pid: next(runs)) as probe:
             asyncio.run(server.ws_handler(socket))
@@ -164,7 +164,8 @@ class PromptSourceChecks(unittest.TestCase):
         self.assertEqual(len(sessions), 3)
         self.assertEqual(sessions[0], sessions[1], "One run keeps its session")
         self.assertNotEqual(sessions[1], sessions[2], "The next run is another session")
-        socket = Recorder(dict(type="input", data="/exit\r"))
+        server = scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode")
+        socket = FixtureSocket(dict(type="client_ready", readiness=True), dict(type="input", data="/exit\r"))
         before = self.payload()["session"]
         with patch.object(threading, "Thread"), patch("src.modules.ai_prompt_context.run_identity", return_value=None):
             asyncio.run(server.ws_handler(socket))

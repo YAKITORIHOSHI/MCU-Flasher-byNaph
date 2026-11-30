@@ -67,33 +67,42 @@ class PromptObserver:
             self._pending.clear()
             self._bytes = 0
             self._condition.notify_all()
+            return self._worker
 
 
 def close_pty_tree(process):
     """Close an owned PTY and its checked descendants, outside the GUI thread."""
+    import psutil
+
     children = []
     try:
-        import psutil
         # A live owned PTY handle has not reaped its original child yet, so
         # that child's PID cannot be reused while identities are captured.
         if process.isalive():
-            leader = psutil.Process(process.pid)
-            children = leader.children(recursive=True)
-            for child in reversed(children):
-                try:
-                    child.terminate()  # psutil checks the process creation identity.
-                except psutil.Error:
-                    pass
-            _, alive = psutil.wait_procs(children, timeout=.3)
-            for child in alive:
-                try:
-                    child.kill()
-                except psutil.Error:
-                    pass
-    except Exception:
-        pass
+            try:
+                children = psutil.Process(process.pid).children(recursive=True)
+            except psutil.NoSuchProcess:
+                pass
     finally:
         try:
             process.close(force=True)
         except (OSError, EOFError):
+            if process.isalive():
+                raise
+    # Verify tools captured before HUP, including ones reparented as their
+    # immediate parent exited on macOS.
+    for child in reversed(children):
+        try:
+            if child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
+                child.kill()
+        except psutil.NoSuchProcess:
             pass
+    _, alive = psutil.wait_procs(children, timeout=.4)
+    for child in alive:
+        try:
+            if child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
+                raise TimeoutError("A terminal tool is still running.")
+        except psutil.NoSuchProcess:
+            pass
+    if process.isalive():
+        raise TimeoutError("The terminal supervisor is still running.")

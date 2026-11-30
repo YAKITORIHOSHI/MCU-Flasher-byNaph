@@ -20,6 +20,7 @@ from main.core.theme import get_palette
 from main.qt.glass import PageBackdrop, page_surface
 from main.qt.icons import ClosableTerminalTabs, terminal_tab_rules
 from main.platforms.ubuntu_pty import PromptObserver, close_pty_tree
+from main.platforms.session_retirement import pending_retirements, start_session_worker
 from src.modules.runtime_resources import performance_profile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,7 +40,40 @@ def _web_link(url) -> str:
     return parsed.toString()
 
 
-class PtySession(QObject):
+class TerminalInteractionBridge(QObject):
+    """Clipboard and desktop links for the POSIX xterm views."""
+
+    @Slot(str)
+    def openLink(self, url):
+        link = _web_link(url)
+        if link:
+            QDesktopServices.openUrl(QUrl(link))
+
+    @staticmethod
+    def _clipboard():
+        from PySide6.QtWidgets import QApplication
+        return QApplication.clipboard()
+
+    @Slot(str)
+    def copyText(self, text):
+        if text and len(text) <= _CLIPBOARD_LIMIT:
+            self._clipboard().setText(text)
+
+    @Slot(str)
+    def setPrimarySelection(self, text):
+        clipboard = self._clipboard()
+        if text and len(text) <= _CLIPBOARD_LIMIT and clipboard.supportsSelection():
+            clipboard.setText(text, QClipboard.Mode.Selection)
+
+    @Slot(result=str)
+    def primarySelection(self):
+        clipboard = self._clipboard()
+        mode = QClipboard.Mode.Selection if clipboard.supportsSelection() else QClipboard.Mode.Clipboard
+        text = clipboard.text(mode)
+        return text if len(text) <= _CLIPBOARD_LIMIT else ""
+
+
+class PtySession(TerminalInteractionBridge):
     output = Signal(str)
     ended = Signal(str)
     # The shell (or its program) ended after a successful start.
@@ -68,6 +102,7 @@ class PtySession(QObject):
         self._fallback_polling = False
         self._draining = False
         self._closed = False
+        self._retirement = None
         self._prompt_observer = None
         self.assistant_active = None
         self.prompt_source = "cli"
@@ -303,51 +338,29 @@ class PtySession(QObject):
         self.ended.emit(message)
         self.exited.emit()
 
-    @Slot(str)
-    def openLink(self, url):
-        link = _web_link(url)
-        if link:
-            QDesktopServices.openUrl(QUrl(link))
-
-    @staticmethod
-    def _clipboard():
-        from PySide6.QtWidgets import QApplication
-        return QApplication.clipboard()
-
-    @Slot(str)
-    def copyText(self, text):
-        if text and len(text) <= _CLIPBOARD_LIMIT:
-            self._clipboard().setText(text)
-
-    @Slot(str)
-    def setPrimarySelection(self, text):
-        clipboard = self._clipboard()
-        if text and len(text) <= _CLIPBOARD_LIMIT and clipboard.supportsSelection():
-            clipboard.setText(text, QClipboard.Mode.Selection)
-
-    @Slot(result=str)
-    def primarySelection(self):
-        clipboard = self._clipboard()
-        mode = QClipboard.Mode.Selection if clipboard.supportsSelection() else QClipboard.Mode.Clipboard
-        text = clipboard.text(mode)
-        return text if len(text) <= _CLIPBOARD_LIMIT else ""
-
     def close(self):
         if self._closed:
-            return
+            return self._retirement
         self._closed = True
         self.timer.stop()
         self._remove_notifiers()
         self._input_chunks.clear()
         self._input_bytes = self._input_offset = 0
-        if self._prompt_observer:
-            self._prompt_observer.close()
+        observer = self._prompt_observer.close() if self._prompt_observer else None
         if self.process:
             process, self.process = self.process, None
-            import threading
+
+            def close_tree():
+                close_pty_tree(process)
+                if observer is not None and observer.is_alive():
+                    observer.join(timeout=2.0)
+                    if observer.is_alive():
+                        raise TimeoutError("Terminal activity is still being saved.")
+
             # Python waits for this bounded cleanup on exit; a daemon could
             # disappear before killing an assistant's still-running tools.
-            threading.Thread(target=close_pty_tree, args=(process,), name="MCU_ClosePtyTree", daemon=False).start()
+            self._retirement = start_session_worker("MCU_ClosePtyTree", close_tree)
+        return self._retirement
 
 
 class PosixTerminalPanel(QWidget):
@@ -362,6 +375,7 @@ class PosixTerminalPanel(QWidget):
         from main.core.config import get_monitor_font_size
         self._font_size = get_monitor_font_size()
         self._sessions = {}
+        self._retiring = []
         self._project_dir = ""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -526,7 +540,10 @@ class PosixTerminalPanel(QWidget):
         if view is None:
             return
         if view in self._sessions:
-            self._sessions.pop(view)[0].close()
+            self._retiring = pending_retirements(self._retiring)
+            retirement = self._sessions.pop(view)[0].close()
+            if retirement is not None:
+                self._retiring.append(retirement)
         self._tabs.removeTab(index)
         self._update_session_state()
         view.deleteLater()
@@ -568,14 +585,24 @@ class PosixTerminalPanel(QWidget):
             bus.font_size_changed.connect(self.set_font_size)
 
     def reset_for_project(self, path):
-        self._stop_shell()
+        retiring = self._stop_shell()
         self._project_dir = path
         if self.isVisible():
             self._on_tab_revealed()
+        return retiring
+
+    def running_session_names(self):
+        return [self._tabs.tabText(index) for index in range(self._tabs.count())
+                if not self._sessions[self._tabs.widget(index)][0]._closed]
+
+    def retiring_sessions(self):
+        self._retiring = pending_retirements(self._retiring)
+        return tuple(self._retiring)
 
     def _stop_shell(self):
         while self._tabs.count():
             self._close_tab(0)
+        return self.retiring_sessions()
 
     def closeEvent(self, event):
         self._stop_shell()

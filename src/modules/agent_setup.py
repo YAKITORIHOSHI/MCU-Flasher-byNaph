@@ -79,23 +79,20 @@ def fetch_script(url: str, *, cancelled=lambda: False, opener=None) -> bytes:
 
 
 def _end_tree(process):
-    """End the installer and everything it started; its handle still owns the process ID."""
+    """End a POSIX installer's process group while its handle owns the leader."""
+    import signal
+
     if process.poll() is not None:
         return
-    if sys.platform == "win32":
-        from src.modules.opencode_npm import _end_process_tree
-        _end_process_tree(process)
-    else:
-        import signal
-        for sign, patience in ((signal.SIGTERM, 3), (signal.SIGKILL, 3)):
-            try:
-                os.killpg(process.pid, sign)
-                process.wait(patience)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-            except (OSError, ProcessLookupError):
-                break
+    for sign in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sign)
+            process.wait(3)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError:
+            break
     try:
         process.wait(5)
     except subprocess.TimeoutExpired:
@@ -104,10 +101,16 @@ def _end_tree(process):
 
 def run_streamed(command, *, env, cwd, on_line, cancelled, timeout=INSTALL_SECONDS) -> tuple[int, list[str]]:
     """Run one tool, pass on its lines as they come, and end its whole tree when stopped."""
-    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}
+    _check(cancelled)
+    options = dict(cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
+    job = None
     try:
-        process = subprocess.Popen(list(command), cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1, **options)
+        if sys.platform == "win32":
+            from src.modules.windows_tool_session import spawn_windows_job
+            process, job = spawn_windows_job(list(command), creationflags=subprocess.CREATE_NO_WINDOW, **options)
+        else:
+            process = subprocess.Popen(list(command), start_new_session=True, **options)
     except OSError as exc:
         raise AgentSetupError(f"{Path(command[0]).name} could not start: {exc}") from exc
     lines, tail = queue.Queue(maxsize=2000), deque(maxlen=12)
@@ -146,7 +149,15 @@ def run_streamed(command, *, env, cwd, on_line, cancelled, timeout=INSTALL_SECON
             time.sleep(.1)
         return process.returncode, list(tail)
     finally:
-        _end_tree(process)
+        if job is None:
+            _end_tree(process)
+        else:
+            try:
+                if job.active_count():
+                    job.stop()
+                process.wait(timeout=2)
+            finally:
+                job.close()
 
 
 def _environment(agent_id, extra=(), *, installer=False):

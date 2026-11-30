@@ -393,7 +393,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             margin: 0; padding: 0;
             box-sizing: border-box;
         }
-        /* Covers the assistant's startup, including what cmd.exe prints, until its interface paints. */
+        /* Keep shell startup text covered until the CLI paints its interface. */
         #startup-cover {
             position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 10; box-sizing: border-box;
             display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -425,28 +425,26 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         .xterm {
             padding: 2px 4px !important;
             height: 100% !important;
-            width: 100% !important;
             box-sizing: border-box;
         }
-        .xterm, .xterm-viewport, .xterm-screen {
+        .xterm-viewport, .xterm-screen {
             background-color: __THEME_BG__ !important;
-            overflow-y: hidden !important;
-            width: 100% !important;
         }
-        ::-webkit-scrollbar {
-            display: none !important;
-            width: 0px !important;
-            height: 0px !important;
+        #terminal-container .xterm-viewport {
+            overflow-y: auto !important;
+            scrollbar-width: none;
         }
-        #fallback-output::-webkit-scrollbar {
-            display: block !important;
-            width: 8px !important;
+        #terminal-container .xterm-viewport::-webkit-scrollbar {
+            display: none;
+            width: 0;
+            height: 0;
         }
     </style>
     <link rel="stylesheet" href="/xterm/xterm.css" />
     <script src="/xterm/xterm.js" onerror="window.xtermErr=true"></script>
     <script src="/xterm/xterm-addon-fit.js" onerror="window.xtermErr=true"></script>
     <script src="/assistant_readiness.js"></script>
+    <script src="/terminal_links.js"></script>
 </head>
 <body>
     <div id="startup-cover" role="status">
@@ -455,7 +453,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         <div id="startup-hint" hidden>__AGENT_NAME__ is taking longer than usual. Its first run in a project can take a minute.</div>
         <button id="startup-reveal" type="button" hidden>Show startup output</button>
     </div>
-    <div id="terminal-container"></div>
+    <div id="terminal-container" aria-label="Interactive AI Assistant terminal"></div>
     <div id="fallback-container">
         <div id="fallback-output">MCU Flash GUI — __AGENT_NAME__ AI Terminal\n---------------------------------------\nConnecting to PTY Session...\n</div>
         <div id="fallback-input-row">
@@ -465,7 +463,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
     </div>
     <script>
         let term = null;
-        let useFallback = false;
+        let fitAddon = null;
         const container = document.getElementById('terminal-container');
         const fallbackContainer = document.getElementById('fallback-container');
         const fallbackOutput = document.getElementById('fallback-output');
@@ -487,7 +485,6 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         }
 
         function enableFallback() {
-            useFallback = true;
             container.style.display = 'none';
             fallbackContainer.style.display = 'flex';
             if (document.hasFocus()) fallbackInput.focus();
@@ -502,6 +499,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                     cursorStyle: 'block',
                     fontSize: __FONT_SIZE__,
                     fontFamily: 'Consolas, "Courier New", monospace',
+                    scrollback: __SCROLLBACK__,
                     minimumContrastRatio: 4.5,
                     overviewRulerWidth: 0,
                     theme: {
@@ -511,7 +509,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                         selectionBackground: '__THEME_SELECTION__'
                     }
                 });
-                const fitAddon = new FitAddon.FitAddon();
+                fitAddon = new FitAddon.FitAddon();
                 term.loadAddon(fitAddon);
                 term.open(container);
                 // A hidden scrollbar measures zero; xterm otherwise reserves
@@ -520,10 +518,10 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                 if (term._core?.viewport && viewport) {
                     term._core.viewport.scrollBarWidth = Math.max(0, viewport.offsetWidth - viewport.clientWidth);
                 }
-                window.fitAddon = fitAddon;
-                setTimeout(() => { fitAddon.fit(); }, 100);
             } catch (e) {
                 console.warn('xterm.js failed to initialize, enabling fallback:', e);
+                term = null;
+                fitAddon = null;
                 enableFallback();
             }
         }
@@ -533,8 +531,11 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         const startupHint = document.getElementById('startup-hint');
         const startupReveal = document.getElementById('startup-reveal');
         const START_SLOW_MS = 15000;
+        const inline = '__AGENT_INLINE__' === 'true';
         let startupTimer = null;
         let readiness = null;
+        let parsedOutput = false;
+        let generation = 0;
 
         function coverStartup(status) {
             startupStatus.textContent = status;
@@ -544,22 +545,31 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             startupTimer = setTimeout(() => { startupHint.hidden = startupReveal.hidden = false; }, START_SLOW_MS);
         }
 
-        function liftStartupCover(reason) {
+        function showTerminal() {
             clearTimeout(startupTimer);
             startupCover.hidden = true;
+        }
+
+        function liftStartupCover(reason) {
+            showTerminal();
             if (term && document.hasFocus()) term.focus();
-            if (socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ type: 'interface_ready', reason: reason }));
-            }
+            send({ type: 'interface_ready', reason, generation });
         }
 
         if (term && window.AssistantReadiness) {
-            readiness = AssistantReadiness.create(term, liftStartupCover, undefined, {inline: '__AGENT_INLINE__' === 'true'});
+            readiness = AssistantReadiness.create(term, liftStartupCover, undefined, {inline});
             coverStartup(startupStatus.textContent);
             startupReveal.addEventListener('click', () => liftStartupCover('user'));
+            term.onRender(() => {
+                if (!startupCover.hidden && parsedOutput && AssistantReadiness.hasStartupFrame(term, inline)) {
+                    showTerminal();
+                }
+            });
             // The host announces /exit here: the next session needs the same cover,
             // and what is on screen now belongs to the session that is ending.
             term.parser.registerOscHandler(7337, () => {
+                generation++;
+                parsedOutput = false;
                 term.reset();
                 readiness.reset();
                 coverStartup('Starting a fresh __AGENT_NAME__ session…');
@@ -573,87 +583,112 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         const wsPort = parseInt(window.location.port || "80") + 1;
         const wsUrl = `ws://${window.location.hostname}:${wsPort}/ws`;
         const socket = new WebSocket(wsUrl);
+        let startRequested = false;
+        let started = false;
+        let expectedViewport = null;
+        let lastSize = '';
+        let fitPending = false;
 
-        socket.onopen = () => {
-            if (term && window.fitAddon) {
-                window.fitAddon.fit();
-                sendResize();
+        function send(message) {
+            if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+        }
+
+        socket.onopen = () => send({ type: 'page_ready' });
+
+        function fitTerminal() {
+            if (!fitAddon || container.offsetWidth < 50 || container.offsetHeight < 50) return;
+            fitAddon.fit();
+        }
+
+        function startTerminal() {
+            if (started || socket.readyState !== WebSocket.OPEN) return;
+            fitTerminal();
+            const cols = term?.cols || 120;
+            const rows = term?.rows || 30;
+            lastSize = `${cols}x${rows}`;
+            started = true;
+            send({ type: 'client_ready', readiness: Boolean(readiness), ack: true, cols, rows });
+        }
+
+        function startWhenViewportFits() {
+            if (!startRequested || started) return;
+            const [width, height] = expectedViewport;
+            const scale = window.devicePixelRatio || 1;
+            if (!term || !width || !height ||
+                (Math.abs(innerWidth * scale - width) <= 3 && Math.abs(innerHeight * scale - height) <= 3)) {
+                startTerminal();
             }
-            // Tell the Python host that WebView2, xterm, and the WebSocket are
-            // alive. This is more reliable than inferring readiness solely from
-            // OpenCode's output timing, which may finish before the old watcher
-            // arms on fast machines.
-            try {
-                socket.send(JSON.stringify({ type: 'client_ready', readiness: Boolean(readiness) }));
-            } catch (e) {}
-        };
+        }
 
         function stripAnsi(str) {
             return str.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
         }
 
         socket.onmessage = (event) => {
+            if (!startRequested) {
+                const command = JSON.parse(event.data);
+                if (command.type !== 'start') return;
+                expectedViewport = command.viewport;
+                startRequested = true;
+                // Fit after WebView2 receives the native resize. Hidden panes and
+                // mixed-DPI transitions can delay it or report a different scale.
+                requestAnimationFrame(startWhenViewportFits);
+                setTimeout(startTerminal, 400);
+                return;
+            }
             if (term) {
-                term.write(event.data, () => { if (readiness) readiness.observe(); });
+                term.write(event.data, () => {
+                    parsedOutput = true;
+                    readiness?.observe();
+                    send({ type: 'ack', chars: event.data.length });
+                });
             } else {
                 appendFallbackOutput(event.data);
+                send({ type: 'ack', chars: event.data.length });
             }
         };
 
         socket.onclose = () => {
+            showTerminal();
             const msg = '\r\n[Terminal session closed]\r\n';
             if (term) term.write(msg);
             else appendFallbackOutput(msg);
         };
 
         if (term) {
-            term.onData((data) => {
-                if (socket.readyState === WebSocket.OPEN) {
-                    socket.send(JSON.stringify({ type: 'input', data: data }));
-                }
+            term.onData(data => { if (started) send({ type: 'input', data }); });
+            window.mcuEnhanceTerminal?.(term, {
+                ctrlVPastes: true,
+                openLink: url => send({ type: 'open_link', url }),
             });
         }
 
         fallbackInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
                 const val = fallbackInput.value + '\r\n';
-                if (socket.readyState === WebSocket.OPEN) {
-                    socket.send(JSON.stringify({ type: 'input', data: val }));
-                }
+                if (started) send({ type: 'input', data: val });
                 fallbackInput.value = '';
             }
         });
 
-        function sendResize() {
-            if (term && socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({
-                    type: 'resize',
-                    cols: term.cols,
-                    rows: term.rows
-                }));
-            }
-        }
-
-        function triggerFit() {
-            if (term && window.fitAddon) {
-                try {
-                    window.fitAddon.fit();
-                    sendResize();
-                } catch (e) {}
-            }
-        }
-
-        window.addEventListener('resize', triggerFit);
-        document.addEventListener('DOMContentLoaded', triggerFit);
-
-        if (typeof ResizeObserver !== 'undefined' && container) {
-            const ro = new ResizeObserver(() => {
-                triggerFit();
+        function scheduleFit() {
+            if (fitPending || !term) return;
+            fitPending = true;
+            requestAnimationFrame(() => {
+                fitPending = false;
+                fitTerminal();
+                startWhenViewportFits();
+                const size = `${term.cols}x${term.rows}`;
+                if (!started || size === lastSize) return;
+                lastSize = size;
+                send({ type: 'resize', cols: term.cols, rows: term.rows });
             });
-            ro.observe(container);
         }
 
-        [50, 150, 350, 700, 1200, 2000].forEach(ms => setTimeout(triggerFit, ms));
+        window.addEventListener('resize', scheduleFit);
+        if (typeof ResizeObserver !== 'undefined') {
+            new ResizeObserver(scheduleFit).observe(container);
+        }
     </script>
 </body>
 </html>
@@ -661,6 +696,8 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
 
 
 def get_ai_html(agent_name: str = "OpenCode", inline: bool = False) -> str:
+    from src.modules.runtime_resources import performance_profile
+
     t = _resolve_ai_theme()
     return (
         HTML_CONTENT_TEMPLATE
@@ -670,21 +707,16 @@ def get_ai_html(agent_name: str = "OpenCode", inline: bool = False) -> str:
         .replace("__THEME_FG__", t["fg"])
         .replace("__THEME_CURSOR__", t["cursor"])
         .replace("__THEME_SELECTION__", t["selection"])
+        .replace("__SCROLLBACK__", str(performance_profile().terminal_scrollback))
         .replace("__FONT_SIZE__", str(_assistant_font_size()))
     )
 
 
-def _assistant_font_size(base=14) -> int:
+def _assistant_font_size() -> int:
     """The page's text size: Settings › AI Assistant › Assistant text size, read at start."""
-    repo_root = Path(__file__).resolve().parent.parent
-    for cfg in (repo_root / "src" / "gui_config.json", Path.home() / ".mcu_gui_config.json"):
-        try:
-            if cfg.exists():
-                percent = int(json.loads(cfg.read_text(encoding="utf-8")).get("shared", {}).get("ai_assistant_scale", 100))
-                return max(6, min(96, round(base * max(50, min(300, percent)) / 100)))
-        except Exception:
-            continue
-    return base
+    from main.core.config import get_ai_assistant_scale, get_monitor_font_size
+
+    return max(6, min(96, round(get_monitor_font_size() * get_ai_assistant_scale() / 100)))
 
 
 # Private OSC telling the assistant page a session is ending; xterm never displays it.
@@ -692,61 +724,131 @@ _RESTART_SEQUENCE = "\x1b]7337;restart\x07"
 
 
 class TerminalServer:
-    def __init__(self, port=8765, target_dir=None, command=None, agent=None):
+    def __init__(self, port=8765, target_dir=None, command=None, agent=None, *, owner=None):
         self.port = port
         self.target_dir = target_dir or os.getcwd()
         # The chosen assistant (main.core.ai_agents.Agent); None is the built-in OpenCode.
         self.agent = agent
         self.agent_name = agent.name if agent is not None else "OpenCode"
         self.command = command or find_opencode_cli() or "opencode"
+        self.owner = owner
+        self.directory = None
         self.pty = None
         self.loop = None
+        self.httpd = None
+        self.http_ready = threading.Event()
+        self.ready = threading.Event()
+        self.error = ""
         self.is_running = True
+        self._browser_connected = False
         self._pty_lock = threading.RLock()
         self._restart_count = 0
         os.environ["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
         if "_ensure_opencode_config" in globals():
             _ensure_opencode_config()
 
-    def _supervised_opencode_command(self, target_dir):
+    def _supervised_opencode_command(self):
         """Run the assistant under a persistent CMD supervisor.
 
         Its ``/exit`` exits the child CLI, not the container.  The infinite
         CMD loop immediately launches a fresh session in the same PTY after
         that command or any unexpected child termination.
         """
-        cmd_to_run = self.command or find_opencode_cli() or "opencode"
-        if " " in cmd_to_run or os.path.exists(cmd_to_run):
-            invocation = f'"{cmd_to_run}"'
-        else:
-            invocation = cmd_to_run
+        invocation = '"%MCU_ASSISTANT_EXE%"'
         if self.agent is not None and self.agent.arguments:
             invocation = " ".join((invocation, *self.agent.arguments))
         if self.agent is None or self.agent.takes_project:
-            invocation = f'{invocation} "{target_dir}"'
-        node = ""
-        if self.agent is not None:
-            # The app's own Node.js, only for an agent the app downloaded itself.
-            from main.core.ai_agents import agent_prefix, node_directory
-            folder = node_directory() if agent_prefix(self.agent.id).is_dir() else None
-            node = f'{folder};' if folder else ""
+            invocation += ' "%MCU_TERMINAL_PROJECT%"'
         return (
-            f'cd /d "{target_dir}" && '
-            f'set OPENCODE_DISABLE_AUTOUPDATE=1 && '
-            f'set "PATH={node}%APPDATA%\\npm;%PATH%" && cls && '
+            'cls && '
             # The @ stops cmd.exe echoing this supervisor line before each session.
             f'for /L %i in (0,0,1) do @( {invocation} & '
             f'timeout /t 1 /nobreak >nul )\r\n'
         )
 
+    def _write_view_state(self, phase, reason=""):
+        if self.owner is not None:
+            # The reader retries missing or partial JSON. Updating the file in
+            # place avoids a Windows sharing conflict with a concurrent read.
+            (self.owner / "view.json").write_text(
+                json.dumps({"phase": phase, "reason": reason}), encoding="utf-8")
+
+    async def _start_browser(self, websocket, messages):
+        page = json.loads(await asyncio.wait_for(anext(messages), timeout=10))
+        if page.get("type") == "page_ready":
+            viewport = [0, 0]
+            if self.owner is not None:
+                self._write_view_state("page")
+                embedded = self.owner / "embedded"
+                deadline = time.monotonic() + 20
+                while True:
+                    if not self.is_running or time.monotonic() >= deadline:
+                        raise RuntimeError("The workspace did not attach the Assistant's terminal view.")
+                    try:
+                        viewport = json.loads(embedded.read_text(encoding="utf-8"))
+                        break
+                    except (OSError, ValueError):
+                        pass
+                    await asyncio.sleep(.025)
+            await websocket.send(json.dumps({"type": "start", "viewport": viewport}))
+            page = json.loads(await asyncio.wait_for(anext(messages), timeout=10))
+        elif self.owner is not None:
+            raise RuntimeError("The Assistant's terminal page could not prepare its view.")
+        if page.get("type") != "client_ready":
+            raise RuntimeError("The Assistant's terminal page did not report its size.")
+        return page
+
+    @staticmethod
+    def _dimensions(message):
+        try:
+            return (max(2, min(500, int(message.get("rows", 30)))),
+                    max(10, min(1000, int(message.get("cols", 120)))))
+        except (TypeError, ValueError, OverflowError):
+            return 30, 120
+
     async def ws_handler(self, websocket):
         target_dir = os.path.abspath(self.target_dir)
-        if PtyProcess:
+        with self._pty_lock:
+            if not self.is_running or self._browser_connected:
+                return
+            self._browser_connected = True
+        messages = aiter(websocket)
+        try:
+            page = await self._start_browser(websocket, messages)
+        except Exception as exc:
+            if self.is_running:
+                self.publish_error(f"{self.agent_name} could not connect its terminal view: {exc}")
+                self.stop()
+            return
+        with self._pty_lock:
+            if not self.is_running:
+                return
             try:
-                self.pty = PtyProcess.spawn("cmd.exe", cwd=target_dir, dimensions=(30, 120))
-                self.pty.write(self._supervised_opencode_command(target_dir))
+                if PtyProcess is None:
+                    raise RuntimeError("Windows pseudoconsole support is unavailable. Run Bootstrap repair.")
+                from main.core.ai_agents import agent_environment, without_removed
+                from main.platforms.windows_terminal import CmdNetworkDrive, CmdProjectDirectory
+                if any(char in self.command for char in ('"', '\r', '\n', '\0')):
+                    raise ValueError("Invalid Windows assistant executable path.")
+                agent_id = self.agent.id if self.agent is not None else "opencode"
+                environment = without_removed({**os.environ, **agent_environment(agent_id)})
+                npm = Path(environment["APPDATA"]) / "npm" if environment.get("APPDATA") else None
+                if npm is not None:
+                    environment["PATH"] = str(npm) + os.pathsep + environment.get("PATH", "")
+                environment.update(MCU_ASSISTANT_EXE=self.command, OPENCODE_DISABLE_AUTOUPDATE="1")
+                environment.setdefault("TERM", "xterm-256color")
+                environment.setdefault("COLORTERM", "truecolor")
+                cmd = str(Path(environment.get("SystemRoot", "C:\\Windows")) / "System32" / "cmd.exe")
+                network_drive = CmdNetworkDrive(self.owner, target_dir) if self.owner is not None else None
+                self.directory = CmdProjectDirectory(
+                    target_dir, cmd, environment, owner=self.owner, network_drive=network_drive)
+                self.pty = PtyProcess.spawn(self.directory.argv, cwd=self.directory.cwd,
+                                            env=self.directory.env, dimensions=self._dimensions(page))
+                self.pty.write(self._supervised_opencode_command())
             except Exception as e:
-                print(f"[ERROR] Failed to spawn PTY process: {e}")
+                self.publish_error(f"{self.agent_name} could not start its Windows terminal: {e}")
+                self.stop()
+                return
 
         # Thread: PTY -> WebSocket
         ready_marker_written = [False]
@@ -756,8 +858,12 @@ class TerminalServer:
         output_seen = [False]
         output_bytes = [0]
         output_chunks = [0]
-        webview_connected = [False]
-        page_reports_ready = [False]
+        page_reports_ready = bool(page.get("readiness"))
+        # Old standalone clients start without the page handshake and never acknowledge output.
+        output_acknowledged = page.get("ack") is True
+        output_progress = asyncio.Event()
+        pending_output = 0
+        generation = 0
         input_line = [""]
         input_escape = [False]
         from src.modules.ai_prompt_context import PromptInputTracker, run_identity
@@ -794,16 +900,21 @@ class TerminalServer:
                     input_line[0] = (input_line[0] + char)[-512:]
             return requested
 
-        def notify_container_restart():
-            notice = _RESTART_SEQUENCE if page_reports_ready[0] else (
+        async def notify_container_restart():
+            nonlocal generation
+            if page_reports_ready:
+                generation += 1
+                with ready_marker_lock:
+                    ready_marker_written[0] = False
+                    try:
+                        self._write_view_state("loading")
+                    except OSError:
+                        pass
+            notice = _RESTART_SEQUENCE if page_reports_ready else (
                 f"\r\n[MCU Flasher] /exit detected. Restarting {self.agent_name} "
                 "inside the protected AI container…\r\n"
             )
-            if self.loop and self.loop.is_running():
-                try:
-                    asyncio.run_coroutine_threadsafe(websocket.send(notice), self.loop)
-                except Exception:
-                    pass
+            await websocket.send(notice)
 
         def write_ready_marker(reason="ready"):
             """Publish readiness exactly once for the embedding GUI.
@@ -815,31 +926,40 @@ class TerminalServer:
             with ready_marker_lock:
                 if ready_marker_written[0]:
                     return
-                ready_marker_written[0] = True
                 try:
-                    cache_dir = Path(target_dir) / ".mcu_flasher_build_cache"
-                    if cache_dir.is_dir():
-                        sig = cache_dir / ".ai_ready_signal"
+                    if self.owner is not None:
+                        self._write_view_state("ready", reason)
                     else:
-                        sig = Path(target_dir) / ".ai_ready_signal"
-                    sig.write_text(
-                        json.dumps({"time": time.time(), "reason": reason}),
-                        encoding="utf-8",
-                    )
-                    try:
+                        cache_dir = Path(target_dir) / ".mcu_flasher_build_cache"
+                        sig = (cache_dir if cache_dir.is_dir() else Path(target_dir)) / ".ai_ready_signal"
+                        sig.write_text(json.dumps({"time": time.time(), "reason": reason}), encoding="utf-8")
                         from main.core.file_utils import hide_hidden_attribute
                         hide_hidden_attribute(sig)
-                    except Exception:
-                        pass
-                except Exception:
+                    ready_marker_written[0] = True
+                except OSError:
                     pass
+
+        async def send_output(data):
+            nonlocal pending_output
+            while output_acknowledged and pending_output >= 128_000 and self.is_running:
+                output_progress.clear()
+                await output_progress.wait()
+            if self.is_running:
+                if output_acknowledged:
+                    pending_output += len(data.encode("utf-16-le", errors="surrogatepass")) // 2
+                await websocket.send(data)
 
         def pty_read_loop():
             edit_kw = ["Applied edit", "Applied patch", "Updating file", "Writing to", "Wrote ", "Created ", "Edited ", "[edit]", "[write]", "[create]", "File saved"]
             while self.is_running and self.pty:
                 try:
-                    data = self.pty.read(4096)
-                    if data:
+                    pty = self.pty
+                    data = pty.read(4096)
+                    if not data:
+                        if not pty.isalive():
+                            raise EOFError("The Windows terminal exited.")
+                        time.sleep(.025)
+                    else:
                         output_seen[0] = True
                         output_chunks[0] += 1
                         output_bytes[0] += len(data.encode("utf-8", errors="replace"))
@@ -858,11 +978,14 @@ class TerminalServer:
                                         pass
                         except Exception:
                             pass
-                        if websocket and self.loop and self.loop.is_running():
-                            asyncio.run_coroutine_threadsafe(websocket.send(data), self.loop)
+                        if self.loop and self.loop.is_running():
+                            delivery = asyncio.run_coroutine_threadsafe(send_output(data), self.loop)
+                            delivery.result()
                 except Exception as err:
-                    print(f"[ERROR] pty_read_loop error: {err}")
-                    time.sleep(0.05)
+                    if self.is_running:
+                        self.publish_error(f"{self.agent_name} lost its Windows terminal: {err}")
+                        self.stop()
+                    return
 
         def ready_monitor():
             """Publish readiness only when the OpenCode TUI has settled.
@@ -877,7 +1000,7 @@ class TerminalServer:
             so this byte timing applies only to the fallback renderer.
             """
             while self.is_running and not ready_marker_written[0]:
-                if page_reports_ready[0]:
+                if page_reports_ready:
                     return
                 now = time.time()
                 elapsed = now - spawn_ts[0]
@@ -887,8 +1010,7 @@ class TerminalServer:
                     and (output_bytes[0] >= 512 or output_chunks[0] >= 3)
                 )
                 if (
-                    webview_connected[0]
-                    and meaningful_output
+                    meaningful_output
                     and (
                         (elapsed >= 3.0 and quiet_for >= 1.0)
                         or (elapsed >= 6.5)
@@ -903,19 +1025,29 @@ class TerminalServer:
             threading.Thread(target=ready_monitor, daemon=True).start()
 
         # Handle WebSocket -> PTY
+        from src.modules.project_terminal import _open_web_link, sanitize_terminal_input
         try:
-            async for message in websocket:
-                msg = json.loads(message)
-                if msg.get('type') == 'client_ready':
-                    # The browser surface is alive, but OpenCode may still be
-                    # loading. The page or the readiness monitor publishes the
-                    # marker once the interface has really painted.
-                    page_reports_ready[0] = bool(msg.get('readiness'))
-                    webview_connected[0] = True
-                elif msg.get('type') == 'interface_ready':
-                    write_ready_marker("interface-" + str(msg.get('reason', 'ready'))[:16])
+            async for message in messages:
+                try:
+                    msg = json.loads(message)
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get('type') == 'interface_ready':
+                    if msg.get('generation', 0) == generation:
+                        write_ready_marker("interface-" + str(msg.get('reason', 'ready'))[:16])
+                elif msg.get('type') == 'ack':
+                    count = msg.get('chars')
+                    if type(count) is int and count > 0:
+                        pending_output = max(0, pending_output - count)
+                        output_progress.set()
+                elif msg.get('type') == 'open_link':
+                    _open_web_link(msg.get('url', ''))
                 elif self.pty and msg.get('type') == 'input':
-                    input_data = msg.get('data', '')
+                    input_data = sanitize_terminal_input(msg.get('data', ''))
+                    if not input_data:
+                        continue
                     try:
                         if "\r" in input_data or "\n" in input_data:
                             # The loop starts the agent again after it ends: each run
@@ -930,7 +1062,7 @@ class TerminalServer:
                         # Let OpenCode receive /exit normally.  The CMD
                         # supervisor above observes its termination and starts
                         # the next session in the same container.
-                        notify_container_restart()
+                        await notify_container_restart()
                         # Its edits from then on belong to that next session.
                         prompt_tracker.new_session()
                     with self._pty_lock:
@@ -938,15 +1070,15 @@ class TerminalServer:
                     if current_pty:
                         current_pty.write(input_data)
                 elif self.pty and msg.get('type') == 'resize':
-                    cols = msg.get('cols', 120)
-                    rows = msg.get('rows', 30)
                     with self._pty_lock:
                         current_pty = self.pty
                     if current_pty:
-                        current_pty.setwinsize(rows, cols)
+                        current_pty.setwinsize(*self._dimensions(msg))
         except Exception:
             pass
         finally:
+            self.is_running = False
+            output_progress.set()
             self.stop()
 
     def run_http_server(self):
@@ -960,8 +1092,8 @@ class TerminalServer:
                     self.end_headers()
                     self.wfile.write(page.encode('utf-8'))
                 elif self.path in ('/xterm/xterm.css', '/xterm/xterm.js', '/xterm/xterm-addon-fit.js',
-                                   '/assistant_readiness.js'):
-                    folder = 'src/editor' if self.path == '/assistant_readiness.js' else 'src/assets/xterm'
+                                   '/assistant_readiness.js', '/terminal_links.js'):
+                    folder = 'src/assets/xterm' if self.path.startswith('/xterm/') else 'src/editor'
                     asset = SCRIPT_DIR / folder / self.path.rsplit('/', 1)[1]
                     try:
                         data = asset.read_bytes()
@@ -979,30 +1111,55 @@ class TerminalServer:
                 pass
 
         try:
-            httpd = HTTPServer(('127.0.0.1', self.port), Handler)
-            httpd.serve_forever()
-        except Exception:
-            pass
+            self.httpd = HTTPServer(('127.0.0.1', self.port), Handler)
+            self.http_ready.set()
+            self.httpd.serve_forever(poll_interval=.1)
+        except OSError as exc:
+            self.publish_error(f"The Assistant could not start its local page: {exc}")
+            self.http_ready.set()
 
     async def start_async(self):
         threading.Thread(target=self.run_http_server, daemon=True).start()
+        if not self.http_ready.wait(timeout=4.0) or self.httpd is None:
+            raise RuntimeError(self.error or "The Assistant's local page did not start.")
         self.loop = asyncio.get_running_loop()
+        if websockets is None:
+            raise RuntimeError("The Assistant's WebSocket runtime is unavailable. Run Bootstrap repair.")
+        origin = f'http://127.0.0.1:{self.port}'
+        async with websockets.serve(self.ws_handler, '127.0.0.1', self.port + 1, origins=[origin], max_size=2**22):
+            self.ready.set()
+            await asyncio.Future()
 
-        ws_port = self.port + 1
-        if websockets:
-            async with websockets.serve(self.ws_handler, '127.0.0.1', ws_port):
-                await asyncio.Future()  # Run server indefinitely
+    def publish_error(self, message):
+        self.error = message
+        print(message, file=sys.stderr, flush=True)
+        if self.owner is not None:
+            try:
+                (self.owner / "error.txt").write_text(message, encoding="utf-8")
+            except OSError:
+                pass
 
     def stop(self):
         self.is_running = False
         with self._pty_lock:
             current_pty = self.pty
             self.pty = None
+            directory, self.directory = self.directory, None
         if current_pty:
             try:
                 current_pty.close()
             except Exception:
                 pass
+        if directory:
+            try:
+                directory.close()
+            except OSError as exc:
+                print(str(exc), file=sys.stderr, flush=True)  # The owner retries after retiring the job.
+        if self.httpd is not None:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        if self.owner is not None:
+            return
         try:
             (Path(self.target_dir) / ".ai_ready_signal").unlink(missing_ok=True)
             (Path(self.target_dir) / ".mcu_flasher_build_cache" / ".ai_ready_signal").unlink(missing_ok=True)
@@ -1116,34 +1273,22 @@ def apply_window_icon(window_title):
 
 
 def _pre_hide_console_for_conpty():
-    """Pre-allocate a hidden console before pywebview + pywinpty ConPTY start.
-
-    On Windows 11, spawning a pseudo console (pywinpty ConPTY) from a GUI
-    process that already runs a message pump (pywebview/WebView2) makes the
-    conhost flash a visible ConsoleWindowClass window for a few milliseconds
-    while the console session initializes.  Pre-creating the console hidden
-    via AllocConsole() + ShowWindow(SW_HIDE) lets ConPTY reuse that console,
-    eliminating the flash.
-    """
+    """Prepare an existing or standalone console before pywebview starts."""
     if sys.platform != "win32":
         return
     try:
-        import ctypes
-        kernel32 = ctypes.windll.kernel32
-        user32 = ctypes.windll.user32
-        if not user32.GetConsoleWindow():
-            kernel32.AllocConsole()
-        hwnd = user32.GetConsoleWindow()
-        if hwnd:
-            user32.ShowWindow(hwnd, 0)
-    except Exception:
+        from src.modules.windows_tool_session import prepare_conpty_console
+        prepare_conpty_console()
+    except (AttributeError, OSError):
         pass
 
 
 def run_standalone_ai(target_directory=None, agent_id="opencode"):
     """Entry point when executed as an independent AI terminal process."""
     from main.core.ai_agents import agent as agent_spec, find_agent
+    from src.modules.windows_tool_session import stop_on_owner_close, take_tool_directory
     spec = agent_spec(agent_id)
+    owner = take_tool_directory()
     # When spawned by the main GUI via --launch-ai, the GUI handles pre-flight
     # connection checks and user confirmation. Child process must not display
     # an unparented blocking MessageBox or abort embedding.
@@ -1166,7 +1311,8 @@ def run_standalone_ai(target_directory=None, agent_id="opencode"):
         else:
             return
 
-    _pre_hide_console_for_conpty()
+    if owner is None:
+        _pre_hide_console_for_conpty()
     target_dir = os.path.abspath(target_directory) if target_directory else os.getcwd()
     # The chosen agent may have been downloaded moments ago: give the sketch its skills
     # where that agent reads them before it starts (Ubuntu does this in prepare_context).
@@ -1178,25 +1324,32 @@ def run_standalone_ai(target_directory=None, agent_id="opencode"):
     # Remove a stale marker from an earlier process. The new process publishes
     # a fresh marker after WebView/PTY readiness, preventing old timestamps from
     # racing the main GUI's loading overlay.
-    try:
-        (Path(target_dir) / ".ai_ready_signal").unlink(missing_ok=True)
-        (Path(target_dir) / ".mcu_flasher_build_cache" / ".ai_ready_signal").unlink(missing_ok=True)
-    except Exception:
-        pass
+    if owner is None:
+        try:
+            (Path(target_dir) / ".ai_ready_signal").unlink(missing_ok=True)
+            (Path(target_dir) / ".mcu_flasher_build_cache" / ".ai_ready_signal").unlink(missing_ok=True)
+        except OSError:
+            pass
     port = find_free_pair(8765)
-    if spec.id == "opencode":
-        server = TerminalServer(port=port, target_dir=target_dir, command=find_opencode_cli() or "opencode")
-    else:
-        server = TerminalServer(port=port, target_dir=target_dir, command=find_agent(spec.id) or spec.executables[0], agent=spec)
+    command = find_opencode_cli() if spec.id == "opencode" else find_agent(spec.id)
+    if not command:
+        raise RuntimeError(f"{spec.name} could not be found. Repair or reinstall it and retry.")
+    if webview is None and owner is not None:
+        raise RuntimeError("The Assistant could not load WebView2 support. Run Bootstrap repair.")
+    server = TerminalServer(port=port, target_dir=target_dir, command=command, agent=spec, owner=owner)
+    stop_on_owner_close(owner, server.stop)
 
     def run_server_loop():
         try:
             asyncio.run(server.start_async())
-        except Exception:
-            pass
+        except Exception as exc:
+            server.publish_error(str(exc))
+            server.ready.set()
 
     threading.Thread(target=run_server_loop, daemon=True).start()
-    time.sleep(0.4)
+    if not server.ready.wait(timeout=5.0) or server.error:
+        server.stop()
+        raise RuntimeError(server.error or "The Assistant terminal server could not start.")
 
     url = f"http://127.0.0.1:{port}"
     window_title = f"MCU Flash GUI - OpenCode AI Assistant [{os.getpid()}]"
@@ -1205,24 +1358,25 @@ def run_standalone_ai(target_directory=None, agent_id="opencode"):
     apply_window_icon(window_title)
 
     if webview:
-        window = webview.create_window(
-            title=window_title,
-            url=url,
-            width=1040,
-            height=680,
-            resizable=True,
-            # The main GUI embeds this native window after WebView2 creates
-            # it.  Keep it hidden during that short handoff so it cannot flash
-            # as a separate window on the desktop.
-            hidden=True,
-            focus=False,
-            background_color=_resolve_ai_theme()["bg"]
-        )
         try:
-            webview.start()
+            webview.create_window(
+                title=window_title,
+                url=url,
+                width=1040,
+                height=680,
+                resizable=True,
+                # The workspace embeds this view after WebView2 creates it.
+                hidden=True,
+                focus=False,
+                background_color=_resolve_ai_theme()["bg"],
+            )
+            webview.start(gui="edgechromium" if sys.platform == "win32" else None)
+        except Exception as exc:
+            server.publish_error(f"The Assistant's local view could not load: {exc}")
+            raise
         finally:
             server.stop()
-            os._exit(0)
+        os._exit(0)
     else:
         import webbrowser
         webbrowser.open(url)

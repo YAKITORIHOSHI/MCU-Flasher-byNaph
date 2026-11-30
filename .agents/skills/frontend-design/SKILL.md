@@ -1,6 +1,6 @@
 ---
 name: frontend-design
-description: "Maintain the assistant's chip-style agent list and its disclaimer panel, expandable notification and device cards, glass AI review bars, two-column Lite Resources, fitted Lite pickers, aligned ticket filters and count tiles, automatic Lite board targets, readable Auto-Save fields, safe glass-page lifetimes, installed Lite resources, native sample viewing and readable short ticket dashboards. Maintain modal Lite dialogs with compact action rows, responsive Lite controls, visible Stop, native Windows Developer Access and modeless portals alongside MCU Flasher glass workspaces, popovers and menus, round close marks for terminals and notices, short snapshot entrance motion and compact tab reveal, paper Developer Access dropdowns, in-button save spinners and stable badge layouts, responsive editor/terminal surfaces, quiet Assistant loading without counters and dedicated ticket creation forms."
+description: "Maintain the assistant's chip-style agent list and its disclaimer panel, expandable notification and device cards, glass AI review bars, two-column Lite Resources, fitted Lite pickers, aligned ticket filters and count tiles, automatic Lite board targets, readable Auto-Save fields, safe glass-page lifetimes, installed Lite resources, native sample viewing and readable short ticket dashboards. Maintain modal Lite dialogs with compact action rows, responsive Lite controls, visible Stop, native Windows Developer Access and modeless portals alongside MCU Flasher glass workspaces, popovers and menus, round close marks for terminals and notices, short snapshot entrance motion and compact tab reveal, paper Developer Access dropdowns, in-button save spinners and stable badge layouts, responsive editor/terminal surfaces, quiet Assistant loading without counters and dedicated ticket creation forms. Name live Terminal and Assistant sessions in Ghost Sketch, project switch and restart confirmations. Show the native Assistant startup animation and Project Terminal interactions on POSIX."
 license: Complete terms in LICENSE.txt
 ---
 
@@ -251,6 +251,15 @@ above Controls on attachment; board/port Controls stay in the main workspace.
 Keep Ghost Sketch's temporary status clear. Explicit Save chooses an empty
 permanent folder; show Save/Discard/Cancel before leaving, and preserve tab/undo
 state through the locked save and model-path update.
+Name the Terminal tabs and Assistant session in the window-owned confirmation,
+including hidden sessions. Make Cancel the safe default for **Save and Reset
+Sessions**. Include the session warning in project-switch and restart prompts.
+Keep the Assistant hidden when it was hidden before the save.
+
+Show the Assistant's interactive terminal as soon as xterm paints its first
+frame. Keep its loading badge through the readiness check. Start the terminal
+with the pane's dimensions and use the Project Terminal's scrollback, clipboard
+and link behavior.
 
 Developer Access has its own neobrutalist identity on Windows and Ubuntu.
 Use solid cream backdrops, white paper cards, thick black borders, hard offset

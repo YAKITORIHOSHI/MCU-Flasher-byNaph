@@ -2,9 +2,16 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
+import json
 import ntpath
 from pathlib import Path
+import shutil
 import tempfile
+import threading
+import time
+
+from main.core.config_store import config_lock
 
 _STARTUP = '''@echo off
 setlocal DisableDelayedExpansion
@@ -36,6 +43,137 @@ def _remote(drive):
     return buffer.value
 
 
+def _release_drive(record, share, before):
+    if not share or not record.is_file():
+        return
+    drive = record.read_text(encoding="ascii").strip().upper()
+    if len(drive) != 2 or drive[0] not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" or drive[1] != ":" or drive in before:
+        return
+    for attempt in range(4):
+        remote = _remote(drive)
+        if not remote or ntpath.normcase(remote.rstrip("\\")) != ntpath.normcase(share.rstrip("\\")):
+            return
+        cancel = ctypes.windll.mpr.WNetCancelConnection2W
+        cancel.argtypes = (ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_int)
+        cancel.restype = ctypes.c_ulong
+        status = cancel(drive, 0, False)
+        if status in (0, 2250):
+            return
+        if status not in (2401, 2404) or attempt == 3:  # Open files or device in use.
+            raise OSError(status, f"The terminal's temporary drive {drive} could not be released")
+        time.sleep(.10)
+
+
+def release_owned_cmd_directories(owner):
+    """Run after the helper's job is empty, even if its CMD workers were killed."""
+    lease = owner / "network-share.txt"
+    if lease.is_file():
+        CmdNetworkDrive(owner, lease.read_text(encoding="utf-8")).release_owner()
+    for directory in owner.glob("mcu-cmd-*"):
+        receipt = directory / "owner.json"
+        if not receipt.is_file():
+            continue
+        data = json.loads(receipt.read_text(encoding="ascii"))
+        _release_drive(directory / "drive.txt", data["share"], data["before"])
+        shutil.rmtree(directory)
+
+
+def _temporary_drive(share):
+    """Ask the network provider for one nonpersistent letter, without changing defaults."""
+    class NetResource(ctypes.Structure):
+        _fields_ = [("scope", ctypes.c_ulong), ("type", ctypes.c_ulong),
+                    ("display_type", ctypes.c_ulong), ("usage", ctypes.c_ulong),
+                    ("local", ctypes.c_wchar_p), ("remote", ctypes.c_wchar_p),
+                    ("comment", ctypes.c_wchar_p), ("provider", ctypes.c_wchar_p)]
+
+    connect = ctypes.windll.mpr.WNetAddConnection2W
+    connect.argtypes = (ctypes.POINTER(NetResource), ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_ulong)
+    connect.restype = ctypes.c_ulong
+    occupied = ctypes.windll.kernel32.GetLogicalDrives()
+    if not occupied:
+        raise OSError("Windows could not list the available drives")
+    for index in range(25, 2, -1):
+        if occupied & (1 << index):
+            continue
+        drive = chr(ord("A") + index) + ":"
+        try:
+            if _remote(drive):
+                continue
+        except OSError:
+            continue  # A remembered or uncertain mapping belongs to the user.
+        network_resource = NetResource(type=1, local=drive, remote=share)
+        status = connect(ctypes.byref(network_resource), None, None, 4)  # CONNECT_TEMPORARY
+        if status == 0:
+            return drive
+        if status not in (85, 1202):  # Assigned or remembered by a competing process.
+            raise OSError(status, "Windows could not map the sketch's network share")
+    raise OSError("No free drive letter for the sketch's network share")
+
+
+class CmdNetworkDrive:
+    """Lease a single nonpersistent UNC drive across the workspace's helpers."""
+    def __init__(self, owner, target):
+        target = str(target)
+        if target.lower().startswith("\\\\?\\unc\\"):
+            target = "\\\\" + target[8:]
+        share, self.relative = ntpath.splitdrive(target)
+        self.share = share if share.startswith("\\\\") else ""
+        key = hashlib.sha256(ntpath.normcase(self.share).encode("utf-8")).hexdigest()[:24]
+        self.root = owner.parent / "cmd-drives" / key
+        self.record = self.root / "drive.txt"
+        self.lease = self.root / f"session-{owner.name}"
+        self.owner_record = owner / "network-share.txt"
+        self._lock = threading.Lock()
+        self._drive = ""
+        self._users = 0
+
+    def acquire(self):
+        with self._lock:
+            if not self._drive:
+                with config_lock(self.record):
+                    self.owner_record.write_text(self.share, encoding="utf-8")
+                    self.lease.touch()
+                    try:
+                        self._drive = self._open_drive()
+                    except BaseException:
+                        self.lease.unlink(missing_ok=True)
+                        raise
+            self._users += 1
+            return self._drive + (self.relative or "\\")
+
+    def _open_drive(self):
+        if self.record.is_file():
+            drive = self.record.read_text(encoding="ascii").strip()
+            remote = _remote(drive)
+            if remote and ntpath.normcase(remote.rstrip("\\")) == ntpath.normcase(self.share):
+                return drive
+            self.record.unlink()
+        drive = _temporary_drive(self.share)
+        try:
+            self.record.write_text(drive, encoding="ascii")
+        except OSError:
+            ctypes.windll.mpr.WNetCancelConnection2W(drive, 0, False)
+            raise
+        return drive
+
+    def release(self):
+        with self._lock:
+            self._users -= 1
+            if self._users == 0:
+                self._drive = ""
+                self.release_owner()
+
+    def release_owner(self):
+        if not self.share:
+            return
+        with config_lock(self.record):
+            self.lease.unlink(missing_ok=True)
+            if not any(self.root.glob("session-*")):
+                _release_drive(self.record, self.share, ())
+                self.record.unlink(missing_ok=True)
+            self.owner_record.unlink(missing_ok=True)
+
+
 class CmdProjectDirectory:
     """A local startup script; the project path is expanded once as environment data.
 
@@ -43,10 +181,11 @@ class CmdProjectDirectory:
     recorded drive only if it was absent before spawn and still maps this share.
     Never cancel an existing drive or force-disconnect another process's files.
     """
-    def __init__(self, target, executable, env):
+    def __init__(self, target, executable, env, *, owner=None, network_drive=None):
         if any(char in target for char in ('"', '\r', '\n', '\0')):
             raise ValueError("Project path contains an invalid CMD directory character")
-        self.share = ntpath.splitdrive(target)[0] if target.startswith("\\\\") else ""
+        self._network_drive = network_drive if network_drive is not None and network_drive.share else None
+        self.share = ntpath.splitdrive(target)[0] if self._network_drive is None and target.startswith("\\\\") else ""
         self.before = set()
         if self.share:
             for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
@@ -56,33 +195,36 @@ class CmdProjectDirectory:
                         self.before.add(drive)
                 except OSError:
                     self.before.add(drive)  # Uncertain ownership is never ours.
-        self.storage = tempfile.TemporaryDirectory(prefix="mcu-cmd-")
-        self.root = Path(self.storage.name)
+        self.storage = tempfile.TemporaryDirectory(prefix="mcu-cmd-") if owner is None else None
+        self.root = Path(self.storage.name if self.storage else tempfile.mkdtemp(prefix="mcu-cmd-", dir=owner))
         self.record = self.root / "drive.txt"
+        if ntpath.splitdrive(str(self.root))[0].startswith("\\\\"):
+            self._remove_storage()
+            raise OSError("CMD needs a local temporary directory to open a network project")
         script = self.root / "project.cmd"
-        script.write_bytes(_STARTUP.replace("\n", "\r\n").encode("ascii"))
-        self.env = dict(env, MCU_TERMINAL_CWD=target, MCU_TERMINAL_SHELL=executable,
+        try:
+            script.write_bytes(_STARTUP.replace("\n", "\r\n").encode("ascii"))
+            if owner is not None and self.share:
+                (self.root / "owner.json").write_text(
+                    json.dumps({"share": self.share, "before": sorted(self.before)}), encoding="ascii")
+            shell_target = self._network_drive.acquire() if self._network_drive else target
+        except BaseException:
+            self._remove_storage()
+            raise
+        self.env = dict(env, MCU_TERMINAL_CWD=shell_target, MCU_TERMINAL_SHELL=executable,
+                        MCU_TERMINAL_PROJECT=target,
                         MCU_TERMINAL_DRIVE_RECORD=str(self.record))
         self.argv = [executable, "/D", "/E:ON", "/V:OFF", "/C", str(script)]
         self.cwd = str(self.root)
-        if ntpath.splitdrive(self.cwd)[0].startswith("\\\\"):
+    def _remove_storage(self):
+        if self.storage:
             self.storage.cleanup()
-            raise OSError("CMD needs a local temporary directory to open a network project")
+        elif self.root.exists():
+            shutil.rmtree(self.root)
 
     def close(self):
-        try:
-            if not self.share or not self.record.is_file():
-                return
-            drive = self.record.read_text(encoding="ascii").strip().upper()
-            if len(drive) != 2 or drive[0] not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" or drive[1] != ":" or drive in self.before:
-                return
-            remote = _remote(drive)
-            if remote and ntpath.normcase(remote.rstrip("\\")) == ntpath.normcase(self.share.rstrip("\\")):
-                cancel = ctypes.windll.mpr.WNetCancelConnection2W
-                cancel.argtypes = (ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_int)
-                cancel.restype = ctypes.c_ulong
-                status = cancel(drive, 0, False)
-                if status not in (0, 2250):
-                    raise OSError(status, "The terminal's temporary network drive could not be released")
-        finally:
-            self.storage.cleanup()
+        if self._network_drive:
+            drive, self._network_drive = self._network_drive, None
+            drive.release()
+        _release_drive(self.record, self.share, self.before)
+        self._remove_storage()

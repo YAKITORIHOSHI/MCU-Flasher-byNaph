@@ -46,6 +46,8 @@ see the [README](README.md).
   and Cloud sketches with conflict-safe Push and Pull. Each project can open in
   its own window. Ghost Sketch saves support new and empty network folders,
   preserving the temporary original and refusing occupied destinations.
+  Saving with live terminal or Assistant sessions asks first, waits for them to
+  stop, and opens new sessions in the saved folder after the editor confirms it.
 - **Workbench.** AI Assistant, HTML Preview, and Schematic share the
   collapsible right panel. HTML Preview renders embedded pages from the current
   sketch's source files and unsaved edits. Preview blocks device requests.
@@ -62,7 +64,10 @@ see the [README](README.md).
   starts it, and right-click offers to uninstall a downloaded one, keeping its
   settings and sign-ins. The list shows only while the computer is online and
   returns by itself when it reconnects; its ⓘ opens a disclaimer stating that each
-  tool belongs to its own maker, not to MCU Flasher. On Linux and macOS,
+  tool belongs to its own maker, not to MCU Flasher. The Assistant starts the
+  selected CLI at the pane's size and shows its live colors and animation as
+  soon as the first interactive frame is drawn. It shares the Project
+  Terminal's scrollback, clipboard shortcuts and links. On Linux and macOS,
   Hermes and the tools it brings (about 3 GB) stay inside the app's `.ai-agents`
   folder. Each assistant on the computer gets the sketch's instructions and skills
   where it reads them, and Settings sizes the assistant's text. Its file edits are
@@ -70,6 +75,10 @@ see the [README](README.md).
   its own section, groups its edits by prompt and names the assistant that made
   them, and an edit, a prompt or a whole session can be reverted later. Beside its status, one button returns to the list and
   **Restart** opens a fresh session.
+  Windows starts the embedded tools with hidden consoles and shows Assistant
+  startup errors in the pane. CMD and the Assistant share one temporary UNC
+  mapping per share in the workspace. The last session releases it, and builds
+  read from the share into their local workspace.
 - **Notifications and devices.** Both are cards with a short line and details on
   request.
 - **Boards and libraries.** Browse, download and prepare board packages and
@@ -86,7 +95,8 @@ see the [README](README.md).
   Uno, NodeMCU and ESP32 Dev Module), plus the CP210x and CH34x USB drivers on
   Windows, in its own setup window, and adds MCU Flasher to the Windows Start menu
   so Windows Search finds it. Windows Bootstrap installs WebView2 when it is
-  missing and verifies its registration. Any other board's compiler and uploader
+  missing and verifies its registration. It finishes its package cleanup before
+  opening the workspace. Any other board's compiler and uploader
   download the first time you compile for it. Windows components come from winget
   where it offers them, and a normal start asks for no permission. A repair launch
   rebuilds anything missing. If setup is ended part-way (for example from Task

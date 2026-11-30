@@ -4,10 +4,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import threading
 import time
 
-from PySide6.QtCore import QObject, Qt, QTimer, QUrl, QSize, Signal, Slot
+from PySide6.QtCore import Qt, QTimer, QUrl, QSize, Signal, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -22,7 +21,8 @@ from main.qt.assistant_loader import (AssistantLoader, restart_controls, set_res
 from main.core.log_colors import glass_inks, glass_terminal_colors
 from main.qt.glass import PageBackdrop, page_surface
 from main.qt.icons import icon
-from main.qt.posix_terminal_panel import PtySession
+from main.qt.posix_terminal_panel import PtySession, TerminalInteractionBridge
+from main.platforms.session_retirement import pending_retirements, start_session_worker
 from main.platforms.ubuntu_opencode import find_opencode_cli, opencode_argv, OpenCodeRestartPolicy
 from main.platforms.ubuntu_assistant import prepare_context
 from src.modules.ai_prompt_context import PromptInputTracker
@@ -31,7 +31,7 @@ from src.modules.runtime_resources import performance_profile
 ROOT = Path(__file__).resolve().parents[2]
 ASSISTANT_ASSETS = (
     "src/editor/opencode.html", "src/editor/qwebchannel.js", "src/editor/assistant_readiness.js", "src/editor/glass_page.js",
-    "src/assets/xterm/xterm.js", "src/assets/xterm/xterm.css",
+    "src/editor/terminal_links.js", "src/assets/xterm/xterm.js", "src/assets/xterm/xterm.css",
     "src/assets/xterm/xterm-addon-fit.js",
 )
 # String sequences come first: a graphics probe's APC payload is control data, not text.
@@ -39,12 +39,13 @@ _ANSI_OUTPUT = re.compile(r"\x1b[P_^X].*?(?:\x1b\\|\x07|\Z)|\x1b\][^\x07\x1b]*(?
                           r"|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]", re.DOTALL)
 
 
-class OpenCodeSession(QObject):
+class OpenCodeSession(TerminalInteractionBridge):
     """Stable browser bridge around fresh native PTYs; never replay input."""
     output = Signal(int, str)
     reset_view = Signal(int)
     status = Signal(str, str)
     workspace_loading = Signal(int)
+    startup_painted = Signal()
     interface_ready = Signal(int, str)
 
     def __init__(self, cwd, executable, parent=None, agent_id=DEFAULT_AGENT):
@@ -53,6 +54,7 @@ class OpenCodeSession(QObject):
         self.agent = agent_spec(agent_id)
         self._exit_commands = {"/exit"} if self.agent.id == DEFAULT_AGENT else {"/exit", "/quit"}
         self._child = None
+        self._retiring = []
         self._generation = 0
         self._client_ready = False
         self._closed = False
@@ -111,8 +113,7 @@ class OpenCodeSession(QObject):
             self._starting = False
         if not started:
             self._child = None
-            child.close()
-            child.deleteLater()
+            self._retire_child(child)
             self.status.emit("error", self._start_error
                              or f"{self.agent.name} could not start. Check its installation and retry.")
         return started
@@ -133,8 +134,7 @@ class OpenCodeSession(QObject):
             self._start_error = message
             return
         self._child = None
-        child.close()
-        child.deleteLater()
+        self._retire_child(child)
         intentional = self._intentional_exit and time.monotonic() - self._exit_requested_at <= 10.0
         self._intentional_exit = False
         if self._policy.allow_restart(intentional=intentional):
@@ -179,6 +179,11 @@ class OpenCodeSession(QObject):
         if not self._closed and generation == self._generation and self._child:
             self._child.consumed(chars)
 
+    @Slot(int)
+    def report_startup_painted(self, generation):
+        if not self._closed and generation == self._generation and self._child:
+            self.startup_painted.emit()
+
     @Slot(int, str)
     def report_interface_ready(self, generation, reason):
         """The page saw OpenCode's interface painted; assistant_readiness.js decides."""
@@ -197,8 +202,15 @@ class OpenCodeSession(QObject):
         self._generation += 1
         if self._child:
             child, self._child = self._child, None
-            child.close()
-            child.deleteLater()
+            self._retire_child(child)
+        return tuple(pending_retirements(self._retiring))
+
+    def _retire_child(self, child):
+        self._retiring = pending_retirements(self._retiring)
+        retirement = child.close()
+        if retirement is not None:
+            self._retiring.append(retirement)
+        child.deleteLater()
 
 
 class PosixAIPanel(QWidget):
@@ -217,6 +229,8 @@ class PosixAIPanel(QWidget):
         self._project_dir = ""
         self._launch_generation = 0
         self._session = self._view = self._channel = None
+        self._retiring = []
+        self._discovery = None
         self._agent = agent_spec(DEFAULT_AGENT)
         self._state = "idle"
         self._fit_timer = QTimer(self)
@@ -341,7 +355,7 @@ class PosixAIPanel(QWidget):
             except RuntimeError:
                 pass  # Parent window was destroyed while discovery completed.
 
-        threading.Thread(target=discover, name="ubuntu-opencode-discovery", daemon=True).start()
+        self._discovery = start_session_worker("MCU_AssistantDiscovery", discover, daemon=True)
 
     @Slot(int, str, str)
     def _discovery_finished(self, generation, executable, details):
@@ -364,6 +378,7 @@ class PosixAIPanel(QWidget):
         self._view, self._session, self._channel = view, session, channel
         session.status.connect(lambda state, text: self._session_status(session, state, text))
         session.workspace_loading.connect(lambda epoch: self._workspace_loading(session))
+        session.startup_painted.connect(lambda: self._show_startup_frame(session))
         session.interface_ready.connect(lambda epoch, reason: self._interface_ready(session))
         view.loadFinished.connect(lambda ok: self._loaded(view, ok))
         if hasattr(view, "renderProcessTerminated"):
@@ -393,6 +408,11 @@ class PosixAIPanel(QWidget):
     def _workspace_loading(self, session):
         if session is self._session and self._state == "loading" and not self._closing:
             self._loader.show_progress("Loading your workspace…", 2)
+
+    def _show_startup_frame(self, session):
+        if session is self._session and self._state == "loading" and self._view and not self._closing:
+            self._stack.setCurrentWidget(self._view)
+            self._resize_embedded_ai()
 
     def _interface_ready(self, session):
         if session is self._session and self._state == "loading" and not self._closing:
@@ -550,8 +570,12 @@ class PosixAIPanel(QWidget):
     def _discard_view(self):
         self._launch_generation += 1
         self._fit_timer.stop()
+        self._retiring = pending_retirements(self._retiring)
+        if self._discovery is not None:
+            self._retiring.append(self._discovery)
+            self._discovery = None
         if self._session:
-            self._session.close()
+            self._retiring.extend(self._session.close())
         self._session = self._channel = None
         if self._view:
             view, self._view = self._view, None
@@ -561,17 +585,29 @@ class PosixAIPanel(QWidget):
     def reset_for_project(self, path):
         if Path(path).absolute() == Path(self._cwd()).absolute():
             return
-        was_active = self._is_active
+        restart, _ = self.retire_for_project_change()
+        self.resume_project(path, restart)
+
+    def running_session_name(self):
+        return self._agent.name if self._is_active and self._state != "error" else ""
+
+    def retiring_sessions(self):
+        self._retiring = pending_retirements(self._retiring)
+        return tuple(self._retiring)
+
+    def retire_for_project_change(self):
+        restart = bool(self.running_session_name() and self.isVisible())
         self._discard_view()
-        self._project_dir = str(path)
         self._requested = False
-        # A hidden assistant must not start a new CLI merely because a local
-        # or cloud project opened. Reveal offers the list for the new project.
-        if was_active and self.isVisible():
+        self._set_state("idle", "")
+        return restart, self.retiring_sessions()
+
+    def resume_project(self, path, restart):
+        self._project_dir = str(path)
+        if restart and self.isVisible():
             self._launch()
-        elif was_active:
-            self._state = "idle"
-        self._refresh_header(self.width())
+        elif self.isVisible():
+            self.ensure_started()
 
     def _stop_ai(self):
         self._closing = True
@@ -579,6 +615,10 @@ class PosixAIPanel(QWidget):
         self._picker.close()
         self._discard_view()
         self._refresh_header(self.width())
+        return self.retiring_sessions()
+
+    def shutdown(self):
+        return self._stop_ai()
 
     def closeEvent(self, event):
         if self._closing:

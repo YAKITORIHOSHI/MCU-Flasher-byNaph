@@ -543,10 +543,6 @@ class MCUWebBackendAPI:
         self._last_source_hash: str = ""
         self._last_compiled_board: str = ""
 
-        # UNC / Network drive mapping state
-        self._unc_mapped_drive: Optional[str] = None
-        self._last_unc_mapping_log_key: Optional[tuple] = None
-
         # Serial monitor worker
         self._serial_conn: Optional[serial.Serial] = None
         self._serial_thread: Optional[threading.Thread] = None
@@ -1425,134 +1421,6 @@ class MCUWebBackendAPI:
                 pass
             return remote_root
         return get_project_build_cache_root(target)
-
-    def _map_unc_for_build(self, project_path: Optional[Path] = None) -> Path:
-        """If the sketch is on a UNC share, map it to a temporary drive letter.
-
-        Returns the effective project path with the mapped drive letter.
-        Stores cleanup state in self._unc_mapped_drive so _unmap_unc_after_build()
-        can cleanly undo it in finally blocks.
-        """
-        project = Path(project_path or self.sketch_dir_path)
-        if not is_unc_or_network_path(project):
-            return project
-
-        share_root = _unc_share_root(project)
-        if not share_root:
-            return project
-
-        owned_drive = getattr(self, "_unc_mapped_drive", None)
-        if owned_drive:
-            try:
-                if os.path.exists(f"{owned_drive}\\"):
-                    relative_part = str(project).replace("/", "\\")
-                    share_norm = share_root.rstrip("\\")
-                    if relative_part.lower().startswith(share_norm.lower()):
-                        relative_part = relative_part[len(share_norm):]
-                    return Path(f"{owned_drive}{relative_part}")
-            except Exception:
-                pass
-            self._unc_mapped_drive = None
-
-        # Check if the share is already mapped to an existing drive letter via `net use`
-        try:
-            existing = subprocess.run(
-                ["net", "use"], capture_output=True, text=True, timeout=10,
-                creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0),
-            )
-            share_lower = share_root.lower().rstrip("\\")
-            for line in existing.stdout.splitlines():
-                parts = line.split()
-                for idx, part in enumerate(parts):
-                    if len(part) == 2 and part[1] == ":" and part[0].isalpha():
-                        if idx + 1 < len(parts) and parts[idx + 1].lower().rstrip("\\") == share_lower:
-                            drive_spec = part.upper()
-                            relative_part = str(project).replace("/", "\\")
-                            share_norm = share_root.rstrip("\\")
-                            if relative_part.lower().startswith(share_norm.lower()):
-                                relative_part = relative_part[len(share_norm):]
-                            mapped_path = Path(f"{drive_spec}{relative_part}")
-                            mapping_log_key = (drive_spec, share_root.lower().rstrip("\\"))
-                            if getattr(self, "_last_unc_mapping_log_key", None) != mapping_log_key:
-                                self.emit("console:log", {
-                                    "text": f"  Using existing drive mapping {drive_spec} → {share_root}",
-                                    "tag": "info", "newline": True
-                                })
-                                self._last_unc_mapping_log_key = mapping_log_key
-                            return mapped_path
-        except Exception:
-            pass
-
-        # Find a free drive letter (Z: down to A:)
-        import string
-        mapped_letter = None
-        for letter in reversed(string.ascii_uppercase):
-            test_root = f"{letter}:\\"
-            if not os.path.exists(test_root):
-                mapped_letter = letter
-                break
-
-        if mapped_letter is None:
-            self.emit("console:log", {
-                "text": "  Could not find a free drive letter for the network share — accessing via UNC directly.",
-                "tag": "warning", "newline": True
-            })
-            return project
-
-        drive_spec = f"{mapped_letter}:"
-        try:
-            map_cmd = ["net", "use", drive_spec, share_root]
-            map_result = subprocess.run(
-                map_cmd, capture_output=True, text=True, timeout=30,
-                creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0),
-            )
-            if map_result.returncode != 0:
-                self.emit("console:log", {
-                    "text": f"  Could not map {share_root} → {drive_spec} ({map_result.stderr.strip()}) — accessing via UNC directly.",
-                    "tag": "warning", "newline": True
-                })
-                return project
-
-            self._unc_mapped_drive = drive_spec
-            self._last_unc_mapping_log_key = (drive_spec, share_root.lower().rstrip("\\"))
-            self.emit("console:log", {
-                "text": f"  Mapped network share → {drive_spec} (temporary, for this build session)",
-                "tag": "info", "newline": True
-            })
-
-            relative_part = str(project).replace("/", "\\")
-            share_norm = share_root.rstrip("\\")
-            if relative_part.lower().startswith(share_norm.lower()):
-                relative_part = relative_part[len(share_norm):]
-            return Path(f"{drive_spec}{relative_part}")
-        except Exception as exc:
-            self.emit("console:log", {
-                "text": f"  Drive-mapping failed ({exc}) — accessing via UNC directly.",
-                "tag": "warning", "newline": True
-            })
-            return project
-
-    def _unmap_unc_after_build(self) -> None:
-        """Remove the temporary drive mapping created by _map_unc_for_build.
-        Safe to call even if no mapping was created (no-op).
-        """
-        drive_spec = getattr(self, "_unc_mapped_drive", None)
-        if not drive_spec:
-            return
-        try:
-            unmap_cmd = ["net", "use", drive_spec, "/delete", "/y"]
-            subprocess.run(
-                unmap_cmd, capture_output=True, text=True, timeout=15,
-                creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0),
-            )
-            self.emit("console:log", {
-                "text": f"  Unmapped temporary drive {drive_spec}",
-                "tag": "dim", "newline": True
-            })
-        except Exception:
-            pass
-        finally:
-            self._unc_mapped_drive = None
 
     def _find_cached_firmware_binary(self, board_name: str | None = None) -> Optional[Path]:
         """Find firmware only inside the selected native target's workspace."""
@@ -4624,7 +4492,6 @@ class MCUWebBackendAPI:
             self.active_operation = self._current_op_phase = None
             self.emit("operation:phase", {"phase": "idle", "is_busy": False})
             self.emit("window:closable", {"closable": True})
-            self._unmap_unc_after_build()
             return False
         finally:
             process = getattr(self, "_active_process", None)
@@ -4678,9 +4545,8 @@ class MCUWebBackendAPI:
             })
 
         is_remote = is_unc_or_network_path(self.sketch_dir_path)
-        effective_sketch_dir = self.sketch_dir_path
+        sketch_dir = self.sketch_dir_path
         if is_remote:
-            effective_sketch_dir = self._map_unc_for_build(self.sketch_dir_path)
             _share = _unc_share_root(self.sketch_dir_path) or str(self.sketch_dir_path)
             self.emit("console:log", {"text": f"  Source  : Network share ({_share})", "tag": "info", "newline": True})
 
@@ -4757,11 +4623,11 @@ class MCUWebBackendAPI:
             sketch_files = {
                 path.name: path
                 for path in get_project_root_source_files(
-                    effective_sketch_dir, (".ino", ".cpp", ".c", ".h", ".hpp")
+                    sketch_dir, (".ino", ".cpp", ".c", ".h", ".hpp")
                 )
             }
-            if not sketch_files and not effective_sketch_dir.is_dir():
-                raise OSError(f"Could not read sketch directory '{effective_sketch_dir}'")
+            if not sketch_files and not sketch_dir.is_dir():
+                raise OSError(f"Could not read sketch directory '{sketch_dir}'")
 
             ino_files = {name: path for name, path in sketch_files.items() if path.suffix.lower() == ".ino"}
             non_ino_files = {name: path for name, path in sketch_files.items() if path.suffix.lower() != ".ino"}
@@ -4772,7 +4638,7 @@ class MCUWebBackendAPI:
 
             target_ino_cpp_names: set[str] = set()
             if ino_files:
-                sketch_dir_name = effective_sketch_dir.name.lower()
+                sketch_dir_name = sketch_dir.name.lower()
                 primary_ino = None
                 for p in ino_files.values():
                     if p.stem.lower() == sketch_dir_name:
@@ -5753,9 +5619,6 @@ class MCUWebBackendAPI:
             self.emit("operation:phase", {"phase": "idle", "is_busy": False})
             self.emit("window:closable", {"closable": True})
             return False
-        finally:
-            if not is_upload:
-                self._unmap_unc_after_build()
 
     def _resolve_board_info(self, board_name: str | None = None) -> dict[str, Any]:
         """Resolve current catalog data without guessing or retaining stale IDs."""
@@ -7669,7 +7532,6 @@ class MCUWebBackendAPI:
             self.emit("operation:phase", {"phase": "idle", "is_busy": False, "op": "upload",
                                          "success": success, "firmware_written": firmware_written})
             self.emit("window:closable", {"closable": True})
-            self._unmap_unc_after_build()
             if monitor_paused and self.current_port == monitor_port and not getattr(self, "_operation_connection_loss", ""):
                 self._start_serial_monitor()
 
@@ -8440,9 +8302,6 @@ class MCUWebBackendAPI:
             return
 
         # 1. Compile sketch or reuse compile cache if sources and board are unchanged
-        if is_unc_or_network_path(self.sketch_dir_path):
-            self._map_unc_for_build(self.sketch_dir_path)
-
         if not getattr(self, "_last_source_hash", "") or self.current_board != getattr(self, "_last_compiled_board", ""):
             self._load_compile_cache(self.current_board)
 
@@ -9270,7 +9129,6 @@ class MCUWebBackendAPI:
                     (cache_root / "esptool.cfg").unlink(missing_ok=True)
             except Exception:
                 pass
-            self._unmap_unc_after_build()
             self.is_busy = False
             self.active_operation = None
             self._current_op_phase = None

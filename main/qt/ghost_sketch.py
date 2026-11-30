@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Callable
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QApplication, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
 from main.core.ghost_sketch import DEFAULT_SKETCH_NAME, sketch_name_problem
+from main.platforms.session_retirement import wait_for_sessions
 from main.qt.glass import GlassDialog
+from main.qt.session_confirmation import confirm_session_end
 
 
 class GhostSaveDialog(GlassDialog):
@@ -119,9 +122,19 @@ class GhostSketchController(QObject):
         self._callback = self._failure_callback = None
         self._locked_windows = []
         self._editor_enabled = None
+        self._tools_enabled = None
         self._promotion_recovery = None
         self._save_warning = ""
         self._sketch_name = None
+        self._retirements = ()
+        self._session_deadline = 0.0
+        self._session_timer = QTimer(self)
+        self._session_timer.setInterval(40)
+        self._session_timer.timeout.connect(self._check_session_retirements)
+        self._restart_assistant = False
+        self._leaving = False
+        self._had_sessions = False
+        self._sessions_ended = False
         self._saved.connect(self._finish_copy)
 
     @property
@@ -140,15 +153,18 @@ class GhostSketchController(QObject):
         if not self.temporary and not self.needs_recovery:
             callback(True)
             return
-        if not self.needs_recovery and self._unchanged():
+        parent = QApplication.activeModalWidget() or self.workspace
+        warning = self._session_warning()
+        if not self.needs_recovery and not warning and self._unchanged():
             # Nothing was typed into the starter sketch: there is nothing to keep.
             callback(True)
             return
-        parent = QApplication.activeModalWidget() or self.workspace
         message = ("The project files were saved, but the editor has not confirmed its new paths. "
                    "Save retries the editor update. Discard leaves the saved files on disk and closes this workspace."
                    if self.needs_recovery else
                    "This Ghost Sketch has no permanent location. Save the project before leaving?")
+        if warning:
+            message += "\n\n" + warning
         choice = QMessageBox.question(
             parent, "Save Ghost Sketch?",
             message,
@@ -156,7 +172,8 @@ class GhostSketchController(QObject):
             QMessageBox.StandardButton.Save,
         )
         if choice == QMessageBox.StandardButton.Save:
-            self.request_save(callback=lambda: callback(True), failure_callback=lambda: callback(False))
+            self.request_save(callback=lambda: callback(True), failure_callback=lambda: callback(False),
+                              leaving=True, confirmed_warning=warning)
         else:
             callback(choice == QMessageBox.StandardButton.Discard)
 
@@ -168,11 +185,15 @@ class GhostSketchController(QObject):
         from main.core.ghost_sketch import ghost_project_unchanged
         return ghost_project_unchanged(getattr(backend, "sketch_dir_path", None))
 
-    def request_save(self, callback=None, failure_callback=None) -> None:
+    def _session_warning(self):
+        return getattr(self.workspace, "project_session_warning", lambda: "")()
+
+    def request_save(self, callback=None, failure_callback=None, *, leaving=False, confirmed_warning="") -> None:
         if self.is_saving:
             return
         if self.needs_recovery:
             self._callback, self._failure_callback = callback, failure_callback
+            self._leaving = leaving
             self.is_saving = True
             self.workspace._ghost_save_in_progress = True
             self._lock(True)
@@ -182,6 +203,7 @@ class GhostSketchController(QObject):
             if failure_callback:
                 failure_callback()
             return
+        source = str(self.workspace._backend.sketch_dir_path)
         parent = QApplication.activeModalWidget() or self.workspace
         chosen = ask_ghost_save_location(parent, self.workspace._backend.get_default_project_parent())
         if not chosen:
@@ -189,8 +211,17 @@ class GhostSketchController(QObject):
                 failure_callback()
             return
         destination, sketch_name = chosen
+        warning = self._session_warning()
+        if warning and warning != confirmed_warning:
+            message = warning + "\n\nNew sessions will open in the saved folder."
+            if not confirm_session_end(parent, "Reset sessions for the saved sketch?", message,
+                                       "Save and Reset Sessions"):
+                if failure_callback:
+                    failure_callback()
+                return
         # Recheck after the native modal dialog has processed workspace events.
-        if not self.temporary or self.workspace._is_busy():
+        if (self.is_saving or not self.temporary or self.workspace._is_busy()
+                or str(self.workspace._backend.sketch_dir_path) != source):
             if failure_callback:
                 failure_callback()
             return
@@ -198,10 +229,39 @@ class GhostSketchController(QObject):
         self._save_warning = ""
         self.is_saving = True
         self.workspace._ghost_save_in_progress = True
-        self._source_project = str(self.workspace._backend.sketch_dir_path)
+        self._source_project = source
         self._destination = destination
         self._sketch_name = sketch_name
+        self._leaving = leaving
+        self._had_sessions = bool(warning)
+        self._sessions_ended = False
+        self._retirements = ()
+        self._restart_assistant = False
         self._lock(True)
+        try:
+            retire = getattr(self.workspace, "retire_project_sessions", None)
+            if retire:
+                self._restart_assistant, self._retirements = retire()
+        except Exception as exc:
+            self._fail(f"The project sessions could not stop. The Ghost Sketch remains open.\n\n{exc}")
+            return
+        self._session_deadline = time.monotonic() + 12.0
+        self._check_session_retirements()
+
+    def _check_session_retirements(self) -> None:
+        if any(not retirement.done() for retirement in self._retirements):
+            if time.monotonic() < self._session_deadline:
+                if not self._session_timer.isActive():
+                    self._session_timer.start()
+                return
+        self._session_timer.stop()
+        try:
+            wait_for_sessions(self._retirements, timeout=0)
+        except Exception as exc:
+            self._fail(f"The Ghost Sketch remains open. Its project sessions could not stop.\n\n{exc}")
+            return
+        self._sessions_ended = self._had_sessions
+        self._retirements = ()
         try:
             self.workspace._editor_panel.trigger_save_all(
                 callback=self._copy_project, failure_callback=self._flush_failed)
@@ -213,6 +273,9 @@ class GhostSketchController(QObject):
         if locked:
             if self._editor_enabled is None:
                 self._editor_enabled = editor.isEnabled()
+                panels = (getattr(self.workspace, "_terminal_panel", None),
+                          getattr(self.workspace, "_ai_panel", None))
+                self._tools_enabled = [(panel, panel.isEnabled()) for panel in panels if panel is not None]
             windows = [self.workspace, getattr(self.workspace, "_detached_window", None)]
             self._locked_windows = [(window, window.isEnabled()) for window in windows if window is not None]
             for window, _ in self._locked_windows:
@@ -226,11 +289,16 @@ class GhostSketchController(QObject):
             self._locked_windows = []
             if keep_editor_locked:
                 editor.setEnabled(False)
+                for panel, _ in self._tools_enabled or ():
+                    panel.setEnabled(False)
                 script = "window.editorInstance?.updateOptions({readOnly:true});"
             else:
                 if self._editor_enabled is not None:
                     editor.setEnabled(self._editor_enabled)
                 self._editor_enabled = None
+                for panel, enabled in self._tools_enabled or ():
+                    panel.setEnabled(enabled)
+                self._tools_enabled = None
                 script = ("if (window.editorInstance && Object.hasOwn(window, '__mcuGhostReadOnly')) { "
                           "window.editorInstance.updateOptions({readOnly:!!window.__mcuGhostReadOnly}); "
                           "delete window.__mcuGhostReadOnly; }")
@@ -272,6 +340,13 @@ class GhostSketchController(QObject):
     def _apply_promotion(self, payload: dict) -> None:
 
         def applied():
+            resume = getattr(self.workspace, "resume_project_sessions", None)
+            if resume:
+                try:
+                    resume(payload["path"], self._restart_assistant and not self._leaving)
+                except Exception:
+                    self._save_warning = (self._save_warning + " "
+                                          + "The sketch was saved. Reopen its tools to start fresh sessions.").strip()
             # Release only the exact temporary project after the retained models
             # have acknowledged their new source paths.
             self._release_project(payload["old_path"], preserve_recovery=True)
@@ -301,10 +376,11 @@ class GhostSketchController(QObject):
             failure_callback=failed,
         )
 
-    def _release_project(self, path: str, preserve_recovery: bool = False) -> None:
+    def _release_project(self, path: str, preserve_recovery: bool = False, *, retirements=()) -> None:
         backend = self.workspace._backend
         def release():
             try:
+                wait_for_sessions(retirements)
                 result = (backend.release_saved_ghost(path) if preserve_recovery
                           else backend.discard_ghost_project(path))
                 if result.get("warning"):
@@ -316,7 +392,7 @@ class GhostSketchController(QObject):
                                                  "tag": "warning", "newline": True})
             except Exception as exc:
                 try:
-                    backend.emit("console:log", {"text": f"Temporary sketch cleanup could not finish: {exc}",
+                    backend.emit("console:log", {"text": f"Temporary sketch retained at {path}. {exc}",
                                                  "tag": "warning", "newline": True})
                 except Exception:
                     pass  # Retain the temporary project when reporting is unavailable.
@@ -327,28 +403,34 @@ class GhostSketchController(QObject):
         except RuntimeError:
             pass  # Source copies remain recoverable if cleanup cannot start.
 
-    def discard_after_close(self) -> None:
+    def discard_after_close(self, retirements=()) -> None:
         path = (self._promotion_recovery["old_path"] if self.needs_recovery else
                 str(self.workspace._backend.sketch_dir_path))
-        self._release_project(path)
+        self._release_project(path, retirements=retirements)
 
     def release_after_switch(self, old_path: str) -> None:
         """Release only a project whose replacement has already been accepted."""
         if old_path and old_path != str(self.workspace._backend.sketch_dir_path):
-            self._release_project(old_path)
+            retirements = self.workspace.retiring_project_sessions()
+            self._release_project(old_path, retirements=retirements)
 
     def _fail(self, message: str, keep_editor_locked: bool = False) -> None:
         # Notify before a caller's failure callback may close/delete its parent.
         failed = self._failure_callback
         self._failure_callback = None
         self._complete(False, keep_editor_locked=keep_editor_locked)
-        QMessageBox.warning(self.workspace, "Ghost Sketch not saved", message)
+        if self._sessions_ended:
+            message += "\n\nThe previous project sessions have ended."
+        title = "Editor path update incomplete" if keep_editor_locked else "Ghost Sketch not saved"
+        QMessageBox.warning(self.workspace, title, message)
         if failed:
             failed()
 
     def _complete(self, success: bool, keep_editor_locked: bool = False) -> None:
         callback = self._callback if success else self._failure_callback
         self._callback = self._failure_callback = None
+        self._session_timer.stop()
+        self._retirements = ()
         self._lock(False, keep_editor_locked=keep_editor_locked)
         self.is_saving = False
         self.workspace._ghost_save_in_progress = False

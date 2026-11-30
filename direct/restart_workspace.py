@@ -28,7 +28,7 @@ def restart(parent_pid, project="", reopen=False):
         system = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/wscript.exe"
         command = [str(system), str(ROOT / "direct/windows/run.vbs")]
         options = {"creationflags": subprocess.CREATE_NO_WINDOW}
-    elif reopen and sys.platform == "darwin":
+    elif sys.platform == "darwin":
         command = ["bash", str(ROOT / "direct/macos/run.sh")]
         options = {"start_new_session": True}
     else:

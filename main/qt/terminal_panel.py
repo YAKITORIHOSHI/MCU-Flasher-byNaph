@@ -44,6 +44,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from main.platforms.session_retirement import pending_retirements, start_session_worker
+
 try:
     import win32con
     import win32gui
@@ -159,6 +161,9 @@ class TerminalPanel(QWidget):
         super().__init__(parent)
         self._backend = backend
         self._proc: Optional[subprocess.Popen] = None
+        self._tool_session = None
+        self._retiring = []
+        self._project_dir = ""
         self._port: Optional[int] = None
         self._port_file: Optional[Path] = None
 
@@ -423,6 +428,8 @@ class TerminalPanel(QWidget):
         self._spin_lbl.setText(_SPIN_CHARS[self._spin_idx])
 
     def _get_target_dir(self) -> str:
+        if self._project_dir:
+            return self._project_dir
         if self._backend and hasattr(self._backend, "sketch_dir_path") and self._backend.sketch_dir_path:
             p = Path(self._backend.sketch_dir_path)
             if p.exists():
@@ -442,19 +449,7 @@ class TerminalPanel(QWidget):
             return
 
         from src.modules.private_python_guard import get_private_python_exe
-        py_exe = get_private_python_exe(prefer_pythonw=True)
         target_dir = str(Path(self._get_target_dir()).resolve())
-
-        try:
-            fd, port_file = tempfile.mkstemp(prefix="mcu-terminal-", suffix=".json")
-            os.close(fd)
-            try:
-                os.unlink(port_file)
-            except OSError:
-                pass
-            self._port_file = Path(port_file)
-        except Exception:
-            self._port_file = _project_root / "temp" / f"terminal_port_{os.getpid()}.json"
 
         # Show loading view
         self._is_ready = False
@@ -469,79 +464,78 @@ class TerminalPanel(QWidget):
         self._load_title.setText("Initializing Project Terminal…")
         self._load_sub.setText("Preparing ConPTY terminal engine & environment…")
 
-        cmd = [
-            str(py_exe),
-            str(script_path),
-            "--launch-terminal", target_dir,
-            "--initial-cwd", target_dir,
-            "--port-file", str(self._port_file),
-        ]
-
         try:
-            creationflags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
-            self._proc = subprocess.Popen(
-                cmd,
-                cwd=str(_project_root),
-                creationflags=creationflags,
-            )
+            py_exe = get_private_python_exe()
+            if sys.platform == "win32":
+                from src.modules.windows_tool_session import WindowsToolSession
+                self._tool_session = WindowsToolSession()
+                self._port_file = self._tool_session.directory / "port.json"
+            else:
+                fd, port_file = tempfile.mkstemp(prefix="mcu-terminal-", suffix=".json")
+                os.close(fd)
+                self._port_file = Path(port_file)
+                self._port_file.unlink()
+            command = [str(py_exe), str(script_path), "--launch-terminal", target_dir,
+                       "--initial-cwd", target_dir, "--port-file", str(self._port_file)]
+            self._proc = (self._tool_session.start(command, cwd=str(_project_root)) if self._tool_session
+                          else subprocess.Popen(command, cwd=str(_project_root)))
             self._is_active = True
             self._poll_attempts = 0
             self._embed_poll_timer.start()
         except Exception as e:
-            self._spin_timer.stop()
-            self._status_dot.setStyleSheet(
-                "QLabel#terminal-status-dot { background: transparent; border: none; color: #e74c3c; font-size: 10px; margin-right: 2px; }"
-            )
-            self._status_dot.set_icon("error")
-            self._status_dot.setToolTip("Project Terminal: Startup error")
-            self._load_title.setText("Terminal Startup Error")
-            self._load_sub.setText(f"Failed to start Project Terminal: {e}")
-            QMessageBox.critical(self, "Terminal Error", f"Failed to start Project Terminal:\n\n{e}")
+            self._terminal_start_failed(str(e))
 
     def _poll_for_terminal_window(self) -> None:
         """Poll for the hidden pywebview OS window and embed into self._embed_container."""
         self._poll_attempts += 1
         if win32gui is None or win32con is None:
-            self._embed_poll_timer.stop()
-            self._spin_timer.stop()
+            self._terminal_start_failed("Windows window embedding is unavailable. Run Bootstrap repair.")
+            return
+
+        if not self._proc or self._proc.poll() is not None:
+            self._terminal_start_failed("The Project Terminal process exited before opening its window.")
             return
 
         if self._port_file and self._port_file.exists():
             try:
                 data = json.loads(self._port_file.read_text(encoding="utf-8"))
+                if data.get("error"):
+                    self._terminal_start_failed(str(data["error"]))
+                    return
                 if "port" in data:
                     self._port = int(data["port"])
             except Exception:
                 pass
 
-        if not self._proc or self._proc.poll() is not None:
-            return
-        hwnd = ctypes.windll.user32.FindWindowW(None, f"MCU Flash GUI - Project Terminal [{self._proc.pid}]")
-        if not hwnd or hwnd == 0:
+        from src.modules.windows_tool_session import owned_tool_window
+        hwnd = owned_tool_window(self._proc, "MCU Flash GUI - Project Terminal")
+        if not hwnd:
             if self._poll_attempts > 240:  # ~15 seconds timeout
-                self._embed_poll_timer.stop()
-                self._spin_timer.stop()
-                self._status_dot.setStyleSheet(
-                    "QLabel#terminal-status-dot { background: transparent; border: none; color: #e74c3c; font-size: 10px; margin-right: 2px; }"
-                )
-                self._status_dot.set_icon("warning")
-                self._status_dot.setToolTip("Project Terminal: Connection timed out")
-                self._load_title.setText("Connection Timed Out")
-                self._load_sub.setText("Could not attach to the Project Terminal window.")
-            return
-
-        # Check if window is responsive
-        user32 = ctypes.windll.user32
-        if user32.IsHungAppWindow(hwnd):
+                self._terminal_start_failed("Could not attach to the Project Terminal window.")
             return
 
         self._embed_poll_timer.stop()
         self._embed_terminal_hwnd(hwnd)
+        if not self._is_embedded:
+            self._terminal_start_failed("Windows could not attach the terminal's view to this workspace.")
+            return
 
         self._load_title.setText("Starting Project Terminal…")
         self._load_sub.setText("Loading interactive shell session…")
         self._ready_attempts = 0
         self._ready_poll_timer.start()
+
+    def _terminal_start_failed(self, message):
+        if self._tool_session:
+            diagnostic = self._tool_session.diagnostic()
+            if diagnostic:
+                message += "\n\n" + diagnostic
+        self._stop_shell()
+        self._status_dot.set_icon("error")
+        self._status_dot.setToolTip("Project Terminal: Startup error")
+        self._load_title.setText("Project Terminal could not start")
+        self._load_sub.setText(message)
+        self._stack.setCurrentWidget(self._loader_card)
 
     def _embed_terminal_hwnd(self, hwnd: int) -> None:
         """Reparent the native pywebview window into the Qt container."""
@@ -608,21 +602,16 @@ class TerminalPanel(QWidget):
         self._ready_attempts += 1
 
         if self._proc and self._proc.poll() is not None:
-            self._ready_poll_timer.stop()
-            self._spin_timer.stop()
-            self._status_dot.setStyleSheet(
-                "QLabel#terminal-status-dot { background: transparent; border: none; color: #e74c3c; font-size: 10px; margin-right: 2px; }"
-            )
-            self._status_dot.set_icon("disconnected")
-            self._status_dot.setToolTip("Project Terminal: Exited")
-            self._load_title.setText("Terminal Exited")
-            self._load_sub.setText("The terminal subprocess terminated unexpectedly.")
+            self._terminal_start_failed("The Project Terminal process stopped.")
             return
 
         is_ready = False
         if self._port_file and self._port_file.exists():
             try:
                 data = json.loads(self._port_file.read_text(encoding="utf-8"))
+                if data.get("error"):
+                    self._terminal_start_failed(str(data["error"]))
+                    return
                 if not self._port and "port" in data:
                     self._port = int(data["port"])
                 if data.get("ready") is True:
@@ -1145,14 +1134,16 @@ class TerminalPanel(QWidget):
             sig_bus.theme_changed.connect(self.apply_theme)
 
     # ── Project Realignment ──────────────────────────────────────────────────
-    def reset_for_project(self, new_project_dir: str) -> None:
+    def running_session_names(self):
+        if not self._is_active or not self._proc or self._proc.poll() is not None:
+            return []
+        return [meta["title"].replace("pwsh", "PowerShell").replace("cmd", "CMD")
+                for meta in self._sessions_meta.values()]
+
+    def reset_for_project(self, new_project_dir: str):
         """Reset terminal state on project change."""
-        if self._is_active:
-            self._stop_shell()
-        self._is_active = False
-        self._is_embedded = False
-        self._is_ready = False
-        self._term_hwnd = None
+        retiring = self._stop_shell()
+        self._project_dir = str(new_project_dir)
         self._sessions_meta.clear()
         self._session_counter = 0
         self._active_session_id = None
@@ -1162,10 +1153,15 @@ class TerminalPanel(QWidget):
         self._tab_bar.blockSignals(False)
         self._stack.setCurrentWidget(self._empty_card)
         self._update_buttons_state()
+        return retiring
+
+    def retiring_sessions(self):
+        self._retiring = pending_retirements(self._retiring)
+        return tuple(self._retiring)
 
     # ── Cleanup & Shutdown ───────────────────────────────────────────────────
-    def _stop_shell(self) -> None:
-        """Cleanly terminate child process tree on shutdown."""
+    def _stop_shell(self):
+        """Detach the view and retire its owned engine off the Qt thread."""
         with self._control_lock:
             self._control_generation += 1
             self._control_queue.clear()
@@ -1174,33 +1170,28 @@ class TerminalPanel(QWidget):
         self._ready_poll_timer.stop()
         self._spin_timer.stop()
 
-        proc = self._proc
-        self._proc = None
-        if proc is not None:
+        if self._tool_session is not None:
+            self._retiring.append(start_session_worker("MCU_CloseWindowsTerminal", self._tool_session.close))
+            self._tool_session = None
+        elif self._proc is not None and self._proc.poll() is None:
             try:
-                if sys.platform == "win32":
-                    subprocess.Popen(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        stdin=subprocess.DEVNULL,
-                        creationflags=0x08000000,
-                    )
-                else:
-                    proc.terminate()
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+                self._proc.terminate()
+                self._proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._proc.wait(timeout=1)
+        self._proc = None
 
-        if self._port_file:
+        if self._port_file and sys.platform != "win32":
             try:
                 self._port_file.unlink(missing_ok=True)
             except Exception:
                 pass
-            self._port_file = None
+        self._port_file = None
         self._port = None
+        self._is_active = self._is_ready = self._is_embedded = False
+        self._term_hwnd = None
+        return self.retiring_sessions()
 
     def closeEvent(self, event) -> None:
         self._stop_shell()

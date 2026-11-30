@@ -57,16 +57,17 @@ def request(root, command: str) -> bool:
 
 def _workspace_belongs_to(root, pid: str) -> bool:
     import psutil
-    expected = {str(Path(root).resolve() / name)
+    expected = {os.path.normcase(str(Path(root).resolve() / name))
                 for name in ("mcu_flash_gui.py", "main/mcu_flash_gui.py")}
     try:
-        return any(argument in expected for argument in psutil.Process(int(pid)).cmdline())
+        return any(os.path.normcase(argument) in expected
+                   for argument in psutil.Process(int(pid)).cmdline())
     except (ValueError, psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
         return False
 
 
-def quit_if_last_workspace(root, current_pid) -> bool:
-    """Keep the shared downloader while another live checkout window owns it."""
+def other_workspace_open(root, current_pid) -> bool:
+    """Check only instance records for this checkout."""
     from main.core import config
     data = config._load_raw_config(fresh=True)
     alive = config._get_alive_pid_create_times()
@@ -75,7 +76,14 @@ def quit_if_last_workspace(root, current_pid) -> bool:
                 or not config._instance_is_alive(str(pid), instance, alive)):
             continue
         if _workspace_belongs_to(root, str(pid)):
-            return False
+            return True
+    return False
+
+
+def quit_if_last_workspace(root, current_pid) -> bool:
+    """Keep the shared downloader while another live checkout window owns it."""
+    if other_workspace_open(root, current_pid):
+        return False
     return request(root, "quit")
 
 

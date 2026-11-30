@@ -2,6 +2,7 @@
 """Isolated Ghost Sketch save/prompt/autosave checks; no live project IO."""
 from __future__ import annotations
 
+from concurrent.futures import Future
 import os
 import subprocess
 import sys
@@ -92,6 +93,61 @@ class GhostUIChecks(unittest.TestCase):
         self.window._backend.save_ghost_project.assert_not_called()
         self.assertTrue(self.window.isEnabled())
         self.assertFalse(self.controller.is_saving)
+
+    def test_cancel_session_warning_leaves_hidden_and_visible_sessions_open(self):
+        self.window.project_session_warning = lambda: "This will end terminal sessions (Bash, CMD) and Claude."
+        self.window.retire_project_sessions = Mock()
+        with patch("main.qt.ghost_sketch.ask_ghost_save_location", return_value=(fixture_path(), "Rover")), \
+                patch("main.qt.ghost_sketch.confirm_session_end", return_value=False) as confirm:
+            self.controller.request_save()
+        self.assertIn("Bash, CMD", confirm.call_args.args[2])
+        self.assertIn("Claude", confirm.call_args.args[2])
+        self.window.retire_project_sessions.assert_not_called()
+        self.window._backend.save_ghost_project.assert_not_called()
+        self.assertEqual(self.flush, [])
+
+    def test_waits_for_old_sessions_then_flushes_and_rebinds_after_renderer_ack(self):
+        shell, assistant = Future(), Future()
+        self.window.project_session_warning = lambda: "This will end Bash and OpenCode."
+        self.window.retire_project_sessions = Mock(return_value=(True, (shell, assistant)))
+        self.window.resume_project_sessions = Mock()
+        with patch("main.qt.ghost_sketch.ask_ghost_save_location", return_value=(fixture_path(), "Rover")), \
+                patch("main.qt.ghost_sketch.confirm_session_end", return_value=True):
+            self.controller.request_save()
+        self.window.retire_project_sessions.assert_called_once()
+        shell.set_result(None)
+        self.controller._check_session_retirements()
+        self.assertEqual(self.flush, [])
+        assistant.set_result(None)
+        self.pump_until(lambda: bool(self.flush))
+        self.flush[0]["callback"]()
+        self.pump_until(lambda: bool(self.promotions))
+        self.window.resume_project_sessions.assert_not_called()
+        self.window._backend.release_saved_ghost.assert_not_called()
+        self.promotions[0][1]["callback"]()
+        self.window.resume_project_sessions.assert_called_once_with(fixture_path("SavedSketch"), True)
+        self.pump_until(lambda: self.window._backend.release_saved_ghost.called)
+
+    def test_failed_session_retirement_keeps_the_original_and_skips_source_save(self):
+        refused = Future()
+        refused.set_exception(OSError("fixture helper is still alive"))
+        self.window.retire_project_sessions = Mock(return_value=(False, (refused,)))
+        with patch("main.qt.ghost_sketch.ask_ghost_save_location", return_value=(fixture_path(), "Rover")), \
+                patch("main.qt.ghost_sketch.QMessageBox.warning") as warning:
+            self.controller.request_save()
+        self.assertIn("fixture helper is still alive", warning.call_args.args[2])
+        self.assertTrue(self.window.isEnabled())
+        self.assertEqual(self.flush, [])
+        self.window._backend.save_ghost_project.assert_not_called()
+        self.window._backend.discard_ghost_project.assert_not_called()
+
+    def test_discard_waits_for_a_session_to_leave_the_temporary_folder(self):
+        shell = Future()
+        self.controller.discard_after_close((shell,))
+        self.window._backend.discard_ghost_project.assert_not_called()
+        shell.set_result(None)
+        self.pump_until(lambda: self.window._backend.discard_ghost_project.called)
+        self.window._backend.discard_ghost_project.assert_called_once_with(fixture_path("GhostSketch"))
 
     def test_acknowledged_flush_precedes_copy_and_renderer_ack_precedes_completion(self):
         done = Mock()
@@ -229,6 +285,7 @@ controller._release_project(sys.argv[3])
         probe._backend.active_operation = None
         probe._backend.stop_services = Mock()
         probe._save_geometry = Mock()
+        probe._workspace_tools = SimpleNamespace(shutdown=Mock())
         probe._is_busy = lambda: False
         probe._ghost_sketch = self.controller
         probe._editor_panel = self.editor
@@ -277,7 +334,7 @@ controller._release_project(sys.argv[3])
         self.assertFalse(probe.isVisible())
         probe._backend.stop_services.assert_called_once()
         probe._backend.save_ghost_project.assert_not_called()
-        release.assert_called_once_with(fixture_path('GhostSketch'))
+        release.assert_called_once_with(fixture_path('GhostSketch'), retirements=[])
 
     def test_actual_workspace_close_recovery_cancel_and_discard(self):
         probe = self.close_probe()
@@ -298,7 +355,7 @@ controller._release_project(sys.argv[3])
                 event = QCloseEvent()
                 probe.closeEvent(event)
             self.assertTrue(event.isAccepted())
-            release.assert_called_once_with(fixture_path('GhostSketch'))
+            release.assert_called_once_with(fixture_path('GhostSketch'), retirements=[])
 
     def test_actual_workspace_close_recovery_save_retries_before_accepting(self):
         probe = self.close_probe()

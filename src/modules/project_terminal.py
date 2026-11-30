@@ -265,25 +265,6 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             });
         }
 
-        function copyToClipboard(text) {
-            if (!text) return;
-            const fallbackCopy = () => {
-                const area = document.createElement("textarea");
-                area.value = text;
-                area.style.position = "fixed";
-                area.style.opacity = "0";
-                document.body.appendChild(area);
-                area.select();
-                try { document.execCommand("copy"); } catch (e) {}
-                area.remove();
-            };
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(text).catch(fallbackCopy);
-            } else {
-                fallbackCopy();
-            }
-        }
-
         function getOrCreateHost(id) {
             let host = hosts[id] || document.getElementById("term-" + id);
             if (!host) {
@@ -353,7 +334,6 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                     // Clickable links, Ctrl+C/Ctrl+V/Ctrl+Shift+C/V and Shift+Insert.
                     window.mcuEnhanceTerminal(term, {
                         ctrlVPastes: true,
-                        copyText: copyToClipboard,
                         openLink: url => {
                             if (socket && socket.readyState === WebSocket.OPEN) {
                                 socket.send(JSON.stringify({ type: "open_link", url }));
@@ -539,7 +519,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             if (!term) return;
             event.preventDefault();
             if (term.hasSelection()) {
-                copyToClipboard(term.getSelection());
+                window.mcuCopyTerminalText?.(term.getSelection());
                 term.clearSelection();
             } else if (socket && socket.readyState === WebSocket.OPEN) {
                 socket.send(JSON.stringify({ type: "paste_request", shell: activeShell }));
@@ -799,7 +779,10 @@ def _web_link(url) -> str:
     text = str(url or "").strip()
     if not 8 <= len(text) <= 8192 or any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
         return ""
-    parts = urlsplit(text)
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return ""
     if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
         return ""
     return text
@@ -903,13 +886,18 @@ class ShellSession:
 
 
 class ProjectTerminalServer:
-    def __init__(self, port: int, target_dir: str, initial_cwd: str, port_file: str | None = None):
+    def __init__(self, port: int, target_dir: str, initial_cwd: str, port_file: str | None = None, *, owner=None):
         self.port = int(port)
         self.target_dir = os.path.abspath(target_dir)
         self.initial_cwd = os.path.abspath(initial_cwd) if initial_cwd else os.getcwd()
         if not os.path.isdir(self.initial_cwd):
             self.initial_cwd = os.path.expanduser("~")
         self.port_file = Path(port_file) if port_file else None
+        self.owner = owner
+        self.cmd_drive = None
+        if owner is not None:
+            from main.platforms.windows_terminal import CmdNetworkDrive
+            self.cmd_drive = CmdNetworkDrive(owner, self.target_dir)
         self.loop = None
         self.running = True
         self.httpd = None
@@ -991,6 +979,8 @@ class ProjectTerminalServer:
         if not session:
             return False
         with session.lock:
+            if not self.running:
+                return False
             if session.running:
                 return True
             session.generation += 1
@@ -1003,13 +993,13 @@ class ProjectTerminalServer:
             session.history_chars = 0
             session._prompt_tracker = None
             session._assistant_input_active = False
-        session.thread = threading.Thread(
-            target=self._shell_worker,
-            args=(session, generation),
-            name=f"MCUProjectTerminal-{kind}",
-            daemon=True,
-        )
-        session.thread.start()
+            session.thread = threading.Thread(
+                target=self._shell_worker,
+                args=(session, generation),
+                name=f"MCUProjectTerminal-{kind}",
+                daemon=True,
+            )
+            session.thread.start()
         self.broadcast({"type": "status", "shell": kind, "running": True, "ready": False})
         return True
 
@@ -1084,7 +1074,8 @@ class ProjectTerminalServer:
             cwd = self.target_dir
             if kind == "cmd":
                 from main.platforms.windows_terminal import CmdProjectDirectory
-                directory = CmdProjectDirectory(self.target_dir, executable, shell_env)
+                directory = CmdProjectDirectory(
+                    self.target_dir, executable, shell_env, owner=self.owner, network_drive=self.cmd_drive)
                 argv, cwd, shell_env = directory.argv, directory.cwd, directory.env
             with session.lock:
                 dimensions = session.dimensions
@@ -1129,11 +1120,12 @@ class ProjectTerminalServer:
             current = False
             with session.lock:
                 current = session.generation == generation
+                owns_pty = not started or session.pty is pty
                 if current:
                     session.running = False
                     session.pty = None
             try:
-                if pty:
+                if pty and owns_pty:
                     pty.close(force=True)
             except Exception:
                 pass
@@ -1151,6 +1143,8 @@ class ProjectTerminalServer:
                     self._record_exit(sid)
 
     def control(self, message: dict) -> dict:
+        if not self.running:
+            return {"success": False, "error": "The Project Terminal is closing."}
         action = str(message.get("action", "")).lower()
         shell_id = str(message.get("shell", message.get("session_id", self.active_shell)))
         kind = str(message.get("kind", "pwsh")).lower()
@@ -1447,8 +1441,14 @@ class ProjectTerminalServer:
         self.running = False
         with self._exit_condition:
             self._exit_condition.notify_all()
-        for kind in self.sessions:
+        sessions = tuple(self.sessions.values())
+        for kind in tuple(self.sessions):
             self._stop_session(kind)
+        deadline = time.monotonic() + 1.0
+        for session in sessions:
+            worker = session.thread
+            if worker and worker is not threading.current_thread():
+                worker.join(max(0.0, deadline - time.monotonic()))
         if self.httpd:
             try:
                 self.httpd.shutdown()
@@ -1466,14 +1466,9 @@ def _hide_console_for_conpty() -> None:
     if sys.platform != "win32":
         return
     try:
-        kernel32 = ctypes.windll.kernel32
-        user32 = ctypes.windll.user32
-        if not user32.GetConsoleWindow():
-            kernel32.AllocConsole()
-        hwnd = user32.GetConsoleWindow()
-        if hwnd:
-            user32.ShowWindow(hwnd, 0)
-    except Exception:
+        from src.modules.windows_tool_session import prepare_conpty_console
+        prepare_conpty_console()
+    except (AttributeError, OSError):
         pass
 
 
@@ -1509,15 +1504,20 @@ def _apply_window_icon() -> None:
 
 
 def run_standalone_project_terminal(target_directory: str, initial_cwd: str, port_file: str | None = None) -> None:
-    _hide_console_for_conpty()
+    from src.modules.windows_tool_session import stop_on_owner_close, take_tool_directory
+    owner = take_tool_directory()
+    if owner is None:
+        _hide_console_for_conpty()
     target = os.path.abspath(target_directory or os.getcwd())
     port = _find_free_pair()
-    server = ProjectTerminalServer(port, target, initial_cwd, port_file)
+    server = ProjectTerminalServer(port, target, initial_cwd, port_file, owner=owner)
+    stop_on_owner_close(owner, server.stop)
 
     def run_server():
         try:
             asyncio.run(server.start_async())
         except Exception as exc:
+            print(f"Project Terminal could not start: {exc}", file=sys.stderr, flush=True)
             if server.port_file:
                 try:
                     server.port_file.write_text(json.dumps({"error": str(exc)}), encoding="utf-8")
@@ -1525,19 +1525,17 @@ def run_standalone_project_terminal(target_directory: str, initial_cwd: str, por
                     pass
 
     threading.Thread(target=run_server, name="MCUTerminalServer", daemon=True).start()
-    if not server.http_ready.wait(timeout=5.0):
-        return
-    for _ in range(100):
-        if server.port_file and server.port_file.exists():
-            break
-        time.sleep(0.05)
-
-    if webview is None:
-        server.stop()
-        return
-
-    _apply_window_icon()
     try:
+        if not server.http_ready.wait(timeout=5.0) or server.httpd is None:
+            raise RuntimeError(server.http_error or "The Project Terminal could not start its local server.")
+        if webview is None:
+            raise RuntimeError("The Project Terminal could not load WebView2 support.")
+        for _ in range(100):
+            if server.port_file is None or server.port_file.exists():
+                break
+            time.sleep(0.05)
+
+        _apply_window_icon()
         terminal_theme = _resolve_terminal_theme()
         webview.create_window(
             title=WINDOW_TITLE,
@@ -1549,7 +1547,7 @@ def run_standalone_project_terminal(target_directory: str, initial_cwd: str, por
             focus=False,
             background_color=terminal_theme["bg"],
         )
-        webview.start(debug=False)
+        webview.start(gui="edgechromium" if sys.platform == "win32" else None, debug=False)
     finally:
         server.stop()
 

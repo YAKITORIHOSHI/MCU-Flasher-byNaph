@@ -3,8 +3,8 @@
 """
 main.qt.ai_panel — AI Assistant Panel for MCU Flasher by Naph.
 
-  • Opening it offers the list of assistants; only a choice starts one, behind a
-    loading screen until its interface has painted
+  • Opening it offers the list of assistants; only a choice starts one. The
+    embedded page covers shell startup until the assistant itself paints.
   • Persistent background process: once started, toggling only hides or shows the panel
   • Automatic project realignment: session only resets when the active sketch project changes
   • Real interactive xterm.js + ConPTY terminal hosting via Win32 HWND embedding (SetParent)
@@ -12,10 +12,8 @@ main.qt.ai_panel — AI Assistant Panel for MCU Flasher by Naph.
 """
 from __future__ import annotations
 
-import sys
 import json
-import time
-import ctypes
+import sys
 import subprocess
 from pathlib import Path
 from typing import Optional
@@ -36,6 +34,7 @@ except ImportError:
 from main.core.ai_agents import DEFAULT_AGENT, agent as agent_spec, last_agent, remember_agent
 from main.core.log_colors import glass_inks
 from main.core.theme import Theme, get_palette
+from main.platforms.session_retirement import pending_retirements, start_session_worker
 from main.qt.agent_chooser import AgentChooser
 from main.qt.agent_picker import AgentPicker
 from main.qt.assistant_loader import (AssistantLoader, restart_controls, set_restart_visible, style_restart_controls,
@@ -76,10 +75,13 @@ class AIPanel(QWidget):
     def __init__(self, backend=None, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self._backend = backend
+        self._tool_session = None
+        self._retiring = []
         self._proc: Optional[subprocess.Popen] = None
         self._is_active = False
         self._is_embedded = False
         self._is_ready = False
+        self._view_phase = None
         self._ai_hwnd: Optional[int] = None
         self._agent = agent_spec(DEFAULT_AGENT)
         self._badge = ("info", "Ready", "TEXT_DIM")
@@ -185,8 +187,6 @@ class AIPanel(QWidget):
         if not self._is_active or self.isHidden():
             return
         self.reset_for_project(self._get_sketch_dir())
-        self._set_badge("reload", "Restarting…", "TEXT_DIM")
-        self._loader_card.show_progress(f"Restarting {self._agent.name}…", 0, title=f"Opening {self._agent.name}")
 
     def _switch_agent(self) -> None:
         """End this session and offer the list again."""
@@ -302,11 +302,11 @@ class AIPanel(QWidget):
 
     def _launch_command(self, target_dir: str) -> list[str]:
         from src.modules.private_python_guard import get_private_python_exe
-        return [str(get_private_python_exe(prefer_pythonw=True)), str(_project_root / "src/modules/dedicated_AI.py"),
+        return [str(get_private_python_exe()), str(_project_root / "src/modules/dedicated_AI.py"),
                 "--launch-ai", target_dir, "--agent", self._agent.id]
 
-    def _start_ai(self) -> None:
-        if not self._check_internet():
+    def _start_ai(self, project_dir=None, *, check_network=True) -> None:
+        if check_network and not self._check_internet():
             reply = QMessageBox.question(
                 self,
                 "Internet Connection Warning",
@@ -326,19 +326,17 @@ class AIPanel(QWidget):
             self._on_close_clicked()
             return
 
-        target_dir = str(Path(self._get_sketch_dir()).resolve())
+        target_dir = str(Path(project_dir or self._get_sketch_dir()).resolve())
 
-        self._sync_project_hardware_state()
+        self._sync_project_hardware_state(target_dir)
 
         # Remove any stale ready signal from previous session
-        try:
-            (Path(target_dir) / ".ai_ready_signal").unlink(missing_ok=True)
-            (Path(target_dir) / ".mcu_flasher_build_cache" / ".ai_ready_signal").unlink(missing_ok=True)
-        except Exception:
-            pass
+        if sys.platform != "win32":
+            self._remove_legacy_ready_signal(target_dir)
 
         # Update UI to loading state
         self._is_ready = False
+        self._view_phase = None
         self._ready_poll_timer.stop()
         self._ready_poll_attempts = 0
         self._ready_poll_timer.setInterval(100)
@@ -348,11 +346,12 @@ class AIPanel(QWidget):
 
         try:
             cmd = self._launch_command(target_dir)
-            self._proc = subprocess.Popen(
-                cmd,
-                cwd=str(_project_root),
-                creationflags=0x08000000 if sys.platform == "win32" else 0,
-            )
+            if sys.platform == "win32":
+                from src.modules.windows_tool_session import WindowsToolSession
+                self._tool_session = WindowsToolSession()
+                self._proc = self._tool_session.start(cmd, cwd=str(_project_root))
+            else:
+                self._proc = subprocess.Popen(cmd, cwd=str(_project_root))
             self._is_active = True
             self.set_responsive_width(self.width())
             self._update_restart()
@@ -360,42 +359,47 @@ class AIPanel(QWidget):
             self._loader_card.show_progress("Starting a session…", 1)
             self._embed_poll_timer.start()
         except Exception as e:
-            self._set_badge("disconnected", "Offline", "RED")
-            self._loader_card.show_error(f"{self._agent.name} could not start", f"The assistant process failed to start: {e}")
-            QMessageBox.critical(self, "AI Assistant Error", f"Failed to start AI Assistant:\n\n{e}")
+            self._assistant_start_failed(f"The assistant process could not start: {e}")
 
     def _poll_for_ai_window(self) -> None:
         """Poll for the hidden pywebview OS window and embed into self._embed_container."""
         self._poll_attempts += 1
         if win32gui is None or win32con is None:
-            self._embed_poll_timer.stop()
+            self._assistant_start_failed("Windows window embedding is unavailable. Run Bootstrap repair.")
             return
 
         if not self._proc or self._proc.poll() is not None:
+            self._assistant_start_failed("The assistant process exited before opening its window.")
             return
-        hwnd = ctypes.windll.user32.FindWindowW(None, f"MCU Flash GUI - OpenCode AI Assistant [{self._proc.pid}]")
-        if not hwnd or hwnd == 0:
+        from src.modules.windows_tool_session import owned_tool_window
+        hwnd = owned_tool_window(self._proc, "MCU Flash GUI - OpenCode AI Assistant")
+        if not hwnd:
             if self._poll_attempts > 240:  # ~15 seconds timeout
-                self._embed_poll_timer.stop()
-                self._set_badge("warning", "Timeout", "RED")
-                self._loader_card.show_error(f"{self._agent.name} did not open",
-                                             "The assistant's window did not appear in time. Retry to start a fresh session.")
-            return
-
-        # Check if window is responsive
-        user32 = ctypes.windll.user32
-        if user32.IsHungAppWindow(hwnd):
+                self._assistant_start_failed("The assistant's window did not appear in time.")
             return
 
         self._embed_poll_timer.stop()
         # Embed the window into the container in the background, but keep it hidden
         self._embed_ai_hwnd(hwnd)
+        if not self._is_embedded:
+            self._assistant_start_failed("Windows could not attach the assistant's view to this workspace.")
+            return
 
-        # Keep the loading screen until the assistant's interface has actually painted.
+        # The page will take over the loading display once its terminal is initialized.
         self._loader_card.show_progress("Loading your workspace…", 2)
         self._ready_poll_attempts = 0
         self._ready_poll_timer.setInterval(100)
         self._ready_poll_timer.start()
+
+    def _assistant_start_failed(self, message):
+        if self._tool_session:
+            diagnostic = self._tool_session.diagnostic()
+            if diagnostic and diagnostic not in message:
+                message += "\n\n" + diagnostic
+        self._stop_ai()
+        self._stack.setCurrentWidget(self._loader_card)
+        self._set_badge("stop", "Stopped", "RED")
+        self._loader_card.show_error(f"{self._agent.name} stopped", message)
 
     def _embed_ai_hwnd(self, hwnd: int) -> None:
         """Reparent the native pywebview window into the Qt container."""
@@ -424,7 +428,7 @@ class AIPanel(QWidget):
             self._is_embedded = True
 
             if not self._is_ready:
-                # Keep the window hidden until the assistant is actually rendered and ready
+                # Keep the window hidden until its own loading cover is initialized.
                 win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
                 self._resize_embedded_ai(show=False)
                 self._stack.setCurrentWidget(self._loader_card)
@@ -437,28 +441,26 @@ class AIPanel(QWidget):
             print(f"[MCU Flasher] Error embedding AI window: {e}")
 
     def _poll_for_ai_readiness(self) -> None:
-        """Reveal the embedded view once the assistant's interface has painted."""
+        """Show an initialized page early and keep the badge tied to CLI readiness."""
         self._ready_poll_attempts += 1
 
         # If the background process died, stop and show error
         if self._proc and self._proc.poll() is not None:
-            self._ready_poll_timer.stop()
-            self._is_ready = False
-            self._stack.setCurrentWidget(self._loader_card)
-            self._set_badge("stop", "Stopped", "RED")
-            self._loader_card.show_error(f"{self._agent.name} stopped",
-                                         "The assistant process ended unexpectedly. Retry to start a fresh session.")
+            self._assistant_start_failed("The assistant process ended unexpectedly.")
             return
 
+        if self._tool_session:
+            self._poll_tool_view(self._tool_session.directory)
+            return
         target_dir = Path(self._get_sketch_dir()).resolve()
-        cache_sig = target_dir / ".mcu_flasher_build_cache" / ".ai_ready_signal"
-        root_sig = target_dir / ".ai_ready_signal"
+        markers = (target_dir / ".mcu_flasher_build_cache" / ".ai_ready_signal",
+                   target_dir / ".ai_ready_signal")
 
-        if cache_sig.exists() or root_sig.exists():
+        if any(marker.is_file() for marker in markers):
             # Immediately unlink the ready signal so it never lingers or appears in Explorer
             try:
-                cache_sig.unlink(missing_ok=True)
-                root_sig.unlink(missing_ok=True)
+                for marker in markers:
+                    marker.unlink(missing_ok=True)
             except Exception:
                 pass
             self._ready_poll_timer.stop()
@@ -473,17 +475,53 @@ class AIPanel(QWidget):
         elif self._is_ready and self._ready_poll_attempts >= _READY_POLLS_AFTER_PAGE:
             self._ready_poll_timer.stop()
 
-    def _reveal_embedded_view(self) -> None:
+    def _poll_tool_view(self, directory: Path) -> None:
+        error = directory / "error.txt"
+        try:
+            if error.is_file():
+                self._assistant_start_failed(error.read_text(encoding="utf-8"))
+                return
+            state = json.loads((directory / "view.json").read_text(encoding="utf-8"))
+            phase = state.get("phase") if isinstance(state, dict) else None
+        except (OSError, ValueError):
+            phase = None
+
+        if phase in ("page", "loading", "ready") and phase != self._view_phase:
+            size = None
+            if not self._is_ready:
+                size = self._reveal_embedded_view()
+            elif phase == "page":
+                size = self._resize_embedded_ai(show=True)
+            if phase == "page":
+                try:
+                    # The renderer can receive this before WebView2 applies the native resize.
+                    (directory / "embedded").write_text(json.dumps(size or (0, 0)), encoding="utf-8")
+                except OSError as exc:
+                    self._assistant_start_failed(f"The terminal view could not start: {exc}")
+                    return
+            self._view_phase = phase
+            if phase == "ready":
+                self._set_badge("connected", "Active", "GREEN")
+                self._ready_poll_timer.setInterval(1000)
+            else:
+                self._set_badge("time", "Loading…", "TEXT_DIM")
+                self._ready_poll_timer.setInterval(100)
+        elif not self._is_ready and self._ready_poll_attempts >= _READY_POLLS_BEFORE_PAGE:
+            # Let the page show its connection failure or its slow-start help.
+            self._reveal_embedded_view()
+
+    def _reveal_embedded_view(self) -> Optional[tuple[int, int]]:
         self._is_ready = True
         self._loader_card.finish()
         self._stack.setCurrentWidget(self._embed_container)
-        self._resize_embedded_ai(show=True)
+        size = self._resize_embedded_ai(show=True)
 
         # Deferred resize passes for smooth layout sync
         QTimer.singleShot(60, lambda: self._resize_embedded_ai(show=True))
         QTimer.singleShot(200, lambda: self._resize_embedded_ai(show=True))
+        return size
 
-    def _resize_embedded_ai(self, show: Optional[bool] = None) -> None:
+    def _resize_embedded_ai(self, show: Optional[bool] = None) -> Optional[tuple[int, int]]:
         """Resize the embedded Win32 window to match the Qt container."""
         if not self._ai_hwnd or not self._is_embedded or win32gui is None or win32con is None:
             return
@@ -515,124 +553,73 @@ class AIPanel(QWidget):
                 win32gui.EnumChildWindows(hwnd, _enum_child, None)
             except Exception:
                 pass
+            return w, h
         except Exception:
-            pass
-
-
+            return None
 
     # ── Project Realignment ──────────────────────────────────────────────────
     def reset_for_project(self, new_project_dir: str) -> None:
-        """
-        Restart the assistant so the new sketch directory becomes its session root.
-        Only called when the user actually switches projects.
-        """
-        if not self._is_active:
-            return
-        if not self.isVisible():
-            self._stop_ai()
-            return  # Only the next explicit reveal may start the new project.
+        if self._is_active:
+            restart, _ = self.retire_for_project_change()
+            self.resume_project(new_project_dir, restart)
 
-        self._embed_poll_timer.stop()
-        self._ready_poll_timer.stop()
-        self._is_ready = False
+    def running_session_name(self):
+        return self._agent.name if self._is_active and self._proc and self._proc.poll() is None else ""
 
-        if self._proc:
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=1.0)
-            except Exception:
-                try:
-                    self._proc.kill()
-                except Exception:
-                    pass
-            self._proc = None
+    def retiring_sessions(self):
+        self._retiring = pending_retirements(self._retiring)
+        return tuple(self._retiring)
 
-        try:
-            from src.modules.dedicated_AI import close_active_opencode
-            close_active_opencode()
-        except Exception:
-            pass
+    def retire_for_project_change(self):
+        restart = bool(self.running_session_name() and self.isVisible())
+        return restart, self._stop_ai()
 
-        # Hide and discard any existing AI window
-        if self._ai_hwnd and win32gui and win32con:
-            try:
-                if win32gui.IsWindow(int(self._ai_hwnd)):
-                    win32gui.ShowWindow(int(self._ai_hwnd), win32con.SW_HIDE)
-            except Exception:
-                pass
-        self._ai_hwnd = None
-        self._is_embedded = False
-
-        # Show loader while the new session spins up
-        self._stack.setCurrentWidget(self._loader_card)
-        self._set_badge("reload", "Switching…", "TEXT_DIM")
-        proj_name = Path(new_project_dir).name if new_project_dir else "Project"
-        self._loader_card.show_progress(f"Switching to {proj_name}…", 0, title=f"Opening {self._agent.name}")
-
-        # Sync hardware state for new project folder
-        self._sync_project_hardware_state(custom_dir=new_project_dir)
-
-        # Clean ready signal in new directory
-        target_dir = str(Path(new_project_dir if new_project_dir else self._get_sketch_dir()).resolve())
-        try:
-            (Path(target_dir) / ".ai_ready_signal").unlink(missing_ok=True)
-            (Path(target_dir) / ".mcu_flasher_build_cache" / ".ai_ready_signal").unlink(missing_ok=True)
-        except Exception:
-            pass
-
-        # Launch fresh standalone AI process rooted in new directory
-        script_path = _project_root / "src" / "modules" / "dedicated_AI.py"
-        if not script_path.exists():
-            return
-
-        try:
-            cmd = self._launch_command(target_dir)
-            self._proc = subprocess.Popen(
-                cmd,
-                cwd=str(_project_root),
-                creationflags=0x08000000 if sys.platform == "win32" else 0,
-            )
-            self._poll_attempts = 0
-            self._embed_poll_timer.start()
-        except Exception as e:
-            print(f"[MCU Flasher] Error restarting AI for new project: {e}")
+    def resume_project(self, path, restart):
+        if restart and self.isVisible():
+            self._start_ai(path, check_network=False)
+        elif self.isVisible():
+            self.ensure_started()
 
     # ── Stop & Cleanup (Only on application exit) ────────────────────────────
-    def _stop_ai(self) -> None:
-        """Terminate the AI subprocess on application exit."""
+    def _stop_ai(self):
+        """Detach the view and retire its owned engine off the Qt thread."""
         self._embed_poll_timer.stop()
         self._ready_poll_timer.stop()
         self._is_ready = False
-        if self._proc:
+        self._view_phase = None
+        if self._tool_session is not None:
+            self._retiring.append(start_session_worker("MCU_CloseWindowsAssistant", self._tool_session.close))
+            self._tool_session = None
+        elif self._proc is not None and self._proc.poll() is None:
             try:
                 self._proc.terminate()
                 self._proc.wait(timeout=1.0)
-            except Exception:
-                try:
-                    self._proc.kill()
-                except Exception:
-                    pass
-            self._proc = None
-
-        target_dir = Path(self._get_sketch_dir()).resolve()
-        try:
-            (target_dir / ".ai_ready_signal").unlink(missing_ok=True)
-            (target_dir / ".mcu_flasher_build_cache" / ".ai_ready_signal").unlink(missing_ok=True)
-        except Exception:
-            pass
-
-        try:
-            from src.modules.dedicated_AI import close_active_opencode
-            close_active_opencode()
-        except Exception:
-            pass
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._proc.wait(timeout=1.0)
+        self._proc = None
+        if sys.platform != "win32":
+            self._remove_legacy_ready_signal(self._get_sketch_dir())
 
         self._ai_hwnd = None
         self._is_embedded = False
         self._is_active = False
         self._update_restart()
+        return self.retiring_sessions()
+
+    @staticmethod
+    def _remove_legacy_ready_signal(target_dir):
+        target = Path(target_dir)
+        for parent in (target, target / ".mcu_flasher_build_cache"):
+            try:
+                (parent / ".ai_ready_signal").unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def shutdown(self):
+        self._picker.close()
+        return self._stop_ai()
 
     def closeEvent(self, event) -> None:
-        self._picker.close()
-        self._stop_ai()
+        self.shutdown()
         super().closeEvent(event)

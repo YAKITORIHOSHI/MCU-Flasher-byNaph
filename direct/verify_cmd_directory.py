@@ -74,6 +74,31 @@ class CmdDirectories(unittest.TestCase):
         other.close()
         cancel.assert_not_called()
 
+    def test_terminal_and_assistant_share_one_mapping_across_five_launches(self):
+        share = r"\\server\share"
+        with patch.object(terminal, "_temporary_drive", return_value="Z:") as create, \
+                patch.object(terminal, "_remote", return_value=share), \
+                patch.object(terminal.ctypes, "windll", create=True) as native:
+            cancel = native.mpr.WNetCancelConnection2W
+            cancel.return_value = 0
+            for cycle in range(5):
+                terminal_owner = self.root / f"terminal-{cycle}"
+                assistant_owner = self.root / f"assistant-{cycle}"
+                terminal_owner.mkdir()
+                assistant_owner.mkdir()
+                shell = terminal.CmdNetworkDrive(terminal_owner, share + r"\project % ! &")
+                assistant = terminal.CmdNetworkDrive(assistant_owner, share + r"\project % ! &")
+                self.assertEqual(shell.acquire(), r"Z:\project % ! &")
+                self.assertEqual(shell.acquire(), r"Z:\project % ! &")
+                self.assertEqual(assistant.acquire(), r"Z:\project % ! &")
+                self.assertEqual(create.call_count, cycle + 1)
+                shell.release()
+                terminal.release_owned_cmd_directories(assistant_owner)  # Simulate a forced helper stop.
+                self.assertEqual(cancel.call_count, cycle)
+                shell.release()
+                self.assertEqual(cancel.call_count, cycle + 1)
+            cancel.assert_called_with("Z:", 0, False)
+
     @unittest.skipUnless(sys.platform == "win32", "native CMD")
     def test_native_cmd_keeps_literal_local_directory(self):
         target = self.root / "project %PATH% ! & Ω"

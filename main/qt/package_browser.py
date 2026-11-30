@@ -1327,11 +1327,6 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
                 stream.write(str(int(self.winId())))
         except OSError:
             pass
-        for stale in (".dm_force_exit", ".show_dm_trigger"):
-            try:
-                os.remove(os.path.join(engine.INDEX_CACHE_DIR, stale))
-            except OSError:
-                pass
 
     def _start_manager_listener(self):
         """Native readiness on POSIX; on Windows a directory watch wakes instantly.
@@ -1369,14 +1364,16 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
             self._partial_timer.start()
 
     def _check_show_trigger(self):
-        force = os.path.join(engine.INDEX_CACHE_DIR, ".dm_force_exit")
-        if os.path.exists(force):
-            try:
-                os.remove(force)
-            except OSError:
-                pass
-            self._force_exit()
-            return
+        force = Path(engine.INDEX_CACHE_DIR) / ".dm_force_exit"
+        try:
+            request = force.read_text(encoding="ascii").strip()
+            if request == "exit" or request.isdecimal():
+                force.unlink(missing_ok=True)
+                if request == "exit" or not manager.other_workspace_open(engine.SCRIPT_DIR, int(request)):
+                    self._force_exit()
+                    return
+        except (OSError, UnicodeError):
+            pass
         trigger = os.path.join(engine.INDEX_CACHE_DIR, ".show_dm_trigger")
         if os.path.exists(trigger):
             try:
@@ -1880,7 +1877,16 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
 def main() -> int:
     channel = None
     cycle_collector = None
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        from main.platforms.windows_download_manager import claim_manager
+        from src.modules.windows_tool_session import contain_current_process
+        if not claim_manager(engine.SCRIPT_DIR):
+            trigger = Path(engine.INDEX_CACHE_DIR) / ".show_dm_trigger"
+            trigger.parent.mkdir(parents=True, exist_ok=True)
+            trigger.write_text("show", encoding="ascii")
+            return 0
+        contain_current_process()
+    else:
         try:
             channel = manager.DownloadManagerChannel(engine.SCRIPT_DIR)
         except manager.AlreadyRunning:

@@ -10267,9 +10267,8 @@ def _spawn_main_gui() -> "tuple[subprocess.Popen | None, Path | None]":
                 stderr=log_fh,
                 stdout=log_fh,
                 startupinfo=startupinfo,
-                # DETACHED_PROCESS breaks the parent-console inheritance chain
-                # so the main GUI is a fully independent top-level process.
-                creationflags=sp.DETACHED_PROCESS,
+                # Console Python is the fallback when pythonw is missing.
+                creationflags=sp.CREATE_NO_WINDOW,
             )
             if sys.platform == "win32":
                 try:
@@ -10720,6 +10719,12 @@ def _activate_bootstrap_venv(venv_dir: Path, venv_python: Path) -> bool:
 
 def _stop_offline_setup_process(process, descendants=()):
     """Reap the original preparation child and identity-checked descendants."""
+    job = getattr(process, "_mcu_setup_job", None)
+    if job is not None:
+        job.stop()
+        process.wait(timeout=3)
+        return
+
     import psutil
     captured = getattr(process, "_mcu_setup_descendants", {})
     for child in descendants:
@@ -10913,6 +10918,9 @@ def _stream_offline_setup_output(gui, process, *, completion_timeout=10, drain_t
                             raise RuntimeError("Board preparation exited before its owned children finished")
                     except psutil.NoSuchProcess:
                         pass
+                job = getattr(process, "_mcu_setup_job", None)
+                if job is not None and job.active_count():
+                    raise RuntimeError("Board preparation exited while an owned Windows worker was still running.")
                 output.finish()
                 complete = True
                 return process.wait(timeout=completion_timeout)
@@ -10941,6 +10949,8 @@ def _stream_offline_setup_output(gui, process, *, completion_timeout=10, drain_t
         try:
             if not complete:
                 reported = False
+                job = getattr(process, "_mcu_setup_job", None)
+                job_deadline = time.monotonic() + 7.0
                 while True:
                     try:
                         _stop_offline_setup_process(process, descendants.values())
@@ -10951,6 +10961,10 @@ def _stream_offline_setup_output(gui, process, *, completion_timeout=10, drain_t
                         if not reported:
                             _record_bootstrap_log("WARN", f"Waiting for owned board-preparation children to stop: {error}")
                             reported = True
+                        if job is not None and time.monotonic() >= job_deadline:
+                            # Close the kill-on-close handle in finally and
+                            # keep readiness uncertified for the next run.
+                            raise RuntimeError("Board preparation did not stop within its shutdown budget.") from error
                         time.sleep(.25)
         finally:
             try:
@@ -10962,7 +10976,12 @@ def _stream_offline_setup_output(gui, process, *, completion_timeout=10, drain_t
                     except (OSError, ValueError):
                         pass
             finally:
-                done.set()
+                try:
+                    job = getattr(process, "_mcu_setup_job", None)
+                    if job is not None:
+                        job.close()
+                finally:
+                    done.set()
 
 
 def _bootstrap_tool_store_lease(gui, core):
@@ -11353,7 +11372,12 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                     else:
                         child_options["start_new_session"] = True
                     try:
-                        process = subprocess.Popen(command, **child_options)
+                        if sys.platform == "win32" and os.name == "nt":
+                            from src.modules.windows_tool_session import spawn_windows_job
+                            process, job = spawn_windows_job(command, **child_options)
+                            process._mcu_setup_job = job
+                        else:
+                            process = subprocess.Popen(command, **child_options)
                     except Exception:
                         gui._offline_setup_done.set()
                         raise
@@ -11444,6 +11468,14 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             gui.root.after(0, lambda: gui.log_ok(entry_message) if entry_ok else gui.log_warn(entry_message))
 
         # ── Summary & launch ─────────────────────────────────────────
+        # Finish package-file work while Bootstrap still owns the visible handoff.
+        # On a share this can take longer than starting and closing the workspace.
+        if GUI_SCRIPT.exists() and not getattr(gui, "_closed", False):
+            _cleanup_release_packages(SCRIPT_DIR)
+            if not _cleanup_platformio_prebuilt_archive(SCRIPT_DIR):
+                gui.root.after(0, lambda: gui.log_warn(
+                    "The temporary prebuilt ZIP is still present because Windows could not remove it."))
+
         def _finish():
             if getattr(gui, "_closed", False):
                 return
@@ -11543,13 +11575,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             gui.root.after(0, gui.close)
             return
 
-        # Main GUI process is running! Clean up empty crash log and
-        # COMPLETELY dispose bootstrap immediately so it doesn't linger or lag.
-        _cleanup_release_packages(SCRIPT_DIR)
-        if not _cleanup_platformio_prebuilt_archive(SCRIPT_DIR):
-            gui.root.after(0, lambda: gui.log_warn(
-                "Bootstrap succeeded, but the temporary prebuilt ZIP is still present because Windows could not remove it."
-            ))
+        # The workspace now owns the app lifetime.
         _record_bootstrap_log(
             "FINISH",
             "Main GUI started successfully after mandatory Bootstrap verification.",
@@ -11985,11 +12011,8 @@ def main():
     # The GUI never waits on child teardown. Keep the bootstrap host alive
     # after its event loop exits until a cancelled board-pack child is reaped.
     preparation_done = getattr(gui, "_offline_setup_done", None)
-    if preparation_done is not None:
-        if not preparation_done.wait(timeout=8):
-            _record_bootstrap_log("WARN", "Setup is closed; waiting for its owned board-preparation child to stop safely.")
-            while not preparation_done.wait(timeout=1):
-                pass
+    if preparation_done is not None and not preparation_done.wait(timeout=12):
+        _record_bootstrap_log("WARN", "Board preparation exceeded its shutdown budget. Windows will close its owned job on exit.")
     _gui = None
     import gc
     gc.collect()

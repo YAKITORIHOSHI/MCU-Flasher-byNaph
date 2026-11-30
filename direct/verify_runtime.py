@@ -11,13 +11,14 @@ import asyncio
 import json
 import os
 import runpy
+import subprocess
 import sys
 import threading
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -251,6 +252,42 @@ class RuntimeChecks(unittest.TestCase):
         self.assertIsNone(session.pty)
         pty.close.assert_called_once_with(force=True)
         pty.read.assert_not_called()
+
+    def test_windows_helper_reports_assignment_failure_after_reaping_suspended_child(self):
+        from src.modules import windows_tool_session as windows
+        process = Mock()
+        process.poll.return_value = None
+        job = Mock()
+        job.assign_and_resume.side_effect = PermissionError("fixture job refused")
+        with patch.object(windows, "_WindowsJob", return_value=job), \
+                patch.object(windows.subprocess, "_orig_popen", return_value=process, create=True) as spawn:
+            with self.assertRaisesRegex(PermissionError, "fixture job refused"):
+                windows.spawn_windows_job(["fixture-python"], creationflags=16)
+        self.assertEqual(spawn.call_args.kwargs["creationflags"], 16 | 4)
+        process.kill.assert_called_once()
+        process.wait.assert_called_once_with(timeout=3)
+        job.close.assert_called_once()
+
+    def test_windows_helper_closes_its_child_tree_before_releasing_cmd_mapping(self):
+        from src.modules import windows_tool_session as windows
+        events = []
+
+        def wait(timeout):
+            if timeout == 1.5:
+                raise subprocess.TimeoutExpired("fixture helper", timeout)
+            events.append("helper exited")
+
+        session = windows.WindowsToolSession.__new__(windows.WindowsToolSession)
+        session.directory = ROOT / "temp/audit/owned-tool-fixture"
+        session._storage = SimpleNamespace(cleanup=lambda: events.append("storage released"))
+        session.process = SimpleNamespace(stdin=SimpleNamespace(close=lambda: events.append("owner EOF")), wait=wait)
+        session.job = SimpleNamespace(active_count=lambda: 1, stop=lambda: events.append("job empty"),
+                                      close=lambda: events.append("job handle closed"))
+        with patch("main.platforms.windows_terminal.release_owned_cmd_directories",
+                   side_effect=lambda path: events.append("mapping released")):
+            session.close()
+        self.assertEqual(events, ["owner EOF", "job empty", "helper exited", "job handle closed",
+                                  "mapping released", "storage released"])
 
     def test_clear_never_types_into_a_running_cli(self):
         from src.modules import project_terminal as terminal

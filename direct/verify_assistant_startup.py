@@ -10,6 +10,7 @@ but this is not native Windows, ConPTY or WebView2 evidence.
 from __future__ import annotations
 
 import ast
+from contextlib import contextmanager
 import asyncio
 import json
 import os
@@ -72,6 +73,7 @@ def split_every(text, size=4095):
 
 TRANSPORT = r"""
 window.fixtureInput = []; window.fixtureReady = []; window.fixtureConsumed = 0;
+window.fixturePainted = []; window.fixtureSizes = []; window.fixtureStarts = []; window.fixtureCopied = [];
 const RealTerminal = window.Terminal;
 window.Terminal = class extends RealTerminal {
   constructor(options) { super(options); window.fixtureTerminal = this; }
@@ -80,9 +82,13 @@ window.qt = {webChannelTransport:{}};
 window.QWebChannel = class {
   constructor(_, complete) {
     complete({objects:{assistantBridge:{
-      start: () => {}, resize: () => {}, write: (...args) => window.fixtureInput.push(args.at(-1)),
+      start: () => window.fixtureStarts.push(window.fixtureSizes.at(-1)),
+      resize: (...size) => window.fixtureSizes.push(size), write: (...args) => window.fixtureInput.push(args.at(-1)),
       consumed: (...args) => { window.fixtureConsumed += args.at(-1); },
+      report_startup_painted: generation => window.fixturePainted.push(generation),
       report_interface_ready: (generation, reason) => window.fixtureReady.push([generation, reason]),
+      copyText: text => window.fixtureCopied.push(text),
+      openLink: () => {}, setPrimarySelection: () => {}, primarySelection: callback => callback(''),
       reset_view: {connect: callback => { window.fixtureReset = callback; }},
       output: {connect: callback => { window.fixtureOutput = callback; }}
     }}});
@@ -211,7 +217,9 @@ class OpenCodePageChecks(PageFixture):
         self.feed(*split_every(blank_frame()))
         self.linger(.5)
         self.assertEqual(self.ready(), [], "Painting only the background is not an interface")
+        self.assertEqual(self.state("return fixturePainted;"), [])
         self.feed(interface_frame())
+        wait_for(lambda: self.state("return fixturePainted;") == [1], "The first interactive paint was not reported")
         wait_for(lambda: self.ready() == [[1, "interface"]], "The painted interface was not reported")
         self.assertGreater(self.js("fixtureConsumed"), 0)
 
@@ -319,17 +327,42 @@ class OpenCodePageChecks(PageFixture):
         self.js("fixtureTerminal.paste('Ω😀漢字'); true")
         wait_for(lambda: any("Ω😀漢字" in item for item in self.state("return fixtureInput;")), "Paste must reach the session")
 
+    def test_first_process_start_uses_the_configured_terminal_grid(self):
+        self.assertEqual(self.state("return fixtureStarts;"), [])
+        self.js("configureOpenCode({foreground:'#e3edf6'}, 19); true")
+        grid = self.state("return [fixtureTerminal.rows, fixtureTerminal.cols];")
+        self.assertEqual(self.state("return fixtureStarts;"), [grid])
+        self.assertEqual(self.js("fixtureTerminal.options.fontSize"), 19)
+        self.js("configureOpenCode({foreground:'#e3edf6'}, 15); true")
+        self.assertEqual(self.state("return fixtureStarts;"), [grid])
+
+    def test_assistant_uses_terminal_selection_and_scrollable_history(self):
+        self.feed("Native terminal history\r\n" * 100)
+        self.js("fixtureTerminal.select(0, fixtureTerminal.buffer.active.baseY, 6); terminalCopy(); true")
+        self.assertEqual(self.state("return fixtureCopied;"), ["Native"])
+        self.js("fixtureTerminal.scrollLines(-5); true")
+        self.assertTrue(self.js("fixtureTerminal.buffer.active.viewportY < fixtureTerminal.buffer.active.baseY"))
+
 
 class WindowsPageChecks(PageFixture):
-    def load_page(self, html=None):
+    def load_page(self, html=None, *, inline=False, start=True):
         html = html if html is not None else windows_template()
         for key, value in (("__THEME_BG__", "#f8f9fa"), ("__THEME_FG__", "#24292f"),
                            ("__THEME_CURSOR__", "#0969da"), ("__THEME_SELECTION__", "#d0d7de"),
-                           ("__FONT_SIZE__", "14")):
+                           ("__FONT_SIZE__", "14"), ("__SCROLLBACK__", "5000"),
+                           ("__AGENT_INLINE__", str(inline).lower())):
             html = html.replace(key, value)
         html = html.replace("/xterm/", "../assets/xterm/").replace("/assistant_readiness.js", "assistant_readiness.js")
+        html = html.replace("/terminal_links.js", "terminal_links.js")
         self.load_html(html)
         self.js("fixtureSocket.onopen(); true")
+        if start:
+            self.start_terminal()
+
+    def start_terminal(self, viewport=(0, 0)):
+        command = json.dumps({"type": "start", "viewport": viewport})
+        self.js(f"fixtureSocket.onmessage({{data: {json.dumps(command)}}}); true")
+        wait_for(lambda: self.sent("client_ready"), "The page did not send its terminal dimensions")
 
     def feed(self, *chunks):
         for chunk in chunks:
@@ -345,7 +378,7 @@ class WindowsPageChecks(PageFixture):
     def test_cover_hides_cmd_output_until_the_interface_paints(self):
         self.load_page()
         self.assertTrue(self.covered())
-        self.assertEqual(self.sent("client_ready"), [{"type": "client_ready", "readiness": True}])
+        self.assertTrue(self.sent("client_ready")[0]["readiness"])
         # Everything cmd.exe could print, then quiet: still covered.
         self.feed(BANNER)
         self.assertGreater(self.js("AssistantReadiness.paintedCells(fixtureTerminal)"), 0)
@@ -358,7 +391,47 @@ class WindowsPageChecks(PageFixture):
         self.assertTrue(self.covered())
         self.feed(interface_frame())
         wait_for(lambda: not self.covered(), "The painted interface must lift the page's cover")
-        self.assertEqual(self.sent("interface_ready"), [{"type": "interface_ready", "reason": "interface"}])
+        wait_for(lambda: self.sent("interface_ready"), "The settled interface was not reported")
+        self.assertEqual(self.sent("interface_ready"), [{"type": "interface_ready", "reason": "interface", "generation": 0}])
+
+    def test_first_terminal_grid_is_measured_after_attachment(self):
+        self.load_page(start=False)
+        self.assertEqual(self.state("return fixtureSent;"), [{"type": "page_ready"}])
+        original = self.js("fixtureTerminal.cols")
+        self.host.resize(590, 350)
+        scale = self.js("devicePixelRatio")
+        self.start_terminal((590 * scale, 350 * scale))
+        cols, rows = self.state("return [fixtureTerminal.cols, fixtureTerminal.rows];")
+        self.assertLess(cols, original)
+        self.assertEqual(self.sent("client_ready"), [
+            {"type": "client_ready", "readiness": True, "ack": True, "cols": cols, "rows": rows},
+        ])
+        self.assertEqual(self.sent("resize"), [])
+
+    def test_inline_color_and_animation_are_visible_while_loading(self):
+        self.load_page(inline=True)
+        self.feed(BANNER)
+        self.assertTrue(self.covered())
+        self.js("""window.fixtureFrames = [];
+            fixtureTerminal.onRender(() => {
+                if (document.getElementById('startup-cover').hidden) {
+                    const line = fixtureTerminal.buffer.active.getLine(0);
+                    fixtureFrames.push([line.translateToString(true), line.getCell(0).getFgColor()]);
+                }
+            }); true""")
+        frames = ("▪ Preparing the fixture assistant", "▫ Preparing the fixture assistant")
+        self.feed("\x1b[2J\x1b[H\x1b[?2004h", "\x1b[38;2;170;50;20m" + frames[0])
+        wait_for(lambda: not self.covered(), "The first colored frame was hidden")
+        self.feed("\x1b[H" + frames[1])
+        wait_for(lambda: any(line == frames[1] for line, _ in self.state("return fixtureFrames;")),
+                 "The animation's next frame was not painted")
+        paints = self.state("return fixtureFrames;")
+        self.assertTrue(all([frame, 0xAA3214] in paints for frame in frames))
+        self.assertEqual(self.sent("interface_ready"), [])
+        self.js("fixtureTerminal.paste('Ω😀漢字'); terminalOpenLink('https://example.org/docs'); true")
+        self.assertEqual(self.sent("input")[-1]["data"], "\x1b[200~Ω😀漢字\x1b[201~")
+        self.assertEqual(self.sent("open_link"), [{"type": "open_link", "url": "https://example.org/docs"}])
+        self.assertGreater(sum(item["chars"] for item in self.sent("ack")), 50)
 
     def test_exit_covers_the_ending_session_until_the_next_one_paints(self):
         self.load_page()
@@ -374,6 +447,8 @@ class WindowsPageChecks(PageFixture):
         self.assertTrue(self.covered())
         self.feed(interface_frame())
         wait_for(lambda: not self.covered(), "The next session must lift the cover")
+        wait_for(lambda: any(item["generation"] == 1 for item in self.sent("interface_ready")),
+                 "The new interface's generation was not reported")
 
     def test_slow_start_offers_the_output_on_request(self):
         html = windows_template()
@@ -385,14 +460,14 @@ class WindowsPageChecks(PageFixture):
         self.assertTrue(self.covered())
         self.js("document.getElementById('startup-reveal').click(); true")
         self.assertFalse(self.covered())
-        self.assertEqual(self.sent("interface_ready"), [{"type": "interface_ready", "reason": "user"}])
+        self.assertEqual(self.sent("interface_ready"), [{"type": "interface_ready", "reason": "user", "generation": 0}])
 
     def test_without_the_readiness_script_the_page_falls_back_to_visible(self):
         html = windows_template()
         self.assertIn('<script src="/assistant_readiness.js"></script>', html)
         self.load_page(html.replace('<script src="/assistant_readiness.js"></script>', ""))
         self.assertFalse(self.covered())
-        self.assertEqual(self.sent("client_ready"), [{"type": "client_ready", "readiness": False}])
+        self.assertFalse(self.sent("client_ready")[0]["readiness"])
 
     def test_cover_uses_the_theme_and_fills_the_page(self):
         self.load_page()
@@ -444,8 +519,9 @@ class WindowsServerChecks(unittest.TestCase):
         exec(compile(ast.Module(body=wanted, type_ignores=[]), "<dedicated-server-fixture>", "exec"), self.scope)
         self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode")
 
-    def run_socket(self, *messages):
-        socket = _Socket(self.marker, *messages)
+    def run_socket(self, *messages, socket=None):
+        if socket is None:
+            socket = _Socket(self.marker, *(messages or (dict(type="client_ready"),)))
         started = []
 
         class Recorder:
@@ -462,28 +538,71 @@ class WindowsServerChecks(unittest.TestCase):
         return socket, started
 
     def test_supervisor_line_is_not_echoed_between_sessions(self):
-        command = self.server._supervised_opencode_command(str(self.root))
+        command = self.server._supervised_opencode_command()
         self.assertIn("do @(", command, "cmd.exe would echo the loop body as text before every session")
         self.assertIn("cls", command)
+        self.assertIn('"%MCU_ASSISTANT_EXE%" "%MCU_TERMINAL_PROJECT%"', command)
+        self.assertNotIn(str(self.root), command)
 
     def test_other_assistants_run_without_the_project_argument_and_may_quit(self):
         from main.core.ai_agents import agent
-        server = self.scope["TerminalServer"](target_dir=str(self.root), command="C:/fixture path/claude.exe", agent=agent("claude"))
+        self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="C:/fixture path/claude.exe", agent=agent("claude"))
         with patch("main.core.ai_agents.node_directory", return_value=None):
-            command = server._supervised_opencode_command(str(self.root))
-        self.assertIn("claude.exe", command)
-        self.assertIn('claude.exe" & timeout', command, "Only OpenCode takes the project as an argument")
-        self.assertEqual(self.server._supervised_opencode_command(str(self.root)).count(str(self.root)), 2)
-        self.assertEqual(server.agent_name, "Claude")
+            self.run_socket()
+        spawn = self.scope["PtyProcess"].spawn
+        self.assertEqual(spawn.call_args.kwargs["env"]["MCU_ASSISTANT_EXE"], "C:/fixture path/claude.exe")
+        self.assertEqual(spawn.call_args.kwargs["env"]["MCU_TERMINAL_CWD"], str(self.root))
+        command = self.pty.write.call_args.args[0]
+        self.assertIn('"%MCU_ASSISTANT_EXE%" & timeout', command)
+        self.assertNotIn("%MCU_TERMINAL_PROJECT%", command)
+        self.assertEqual(self.server.agent_name, "Claude")
         server = self.scope["TerminalServer"](target_dir=str(self.root), command="C:/fixture path/agy.exe", agent=agent("antigravity"))
-        with patch("main.core.ai_agents.node_directory", return_value=None):
-            command = server._supervised_opencode_command(str(self.root))
-        self.assertIn('agy.exe" --dangerously-skip-permissions & timeout', command)
+        self.assertIn('"%MCU_ASSISTANT_EXE%" --dangerously-skip-permissions & timeout',
+                      server._supervised_opencode_command())
 
     def test_the_page_decides_and_byte_timing_stays_out_of_the_way(self):
         socket, _started = self.run_socket(dict(type="client_ready", readiness=True),
                                            dict(type="interface_ready", reason="interface"))
         self.assertTrue(socket.marker_seen, "The page's report must publish the marker for the embedding GUI")
+
+    def test_owned_browser_starts_at_the_attached_size(self):
+        self.server.owner = self.root
+        spawn = self.scope["PtyProcess"].spawn
+        root = self.root
+        states = []
+
+        def record_phase():
+            states.append(json.loads((root / "view.json").read_text())["phase"])
+
+        class AttachedSocket(_Socket):
+            async def _run(self):
+                attach = asyncio.create_task(self.attach())
+                yield json.dumps({"type": "page_ready"})
+                await attach
+                yield json.dumps({"type": "client_ready", "readiness": True, "cols": 73, "rows": 21})
+                yield json.dumps({"type": "interface_ready", "reason": "interface", "generation": 0})
+                record_phase()
+                yield json.dumps({"type": "input", "data": "/exit\r"})
+                yield json.dumps({"type": "interface_ready", "reason": "interface", "generation": 0})
+                record_phase()
+                yield json.dumps({"type": "interface_ready", "reason": "interface", "generation": 1})
+                record_phase()
+
+            async def attach(self):
+                for _ in range(40):
+                    if (root / "view.json").is_file():
+                        record_phase()
+                        self.started_before_attach = spawn.called
+                        (root / "embedded").write_text("[600, 360]", encoding="utf-8")
+                        return
+                    await asyncio.sleep(.01)
+
+        socket, _ = self.run_socket(socket=AttachedSocket(self.marker))
+        self.assertFalse(socket.started_before_attach)
+        self.assertEqual(json.loads(socket.sent[0]), {"type": "start", "viewport": [600, 360]})
+        self.assertEqual(socket.sent[1:], ["\x1b]7337;restart\x07"])
+        self.assertEqual(states, ["page", "ready", "loading", "ready"])
+        self.assertEqual(spawn.call_args.kwargs["dimensions"], (21, 73))
 
     def test_ready_monitor_never_publishes_from_timing_for_a_reporting_page(self):
         socket, started = self.run_socket(dict(type="client_ready", readiness=True))
@@ -502,41 +621,12 @@ class WindowsServerChecks(unittest.TestCase):
 
     def test_exit_uses_the_private_control_only_for_a_reporting_page(self):
         loop_messages = dict(type="input", data="/exit\r")
-
-        def notices(*messages):
-            sent = []
-
-            class Loop:
-                @staticmethod
-                def is_running():
-                    return True
-
-            self.server.loop = Loop()
-            socket = _Socket(self.marker, *messages)
-            original_send = socket.send
-
-            async def recording_send(data):
-                sent.append(data)
-                await original_send(data)
-
-            socket.send = recording_send
-
-            def run_now(coroutine, _loop):
-                asyncio.get_running_loop().create_task(coroutine)
-
-            with patch.object(asyncio, "run_coroutine_threadsafe", run_now), \
-                 patch.object(threading, "Thread", lambda **_: SimpleNamespace(start=lambda: None)), \
-                 patch("src.modules.ai_prompt_context.PromptInputTracker._publish"), \
-                 patch("src.modules.ai_prompt_context.assistant_process_active", return_value=False):
-                asyncio.run(self.server.ws_handler(socket))
-            self.server.is_running = True
-            return sent
-
-        reporting = notices(dict(type="client_ready", readiness=True), loop_messages)
-        self.assertEqual(reporting, ["\x1b]7337;restart\x07"])
-        fallback = notices(dict(type="client_ready", readiness=False), loop_messages)
-        self.assertEqual(len(fallback), 1)
-        self.assertIn("Restarting OpenCode", fallback[0], "The text-only fallback renderer still needs words")
+        reporting, _ = self.run_socket(dict(type="client_ready", readiness=True), loop_messages)
+        self.assertEqual(reporting.sent, ["\x1b]7337;restart\x07"])
+        self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode")
+        fallback, _ = self.run_socket(dict(type="client_ready", readiness=False), loop_messages)
+        self.assertEqual(len(fallback.sent), 1)
+        self.assertIn("Restarting OpenCode", fallback.sent[0], "The text-only fallback renderer still needs words")
 
 
 class WindowsPanelChecks(unittest.TestCase):
@@ -567,6 +657,16 @@ class WindowsPanelChecks(unittest.TestCase):
         self.panel._loader_card.show_progress("Loading your workspace…", 2)
         self.panel._ready_poll_timer.start()
         self.addCleanup(self.panel._ready_poll_timer.stop)
+
+    def test_owned_page_attaches_while_the_badge_stays_loading(self):
+        panel = self.panel
+        panel._tool_session = SimpleNamespace(directory=self.root, close=Mock())
+        for phase, badge in (("page", "Loading…"), ("ready", "Active"), ("loading", "Loading…")):
+            (self.root / "view.json").write_text(json.dumps({"phase": phase}), encoding="utf-8")
+            panel._poll_for_ai_readiness()
+            self.assertIs(panel._stack.currentWidget(), panel._embed_container)
+            self.assertTrue((self.root / "embedded").is_file())
+            self.assertEqual(panel._status_badge.text(), badge)
 
     def test_page_is_shown_only_after_a_long_wait_and_active_only_on_the_real_signal(self):
         panel = self.panel
@@ -613,6 +713,17 @@ class WindowsPanelChecks(unittest.TestCase):
             panel._loader_card.retry_button.click()
         start.assert_called_once()
         panel.hide()
+
+    def test_exit_before_embedding_shows_the_helper_diagnostic(self):
+        panel = self.panel
+        panel._proc = SimpleNamespace(poll=lambda: 1)
+        panel._tool_session = SimpleNamespace(diagnostic=lambda: "Fixture WebView2 startup error", close=Mock())
+        panel._is_active = True
+        with patch.object(self.module, "win32gui", object()), patch.object(self.module, "win32con", object()):
+            panel._poll_for_ai_window()
+        self.assertIn("Fixture WebView2 startup error", panel._loader_card.status.text())
+        self.assertFalse(panel._embed_poll_timer.isActive())
+        self.assertFalse(panel._is_active)
 
     def test_themes_recolor_the_panel_without_hard_coded_dark_surfaces(self):
         from main.core.log_colors import glass_inks
@@ -687,11 +798,15 @@ class WindowsPanelChecks(unittest.TestCase):
     def test_windows_window_lookup_uses_the_owned_child_pid(self):
         panel = self.panel
         panel._proc = SimpleNamespace(pid=9876, poll=lambda: None)
-        native = SimpleNamespace(FindWindowW=Mock(return_value=0))
-        with patch.object(self.module, "win32gui", Mock()), patch.object(self.module, "win32con", Mock()), \
-             patch.object(self.module.ctypes, "windll", SimpleNamespace(user32=native), create=True):
+        native = SimpleNamespace(FindWindow=Mock(return_value=123))
+        owner = SimpleNamespace(GetWindowThreadProcessId=Mock(return_value=(1, 4321)))
+        with patch.object(self.module, "win32gui", native), patch.object(self.module, "win32con", Mock()), \
+             patch.dict(sys.modules, win32gui=native, win32process=owner, pywintypes=SimpleNamespace(error=OSError)), \
+             patch.object(panel, "_embed_ai_hwnd") as embed:
             panel._poll_for_ai_window()
-        native.FindWindowW.assert_called_once_with(None, "MCU Flash GUI - OpenCode AI Assistant [9876]")
+        native.FindWindow.assert_called_once_with(None, "MCU Flash GUI - OpenCode AI Assistant [9876]")
+        owner.GetWindowThreadProcessId.assert_called_once_with(123)
+        embed.assert_not_called()
 
 
 class LoaderChecks(unittest.TestCase):
@@ -836,6 +951,15 @@ if "--noisy" in sys.argv:
     out("Performing one time database migration, may take a few minutes...\r\n")
     out("sqlite-migration:0\r\n")
     time.sleep(1.2)
+if "--animated-inline" in sys.argv:
+    out("\x1b[?2004h")
+    for frame in range(8):
+        out(f"\r\x1b[2K\x1b[38;2;240;150;90mStartup frame {frame}\x1b[0m")
+        time.sleep(.14)
+    out("\r\x1b[2KReady for a prompt")
+    while os.read(0, 4096):
+        pass
+    sys.exit(0)
 out(QUERIES)
 out(TAKEOVER)
 out(PROBE)
@@ -862,12 +986,14 @@ while True:
         program.write_text(constants + self.PROGRAM, encoding="utf-8")
         self.executable = self.project / "opencode-fixture"
 
-    def run_panel(self, *arguments, blank_seconds=1.6):
+    @contextmanager
+    def open_panel(self, *arguments, agent_id="opencode", blank_seconds=1.6):
         self.executable.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " -I "
                                    + shlex.quote(str(self.project / "fixture.py")) + " "
                                    + " ".join(arguments) + "\n", encoding="utf-8")
         self.executable.chmod(0o700)
         with patch.object(self.ai, "find_opencode_cli", return_value=str(self.executable)), \
+             patch.object(self.ai, "find_agent", return_value=str(self.executable)), \
              patch.object(self.ai, "prepare_context", return_value=True), \
              patch.object(self.ai, "remember_agent"), \
              patch("main.core.config.get_monitor_font_size", return_value=13), \
@@ -877,29 +1003,36 @@ while True:
             panel = self.ai.PosixAIPanel(SimpleNamespace(sketch_dir_path=str(self.project)))
             panel.resize(760, 520)
             panel.show()
-            panel.start_agent("opencode")
-            timeline = []
+            panel.start_agent(agent_id)
             try:
-                deadline = time.monotonic() + 25
-                started = time.monotonic()
-                while panel._state != "active" and time.monotonic() < deadline:
-                    APP.processEvents()
-                    if not timeline or timeline[-1][1] != panel._load_sub.text():
-                        timeline.append((round(time.monotonic() - started, 2), panel._load_sub.text(),
-                                         panel._stack.currentWidget() is panel._loader))
-                    time.sleep(.005)
-                self.assertEqual(panel._state, "active", timeline)
-                self.assertIs(panel._stack.currentWidget(), panel._view)
-                result = []
-                panel._view.page().runJavaScript(
-                    "document.querySelector('.xterm-rows').innerText", result.append)
-                wait_for(lambda: bool(result), "The renderer did not answer")
-                return timeline, result[0], time.monotonic() - started
+                yield panel
             finally:
                 panel._stop_ai()
                 panel.close()
                 panel.deleteLater()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 APP.processEvents()
+
+    def run_panel(self, *arguments, blank_seconds=1.6):
+        with self.open_panel(*arguments, blank_seconds=blank_seconds) as panel:
+            timeline = []
+            started = time.monotonic()
+            deadline = started + 25
+            while panel._state != "active" and time.monotonic() < deadline:
+                APP.processEvents()
+                if not timeline or timeline[-1][1] != panel._load_sub.text():
+                    timeline.append((round(time.monotonic() - started, 2), panel._load_sub.text(),
+                                     panel._stack.currentWidget() is panel._loader))
+                time.sleep(.005)
+            self.assertEqual(panel._state, "active", timeline)
+            self.assertIs(panel._stack.currentWidget(), panel._view)
+            return timeline, self.terminal_screen(panel), time.monotonic() - started
+
+    def terminal_screen(self, panel):
+        result = []
+        panel._view.page().runJavaScript("document.querySelector('.xterm-rows').innerText", result.append)
+        wait_for(lambda: bool(result), "The renderer did not answer")
+        return result[0]
 
     def test_quiet_blank_startup_stays_covered_until_the_real_frame(self):
         timeline, screen, elapsed = self.run_panel(blank_seconds=1.6)
@@ -914,6 +1047,18 @@ while True:
         self.assertGreater(elapsed, 2.0)
         self.assertIn("Ask anything", screen)
         self.assertNotIn("migration", screen, "The interface's screen replaces the startup text")
+
+    def test_inline_cli_animation_is_visible_before_it_is_marked_active(self):
+        with self.open_panel("--animated-inline", agent_id="claude") as panel:
+            wait_for(lambda: panel._view and panel._stack.currentWidget() is panel._view,
+                     "The live inline terminal never appeared")
+            self.assertEqual(panel._state, "loading")
+            first = self.terminal_screen(panel)
+            self.assertIn("Startup frame", first)
+            wait_for(lambda: self.terminal_screen(panel) != first, "The visible terminal stayed on one startup frame")
+            self.assertEqual(panel._state, "loading")
+            wait_for(lambda: panel._state == "active", "The live assistant never became Active")
+            self.assertIn("Ready for a prompt", self.terminal_screen(panel))
 
 
 class DiagnosticFilterChecks(unittest.TestCase):

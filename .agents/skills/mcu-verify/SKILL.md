@@ -1,6 +1,6 @@
 ---
 name: mcu-verify
-description: "Verify serial unplug and replug, one row per board, the assistant list, AI edit reverts, Windows component sources, release installer selection and prompts, Lite's remembered window, picker action visibility through resize, sketch routing, ticket field alignment, settled native editor viewports, SMB release packaging and source saves, automatic Lite board targets, editable Auto-Save geometry, portable native fixtures, deleted-view cleanup, Bootstrap console encoding and shared main/Lite packages, conservative cleanup, progress replacement, Bootstrap routing, resources, sample viewing and short ticket dashboards. Run MCU Flasher hardware-free and isolated native checks, including Lite multi-window/port-sharing, modal dialog, renderer/cancellation/visibility gates, keyboard routing, semantic navigation, pairing, save races, cross-device ticket deletion and installation; distinguish regressions from baseline failures and preserve Windows 11 verification limits. Verify the quick Bootstrap board stage and first-compile board tools without downloads."
+description: "Verify serial unplug and replug, one row per board, the assistant list, AI edit reverts, Windows component sources, release installer selection and prompts, Lite's remembered window, picker action visibility through resize, sketch routing, ticket field alignment, settled native editor viewports, SMB release packaging and source saves, automatic Lite board targets, editable Auto-Save geometry, portable native fixtures, deleted-view cleanup, Bootstrap console encoding and shared main/Lite packages, conservative cleanup, progress replacement, Bootstrap routing, resources, sample viewing and short ticket dashboards. Run MCU Flasher hardware-free and isolated native checks, including Lite multi-window/port-sharing, modal dialog, renderer/cancellation/visibility gates, keyboard routing, semantic navigation, pairing, save races, cross-device ticket deletion and installation; distinguish regressions from baseline failures and preserve Windows 11 verification limits. Verify the quick Bootstrap board stage and first-compile board tools without downloads. Verify Ghost Sketch session retirement, Windows startup diagnostics, shared UNC drive cleanup, and real POSIX Assistant startup frames."
 ---
 
 # Verify MCU Flasher changes
@@ -48,6 +48,18 @@ folder: only EEXIST/ENOTEMPTY permits the POSIX fallback, after rechecking the
 original directory identity. rmdir must refuse newly added contents; preserve a
 replaced destination and the temporary original. Verify ghost_sketch on the
 share and in native owned fixtures.
+`verify_ghost_ui` holds retirement receipts open and checks cancellation, flush
+ordering, editor acknowledgement, rebind and discard cleanup. `verify_cmd_directory`
+simulates five shared-mapping launches and checks that the final consumer alone
+releases the drive. Actual Windows ConPTY, WebView2 and SMB behavior require a
+native host and an owned fixture.
+`verify_assistant_startup` feeds animated inline frames through a real POSIX
+PTY and xterm. Observe a frame change while the loading badge is still present,
+and require the terminal's final prompt and Active state. Keep the blank and
+plain startup text cases, configured grid and scrollback/clipboard checks.
+Run the Windows page in Chromium with delayed viewport attachment. Require the
+initial grid, multiple visible truecolor frames, parsed-output acknowledgements,
+bracketed Unicode paste and rejection of stale readiness after restart.
 
 File-access checks cover writable shares that reject chmod, complete UTF-8/CRLF
 writes, retained originals on access/storage/replace failures and expected-byte

@@ -72,8 +72,7 @@ class _WindowsJob:
 
     def assign_and_resume(self, process):
         ctypes, wintypes, kernel = self.ctypes, self.wintypes, self.kernel
-        if not kernel.AssignProcessToJobObject(self.handle, int(process._handle)):
-            raise ctypes.WinError(ctypes.get_last_error())
+        self.assign(int(process._handle))
 
         class ThreadEntry(ctypes.Structure):
             _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD),
@@ -143,22 +142,27 @@ class _WindowsJob:
                 kernel.CloseHandle(thread)
             kernel.CloseHandle(snapshot)
 
-    def stop(self):
+    def assign(self, handle):
+        if not self.kernel.AssignProcessToJobObject(self.handle, handle):
+            raise self.ctypes.WinError(self.ctypes.get_last_error())
+
+    def active_count(self):
         ctypes, wintypes = self.ctypes, self.wintypes
         class Accounting(ctypes.Structure):
             _fields_ = [("times", ctypes.c_int64 * 4), ("faults", wintypes.DWORD),
                         ("total", wintypes.DWORD), ("active", wintypes.DWORD),
                         ("terminated", wintypes.DWORD)]
-        if not self.kernel.TerminateJobObject(self.handle, 1):
+        accounting = Accounting()
+        if not self.kernel.QueryInformationJobObject(self.handle, 1, ctypes.byref(accounting),
+                                                     ctypes.sizeof(accounting), None):
             raise ctypes.WinError(ctypes.get_last_error())
+        return accounting.active
+
+    def stop(self):
+        if not self.kernel.TerminateJobObject(self.handle, 1):
+            raise self.ctypes.WinError(self.ctypes.get_last_error())
         deadline = time.monotonic() + 5
-        while True:
-            accounting = Accounting()
-            if not self.kernel.QueryInformationJobObject(self.handle, 1, ctypes.byref(accounting),
-                                                         ctypes.sizeof(accounting), None):
-                raise ctypes.WinError(ctypes.get_last_error())
-            if not accounting.active:
-                return
+        while self.active_count():
             if time.monotonic() >= deadline:
                 raise TimeoutError("An owned pip child has not stopped")
             time.sleep(.02)

@@ -11,13 +11,16 @@ from __future__ import annotations
 import os
 import sys
 import subprocess
+import time
 from pathlib import Path
 from typing import Optional
 
 from PySide6.QtWidgets import QWidget, QMessageBox
+from main.platforms.session_retirement import start_session_worker
 from main.qt.signals import signals as sig_bus
 
 ROOT = Path(__file__).resolve().parents[2]
+_manager_process = None
 
 
 def _find_python_executable() -> Path:
@@ -26,11 +29,73 @@ def _find_python_executable() -> Path:
     return get_private_python_exe(prefer_pythonw=True)
 
 
+def stop_windows_download_manager():
+    """Close the shared helper when its last workspace has accepted closing."""
+    from main.platforms.windows_download_manager import manager_window
+    from src.modules.ubuntu_download_manager import other_workspace_open
+
+    pid = os.getpid()
+    if other_workspace_open(ROOT, pid):
+        return
+    _, active = manager_window(ROOT)
+    process = active or _manager_process
+    if process is None:
+        return
+    trigger = ROOT / "index_json/.dm_force_exit"
+    trigger.parent.mkdir(parents=True, exist_ok=True)
+    trigger.write_text(str(pid), encoding="ascii")
+
+    def wait_for_manager():
+        import psutil
+        try:
+            try:
+                process.wait(timeout=3)
+            except (subprocess.TimeoutExpired, psutil.TimeoutExpired):
+                # Recheck if a new workspace opened while the helper was closing.
+                if not other_workspace_open(ROOT, pid):
+                    process.terminate()
+                    process.wait(timeout=2)
+        except (psutil.NoSuchProcess, ProcessLookupError):
+            pass
+
+    start_session_worker("MCU_CloseDownloadManager", wait_for_manager)
+
+
+def stop_starting_posix_download_manager():
+    """Handle closing before our own browser can receive the normal quit message."""
+    from src.modules.ubuntu_download_manager import other_workspace_open, request
+
+    process = _manager_process
+    if process is None or process.poll() is not None:
+        return
+    pid = os.getpid()
+
+    def quit_after_startup():
+        deadline = time.monotonic() + 2.0
+        while process.poll() is None:
+            if other_workspace_open(ROOT, pid):
+                return
+            if request(ROOT, "quit"):
+                return
+            if time.monotonic() >= deadline:
+                process.terminate()
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=1)
+                return
+            time.sleep(.15)
+
+    start_session_worker("MCU_CloseStartingDownloadManager", quit_after_startup)
+
+
 def launch_download_manager(parent: Optional[QWidget] = None) -> bool:
     """
     Launch or restore the Arduino Boards & Libraries Manager.
     Returns True if launched or restored successfully.
     """
+    global _manager_process
     script_path = ROOT / "src" / "modules" / "arduino_lib_req.py"
     if not script_path.exists():
         if parent:
@@ -61,17 +126,10 @@ def launch_download_manager(parent: Optional[QWidget] = None) -> bool:
         except Exception:
             pass
 
-    # Check if a persistent Download Manager is sleeping in background
-    hwnd_file = index_json_dir / ".dm_hwnd"
     active_hwnd = None
-    if sys.platform == "win32" and hwnd_file.exists():
-        try:
-            dm_hwnd = int(hwnd_file.read_text(encoding="utf-8").strip())
-            import ctypes
-            if ctypes.windll.user32.IsWindow(dm_hwnd):
-                active_hwnd = dm_hwnd
-        except Exception:
-            active_hwnd = None
+    if sys.platform == "win32":
+        from main.platforms.windows_download_manager import manager_window
+        active_hwnd, _ = manager_window(ROOT)
 
     if active_hwnd:
         # Send wake-up trigger file + Win32 HWND restore for instant unhide
@@ -82,9 +140,9 @@ def launch_download_manager(parent: Optional[QWidget] = None) -> bool:
             pass
 
         try:
-            import ctypes
-            ctypes.windll.user32.ShowWindow(active_hwnd, 9)  # SW_RESTORE
-            ctypes.windll.user32.SetForegroundWindow(active_hwnd)
+            import win32gui
+            win32gui.ShowWindow(active_hwnd, 9)  # SW_RESTORE
+            win32gui.SetForegroundWindow(active_hwnd)
         except Exception:
             pass
 
@@ -96,6 +154,9 @@ def launch_download_manager(parent: Optional[QWidget] = None) -> bool:
         except Exception:
             pass
         return True
+
+    if _manager_process is not None and _manager_process.poll() is None:
+        return True  # This process has already requested startup.
 
     # Launch new process
     try:
@@ -126,7 +187,7 @@ def launch_download_manager(parent: Optional[QWidget] = None) -> bool:
             except Exception:
                 creationflags = 0x08000000
 
-        subprocess.Popen(
+        _manager_process = subprocess.Popen(
             cmd,
             env=env,
             cwd=str(ROOT),
