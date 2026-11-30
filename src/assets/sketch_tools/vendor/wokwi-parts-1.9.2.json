@@ -1,0 +1,719 @@
+[
+  {
+    "type": "wokwi-7segment",
+    "pins": [
+      "COM.1",
+      "COM.2",
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+      "F",
+      "G",
+      "DP"
+    ]
+  },
+  {
+    "type": "wokwi-analog-joystick",
+    "pins": [
+      "VCC",
+      "VERT",
+      "HORZ",
+      "SEL",
+      "GND"
+    ]
+  },
+  {
+    "type": "wokwi-arduino-mega",
+    "pins": [
+      "SCL",
+      "SDA",
+      "AREF",
+      "GND.1",
+      "13",
+      "12",
+      "11",
+      "10",
+      "9",
+      "8",
+      "7",
+      "6",
+      "5",
+      "4",
+      "3",
+      "2",
+      "1",
+      "0",
+      "14",
+      "15",
+      "16",
+      "17",
+      "18",
+      "19",
+      "20",
+      "21",
+      "5V.1",
+      "5V.2",
+      "22",
+      "23",
+      "24",
+      "25",
+      "26",
+      "27",
+      "28",
+      "29",
+      "30",
+      "31",
+      "32",
+      "33",
+      "34",
+      "35",
+      "36",
+      "37",
+      "38",
+      "39",
+      "40",
+      "41",
+      "42",
+      "43",
+      "44",
+      "45",
+      "46",
+      "47",
+      "48",
+      "49",
+      "50",
+      "51",
+      "52",
+      "53",
+      "GND.4",
+      "GND.5",
+      "IOREF",
+      "RESET",
+      "3.3V",
+      "5V",
+      "GND.2",
+      "GND.3",
+      "VIN",
+      "A0",
+      "A1",
+      "A2",
+      "A3",
+      "A4",
+      "A5",
+      "A6",
+      "A7",
+      "A8",
+      "A9",
+      "A10",
+      "A11",
+      "A12",
+      "A13",
+      "A14",
+      "A15"
+    ]
+  },
+  {
+    "type": "wokwi-arduino-nano",
+    "pins": [
+      "12",
+      "11",
+      "10",
+      "9",
+      "8",
+      "7",
+      "6",
+      "5",
+      "4",
+      "3",
+      "2",
+      "GND.2",
+      "RESET.2",
+      "0",
+      "1",
+      "13",
+      "3.3V",
+      "AREF",
+      "A0",
+      "A1",
+      "A2",
+      "A3",
+      "A4",
+      "A5",
+      "A6",
+      "A7",
+      "5V",
+      "RESET",
+      "GND.1",
+      "VIN",
+      "12.2",
+      "5V.2",
+      "13.2",
+      "11.2",
+      "RESET.3",
+      "GND.3"
+    ]
+  },
+  {
+    "type": "wokwi-arduino-uno",
+    "pins": [
+      "A5.2",
+      "A4.2",
+      "AREF",
+      "GND.1",
+      "13",
+      "12",
+      "11",
+      "10",
+      "9",
+      "8",
+      "7",
+      "6",
+      "5",
+      "4",
+      "3",
+      "2",
+      "1",
+      "0",
+      "IOREF",
+      "RESET",
+      "3.3V",
+      "5V",
+      "GND.2",
+      "GND.3",
+      "VIN",
+      "A0",
+      "A1",
+      "A2",
+      "A3",
+      "A4",
+      "A5"
+    ]
+  },
+  {
+    "type": "wokwi-biaxial-stepper",
+    "pins": [
+      "A1-",
+      "A1+",
+      "B1+",
+      "B1-",
+      "A2-",
+      "A2+",
+      "B2+",
+      "B2-"
+    ]
+  },
+  {
+    "type": "wokwi-big-sound-sensor",
+    "pins": [
+      "AOUT",
+      "GND",
+      "VCC",
+      "DOUT"
+    ]
+  },
+  {
+    "type": "wokwi-buzzer",
+    "pins": [
+      "1",
+      "2"
+    ]
+  },
+  {
+    "type": "wokwi-dht22",
+    "pins": [
+      "VCC",
+      "SDA",
+      "NC",
+      "GND"
+    ]
+  },
+  {
+    "type": "wokwi-dip-switch-8",
+    "pins": [
+      "1a",
+      "2a",
+      "3a",
+      "4a",
+      "5a",
+      "6a",
+      "7a",
+      "8a",
+      "8b",
+      "7b",
+      "6b",
+      "5b",
+      "4b",
+      "3b",
+      "2b",
+      "1b"
+    ]
+  },
+  {
+    "type": "wokwi-ds1307",
+    "pins": [
+      "GND",
+      "5V",
+      "SDA",
+      "SCL",
+      "SQW"
+    ]
+  },
+  {
+    "type": "wokwi-esp32-devkit-v1",
+    "pins": [
+      "VIN",
+      "GND.2",
+      "D13",
+      "D12",
+      "D14",
+      "D27",
+      "D26",
+      "D25",
+      "D33",
+      "D32",
+      "D35",
+      "D34",
+      "VN",
+      "VP",
+      "EN",
+      "3V3",
+      "GND.1",
+      "D15",
+      "D2",
+      "D4",
+      "RX2",
+      "TX2",
+      "D5",
+      "D18",
+      "D19",
+      "D21",
+      "RX0",
+      "TX0",
+      "D22",
+      "D23"
+    ]
+  },
+  {
+    "type": "wokwi-flame-sensor",
+    "pins": [
+      "VCC",
+      "GND",
+      "DOUT",
+      "AOUT"
+    ]
+  },
+  {
+    "type": "wokwi-franzininho",
+    "pins": [
+      "GND.1",
+      "VCC.1",
+      "PB4",
+      "PB5",
+      "PB3",
+      "PB2",
+      "PB1",
+      "PB0",
+      "VIN",
+      "GND.2",
+      "VCC.2"
+    ]
+  },
+  {
+    "type": "wokwi-gas-sensor",
+    "pins": [
+      "AOUT",
+      "DOUT",
+      "GND",
+      "VCC"
+    ]
+  },
+  {
+    "type": "wokwi-hc-sr04",
+    "pins": [
+      "VCC",
+      "TRIG",
+      "ECHO",
+      "GND"
+    ]
+  },
+  {
+    "type": "wokwi-heart-beat-sensor",
+    "pins": [
+      "GND",
+      "VCC",
+      "OUT"
+    ]
+  },
+  {
+    "type": "wokwi-hx711",
+    "pins": [
+      "VCC",
+      "DT",
+      "SCK",
+      "GND"
+    ]
+  },
+  {
+    "type": "wokwi-ili9341",
+    "pins": [
+      "VCC",
+      "GND",
+      "CS",
+      "RST",
+      "D/C",
+      "MOSI",
+      "SCK",
+      "LED",
+      "MISO"
+    ]
+  },
+  {
+    "type": "wokwi-ir-receiver",
+    "pins": [
+      "GND",
+      "VCC",
+      "DAT"
+    ]
+  },
+  {
+    "type": "wokwi-ir-remote",
+    "pins": []
+  },
+  {
+    "type": "wokwi-ks2e-m-dc5",
+    "pins": [
+      "NO2",
+      "NC2",
+      "P2",
+      "COIL2",
+      "NO1",
+      "NC1",
+      "P1",
+      "COIL1"
+    ]
+  },
+  {
+    "type": "wokwi-ky-040",
+    "pins": [
+      "CLK",
+      "DT",
+      "SW",
+      "VCC",
+      "GND"
+    ]
+  },
+  {
+    "type": "wokwi-lcd1602",
+    "pins": [
+      "VSS",
+      "VDD",
+      "V0",
+      "RS",
+      "RW",
+      "E",
+      "D0",
+      "D1",
+      "D2",
+      "D3",
+      "D4",
+      "D5",
+      "D6",
+      "D7",
+      "A",
+      "K"
+    ]
+  },
+  {
+    "type": "wokwi-lcd2004",
+    "pins": [
+      "VSS",
+      "VDD",
+      "V0",
+      "RS",
+      "RW",
+      "E",
+      "D0",
+      "D1",
+      "D2",
+      "D3",
+      "D4",
+      "D5",
+      "D6",
+      "D7",
+      "A",
+      "K"
+    ]
+  },
+  {
+    "type": "wokwi-led",
+    "pins": [
+      "A",
+      "C"
+    ]
+  },
+  {
+    "type": "wokwi-led-bar-graph",
+    "pins": [
+      "A1",
+      "A2",
+      "A3",
+      "A4",
+      "A5",
+      "A6",
+      "A7",
+      "A8",
+      "A9",
+      "A10",
+      "C1",
+      "C2",
+      "C3",
+      "C4",
+      "C5",
+      "C6",
+      "C7",
+      "C8",
+      "C9",
+      "C10"
+    ]
+  },
+  {
+    "type": "wokwi-led-ring",
+    "pins": [
+      "GND",
+      "VCC",
+      "DIN",
+      "DOUT"
+    ]
+  },
+  {
+    "type": "wokwi-membrane-keypad",
+    "pins": [
+      "R1",
+      "R2",
+      "R3",
+      "R4",
+      "C1",
+      "C2",
+      "C3",
+      "C4"
+    ]
+  },
+  {
+    "type": "wokwi-microsd-card",
+    "pins": [
+      "CD",
+      "DO",
+      "GND",
+      "SCK",
+      "VCC",
+      "DI",
+      "CS"
+    ]
+  },
+  {
+    "type": "wokwi-mpu6050",
+    "pins": [
+      "INT",
+      "AD0",
+      "XCL",
+      "XDA",
+      "SDA",
+      "SCL",
+      "GND",
+      "VCC"
+    ]
+  },
+  {
+    "type": "wokwi-nano-rp2040-connect",
+    "pins": [
+      "D12",
+      "D11",
+      "D10",
+      "D9",
+      "D8",
+      "D7",
+      "D6",
+      "D5",
+      "D4",
+      "D3",
+      "D2",
+      "GND.1",
+      "RESET",
+      "RX",
+      "TX",
+      "D13",
+      "3.3V",
+      "AREF",
+      "A0",
+      "A1",
+      "A2",
+      "A3",
+      "A4",
+      "A5",
+      "A6",
+      "A7",
+      "5V",
+      "RESET.2",
+      "GND.2",
+      "VIN"
+    ]
+  },
+  {
+    "type": "wokwi-neopixel",
+    "pins": [
+      "VDD",
+      "DOUT",
+      "VSS",
+      "DIN"
+    ]
+  },
+  {
+    "type": "wokwi-neopixel-matrix",
+    "pins": [
+      "GND",
+      "VCC",
+      "DIN",
+      "DOUT"
+    ]
+  },
+  {
+    "type": "wokwi-ntc-temperature-sensor",
+    "pins": [
+      "GND",
+      "VCC",
+      "OUT"
+    ]
+  },
+  {
+    "type": "wokwi-photoresistor-sensor",
+    "pins": [
+      "VCC",
+      "GND",
+      "DO",
+      "AO"
+    ]
+  },
+  {
+    "type": "wokwi-pir-motion-sensor",
+    "pins": [
+      "VCC",
+      "OUT",
+      "GND"
+    ]
+  },
+  {
+    "type": "wokwi-potentiometer",
+    "pins": [
+      "GND",
+      "SIG",
+      "VCC"
+    ]
+  },
+  {
+    "type": "wokwi-pushbutton",
+    "pins": [
+      "1.l",
+      "2.l",
+      "1.r",
+      "2.r"
+    ]
+  },
+  {
+    "type": "wokwi-pushbutton-6mm",
+    "pins": [
+      "1.l",
+      "2.l",
+      "1.r",
+      "2.r"
+    ]
+  },
+  {
+    "type": "wokwi-resistor",
+    "pins": [
+      "1",
+      "2"
+    ]
+  },
+  {
+    "type": "wokwi-rgb-led",
+    "pins": [
+      "R",
+      "COM",
+      "G",
+      "B"
+    ]
+  },
+  {
+    "type": "wokwi-rotary-dialer",
+    "pins": [
+      "GND",
+      "DIAL",
+      "PULSE"
+    ]
+  },
+  {
+    "type": "wokwi-servo",
+    "pins": [
+      "GND",
+      "V+",
+      "PWM"
+    ]
+  },
+  {
+    "type": "wokwi-slide-potentiometer",
+    "pins": [
+      "VCC",
+      "SIG",
+      "GND"
+    ]
+  },
+  {
+    "type": "wokwi-slide-switch",
+    "pins": [
+      "1",
+      "2",
+      "3"
+    ]
+  },
+  {
+    "type": "wokwi-small-sound-sensor",
+    "pins": [
+      "AOUT",
+      "GND",
+      "VCC",
+      "DOUT"
+    ]
+  },
+  {
+    "type": "wokwi-ssd1306",
+    "pins": [
+      "DATA",
+      "CLK",
+      "DC",
+      "RST",
+      "CS",
+      "3V3",
+      "VIN",
+      "GND"
+    ]
+  },
+  {
+    "type": "wokwi-stepper-motor",
+    "pins": [
+      "A-",
+      "A+",
+      "B+",
+      "B-"
+    ]
+  },
+  {
+    "type": "wokwi-tilt-switch",
+    "pins": [
+      "GND",
+      "VCC",
+      "OUT"
+    ]
+  }
+]

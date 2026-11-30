@@ -3750,9 +3750,8 @@ def _prepare_webview2_installer() -> Path | None:
 def ensure_webview2_runtime() -> bool:
     """Install and verify the Microsoft Edge WebView2 Runtime.
 
-    Monaco depends on this runtime.  A successful installer exit code is not
-    enough: Bootstrap waits for the documented registry registration and
-    refuses to launch the GUI until the runtime is actually available.
+    The Windows terminal and AI Assistant use this runtime. Bootstrap waits
+    for the documented registry registration before reporting success.
     """
     if sys.platform != "win32":
         return True
@@ -3763,7 +3762,8 @@ def ensure_webview2_runtime() -> bool:
 
     section("Installing Microsoft Edge WebView2 Runtime")
     from src.modules import windows_components
-    installed, detail = windows_components.winget_install("webview2", timeout=300)
+    scope = "machine" if _is_process_elevated() else "user"
+    installed, detail = windows_components.winget_install("webview2", timeout=300, scope=scope)
     if installed and _wait_for_webview2_runtime(timeout=45):
         ok("Microsoft Edge WebView2 Runtime installed with winget")
         return True
@@ -9842,8 +9842,11 @@ def _startup_site_packages_dir() -> Path | None:
 
 def _startup_required_paths() -> list[Path]:
     """Return files needed for the prepared workspace and its offline builders."""
+    from src.modules.sketch_tool_assets import ASSET_FILES
+
     site = _startup_site_packages_dir()
     paths = [Path(sys.executable), GUI_SCRIPT]
+    paths.extend(SCRIPT_DIR / path for path in ASSET_FILES)
     paths.extend(SCRIPT_DIR / name for name in (
         "src/modules/mbed_compat.py", "src/modules/zephyr_compat.py", "src/modules/zephyr_board_aliases.cmake",
     ))
@@ -10291,13 +10294,21 @@ def _spawn_main_gui() -> "tuple[subprocess.Popen | None, Path | None]":
     return proc, gui_log
 
 
+def _startup_webview2_ready() -> bool:
+    """Check the live Windows runtime before skipping dependency repair."""
+    if "--lite" in sys.argv or check_webview2_runtime():
+        return True
+    _record_bootstrap_log("RECOVERY", "Microsoft Edge WebView2 Runtime is missing. Dependency repair is required.")
+    return False
+
+
 def _try_fast_normal_launch() -> bool:
     """Launch a verified installation locally; fall back to repair on failure."""
     if _explicit_setup_requested() or _read_startup_health_snapshot() is None:
         return False
     try:
         from crash_detector import detect_previous_crash
-        if detect_previous_crash().get("crashed"):
+        if detect_previous_crash().get("crashed") or not _startup_webview2_ready():
             return False
         proc, _log = _spawn_main_gui()
         if proc is None:
@@ -11219,7 +11230,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
         # Copying only absent venv files back to the base combines new metadata
         # with older package code and can leave several versions advertised.
 
-        # ── Monaco runtime (required for the selected editor) ──────────
+        # ── Windows terminal and AI Assistant runtime ─────────────────
         gui.root.after(0, lambda: gui.log_section("Checking Microsoft Edge WebView2 Runtime"))
         if not _check_import_pywebview():
             gui.root.after(0, lambda: gui.log_warn(
@@ -11227,7 +11238,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             ))
             _fail_and_exit(
                 "pywebview",
-                "The Monaco WebView dependency could not be imported after installation. "
+                "The Windows terminal and AI Assistant dependency could not be imported after installation. "
                 "Bootstrap will not launch the GUI with an incomplete dependency set.",
             )
             return
@@ -11237,7 +11248,8 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             ))
             _fail_and_exit(
                 "Microsoft Edge WebView2 Runtime",
-                "The runtime is required by Monaco and was not detected after the repair attempt. "
+                "The Windows terminal and AI Assistant require this runtime. "
+                "It was not detected after the repair attempt. "
                 "Bootstrap will retry after the installation problem is resolved.",
             )
             return
@@ -11810,7 +11822,7 @@ def _try_running_instance_launch() -> bool:
         from src.modules.crash_detector import detect_previous_crash
         core_dir = os.environ.get("PLATFORMIO_CORE_DIR") or _get_safe_platformio_core_dir(SCRIPT_DIR)
         if (not startup_ready(core_dir) or not all(path.exists() for path in _startup_required_paths())
-                or detect_previous_crash(SCRIPT_DIR).get("crashed")):
+                or detect_previous_crash(SCRIPT_DIR).get("crashed") or not _startup_webview2_ready()):
             return False
         proc, _log = _spawn_main_gui()
         if proc is None:
@@ -11965,7 +11977,7 @@ def main():
     gui = BootstrapGUI()
     _gui = gui
 
-    # Run setup on a background thread; WebView2 event loop runs on main thread
+    # Run setup on a background thread while the progress window stays responsive.
     t = threading.Thread(target=_run_setup_in_thread, args=(gui,), daemon=True)
     t.start()
 

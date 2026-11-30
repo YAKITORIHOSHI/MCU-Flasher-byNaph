@@ -567,7 +567,7 @@ class PosixAIPanel(QWidget):
         self._requested = False
         # A hidden assistant must not start a new CLI merely because a local
         # or cloud project opened. Reveal offers the list for the new project.
-        if was_active and not self.isHidden():
+        if was_active and self.isVisible():
             self._launch()
         elif was_active:
             self._state = "idle"

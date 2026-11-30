@@ -1026,7 +1026,8 @@ class SerialPanel(QWidget):
         sep.setObjectName("separator")
 
         # ── Output View ───────────────────────────────────────────────────────
-        self._output = SerialOutputView()
+        from main.qt.sketch_tools.serial_view import LinkedSerialView
+        self._output = LinkedSerialView(self)
         self._output.copy_started.connect(self._cancel_copy_output)
         self._output.line_wrap_changed.connect(self._sync_display_options)
         self._output.collapse_noise_changed.connect(self._apply_collapse_noise)

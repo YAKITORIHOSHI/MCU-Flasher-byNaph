@@ -451,6 +451,14 @@ class QtResponsiveChecks(ControlChecks):
                 capture(host, f'controls-{width}')
         self.assertEqual(controls._row_mode, 1)
         self.assertFalse(serial._header_stacked)
+        workbench = controls.btn_ai
+        self.assertEqual(workbench.text(), "Workbench")
+        size = workbench.size()
+        controls.set_ai_panel_visible(True)
+        pump()
+        self.assertEqual(workbench.text(), "Hide Workbench")
+        self.assertEqual(workbench.size(), size)
+        self.assertGreaterEqual(workbench.width(), PrimaryToolbar._button_width(workbench, workbench.text()))
         content_font = serial._output.font()
         controls.set_responsive_height(420)
         host.resize(320, 620)
@@ -470,10 +478,15 @@ class QtResponsiveChecks(ControlChecks):
             self.contained(field, controls)
         controls._toggle_options_menu()
         pump()
-        option_labels = [button.text() for button in controls._opt_popup.findChildren(QAbstractButton)]
+        option_buttons = {button.text(): button for button in controls._opt_popup.findChildren(QAbstractButton)}
+        option_labels = option_buttons.keys()
         self.assertTrue(any('Timestamps' in text for text in option_labels))
         self.assertTrue(any('Skip Compile' in text for text in option_labels))
+        compact_workbench = option_buttons["Hide Workbench"]
+        self.assertGreaterEqual(compact_workbench.width(),
+                                PrimaryToolbar._button_width(compact_workbench, compact_workbench.text()))
         controls._opt_popup.close()
+        controls.set_ai_panel_visible(False)
         # Captions come back once the window has height to give them.
         controls.set_responsive_height(900)
         host.resize(1920, 620)

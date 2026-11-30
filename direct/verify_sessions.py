@@ -137,7 +137,7 @@ class SessionChecks(unittest.TestCase):
 
 
 def bootstrap_helpers(fixture):
-    names = {"_is_main_gui_running", "_try_running_instance_launch", "_spawn_main_gui"}
+    names = {"_is_main_gui_running", "_startup_webview2_ready", "_try_running_instance_launch", "_spawn_main_gui"}
     tree = ast.parse((ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig"))
     module = ast.Module(body=[node for node in tree.body if isinstance(node, ast.FunctionDef)
                              and node.name in names], type_ignores=[])
@@ -148,6 +148,7 @@ def bootstrap_helpers(fixture):
              "STARTUP_HEALTH_FILE": fixture / "health.json",
              "_startup_installation_identity": lambda: str(fixture.resolve()).casefold(),
              "_explicit_setup_requested": Mock(return_value=False),
+             "check_webview2_runtime": Mock(return_value=True),
              "_startup_required_paths": lambda: [gui],
              "_get_safe_platformio_core_dir": lambda _: str(fixture / "core"),
              "_record_bootstrap_log": Mock(),
@@ -199,6 +200,14 @@ class LaunchChecks(unittest.TestCase):
         self.scope["GUI_SCRIPT"].unlink()
         self.assertFalse(self.scope["_try_running_instance_launch"]())
         self.scope["GUI_SCRIPT"].write_text("# restored fixture")
+        self.scope["check_webview2_runtime"].return_value = False
+        self.assertFalse(self.scope["_try_running_instance_launch"]())
+        self.scope["_spawn_main_gui"].assert_not_called()
+        self.scope["check_webview2_runtime"].reset_mock()
+        with patch.object(sys, "argv", ["bootstrap.py", "--lite"]):
+            self.assertTrue(self.scope["_try_running_instance_launch"]())
+        self.scope["check_webview2_runtime"].assert_not_called()
+        self.scope["check_webview2_runtime"].return_value = True
         self.child.wait.side_effect = None
         self.child.wait.return_value = 1
         self.scope["STARTUP_HEALTH_FILE"].write_text("fixture readiness")

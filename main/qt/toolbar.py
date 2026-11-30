@@ -10,7 +10,7 @@ Structure:
   1. Primary Toolbar (QToolBar) — logo, action buttons (Compile, Upload,
      Stop, Clean, Save, Save All, Reload, Modify), sketch path label
   2. Secondary Controls (QWidget bar) — Board selector, Port selector,
-     Upload Speed, Options checkboxes, view toggles, Settings, AI buttons
+     Upload Speed, Options checkboxes, view toggles, Settings, Workbench
 
 All backend calls are dispatched via the MCUWebBackendAPI instance.
 UI state updates (busy / idle) come from the MCUSignals bus.
@@ -63,6 +63,8 @@ _BAR_GROUP_GAP = 12
 _BAR_GROUP_GAP_WIDE = 48
 # The Controls row's margins and spacing around what it measures.
 _CONTROLS_CHROME = 50
+_WORKBENCH_LABEL = "Workbench"
+_HIDE_WORKBENCH_LABEL = "Hide Workbench"
 
 
 def _css_color(value: str) -> QColor:
@@ -1698,7 +1700,7 @@ class MarqueeBoardSelector(_MarqueeBehavior, QWidget):
 class ControlsBar(QWidget):
     """
     Secondary controls bar: Board, Port, Upload Speed, Options checkboxes,
-    view toggles, Settings, AI Assistant.
+    view toggles, Settings, and Workbench.
     Mirrors UILayoutMixin ctrl_frame.
     """
 
@@ -1839,9 +1841,10 @@ class ControlsBar(QWidget):
         self.btn_settings.clicked.connect(self._open_settings)
         opt_row.addWidget(self.btn_settings)
 
-        self.btn_ai = QPushButton("AI Assistant", icon_name="ai")
+        self.btn_ai = QPushButton(_WORKBENCH_LABEL, icon_name="side-panel")
         self.btn_ai.setFixedHeight(26)
         self.btn_ai.setObjectName("btn-ai-assistant")
+        self.btn_ai.setToolTip("Show or hide Workbench with AI Assistant, HTML Preview, and Schematic")
         self.btn_ai.setCheckable(True)
         self.btn_ai.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ai.clicked.connect(self._toggle_ai_panel)
@@ -1852,7 +1855,7 @@ class ControlsBar(QWidget):
         self.btn_opt_dropdown.setObjectName("btn-options-dropdown")
         self.btn_opt_dropdown.setFixedHeight(26)
         self.btn_opt_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_opt_dropdown.setToolTip("Additional view options, settings, and AI Assistant")
+        self.btn_opt_dropdown.setToolTip("Additional view options, Settings, and Workbench")
         self.btn_opt_dropdown.clicked.connect(self._toggle_options_menu)
         self.btn_opt_dropdown.setVisible(False)
         opt_row.addWidget(self.btn_opt_dropdown)
@@ -2191,8 +2194,7 @@ class ControlsBar(QWidget):
             window.restart_to_apply_interface_size()
 
     def _toggle_ai_panel(self, checked: bool) -> None:
-        self.btn_ai.set_icon("ai")
-        self.btn_ai.setText("Hide AI" if checked else "AI Assistant")
+        self.btn_ai.setText(_HIDE_WORKBENCH_LABEL if checked else _WORKBENCH_LABEL)
         mw = self.window()
         if hasattr(mw, "toggle_ai_panel"):
             mw.toggle_ai_panel(checked)
@@ -2200,8 +2202,7 @@ class ControlsBar(QWidget):
     def set_ai_panel_visible(self, visible: bool) -> None:
         self.btn_ai.blockSignals(True)
         self.btn_ai.setChecked(visible)
-        self.btn_ai.set_icon("ai")
-        self.btn_ai.setText("Hide AI" if visible else "AI Assistant")
+        self.btn_ai.setText(_HIDE_WORKBENCH_LABEL if visible else _WORKBENCH_LABEL)
         self.btn_ai.blockSignals(False)
 
     def _toggle_editor_detachment(self) -> None:
@@ -2598,12 +2599,8 @@ class ControlsBar(QWidget):
             actions = tuple(button for button in (self.btn_detach_editor, self.btn_toggle_editor,
                                                   self.btn_toggle_monitors, self.btn_settings, self.btn_ai)
                             if not (detached and button is self.btn_toggle_monitors))
-            # Revealing OpenCode changes its label to "Hide AI". Reserve the
-            # larger state so that click cannot change Controls' row count and
-            # move the editor's horizontal divider.
-            # The editor and monitor toggles and Detach/Attach swap labels the same way;
-            # sized for their current text, the longer one was clipped at both ends.
-            for button, labels in ((self.btn_ai, ("AI Assistant", "Hide AI")),
+            # Reserve the widest label for each toggle to keep Controls stable.
+            for button, labels in ((self.btn_ai, (_WORKBENCH_LABEL, _HIDE_WORKBENCH_LABEL)),
                                    (self.btn_toggle_editor, ("Hide Editor", "Show Editor")),
                                    (self.btn_toggle_monitors, ("Hide Monitors", "Show Monitors")),
                                    (self.btn_detach_editor, ("Detach Editor", "Attach Editor"))):
@@ -2733,18 +2730,15 @@ class ControlsBar(QWidget):
             enabled=True,
         )
 
-        # 5. AI Assistant
-        ai_active = getattr(mw, "_ai_visible", False) or self.btn_ai.isChecked()
-        ai_text = "Hide AI" if ai_active else "AI Assistant"
-        ai_bg = Theme.CYAN_DIM if ai_active else Theme.BTN_CLEAR
-        ai_hover = Theme.CYAN if ai_active else Theme.BTN_CLEAR_H
-        popup.add_button(
-            ai_text,
+        # 5. Workbench
+        workbench_visible = getattr(mw, "_ai_visible", False) or self.btn_ai.isChecked()
+        workbench = popup.add_button(
+            _HIDE_WORKBENCH_LABEL if workbench_visible else _WORKBENCH_LABEL,
             self.btn_ai.click,
-            ai_bg,
-            ai_hover,
-            enabled=True,
+            Theme.CYAN_DIM if workbench_visible else Theme.BTN_CLEAR,
+            Theme.CYAN if workbench_visible else Theme.BTN_CLEAR_H,
         )
+        workbench.setMinimumWidth(PrimaryToolbar._button_width(workbench, _HIDE_WORKBENCH_LABEL))
 
         popup.show_below(self.btn_opt_dropdown, min_width=max(125, self.btn_opt_dropdown.width()), alignment="right")
         self._opt_popup = popup

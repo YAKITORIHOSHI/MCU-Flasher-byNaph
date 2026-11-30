@@ -198,6 +198,14 @@ class AIPanel(QWidget):
         self.set_responsive_width(event.size().width())
         self._resize_embedded_ai()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._resize_embedded_ai()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._resize_embedded_ai(show=False)
+
     def set_responsive_width(self, width: int) -> None:
         self._status_badge.setVisible(width >= 180)
         self._update_restart()
@@ -421,9 +429,8 @@ class AIPanel(QWidget):
                 self._resize_embedded_ai(show=False)
                 self._stack.setCurrentWidget(self._loader_card)
             else:
-                win32gui.ShowWindow(hwnd, win32con.SW_SHOWNA)
-                self._resize_embedded_ai(show=True)
                 self._stack.setCurrentWidget(self._embed_container)
+                self._resize_embedded_ai(show=True)
                 self._loader_card.finish()
                 self._set_badge("connected", "Active", "GREEN")
         except Exception as e:
@@ -469,10 +476,8 @@ class AIPanel(QWidget):
     def _reveal_embedded_view(self) -> None:
         self._is_ready = True
         self._loader_card.finish()
-        if self._ai_hwnd and win32gui and win32con and win32gui.IsWindow(int(self._ai_hwnd)):
-            win32gui.ShowWindow(int(self._ai_hwnd), win32con.SW_SHOWNA)
-            self._resize_embedded_ai(show=True)
         self._stack.setCurrentWidget(self._embed_container)
+        self._resize_embedded_ai(show=True)
 
         # Deferred resize passes for smooth layout sync
         QTimer.singleShot(60, lambda: self._resize_embedded_ai(show=True))
@@ -523,7 +528,7 @@ class AIPanel(QWidget):
         """
         if not self._is_active:
             return
-        if self.isHidden():
+        if not self.isVisible():
             self._stop_ai()
             return  # Only the next explicit reveal may start the new project.
 

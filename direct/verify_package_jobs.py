@@ -377,7 +377,7 @@ class PackageJobChecks(unittest.TestCase):
         with jobs.package_store_lease(self.core, 'prepare', root=self.events):
             pass
 
-    def windows_setup_worker(self, seed_error=None):
+    def windows_setup_worker(self, seed_error=None, *, webview2_ready=True):
         """Execute the real worker while replacing every external setup action."""
         source = ROOT / 'src/modules/bootstrap.py'
         tree = ast.parse(source.read_text(encoding='utf-8-sig'))
@@ -393,7 +393,8 @@ class PackageJobChecks(unittest.TestCase):
         namespace = dict(Path=Path, os=os, threading=threading,
                          sys=SimpleNamespace(platform='win32', executable=str(self.folder / 'env/Scripts/python.exe')),
                          subprocess=SimpleNamespace(PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT,
-                             CREATE_NO_WINDOW=0x08000000, Popen=Mock(return_value=SimpleNamespace(wait=lambda: 0))),
+                             CREATE_NO_WINDOW=0x08000000,
+                             Popen=Mock(return_value=SimpleNamespace(pid=1234, wait=lambda: 0))),
                          time=SimpleNamespace(sleep=lambda delay: None), BootstrapGUI=object,
                          SCRIPT_DIR=self.folder, GUI_SCRIPT=main_script, BOOTSTRAP_CLOSE_DELAY_S=0,
                          _BOOTSTRAP_STARTUP_NOTE='', get_bootstrap_log_file=lambda: self.folder / 'run.log',
@@ -402,8 +403,9 @@ class PackageJobChecks(unittest.TestCase):
                          _heal_private_python_runtime=Mock(return_value=True),
                          ensure_python_system_environment=Mock(return_value=True), ensure_pip=Mock(return_value=True),
                          ensure_pip_packages_parallel=Mock(return_value=True), _check_import_pywebview=Mock(return_value=True),
-                         ensure_webview2_runtime=Mock(return_value=True),
+                         ensure_webview2_runtime=Mock(return_value=webview2_ready),
                          _get_safe_platformio_core_dir=Mock(return_value=str(self.core)),
+                         _get_board_download_dir=lambda: self.folder / 'board-downloads',
                          _apply_bootstrap_compiler_budget=Mock(return_value=2),
                          _explicit_setup_requested=Mock(return_value=False),
                          _stream_offline_setup_output=Mock(), _cp210x_driver_status_message=Mock(return_value=(True, 'Fixture')),
@@ -432,6 +434,7 @@ class PackageJobChecks(unittest.TestCase):
         for name in ('_configure_platformio_environment', '_neutralize_conflicting_global_platformio_config',
                      'ensure_platformio', 'ensure_arduino_avr_board', 'ensure_esp32_board_folder', 'ensure_arduino_cli'):
             namespace[name] = guarded_stage(name)
+        namespace['_heal_board_preparation'] = guarded_stage('board recovery')
         namespace['_ensure_platformio_core_prebuilt'] = guarded_stage('seed', seed_error)
         # This stage returns its child's exit code, where every other stage returns success.
         offline_stage = guarded_stage('offline-packs')
@@ -439,9 +442,13 @@ class PackageJobChecks(unittest.TestCase):
         namespace['_spawn_main_gui'] = Mock(side_effect=lambda: (SimpleNamespace(poll=lambda: None), None)
                                              if after_repair() else None)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), namespace)
-        from src.modules import offline_bootstrap
+        from src.modules import bootstrap_recovery, offline_bootstrap
         with patch.object(jobs, 'package_core_directory', return_value=self.core), \
                 patch.dict(os.environ, {'PLATFORMIO_CORE_DIR': str(self.core)}), \
+                patch.dict(sys.modules, {'crash_detector': SimpleNamespace(clear_crash_state=Mock())}), \
+                patch.object(bootstrap_recovery, 'add_child'), \
+                patch('src.modules.bootstrap_board_coverage.requested_board_sources', return_value=[]), \
+                patch('src.modules.start_menu.ensure_entry', return_value=(True, 'Fixture')), \
                 patch.object(offline_bootstrap, 'requested_plan', return_value=({'schema': 1, 'platforms': ['fixture']}, None)), \
                 patch.object(offline_bootstrap, 'ready', side_effect=[False, True]), \
                 patch('src.modules.offline_mode.offline_enabled', return_value=True), \
@@ -457,8 +464,17 @@ class PackageJobChecks(unittest.TestCase):
         self.assertIn('offline-packs', calls)
         self.assertIn('ensure_arduino_cli', calls)
         self.assertEqual(calls[-1], 'after-repair')
+        namespace['ensure_webview2_runtime'].assert_called_once_with()
         namespace['_spawn_main_gui'].assert_called_once()
         gui.show_error.assert_not_called()
+
+    def test_windows_repair_reports_missing_webview2_before_launch(self):
+        namespace, gui, calls = self.windows_setup_worker(webview2_ready=False)
+        namespace['ensure_webview2_runtime'].assert_called_once_with()
+        namespace['_spawn_main_gui'].assert_not_called()
+        self.assertNotIn('seed', calls)
+        gui.show_error.assert_called_once()
+        self.assertIn('Microsoft Edge WebView2 Runtime', gui.show_error.call_args.args[1])
 
     def test_windows_repair_failure_releases_store_and_does_not_launch(self):
         namespace, gui, calls = self.windows_setup_worker(OSError('fixture seed denied'))

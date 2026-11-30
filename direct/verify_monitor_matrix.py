@@ -234,8 +234,15 @@ def check_monitor(render_dir: Path | None) -> int:
         if window._ai_visible and not window._editor_detached:
             if window._h_splitter.orientation().name != "Horizontal":
                 problems.append((state, "attached OpenCode stacked below the workspace"))
-            if window._ai_panel.x() < window._v_splitter.x() + window._v_splitter.width():
-                problems.append((state, "OpenCode overlaps the editor/monitor column"))
+            if window._workspace_tools.x() < window._v_splitter.x() + window._v_splitter.width():
+                problems.append((state, "The side panel overlaps the editor/monitor column"))
+        side = window._workspace_tools
+        if side.isVisible():
+            strip = side.tabBar()
+            left = strip.mapTo(side, strip.tabRect(0).topLeft()).x()
+            right = strip.mapTo(side, strip.tabRect(side.count() - 1).topRight()).x()
+            if left < 5 or right > side.width() - 5:
+                problems.append((state, f"Side tabs have no sheet inset at {left}–{right} of {side.width()}"))
         toolbar, controls = window._primary_toolbar, window._controls_bar
         require_on_screen(state, window)
         for name in ("btn_compile", "btn_upload", "btn_project", "btn_cloud", "btn_download"):

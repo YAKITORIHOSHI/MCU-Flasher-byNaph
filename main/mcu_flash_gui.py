@@ -225,7 +225,9 @@ def main() -> int:
 
         # ── Qt Application ────────────────────────────────────────────────────
         from main.qt.interface_size import prepare_interface_size, settle_interface_size
+        from main.qt.sketch_tools.browser import register_preview_scheme
         interface_factor = prepare_interface_size()
+        register_preview_scheme()
         app = QApplication.instance() or QApplication(sys.argv)
         settle_interface_size(app, interface_factor)
         _startup_mark("qapplication")

@@ -13,7 +13,7 @@ Layout (top-to-bottom):
   │  ControlsBar  (board, port, baud, options)              │
   ├─────────────────────────────────────────────────────────┤
   │  ┌──────────────────────┬──────────────────────────┐   │
-  │  │  QSplitter (horiz)   │   AI Side Panel           │   │
+  │  │  QSplitter (horiz)   │   Workbench               │   │
   │  │  ┌────────────────┐  │   (optional, collapsible) │   │
   │  │  │ Monaco Editor  │  │                           │   │
   │  │  │ (QWebEngineView│  │                           │   │
@@ -295,8 +295,8 @@ class MCUMainWindow(QMainWindow):
             panes.append((pane_for(self._editor_area, self), radius))
         if self._bottom_tabs.isVisible():
             panes.append((pane_for(self._bottom_tabs, self), radius))
-        if getattr(self, "_ai_visible", False) and self._ai_panel.isVisible():
-            panes.append((pane_for(self._ai_panel, self), radius))
+        if getattr(self, "_ai_visible", False) and self._workspace_tools.isVisible():
+            panes.append((pane_for(self._workspace_tools, self), radius))
         return panes
 
     def hideEvent(self, event) -> None:
@@ -739,7 +739,7 @@ class MCUMainWindow(QMainWindow):
 
         self._v_splitter.splitterMoved.connect(_on_v_splitter_moved)
 
-        # ── AI side panel (hidden by default) ─────────────────────────────────
+        # ── Shared side panel (hidden by default) ─────────────────────────────
         if sys.platform != "win32":
             from main.qt.posix_ai_panel import PosixAIPanel as AIPanel
         else:
@@ -747,10 +747,15 @@ class MCUMainWindow(QMainWindow):
         self._ai_panel = AIPanel(self._backend, self)
         self._ai_panel.setMinimumWidth(120)
         self._ai_panel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-        self._ai_panel.setMinimumHeight(_STACKED_ASSISTANT_MINIMUM)
-        # No setMaximumWidth — user can freely resize via splitter handle
-        self._ai_panel.setVisible(False)
-        self._h_splitter.addWidget(self._ai_panel)
+        from main.qt.sketch_tools.panel import WorkspaceTools
+        self._workspace_tools = WorkspaceTools(self._ai_panel, self._backend, self._editor_panel, self)
+        self._workspace_tools.setMinimumHeight(_STACKED_ASSISTANT_MINIMUM)
+        self._workspace_tools.hide()
+        self._serial_device_origin = None
+        self._serial_panel._output.link_activated.connect(self._route_serial_link)
+        self._workspace_tools.viewer.device_selected.connect(self._remember_serial_device)
+        self._workspace_tools.reveal_requested.connect(self._reveal_workbench)
+        self._h_splitter.addWidget(self._workspace_tools)
         self._h_splitter.setStretchFactor(0, 3)
         self._h_splitter.setStretchFactor(1, 1)
         self._h_splitter.splitterMoved.connect(self._on_h_splitter_moved)
@@ -814,6 +819,8 @@ class MCUMainWindow(QMainWindow):
             self._terminal_panel.apply_theme(theme_name)
         if hasattr(self, "_ai_panel") and hasattr(self._ai_panel, "apply_theme"):
             self._ai_panel.apply_theme(theme_name)
+        if hasattr(self, "_workspace_tools"):
+            self._workspace_tools.apply_theme(theme_name)
         if hasattr(self, "_console_container") and hasattr(self._console_container, "apply_theme"):
             self._console_container.apply_theme(theme_name)
         if hasattr(self, "_serial_panel") and hasattr(self._serial_panel, "apply_theme"):
@@ -999,6 +1006,12 @@ class MCUMainWindow(QMainWindow):
         self._editor_panel.connect_signals(sig_bus, connect_theme=False)
         self._primary_toolbar.connect_signals(sig_bus, connect_theme=False)
         self._controls_bar.connect_signals(sig_bus, connect_theme=False)
+        sig_bus.project_updated.connect(self._workspace_tools.project_changed)
+        sig_bus.board_selected.connect(self._workspace_tools.refresh_board)
+        sig_bus.project_files_updated.connect(self._workspace_tools.invalidate_source)
+        sig_bus.ai_review_requested.connect(self._workspace_tools.invalidate_source)
+        sig_bus.ai_edits_reverted.connect(self._workspace_tools.invalidate_source)
+        sig_bus.cloud_project_updated.connect(self._workspace_tools.invalidate_source)
 
         # Toolbar action signals
         sig_bus.file_reload_requested.connect(self._shortcut_reload_file)
@@ -1036,6 +1049,7 @@ class MCUMainWindow(QMainWindow):
         SUPPORTED_BOARDS.replace(data.get("boards", {}))
         if self._backend and hasattr(self._backend, "adopt_catalog_labels"):
             self._backend.adopt_catalog_labels()
+        self._workspace_tools.refresh_catalog()
         self._primary_toolbar._update_action_button_states()
         if self._backend and self._backend.current_board:
             self._controls_bar._update_hardware_defaults_for_board(self._backend.current_board, update_monitor=False)
@@ -1617,20 +1631,20 @@ class MCUMainWindow(QMainWindow):
 
     def _sync_ai_and_editor_layout(self) -> None:
         """Synchronize the main window layout based on whether the code editor is detached
-        and whether the OpenCode AI Assistant side panel is visible.
+        and whether the shared side panel is visible.
 
         Faithfully aligned with the original stable release:
         - When editor is DETACHED:
           1. Hide editor area on the main window (_editor_area.setVisible(False)), so no
              space is wasted on placeholders.
-          2. If AI Assistant is visible:
+          2. If the side panel is visible:
              Keep _h_splitter HORIZONTAL: the tool tabs / monitors on the left and
-             OpenCode on the right, side by side, the same order as the attached layout.
-          3. If AI Assistant is NOT visible:
+             the side panel on the right, side by side, the same order as the attached layout.
+          3. If the side panel is hidden:
              _bottom_tabs takes 100% of the main window space.
         - When editor is ATTACHED (docked):
           1. Preserve the user's editor visibility choice.
-          2. Configure _h_splitter to orient=HORIZONTAL, placing OpenCode AI Assistant
+          2. Configure _h_splitter to orient=HORIZONTAL, placing the side panel
              in a right-side column alongside the main vertical pane.
         """
         detached = getattr(self, "_editor_detached", False)
@@ -1652,8 +1666,8 @@ class MCUMainWindow(QMainWindow):
                 # Each keeps the window's full height for log lines and terminal rows.
                 self._h_splitter.setOrientation(Qt.Orientation.Horizontal)
                 self._h_splitter.insertWidget(0, self._v_splitter)
-                self._h_splitter.insertWidget(1, self._ai_panel)
-                self._ai_panel.setVisible(True)
+                self._h_splitter.insertWidget(1, self._workspace_tools)
+                self._workspace_tools.setVisible(True)
 
                 self._h_splitter.setStretchFactor(0, 3)
                 self._h_splitter.setStretchFactor(1, 2)
@@ -1666,10 +1680,10 @@ class MCUMainWindow(QMainWindow):
                     QTimer.singleShot(80, self._ai_panel._resize_embedded_ai)
             else:
                 # AI is hidden: ensure _bottom_tabs fills the entire window
-                self._ai_panel.setVisible(False)
+                self._workspace_tools.setVisible(False)
                 self._h_splitter.setOrientation(Qt.Orientation.Horizontal)
                 self._h_splitter.insertWidget(0, self._v_splitter)
-                self._h_splitter.insertWidget(1, self._ai_panel)
+                self._h_splitter.insertWidget(1, self._workspace_tools)
 
                 self._h_splitter.setStretchFactor(0, 1)
                 self._h_splitter.setStretchFactor(1, 0)
@@ -1689,7 +1703,7 @@ class MCUMainWindow(QMainWindow):
             if not ai_visible:
                 self._h_splitter.setOrientation(Qt.Orientation.Horizontal)
             self._h_splitter.insertWidget(0, self._v_splitter)
-            self._h_splitter.insertWidget(1, self._ai_panel)
+            self._h_splitter.insertWidget(1, self._workspace_tools)
 
             editor_visible = getattr(self, "_editor_pane_visible", True)
             monitors_visible = getattr(self, "_monitors_pane_visible", True)
@@ -1717,11 +1731,11 @@ class MCUMainWindow(QMainWindow):
                     self._v_splitter.setSizes([0, v_total])
 
             if ai_visible:
-                self._ai_panel.setVisible(True)
+                self._workspace_tools.setVisible(True)
                 self._place_ai_panel(Qt.Orientation.Vertical if self._ai_panel_stacks()
                                      else Qt.Orientation.Horizontal)
             else:
-                self._ai_panel.setVisible(False)
+                self._workspace_tools.setVisible(False)
                 self._h_splitter.setStretchFactor(0, 1)
                 self._h_splitter.setStretchFactor(1, 0)
                 self._h_splitter.setSizes([1000, 0])
@@ -1745,9 +1759,28 @@ class MCUMainWindow(QMainWindow):
 
     def toggle_ai_panel(self, visible: bool) -> None:
         self._ai_visible = visible
-        if hasattr(self, "_ai_panel") and visible:
-            self._ai_panel.ensure_started()
         self._sync_ai_and_editor_layout()
+
+    def _remember_serial_device(self, origin) -> None:
+        self._serial_device_origin = origin
+        self._serial_panel._output.remember_device(origin)
+
+    def _reveal_workbench(self) -> None:
+        if not self._ai_visible:
+            self.toggle_ai_panel(True)
+
+    def _route_serial_link(self, url: str) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from main.qt.sketch_tools.serial_links import opens_viewer, parse_address
+
+        address = parse_address(url)
+        if address is None:
+            return
+        if opens_viewer(address, self._serial_device_origin):
+            self._workspace_tools.show_device(address)
+        elif address.public:
+            QDesktopServices.openUrl(QUrl(address.url))
 
     # ── Pane and Editor Layout / Detachment handlers ─────────────────────────
 
@@ -2207,6 +2240,7 @@ class MCUMainWindow(QMainWindow):
 
         self._save_geometry()
         # Clean up child panels
+        self._workspace_tools.shutdown()
         if hasattr(self, "_terminal_panel"):
             try:
                 self._terminal_panel._stop_shell()

@@ -45,8 +45,8 @@ has not yet been verified on physical hardware.
 3. Continue with [First launch](#first-launch).
 
 The ZIP includes the private Windows Python runtime, the CP210x and CH34x USB
-drivers and the WebView2 installer. On Windows, Bootstrap can get Arduino CLI
-through winget.
+drivers and the WebView2 installer. Windows Bootstrap installs WebView2 when
+it is missing and can get Arduino CLI through winget.
 
 ## Clone with Git
 
@@ -96,7 +96,9 @@ latest version.
 | Go to definition | Ctrl+Click or F12 |
 | Add, rename or delete files | The **+** chip and the context menu on source tabs |
 | Watch serial output | The **Serial Monitor** tab; the baud rate follows `Serial.begin()` |
-| Use an AI assistant | **AI Assistant**, then choose one from the list; **Download** gets one that is not there yet |
+| Use an AI assistant | **Workbench → AI Assistant**, then choose an agent from the list |
+| Preview embedded sketch HTML | **Workbench → HTML Preview** for HTML in the current sketch's source files |
+| Draw sketch wiring | Select a board in **Controls**, configure GPIO, then open **Workbench → Schematic** |
 | Take an AI edit back | **AI Changes** → **Revert edit** or **Revert session** |
 | Boards, libraries and examples | **Resources** |
 | Recover a stuck board | **Settings** → **Soft Reset** or **Hard Reset** for the selected board |
@@ -105,6 +107,19 @@ latest version.
 The window cannot be closed while firmware is being written, erased or
 recovered, so a board is never left half-flashed. A serial port selected in one
 window is shown as in use in the others.
+
+**HTML Preview** uses the current source, including unsaved edits in headers and
+implementation files. **Preview** lets you try the page with device requests
+blocked. Choose **Live** to interact with a running MCU web server. Public web
+links in Serial Monitor open in your default browser. Device links open the
+sketch's HTML Preview.
+
+**Schematic** (Beta) reads GPIO setup and wiring comments from the sketch.
+Its **Instructions** show pin comments and supported component types. Select
+the exact model for a documented pin layout and choose a ground socket for
+each component. **Save diagram** writes a PNG to **MCU Flasher Snapshots** in
+your Pictures folder. Check the full circuit and any additional components
+before wiring it.
 
 Sketches can stay in writable SMB/network folders. Save, Save All and Auto-Save
 replace complete source files even when the share does not support Unix

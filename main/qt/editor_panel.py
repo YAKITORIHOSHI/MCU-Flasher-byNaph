@@ -146,6 +146,7 @@ class EditorBridgeAPI(QObject):
     # Source-tab file actions: the + chip and a tab's context menu. The workspace answers.
     new_file_requested = Signal()
     file_menu_requested = Signal(str)
+    source_snapshot_changed = Signal()
 
     def __init__(self, backend: "MCUWebBackendAPI", parent: QObject | None = None):
         super().__init__(parent)
@@ -174,7 +175,9 @@ class EditorBridgeAPI(QObject):
     def finish_reload_request(self, success: bool) -> None:
         if self._backend:
             self._backend.emit("console:progress", {"action": "Completed" if success else "Failed"})
-            if not success:
+            if success:
+                self.source_snapshot_changed.emit()
+            else:
                 self._backend.emit("console:log", {"text": "Reload failed. The editor buffer was preserved.", "tag": "error", "newline": True})
 
     @Slot(str, bool)
@@ -506,7 +509,10 @@ class EditorBridgeAPI(QObject):
     def set_active_file(self, file_path: str) -> None:
         """Monaco reports the active tab changed."""
         if self._backend and str(Path(file_path).absolute()) not in self._navigation_previews:
+            previous = getattr(self._backend, "active_file_path", "")
             self._backend.set_active_file(file_path)
+            if previous != file_path:
+                self.source_snapshot_changed.emit()
 
     @Slot(str)
     @Slot(str, bool)
@@ -515,7 +521,8 @@ class EditorBridgeAPI(QObject):
         if self._backend:
             self._backend.mark_modified(file_path, is_modified)
             if not is_modified:
-                self._buffer_snapshots.pop(str(Path(file_path).resolve()), None)
+                if self._buffer_snapshots.pop(str(Path(file_path).resolve()), None) is not None:
+                    self.source_snapshot_changed.emit()
             if is_modified:
                 try:
                     from main.qt.signals import signals as sig_bus
@@ -536,9 +543,17 @@ class EditorBridgeAPI(QObject):
         if path.parent != Path(self._backend.sketch_dir_path).resolve():
             return
         if path.suffix.lower() in {".ino", ".cpp", ".c", ".h", ".hpp", ".txt"}:
-            self._buffer_snapshots[str(path)] = content
+            key = str(path)
+            previous = self._buffer_snapshots.get(key)
+            self._buffer_snapshots[key] = content
             if self._recovering_buffers and str(path) in self._recovery_buffers:
                 self._recovery_buffers[str(path)] = content
+            if previous != content:
+                self.source_snapshot_changed.emit()
+
+    def source_snapshots(self) -> dict[str, str]:
+        """Pass one immutable view of unsaved text to a read-only workspace tool."""
+        return dict(self._buffer_snapshots)
 
     @Slot(str, str)
     def update_editor_buffer(self, file_path: str, content: str):

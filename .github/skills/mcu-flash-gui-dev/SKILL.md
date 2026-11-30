@@ -1,6 +1,6 @@
 ---
 name: mcu-flash-gui-dev
-description: "Develop MCU Flasher's shipping PySide6 GUI, readable Auto-Save fields, native keyboard ownership, overload/include/library navigation, glass popovers and menus with entrance motion, compact tab reveal, pairing and atomic saves, Developer Access tickets, persistent Ubuntu setup, forward-only source updates, passive serial monitoring and platform verification."
+description: "Develop MCU Flasher's shipping PySide6 GUI, the Workbench's HTML Preview and Schematic, readable Auto-Save fields, native keyboard ownership, overload/include/library navigation, glass popovers and menus with entrance motion, compact tab reveal, pairing and atomic saves, Developer Access tickets, persistent Ubuntu setup, forward-only source updates, passive serial monitoring and platform verification."
 ---
 
 # MCU Flash GUI Development & Maintenance Skill
@@ -65,6 +65,16 @@ Monitor baud menus are the Arduino IDE's rates plus 1500000; ESP uploads offer
 Following logs (`main/qt/log_follow.py`) stay at the end through resizes. Verify
 with `verify_ai_agents`, `verify_agent_maintenance`, `verify_ai_changes`,
 `verify_baud_rates`, `verify_start_menu` and `verify_controls`.
+
+Workbench places AI Assistant, HTML Preview, and Schematic in one pane.
+Read root sources and unsaved editor snapshots off the Qt thread. Keep preview
+requests local and require explicit Live mode for a device session. Public
+Serial Monitor links go to the system browser. Schematic requires the board
+in Controls and sketch GPIO. Use documented header positions for named
+layouts and logical positions for generic boards. Keep its dialogs fixed to
+the owning monitor's logical work area. Verify with `direct/verify_sketch_tools.py`.
+Windows Bootstrap verifies WebView2 registration and prepares the runtime
+when it is missing before opening the main workspace.
 
 Cloud folder safety must reject Windows junctions on Python 3.11 too, using
 the lstat mount-point tag only when `Path.is_junction` is unavailable. Preserve

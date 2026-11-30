@@ -44,6 +44,8 @@ def action_name(text):
         ("technical details", "details"), ("show technical", "details"),
         ("hide technical", "details"), ("power", "terminal"), ("command prompt", "terminal"),
     )
+    if label in ("utilities", "hide utilities"):
+        return "side-panel"
     if "ai assistant" in label or label in ("hide ai", "ai", "opencode ai assistant"):
         return "ai"
     for prefix, name in labels:

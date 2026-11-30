@@ -246,6 +246,52 @@ class UserInstallChecks(Fixture):
         self.assertEqual([item.name for item in folder.parent.iterdir()], ["nodejs"])
 
 
+class WebView2Checks(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.installer = self.root / "MicrosoftEdgeWebview2Setup.exe"
+        self.scope = bootstrap_functions({"ensure_webview2_runtime"}, {
+            "sys": SimpleNamespace(platform="win32"),
+            "check_webview2_runtime": Mock(return_value=False),
+            "_is_process_elevated": Mock(return_value=False),
+            "_wait_for_webview2_runtime": Mock(return_value=True),
+            "_prepare_webview2_installer": Mock(return_value=self.installer),
+            "_is_valid_exe": Mock(return_value=True),
+            "subprocess": SimpleNamespace(run=Mock(return_value=subprocess.CompletedProcess(
+                [], returncode=0, stdout="", stderr=""))),
+            "ok": Mock(), "section": Mock(), "status": Mock(), "warn": Mock(),
+        })
+        self.ensure = self.scope["ensure_webview2_runtime"]
+        self.winget = self.enterContext(patch.object(components, "winget_install", return_value=(True, "")))
+
+    def test_installed_runtime_skips_installers(self):
+        self.scope["check_webview2_runtime"].return_value = True
+        self.assertTrue(self.ensure())
+        self.winget.assert_not_called()
+        self.scope["_prepare_webview2_installer"].assert_not_called()
+        self.scope["_wait_for_webview2_runtime"].assert_not_called()
+
+    def test_winget_checks_registration_and_uses_existing_permissions(self):
+        for elevated, scope in ((False, "user"), (True, "machine")):
+            with self.subTest(elevated=elevated):
+                self.scope["_is_process_elevated"].return_value = elevated
+                self.assertTrue(self.ensure())
+                self.winget.assert_called_with("webview2", timeout=300, scope=scope)
+                self.scope["_wait_for_webview2_runtime"].assert_called_with(timeout=45)
+        self.scope["_prepare_webview2_installer"].assert_not_called()
+
+    def test_silent_fallback_requires_registration_after_installer_success(self):
+        wait = self.scope["_wait_for_webview2_runtime"]
+        for registered in (True, False):
+            with self.subTest(registered=registered):
+                wait.side_effect = [False, registered]
+                self.assertEqual(self.ensure(), registered)
+                self.scope["subprocess"].run.assert_called_with(
+                    [str(self.installer), "/silent", "/install"],
+                    capture_output=True, text=True, timeout=180,
+                )
+
+
 class PromptChecks(Fixture):
     """The extracted Bootstrap functions, with recorded native calls."""
 

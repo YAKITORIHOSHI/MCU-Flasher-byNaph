@@ -964,7 +964,7 @@ class PerformanceChecks(unittest.TestCase):
 
     def test_warm_launch_health_and_failed_child_fallback(self):
         # Load only the pure health helpers: never execute bootstrap/setup.
-        names = {"_startup_app_fingerprint", "_startup_compatibility_fingerprint", "_startup_installation_identity", "_startup_python_identity", "_startup_required_paths", "_read_startup_health_snapshot", "_write_startup_health_snapshot", "_explicit_setup_requested", "_try_fast_normal_launch"}
+        names = {"_startup_app_fingerprint", "_startup_compatibility_fingerprint", "_startup_installation_identity", "_startup_python_identity", "_startup_required_paths", "_read_startup_health_snapshot", "_write_startup_health_snapshot", "_explicit_setup_requested", "_startup_webview2_ready", "_try_fast_normal_launch"}
         tree = ast.parse((ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig"))
         helpers = ast.Module(body=[node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names], type_ignores=[])
         scratch = ROOT / "temp/scratch"
@@ -991,6 +991,11 @@ class PerformanceChecks(unittest.TestCase):
                 asset = fixture / name
                 asset.parent.mkdir(parents=True, exist_ok=True)
                 asset.write_text("offline asset fixture", encoding="utf-8")
+            from src.modules.sketch_tool_assets import ASSET_FILES
+            for name in ASSET_FILES:
+                asset = fixture / name
+                asset.parent.mkdir(parents=True, exist_ok=True)
+                asset.write_text("sketch tool asset fixture", encoding="utf-8")
             adapter = fixture / "src/modules/mbed_compat.py"
             adapter.parent.mkdir(parents=True, exist_ok=True)
             adapter.write_text("# isolated compatibility selector fixture", encoding="utf-8")
@@ -1001,7 +1006,8 @@ class PerformanceChecks(unittest.TestCase):
                      "SCRIPT_DIR": fixture, "GUI_SCRIPT": gui, "STARTUP_HEALTH_FILE": fixture / "health.json",
                      "STARTUP_HEALTH_SCHEMA": 4, "_STARTUP_REQUIRED_PACKAGE_DIRS": ("serial",),
                      "_STARTUP_REQUIRED_PACKAGE_FILES": REQUIRED_FILES,
-                     "_startup_site_packages_dir": lambda: site, "_record_bootstrap_log": Mock()}
+                     "_startup_site_packages_dir": lambda: site, "_record_bootstrap_log": Mock(),
+                     "check_webview2_runtime": Mock(return_value=True)}
             exec(compile(helpers, "<isolated bootstrap helpers>", "exec"), scope)
             from src.modules import offline_bootstrap
             import platform as host_platform
@@ -1027,6 +1033,11 @@ class PerformanceChecks(unittest.TestCase):
                 child.wait.side_effect = subprocess.TimeoutExpired("fixture", 1)
                 scope["_spawn_main_gui"] = Mock(return_value=(child, None))
                 self.assertTrue(scope["_try_fast_normal_launch"]())
+                scope["_spawn_main_gui"].reset_mock()
+                scope["check_webview2_runtime"].return_value = False
+                self.assertFalse(scope["_try_fast_normal_launch"]())
+                scope["_spawn_main_gui"].assert_not_called()
+                scope["check_webview2_runtime"].return_value = True
                 # Setup points children at env/, then the next start is src/_python
                 # again, windowed or not: the same launch must stay warm.
                 switched = fixture / "env/Scripts/python.exe"

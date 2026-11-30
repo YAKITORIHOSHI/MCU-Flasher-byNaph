@@ -34,6 +34,8 @@ see the [README](README.md).
   copy and send. Firmware can color its output with the full 16-color ANSI
   palette, text and backgrounds, normal and bright. After an upload the boot log
   appears from its first line, and runs of unreadable bytes are summarized.
+  Public web links open in the default browser. MCU links open HTML Preview
+  when the current sketch contains HTML.
 - **Editor.** An offline Monaco editor with source tabs, bracket pairing,
   auto-save, Ctrl+Click / F12 into sketch and library headers and project-wide
   search. Code is checked by compiling: the Build Console shows each error with
@@ -44,6 +46,16 @@ see the [README](README.md).
   and Cloud sketches with conflict-safe Push and Pull. Each project can open in
   its own window. Ghost Sketch saves support new and empty network folders,
   preserving the temporary original and refusing occupied destinations.
+- **Workbench.** AI Assistant, HTML Preview, and Schematic share the
+  collapsible right panel. HTML Preview renders embedded pages from the current
+  sketch's source files and unsaved edits. Preview blocks device requests.
+  Live connects to the selected MCU web server.
+- **Schematic (Beta).** Select a board and configure GPIO to generate a 2D
+  wiring diagram from the sketch. Pin comments identify components and series
+  resistors. Choose a ground socket for each component, hover to trace a wire,
+  and save a PNG to MCU Flasher Snapshots in Pictures. Documented board layouts
+  include the 38-pin ESP32-DevKitC V4 and the 32-pin ESP32-C6-DevKitC-1.
+  Workbench dialogs fit the current monitor and display scaling.
 - **Terminals and AI assistant.** PowerShell and CMD on Windows, Bash on Linux,
   and the coding assistant you choose: OpenCode (built in), Claude, Codex,
   Antigravity or Hermes, downloaded only when you ask for it. One click on a tool
@@ -73,7 +85,8 @@ see the [README](README.md).
   required packages, the board list and the default boards' tools (Arduino
   Uno, NodeMCU and ESP32 Dev Module), plus the CP210x and CH34x USB drivers on
   Windows, in its own setup window, and adds MCU Flasher to the Windows Start menu
-  so Windows Search finds it. Any other board's compiler and uploader
+  so Windows Search finds it. Windows Bootstrap installs WebView2 when it is
+  missing and verifies its registration. Any other board's compiler and uploader
   download the first time you compile for it. Windows components come from winget
   where it offers them, and a normal start asks for no permission. A repair launch
   rebuilds anything missing. If setup is ended part-way (for example from Task

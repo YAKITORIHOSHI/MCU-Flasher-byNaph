@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Circuit wiring</title>
+<style>
+  :root { font: 13px/1.3 system-ui, sans-serif; color: var(--ink); background: var(--paper); }
+  * { box-sizing: border-box; }
+  body { height: 100vh; margin: 0; display: flex; flex-direction: column; user-select: none; }
+  #viewport { position: relative; flex: 1; overflow: hidden; touch-action: none;
+    background: radial-gradient(circle, var(--edge) .7px, transparent .9px) 1px 1px / 16px 16px,
+                linear-gradient(150deg, var(--body), var(--paper) 68%); }
+  #viewport[data-zoomed="true"] { cursor: grab; }
+  #viewport[data-dragging="true"] { cursor: grabbing; }
+  #viewport[data-wire-hover="true"]:not([data-dragging="true"]) { cursor: crosshair; }
+  #wires, #parts, #pins { position: absolute; inset: 0 auto auto 0; }
+  #wires, #pins { pointer-events: none; }
+  #parts, #pins { transform-origin: top left; }
+  .part, .pin { position: absolute; }
+  .part > :first-child { display: block; transform-origin: top left; pointer-events: none; }
+  .esp32-board svg { display: block; }
+  .part > small { position: absolute; top: calc(100% + 5px); left: 50%; transform: translateX(-50%);
+    padding: 2px 5px; border: 1px solid var(--edge); border-radius: 5px; background: var(--body);
+    color: var(--ink); font: 620 10px/1.2 system-ui, sans-serif; white-space: nowrap; pointer-events: none; }
+  .logical-part { position: relative; width: 172px; border: 1px solid var(--edge); border-radius: 9px;
+    background: var(--body); color: var(--ink); box-shadow: 0 3px 8px #00151f23; }
+  .logical-part.board { width: 164px; border-color: var(--accent); background: linear-gradient(155deg, var(--body), var(--shade)); }
+  .logical-part header { height: 40px; display: grid; align-content: center; min-width: 0;
+    padding: 4px 10px 4px 34px; border-bottom: 1px solid var(--edge); }
+  .logical-part b, .logical-part small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .logical-part b { font-size: 13px; }
+  .logical-part small { color: var(--muted); font-size: 10px; }
+  .type-mark { position: absolute; left: 10px; top: 13px; width: 13px; height: 13px; border: 1.8px solid var(--accent); border-radius: 3px; }
+  .sensor .type-mark { border-radius: 50%; box-shadow: inset 0 0 0 2px var(--body), inset 0 0 0 3.5px var(--terminal); }
+  .control .type-mark { width: 15px; height: 9px; top: 15px; border-radius: 5px; background: radial-gradient(circle at 4px, var(--accent) 1.7px, transparent 1.9px); }
+  .output .type-mark { transform: rotate(45deg); border-radius: 2px; }
+  .display .type-mark { border-bottom-width: 3px; }
+  .bus .type-mark { border-radius: 1px; height: 10px; border-top-width: 3px; border-bottom-width: 3px; }
+  .passive .type-mark { border-radius: 8px; height: 8px; top: 16px; }
+  .driver .type-mark { box-shadow: inset 0 0 0 2px var(--body), inset 0 0 0 3.5px var(--amber); }
+  .terminal-label { position: absolute; max-width: 74px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; color: var(--ink); font: 650 11px/1.2 ui-monospace, monospace; }
+  .terminal-label.ground { color: var(--ground); }
+  .pin { width: 7px; height: 7px; transform: translate(-50%, -50%); border: 1px solid var(--accent);
+    border-radius: 50%; background: var(--paper); pointer-events: auto; }
+  .pin[data-visible="false"] { opacity: 0; }
+  .pin[data-used="true"], .pin[data-connected="true"] { background: var(--accent); outline: 1px solid var(--paper); }
+  .pin[data-ground="true"] { border-color: var(--ground); }
+  .pin[data-ground="true"][data-connected="true"] { background: var(--ground); }
+  .pin:hover { opacity: 1; outline: 2px solid var(--amber); }
+  .pin[data-wire-hover="true"] { opacity: 1; outline: 2px solid var(--ink); z-index: 1; }
+  #wire-tooltip {
+    position: absolute; z-index: 2; padding: 4px 7px; pointer-events: none;
+    color: var(--ink); background: var(--body); border: 1px solid var(--accent);
+    border-radius: 6px; box-shadow: 0 2px 5px #0004; font-size: 11px;
+  }
+  #wire-tooltip[data-ground="true"] { border-color: var(--ground); }
+  footer { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 9px; background: var(--body); border-top: 1px solid var(--edge); }
+  #status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+  footer button { min-width: 26px; min-height: 25px; font: 650 12px/1 system-ui, sans-serif;
+    background: var(--surface); color: var(--ink); border: 1px solid var(--edge); border-radius: 5px; }
+  footer button:enabled:hover, footer button:focus-visible { border-color: var(--accent); }
+  footer button:disabled { opacity: .5; }
+</style>
+<div id="viewport" aria-label="MCU and schematic wiring">
+  <div id="parts"></div>
+  <canvas id="wires" aria-hidden="true"></canvas>
+  <div id="pins"></div>
+  <div id="wire-tooltip" role="tooltip" hidden></div>
+</div>
+<footer>
+  <div id="status" role="status"></div>
+  <button id="less" type="button" aria-label="Zoom out">−</button>
+  <button id="more" type="button" aria-label="Zoom in">+</button>
+  <button id="fit" type="button" aria-label="Fit wiring to the pane">Fit</button>
+</footer>
+<script>
+/* WOKWI_ELEMENTS */
+</script>
+<script>
+/* WIRING_ROUTES */
+/* WIRING_BOARDS */
+/* WIRING_EXPORT */
+(() => {
+  'use strict';
+  const { diagram, theme } = /* DIAGRAM_DATA */;
+  const root = document.documentElement;
+  root.dataset.theme = theme.mode;
+  root.style.colorScheme = theme.scheme;
+  for (const [key, value] of Object.entries(theme)) root.style.setProperty('--' + key, value);
+  const viewport = document.querySelector('#viewport');
+  const canvas = document.querySelector('#wires');
+  const stage = document.querySelector('#parts');
+  const pinLayer = document.querySelector('#pins');
+  const status = document.querySelector('#status');
+  const wireTooltip = document.querySelector('#wire-tooltip');
+  const less = document.querySelector('#less');
+  const more = document.querySelector('#more');
+  const zoomRatio = 1.35;
+  const maxZoom = 5;
+  const maxZoomStep = Math.ceil(Math.log(maxZoom) / Math.log(zoomRatio));
+  const parts = new Map();
+  const pinMarks = new Map();
+  const pinElements = new Map();
+  let routes;
+  let bounds;
+  let transform;
+  let hovered;
+  let zoomStep = 0;
+  let pan = [0, 0];
+  let drag;
+
+  function terminalBlock(part) {
+    const element = document.createElement('div');
+    element.className = 'logical-part ' + part.style;
+    element.setAttribute('aria-label', part.label);
+    const header = document.createElement('header');
+    const glyph = document.createElement('i');
+    glyph.className = 'type-mark';
+    glyph.setAttribute('aria-hidden', 'true');
+    const title = document.createElement('b');
+    title.textContent = part.label;
+    const details = document.createElement('small');
+    details.textContent = [part.groupLabel, part.caption].filter(Boolean).join(' · ');
+    header.append(glyph, title, details);
+    element.append(header);
+    const rows = { left: 0, right: 0 };
+    element.pinInfo = part.pins.map((name, index) => {
+      const ground = name === part.groundPin || part.groundPins?.includes(name);
+      const side = part.pinSides?.[name] ?? (part.mcu || index < Math.ceil(part.pins.length / 2) ? 'left' : 'right');
+      const y = 52 + 15 * rows[side]++;
+      const x = side === 'right' ? (part.style === 'board' ? 164 : 172) - 1 : 1;
+      const label = document.createElement('span');
+      label.className = ground ? 'terminal-label ground' : 'terminal-label';
+      const text = part.pinLabels?.[name] || name;
+      label.textContent = ground && !part.groundPins ? (name === 'GND' ? name : name + ' · GND') : text;
+      label.style[side] = '7px';
+      label.style.top = (y - 6) + 'px';
+      element.append(label);
+      return { name, x, y, side };
+    });
+    element.style.height = (Math.max(rows.left, rows.right, 1) * 15 + 48) + 'px';
+    return element;
+  }
+
+  function portSide(part, pin) {
+    if (part.type === 'wokwi-arduino-uno') return pin.y < part.rawHeight / 2 ? 'top' : 'bottom';
+    if (part.type === 'wokwi-esp32-devkit-v1') return pin.x < part.rawWidth / 2 ? 'left' : 'right';
+    const sides = [['top', pin.y], ['bottom', part.rawHeight - pin.y],
+      ['left', pin.x], ['right', part.rawWidth - pin.x]];
+    return sides.reduce((nearest, side) => side[1] < nearest[1] ? side : nearest)[0];
+  }
+
+  function endpoint(value, connected = true) {
+    const [id, name] = value.split(':');
+    const part = parts.get(id);
+    const pin = part?.element.pinInfo?.find(pin => pin.name === name);
+    if (!pin || !Number.isFinite(pin.x) || !Number.isFinite(pin.y)) return null;
+    const end = { x: part.left + pin.x * part.scale, y: part.top + pin.y * part.scale,
+      side: pin.side ?? part.pinSides?.[name] ?? portSide(part, pin) };
+    if (connected) pinMarks.set(value, { ...end, connected: true });
+    return end;
+  }
+
+  function place(part, left, top) {
+    part.left = left;
+    part.top = top;
+    part.right = left + part.width;
+    part.bottom = top + part.height;
+    part.wrapper.style.left = left + 'px';
+    part.wrapper.style.top = top + 'px';
+  }
+
+  function arrange(board, devices) {
+    place(board, 0, 0);
+    const sources = new Map();
+    for (const [from] of diagram.connections) {
+      const pin = endpoint(from, false);
+      if (pin) sources.set(from, pin);
+    }
+    const rightGrounds = diagram.grounds.filter(group => endpoint(group.source, false)?.side === 'right').length;
+    const lanes = SchematicRoutes.lanes(board, sources, rightGrounds);
+    const right = lanes.rightEdge + (Object.keys(diagram.series ?? {}).length ? 69 : 11);
+    const height = devices.reduce((sum, part) => sum + part.height + 18, -18);
+    let top = Math.round((board.height - height) / 2) + .25;
+    for (const part of devices) {
+      const rows = (part.element.pinInfo ?? []).filter(pin => pin.name !== part.groundPin && pin.side === 'left');
+      // Keep each peripheral's signal rows clear of the MCU's horizontal signal shelves.
+      const bottomOfShelves = Math.max(...lanes.rows, 0) + 7;
+      while (top < bottomOfShelves && rows.some(pin => lanes.rows.some(y => Math.abs(top + pin.y - y) < 4))) top += 4;
+      place(part, right, top);
+      top += part.height + 18;
+    }
+    return lanes;
+  }
+
+  function fit() {
+    const width = viewport.clientWidth;
+    const height = viewport.clientHeight;
+    if (!width || !height || !bounds) return;
+    const margin = 22;
+    const fittedWidth = Math.max(1, bounds.right - bounds.left);
+    const fittedHeight = Math.max(1, bounds.bottom - bounds.top);
+    const zoom = Math.min(maxZoom, zoomRatio ** zoomStep);
+    const scale = zoom * Math.max(.01, Math.min(1.8, (width - margin) / fittedWidth, (height - margin) / fittedHeight));
+    const x = (width - fittedWidth * scale) / 2 - bounds.left * scale + pan[0];
+    const y = (height - fittedHeight * scale) / 2 - bounds.top * scale + pan[1];
+    transform = { scale, x, y };
+    const position = 'translate(' + x + 'px,' + y + 'px) scale(' + scale + ')';
+    stage.style.transform = pinLayer.style.transform = position;
+    const ratio = Math.min(2, devicePixelRatio);
+    const pixelWidth = Math.round(width * ratio);
+    const pixelHeight = Math.round(height * ratio);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+    canvas.style.width = width + 'px';
+    canvas.style.height = height + 'px';
+    const context = canvas.getContext('2d');
+    context.resetTransform();
+    context.clearRect(0, 0, pixelWidth, pixelHeight);
+    context.setTransform(scale * ratio, 0, 0, scale * ratio, x * ratio, y * ratio);
+    SchematicRoutes.paint(context, routes, theme, scale, hovered?.net);
+  }
+
+  function terminalName(endpointId) {
+    const [id, pin] = endpointId.split(':');
+    const part = parts.get(id);
+    const connector = part.pinLabels?.[pin] ?? pin;
+    return [part.label, part.caption, connector].filter(Boolean).join(' · ');
+  }
+
+  function wireName(route) {
+    if (route.ground) return 'GND';
+    const [id, pin] = route.from.split(':');
+    const part = parts.get(id);
+    const number = part.pinNumbers?.[pin];
+    return Number.isInteger(number) ? 'GPIO ' + number : part.pinLabels?.[pin] ?? pin;
+  }
+
+  function showWire(hit, x = 0, y = 0) {
+    if (hit?.net !== hovered?.net || hit?.target !== hovered?.target) {
+      const route = hit ? routes.nets.get(hit.net) : null;
+      const targets = hit?.target ? [hit.target] : route?.targets ?? [];
+      const highlighted = new Set(route ? [route.from, ...targets] : []);
+      for (const [key, mark] of pinElements) mark.dataset.wireHover = highlighted.has(key);
+      wireTooltip.hidden = !route;
+      if (route) {
+        wireTooltip.dataset.ground = route.ground;
+        wireTooltip.textContent = wireName(route);
+      }
+      const changedNet = hit?.net !== hovered?.net;
+      hovered = hit;
+      viewport.dataset.wireHover = Boolean(route);
+      if (changedNet) fit();
+    }
+    if (!wireTooltip.hidden) {
+      const edge = 8;
+      const left = Math.max(edge, Math.min(x + 13, viewport.clientWidth - wireTooltip.offsetWidth - edge));
+      const below = y + 14;
+      const top = below + wireTooltip.offsetHeight + edge <= viewport.clientHeight ? below : y - wireTooltip.offsetHeight - 12;
+      wireTooltip.style.left = left + 'px';
+      wireTooltip.style.top = Math.max(edge, top) + 'px';
+    }
+  }
+
+  function hoverWire(event) {
+    if (!transform || event.pointerType === 'touch') return;
+    const rect = viewport.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const view = transform;
+    showWire(SchematicRoutes.hitTest(routes, (x - view.x) / view.scale, (y - view.y) / view.scale, 5 / view.scale), x, y);
+  }
+
+  async function render() {
+    let logicalCount = 0;
+    for (const definition of diagram.parts) {
+      const artwork = definition.type === 'esp32-board' ? WiringBoards.create(definition, theme) : null;
+      const graphic = Boolean(artwork || (definition.mcu && customElements.get(definition.type)));
+      const element = artwork || (graphic ? document.createElement(definition.type) : terminalBlock(definition));
+      const wrapper = document.createElement('div');
+      wrapper.className = 'part';
+      wrapper.title = definition.label;
+      wrapper.append(element);
+      let badge;
+      if (graphic) {
+        element.setAttribute('aria-label', definition.label);
+        badge = document.createElement('small');
+        badge.textContent = [definition.label, definition.caption].filter(Boolean).join(' · ');
+        wrapper.append(badge);
+      } else {
+        logicalCount += 1;
+      }
+      stage.append(wrapper);
+      parts.set(definition.id, { ...definition, graphic, element, wrapper, badge });
+    }
+    const visible = [...parts.values()];
+    if (!visible.length) {
+      status.textContent = 'No drawable parts';
+      viewport.dataset.partCount = '0';
+      return;
+    }
+    await Promise.all(visible.map(part => part.element.updateComplete));
+    for (const part of visible) {
+      part.rawWidth = part.element.offsetWidth;
+      part.rawHeight = part.element.offsetHeight;
+      part.scale = part.graphic && visible.length > 1 ? Math.min(1, 206 / part.rawWidth) : 1;
+      part.width = part.rawWidth * part.scale;
+      part.height = part.rawHeight * part.scale;
+      part.wrapper.style.width = part.width + 'px';
+      part.wrapper.style.height = part.height + 'px';
+      if (part.scale !== 1) part.element.style.transform = 'scale(' + part.scale + ')';
+    }
+    const board = parts.get('mcu');
+    const lanes = arrange(board, visible.filter(part => part !== board));
+    routes = SchematicRoutes.build(diagram, board, visible, lanes, endpoint);
+    const extrema = [...routes.points];
+    for (const part of visible) {
+      const badgeOverhang = part.badge ? Math.max(0, (part.badge.offsetWidth - part.width) / 2) : 0;
+      extrema.push([part.left - badgeOverhang, part.top], [part.right + badgeOverhang, part.bottom + (part.badge ? 22 : 0)]);
+      for (const pin of part.element.pinInfo ?? []) {
+        const name = part.id + ':' + pin.name;
+        if (!pinMarks.has(name)) pinMarks.set(name, endpoint(name, false));
+      }
+    }
+    const dots = [];
+    for (const [name, point] of pinMarks) {
+      if (!point) continue;
+      const [id, pin] = name.split(':');
+      const part = parts.get(id);
+      const used = Boolean(part.usedPins?.includes(pin));
+      const ground = pin === part.groundPin || Boolean(part.groundPins?.includes(pin));
+      const visiblePin = !part.graphic || used || ground || Boolean(point.connected);
+      if (visiblePin) dots.push({ x: point.x, y: point.y, ground, filled: used || point.connected });
+      const mark = document.createElement('span');
+      mark.className = 'pin';
+      mark.style.left = point.x + 'px';
+      mark.style.top = point.y + 'px';
+      if (!point.connected) mark.title = terminalName(name);
+      mark.setAttribute('aria-label', terminalName(name));
+      mark.dataset.endpoint = name;
+      mark.dataset.visible = visiblePin;
+      mark.dataset.used = used;
+      mark.dataset.ground = ground;
+      mark.dataset.connected = Boolean(point.connected);
+      pinLayer.append(mark);
+      pinElements.set(name, mark);
+    }
+    bounds = {
+      left: Math.min(...extrema.map(([x]) => x)), top: Math.min(...extrema.map(([, y]) => y)) - 7,
+      right: Math.max(...extrema.map(([x]) => x)), bottom: Math.max(...extrema.map(([, y]) => y)) + 7,
+    };
+    const bridges = [...routes.bridges.values()].flat();
+    const wired = routes.count + routes.groundCount;
+    const count = (quantity, noun) => quantity + ' ' + noun + (quantity === 1 ? '' : 's');
+    const outcome = [count(routes.count, 'signal'), count(routes.groundCount, 'ground return')];
+    if (bridges.length) outcome.push('Crossovers · dots join');
+    status.textContent = routes.warnings.length ? outcome.join(' · ') + ' · ' + routes.warnings.length + ' wiring notes' : outcome.join(' · ');
+    status.title = [...outcome, ...routes.warnings].join('\n');
+    viewport.dataset.partCount = visible.length;
+    viewport.dataset.wireCount = wired;
+    viewport.dataset.logicalCount = logicalCount;
+    viewport.dataset.humpCount = bridges.filter(bridge => bridge.direction).length;
+    viewport.dataset.groundCount = routes.groundCount;
+    viewport.dataset.groundSockets = diagram.grounds.map(group => group.source).join(',');
+    viewport.dataset.resistors = routes.resistors.map(resistor => SchematicRoutes.ohms(resistor.resistance)).join(', ');
+    fit();
+    new ResizeObserver(fit).observe(viewport);
+    const artwork = await WiringExport.boardImage(board);
+    window.exportWiringPng = () => WiringExport.png(bounds, routes, visible, dots, theme, artwork);
+  }
+
+  function setZoomStep(step) {
+    showWire(null);
+    zoomStep = Math.max(-1, Math.min(maxZoomStep, step));
+    if (zoomStep <= 0) {
+      pan = [0, 0];
+      drag = undefined;
+    }
+    viewport.dataset.zoomed = zoomStep > 0;
+    viewport.dataset.dragging = Boolean(drag);
+    less.disabled = zoomStep === -1;
+    more.disabled = zoomStep === maxZoomStep;
+    fit();
+  }
+  more.addEventListener('click', () => setZoomStep(zoomStep + 1));
+  less.addEventListener('click', () => setZoomStep(zoomStep - 1));
+  document.querySelector('#fit').addEventListener('click', () => setZoomStep(0));
+  document.addEventListener('wheel', event => {
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    if (event.deltaY) setZoomStep(zoomStep - Math.sign(event.deltaY));
+  }, { passive: false });
+  viewport.addEventListener('pointerdown', event => {
+    if (zoomStep <= 0 || event.button !== 0) return;
+    showWire(null);
+    drag = [event.clientX - pan[0], event.clientY - pan[1]];
+    viewport.dataset.dragging = true;
+    viewport.setPointerCapture(event.pointerId);
+  });
+  viewport.addEventListener('pointermove', event => {
+    if (!drag) {
+      hoverWire(event);
+      return;
+    }
+    pan = [event.clientX - drag[0], event.clientY - drag[1]];
+    fit();
+  });
+  viewport.addEventListener('pointerleave', () => showWire(null));
+  viewport.addEventListener('lostpointercapture', () => {
+    drag = undefined;
+    viewport.dataset.dragging = false;
+  });
+  render().catch(error => { status.textContent = 'Could not render this wiring diagram'; console.error(error); });
+})();
+</script>
