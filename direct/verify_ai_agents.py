@@ -488,22 +488,48 @@ class ChooserChecks(unittest.TestCase):
                 for text, _font, _ink in row.suffixes():
                     self.assertIn(text, shown, (width, row.spec.id))
 
-    def test_the_chosen_row_lights_its_own_leads(self):
+    def test_only_the_hovered_row_lights_its_panel_and_leads(self):
         widget = self.chooser()
+
+        def lit_rows():
+            APP.processEvents()
+            image = widget.package.grab().toImage()
+            ratio = image.devicePixelRatio()
+            body = widget.package.body_rect()
+            accent = widget._inks["accent"].rgb()
+            rows = set()
+            for row in widget.package.rows:
+                y = round((row.geometry().center().y() + 1) * ratio)
+                left, right = (image.pixelColor(round(x * ratio), y).rgb() == accent
+                               for x in (body.left() - 6, body.right() + 6))
+                self.assertEqual(left, right, row.spec.id)
+                if left:
+                    rows.add(row.spec.id)
+            return rows
+
+        def row_color(row):
+            image = row.grab().toImage()
+            ratio = image.devicePixelRatio()
+            return image.pixelColor(round((row.width() - 20) * ratio), round(row.height() * ratio / 2))
+
         for mode in ("default", "light", "solarized_dark"):
             widget.apply_theme(mode)
-            for agent_id in ("antigravity", "hermes"):
-                widget.select(agent_id)
-                APP.processEvents()
-                image = widget.package.grab().toImage()
-                ratio = image.devicePixelRatio()
-                body = widget.package.body_rect()
-                accent = widget._inks["accent"]
-                for row in widget.package.rows:
-                    y = row.geometry().center().y() + 1
-                    for x in (body.left() - 6, body.right() + 6):
-                        lit = image.pixelColor(round(x * ratio), round(y * ratio)).rgb() == accent.rgb()
-                        self.assertEqual(lit, row.spec.id == agent_id, (mode, agent_id, row.spec.id))
+            QTest.mouseMove(widget.package.info)
+            remembered, other = widget.row("codex"), widget.row("claude")
+            color = row_color(remembered)
+            widget.select(remembered.spec.id)
+            remembered.setFocus(Qt.FocusReason.TabFocusReason)
+            self.assertEqual(lit_rows(), set(), mode)
+            self.assertEqual(row_color(remembered), color, mode)
+            QTest.mouseMove(remembered, remembered.rect().center())
+            self.assertEqual(lit_rows(), {remembered.spec.id}, mode)
+            self.assertNotEqual(row_color(remembered), color, mode)
+            QTest.mouseMove(other, other.rect().center())
+            self.assertEqual(lit_rows(), {other.spec.id}, mode)
+            self.assertEqual(row_color(remembered), color, mode)
+            QTest.mouseMove(widget.package.info)
+            self.assertEqual(lit_rows(), set(), mode)
+            self.assertEqual(widget.selected, remembered.spec.id, mode)
 
     def test_the_info_mark_opens_a_disclaimer_over_the_list(self):
         from main.qt.agent_chooser import disclaimer_text
@@ -629,7 +655,7 @@ class ChooserChecks(unittest.TestCase):
         widget.cancel_requested.connect(lambda: cancelled.append(True))
         self.assertFalse(widget.download_button.isVisible(), "no Start button: an agent that is here is its own")
         widget.select("claude")
-        self.assertEqual(started, [], "lighting the last choice starts nothing")
+        self.assertEqual(started, [], "restoring the last choice starts nothing")
         widget.row("claude").click()
         self.assertEqual((widget.selected, started), ("claude", ["claude"]))
         widget.row("hermes").click()

@@ -8,8 +8,9 @@ license: Complete terms in LICENSE.txt
 
 The assistant list (`main/qt/agent_chooser.py`) is drawn as a chip with one lead per
 agent: names without "CLI", `(Built-in)` beside OpenCode and an italic green
-`(Downloaded)` beside the other agents found on the computer. It is still until a choice
-changes; one click on a row starts that agent, and right-click offers Uninstall. The top
+`(Downloaded)` beside the other agents found on the computer. A row and its leads light up
+only under the pointer. Keyboard focus uses a separate outline. One click starts the agent,
+and right-click offers Uninstall. The top
 strip (44 px) holds pin 1, the "AI CLI" silkscreen and a 24 px circled i with even room
 around it. The i opens the disclaimer, never a hover card: a near-solid sheet of the theme's
 surface over a veil that covers the whole list, with a red "Disclaimer" heading (the theme's

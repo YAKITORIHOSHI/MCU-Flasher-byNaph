@@ -63,8 +63,8 @@ see the [README](README.md).
 - **Terminals and AI assistant.** PowerShell and CMD on Windows, Bash on Linux,
   and the coding assistant you choose: OpenCode (built in), Claude, Codex,
   Antigravity or Hermes, downloaded only when you ask for it. One click on a tool
-  starts it, and right-click offers to uninstall a downloaded one, keeping its
-  settings and sign-ins. The list shows only while the computer is online and
+  starts it. Agent rows highlight on hover. Right-click offers to uninstall a
+  downloaded agent, keeping its settings and sign-ins. The list shows only while the computer is online and
   returns by itself when it reconnects; its ⓘ opens a disclaimer stating that each
   tool belongs to its own maker, not to MCU Flasher. The Assistant starts the
   selected CLI at the pane's size behind one themed card and reveals its live

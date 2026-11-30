@@ -1,6 +1,6 @@
 """The AI Assistant's list of coding agents, drawn as one chip with a lead per agent.
 
-Deliberately still, like the assistant's loader: only a choice changes what is lit.
+The row under the pointer lights up. Keyboard focus has a separate outline.
 One click on an agent that is here starts it; there is no separate Start button.
 Everything is decided by the owner; this widget shows states and reports choices.
 """
@@ -72,6 +72,7 @@ class AgentRow(QAbstractButton):
         self._installed = False
         self._offer = False
         self._inks = {}
+        self._keyboard_focus = False
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -127,6 +128,17 @@ class AgentRow(QAbstractButton):
     def minimumSizeHint(self) -> QSize:
         return QSize(60, 48)
 
+    def highlighted(self) -> bool:
+        return self.isEnabled() and self.underMouse()
+
+    def event(self, event) -> bool:
+        if event.type() in (QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.EnabledChange):
+            self.update()
+            parent = self.parentWidget()
+            if parent is not None:
+                parent.update()
+        return super().event(event)
+
     def lines(self, width: float):
         """What fits: [(text, font, ink)] on the name line, then on the second line."""
         first = [(self.spec.name, self._name_font, "bright")]
@@ -154,25 +166,28 @@ class AgentRow(QAbstractButton):
         body = QRectF(self.rect()).adjusted(1, 2, -1, -2)
         path = QPainterPath()
         path.addRoundedRect(body, 13, 13)
-        # A held press already shows as chosen: releasing on the row is what starts it.
-        selected, hover = self.isChecked() or self.isDown(), self.underMouse() or self.hasFocus()
+        hover = self.highlighted()
         sheet = QLinearGradient(body.topLeft(), body.bottomLeft())
-        top, bottom = inks["row_selected"] if selected else inks["row_hover"] if hover else inks["row"]
+        top, bottom = inks["row_hover"] if hover else inks["row"]
         sheet.setColorAt(0, top)
         sheet.setColorAt(.55, bottom)
-        sheet.setColorAt(1, top if selected else bottom)
+        sheet.setColorAt(1, top if hover else bottom)
         painter.fillPath(path, sheet)
-        painter.setPen(QPen(inks["accent"] if selected else inks["rim_lit"] if hover else inks["rim"], 1.4 if selected else 1))
+        painter.setPen(QPen(inks["accent"] if hover else inks["rim"], 1.4 if hover else 1))
         painter.drawPath(path)
         shine = QLinearGradient(body.topLeft(), QPointF(body.left(), body.top() + 12))
         shine.setColorAt(0, inks["spec"])
         shine.setColorAt(1, QColor(0, 0, 0, 0))
         painter.setPen(QPen(shine, 1))
         painter.drawPath(path)
+        if self.hasFocus() and self._keyboard_focus:
+            painter.setPen(QPen(inks["dim"], 1, Qt.PenStyle.DotLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(body.adjusted(3, 3, -3, -3), 10, 10)
         compact = self.width() < 150
         left = body.left() + 10
         if not compact:
-            self._paint_mark(painter, QRectF(left, body.center().y() - 13, 26, 26), selected)
+            self._paint_mark(painter, QRectF(left, body.center().y() - 13, 26, 26), hover)
             left += 38
         available = body.right() - 10 - left
         for row, parts in enumerate(self.lines(available)):
@@ -187,13 +202,13 @@ class AgentRow(QAbstractButton):
                 x += metrics.horizontalAdvance(text) + _GAP
         painter.end()
 
-    def _paint_mark(self, painter, rect, selected) -> None:
+    def _paint_mark(self, painter, rect, hover) -> None:
         """The agent's own icon in a small glass tile; a socketed chip if its icon is missing."""
         inks = self._inks
-        ink = inks["accent"] if selected else inks["bright"]
+        ink = inks["accent"] if hover else inks["bright"]
         icon = agent_icon(self.spec.id, _ICON, self.devicePixelRatioF(), ink.name(QColor.NameFormat.HexArgb))
         if icon is None:
-            self._paint_chip(painter, rect, selected)
+            self._paint_chip(painter, rect, hover)
             return
         tile = rect.adjusted(-2, -2, 2, 2)
         shape = QPainterPath()
@@ -202,16 +217,16 @@ class AgentRow(QAbstractButton):
         fill.setColorAt(0, inks["tile_top"])
         fill.setColorAt(1, inks["tile"])
         painter.fillPath(shape, fill)
-        painter.setPen(QPen(inks["accent"] if selected else inks["tile_rim"], 1))
+        painter.setPen(QPen(inks["accent"] if hover else inks["tile_rim"], 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(shape)
         offset = (tile.width() - _ICON) / 2
         painter.drawImage(QPointF(tile.left() + offset, tile.top() + offset), icon)
 
-    def _paint_chip(self, painter, rect, selected) -> None:
+    def _paint_chip(self, painter, rect, hover) -> None:
         """A small package in its own socket: three pins a side and the board designator."""
         inks = self._inks
-        painter.setPen(QPen(inks["accent"] if selected else inks["normal"], 1.4))
+        painter.setPen(QPen(inks["accent"] if hover else inks["normal"], 1.4))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         body = rect.adjusted(4, 2, -4, -2)
         chip = QPainterPath(QPointF(body.left() + 4, body.top()))
@@ -263,6 +278,8 @@ class AgentRow(QAbstractButton):
     def focusInEvent(self, event) -> None:
         # Each row is its own action, so each keeps its Tab stop; QAbstractButton's handler would
         # leave a single one for the whole group.
+        self._keyboard_focus = event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason,
+                                                   Qt.FocusReason.ShortcutFocusReason)
         QWidget.focusInEvent(self, event)
 
     def contextMenuEvent(self, event) -> None:
@@ -624,8 +641,7 @@ class _Package(QWidget):
         painter.end()
 
     def _paint_leads(self, painter, body, row) -> None:
-        lit = row.isChecked()
-        ink = self._inks["accent"] if lit else self._inks["lead"]
+        ink = self._inks["accent"] if row.highlighted() else self._inks["lead"]
         y = row.geometry().center().y() + .5
         for side in (-1, 1):
             edge = body.left() if side < 0 else body.right()
@@ -807,8 +823,7 @@ class AgentChooser(QFrame):
         return button.spec.id if button is not None else DEFAULT_AGENT
 
     def select(self, agent_id) -> None:
-        """Light this row; it starts nothing. Owners call it whenever they offer the list again,
-        so what the list said last gives way to this row's own description."""
+        """Restore an agent's description and available actions when the list opens."""
         self._pending, self._message, self.package.quiet_until = "", None, 0.0
         row = self.row(agent_id)
         if row.isChecked():
@@ -1019,9 +1034,8 @@ class AgentChooser(QFrame):
             "package_top": glassy(sheen, 120) if light else glassy(sheen, 20),
             "package": glassy(sheen, 60) if light else glassy(palette["BG_DARKEST"], 90),
             "row": (glassy(sheen, 120), glassy(sheen, 64)) if light else (glassy(sheen, 20), glassy(sheen, 6)),
-            "row_hover": (glassy(sheen, 190), glassy(sheen, 110)) if light else (glassy(sheen, 34), glassy(sheen, 14)),
-            "row_selected": (glassy(palette["CYAN"], 40), glassy(palette["CYAN"], 16)) if light else
-                            (glassy(palette["CYAN"], 58), glassy(palette["CYAN"], 22)),
+            "row_hover": (glassy(palette["CYAN"], 40), glassy(palette["CYAN"], 16)) if light else
+                         (glassy(palette["CYAN"], 58), glassy(palette["CYAN"], 22)),
         }
         self.setStyleSheet(
             f"QFrame#agent-chooser {{ background: {glass['reading']}; border: 1px solid {glass['reading_rim']}; border-radius: 10px; }}"

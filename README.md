@@ -110,6 +110,7 @@ window is shown as in use in the others.
 
 **AI Assistant** keeps one themed loading card until the agent starts drawing
 its interface. For a slow start, choose **Show startup output** on the card.
+In the agent list, move the pointer over a row to highlight it.
 
 **HTML Preview** uses the current source, including unsaved edits in headers and
 implementation files. **Reload** reads the latest source before refreshing the page.
