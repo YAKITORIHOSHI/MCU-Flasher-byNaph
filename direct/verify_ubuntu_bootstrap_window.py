@@ -48,7 +48,8 @@ class WindowChecks(unittest.TestCase):
         from direct.ubuntu import bootstrap_window
         self.module = bootstrap_window
         self.app = _app()
-        self.window, self.state = bootstrap_window.build_window("Updating from GitHub")
+        self.replies = []
+        self.window, self.state = bootstrap_window.build_window("Updating from GitHub", self.replies.append)
         self.window.show()
         self.window.bind_dispatcher()
         self.addCleanup(self._dispose)
@@ -129,6 +130,46 @@ class WindowChecks(unittest.TestCase):
         self.assertTrue(self.window.isVisible())
         self.assertFalse(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
 
+    def test_esp_idf_choice_and_cancel_live_inside_the_original_window(self):
+        from src.modules.bootstrap_micropython import DESCRIPTION
+
+        original = self.window.winId()
+        top_levels = set(self.app.topLevelWidgets())
+        self.window.resize(340, 300)
+        self.feed(("progress", 85.0), ("micropython_offer", DESCRIPTION), end=False)
+        self.assertEqual(self.replies, ["shown"])
+        self.assertIs(self.window._micropython_install.window(), self.window)
+        self.assertTrue(self.window._micropython_install.isVisible())
+        self.assertTrue(self.window._micropython_later.isVisible())
+        self.assertEqual(self.window._micropython_later.text(), "Not now")
+        for button in (self.window._micropython_install, self.window._micropython_later):
+            self.assertGreaterEqual(button.height(), button.sizeHint().height())
+        label = self.window._micropython_description
+        self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+        self.render("optional-esp-idf-original-window")
+
+        self.window._micropython_install.click()
+        self.assertEqual(self.replies, ["shown", "install"])
+        self.assertEqual(self.window.pct_lbl.text(), "—")
+        self.assertEqual(self.window._micropython_later.text(), "Cancel ESP-IDF setup")
+        self.window.close()
+        self.assertEqual(self.replies, ["shown", "install", "cancel"])
+        self.assertTrue(self.window.isVisible())
+        self.feed(("micropython_offer_done",), end=False)
+        self.assertFalse(self.window._micropython_later.isVisible())
+        self.assertEqual(self.window.prog_bar.value(), 85)
+        self.assertEqual(self.window.winId(), original)
+        self.assertEqual(set(self.app.topLevelWidgets()), top_levels)
+
+    def test_close_defers_esp_idf_and_keeps_the_bootstrap_window(self):
+        from src.modules.bootstrap_micropython import DESCRIPTION
+
+        self.feed(("micropython_offer", DESCRIPTION), end=False)
+        self.window.close()
+        self.assertEqual(self.replies, ["shown", "later"])
+        self.assertFalse(self.window._micropython_later.isVisible())
+        self.assertTrue(self.window.isVisible())
+
     def test_setup_cannot_be_closed_until_it_finishes(self):
         self.feed(("log", "Python packages", "section"), end=False)
         self.window.close()
@@ -159,6 +200,39 @@ class WindowChecks(unittest.TestCase):
 
 
 class ProcessChecks(unittest.TestCase):
+    def test_original_window_replies_to_the_launcher_on_the_optional_stage(self):
+        from direct.ubuntu.bootstrap_view import BootstrapWindow
+        from src.modules.bootstrap_micropython import DESCRIPTION
+
+        program = """
+from PySide6.QtCore import QTimer
+from direct.ubuntu.bootstrap_window import main
+from src.modules.bootstrap_qt import BootstrapDialog
+show = BootstrapDialog.show_micropython_offer
+def choose_later(window, description, reply):
+    show(window, description, reply)
+    QTimer.singleShot(0, window, window._micropython_later.click)
+BootstrapDialog.show_micropython_offer = choose_later
+raise SystemExit(main([]))
+"""
+        with subprocess.Popen([sys.executable, "-B", "-c", program], cwd=ROOT,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, env=dict(os.environ, QT_QPA_PLATFORM="offscreen")) as process:
+            view = BootstrapWindow(process.stdin, process.pid, reply=process.stdout, process=process)
+            try:
+                view.status("Python packages verified")
+                self.assertEqual(view.ask_micropython(DESCRIPTION), "later")
+                self.assertTrue(view.alive())
+                view.end_micropython_offer()
+            finally:
+                view.finish(True, "Opening MCU Flasher…")
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+            self.assertEqual(process.returncode, 0, process.stderr.read())
+
     def test_window_process_exits_after_success_and_at_end_of_input(self):
         environment = dict(os.environ, QT_QPA_PLATFORM="offscreen")
         for records in ((("log", "Preparing your workspace", "section"), ("finish", True, "Ready")),

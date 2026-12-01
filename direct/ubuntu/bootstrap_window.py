@@ -5,7 +5,7 @@ The launcher (system Python) does every setup, repair and update step itself. It
 starts this process with the private runtime's Python and writes one JSON event per
 line on stdin: ``{"event": "log", "args": [text, tag]}`` and the other
 ``BootstrapDispatcher`` names, plus ``finish``, ``cancellable`` and ``subtitle``.
-This window only displays them, so it can never change what setup does.
+The optional ESP-IDF controls send their choices back to the launcher on stdout.
 
 Closing it is allowed while a source download runs (that skips the update, and the
 launcher notices the window has gone) and after setup has finished or failed.
@@ -81,7 +81,7 @@ def save_config(value: dict) -> bool:
         return False
 
 
-def build_window(subtitle: str):
+def build_window(subtitle: str, reply=None):
     """Create the shared setup dialog inside an existing QApplication."""
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
@@ -96,6 +96,9 @@ def build_window(subtitle: str):
             self._close_explained = False
 
         def closeEvent(self, event):
+            if not self._allow_close and self._defer_micropython():
+                event.ignore()
+                return
             if self._allow_close or self.cancellable or self.finished:
                 self._allow_close = True
                 event.accept()
@@ -111,6 +114,11 @@ def build_window(subtitle: str):
 
         def set_subtitle(self, text):
             self.sub_lbl.setText(str(text)[:240])
+
+        def begin_micropython_offer(self, description):
+            if reply is not None:
+                self.show_micropython_offer(description, reply)
+                reply("shown")
 
         def finish_setup(self, ok, text):
             self.cancellable = False
@@ -150,7 +158,8 @@ def forward_event(line: str, state, window) -> None:
     except (ValueError, KeyError, TypeError):
         return
     calls = {"finish": window.finish_setup, "cancellable": window.set_cancellable,
-             "subtitle": window.set_subtitle}
+             "subtitle": window.set_subtitle, "micropython_offer": window.begin_micropython_offer,
+             "micropython_offer_done": window.end_micropython_offer}
     if name in DISPLAY_EVENTS:
         state._signals.emit(name, tuple(args))
     elif name in calls:
@@ -165,6 +174,16 @@ def read_events(stream, state, window) -> None:
     except (OSError, ValueError):
         pass
     state._signals.emit("call", (window.input_closed, ()))
+
+
+def write_reply(action):
+    from direct.ubuntu.bootstrap_view import REPLIES
+
+    try:
+        sys.stdout.buffer.write(REPLIES[action])
+        sys.stdout.buffer.flush()
+    except (OSError, ValueError):
+        pass  # The launcher can leave while the window waits for a choice.
 
 
 def main(argv=None) -> int:
@@ -185,7 +204,7 @@ def main(argv=None) -> int:
     font = QFont("Montserrat", 10)
     font.setStyleHint(QFont.StyleHint.SansSerif)
     app.setFont(font)
-    window, state = build_window(args.subtitle)
+    window, state = build_window(args.subtitle, write_reply)
     window.show()
     app.processEvents()
     window.bind_dispatcher()

@@ -20,7 +20,7 @@ from main import web_bridge
 from main.core import ghost_sketch, micropython_backend, sketch_project
 from main.core import python_project_import as importer
 from main.core.project_scaffold import create_project_scaffold
-from main.qt import micropython_setup
+from src.modules import bootstrap_micropython
 from src.modules import micropython_tools as tools
 
 from PySide6.QtCore import QTimer
@@ -201,15 +201,25 @@ class SketchChecks(unittest.TestCase):
 
     def test_bootstrap_decline_is_remembered_and_leaves_idf_pending(self):
         store = self.root / "v5.5.2"
-        prompt = Mock()
         with patch.object(tools, "tool_store", return_value=store), \
-                patch.object(micropython_setup, "MicroPythonSetupDialog", return_value=prompt):
-            self.assertTrue(tools.bootstrap_offer_pending())
-            micropython_setup.offer_during_bootstrap()
-            micropython_setup.offer_during_bootstrap()
-            prompt.exec.assert_called_once()
-            self.assertFalse(tools.bootstrap_offer_pending())
+                patch.object(tools, "install_idf") as installer:
+            self.assertTrue(bootstrap_micropython.offer_pending([]))
+            self.assertFalse(bootstrap_micropython.offer_pending(["--lite"]))
+            self.assertFalse(bootstrap_micropython.offer_pending(["--new-window"]))
+            bootstrap_micropython.complete_offer(None, report=Mock())
+            self.assertTrue(bootstrap_micropython.offer_pending([]))
+            bootstrap_micropython.complete_offer("later", report=Mock())
+            installer.assert_not_called()
+            self.assertFalse(bootstrap_micropython.offer_pending([]))
             self.assertFalse(tools.idf_ready())
+
+    def test_bootstrap_install_failure_is_optional_and_can_be_retried_in_settings(self):
+        report = Mock()
+        with patch.object(tools, "tool_store", return_value=self.root / "v5.5.2"), \
+                patch.object(tools, "install_idf", side_effect=OSError("Network unavailable")) as install:
+            bootstrap_micropython.complete_offer("install", report=report)
+        install.assert_called_once()
+        report.assert_called_with("ESP-IDF setup failed. Network unavailable\nYou can retry in Settings.", "warn")
 
     def test_serial_requires_a_matching_interpreter_before_writing(self):
         mpremote = ModuleType("mpremote")

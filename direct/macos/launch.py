@@ -42,8 +42,7 @@ def runtime_problem(env: dict[str, str]) -> str | None:
 
 def launch_workspace(arguments: list[str], env: dict[str, str]) -> int:
     """Detach from Terminal, retaining immediate failures in a local log."""
-    command = [str(ROOT / ".venv-macos/bin/python"), "-B", str(ROOT / "mcu_flash_gui.py"),
-               "--from-bootstrap", *arguments]
+    command = [str(ROOT / ".venv-macos/bin/python"), "-B", str(ROOT / "mcu_flash_gui.py"), *arguments]
     folder = ROOT / "logs"
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(prefix="macos-launch-", suffix=".log", dir=folder, delete=False) as log:
@@ -108,6 +107,8 @@ def main(argv=None) -> int:
             problem = runtime_problem(env)
             if problem:
                 raise RuntimeError(problem)
+        from src.modules.bootstrap_micropython import offer_in_terminal
+        offer_in_terminal(arguments)
         return launch_workspace(arguments, env)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(str(exc), file=sys.stderr)

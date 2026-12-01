@@ -59,13 +59,6 @@ _first_run_ports.comports = lambda *args, **kwargs: []
 def _first_run_no_serial(*args, **kwargs):
     raise AssertionError("First-launch verification must never open a serial device")
 _first_run_serial.Serial = _first_run_no_serial
-from PySide6.QtCore import QTimer as _FirstRunTimer
-from main.qt.micropython_setup import MicroPythonSetupDialog as _FirstRunOptionalSetup
-_first_run_setup_exec = _FirstRunOptionalSetup.exec
-def _first_run_defer_optional_setup(dialog):
-    _FirstRunTimer.singleShot(0, dialog, dialog._defer.click)
-    return _first_run_setup_exec(dialog)
-_FirstRunOptionalSetup.exec = _first_run_defer_optional_setup
 '''
 
 GUI_SMOKE = '''
@@ -158,6 +151,9 @@ def _copy_source(destination: Path) -> None:
         shutil.copy2(ROOT / name, destination / name)
     shutil.copytree(ROOT / "LAUNCHER", destination / "LAUNCHER")
     (destination / "src/__init__.py").write_text(_home_isolation(destination.parent), encoding="utf-8")
+    with (destination / "src/modules/bootstrap_micropython.py").open("a", encoding="utf-8") as module:
+        module.write("\n# The unattended terminal fixture chooses the default for optional ESP-IDF setup.\n"
+                     "input = lambda _prompt: ''\n")
     # Direct verifiers can import main before src. Redirect home first there too.
     for name in ("verify_runtime.py", "verify_target_resolution.py"):
         script = destination / "direct" / name

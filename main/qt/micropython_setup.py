@@ -1,4 +1,4 @@
-"""Optional ESP-IDF setup shared by Bootstrap and Settings."""
+"""Optional ESP-IDF setup launched from workspace Settings."""
 from __future__ import annotations
 
 from collections import deque
@@ -10,9 +10,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout
 from main.qt.glass import GlassDialog
 from main.qt.icons import ActionButton
 from main.qt.responsive import fit_dialog
-from src.modules.micropython_tools import (
-    IDF_VERSION, MICROPYTHON_VERSION, bootstrap_offer_pending, install_idf, remember_bootstrap_offer,
-)
+from src.modules.micropython_tools import IDF_VERSION, MICROPYTHON_VERSION, install_idf
 
 SETUP_DESCRIPTION = "Build MicroPython firmware for ESP32 and ESP32-S3. Sketches can upload to boards already running MicroPython."
 
@@ -20,9 +18,9 @@ SETUP_DESCRIPTION = "Build MicroPython firmware for ESP32 and ESP32-S3. Sketches
 class MicroPythonSetupDialog(GlassDialog):
     _completed = Signal(bool, str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("MicroPython setup" if parent else "MCU Flasher Bootstrap")
+        self.setWindowTitle("MicroPython setup")
         self.setModal(True)
         fit_dialog(self, (534, 234), (320, 194))
         self._worker = None
@@ -51,7 +49,7 @@ class MicroPythonSetupDialog(GlassDialog):
         layout.addWidget(self._log, 1)
         row = QHBoxLayout()
         row.addStretch()
-        self._defer = ActionButton("Not now" if parent is None else "Close", self)
+        self._defer = ActionButton("Close", self)
         self._defer.clicked.connect(self.reject)
         row.addWidget(self._defer)
         self._install = ActionButton("Install ESP-IDF", self)
@@ -137,15 +135,3 @@ class MicroPythonSetupDialog(GlassDialog):
             self.reject()
         else:
             super().closeEvent(event)
-
-
-def offer_during_bootstrap():
-    if not bootstrap_offer_pending():
-        return
-    dialog = MicroPythonSetupDialog()
-    dialog.exec()
-    dialog.deleteLater()
-    try:
-        remember_bootstrap_offer()
-    except OSError as error:
-        print(f"Could not remember the MicroPython setup preference. {error}", flush=True)

@@ -18,7 +18,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from direct.ubuntu.user_install import persistent_setup_root
-from direct.ubuntu.bootstrap_view import ENVIRONMENT_KEY, BootstrapWindow, run_logged
+from direct.ubuntu.bootstrap_view import ENVIRONMENT_KEY, REPLY_ENVIRONMENT_KEY, BootstrapWindow, run_logged
 
 
 def application_update_config() -> dict:
@@ -277,7 +277,7 @@ def clean_environment() -> dict[str, str]:
                 "PYTHONEXEPATH", "PIO_PYTHON_EXE", "PLATFORMIO_PYTHON_EXE", "PLATFORMIO_PENV_DIR",
                 "MCU_FLASHER_OFFLINE_RUNTIME", "MCU_FLASHER_WORKSPACE_RUNTIME",
                 "MCU_FLASHER_APP_ROOT", "PIP_NO_INDEX", "QT_PLUGIN_PATH",
-                "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH", ENVIRONMENT_KEY):
+                "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH", ENVIRONMENT_KEY, REPLY_ENVIRONMENT_KEY):
         env.pop(key, None)
     env["PYTHONNOUSERSITE"] = "1"
     return env
@@ -484,10 +484,28 @@ def bootstrap_terminal(arguments: list[str], env: dict[str, str]) -> bool:
     return False
 
 
+def offer_micropython_setup(arguments, env, window, *, desktop):
+    from src.modules.bootstrap_micropython import DESCRIPTION, complete_offer, offer_in_terminal, offer_pending
+
+    if not offer_pending(arguments):
+        return window
+    if window is None:
+        if sys.stdin is not None and sys.stdin.isatty():
+            offer_in_terminal(arguments)
+        elif desktop:
+            window = BootstrapWindow.open(ROOT, env=env, subtitle="Runtime setup · Prepare your workspace")
+    if window is not None:
+        try:
+            choice = window.ask_micropython(DESCRIPTION)
+            complete_offer(choice, report=window.log, cancelled=window.micropython_cancelled)
+        finally:
+            window.end_micropython_offer()
+    return window
+
+
 def launch_workspace(arguments: list[str], env: dict[str, str], *, desktop: bool,
                      window: BootstrapWindow | None = None) -> int:
-    command = [str(ROOT / ".venv-linux/bin/python"), "-B", str(ROOT / "mcu_flash_gui.py"),
-               "--from-bootstrap", *arguments]
+    command = [str(ROOT / ".venv-linux/bin/python"), "-B", str(ROOT / "mcu_flash_gui.py"), *arguments]
     product = "MCU Flasher Lite" if "--lite" in arguments else "MCU Flasher"
     if "--lite" in arguments:
         from src.modules.lite_launch import lite_command
@@ -735,6 +753,7 @@ def main(argv=None) -> int:
                 window.log("The private runtime is ready.", "ok")
         from direct.ubuntu.user_install import refresh_registered_lite
         refresh_registered_lite(ROOT)
+        window = offer_micropython_setup(arguments, env, window, desktop=desktop)
         return launch_workspace(arguments, env, desktop=desktop, window=window)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         report_error(str(exc), desktop=desktop, window=window)

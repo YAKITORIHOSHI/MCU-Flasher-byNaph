@@ -3,7 +3,7 @@
 A desktop launch has no terminal. Whenever the private runtime's Qt is usable,
 setup, repair and source updates appear in the same Bootstrap window as on Windows
 (``direct/ubuntu/bootstrap_window.py``). The launcher keeps doing the work and sends
-the window one JSON event per line; the window is only a view.
+the window one JSON event per line. A reply pipe carries the ESP-IDF choice.
 
 The window outlives the launcher's restart after an update: ``hand_over`` leaves
 its pipe open across ``exec`` and names it in ``MCU_FLASHER_BOOTSTRAP_WINDOW``, and
@@ -18,11 +18,14 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import time
 
 ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_WINDOW"
+REPLY_ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_REPLY"
+REPLIES = {"shown": b"s", "install": b"i", "later": b"l", "cancel": b"c"}
 # A window gone within this time never appeared (no display, a broken Qt): that is
 # not a person closing it, so an update carries on.
 STARTUP_FAILURE_SECONDS = 3.0
@@ -45,14 +48,16 @@ def qt_runtime_present(root: Path) -> bool:
 
 class BootstrapWindow:
     def __init__(self, stream, pid: int, *, process: subprocess.Popen | None = None,
-                 adopted: bool = False):
+                 reply=None, adopted: bool = False):
         self._stream = stream
+        self._reply = reply
         self._pid = pid
         self._process = process
         self._started = time.monotonic() - (STARTUP_FAILURE_SECONDS if adopted else 0.0)
         self._finished = False
         self._exited = False
         self._closed_stream = False
+        self._idf_cancelled = False
 
     @classmethod
     def open(cls, root: Path, *, env: dict[str, str], subtitle: str):
@@ -71,10 +76,11 @@ class BootstrapWindow:
             errors = subprocess.DEVNULL
         environment = dict(env)
         environment.pop(ENVIRONMENT_KEY, None)
+        environment.pop(REPLY_ENVIRONMENT_KEY, None)
         try:
             process = subprocess.Popen(
                 [str(root / ".venv-linux/bin/python"), "-B", str(script), "--subtitle", subtitle],
-                cwd=root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                cwd=root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=errors, text=True, encoding="utf-8", errors="replace", start_new_session=True,
             )
         except OSError:
@@ -82,14 +88,16 @@ class BootstrapWindow:
         finally:
             if errors is not subprocess.DEVNULL:
                 errors.close()
-        return cls(process.stdin, process.pid, process=process)
+        return cls(process.stdin, process.pid, process=process, reply=process.stdout)
 
     @classmethod
     def adopt(cls, env: dict[str, str] | None = None):
         """Take over the window a launcher handed over before restarting, if any."""
         value = os.environ.pop(ENVIRONMENT_KEY, None)
+        reply_value = os.environ.pop(REPLY_ENVIRONMENT_KEY, None)
         if env is not None:
             env.pop(ENVIRONMENT_KEY, None)
+            env.pop(REPLY_ENVIRONMENT_KEY, None)
         match = re.fullmatch(r"(\d{1,6}):(\d{1,9})", value or "")
         if match is None:
             return None
@@ -102,8 +110,20 @@ class BootstrapWindow:
             stream = os.fdopen(descriptor, "w", encoding="utf-8", errors="replace")
         except OSError:
             return None
-        window = cls(stream, pid, adopted=True)
-        return window if window.alive() else None
+        reply = None
+        if re.fullmatch(r"\d{1,6}", reply_value or ""):
+            reply_descriptor = int(reply_value)
+            if reply_descriptor > 2 and reply_descriptor != descriptor:
+                try:
+                    os.set_inheritable(reply_descriptor, False)
+                    reply = os.fdopen(reply_descriptor, "rb", buffering=0)
+                except OSError:
+                    pass
+        window = cls(stream, pid, reply=reply, adopted=True)
+        if window.alive():
+            return window
+        window.finish()
+        return None
 
     def hand_over(self, env: dict[str, str]) -> bool:
         """Keep this window open across exec; the restarted launcher adopts it."""
@@ -116,15 +136,25 @@ class BootstrapWindow:
         except (OSError, ValueError):
             return False
         env[ENVIRONMENT_KEY] = f"{descriptor}:{self._pid}"
+        if self._reply is not None:
+            try:
+                reply_descriptor = self._reply.fileno()
+                os.set_inheritable(reply_descriptor, True)
+                env[REPLY_ENVIRONMENT_KEY] = str(reply_descriptor)
+            except (OSError, ValueError):
+                pass
         return True
 
     def take_back(self, env: dict[str, str]) -> None:
         """An exec that failed leaves the window with this launcher."""
         env.pop(ENVIRONMENT_KEY, None)
-        try:
-            os.set_inheritable(self._stream.fileno(), False)
-        except (OSError, ValueError):
-            pass
+        env.pop(REPLY_ENVIRONMENT_KEY, None)
+        for stream in (self._stream, self._reply):
+            if stream is not None:
+                try:
+                    os.set_inheritable(stream.fileno(), False)
+                except (OSError, ValueError):
+                    pass
 
     def alive(self) -> bool:
         if self._exited:
@@ -146,15 +176,51 @@ class BootstrapWindow:
         self._exited = True
         return False
 
-    def _send(self, event: str, *args) -> None:
+    def _send(self, event: str, *args) -> bool:
         if self._finished or self._closed_stream or not self.alive():
-            return
+            return False
         try:
             self._stream.write(json.dumps({"event": event, "args": list(args)}, ensure_ascii=False) + "\n")
             self._stream.flush()
         except (OSError, ValueError):
             # The window is only a view; setup never depends on it.
             self._closed_stream = True
+            return False
+        return True
+
+    def _read_reply(self, timeout):
+        if self._reply is None:
+            return ""
+        try:
+            descriptor = self._reply.fileno()
+            if not select.select([descriptor], [], [], timeout)[0]:
+                return None
+            reply = os.read(descriptor, 1)
+        except (OSError, ValueError):
+            return ""
+        return next((action for action, code in REPLIES.items() if reply == code), "")
+
+    def ask_micropython(self, description):
+        if self._reply is None:
+            # A source update may have retained a view from an older launcher.
+            self.log("Optional ESP-IDF setup is available in Settings.")
+            return None
+        if self._send("micropython_offer", description) and self._read_reply(15) == "shown":
+            while self.alive():
+                choice = self._read_reply(.2)
+                if choice in ("install", "later"):
+                    return choice
+                if choice == "":
+                    break
+        return None
+
+    def micropython_cancelled(self):
+        if not self._idf_cancelled:
+            self._idf_cancelled = not self.alive() or self._read_reply(0) in ("cancel", "")
+        return self._idf_cancelled
+
+    def end_micropython_offer(self):
+        self._send("micropython_offer_done")
 
     def log(self, text: str, tag: str = "normal") -> None:
         self._send("log", str(text)[:8192], tag)
@@ -194,10 +260,12 @@ class BootstrapWindow:
             return
         self._send("finish", bool(ok), str(text))
         self._finished = True
-        try:
-            self._stream.close()
-        except (OSError, ValueError):
-            pass
+        for stream in (self._stream, self._reply):
+            if stream is not None:
+                try:
+                    stream.close()
+                except (OSError, ValueError):
+                    pass
         self._closed_stream = True
 
 

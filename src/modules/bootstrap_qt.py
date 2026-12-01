@@ -484,6 +484,14 @@ class BootstrapDialog(GlassDialog):
         self.prog_bar = self.overall_row.progress_bar
         self._on_status(gui._status_text)
         footer_layout.addWidget(self.overall_row)
+
+        self._micropython_reply = None
+        self._micropython_installing = False
+        self._micropython_description = QLabel(footer)
+        self._micropython_description.setWordWrap(True)
+        footer_layout.addWidget(self._micropython_description)
+        self._micropython_description.hide()
+
         options_row = QHBoxLayout()
         options_row.setSpacing(12)
         # Updates always install by themselves, so there is nothing to skip here.
@@ -494,6 +502,15 @@ class BootstrapDialog(GlassDialog):
         self.auto_scroll_cb.toggled.connect(self._on_autoscroll_toggled)
         options_row.addWidget(self.auto_scroll_cb)
         options_row.addStretch()
+        self._micropython_later = QPushButton("Not now", footer)
+        self._micropython_later.clicked.connect(self._defer_micropython)
+        self._micropython_install = QPushButton("Install ESP-IDF", footer)
+        self._micropython_install.clicked.connect(self._install_micropython)
+        for button in (self._micropython_later, self._micropython_install):
+            button.setAutoDefault(False)
+            button.setMinimumHeight(button.sizeHint().height())
+            options_row.addWidget(button)
+            button.hide()
         footer_layout.addLayout(options_row)
         layout.addWidget(footer)
         # Compatibility handle only: a static vector replaces the decorative spinner.
@@ -567,6 +584,8 @@ class BootstrapDialog(GlassDialog):
         if hasattr(self, "package_panel"):
             self._fit_density()
             self._render_packages()
+        if hasattr(self, "_micropython_description"):
+            self._fit_micropython_description()
 
     def _fit_density(self):
         # Qt already uses logical pixels. Spend less height on card chrome on
@@ -916,6 +935,64 @@ class BootstrapDialog(GlassDialog):
         self.overall_row.set_status(concise_status(done_text), "ok" if ok else "fail")
         self.status_lbl.setToolTip(done_text)
 
+    def show_micropython_offer(self, description, reply):
+        self._micropython_reply = reply
+        self._micropython_installing = False
+        self._micropython_description.setText(description)
+        self._micropython_description.show()
+        self._fit_micropython_description()
+        self._micropython_install.show()
+        self._micropython_later.setText("Not now")
+        self._micropython_later.setToolTip("Install ESP-IDF later in Settings.")
+        self._micropython_later.setEnabled(True)
+        self._on_status("Optional MicroPython firmware tools")
+        self._micropython_later.show()
+        self._micropython_later.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _fit_micropython_description(self):
+        label = self._micropython_description
+        if not label.isHidden():
+            footer = label.parentWidget()
+            margins = footer.layout().contentsMargins()
+            width = max(1, footer.width() - margins.left() - margins.right())
+            label.setMinimumHeight(label.heightForWidth(width))
+
+    def end_micropython_offer(self):
+        if self._micropython_installing:
+            self.overall_row.set_progress(self._micropython_previous_progress)
+            self._micropython_installing = False
+        self._micropython_reply = None
+        self._micropython_description.hide()
+        self._micropython_install.hide()
+        self._micropython_later.hide()
+
+    def _install_micropython(self):
+        if self._micropython_reply is None or self._micropython_installing:
+            return
+        self._micropython_installing = True
+        self._micropython_previous_progress = self.prog_bar.value()
+        self.overall_row.set_progress(None)
+        self._micropython_description.hide()
+        self._micropython_install.hide()
+        self._micropython_later.setText("Cancel ESP-IDF setup")
+        self._micropython_later.setToolTip("")
+        self._on_status("Installing ESP-IDF…")
+        self._micropython_reply("install")
+
+    def _defer_micropython(self):
+        reply = self._micropython_reply
+        if reply is None:
+            return False
+        if self._micropython_installing:
+            if self._micropython_later.isEnabled():
+                self._micropython_later.setEnabled(False)
+                self._on_status("Stopping ESP-IDF setup…")
+                reply("cancel")
+        else:
+            self.end_micropython_offer()
+            reply("later")
+        return True
+
     @Slot(object, tuple)
     def _on_call(self, func, args):
         try:
@@ -931,11 +1008,17 @@ class BootstrapDialog(GlassDialog):
         super().hideEvent(event)
         window_hidden(self, event)
 
+    def reject(self):
+        if not self._defer_micropython():
+            super().reject()
+
     def closeEvent(self, event):
         if getattr(self, "_allow_close", False) or getattr(self._gui, "_closed", False):
             event.accept()
         else:
             event.ignore()
+            if self._defer_micropython():
+                return
             if sys.platform == "win32":
                 try:
                     import ctypes

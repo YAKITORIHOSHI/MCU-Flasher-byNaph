@@ -498,6 +498,7 @@ class LauncherChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(launch, "owned_installation_elsewhere", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "open", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "adopt", return_value=None))
+        self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
         self.stack.enter_context(patch("direct.ubuntu.preflight.host_preflight"))
         self.stack.enter_context(patch("src.modules.runtime_resources.enforce_minimum_cpu_requirement", return_value=True))
         self.stack.enter_context(patch.object(launch.os, "geteuid", return_value=1000))
@@ -967,6 +968,7 @@ class UpdateProgressChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(launch, "owned_installation_elsewhere", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "open", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "adopt", return_value=None))
+        self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
         self.record = self.root / "zenity-input.txt"
 
     def recorder(self, body=""):
@@ -1083,6 +1085,16 @@ class _RecordedWindow:
     def alive(self):
         return self.finished is None
 
+    def ask_micropython(self, description):
+        self.events.append(("micropython_offer", description))
+        return "later"
+
+    def micropython_cancelled(self):
+        return False
+
+    def end_micropython_offer(self):
+        self.events.append(("micropython_offer_done",))
+
     def hand_over(self, env):
         self.handed_over = True
         env[launch.ENVIRONMENT_KEY] = "9:1"
@@ -1112,6 +1124,7 @@ class BootstrapWindowChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(launch, "persistent_setup_root", return_value=self.root))
         self.stack.enter_context(patch.object(launch, "owned_installation_elsewhere", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "adopt", return_value=None))
+        self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
         self.stack.enter_context(patch("direct.ubuntu.preflight.host_preflight"))
         self.stack.enter_context(patch("src.modules.runtime_resources.enforce_minimum_cpu_requirement", return_value=True))
         self.stack.enter_context(patch.object(launch.os, "geteuid", return_value=1000))
@@ -1119,13 +1132,21 @@ class BootstrapWindowChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(launch, "bootstrap_terminal",
                                               side_effect=AssertionError("A terminal opened beside the window")))
 
-    def recorder(self):
+    def recorder(self, replies=False):
         record = self.root / "window-events.jsonl"
-        process = subprocess.Popen([sys.executable, "-c",
-                                    "import sys; open(sys.argv[1], 'w').write(sys.stdin.read())", str(record)],
-                                   stdin=subprocess.PIPE, text=True, encoding="utf-8")
+        program = """
+import json, sys
+with open(sys.argv[1], 'w', encoding='utf-8') as log:
+    for line in sys.stdin:
+        log.write(line)
+        if json.loads(line)['event'] == 'micropython_offer':
+            sys.stdout.write('sl')
+            sys.stdout.flush()
+"""
+        process = subprocess.Popen([sys.executable, "-c", program, str(record)], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE if replies else None, text=True, encoding="utf-8")
         self.addCleanup(lambda: process.poll() is None and process.kill())
-        return launch.BootstrapWindow(process.stdin, process.pid, process=process), process, record
+        return launch.BootstrapWindow(process.stdin, process.pid, reply=process.stdout, process=process), process, record
 
     @staticmethod
     def events(record):
@@ -1148,10 +1169,11 @@ class BootstrapWindowChecks(unittest.TestCase):
         self.assertFalse(window.cancelled())
 
     def test_window_survives_the_restart_after_an_update(self):
-        window, process, record = self.recorder()
+        window, process, record = self.recorder(replies=True)
         env = {}
         self.assertTrue(window.hand_over(env))
         descriptor, pid = (int(part) for part in env[launch.ENVIRONMENT_KEY].split(":"))
+        reply_descriptor = int(env[launch.REPLY_ENVIRONMENT_KEY])
         self.assertEqual(pid, process.pid)
         # The restarted launcher is a new program in the same process; a child with the
         # inherited descriptor stands in for it here.
@@ -1159,16 +1181,41 @@ class BootstrapWindowChecks(unittest.TestCase):
                    "from direct.ubuntu.bootstrap_view import BootstrapWindow; "
                    "window = BootstrapWindow.adopt({}); assert window is not None; "
                    "assert os.environ.get('MCU_FLASHER_BOOTSTRAP_WINDOW') is None; "
+                   "assert os.environ.get('MCU_FLASHER_BOOTSTRAP_REPLY') is None; "
+                   "assert window.ask_micropython('Optional firmware tools') == 'later'; "
                    "window.log('adopted after restart', 'ok'); window.finish(True, 'Ready')")
         subprocess.run([sys.executable, "-c", adopter, str(ROOT)], env=dict(os.environ, **env),
-                       pass_fds=(descriptor,), check=True, timeout=20)
+                       pass_fds=(descriptor, reply_descriptor), check=True, timeout=20)
         window.take_back(env)
         self.assertNotIn(launch.ENVIRONMENT_KEY, env)
+        self.assertNotIn(launch.REPLY_ENVIRONMENT_KEY, env)
         window._stream.close()
+        process.stdout.close()
         process.wait(timeout=10)
         events = self.events(record)
         self.assertEqual(events[-2:], [{"event": "log", "args": ["adopted after restart", "ok"]},
                                        {"event": "finish", "args": [True, "Ready"]}])
+
+    def test_optional_esp_idf_reuses_the_adopted_bootstrap_before_launch(self):
+        window = _RecordedWindow()
+        from src.modules import bootstrap_micropython
+
+        def launch_after_choice(_arguments, _env, *, desktop, window):
+            self.assertTrue(desktop)
+            self.assertEqual(window.events[-1], ("micropython_offer_done",))
+            return 0
+
+        with patch.object(launch.BootstrapWindow, "adopt", return_value=window), \
+                patch.object(launch.BootstrapWindow, "open", side_effect=AssertionError("Another Bootstrap window")), \
+                patch.object(launch, "runtime_problem", return_value=None), \
+                patch.object(launch, "available_application_update", return_value=None), \
+                patch.object(bootstrap_micropython, "offer_pending", return_value=True), \
+                patch.object(bootstrap_micropython, "complete_offer") as choice, \
+                patch("direct.ubuntu.user_install.refresh_registered_lite"), \
+                patch.object(launch, "launch_workspace", side_effect=launch_after_choice) as workspace:
+            self.assertEqual(launch.main(["--desktop"]), 0)
+        choice.assert_called_once_with("later", report=unittest.mock.ANY, cancelled=window.micropython_cancelled)
+        self.assertIs(workspace.call_args.kwargs["window"], window)
 
     def test_closing_the_window_during_a_download_is_a_cancel(self):
         process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"],

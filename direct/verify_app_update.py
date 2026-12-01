@@ -1098,6 +1098,34 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
         # The live row goes away before the next line is written under it.
         self.assertLess(names.index("clear_platformio_progress_block"),
                         calls.index(("log_status", "GitHub source update verified. Restarting MCU Flasher…")))
+        self.assertLess(names.index("offer_micropython"), names.index("close_after_delay"))
+
+    def test_windows_bootstrap_worker_uses_the_existing_window_and_receives_cancel(self):
+        from src.modules import bootstrap, bootstrap_micropython
+
+        gui = bootstrap.BootstrapGUI.__new__(bootstrap.BootstrapGUI)
+        gui._app = object()
+        gui._closed = False
+        gui.root = SimpleNamespace(after=lambda _delay, callback, *args: callback(*args))
+        events = []
+
+        def show_offer(description, reply):
+            self.assertIn("ESP-IDF", description)
+            events.append("show")
+            reply("install")
+            reply("cancel")
+
+        def complete(choice, *, report, cancelled):
+            self.assertEqual(choice, "install")
+            self.assertTrue(cancelled())
+            events.append("complete")
+
+        gui._window = SimpleNamespace(show_micropython_offer=show_offer,
+                                      end_micropython_offer=lambda: events.append("hide"))
+        with patch.object(bootstrap_micropython, "offer_pending", return_value=True), \
+                patch.object(bootstrap_micropython, "complete_offer", side_effect=complete):
+            gui.offer_micropython()
+        self.assertEqual(events, ["show", "complete", "hide"])
 
 
 if __name__ == "__main__":

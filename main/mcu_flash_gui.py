@@ -264,10 +264,6 @@ def main() -> int:
         if icon_path.exists():
             app.setWindowIcon(QIcon(str(icon_path)))
 
-        if "--from-bootstrap" in sys.argv and "--new-window" not in sys.argv:
-            from main.qt.micropython_setup import offer_during_bootstrap
-            offer_during_bootstrap()
-
         # ── Create backend ────────────────────────────────────────────────────
         api = MCUWebBackendAPI()
 

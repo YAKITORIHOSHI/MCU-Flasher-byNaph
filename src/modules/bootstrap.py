@@ -1658,6 +1658,36 @@ class BootstrapGUI:
         elif self._native_window:
             self._native_window.pump()
 
+    def offer_micropython(self):
+        """Pause the setup worker for a choice in the existing Qt setup view."""
+        from src.modules.bootstrap_micropython import DESCRIPTION, complete_offer, offer_pending
+
+        if self._app is None or self._closed or not offer_pending(sys.argv):
+            return
+        window = self._window
+        selected = threading.Event()
+        cancelled = threading.Event()
+        choice = None
+
+        def reply(action):
+            nonlocal choice
+            if action == "cancel":
+                cancelled.set()
+            elif not selected.is_set():
+                choice = action
+                selected.set()
+
+        self.root.after(0, window.show_micropython_offer, DESCRIPTION, reply)
+        while not selected.wait(.1):
+            if self._closed:
+                return
+        try:
+            if not self._closed:
+                complete_offer(choice, cancelled=lambda: self._closed or cancelled.is_set(),
+                               report=lambda text, tag: self.root.after(0, self._append, text, tag))
+        finally:
+            self.root.after(0, window.end_micropython_offer)
+
     def mainloop_until_done(self):
         # The text view ends during a successful promotion. The same creating
         # thread then owns Qt's event loop while the setup worker continues.
@@ -10065,7 +10095,8 @@ def _install_application_update(candidate) -> bool:
                     f"with {installed.strategy}; changed {installed.changed_files} application files and "
                     f"preserved {installed.preserved_files} protected source paths.",
                 )
-                post(lambda: gui.log_ok("Verified GitHub source update installed. Restarting MCU Flasher…"))
+                post(lambda: gui.log_ok("Verified GitHub source update installed."))
+                gui.offer_micropython()
                 post(lambda: gui.stop_spinner("Restarting…", ok=True))
                 post(lambda: gui.close_after_delay(0.25))
             except Exception as exc:
@@ -10309,6 +10340,18 @@ def _try_fast_normal_launch() -> bool:
         from crash_detector import detect_previous_crash
         if detect_previous_crash().get("crashed") or not _startup_webview2_ready():
             return False
+        from src.modules.bootstrap_micropython import offer_pending
+        if HAS_PYSIDE6_BOOTSTRAP and offer_pending(sys.argv):
+            gui = BootstrapGUI()
+
+            def offer():
+                try:
+                    gui.offer_micropython()
+                finally:
+                    gui.root.after(0, gui.close)
+
+            threading.Thread(target=offer, name="MCUBootstrapMicroPython", daemon=True).start()
+            gui.mainloop_until_done()
         proc, _log = _spawn_main_gui()
         if proc is None:
             return False
@@ -11475,6 +11518,8 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             if not _cleanup_platformio_prebuilt_archive(SCRIPT_DIR):
                 gui.root.after(0, lambda: gui.log_warn(
                     "The temporary prebuilt ZIP is still present because Windows could not remove it."))
+
+        gui.offer_micropython()
 
         def _finish():
             if getattr(gui, "_closed", False):
