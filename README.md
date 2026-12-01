@@ -98,7 +98,7 @@ latest version.
 | Watch serial output | The **Serial Monitor** tab; the baud rate follows `Serial.begin()` |
 | Use an AI assistant | **Workbench → AI Assistant**, then choose an agent from the list |
 | Preview embedded sketch HTML | **Workbench → HTML Preview** for HTML in the current sketch's source files |
-| Draw sketch wiring | Select a board in **Controls**, configure GPIO, then open **Workbench → Schematic** |
+| Draw sketch wiring | Select a board in **Controls**, add a wiring comment to a pin, then open **Workbench → Schematic** |
 | Take an AI edit back | **AI Changes** → **Revert edit** or **Revert session** |
 | Boards, libraries and examples | **Resources** |
 | Recover a stuck board | **Settings** → **Soft Reset** or **Hard Reset** for the selected board |
@@ -110,8 +110,9 @@ different name, the project selector offers to rename its folder before opening 
 
 ### MicroPython on ESP32
 
-Choose **MicroPython** in **Ghost Sketch** or **New**. To open an existing
-MicroPython sketch, select the folder containing `main.py`. Keep additional
+Choose **MicroPython** in **Ghost Sketch** or **New**. MicroPython Ghost Sketches
+require ESP-IDF. The selector offers to download it in Bootstrap if it is missing.
+To open an existing MicroPython sketch, select the folder containing `main.py`. Keep additional
 Python modules beside it. MCU Flasher creates a private `.venv` in each sketch
 using `src/_python` on Windows and the application's native private Python on
 Linux and macOS. The environment gets `mpy-cross` and `mpremote` on first use.
@@ -123,7 +124,8 @@ such as `machine`, MCU Flasher creates the sketch’s `.venv` there and adds
 their own folder without creating a sketch environment.
 
 - **Compile** checks the saved Python files with `mpy-cross`. It works without a
-  board selected.
+  board selected. The Build Console shows diagnostics grouped by source file and
+  timing summaries.
 - **Upload** copies the saved Python files to the selected ESP32-family board
   over its MicroPython serial REPL, then restarts the interpreter to run
   `main.py`. Select the exact board and serial port in **Controls**.
@@ -132,10 +134,15 @@ their own folder without creating a sketch environment.
   board’s firmware. The confirmation offers a separate option to erase existing
   flash data.
 
-Bootstrap offers the optional ESP-IDF download once. Choose **Not now** to
-continue, or start setup later under **Settings → MicroPython setup**. The
-installation uses MicroPython v1.29.0 with its recommended ESP-IDF v5.5.2 and
-keeps the SDK’s Python environment separate from each sketch. [MicroPython ESP32 build instructions](https://github.com/micropython/micropython/blob/v1.29.0/ports/esp32/README.md)
+Bootstrap offers the optional ESP-IDF download once. To install it later, use
+**Settings → MicroPython setup → Install ESP-IDF**. MCU Flasher saves the sketch,
+installs the tools in Bootstrap, then reopens the same workspace. The installation
+uses MicroPython v1.29.0 with its recommended ESP-IDF v5.5.2 and keeps the SDK’s
+Python environment separate from each sketch. [MicroPython ESP32 build instructions](https://github.com/micropython/micropython/blob/v1.29.0/ports/esp32/README.md)
+
+The Assistant gets guidance for the opened sketch’s language, entry point,
+board selection, build logs, and Serial Monitor. It reads live hardware choices
+from the workspace or its read-only project state.
 
 The window cannot be closed while firmware is being written, erased or
 recovered, so a board is never left half-flashed. A serial port selected in one
@@ -145,20 +152,20 @@ window is shown as in use in the others.
 its interface. For a slow start, choose **Show startup output** on the card.
 In the agent list, move the pointer over a row to highlight it.
 
-**HTML Preview** uses the current source, including unsaved edits in headers and
-implementation files. **Reload** reads the latest source before refreshing the page.
-**Preview** lets you try the page with device requests
-blocked. Choose **Live** to interact with a running MCU web server. Public web
-links in Serial Monitor open in your default browser. Device links open the
-sketch's HTML Preview.
+**HTML Preview** displays HTML from the current sketch, including unsaved edits
+and Ghost Sketches. **Reload** reads the latest source before refreshing the page.
+Choose **View**, enter the ESP32's local IP address and press Enter to open its
+web page. Other HTTP or HTTPS addresses open in your default browser. Device IP
+links in Serial Monitor fill in the View address.
 
-**Schematic** (Beta) reads GPIO setup and wiring comments from the sketch.
-Its **Instructions** show pin comments and supported component types. Select
-the exact model for a documented pin layout and choose a ground socket for
-each component. **Save diagram** writes a PNG to **MCU Flasher Snapshots** in
-your Pictures folder. When you leave Schematic it releases its browser, and
-the diagram fits the pane again when you return. Check the full circuit and any
-additional components before wiring it.
+**Schematic** (Beta) opens when a board is selected in **Controls** and the sketch
+has a wiring comment. Its guide shows comment examples and supported component
+types for Arduino C++ and MicroPython. For ESP32 and ESP32-S3 Dev Modules, choose the pin count beside **Ground
+sockets**. The 38- and 44-pin layouts use documented DevKitC headers. The 32-
+and 36-pin layouts show logical GPIO directly on the board, with illustrative pad positions. **Save diagram**
+writes the full PNG to **MCU Flasher Snapshots** in your Pictures folder. Hover
+a wire to see its GPIO or use **Ctrl+wheel** to zoom. Check the full circuit before
+wiring it.
 
 Sketches can stay in writable SMB/network folders. Save, Save All and Auto-Save
 replace complete source files even when the share does not support Unix

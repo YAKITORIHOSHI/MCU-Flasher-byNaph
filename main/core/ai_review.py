@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Optional, Any, Callable
 
 # pyrefly: ignore [missing-import]
-from PySide6.QtCore import QObject, Signal, QTimer, QFileSystemWatcher, Qt
+from PySide6.QtCore import QObject, Signal, QThread, QTimer, QFileSystemWatcher, Qt
 
 from main.core.file_utils import (
     ensure_file_writable,
@@ -41,6 +41,7 @@ from main.core.file_utils import (
     retry_transient_file_operation,
 )
 from main.core import ai_revert
+from main.core.ghost_sketch import has_ghost_recovery_history, is_ghost_project
 
 # A restored review whose file no longer holds the AI content it recorded was
 # changed while MCU Flasher was not watching this project (the app was closed
@@ -419,6 +420,18 @@ class AIReviewManager:
                 pass
             raise
 
+    def _ensure_history_storage_locked(self) -> None:
+        if self._ai_review_state_path is None:
+            try:
+                self._ai_review_state_path = get_ai_review_state_file(self.project_dir)
+            except Exception:
+                pass
+        if self._ai_backup_store is None:
+            try:
+                self._ai_backup_store = AIEditBackupStore(self.project_dir)
+            except Exception as exc:
+                print(f"[MCU Flasher] AI edit backup session could not start: {exc}")
+
     def bind_project(self, project_dir: str | Path) -> None:
         """Switch review journal and backup session when sketch project changes."""
         resolved = Path(project_dir).resolve(strict=False) if project_dir else None
@@ -454,14 +467,19 @@ class AIReviewManager:
 
             old_backup = self._ai_backup_store
             self._ai_backup_store = None
-
+            self._ai_review_state_path = None
+            # A fresh Ghost Sketch needs recovery storage once it has an edit
+            # to record. An existing recovery directory must still reopen.
             try:
-                self._ai_review_state_path = get_ai_review_state_file(self.project_dir)
-            except Exception:
-                self._ai_review_state_path = None
+                fresh_ghost = is_ghost_project(resolved) and not has_ghost_recovery_history(resolved)
+            except OSError:
+                fresh_ghost = False
+            if not fresh_ghost:
+                self._ensure_history_storage_locked()
 
             self._load_pending_ai_edits_locked(reconcile=not rebinding)
             dismissed = [] if rebinding else list(self._dismissed_on_load)
+            backup = self._ai_backup_store
 
         if old_backup:
             try:
@@ -469,19 +487,13 @@ class AIReviewManager:
             except Exception:
                 pass
 
-        try:
-            self._ai_backup_store = AIEditBackupStore(self.project_dir)
-            self._ai_backup_store.current_project = str(self.project_dir)
-        except Exception as exc:
-            print(f"[MCU Flasher] AI edit backup session could not start: {exc}")
-            self._ai_backup_store = None
-        if self._ai_backup_store:
+        if backup:
             # Keep a recovery copy of each dismissed review's original text:
             # with the review gone, Reject can no longer restore it.
             for payload in dismissed:
                 try:
-                    self._ai_backup_store.record_edit(
-                        dict(payload, project=str(self.project_dir)), status="dismissed",
+                    backup.record_edit(
+                        dict(payload, project=str(resolved)), status="dismissed",
                         decision_entry={"action": "dismissed", "appliedExists": payload.get("diskExists", False),
                                         "appliedContent": payload.get("diskContent", ""),
                                         "undoExists": payload.get("beforeExists", True),
@@ -949,6 +961,8 @@ class AIReviewManager:
         # If a manual save or project switch won meanwhile, do not start journal I/O.
         if expected_valid is not None and not expected_valid():
             return False
+        if self._ai_review_state_path is None and is_ghost_project(self.project_dir):
+            self._ensure_history_storage_locked()
         self._pending_ai_edits[key] = payload
         self._record_change_locked(payload, before_content, prompt_context)
         self._ai_decision_redo.clear()
@@ -1461,6 +1475,9 @@ class AIEditWatcher(QObject):
 
     def bind_project(self, project_dir: str | Path) -> None:
         """Switch watcher target when project folder changes."""
+        if QThread.currentThread() != self.thread():
+            QTimer.singleShot(0, self, lambda: self.bind_project(project_dir))
+            return
         resolved = Path(project_dir).resolve(strict=False) if project_dir else None
         with self._lock:
             self.project_dir = resolved

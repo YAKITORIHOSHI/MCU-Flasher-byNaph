@@ -384,12 +384,13 @@ class RestartChecks(unittest.TestCase):
         self.scope = {"os": os, "sys": SimpleNamespace(platform="win32", executable="fixture-python"),
             "_project_root": self.root, "QMessageBox": SimpleNamespace(warning=self.warning),
             "QTimer": SimpleNamespace(singleShot=lambda delay, callback: self.timers.append(callback))}
+        self.stack.enter_context(patch("main.core.runtime_recovery.sys", self.scope["sys"]))
         source = ROOT / "main/qt/main_window.py"
         tree = ast.parse(source.read_text(encoding="utf-8-sig"))
         window_class = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "MCUMainWindow")
         methods = [node for node in window_class.body if isinstance(node, ast.FunctionDef) and node.name in
                    {"restart_for_offline_mode", "restart_for_runtime_repair", "restart_to_apply_interface_size",
-                    "_restart_through_bootstrap"}]
+                    "restart_for_esp_idf", "_restart_through_bootstrap"}]
         exec(compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"), self.scope)
         self.window._restart_through_bootstrap = lambda **kwargs: self.scope["_restart_through_bootstrap"](self.window, **kwargs)
 
@@ -543,6 +544,31 @@ class RestartChecks(unittest.TestCase):
         self.window._editor_panel.trigger_save_all.assert_not_called()
         self.launch.assert_not_called()
         self.warning.assert_called_once()
+
+    def test_esp_idf_restart_waits_for_save_and_sends_only_the_optional_request(self):
+        self.scope["restart_for_esp_idf"](self.window)
+        self.launch.assert_not_called()
+        self.acknowledge()
+        command = self.launch.call_args.args[0]
+        self.assertIn("--install-esp-idf", command)
+        self.assertNotIn("--reopen", command)
+        self.assertNotIn("--repair", command)
+        self.assertEqual(command[-2:], ["--project", str(self.root / "Sketch With Spaces")])
+        self.timers.pop()()
+        self.window.close.assert_called_once()
+
+    def test_esp_idf_helper_starts_the_desktop_bootstrap_outside_the_guard(self):
+        import psutil
+
+        helper = self.helper()
+        helper.sys = SimpleNamespace(platform="linux")
+        with patch.object(psutil, "Process", return_value=SimpleNamespace(wait=Mock())), \
+                patch.object(helper.subprocess, "Popen") as launch, \
+                patch.dict(os.environ, {"MCU_FLASHER_WORKSPACE_RUNTIME": "1", "MCU_FLASHER_OFFLINE_RUNTIME": "1"}):
+            self.assertEqual(helper.restart(123, "Sketch", install_esp_idf=True), 0)
+        self.assertEqual(launch.call_args.args[0][2:], ["--desktop", "--install-esp-idf", "--project", "Sketch"])
+        self.assertNotIn("MCU_FLASHER_WORKSPACE_RUNTIME", launch.call_args.kwargs["env"])
+        self.assertNotIn("MCU_FLASHER_OFFLINE_RUNTIME", launch.call_args.kwargs["env"])
 
     def test_restart_helper_reopen_relaunches_normally_on_each_host(self):
         import psutil

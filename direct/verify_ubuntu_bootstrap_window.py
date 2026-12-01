@@ -170,6 +170,16 @@ class WindowChecks(unittest.TestCase):
         self.assertFalse(self.window._micropython_later.isVisible())
         self.assertTrue(self.window.isVisible())
 
+    def test_explicit_esp_idf_request_starts_in_the_existing_window(self):
+        from src.modules.bootstrap_micropython import DESCRIPTION
+
+        native = self.window.winId()
+        self.feed(("micropython_offer", DESCRIPTION, True), end=False)
+        self.assertEqual(self.replies, ["shown", "install"])
+        self.assertFalse(self.window._micropython_install.isVisible())
+        self.assertEqual(self.window._micropython_later.text(), "Cancel ESP-IDF setup")
+        self.assertEqual(self.window.winId(), native)
+
     def test_setup_cannot_be_closed_until_it_finishes(self):
         self.feed(("log", "Python packages", "section"), end=False)
         self.window.close()

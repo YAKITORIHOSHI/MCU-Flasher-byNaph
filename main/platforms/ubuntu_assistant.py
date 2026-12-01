@@ -6,11 +6,11 @@ import time
 def prepare_context(backend, project, *, cancelled=lambda: False, timeout=30.0):
     """Wait for durable project context off Qt before an assistant can edit files."""
     from main.core.file_utils import ensure_hidden_read_first_md
+    from main.core.sketch_guidance import SKILL_NAMES
     if cancelled():
         return False
     ensure_hidden_read_first_md(project)
-    required = ("AGENTS.md", ".opencodeignore", ".opencode/skills/sketch-workflow/SKILL.md",
-                ".opencode/skills/mcu-sketch-target/SKILL.md")
+    required = ("AGENTS.md", ".opencodeignore", *(f".opencode/skills/{name}/SKILL.md" for name in SKILL_NAMES))
     if any(not (Path(project) / name).is_file() for name in required):
         raise RuntimeError("Project instructions could not be prepared. Retry after checking the project folder.")
     if cancelled():

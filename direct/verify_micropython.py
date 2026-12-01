@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
@@ -146,6 +147,16 @@ class SketchChecks(unittest.TestCase):
         self.assertTrue((new / "main.py").is_file())
         self.assertTrue(tools.project_environment_record(new))
 
+    def test_backend_refuses_to_create_a_micropython_ghost_without_idf(self):
+        api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        api.is_busy = False
+        with patch.object(tools, 'idf_ready', return_value=False), \
+                patch.object(web_bridge, 'create_ghost_project_path') as allocate:
+            result = api.create_ghost_project(language='micropython')
+        self.assertFalse(result['success'])
+        self.assertIn('Install ESP-IDF', result['error'])
+        allocate.assert_not_called()
+
     def test_arduino_folder_uses_definitions_and_refuses_existing_destination(self):
         project = self.root / "servo_test"
         project.mkdir()
@@ -211,7 +222,34 @@ class SketchChecks(unittest.TestCase):
             bootstrap_micropython.complete_offer("later", report=Mock())
             installer.assert_not_called()
             self.assertFalse(bootstrap_micropython.offer_pending([]))
+            self.assertTrue(bootstrap_micropython.offer_pending([], install_requested=True))
             self.assertFalse(tools.idf_ready())
+
+    def test_idf_installer_requires_clean_bootstrap_outside_the_workspace(self):
+        with patch.dict(os.environ, {"MCU_FLASHER_WORKSPACE_RUNTIME": "1"}), \
+                patch.object(tools, "tool_store", side_effect=AssertionError("The guarded workspace reached the installer")):
+            with self.assertRaisesRegex(RuntimeError, "setup runs in Bootstrap"):
+                tools.install_idf(report=Mock(), cancelled=lambda: False)
+
+    def test_ready_idf_repairs_missing_python_version_marker_without_reinstalling(self):
+        python = tools.venv_python(self.root / "python")
+        for path in (python, self.root / "esp-idf/tools/idf.py", self.root / "micropython/ports/esp32/CMakeLists.txt"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        (self.root / "tools").mkdir()
+        base = tools.private_python()
+        tools._write_record(self.root / "ready.json", dict(tools._SETUP_RECEIPT, base=str(base)))
+        marker = self.root / "python/idf_version.txt"
+        with patch.object(tools, "tool_store", return_value=self.root), \
+                patch.object(tools, "run_tool") as run, \
+                patch.dict(os.environ, {"MCU_FLASHER_WORKSPACE_RUNTIME": "", "MCU_FLASHER_OFFLINE_RUNTIME": ""}):
+            self.assertTrue(tools.idf_ready())
+            tools.install_idf(report=Mock(), cancelled=lambda: False)
+            self.assertEqual(marker.read_text(encoding="utf-8"), "5.5")
+            marker.write_text("5.4", encoding="utf-8")
+            tools.install_idf(report=Mock(), cancelled=lambda: False)
+            self.assertEqual(marker.read_text(encoding="utf-8"), "5.4")
+            run.assert_not_called()
 
     def test_bootstrap_install_failure_is_optional_and_can_be_retried_in_settings(self):
         report = Mock()
@@ -248,6 +286,60 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(micropython_backend.firmware_board(info), "ESP32_GENERIC")
         self.assertFalse(micropython_backend.firmware_board(dict(info, pio_resolved=False)))
         self.assertFalse(micropython_backend.firmware_board(dict(info, board="different_layout")))
+
+    def micro_console_operation(self, operation, run_tool):
+        api = Mock(is_busy=False, active_operation=None, current_board="ESP32 Dev Module", current_port="COM10",
+                   sketch_dir_path=self.root, _stop_requested=False, _op_session_id=1, serial_running=False)
+        api._operation_worker_alive.return_value = False
+        api._block_if_pending_ai_edits.return_value = False
+        api._lock = threading.Lock()
+        api._resolve_board_info.return_value = {"platform": "espressif32", "board": "esp32dev", "mcu": "esp32"}
+        (self.root / "main.py").write_text("from machine import Pin\n", encoding="utf-8")
+        with patch.object(micropython_backend, "app_cache_dir", return_value=self.root), \
+                patch.object(micropython_backend, "load_gui_config", return_value={}), \
+                patch.object(micropython_backend, "port_occupied_owner", return_value=None), \
+                patch.object(micropython_backend, "install_project_tools", return_value=sys.executable), \
+                patch.object(micropython_backend, "run_tool", side_effect=run_tool):
+            micropython_backend.start(api, operation)
+            api._operation_worker.join(timeout=5)
+            self.assertFalse(api._operation_worker.is_alive())
+        console = [call.args[1] for call in api.emit.call_args_list if call.args[0] == "console:log"]
+        return api, console
+
+    def test_compile_console_uses_arduino_style_file_diagnostics(self):
+        def compile_error(_command, *, report, **_options):
+            for line in ('Traceback (most recent call last):', 'File "main.py", line 2', 'SyntaxError: invalid syntax'):
+                report(line)
+            return 1
+
+        api, console = self.micro_console_operation("compile", compile_error)
+        self.assertIn({"text": "   COMPILING (mpy-cross)", "tag": "header", "newline": True}, console)
+        self.assertIn({"text": "  Error at main.py:2", "tag": "error", "newline": True}, console)
+        text = "\n".join(row["text"] for row in console)
+        self.assertIn("Compilation FAILED after", text)
+        self.assertIn("ISSUES LISTED BY FILE:", text)
+        self.assertIn("Line 2: SyntaxError: invalid syntax", text)
+        self.assertNotIn('Traceback (most recent call last):', text)
+        api.emit.assert_any_call("console:progress", {"action": "Failed"})
+
+    def test_upload_console_reports_repl_results_and_preserves_serial_output(self):
+        def upload_success(command, *, report, **_options):
+            if any(Path(argument).name == "micropython_serial.py" for argument in command):
+                for line in ("Connected to ESP32 module with ESP32 on COM10.", "Uploaded main.py", "SERIAL Ready"):
+                    report(line)
+            return 0
+
+        api, console = self.micro_console_operation("upload", upload_success)
+        text = "\n".join(row["text"] for row in console)
+        for expected in ("COMPILING (mpy-cross)", "Compiled 1 source file", "Compilation successful!",
+                         "UPLOADING (MicroPython REPL)", "Uploaded main.py", "Upload successful!"):
+            self.assertIn(expected, text)
+        boxes = [call.args for call in api._print_info_box.call_args_list]
+        self.assertEqual([title for title, _rows in boxes],
+                         ["Target Board", "Compilation Time Breakdown", "Actual Board", "Upload Time"])
+        self.assertIn(("Upload Speed", "115200 baud (MicroPython REPL)"), boxes[0][1])
+        api.emit.assert_any_call("serial:log", {"text": "Ready", "tag": "serial", "newline": True, "stream": False})
+        api.emit.assert_any_call("console:progress", {"action": "Completed"})
 
     def test_flash_recipe_uses_every_idf_image_and_retains_native_usb_reset(self):
         images = {

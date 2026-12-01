@@ -76,7 +76,7 @@ Reuse the main history helpers against Lite's settings and private settings lock
 Never save staged source paths as recent projects. Keep board search indexed by
 catalog revision, bound results, rank exact matches first and label typo matches.
 
-Compile needs a sketch and valid board/framework. Upload also needs a selected
+Arduino Compile needs a sketch and valid board/framework. Upload also needs a selected
 connected port. Disable actions in Rust and recheck in Python before preparation
 and handoff. Enable the main backend's certified Skip Compile on every Upload,
 without a checkbox; never bypass its source/dependency/output validation or merge
@@ -84,6 +84,13 @@ the exact-board/framework workspaces. Keep monitor rows and viewports fixed,
 scrollbars reserved and widths stable while streaming. Preserve user scrollback.
 Board selection uses the main catalog's default platform/framework automatically;
 do not expose a framework dropdown or apply old Lite framework overrides.
+
+Recognize MicroPython through Main's sketch validator and stage its root sources
+with the same read-only original and byte checks. Compile needs no board. REPL
+Upload needs a resolved ESP32-family target and a claimed, connected port. Reuse
+Main's source compiler and uploader. Resources offers ESP-IDF only on request and
+reuses Main's prepared SDK and receipt when its private runtime is available.
+Require explicit confirmation of the sketch, board and port for firmware flashing.
 
 Several Lite windows may share one state directory. Each worker holds
 workers/<pid>.lock for life and keeps scratch under sessions/<pid>; refresh the

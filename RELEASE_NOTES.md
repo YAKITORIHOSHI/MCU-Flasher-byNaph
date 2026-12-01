@@ -71,8 +71,9 @@ see the [README](README.md).
   colors and animation on the first interactive frame. It shares the Project
   Terminal's scrollback, clipboard shortcuts and links. On Linux and macOS,
   Hermes and the tools it brings (about 3 GB) stay inside the app's `.ai-agents`
-  folder. Each assistant on the computer gets the sketch's instructions and skills
-  where it reads them, and Settings sizes the assistant's text. Its file edits are
+  folder. Each assistant gets Arduino C++ or MicroPython guidance for the sketch's
+  entry point, selected target, build results, and Serial Monitor. Settings sizes
+  the assistant's text. Its file edits are
   highlighted for you to accept or reject; AI Changes gives each assistant session
   its own section, groups its edits by prompt and names the assistant that made
   them, and an edit, a prompt or a whole session can be reverted later. Beside its status, one button returns to the list and

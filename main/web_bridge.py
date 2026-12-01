@@ -40,7 +40,7 @@ from src.modules.platformio_build_env import (
 from main.core.project_scaffold import create_project_scaffold
 from main.core.ghost_sketch import (
     create_ghost_project_path, discard_ghost_project_path, ghost_project_language,
-    is_ghost_project, promote_ghost_project, sketch_name_problem,
+    has_ghost_recovery_history, is_ghost_project, promote_ghost_project, sketch_name_problem,
 )
 from main.core.sketch_project import (
     ARDUINO, ARDUINO_SOURCES, MICROPYTHON, MICROPYTHON_SOURCES, inspect_sketch_root,
@@ -3030,6 +3030,10 @@ class MCUWebBackendAPI:
         if (self.is_busy or getattr(self, "active_operation", None) is not None
                 or getattr(self, "_current_op_phase", None) is not None):
             return {"success": False, "error": "Wait for the current action before opening Ghost Sketch."}
+        if language == MICROPYTHON:
+            from src.modules.micropython_tools import idf_ready
+            if not idf_ready():
+                return {"success": False, "error": "Install ESP-IDF before creating a MicroPython Ghost Sketch."}
         path = None
         try:
             path = create_ghost_project_path(language)
@@ -3170,15 +3174,24 @@ class MCUWebBackendAPI:
                 return {"success": False, "error": "Only an inactive owned Ghost Sketch can be released."}
             # Inspect directory presence only. Backup contents and the private
             # .state journal remain untouched and are never copied to Save As.
-            histories = (original / ".mcu_flasher_build_cache" / ".mcu_ai_edits",
-                         original / ".mcu_ai_edits")
-            for path in histories:
-                try:
-                    path.lstat()
-                except FileNotFoundError:
-                    continue
+            if has_ghost_recovery_history(original):
                 return {"success": True, "retained": True, "recovery_path": str(original),
                         "warning": f"Original Ghost Sketch retained to preserve AI recovery history: {original}"}
+            # A queued write to the old folder could recreate its cache during
+            # deletion. Let the writers finish off Qt before releasing it.
+            state_writer = getattr(self, "_hardware_state_thread", None)
+            if state_writer and state_writer.is_alive():
+                state_writer.join(timeout=2.0)
+                with self._hardware_state_lock:
+                    active = self._hardware_state_active_payload
+                    pending = self._hardware_state_pending
+                if (active and active[1] == str(original)) or (pending and pending[0] == original):
+                    return {"success": False, "error": f"Temporary sketch retained at {original} while its connection state is being saved."}
+            from src.dbs.dbs_create import flush_notifications
+            if not flush_notifications():
+                return {"success": False, "error": f"Temporary sketch retained at {original} while notification history is being saved."}
+            if find_project_window(original, exclude_self=True):
+                return {"success": False, "error": f"Temporary sketch retained at {original} because another window is using it."}
             return self.discard_ghost_project(str(original))
         except Exception as exc:
             return {"success": False, "error": str(exc)}
@@ -3399,58 +3412,49 @@ class MCUWebBackendAPI:
             else:
                 status_summary = "No board selected in GUI and no microcontroller connected."
 
-            board_info = self._resolve_board_info(board_name) if board_selected else {}
+            board_info = (self._resolve_board_info(board_name) or {}) if board_selected else {}
 
             baud_val = getattr(self, "current_baud", 115200)
+            source_revision = getattr(self, "_project_files_revision", 0)
+            project_language = MICROPYTHON if self.is_micropython else ARDUINO
+            framework = (board_info.get("framework", "arduino") or None) if board_selected else None
             from main.core.target_profile import serial_upload_speed
-            upload_spd_val = serial_upload_speed(board_info, str(getattr(self, "upload_speed", None) or DEFAULT_UPLOAD_SPEED))
+            upload_speed = serial_upload_speed(board_info, str(getattr(self, "upload_speed", None) or DEFAULT_UPLOAD_SPEED))
+            if project_language == MICROPYTHON:
+                from main.core.constants import MICROPYTHON_REPL_BAUD
+                from main.core.micropython_backend import serial_chip
 
+                framework = MICROPYTHON if board_selected else None
+                upload_speed = MICROPYTHON_REPL_BAUD if serial_chip(board_info) else None
+            hardware = {
+                "board_selected": board_selected,
+                "mcu_connected": mcu_connected,
+                "board_name": board_name or None,
+                "platform": board_info.get("platform") or None,
+                "framework": framework,
+                "fqbn": board_info.get("fqbn") or board_info.get("board") or None,
+                "build_mcu": board_info.get("build_mcu") or board_info.get("mcu") or None,
+                "port": port_device or None,
+                "port_name": port_device or None,
+                "port_number": port_number,
+                "port_label": port_label if mcu_connected else None,
+                "baud_rate": int(baud_val) if str(baud_val).isdigit() else 115200,
+                "upload_speed": int(upload_speed) if upload_speed else None,
+                "flash_mb": board_info.get("flash_mb"),
+                "has_psram": board_info.get("has_psram", False),
+            }
             state_payload = (
-                Path(sketch_dir).name,
-                str(sketch_dir),
-                status_summary,
-                tuple(sorted((k, str(v)) for k, v in {
-                    "board_selected": board_selected,
-                    "mcu_connected": mcu_connected,
-                    "board_name": board_name if board_selected else None,
-                    "platform": (board_info.get("platform", "") if board_selected else "") or None,
-                    "framework": (board_info.get("framework", "arduino") if board_selected else "") or None,
-                    "fqbn": ((board_info.get("fqbn", "") or board_info.get("board", "")) if board_selected else "") or None,
-                    "build_mcu": ((board_info.get("build_mcu", "") or board_info.get("mcu", "")) if board_selected else "") or None,
-                    "port": port_device if mcu_connected else None,
-                    "port_name": port_device if mcu_connected else None,
-                    "port_number": port_number,
-                    "port_label": port_label if mcu_connected else None,
-                    "baud_rate": int(baud_val) if str(baud_val).isdigit() else 115200,
-                    "upload_speed": int(upload_spd_val) if upload_spd_val else None,
-                    "flash_mb": board_info.get("flash_mb") if board_selected else None,
-                    "has_psram": board_info.get("has_psram", False) if board_selected else False,
-                }.items())),
-                getattr(self, "_project_files_revision", 0),
+                sketch_dir.name, str(sketch_dir), status_summary,
+                tuple(sorted((key, str(value)) for key, value in hardware.items())),
+                project_language, source_revision,
             )
-
             state_data = {
-                "project_name": Path(sketch_dir).name,
+                "project_name": sketch_dir.name,
                 "project_path": str(sketch_dir),
-                "source_revision": getattr(self, "_project_files_revision", 0),
+                "project_language": project_language,
+                "source_revision": source_revision,
                 "status_summary": status_summary,
-                "hardware": {
-                    "board_selected": board_selected,
-                    "mcu_connected": mcu_connected,
-                    "board_name": board_name if board_selected else None,
-                    "platform": (board_info.get("platform", "") if board_selected else "") or None,
-                    "framework": (board_info.get("framework", "arduino") if board_selected else "") or None,
-                    "fqbn": ((board_info.get("fqbn", "") or board_info.get("board", "")) if board_selected else "") or None,
-                    "build_mcu": ((board_info.get("build_mcu", "") or board_info.get("mcu", "")) if board_selected else "") or None,
-                    "port": port_device if mcu_connected else None,
-                    "port_name": port_device if mcu_connected else None,
-                    "port_number": port_number,
-                    "port_label": port_label if mcu_connected else None,
-                    "baud_rate": int(baud_val) if str(baud_val).isdigit() else 115200,
-                    "upload_speed": int(upload_spd_val) if upload_spd_val else None,
-                    "flash_mb": board_info.get("flash_mb") if board_selected else None,
-                    "has_psram": board_info.get("has_psram", False) if board_selected else False,
-                },
+                "hardware": hardware,
                 "last_updated": datetime.now().isoformat(timespec="seconds"),
             }
 

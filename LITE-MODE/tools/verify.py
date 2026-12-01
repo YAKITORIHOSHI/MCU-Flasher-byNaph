@@ -29,6 +29,127 @@ class Recorder:
         self.events.append((event, data))
 
 
+def verify_micropython(check, worker, base, esp, uno, refusal):
+    from main.core import micropython_backend
+    from src.modules import micropython_tools as tools
+
+    project = base / "PythonSketch"
+    project.mkdir()
+    code = b"from machine import Pin\nled = Pin(21, Pin.OUT)\n"
+    (project / "main.py").write_bytes(code)
+    (project / "boot.py").write_text("# boot configuration\n", encoding="utf-8")
+    (project / "notes.txt").write_text("Fixture", encoding="utf-8")
+    worker.api.current_board = worker.api.current_port = ""
+    worker.dispatch({"cmd": "project", "path": str(project / "main.py")})
+    staged = worker.api.sketch_dir_path
+    check(worker.api.is_micropython and worker.source == project and staged != project
+          and (staged / "main.py").read_bytes() == code and (staged / "boot.py").is_file()
+          and (staged / "notes.txt").is_file() and not (project / ".venv").exists(),
+          "Lite recognizes a MicroPython main.py and stages only root sources")
+
+    commands = []
+    base_python = Path(sys.executable).absolute()
+
+    def run(command, **options):
+        commands.append(list(command))
+        if options.get("cwd").name.startswith("sketch-"):
+            check((options["cwd"] / "main.py").read_bytes() == code,
+                  "MicroPython tools use the certified private snapshot")
+        return 0
+
+    with (patch.object(micropython_backend, "install_project_tools", return_value=base_python) as prepare,
+          patch.object(micropython_backend, "run_tool", side_effect=run),
+          patch.object(worker, "prepare_board", side_effect=AssertionError("MicroPython entered PlatformIO")),
+          patch.object(worker.api, "_check_write_connection"),
+          patch.object(worker.api, "_stop_serial_monitor"),
+          patch.object(worker.api, "_start_serial_monitor"),
+          patch.object(worker.api, "_scan_ports", return_value=[{"device": "fixture-port"}])):
+        worker.dispatch({"cmd": "compile"})
+        worker.catalog_thread.join(timeout=5)
+        worker.api._operation_worker.join(timeout=5)
+        check(len(commands) == 2 and all("mpy_cross" in command for command in commands),
+              "boardless MicroPython Compile uses Main's mpy-cross for both Python files")
+        check(prepare.call_args.args == (staged,), "MicroPython project tools stay in Lite's private copy")
+        check("temporary" in refusal({"cmd": "clean"}), "MicroPython Clean explains the temporary build")
+        worker.api.current_board, worker.api.current_port = uno, "fixture-port"
+        check("ESP32-family" in refusal({"cmd": "upload"}), "MicroPython Upload refuses an Arduino-only target")
+        worker.api.current_board = esp
+        worker.api.current_port = ""
+        check("serial port" in refusal({"cmd": "upload"}), "MicroPython Upload requires a port")
+        worker.api.current_port = "fixture-port"
+        commands.clear()
+        worker.dispatch({"cmd": "upload"})
+        worker.catalog_thread.join(timeout=5)
+        worker.api._operation_worker.join(timeout=5)
+        check(len(commands) == 3 and Path(commands[-1][4]).name == "micropython_serial.py"
+              and commands[-1][5:7] == ["fixture-port", "esp32"]
+              and [item.name for item in commands[-1][7:]] == ["boot.py", "main.py"],
+              "MicroPython Upload compiles then uses Main's raw-REPL source uploader")
+
+    shared = base / "main-data"
+    with patch.dict(os.environ, {"MCU_LITE_MICROPYTHON_PYTHON": str(base_python),
+                                "MCU_LITE_MICROPYTHON_DATA": str(shared)}):
+        store = tools.tool_store()
+        check(store.is_relative_to(shared) and tools.private_python() == base_python and not tools.idf_ready(),
+              "Lite reads Main's ESP-IDF store without preparing it automatically")
+        probe = subprocess.run([sys.executable, "-I", "-B", "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from src.modules.micropython_tools import private_python; print(private_python())",
+            str(worker.state / "engine")], capture_output=True, text=True, check=True, timeout=10)
+        check(Path(probe.stdout.strip()) == base_python, "isolated project-tool children use the same private Python")
+
+        def install(*, report, cancelled):
+            report("Installing a fixture receipt")
+            for path in (store / "esp-idf/tools/idf.py", store / "micropython/ports/esp32/CMakeLists.txt",
+                         tools.venv_python(store / "python")):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            (store / "tools").mkdir()
+            tools._write_record(store / "ready.json", dict(tools._SETUP_RECEIPT, base=str(base_python)))
+
+        started = threading.Event()
+
+        def pending_install(*, report, cancelled):
+            started.set()
+            if not worker.cancel.wait(5) or not cancelled():
+                raise AssertionError("Lite did not cancel ESP-IDF setup")
+            raise InterruptedError("ESP-IDF setup cancelled")
+
+        with patch.object(tools, "install_idf", side_effect=pending_install):
+            before = len(worker.output.events)
+            worker.dispatch({"cmd": "micropython_install"})
+            check(started.wait(5) and worker.stop_state()["enabled"], "Stop is offered during optional ESP-IDF setup")
+            worker.dispatch({"cmd": "stop"})
+            worker.catalog_thread.join(timeout=5)
+            check(not worker.busy() and not tools.idf_ready()
+                  and all(event != "resource:installed" for event, _ in worker.output.events[before:]),
+                  "Stopped ESP-IDF setup publishes no success and can be retried")
+
+        with patch.object(tools, "install_idf", side_effect=install) as installer:
+            worker.dispatch({"cmd": "status"})
+            check(not installer.called, "Lite startup and status never install the optional SDK")
+            worker.dispatch({"cmd": "micropython_install"})
+            worker.catalog_thread.join(timeout=5)
+            check(installer.call_count == 1 and tools.idf_ready(),
+                  "explicit Lite setup uses Main's ESP-IDF installer and readiness receipt")
+
+        with (patch.object(worker.api, "build_micropython_firmware") as firmware,
+              patch.object(worker.api, "_scan_ports", return_value=[{"device": "fixture-port"}])):
+            worker.dispatch({"cmd": "micropython_firmware"})
+            check(firmware.call_args.kwargs == {"flash": False, "erase": False},
+                  "firmware build delegates to Main for the supported exact board")
+            flash = {"cmd": "micropython_flash", "source": str(project), "board": esp,
+                     "port": "fixture-port", "firmware": "ESP32_GENERIC"}
+            check("changed" in refusal(dict(flash, port="other-port")) and firmware.call_count == 1,
+                  "Lite rejects a confirmation for a different port")
+            worker.dispatch(flash)
+            check(firmware.call_args.kwargs == {"flash": True, "erase": False},
+                  "confirmed firmware flashing keeps erase off by default")
+    check((project / "main.py").read_bytes() == code and not (project / ".venv").exists(),
+          "every MicroPython operation preserves the original sketch and its runtime")
+    worker.protected.remove(project)
+
+
 def main():
     scratch = ROOT / "temp"
     scratch.mkdir(exist_ok=True)
@@ -72,6 +193,12 @@ def main():
         state.mkdir()
         for folder in ("tmp", "data", "cache", "config"):
             (state / folder).mkdir()
+        engine = snapshot_engine(ORIGINAL, state)
+        check((engine / "main/web_bridge.py").read_bytes() == (ORIGINAL / "main/web_bridge.py").read_bytes(), "backend source is reused byte-for-byte")
+        check((engine / "src/dbs/dbs_create.py").is_file(), "headless persistence modules are present in the snapshot")
+        os.environ.update(environment(state))
+        sys.path.insert(0, str(engine))
+        child_setup()
         source = base / "FixtureSketch"
         source.mkdir()
         sketch = source / "FixtureSketch.ino"
@@ -81,8 +208,8 @@ def main():
         nested.mkdir()
         (nested / "ignore.cpp").write_text("not part of the root sketch")
         digest = hashlib.sha256(sketch.read_bytes()).hexdigest()
-        original, staged, files, _ = snapshot_sources(source, state)
-        check(original == source and staged != source, "source project is staged separately")
+        original, staged, files, _, language = snapshot_sources(source, state)
+        check(original == source and staged != source and language == "arduino", "source project is staged separately")
         check(files == ["FixtureSketch.ino", "pins.h"], "only supported root source files are captured")
         check(hashlib.sha256(sketch.read_bytes()).hexdigest() == digest, "original sketch bytes are preserved")
         check((staged / sketch.name).read_bytes() == sketch.read_bytes(), "staged bytes match the saved source")
@@ -111,12 +238,6 @@ def main():
             else:
                 check(False, "linked root sources are refused")
             (source / "linked.cpp").unlink()
-        engine = snapshot_engine(ORIGINAL, state)
-        check((engine / "main/web_bridge.py").read_bytes() == (ORIGINAL / "main/web_bridge.py").read_bytes(), "backend source is reused byte-for-byte")
-        check((engine / "src/dbs/dbs_create.py").is_file(), "headless persistence modules are present in the snapshot")
-        os.environ.update(environment(state))
-        sys.path.insert(0, str(engine))
-        child_setup()
         from PySide6.QtCore import QCoreApplication
         app = QCoreApplication.instance() or QCoreApplication([])
         from main.core.config import load_gui_config, save_gui_config
@@ -423,6 +544,7 @@ def main():
             check(launched == "fixture launch failure" and worker.developer_lock is None and probe is not None,
                   "a failed portal launch reports its error and frees the portal lock")
             probe.close()
+            verify_micropython(check, worker, base, multi_name, uno, refusal)
             worker.close()
             child_state = base / "protocol-state"
             program = (

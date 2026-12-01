@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ FIXTURE_ROOT = ROOT / "temp/audit/ghost-ui-fixtures"
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QWidget, QMainWindow, QMessageBox
 from main.qt.ghost_sketch import GhostSketchController
 
@@ -82,6 +84,7 @@ class GhostUIChecks(unittest.TestCase):
         self.pump_until(lambda: bool(self.promotions))
         self.window._backend.save_ghost_project.assert_called_once_with(fixture_path(), sketch_name="Rover")
         self.promotions[0][1]["callback"]()
+        self.pump_until(lambda: not self.controller.is_saving)
         name, payload = self.window._backend.emit.call_args.args
         self.assertEqual((name, payload["type"]), ("notification", "success"))
         self.assertIn(fixture_path("SavedSketch"), payload["message"])
@@ -126,7 +129,8 @@ class GhostUIChecks(unittest.TestCase):
         self.window._backend.release_saved_ghost.assert_not_called()
         self.promotions[0][1]["callback"]()
         self.window.resume_project_sessions.assert_called_once_with(fixture_path("SavedSketch"), True)
-        self.pump_until(lambda: self.window._backend.release_saved_ghost.called)
+        self.pump_until(lambda: not self.controller.is_saving)
+        self.window._backend.release_saved_ghost.assert_called_once_with(fixture_path("GhostSketch"))
 
     def test_failed_session_retirement_keeps_the_original_and_skips_source_save(self):
         refused = Future()
@@ -151,6 +155,16 @@ class GhostUIChecks(unittest.TestCase):
 
     def test_acknowledged_flush_precedes_copy_and_renderer_ack_precedes_completion(self):
         done = Mock()
+        cleanup_started, allow_cleanup = threading.Event(), threading.Event()
+        self.addCleanup(allow_cleanup.set)
+
+        def release(_path):
+            cleanup_started.set()
+            if not allow_cleanup.wait(3):
+                raise TimeoutError("Fixture cleanup did not receive its release")
+            return {"success": True}
+
+        self.window._backend.release_saved_ghost.side_effect = release
         with patch("main.qt.ghost_sketch.ask_ghost_save_location", return_value=(fixture_path(), "SavedSketch")):
             self.controller.request_save(callback=done)
         self.assertFalse(self.window.isEnabled())
@@ -160,6 +174,11 @@ class GhostUIChecks(unittest.TestCase):
         done.assert_not_called()
         self.assertTrue(self.controller.is_saving)
         self.promotions[0][1]["callback"]()
+        self.pump_until(cleanup_started.is_set)
+        done.assert_not_called()
+        self.assertFalse(self.window.isEnabled())
+        allow_cleanup.set()
+        self.pump_until(lambda: done.called)
         done.assert_called_once()
         self.assertTrue(self.window.isEnabled())
         self.assertFalse(self.controller.is_saving)
@@ -198,11 +217,29 @@ class GhostUIChecks(unittest.TestCase):
         self.pump_until(lambda: bool(self.promotions))
         self.window._backend.emit.assert_not_called()
         self.promotions[0][1]['callback']()
+        self.pump_until(lambda: done.called)
         done.assert_called_once()
         self.assertEqual(self.window._backend.emit.call_args.args, ('notification', {
             'title':'Ghost Sketch saved',
             'message':'Saved, but recent-project preferences could not be updated.',
             'type':'warning'}))
+
+    def test_cleanup_failure_finishes_opening_the_saved_project_with_a_warning(self):
+        done = Mock()
+        self.window._backend.release_saved_ghost.return_value = {
+            "success": False, "error": "Temporary folder is currently locked."}
+        with patch("main.qt.ghost_sketch.ask_ghost_save_location", return_value=(fixture_path(), "SavedSketch")):
+            self.controller.request_save(callback=done)
+        self.flush[0]["callback"]()
+        self.pump_until(lambda: bool(self.promotions))
+        self.promotions[0][1]["callback"]()
+        self.pump_until(lambda: done.called)
+        event, notice = self.window._backend.emit.call_args.args
+        self.assertEqual(event, "notification")
+        self.assertEqual(notice["type"], "warning")
+        self.assertIn(fixture_path("SavedSketch"), notice["message"])
+        self.assertIn("Temporary folder is currently locked.", notice["message"])
+        self.assertTrue(self.window.isEnabled())
 
     def test_failed_promotion_locks_editor_and_explicit_save_retries_without_copy(self):
         failed, done = Mock(), Mock()
@@ -226,6 +263,7 @@ class GhostUIChecks(unittest.TestCase):
         self.assertEqual(len(self.promotions), 2)
         done.assert_not_called()
         self.promotions[1][1]['callback']()
+        self.pump_until(lambda: done.called)
         done.assert_called_once()
         self.assertFalse(self.controller.needs_recovery)
         self.assertTrue(self.editor.isEnabled())
@@ -299,8 +337,7 @@ controller._release_project(sys.argv[3])
     def test_actual_workspace_close_cancel_discard_and_save_acknowledgement(self):
         probe = self.close_probe()
         with patch('main.core.config.clean_instance_config'), \
-                patch('src.modules.ubuntu_download_manager.quit_if_last_workspace'), \
-                patch.object(self.controller, '_release_project') as release:
+                patch('src.modules.ubuntu_download_manager.quit_if_last_workspace'):
             with patch('main.qt.ghost_sketch.QMessageBox.question', return_value=QMessageBox.StandardButton.Cancel):
                 event = QCloseEvent()
                 probe.closeEvent(event)
@@ -320,7 +357,7 @@ controller._release_project(sys.argv[3])
             self.promotions[0][1]['callback']()
             self.pump_until(lambda: not probe.isVisible())
             probe._backend.stop_services.assert_called_once()
-            release.assert_called_once_with(fixture_path('GhostSketch'), preserve_recovery=True)
+            probe._backend.release_saved_ghost.assert_called_once_with(fixture_path('GhostSketch'))
 
     def test_actual_workspace_close_discard_requires_no_permanent_save(self):
         probe = self.close_probe()
@@ -365,8 +402,7 @@ controller._release_project(sys.argv[3])
         with patch('main.core.config.clean_instance_config'), \
                 patch('src.modules.ubuntu_download_manager.quit_if_last_workspace'), \
                 patch('main.qt.ghost_sketch.QMessageBox.question', return_value=QMessageBox.StandardButton.Save), \
-                patch('main.qt.ghost_sketch.ask_ghost_save_location') as picker, \
-                patch.object(self.controller, '_release_project') as release:
+                patch('main.qt.ghost_sketch.ask_ghost_save_location') as picker:
             event = QCloseEvent()
             probe.closeEvent(event)
             self.assertFalse(event.isAccepted())
@@ -375,7 +411,7 @@ controller._release_project(sys.argv[3])
             self.promotions[0][1]['callback']()
             self.pump_until(lambda: not probe.isVisible())
             probe._backend.stop_services.assert_called_once()
-            release.assert_called_once_with(fixture_path('GhostSketch'), preserve_recovery=True)
+            probe._backend.release_saved_ghost.assert_called_once_with(fixture_path('GhostSketch'))
 
     def test_actual_workspace_close_save_with_cancelled_chooser_stays_open(self):
         probe = self.close_probe()
@@ -479,6 +515,75 @@ class GhostProjectSelectorChecks(unittest.TestCase):
         prompt.assert_not_called()
         create.assert_called_once()
         self.assertEqual(dialog.selected_project, Path(fixture_path('StartupGhost')))
+
+    def test_micropython_without_idf_offers_bootstrap_and_creates_no_ghost(self):
+        from main.qt.project_dialog import _ProjectPrompt
+
+        for answer in ('Cancel', 'Download ESP-IDF'):
+            with self.subTest(answer=answer):
+                dialog = self.dialog(startup=True)
+                choice = []
+
+                def click():
+                    prompt = APP.activeModalWidget()
+                    choice.append((prompt.windowTitle(), prompt.defaultButton().text().replace('&', '')))
+                    button = next((b for b in prompt.buttons() if b.text().replace('&', '') == answer), None)
+                    (button.click if button else prompt.reject)()
+
+                QTimer.singleShot(0, click)
+                with patch.object(dialog, '_choose_ghost_language', return_value='micropython'), \
+                        patch('src.modules.micropython_tools.idf_ready', return_value=False), \
+                        patch.object(_ProjectPrompt, 'paintEvent'), \
+                        patch('main.core.runtime_recovery.start_workspace_restart',
+                              return_value=SimpleNamespace(poll=lambda: None)) as restart, \
+                        patch('main.core.ghost_sketch.create_ghost_project_path') as create:
+                    dialog._btn_ghost_sketch.click()
+                self.assertEqual(choice, [('ESP-IDF required', 'Cancel')])
+                self.assertIsNone(dialog.selected_project)
+                create.assert_not_called()
+                if answer == 'Download ESP-IDF':
+                    restart.assert_called_once_with(ROOT, mode='--install-esp-idf')
+                else:
+                    restart.assert_not_called()
+
+    def test_micro_ghost_opens_when_idf_is_ready(self):
+        dialog = self.dialog(startup=True)
+        with patch.object(dialog, '_choose_ghost_language', return_value='micropython'), \
+                patch('src.modules.micropython_tools.idf_ready', return_value=True), \
+                patch('main.core.ghost_sketch.create_ghost_project_path',
+                      return_value=Path(fixture_path('MicroGhost'))) as create, \
+                patch.object(dialog, '_offer_ghost_esp_idf_setup') as offer:
+            dialog._btn_ghost_sketch.click()
+        create.assert_called_once_with('micropython')
+        offer.assert_not_called()
+        self.assertEqual(dialog.selected_project, Path(fixture_path('MicroGhost')))
+
+    def test_missing_idf_from_an_open_project_uses_the_workspace_restart(self):
+        from main.qt.project_dialog import _ProjectPrompt
+
+        self.parent.restart_for_esp_idf = Mock()
+        self.parent.project_session_warning = lambda: 'This will end Bash.'
+        dialog = self.dialog()
+        message = []
+
+        def click():
+            prompt = APP.activeModalWidget()
+            message.append(prompt.informativeText())
+            button = next((b for b in prompt.buttons() if b.text() == 'Download ESP-IDF'), None)
+            (button.click if button else prompt.reject)()
+
+        QTimer.singleShot(0, click)
+        with patch.object(dialog, '_choose_ghost_language', return_value='micropython'), \
+                patch('src.modules.micropython_tools.idf_ready', return_value=False), \
+                patch('main.core.runtime_recovery.start_workspace_restart') as bare_restart, \
+                patch.object(_ProjectPrompt, 'paintEvent'):
+            dialog._btn_ghost_sketch.click()
+            APP.processEvents()
+        self.assertIn('This will end Bash.', message[0])
+        self.parent.restart_for_esp_idf.assert_called_once_with()
+        bare_restart.assert_not_called()
+        self.backend.create_ghost_project.assert_not_called()
+        self.assertIsNone(dialog.selected_project)
 
     def test_new_window_ghost_creation_preserves_current_workspace(self):
         dialog = self.dialog()

@@ -1413,7 +1413,7 @@ def _is_mcu_generated_instruction_file(path) -> bool:
     """True only for a legacy/current instruction file proven app-owned."""
     try:
         p = Path(path)
-        if not p.is_file() or p.stat().st_size > 2 * 1024 * 1024:
+        if p.is_symlink() or not p.is_file() or p.stat().st_size > 2 * 1024 * 1024:
             return False
         text = p.read_text(encoding="utf-8", errors="replace")
         if (
@@ -1493,9 +1493,9 @@ def application_agent_guidance(project_dir) -> str:
         "resizing and maximization. Cap that minimum at 960 logical pixels on wider monitors. Wayland reports no docks to clients, so there the half comes from `tiling_area_width`, which leaves room for an unseen side panel; GNOME refuses to tile a window whose minimum exceeds its half. The complete frame is never shorter than three quarters of the monitor's usable height (`workspace_minimum_height`), title bar included.\n"
         "- Switching tool or source tabs moves nothing outside that tool: size the tool pane from its tallest tool, keep one owner for each toolbar's margins, and never let a selected or hover state change a tab's box, font weight or label position. The one exception is a compact icon-only tool strip: the selected tool slides open to show its name beside its icon (`WorkspaceTabBar.set_compact_labels`), only when the widest name fits, so the strip never scrolls and nothing outside the tool pane moves. Verify with `direct/verify_monitor_matrix.py`.\n"
         "- Workbench analyzes root sources and unsaved buffers off Qt and reuses unchanged analysis. Keep Preview local, "
-        "refresh its latest source before Reload and connect to the device only in Live. Schematic requires the Controls board "
-        "and GPIO, uses documented header layouts or logical pins, and saves PNGs. Build the diagram only when selected "
-        "and retire its browser when hidden after exports finish. Fit its fixed dialogs to the monitor in Qt logical pixels. "
+        "refresh its latest source before Reload and connect to a device IP only in View. Schematic follows the Controls board "
+        "and can show logical GPIO for a Ghost Sketch without a board. Use native diagrams and PNGs, documented headers when "
+        "available and logical pins otherwise. Release the scene when hidden. Fit fixed dialogs to the monitor in Qt logical pixels. "
         "Verify with `direct/verify_sketch_tools.py`.\n"
         "- Normal serial monitoring uses `main/core/monitor_connection.py`: inactive DTR/RTS before open, atomic POSIX idle-line clearing, HUPCL disabled during configuration, no reset on open/reconnect/close, and baud I/O off Qt. Automatic project baud detection bypasses the reset preference; a sketch's own `Serial.begin()` rate wins over board defaults, and only an uploaded sketch selects it. Upload and recovery workers check their declared restart before success: they attach the Serial Monitor first and run the waveform on its connection, holding received bytes so reset notices precede the boot log instead of splitting its lines. ESP uploads through an external USB-UART bridge ask esptool to stay in the bootloader (`MCU_FLASHER_ESPTOOL_AFTER`) for that restart; Espressif native USB keeps esptool's own reset. No delayed GUI hardware pulse or 1200-baud touch, after a write or on Reset. Verify with `direct/verify_monitor_connection.py`, `direct/verify_serial_reader.py` and serial/upload/reset fixtures; driver transients require physical evidence.\n- The attached editor/monitor stack stays left and OpenCode stays right, including compact/portrait windows. With the editor detached, the monitors stay left and OpenCode right, side by side, never stacked. Project opens never reveal or launch a hidden assistant. Windows terminal/assistant child titles include the owned PID. CMD uses environment-bound quoted pushd from local storage and cleans only its own recorded new mapping; never replay input for cleanup. Verify native Windows with `direct/verify_cmd_directory.py`.\n- Every application-owned combo dropdown uses `main/qt/combo_popup.py`, retaining selection, scrolling and screen bounds. Workspace combos paint cached frosted material and fade/slide their contents in through `main/qt/motion.py` without moving the native popup window: the live list is concealed before its first frame and one cached image animates, never a per-frame effect over live rows (Windows' animation switch and `MCU_FLASHER_REDUCED_MOTION=1` turn motion off); Qt menus use `GlassMenu` on the same material. Developer Access explicitly uses its paper popup mode with black borders and yellow selection. Scope terminal frame styles to their object names. Verify `direct/verify_combo_popups.py` and native layout scales.\n"
         "- Use xterm's parsed screen to decide Assistant readiness. Show the first rendered interactive frame as "
@@ -1654,18 +1654,6 @@ def ensure_hidden_read_first_md(sketch_dir) -> None:
             return
         from src.modules.micropython_tools import project_environment_record
         micropython = bool(project_environment_record(s_dir))
-        sketch_files = (
-            "  - `main.py` and other root `*.py` files (MicroPython sketch sources)\n"
-            "  - `NOTE.txt` and other root text notes requested by the user\n"
-            "- Compile checks the sketch with mpy-cross. Upload sends the root Python files to the selected MicroPython board.\n"
-            "- The app manages the host tools inside `.venv/`. Keep project code and board modules in the sketch root.\n"
-        ) if micropython else (
-            "  - `*.ino` (Main Arduino sketch file at root)\n"
-            "  - `*.h` / `*.hpp` (C/C++ header files at root)\n"
-            "  - `*.cpp` / `*.c` (C/C++ source code files at root)\n"
-            "  - `NOTE.txt` / `*.txt` (Notes & project documentation files created for the user)\n"
-        )
-
         # 1. Clean up old obsolete duplicate instruction files
         redundant_files = (
             "READ-FIRST.md", ".READ-FIRST.md", "SKILL.md", ".SKILL.md",
@@ -1708,51 +1696,23 @@ def ensure_hidden_read_first_md(sketch_dir) -> None:
         )
         ign_path = s_dir / ".opencodeignore"
         try:
-            if not ign_path.is_file() or _is_mcu_generated_instruction_file(ign_path):
+            if not ign_path.is_symlink() and (not ign_path.exists() or _is_mcu_generated_instruction_file(ign_path)):
                 write_generated_text(ign_path, ignore_content)
         except Exception:
             pass
 
         # 3. Project-root instructions. OpenCode discovers AGENTS.md here;
         # paths and mutable hardware state stay portable across computers.
+        from main.core.sketch_guidance import project_instructions
         agents_content = (
-            "# MCU Flasher Project Instructions\n\n"
-            "## Project and Live Hardware State\n\n"
-            "- The project root is the directory containing this `AGENTS.md`. Use project-relative paths so this project can move between computers.\n"
-            "- Hardware selection and connection details change at runtime. When asked, use the current MCU Flasher GUI state. If it is unavailable, read `"
-            f"{PROJECT_BUILD_CACHE_DIR}/project_state.json` (read-only) and report only what that saved state says. If the file or requested value is absent, say the state is unavailable; never infer a board or port from project files.\n"
-            "- Do not treat board, port, baud-rate, upload-speed, absolute-path, or source-file values from older generated instructions as current.\n\n"
-            "## EXECUTION SEQUENCE\n\n"
-            "### 1STEP 1: Hardware & Board Questions\n"
-            f"- Use current GUI state or inspect `{PROJECT_BUILD_CACHE_DIR}/project_state.json` (read-only). If it reports `hardware.mcu_connected` as false or `hardware.port` as null, say no microcontroller is connected. If it reports `hardware.board_selected` as false or `hardware.board_name` as null, say no board is selected.\n"
-            "- Never inspect `platformio.ini`, scan hardware package folders, or guess board selection.\n\n"
-            "### 2STEP 2: Read & Edit ONLY Main Sketch Files at Root\n"
-            "- For firmware work, use only primary sketch source files at this project's root:\n"
-            + sketch_files
-            + "- Do NOT search, traverse, or inspect parent directories or external sibling folders.\n"
-            "- Do NOT create nested source directories or submodules unless explicitly requested.\n\n"
-            "### 3STEP 3: Check Notifications & History When Troubleshooting\n"
-            f"- If the user asks about a compilation error, upload failure, or reset issue, read `{PROJECT_BUILD_CACHE_DIR}/dbs_notif.json` (read-only) to see:\n"
-            "  - Recent compiler errors, missing library warnings, and toolchain logs\n"
-            "  - Upload status, device connect/disconnect logs, and library installations.\n\n"
-            "### 4STEP 4: Strict No-Touch on Build & Cache Files\n"
-            f"- Files inside `{PROJECT_BUILD_CACHE_DIR}/` are internal build inputs, backups, and PlatformIO toolchain data.\n"
-            f"- **NEVER** edit, modify, rename, or delete files inside `{PROJECT_BUILD_CACHE_DIR}/`, `.pio/`, `.vscode/`, `.clangd/`, `.opencode/`, `.claude/` or `.agents/`.\n"
-            "- Compiler errors appear in MCU Flasher's Build Console with file and line; the app checks code only by compiling it.\n\n"
-            "### 5AI Edit Backup & Recovery\n"
-            f"- Backup root: `{PROJECT_BUILD_CACHE_DIR}/{AI_PROJECT_STORAGE_DIR}` (relative to the project root).\n"
-            "- Folder layout: `M-D-YY/sessionN/editN.txt`. Each edit file contains exact BEFORE, AI/AFTER, current-applied, and Undo-target copies.\n"
-            f"- The hidden `{PROJECT_BUILD_CACHE_DIR}/{AI_PROJECT_STORAGE_DIR}` folder travels with this sketch project across drives and computers.\n"
-            "- Treat the backup tree as READ-ONLY. Never modify, rename, or delete backup files.\n"
-            f"- Never read or edit `{PROJECT_BUILD_CACHE_DIR}/{AI_PROJECT_STORAGE_DIR}/.state`; it is application journal data.\n"
-            "- When the user explicitly asks to recover or compare an earlier AI edit, locate the matching project/file entry and restore only the requested content section.\n\n"
-            + application_agent_guidance(s_dir) + "---\n"
-            "*Generated automatically by MCU Flash GUI for this sketch's coding assistants (OpenCode, Claude, Codex, Antigravity and Hermes); each also gets these instructions' skills where it reads them. Paths are project-relative; hardware state is read at runtime.*\n"
+            project_instructions(micropython=micropython)
+            + application_agent_guidance(s_dir)
+            + "---\n*Generated automatically by MCU Flash GUI for this sketch's coding assistants.*\n"
         )
 
         agents_file = s_dir / "AGENTS.md"
         try:
-            if not agents_file.is_file() or _is_mcu_generated_instruction_file(agents_file):
+            if not agents_file.is_symlink() and (not agents_file.exists() or _is_mcu_generated_instruction_file(agents_file)):
                 write_generated_text(agents_file, agents_content)
         except Exception:
             pass
@@ -1768,7 +1728,6 @@ def ensure_hidden_read_first_md(sketch_dir) -> None:
 # Code (which OpenCode also reads) uses .claude/skills. The isolated Hermes reads trusted
 # git checkouts only, so it gets these skills in its own home instead.
 _AGENT_SKILL_FOLDERS = (("opencode", ".opencode"), ("claude", ".claude"), ("codex", ".agents"), ("antigravity", ".agents"))
-_SKILL_MARKER = "Generated automatically by MCU Flash GUI"
 _installed_agents_cache: tuple[float, frozenset] = (0.0, frozenset())
 
 
@@ -1797,182 +1756,53 @@ def forget_installed_agents() -> None:
     _installed_agents_cache = (0.0, frozenset())
 
 
-def _sketch_skills(*, micropython=False) -> dict[str, str]:
-    """The skills every coding agent gets in a sketch, by name."""
-    cache = PROJECT_BUILD_CACHE_DIR
-    backups = f"{cache}/{AI_PROJECT_STORAGE_DIR}"
-    footer = f"\n---\n*{_SKILL_MARKER} for this sketch's coding assistants; it is rewritten when the sketch opens.*\n"
-    source_rules = (
-        "- `main.py` runs on boot. Add Python modules as root `*.py` files.\n"
-        "- Use the board's MicroPython APIs. Use `print()` for output in Serial Monitor.\n"
-        "- Build Console reports mpy-cross errors. Upload copies the saved Python files to the selected board.\n"
-        "- Keep the app-managed `.venv/` out of edits.\n\n"
-    ) if micropython else (
-        "- `*.ino` (the main Arduino sketch and its other tabs)\n"
-        "- `*.h` and `*.hpp` (headers)\n"
-        "- `*.cpp` and `*.c` (C/C++ sources)\n\n"
-    )
-    workflow = (
-        "---\n"
-        "name: sketch-workflow\n"
-        "description: \"Root-sketch workflow in MCU Flasher: live board and port state, which files to edit, "
-        "where compile and upload results are, and what never to touch. Use for any firmware or hardware task in this sketch.\"\n"
-        "---\n\n"
-        "# Sketch workflow in MCU Flasher\n\n"
-        "MCU Flasher compiles, uploads and monitors this sketch. You edit its source files; the user presses "
-        "Compile or Upload. Do not run compilers, PlatformIO or upload tools yourself.\n\n"
-        "## 1. Live hardware state\n"
-        f"Board, port and speeds change while the app runs. Read `{cache}/project_state.json` (read-only) and its "
-        "`hardware` object. If `hardware.mcu_connected` is false or `hardware.port` is null, say no microcontroller is "
-        "connected. If `hardware.board_selected` is false or `hardware.board_name` is null, say no board is selected. "
-        "Report only values present there; never infer a board or port from `platformio.ini`, package folders or older "
-        "generated text.\n\n"
-        "## 2. Edit only the sketch's root files\n"
-        + source_rules
-        + "- `NOTE.txt` and other root text notes the user asks for\n\n"
-        "Never read parent or sibling folders, and never create nested source folders unless the user asks.\n\n"
-        "## 3. Compile and upload results\n"
-        "The Build Console shows every compiler error and warning with its file and line, and the upload log. When the "
-        "user reports a failed build, ask for those lines or read the recent results in "
-        f"`{cache}/dbs_notif.json` (read-only): compiler errors, missing libraries, upload status and device connect or "
-        "disconnect events. Fix the reported file and line in the root sources; the app checks syntax only by compiling.\n\n"
-        "## 4. Never touch\n"
-        f"`{cache}/`, `.pio/`, `.vscode/`, `.clangd/`, `.opencode/`, `.claude/` and `.agents/` hold build inputs, caches, "
-        "backups and these instructions. Never edit, rename or delete anything inside them.\n\n"
-        "## 5. AI edit backups\n"
-        f"Every AI edit is backed up in `{backups}`, laid out as `M-D-YY/sessionN/editN.txt` with the exact before, after, "
-        f"applied and undo copies. Treat it as read-only and never read `{backups}/.state`. When the user asks to recover or "
-        "compare an earlier AI edit, find the matching file entry and restore only the requested part. The user can also "
-        "revert an edit, a prompt or a whole AI session from the app's AI Changes tab, where each session has its own "
-        "section.\n"
-        + footer
-    )
-    if micropython:
-        return {"sketch-workflow": workflow}
-    serial = (
-        "---\n"
-        "name: serial-monitor-output\n"
-        "description: \"How MCU Flasher's Serial Monitor shows a sketch's Serial output: the baud it follows, line endings, "
-        "clearing, and the ANSI color palette (30-37/90-97 text, 40-47/100-107 backgrounds). Use when writing Serial "
-        "diagnostics or colored output.\"\n"
-        "---\n\n"
-        "# Serial Monitor output\n\n"
-        "- **Baud**: after an upload the monitor follows the sketch's `Serial.begin(rate)`. Keep one literal rate in a root "
-        "source (for example `Serial.begin(115200);`). The monitor offers the Arduino IDE's rates and 1500000: 300, 600, "
-        "750, 1200, 2400, 4800, 9600, 19200, 31250, 38400, 57600, 74880, 115200, 230400, 250000, 460800, 500000, "
-        "921600, 1000000, 1500000 and 2000000; use one of them.\n"
-        "- **Input**: the Send bar adds the line ending the user picked (none, newline, carriage return or both). Read "
-        "with `Serial.readStringUntil('\\n')` and `trim()` the result.\n"
-        "- **Timestamps** are added by the monitor when the user turns them on; do not print your own unless asked.\n"
-        "- **Clearing**: `\\033[2J` clears the monitor's view when that option is on.\n\n"
-        "## ANSI colors\n"
-        "The monitor paints ANSI SGR sequences (`ESC [ codes m`) with a real 16-color palette. Normal and bright colors "
-        "stay distinct, a black or white background is black or white, and text is kept readable on the user's theme.\n\n"
-        "| Codes | Meaning |\n"
-        "|---|---|\n"
-        "| 0 | reset everything |\n"
-        "| 1, 2, 3, 4, 7, 9 | bold, dim, italic, underline, inverse, strikethrough (22-29 undo them) |\n"
-        "| 30-37 | text: black, red, green, yellow, blue, magenta, cyan, white |\n"
-        "| 90-97 | bright text in the same order |\n"
-        "| 40-47, 100-107 | normal and bright backgrounds |\n"
-        "| 39, 49 | default text, default background |\n"
-        "| 38;5;n / 48;5;n, 38;2;r;g;b / 48;2;r;g;b | 256-color and truecolor text / background |\n\n"
-        "Helpers for any `Print` (Serial, Serial1, ...):\n\n"
-        "```cpp\n"
-        "constexpr uint8_t C_RST = 0;\n"
-        "constexpr uint8_t C_RED = 31,  C_GREEN = 32,  C_YELLOW = 33,  C_BLUE = 34;   // +60: bright (91-94)\n"
-        "constexpr uint8_t BG_BLUE = 44, BG_RED = 41;                                 // +60: bright (101, 104)\n\n"
-        "inline void ansiSet(Print &out, uint8_t code) { out.print(\"\\033[\"); out.print(code); out.print('m'); }\n"
-        "inline void ansiSet(Print &out, uint8_t fg, uint8_t bg) {\n"
-        "  out.print(\"\\033[\"); out.print(fg); out.print(';'); out.print(bg); out.print('m');\n"
-        "}\n"
-        "inline void ansiReset(Print &out) { ansiSet(out, C_RST); }\n\n"
-        "// ansiSet(Serial, 92); Serial.println(F(\"OK\")); ansiReset(Serial);\n"
-        "// ansiSet(Serial, 97, 44) -> ESC[97;44m\n"
-        "```\n\n"
-        "End every colored line with a reset (`ESC[0m`) so later output, and the next boot log, start plain. On AVR boards "
-        "wrap literal text in `F()` to keep it out of RAM.\n"
-        + footer
-    )
-    target = (
-        "---\n"
-        "name: mcu-sketch-target\n"
-        "description: \"Exact target and declared framework, architecture-specific GPIO/library constraints, upload transport and root firmware source boundaries.\"\n"
-        "---\n\n"
-        "# Microcontroller Target & Hardware Specifications\n\n"
-        "## Current Target & Live Hardware State\n"
-        "No board, port, baud rate, upload speed, platform, or FQBN is embedded here. Read current GUI state or `"
-        f"{PROJECT_BUILD_CACHE_DIR}/project_state.json` (read-only) when a task needs those values. If the requested value is unavailable, ask rather than guessing.\n\n"
-        "## Project State JSON Schema\n"
-        f"The `{PROJECT_BUILD_CACHE_DIR}/project_state.json` file contains a `hardware` block updated automatically in the background:\n"
-        "- `board_selected` (boolean): `true` if a board is currently selected in the GUI, `false` otherwise.\n"
-        "- `board_name` (string | null): Resolved board display name (e.g. `\"ESP32 Dev Module\"`, `\"Arduino Uno\"`).\n"
-        "- `mcu_connected` (boolean): `true` if a microcontroller is actively detected on a communication port, `false` otherwise.\n"
-        "- `port` (string | null): Operating system port device path (e.g. `\"COM4\"`, `\"/dev/ttyUSB0\"`).\n"
-        "- `port_name` (string | null): Active port device name (e.g. `\"COM4\"`, `\"/dev/ttyUSB0\"`).\n"
-        "- `port_number` (integer | null): Integer port index extracted from the device string (e.g. `4` for `COM4`, `0` for `/dev/ttyUSB0`).\n"
-        "- `platform` (string | null): Microcontroller platform identifier (e.g. `\"espressif32\"`, `\"espressif8266\"`, `\"atmelavr\"`).\n"
-        "- `framework` (string | null): Declared firmware framework (e.g. `\"arduino\"`).\n"
-        "- `baud_rate` (integer): Serial monitor baud rate (e.g. `115200`).\n\n"
-        "## Architecture-Specific Firmware Constraints\n\n"
-        "### ESP32 (ESP32-WROOM, ESP32-WROVER, ESP32-S2, ESP32-S3, ESP32-C3)\n"
-        "- **Strapping Pins**: Pay careful attention to boot strapping pins:\n"
-        "  - `GPIO 0`: Boot mode selection (LOW = UART download bootloader, HIGH = SPI boot/run). Avoid pulling LOW during normal boot.\n"
-        "  - `GPIO 2`: Must be left floating or pulled LOW during flashing on ESP32-WROOM modules.\n"
-        "  - `GPIO 12` (MTDI): Selects flash voltage (LOW = 3.3V, HIGH = 1.8V). Pulling HIGH at boot will brick/brownout flash on 3.3V flash modules.\n"
-        "  - `GPIO 15` (MTDO): Boot log silencing (pull LOW to suppress ROM debug output).\n"
-        "  - Do not attach external pull-up/pull-down loads, sensors, or relays to strapping pins without verified circuit isolation.\n"
-        "- **Prohibited SPI Flash Pins**: `GPIO 6` through `GPIO 11` (CLK, SD0, SD1, SD2, SD3, CMD) connect directly to the integrated SPI flash IC. Never configure or use GPIO 6–11 in user firmware; accessing them will immediately crash the CPU.\n"
-        "- **ADC2 & WiFi Coexistence Conflict**: All ADC2 channels (`GPIO 0`, `GPIO 2`, `GPIO 4`, `GPIO 12`, `GPIO 13`, `GPIO 14`, `GPIO 15`, `GPIO 25`, `GPIO 26`, `GPIO 27`) share internal hardware with the Wi-Fi subsystem. When Wi-Fi is active (`WiFi.begin()`), `analogRead()` calls on ADC2 channels fail and return invalid readings. Always use ADC1 channels (`GPIO 32` through `GPIO 39`) for analog input whenever Wi-Fi is used.\n"
-        "- **Input-Only Pins (GPI)**: `GPIO 34`, `GPIO 35`, `GPIO 36` (SENSOR_VP), and `GPIO 39` (SENSOR_VN) are input-only. They have no internal pull-up or pull-down resistors (`pinMode(pin, INPUT_PULLUP)` is unsupported). External pull resistors are required.\n\n"
-        "### ESP8266 (NodeMCU, Wemos D1 Mini, ESP-01)\n"
-        "- **Watchdog Timer (WDT) Starvation**: The single-core CPU handles WiFi, TCP/IP, and user code sequentially. Blocking loops longer than ~1–3 seconds cause hardware/software watchdog resets (`wdt reset`). In heavy loops, always call `yield()` or `delay(0)` to service WiFi and feed the watchdog.\n"
-        "- **Strapping & Boot Pins**: `GPIO 0` (must be HIGH for run mode, LOW for UART flash), `GPIO 2` (must be HIGH at boot), `GPIO 15` (must be pulled LOW at boot).\n"
-        "- **Deep Sleep Wake Connection**: To wake from `ESP.deepSleep()`, connect `GPIO 16` (D0 / WAKE) directly to the `RST` pin.\n\n"
-        "### AVR Architecture (Arduino Uno, Nano, Mega 2560, Leonardo)\n"
-        "- **SRAM Budget & F() Macro**: ATmega328P has only 2 KB of SRAM. Constant string literals placed in `Serial.print(\"...\")` consume SRAM by default. Always wrap string literals in the `F()` macro (e.g. `Serial.println(F(\"Message\"))`) to store them in Flash memory (PROGMEM).\n"
-        "- **Hardware UART Pins**: `GPIO 0` (RX) and `GPIO 1` (TX) are directly connected to the USB-serial bridge. Avoid using pins 0 and 1 for general I/O to prevent upload errors and corrupted serial monitoring.\n\n"
-        "### STM32 & RP2040 (Raspberry Pi Pico)\n"
-        "- **Native USB CDC**: Native USB CDC ports require a 1200 bps touch sequence to trigger bootloader mode. When waiting for serial output in `setup()`, use a non-blocking timeout: `while (!Serial && millis() < 3000);` so execution continues if no host serial monitor connects.\n\n"
-        "## Coding & File Boundaries\n"
-        "- **Exact target**: Use the resolved PlatformIO definition and declared framework. Arduino `.ino` sketches require Arduino; other frameworks need matching sources/libraries. Never substitute a family or invent hardware.\n"
-        "- **Host and ports**: Windows uses COM ports; Linux/macOS uses native device paths. USB/debug programmer targets may use native transports without a serial port.\n"
-        "- **Arduino / ESP32 Code**: Write high-quality, non-blocking Arduino C++ code.\n"
-        "- **Libraries**: Use standard Arduino libraries matching the architecture (e.g. `Adafruit_NeoPixel`, `FastLED`, `WiFi`, `BluetoothSerial`, `Wire`, `SPI`).\n"
-        "- **Pin Assignments**: Verify GPIO pin compatibility with the current board before assigning pins.\n"
-        f"- **File Boundary**: Firmware edits stay strictly in root sketch files (`*.ino`, `*.cpp`, `*.c`, `*.h`, `*.hpp`, `NOTE.txt`) relative to the active project. Never touch `{PROJECT_BUILD_CACHE_DIR}/`, `.pio/`, or other cache/toolchain folders.\n"
-    )
+def _is_generated_skill(path: Path) -> bool:
+    """Recognize the app's current or legacy signature before changing a skill."""
+    from main.core.sketch_guidance import SKILL_MARKER
 
-    return {"sketch-workflow": workflow, "mcu-sketch-target": target + footer, "serial-monitor-output": serial}
-
-
-def _is_generated_skill(path: Path, name: str) -> bool:
-    """A skill file this app wrote: ours by marker, or an older generated copy of that name."""
     try:
         if not path.is_file() or path.is_symlink() or path.stat().st_size > 256 * 1024:
             return False
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
-    return _SKILL_MARKER in text or (f"name: {name}\n" in text and PROJECT_BUILD_CACHE_DIR in text)
+    return any(line.startswith(f"*{SKILL_MARKER} for ") for line in text.splitlines())
+
+
+def _redirected_skill_path(path: Path) -> bool:
+    """Keep skill writes and removals inside the owned project or Hermes store."""
+    import stat
+
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return (stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0)
+                                             & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)))
 
 
 def _remove_generated_skills(root: Path, names) -> None:
     """Retire this app's skills from an agent folder whose agent is gone; leave everything else."""
     skills = root / "skills"
+    if _redirected_skill_path(root) or _redirected_skill_path(skills):
+        return
     for name in names:
-        target = skills / name / "SKILL.md"
-        if _is_generated_skill(target, name):
+        folder = skills / name
+        if _redirected_skill_path(folder):
+            continue
+        target = folder / "SKILL.md"
+        if _is_generated_skill(target):
             try:
                 ensure_file_writable(target)
                 target.unlink()
             except OSError:
                 continue
-        for folder in (skills / name,):
-            try:
-                folder.rmdir()          # Only when nothing else is in it.
-            except OSError:
-                pass
+        try:
+            folder.rmdir()          # Only when nothing else is in it.
+        except OSError:
+            pass
     for folder in (skills, root):
         try:
             folder.rmdir()
@@ -1980,39 +1810,44 @@ def _remove_generated_skills(root: Path, names) -> None:
             pass
 
 
+def _write_sketch_skills(directory: Path, contents: dict[str, str]) -> None:
+    if _redirected_skill_path(directory.parent) or _redirected_skill_path(directory):
+        return
+    for name, content in contents.items():
+        folder = directory / name
+        if _redirected_skill_path(folder):
+            continue
+        target = folder / "SKILL.md"
+        if _redirected_skill_path(target) or (target.exists() and not _is_generated_skill(target)):
+            continue
+        write_generated_text(target, content)
+
+
 def _install_sketch_skills(s_dir: Path, *, micropython=False) -> None:
     """Write the sketch skills for every installed coding agent and retire them for the others."""
-    skills = _sketch_skills(micropython=micropython)
-    standard_skills = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output")
+    from main.core.sketch_guidance import SKILL_NAMES, sketch_skills
+
+    skills = sketch_skills(micropython=micropython)
     installed = _installed_agent_ids()
     wanted = {folder for agent_id, folder in _AGENT_SKILL_FOLDERS if agent_id in installed}
     for folder in dict.fromkeys(folder for _agent_id, folder in _AGENT_SKILL_FOLDERS):
         root = s_dir / folder
         if folder not in wanted:
-            _remove_generated_skills(root, standard_skills)
+            _remove_generated_skills(root, SKILL_NAMES)
             continue
         try:
-            if micropython:
-                _remove_generated_skills(root, set(standard_skills) - skills.keys())
-            for name, content in skills.items():
-                target = root / "skills" / name / "SKILL.md"
-                if target.exists() and not _is_generated_skill(target, name):
-                    continue        # A skill of the user's own with that name stays.
-                target.parent.mkdir(parents=True, exist_ok=True)
-                write_generated_text(target, content)
-            hide_generated_directory(root)
+            _write_sketch_skills(root / "skills", skills)
+            if not _redirected_skill_path(root):
+                hide_generated_directory(root)
         except OSError:
             pass
-    # Hermes uses one shared skill directory for every open sketch.
-    if "hermes" in installed and not micropython:
+    # Concurrent Hermes sessions share this install. Read the language from the project at use time.
+    if "hermes" in installed:
         try:
             from main.core.ai_agents import isolation
             place = isolation("hermes")
-            if place is not None and place.data.is_dir():
-                for name, content in skills.items():
-                    target = place.data / "skills" / "mcu-flasher" / name / "SKILL.md"
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    write_generated_text(target, content)
+            if place is not None and place.data.is_dir() and not _redirected_skill_path(place.data):
+                _write_sketch_skills(place.data / "skills" / "mcu-flasher", sketch_skills(micropython=None))
         except OSError:
             pass
 

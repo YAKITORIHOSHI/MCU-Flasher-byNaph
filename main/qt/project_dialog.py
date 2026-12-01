@@ -17,14 +17,14 @@ from typing import Callable, Optional, TYPE_CHECKING
 if TYPE_CHECKING:
     from main.web_bridge import MCUWebBackendAPI
 
-from PySide6.QtCore import Qt, QTimer, QStandardPaths, QObject, QRunnable, QThreadPool, Signal, QSize, QUrl
+from PySide6.QtCore import Qt, QTimer, QStandardPaths, QObject, QRunnable, QThreadPool, Signal, QRectF, QSize, QUrl
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QDesktopServices
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QTabWidget, QTabBar,
     QWidget, QListWidget, QListWidgetItem, QPushButton, QLabel,
     QLineEdit, QFileDialog, QComboBox, QCheckBox, QGroupBox, QFormLayout,
     QFrame, QApplication, QMessageBox, QScrollArea, QSizePolicy, QLayout,
-    QAbstractItemView, QStyledItemDelegate,
+    QAbstractItemView, QStyle, QStyleOptionViewItem, QStyledItemDelegate,
 )
 from main.qt.icons import ActionButton as QPushButton, IconLabel as QLabel, icon
 from main.qt.setup_components import GlassCard
@@ -34,14 +34,18 @@ from src.modules.ui_palette import setup_text_palette
 
 from main.core.constants import is_application_codebase_dir
 from main.core.file_utils import get_project_root_source_files
+from main.core.ghost_sketch import ghost_sketch_title
 from main.core.python_project_import import inspect_python_import, is_shared_folder
 from main.core.sketch_project import ARDUINO, MICROPYTHON, PROJECT_SOURCES, inspect_sketch_root
+from src.modules.micropython_tools import project_environment_record
 
 # The project selector opens at this share of the usable screen height.
 PROJECT_SELECTOR_HEIGHT = 0.8
 from main.core.project_scaffold import create_project_scaffold, sanitized_project_name
 
 PROJECT_PREVIEW_MAX_FILES = 256
+_RECENT_LANGUAGE_ROLE = Qt.ItemDataRole.UserRole + 1
+_LANGUAGE_LABELS = {ARDUINO: "Arduino C++", MICROPYTHON: "MicroPython"}
 
 
 class _ProjectPreviewSignals(QObject):
@@ -75,18 +79,82 @@ def _scan_existing_project_preview(raw_path: str) -> dict:
         return {"error": f"Could not preview this project. {exc}"}
 
 
+def _scan_recent_languages(paths: list[str]) -> dict[str, str]:
+    languages = {}
+    for path in paths:
+        folder = Path(path)
+        try:
+            result = inspect_sketch_root(folder)
+            language = result.get("language")
+            if language == MICROPYTHON and not result["success"] and not project_environment_record(folder):
+                continue
+            if language in _LANGUAGE_LABELS:
+                languages[path] = _LANGUAGE_LABELS[language]
+        except (OSError, ValueError, RecursionError):
+            continue
+    return languages
+
+
 class _ProjectPreviewWorker(QRunnable):
-    def __init__(self, revision: int, path: str):
+    def __init__(self, revision: int, scan: Callable[[], dict]):
         super().__init__()
         self.revision = revision
-        self.path = path
+        self.scan = scan
         self.signals = _ProjectPreviewSignals()
-        self.setAutoDelete(False)
 
     def run(self):
-        self.signals.finished.emit(
-            self.revision, _scan_existing_project_preview(self.path)
-        )
+        self.signals.finished.emit(self.revision, self.scan())
+
+
+class _RecentProjectRowDelegate(QStyledItemDelegate):
+    """Keep the language beside the name while Qt handles row selection and hover."""
+
+    def set_colors(self, palette):
+        self._name_ink = QColor(palette["TEXT"])
+        self._selected_ink = QColor(palette["TEXT_BRIGHT"])
+        self._path_ink = QColor(palette["TEXT_DIM"])
+        self._tag_outline = QPen(QColor(palette["CYAN"]))
+
+    def sizeHint(self, option, index):
+        return QSize(0, 2 * option.fontMetrics.height() + 22)
+
+    def paint(self, painter, option, index):
+        row = QStyleOptionViewItem(option)
+        self.initStyleOption(row, index)
+        row.text = ""
+        row.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, row, painter, row.widget)
+
+        path = index.data(Qt.ItemDataRole.UserRole)
+        tag = index.data(_RECENT_LANGUAGE_ROLE)
+        metrics = row.fontMetrics
+        text_rect = row.rect.adjusted(10, 8, -10, -8)
+        text_rect.setHeight(metrics.height() + 4)
+        tag_width = metrics.horizontalAdvance(tag) + 16 if tag else 0
+        name_width = text_rect.width() - (tag_width + 7 if tag else 0)
+        name = metrics.elidedText(Path(path).name, Qt.TextElideMode.ElideRight, max(0, name_width))
+        painter.save()
+        painter.setClipRect(row.rect, Qt.ClipOperation.IntersectClip)
+        painter.setFont(row.font)
+        selected = bool(row.state & QStyle.StateFlag.State_Selected)
+        name_ink = self._selected_ink if selected else self._name_ink
+        painter.setPen(name_ink)
+        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        painter.drawText(text_rect, align, name)
+        if tag:
+            x = text_rect.x() + metrics.horizontalAdvance(name) + (7 if name else 0)
+            pill = QRectF(x + 0.5, text_rect.y() + 0.5, tag_width - 1, text_rect.height() - 1)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(self._tag_outline)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(pill, pill.height() / 2, pill.height() / 2)
+            painter.setPen(name_ink)
+            painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+
+        text_rect.translate(0, text_rect.height() + 2)
+        text_rect.setHeight(metrics.height())
+        painter.setPen(self._selected_ink if selected else self._path_ink)
+        painter.drawText(text_rect, align, metrics.elidedText(path, Qt.TextElideMode.ElideMiddle, text_rect.width()))
+        painter.restore()
 
 
 class _ProjectFileRowDelegate(QStyledItemDelegate):
@@ -180,6 +248,7 @@ class ProjectDialog(GlassDialog):
         self._allow_window_choice = bool(open_in_new_window)
         self.selected_project: Optional[Path] = None
         self.cloud_window_opened = False
+        self._recent_languages_revision = 0
         self._existing_preview_revision = 0
         self._existing_preview_applied_revision = 0
         self._existing_preview_running = False
@@ -609,6 +678,8 @@ class ProjectDialog(GlassDialog):
                 ink = primary_ink if widget.property("projectAction") == "primary" else pal["TEXT_BRIGHT"]
                 widget.setIcon(icon(widget._icon_name, ink))
         self._style_existing_file_items()
+        self._recent_list.itemDelegate().set_colors(pal)
+        self._recent_list.viewport().update()
         self._cloud_panel.apply_theme(theme_mode)
         self._tabs.tabBar().update()
         for field in (self._open_path_edit, self._new_name_edit, self._new_parent_edit, self._template_combo):
@@ -747,15 +818,63 @@ class ProjectDialog(GlassDialog):
         prompt.deleteLater()
         return language
 
+    def _offer_ghost_esp_idf_setup(self, status: QLabel) -> None:
+        from main.core.runtime_recovery import start_workspace_restart
+        from src.modules.micropython_tools import IDF_VERSION, idf_ready
+
+        workspace = self.parentWidget()
+        restart = getattr(workspace, "restart_for_esp_idf", None)
+        message = "Bootstrap will download ESP-IDF. Choose Ghost Sketch and MicroPython again after setup."
+        if callable(restart):
+            message = ("Bootstrap will download ESP-IDF and reopen your current sketch. "
+                       "Open Project to choose Ghost Sketch and MicroPython again after setup.")
+            warning = workspace.project_session_warning()
+            if warning:
+                message += f"\n\n{warning}"
+        prompt = _ProjectPrompt(self)
+        self._style_project_prompt(prompt)
+        prompt.setTextFormat(Qt.TextFormat.PlainText)
+        prompt.setWindowTitle("ESP-IDF required")
+        prompt.setText(f"Install ESP-IDF {IDF_VERSION} before creating a MicroPython Ghost Sketch.")
+        prompt.setInformativeText(message)
+        download = prompt.addButton("Download ESP-IDF", QMessageBox.ButtonRole.AcceptRole)
+        cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
+        prompt.setDefaultButton(cancel)
+        prompt.setEscapeButton(cancel)
+        prompt.exec()
+        confirmed = prompt.clickedButton() is download
+        prompt.deleteLater()
+        if not confirmed or self._is_busy() or idf_ready():
+            return
+        if callable(restart):
+            self.reject()
+            QTimer.singleShot(0, workspace, restart)
+            return
+        try:
+            child = start_workspace_restart(Path(__file__).resolve().parents[2], mode="--install-esp-idf")
+            if child.poll() is not None:
+                raise OSError("The restart helper stopped before Bootstrap could open.")
+        except OSError as error:
+            self._set_label_tone(status, "error")
+            status.set_icon("error")
+            status.setText(f"Could not open Bootstrap. {error}")
+            return
+        self.reject()
+
     def _create_ghost_sketch(self) -> None:
         """Create temporary source storage only after workspace choice and protection."""
         if self._is_busy():
             return
         language = self._choose_ghost_language()
-        if not language:
+        if not language or self._is_busy():
             return
         # Stay on the page the user is viewing; report on that page's status line.
         status = self._current_status_label()
+        if language == MICROPYTHON:
+            from src.modules.micropython_tools import idf_ready
+            if not idf_ready():
+                self._offer_ghost_esp_idf_setup(status)
+                return
         result = {}
         def create(in_new_window):
             if self._backend:
@@ -776,7 +895,8 @@ class ProjectDialog(GlassDialog):
         import tempfile
         import uuid
         target = str(Path(tempfile.gettempdir()) / ("ghost-sketch-" + uuid.uuid4().hex))
-        self._dispatch_project_action(target, "Ghost Sketch", create, accepted, status)
+        title = ghost_sketch_title(micropython=language == MICROPYTHON)
+        self._dispatch_project_action(target, title, create, accepted, status)
 
     def _current_status_label(self):
         page = self._tabs.currentWidget()
@@ -793,6 +913,8 @@ class ProjectDialog(GlassDialog):
         layout.addWidget(self._recent_hint_lbl)
         self._recent_list = QListWidget(tab)
         self._recent_list.setMinimumHeight(90)
+        self._recent_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._recent_list.setItemDelegate(_RecentProjectRowDelegate(self._recent_list))
         self._recent_list.itemClicked.connect(self._on_recent_clicked)
         self._recent_list.itemDoubleClicked.connect(self._open_selected_recent)
         layout.addWidget(self._recent_list, 1)
@@ -836,7 +958,8 @@ class ProjectDialog(GlassDialog):
             return
         revision, path = self._existing_preview_pending
         self._existing_preview_pending = None
-        worker = _ProjectPreviewWorker(revision, path)
+        worker = _ProjectPreviewWorker(revision, lambda: _scan_existing_project_preview(path))
+        worker.setAutoDelete(False)
         worker.signals.finished.connect(self._on_existing_preview_scanned)
         self._existing_preview_worker = worker
         self._existing_preview_running = True
@@ -1186,6 +1309,7 @@ class ProjectDialog(GlassDialog):
         )
 
     def _load_recents(self) -> None:
+        self._recent_languages_revision += 1
         self._recent_list.clear()
         if not self._backend:
             self._btn_open_recent.setEnabled(False)
@@ -1195,6 +1319,7 @@ class ProjectDialog(GlassDialog):
             return
         try:
             recents = self._backend.get_recent_projects()
+            paths = []
             for r in recents:
                 p = Path(r)
                 if p.is_dir() and not is_application_codebase_dir(p):
@@ -1202,6 +1327,7 @@ class ProjectDialog(GlassDialog):
                     item.setToolTip(r)
                     item.setData(Qt.ItemDataRole.UserRole, r)
                     self._recent_list.addItem(item)
+                    paths.append(r)
             has_recents = self._recent_list.count() > 0
             self._btn_open_recent.setEnabled(has_recents)
             self._btn_open_recent.setCursor(Qt.CursorShape.PointingHandCursor if has_recents else Qt.CursorShape.ArrowCursor)
@@ -1210,10 +1336,23 @@ class ProjectDialog(GlassDialog):
             if has_recents:
                 self._recent_list.setCurrentRow(0)
                 self._on_recent_clicked(self._recent_list.item(0))
+                worker = _ProjectPreviewWorker(self._recent_languages_revision, lambda: _scan_recent_languages(paths))
+                worker.signals.finished.connect(self._apply_recent_languages, Qt.ConnectionType.QueuedConnection)
+                QThreadPool.globalInstance().start(worker)
             else:
                 self._recent_preview_lbl.setText("No recent projects found.")
         except Exception:
             pass
+
+    def _apply_recent_languages(self, revision: int, languages: dict[str, str]) -> None:
+        if revision != self._recent_languages_revision:
+            return
+        for row in range(self._recent_list.count()):
+            item = self._recent_list.item(row)
+            path = item.data(Qt.ItemDataRole.UserRole)
+            if tag := languages.get(path):
+                item.setData(_RECENT_LANGUAGE_ROLE, tag)
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{Path(path).name} ({tag}), {path}")
 
     def _on_recent_clicked(self, item: QListWidgetItem | None) -> None:
         if not item:
@@ -1273,6 +1412,7 @@ class ProjectDialog(GlassDialog):
     def _clear_recents(self) -> None:
         if self._backend:
             self._backend.clear_recent_projects()
+        self._recent_languages_revision += 1
         self._recent_list.clear()
         self._recent_preview_lbl.setText("Recent projects history cleared.")
         self._btn_open_recent.setEnabled(False)
@@ -1617,6 +1757,7 @@ class ProjectDialog(GlassDialog):
             return
         if panel:
             panel.dispose()
+        self._recent_languages_revision += 1
         self._existing_preview_timer.stop()
         self._existing_preview_revision += 1
         self._existing_preview_pending = None

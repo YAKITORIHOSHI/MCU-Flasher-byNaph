@@ -1,295 +1,121 @@
-"""The workspace's source-driven Schematic page."""
+"""The workspace's source-driven native Schematic page."""
 from __future__ import annotations
 
-from base64 import b64decode
-from concurrent.futures.thread import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime
-from functools import lru_cache
-import json
 from pathlib import Path
 import re
+from threading import Thread
 from uuid import uuid4
 
+from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, QStandardPaths, Qt, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QComboBox, QFrame, QGridLayout, QHeaderView, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
+    QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+)
 from shiboken6 import isValid
 
-from PySide6.QtCore import (
-    QBuffer, QIODevice, QPointF, QRectF, QSaveFile, QSignalBlocker, QStandardPaths, Qt, QTimer, Signal,
-)
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QStandardItem
-from PySide6.QtWebEngineCore import QWebEngineLoadingInfo
-from PySide6.QtWidgets import (
-    QComboBox, QCompleter, QFrame, QHeaderView, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QStackedWidget,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
-)
-
+from main.core.theme import Theme
 from main.qt.combo_popup import install_combo_popup
 from main.qt.icons import ActionButton, IconLabel
-from main.core.theme import Theme
 
-from src.modules.sketch_tool_assets import ASSET_ROOT
-
-from .boards import HeaderPin, choices_from_catalog, logical_pin_label, merge_catalog_sources, reference_header
-from .browser import BrowserSurface
-from .parts import UNO_R3, WOKWI_BOARDS, ground_sockets, sketch_diagram
-from .public_catalog import read_public_catalog
-from .wiring_dialogs import GroundSocketsDialog, open_schematic_guide, open_wiring_notice
+from .boards import logical_pin_label, reference_header
+from .parts import ground_sockets, sketch_diagram
+from .wiring_canvas import WiringCanvas, diagram_png
+from .wiring_dialogs import GroundSocketsDialog, open_wiring_notice
+from .wiring_scene import WiringScene
 from .wiring_theme import drawing_theme
 
 
-_HERE = ASSET_ROOT
-_TEMPLATE = _HERE / "wiring.html"
-_BUNDLE = _HERE / "vendor" / "wokwi-elements-1.9.2.min.js"
-_ROUTES = _HERE / "wiring_routes.js"
-_BOARDS = _HERE / "wiring_boards.js"
-_EXPORT = _HERE / "wiring_export.js"
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-_SNAPSHOTS_NAME = "MCU Flasher Snapshots"
-_DRAWING_MINIMUM = 188
-_UNO_DRAWING_MINIMUM = 334
-_BOARD_SEARCH_ROLE = Qt.ItemDataRole.UserRole + 1
-_PATH_ROLE = _BOARD_SEARCH_ROLE + 1
-
-
-@lru_cache(maxsize=2)
-def _renderer(needs_wokwi):
-    template = _TEMPLATE.read_text(encoding="utf-8")
-    return (template.replace("/* WOKWI_ELEMENTS */", _BUNDLE.read_text(encoding="utf-8") if needs_wokwi else "", 1)
-            .replace("/* WIRING_ROUTES */", _ROUTES.read_text(encoding="utf-8"), 1)
-            .replace("/* WIRING_BOARDS */", _BOARDS.read_text(encoding="utf-8"), 1)
-            .replace("/* WIRING_EXPORT */", _EXPORT.read_text(encoding="utf-8"), 1))
-
-
-def _catalog_choices(rows):
-    return choices_from_catalog(merge_catalog_sources(rows, read_public_catalog()))
-
-
-def _search_key(text):
-    return "".join(char for char in text.casefold() if char.isalnum())
-
-
-def _board_key(board):
-    return (board.target or board.identity) if board else None
+_DRAWING_MINIMUM = 229
+_PATH_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 def _snapshots_directory():
     pictures = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
-    return (Path(pictures) if pictures else Path.home() / "Pictures") / _SNAPSHOTS_NAME
-
-
-class _BoardCompleter(QCompleter):
-    def splitPath(self, path):
-        return [_search_key(path)]
-
-    def pathFromIndex(self, index):
-        return index.data(Qt.ItemDataRole.DisplayRole) or ""
-
-
-class _SourcePinMap(QWidget):
-    """Board header labels with source matches, or logical terminals for any catalog target."""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.pins = []
-        self.pinout = None
-        self.used_labels = set()
-        self.board_label = "Sketch GPIO"
-        self.setAccessibleName("Board pin map")
-
-    def set_pins(self, references, board):
-        self.pinout = board.pinout if board else None
-        self.board_label = board.label if board else "Sketch GPIO"
-        matches = [reference_header(ref, self.pinout) for ref in references]
-        self.pins = list(dict.fromkeys(match.label if match else logical_pin_label(ref, board)
-                                        for ref, match in zip(references, matches)))
-        self.used_labels = {match.label for match in matches if match is not None}
-        self.setAccessibleDescription(", ".join(self.pins[:30]))
-        self.update()
-
-    def drawing_height(self):
-        if self.pinout:
-            rows = max(len(self.pinout.left), len(self.pinout.right))
-            return max(_DRAWING_MINIMUM, 52 + rows * self._pitch())
-        return max(_DRAWING_MINIMUM, 52 + min(64, (len(self.pins) + 1) // 2) * self._pitch())
-
-    def _pitch(self):
-        return max(19, self.fontMetrics().height() + 4)
-
-    def paintEvent(self, _event):
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            colors = drawing_theme(Theme.active_theme)
-            clip = QPainterPath()
-            clip.addRoundedRect(QRectF(self.rect()).adjusted(0, 0, -1, -1), 8, 8)
-            painter.setClipPath(clip)
-            painter.fillRect(self.rect(), QColor(colors["paper"]))
-            painter.setPen(QPen(QColor(colors["edge"]), 1))
-            dots = QPolygonF([QPointF(x, y) for x in range(7, self.width(), 16) for y in range(7, self.height(), 16)])
-            painter.drawPoints(dots)
-            pitch = self._pitch()
-            omitted = 0
-            if self.pinout:
-                left, right = self.pinout.left, self.pinout.right
-                headings = (self.pinout.left_name, self.pinout.right_name)
-                center = self.pinout.center
-            else:
-                rows = max(1, (self.height() - 52) // pitch)
-                visible = self.pins[:rows * 2]
-                count = (len(visible) + 1) // 2
-                left = tuple(HeaderPin(pin) for pin in visible[:count])
-                right = tuple(HeaderPin(pin) for pin in visible[count:])
-                headings = ("", "")
-                center = self.board_label
-                omitted = len(self.pins) - len(visible)
-
-            count = max(1, len(left), len(right))
-            center_x = self.width() / 2
-            height = max(82, count * pitch + 22)
-            top = max(27, (self.height() - height) / 2 + 2)
-            width = min(120, self.width() * .43)
-            body = QRectF(center_x - width / 2, top, width, height)
-            ink = QColor(colors["ink"])
-            edge = QColor(colors["edge"])
-            accent = QColor(colors["accent"])
-            outline = QLinearGradient(body.topLeft(), body.bottomRight())
-            outline.setColorAt(0, QColor(colors["body"]))
-            outline.setColorAt(1, QColor(colors["shade"]))
-            painter.setPen(QPen(edge, 1.2))
-            painter.setBrush(outline)
-            painter.drawRoundedRect(body, 10, 10)
-            painter.setBrush(QColor(colors["surface"]))
-            painter.drawRoundedRect(QRectF(center_x - 11, top - 4, 22, 12), 3, 3)
-            for x in (body.left() + 9, body.right() - 9):
-                for y in (body.top() + 9, body.bottom() - 9):
-                    painter.drawEllipse(QPointF(x, y), 2.7, 2.7)
-            controller = QRectF(center_x - 20, body.center().y() - 22, 40, 22)
-            painter.setPen(QPen(accent, 1))
-            painter.drawRoundedRect(controller, 3, 3)
-            for x in range(-12, 13, 6):
-                for y, step in ((controller.top(), -4), (controller.bottom(), 4)):
-                    painter.drawLine(QPointF(center_x + x, y), QPointF(center_x + x, y + step))
-            painter.setPen(ink)
-            title = self.fontMetrics().elidedText(center, Qt.TextElideMode.ElideRight, int(width - 16))
-            painter.drawText(QRectF(body.left() + 4, body.center().y() + 6, width - 8, pitch),
-                             Qt.AlignmentFlag.AlignCenter, title)
-            if self.pinout is None:
-                painter.setPen(ink)
-                painter.drawText(QRectF(0, 6, self.width(), pitch), Qt.AlignmentFlag.AlignCenter, "Logical pin map")
-            for side, pins in enumerate((left, right)):
-                forward = bool(side)
-                start = body.right() if forward else body.left()
-                end = start + 13 if forward else start - 13
-                x = end + 5 if forward else 3
-                label_width = max(1, self.width() - x - 3 if forward else end - 8)
-                align = (Qt.AlignmentFlag.AlignLeft if forward else Qt.AlignmentFlag.AlignRight) | Qt.AlignmentFlag.AlignVCenter
-                painter.setPen(ink)
-                if headings[side]:
-                    head_width = self.width() / 2 - 12
-                    head_x = self.width() / 2 + 9 if forward else 3
-                    painter.drawText(QRectF(head_x, body.top() - pitch - 3, head_width, pitch), align, headings[side])
-                for row, pin in enumerate(pins):
-                    y = body.top() + 10 + (row + .5) * pitch
-                    used = pin.label in self.used_labels
-                    painter.setPen(QPen(accent if used else edge, 2 if used else 1))
-                    painter.setBrush(accent if used else QColor(colors["surface"]))
-                    painter.drawLine(QPointF(start, y), QPointF(end, y))
-                    painter.drawEllipse(QPointF(end, y), 3.8 if used else 2.1, 3.8 if used else 2.1)
-                    painter.setPen(ink if used or not self.pinout else QColor(colors["muted"]))
-                    text = self.fontMetrics().elidedText(pin.label, Qt.TextElideMode.ElideRight, int(label_width))
-                    painter.drawText(QRectF(x, y - pitch / 2, label_width, pitch), align, text)
-            if omitted:
-                painter.setPen(ink)
-                extra = f"{omitted} more pins in sketch references"
-                painter.drawText(QRectF(0, self.height() - pitch, self.width(), pitch),
-                                 Qt.AlignmentFlag.AlignCenter, extra)
+    return (Path(pictures) if pictures else Path.home() / "Pictures") / "MCU Flasher Snapshots"
 
 
 class WiringPane(QWidget):
     source_line_selected = Signal(object, int)
+    _export_finished = Signal(object, object, bytes)
 
-    def __init__(self, parent, catalog_snapshot):
+    def __init__(self, parent):
         super().__init__(parent)
         self.active = False
-        self.surface = None
-        self._rendered = None
-        self._drawing_data = None
-        self._diagram_dirty = True
-        self._pending_saves = 0
+        self.board = None
+        self._variant_by_target = {}
         self._ground_selection = {}
         self._source_path = None
         self._references = ()
         self._issues = ()
-        self._manual = None
-        self._sketch_board = None
-        self.board = None
-        self._catalog_snapshot = catalog_snapshot
-        self._catalog_revision = -1
-        self._choices = ()
-        self._board_executor = None
-        self._board_work = None
-        self._board_timer = QTimer(self)
-        self._board_timer.setInterval(40)
-        self._board_timer.timeout.connect(self.refresh_catalog)
+        self._has_wiring_comment = False
+        self._drawing_data = None
+        self._export = None
+        self._closed = False
+        self._header_mode = None
+        self._export_finished.connect(self._finish_export, Qt.ConnectionType.QueuedConnection)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
         layout.setSpacing(6)
-        header = QHBoxLayout()
-        header.setSpacing(3)
+        self._header = QGridLayout()
+        self._header.setSpacing(2)
+        self._header.setColumnStretch(0, 1)
+        actions = QHBoxLayout()
+        actions.setSpacing(2)
         self.save_button = ActionButton("Save diagram", self, icon_name="save")
         self.save_button.setAccessibleName("Save diagram")
         self.save_button.setToolTip("Save a PNG to MCU Flasher Snapshots in Pictures.")
+        self.save_button.setProperty("wiringAction", True)
         self.save_button.setFixedHeight(28)
         self.save_button.clicked.connect(self._save_snapshot)
         self.save_button.setEnabled(False)
-        header.addWidget(self.save_button)
-        self.beta_tag = QLabel("Beta", self)
-        self.beta_tag.setObjectName("wiring-beta")
-        header.addStretch()
-        self.warning_button = ActionButton("", self, icon_name="warning")
+        actions.addWidget(self.save_button)
+
+        self.ground_button = ActionButton("Ground sockets", self, icon_name="pin")
+        self.ground_button.setAccessibleName("Ground sockets")
+        self.ground_button.setToolTip("Choose a board ground socket for each connected device.")
+        self.ground_button.setProperty("wiringAction", True)
+        self.ground_button.setFixedHeight(28)
+        self.ground_button.clicked.connect(self._choose_ground_sockets)
+        self.ground_button.setEnabled(False)
+        actions.addWidget(self.ground_button)
+
+        self.pin_count = QComboBox(self)
+        self.pin_count.setObjectName("schematic-pin-count")
+        self.pin_count.setAccessibleName("Schematic board pin count")
+        self.pin_count.setToolTip("Choose the pin count printed on your board's pinout. This changes the drawing.")
+        self.pin_count.setPlaceholderText("Pin count")
+        self.pin_count.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.pin_count.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.pin_count.setFixedHeight(28)
+        self.pin_count.currentIndexChanged.connect(self._choose_variant)
+        install_combo_popup(self.pin_count)
+        self.pin_count.hide()
+        actions.addWidget(self.pin_count)
+        actions.addStretch(1)
+        self._header.addLayout(actions, 0, 0)
+
+        self._help_actions = QWidget(self)
+        utilities = QHBoxLayout(self._help_actions)
+        utilities.setContentsMargins(0, 0, 0, 0)
+        utilities.setSpacing(2)
+        self.warning_button = ActionButton("", self._help_actions, icon_name="warning")
         self.warning_button.setObjectName("wiring-warning-button")
         self.warning_button.setAccessibleName("Important wiring notice")
         self.warning_button.setToolTip("Important wiring notice")
         self.warning_button.clicked.connect(lambda: open_wiring_notice(self))
-        self.help_button = ActionButton("", self, icon_name="info")
+        self.help_button = ActionButton("", self._help_actions, icon_name="info")
         self.help_button.setAccessibleName("Schematic guide")
         self.help_button.setToolTip("Schematic guide and pin comments")
-        self.help_button.clicked.connect(lambda: open_schematic_guide(self))
         for button in (self.warning_button, self.help_button):
             button.setProperty("wiringHelp", True)
-            button.setFixedSize(28, 28)
-            header.addWidget(button)
-        layout.addLayout(header)
-
-        board_row = QHBoxLayout()
-        self._board_caption = QLabel("Board", self)
-        self.board_picker = QComboBox(self)
-        self.board_picker.setEditable(True)
-        self.board_picker.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.board_picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.board_picker.setMinimumContentsLength(5)
-        self.board_picker.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.board_picker.setMaxVisibleItems(12)
-        self.board_picker.setAccessibleName("Wiring board")
-        completer = _BoardCompleter(self.board_picker.model(), self.board_picker)
-        completer.setCompletionRole(_BOARD_SEARCH_ROLE)
-        completer.setFilterMode(Qt.MatchFlag.MatchContains)
-        self.board_picker.setCompleter(completer)
-        install_combo_popup(self.board_picker)
-        self.board_picker.currentIndexChanged.connect(self._choose_board)
-        self.board_picker.lineEdit().returnPressed.connect(self._commit_picker_search)
-        self.board_picker.lineEdit().editingFinished.connect(self._restore_picker_text)
-        self._board_caption.setBuddy(self.board_picker)
-        board_row.addWidget(self._board_caption)
-        board_row.addWidget(self.board_picker, 1)
-        layout.addLayout(board_row)
-        self._fill_board_picker()
-
-        self.ground_button = ActionButton("Ground sockets", self, icon_name="pin")
-        self.ground_button.setToolTip("Choose a board ground socket for each connected device.")
-        self.ground_button.clicked.connect(self._choose_ground_sockets)
-        layout.addWidget(self.ground_button, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.ground_button.hide()
-
+            utilities.addWidget(button)
+        self._header.addWidget(self._help_actions, 0, 1, Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(self._header)
         self.caption = QLabel("Sketch wiring", self)
         self.caption.setTextFormat(Qt.TextFormat.PlainText)
         self.caption.setObjectName("viewer-status")
@@ -297,6 +123,8 @@ class WiringPane(QWidget):
         self.caption.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         caption_row = QHBoxLayout()
         caption_row.addWidget(self.caption, 1)
+        self.beta_tag = QLabel("Beta", self)
+        self.beta_tag.setObjectName("wiring-beta")
         caption_row.addWidget(self.beta_tag)
         layout.addLayout(caption_row)
 
@@ -305,8 +133,7 @@ class WiringPane(QWidget):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.viewport().setAutoFillBackground(False)
-        details = QWidget()
+        details = QWidget(self.scroll)
         details.setObjectName("wiring-details")
         body = QVBoxLayout(details)
         body.setContentsMargins(0, 0, 0, 0)
@@ -316,15 +143,15 @@ class WiringPane(QWidget):
 
         self.drawing = QStackedWidget(details)
         self.drawing.setMinimumHeight(_DRAWING_MINIMUM)
-        self.placeholder = QLabel("Configure GPIO pins in the sketch to draw its wiring", self.drawing)
+        self.placeholder = QLabel("Select a board and add a wiring comment to draw a schematic.", self.drawing)
         self.placeholder.setTextFormat(Qt.TextFormat.PlainText)
         self.placeholder.setObjectName("viewer-empty")
         self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.placeholder.setWordWrap(True)
-        self.placeholder.setMargin(16)
+        self.placeholder.setMargin(8)
         self.drawing.addWidget(self.placeholder)
-        self.pin_map = _SourcePinMap(self.drawing)
-        self.drawing.addWidget(self.pin_map)
+        self.canvas = WiringCanvas(self.drawing)
+        self.drawing.addWidget(self.canvas)
         body.addWidget(self.drawing, 4)
 
         body.addWidget(IconLabel("Pin references", details, icon_name="file"))
@@ -340,6 +167,15 @@ class WiringPane(QWidget):
         self.references.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.references.itemActivated.connect(self._go_to_line)
         body.addWidget(self.references, 1)
+        self._fit_header()
+
+    @property
+    def has_sketch_board(self):
+        return self.board is not None
+
+    @property
+    def can_open(self):
+        return self.has_sketch_board and self._has_wiring_comment
 
     def _go_to_line(self, item, _column):
         line = item.data(0, Qt.ItemDataRole.UserRole)
@@ -351,276 +187,169 @@ class WiringPane(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        width = event.size().width()
-        compact = width < 196
-        self.save_button.setMinimumWidth(28 if compact else 0)
-        self.save_button.setMaximumWidth(28 if compact else 16777215)
-        self.save_button.setText("" if compact else "Save PNG" if width < 250 else "Save diagram")
-        self.save_button.setAccessibleName("Save diagram")
-        self.ground_button.setText("Grounds" if compact else "Ground sockets")
-        self.ground_button.setAccessibleName("Ground sockets")
-        self._board_caption.setVisible(width >= 152)
+        self._fit_header()
 
-    def _fill_board_picker(self):
-        current = self._manual
-        choices = list(self._choices)
-        if current is not None:
-            replacement = next((choice for choice in choices if choice.identity == current.identity), None)
-            if replacement is None and current.reference_only:
-                replacement = next((choice for choice in choices if choice.target == current.target), None)
-            if replacement is None:
-                choices.append(current)
-            else:
-                current = replacement
-        self._manual = current
-        first = QStandardItem("Follow sketch board")
-        first.setData("followsketchboard", _BOARD_SEARCH_ROLE)
-        items = [first]
-        selected = 0
-        for choice in choices:
-            title = choice.label
-            profile = choice.pinout
-            if profile and profile.numbering == "esp":
-                title += f" ({len(profile.left) + len(profile.right)}-pin)"
-            item = QStandardItem(title)
-            item.setData(choice, Qt.ItemDataRole.UserRole)
-            origin = "\nPublic catalog" if choice.public else ""
-            source = f"Pinout reference\n{profile.source_url}" if choice.reference_only else choice.target_text
-            item.setToolTip(f"{title}\n{source}{origin}")
-            search_terms = (title, choice.target_text, choice.board_id)
-            item.setData(" ".join(map(_search_key, search_terms)), _BOARD_SEARCH_ROLE)
-            if choice == current:
-                selected = len(items)
-            items.append(item)
-        with QSignalBlocker(self.board_picker):
-            self.board_picker.clear()
-            self.board_picker.model().invisibleRootItem().appendRows(items)
-            self.board_picker.setCurrentIndex(selected)
-        count = len(self._choices)
-        self.board_picker.setToolTip(
-            f"{count} targets. Type a board name or ID to search. This selection applies to the diagram."
-        )
-
-    def _choose_board(self, index):
-        if index < 0:
+    def _fit_header(self):
+        width = self.width()
+        has_counts = bool(self.board and self.board.pin_counts)
+        narrow = width < 162 and has_counts
+        compact = width < (340 if has_counts else 244)
+        full = width >= (428 if has_counts else 330)
+        size = 24 if width < 176 else 28
+        mode = narrow, compact, full, size
+        if mode == self._header_mode:
             return
-        self._manual = self.board_picker.itemData(index)
-        self.board_picker.lineEdit().setCursorPosition(0)
-        self._refresh_board_view()
-        self.scroll.verticalScrollBar().setValue(0)
-
-    def _restore_picker_text(self):
-        index = self.board_picker.currentIndex()
-        if index >= 0 and not self.board_picker.completer().popup().isVisible():
-            self.board_picker.setEditText(self.board_picker.itemText(index))
-
-    def _commit_picker_search(self):
-        current = self.board_picker.currentIndex()
-        query = self.board_picker.currentText().strip()
-        if not query or (current >= 0 and query == self.board_picker.itemText(current)):
-            return
-        completer = self.board_picker.completer()
-        completer.setCompletionPrefix(query)
-        if completer.completionCount() == 1:
-            match = completer.completionModel().index(0, 0).data(Qt.ItemDataRole.DisplayRole)
-            row = self.board_picker.findText(match)
-            if row >= 0:
-                self.board_picker.setCurrentIndex(row)
-                completer.popup().hide()
-
-    def refresh_catalog(self):
-        if not self.active:
-            return
-        if self._board_work is not None:
-            revision, work = self._board_work
-            if not work.done():
-                if not self._board_timer.isActive():
-                    self._board_timer.start()
-                return
-            self._board_work = None
-            self._board_timer.stop()
-            try:
-                self._choices = work.result()
-            except Exception:
-                self.board_picker.setToolTip("The board catalog could not be read.")
-                return
-            self._catalog_revision = revision
-            previous = self._manual
-            self._fill_board_picker()
-            if self._manual != previous:
-                self._refresh_board_view()
-        revision, rows = self._catalog_snapshot()
-        if revision != self._catalog_revision:
-            if self._board_executor is None:
-                self._board_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="schematic-boards")
-            self._board_work = revision, self._board_executor.submit(_catalog_choices, rows)
-            self._board_timer.start()
-
-    @property
-    def has_sketch_board(self) -> bool:
-        return self._sketch_board is not None
+        self._header_mode = mode
+        for button, label, short in (
+            (self.save_button, "Save diagram", "Save PNG"),
+            (self.ground_button, "Ground sockets", "Grounds"),
+        ):
+            button.setMinimumWidth(24 if compact else 0)
+            button.setMaximumWidth(24 if compact else 16777215)
+            button.setText("" if compact else label if full else short)
+            button.setAccessibleName(label)
+        self.pin_count.setFixedWidth(50 if narrow else 84)
+        self.pin_count.setPlaceholderText("Pins" if narrow else "Pin count")
+        for index in range(self.pin_count.count()):
+            count = self.pin_count.itemData(index)
+            self.pin_count.setItemText(index, str(count) if narrow else f"{count} pins")
+        self.warning_button.setFixedSize(size, 28)
+        self.help_button.setFixedSize(size, 28)
+        row, column = (1, 0) if narrow else (0, 1)
+        if self._header.itemAtPosition(row, column) is None:
+            self._header.removeWidget(self._help_actions)
+            self._header.addWidget(self._help_actions, row, column, Qt.AlignmentFlag.AlignRight)
 
     def set_board(self, board):
-        if board == self._sketch_board:
+        if board and board.pin_counts:
+            board = replace(board, pin_count=self._variant_by_target.get(board.pin_counts, board.pin_count))
+        if board == self.board:
             return
-        self._sketch_board = board
-        if board is None:
-            self.set_active(False)
-            self._retire_surface()
-            self._refresh_board_view()
-        elif (self._manual or board) != self.board:
-            self._invalidate_diagram()
+        self.board = board
+        counts = board.pin_counts if board else ()
+        with QSignalBlocker(self.pin_count):
+            self.pin_count.clear()
+            for count in counts:
+                self.pin_count.addItem(str(count) if self.width() < 162 else f"{count} pins", count)
+            self.pin_count.setCurrentIndex(self.pin_count.findData(board.pin_count) if counts else -1)
+        self.pin_count.setVisible(bool(counts))
+        self._fit_header()
+        self._refresh_if_active()
+
+    def _choose_variant(self, index):
+        if index < 0 or self.board is None:
+            return
+        count = self.pin_count.itemData(index)
+        self._variant_by_target[self.board.pin_counts] = count
+        self.board = replace(self.board, pin_count=count)
+        self._refresh_if_active()
 
     def set_source(self, path, references, issues=()):
         if (path, references, issues) == (self._source_path, self._references, self._issues):
             return
         if path != self._source_path:
             self._ground_selection.clear()
-            self._retire_surface()
-        self._source_path = path
-        self._references = references
-        self._issues = issues
-        self._invalidate_diagram()
+        self._source_path, self._references, self._issues = path, references, issues
+        self._has_wiring_comment = any(ref.operation == "Pin comment" for ref in references)
+        self._refresh_if_active()
 
-    def _invalidate_diagram(self):
-        self._diagram_dirty = True
+    def _refresh_if_active(self):
         if self.active:
-            self._refresh_board_view()
+            if self.can_open:
+                self._refresh_diagram()
+            else:
+                self.set_active(False)
 
-    def _refresh_board_view(self):
-        self._diagram_dirty = False
-        if not self.has_sketch_board:
-            self.board = None
-            self._drawing_data = None
-            self.save_button.setEnabled(False)
-            self.ground_button.hide()
-            self.references.clear()
-            self.pin_map.set_pins((), None)
-            self.caption.setText("No board selected")
-            self.caption.setToolTip("")
-            self.placeholder.setText("Select a board in Controls to draw its wiring")
-            self.drawing.setMinimumHeight(_DRAWING_MINIMUM)
-            self.drawing.setCurrentWidget(self.placeholder)
-            return
-        self.board = self._manual or self._sketch_board
-        self.pin_map.set_pins(self._references, self.board)
-        configured = any(ref.configured for ref in self._references)
-        self.save_button.setEnabled(configured)
-        try:
-            self._drawing_data = sketch_diagram(
-                self._references, self.board, self._ground_selection.get(self._ground_key())) if configured else None
-        except (OSError, ValueError, KeyError, TypeError):
-            self._drawing_data = None
-        self.ground_button.setVisible(bool(self._drawing_data and self._drawing_data["grounds"]))
-        references = self._references
+    def _refresh_diagram(self):
+        profile = self.board.pinout
         items = []
-        self.references.clear()
-        for issue in self._issues[:50]:
-            item = QTreeWidgetItem([f"Wiring comment · {issue.message}", str(issue.line)])
-            item.setToolTip(0, f"{issue.path.name}\n{issue.message}")
-            item.setData(0, Qt.ItemDataRole.UserRole, issue.line)
-            item.setData(0, _PATH_ROLE, issue.path)
-            items.append(item)
-        for ref in references[:500]:
-            header = reference_header(ref, self.pin_map.pinout)
+        rows = [(f"Wiring comment · {issue.message}", issue.path, issue.line) for issue in self._issues[:50]]
+        for ref in self._references[:500]:
+            header = reference_header(ref, profile)
             name = header.label if header else logical_pin_label(ref, self.board)
-            display = f"{name}  ·  {ref.detail}"
-            item = QTreeWidgetItem([display, str(ref.line)])
-            item.setToolTip(0, f"{display}\n{ref.path.name}" if ref.path else display)
-            item.setData(0, Qt.ItemDataRole.UserRole, ref.line)
-            item.setData(0, _PATH_ROLE, ref.path)
+            rows.append((f"{name} · {ref.detail}", ref.path, ref.line))
+        for text, path, line in rows:
+            item = QTreeWidgetItem([text, str(line)])
+            item.setToolTip(0, f"{text}\n{path.name}" if path else text)
+            item.setData(0, Qt.ItemDataRole.UserRole, line)
+            item.setData(0, _PATH_ROLE, path)
             items.append(item)
-        if not items:
-            item = QTreeWidgetItem(["No literal GPIO references found", ""])
+        if not items or len(self._references) > 500:
+            text = ("No pin references yet" if not items
+                    else f"{len(self._references) - 500} more references in this sketch")
+            item = QTreeWidgetItem([text, ""])
             item.setFlags(Qt.ItemFlag.ItemIsEnabled)
             items.append(item)
-        elif len(references) > 500:
-            item = QTreeWidgetItem([f"{len(references) - 500} more references in this snapshot", ""])
-            item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            items.append(item)
+        self.references.clear()
         self.references.addTopLevelItems(items)
-        if self._drawing_data is not None:
-            self.drawing.setMinimumHeight(
-                _UNO_DRAWING_MINIMUM if self.board.target == UNO_R3 else _DRAWING_MINIMUM
-            )
-            layout = "Logical GPIO layout" if self.board.generic_esp32 else "Sketch wiring"
-            self.caption.setText(f"{self.board.label} · {layout}")
-            warnings = self._drawing_data["warnings"]
-            summary = "\n".join(warnings) if warnings else "Signals and ground connections from the sketch."
-            if self.board.generic_esp32:
-                summary += "\nChoose the exact board model for its documented header positions."
-            self.caption.setToolTip(summary)
-            self._render_if_needed()
-            return
-        self._retire_surface()
-        self.drawing.setMinimumHeight(self.pin_map.drawing_height())
-        self.caption.setText(self.board.label)
-        kind = "Documented header labels" if self.board.pinout else "Source pins arranged logically"
-        source = f"\n{self.board.pinout.source_url}" if self.board.pinout else ""
-        self.caption.setToolTip(f"{self.board.label}\n{self.board.target_text}\n{kind}{source}")
-        self.drawing.setCurrentWidget(self.pin_map)
+
+        self._drawing_data = sketch_diagram(self._references, self.board, self._ground_selection.get(self._ground_key()))
+        scene = WiringScene(self._drawing_data)
+        self.canvas.set_scene(scene, Theme.active_theme)
+        self.drawing.setCurrentWidget(self.canvas)
+        self.save_button.setEnabled(self._export is None)
+        self.ground_button.setEnabled(bool(self._drawing_data["grounds"]))
+        board = self._drawing_data["parts"][0]
+        name = self.board.label
+        count = board.get("headerCount")
+        layout = "Logical GPIO" if board["logical"] else "Sketch wiring"
+        caption = " · ".join(filter(None, (name, f"{count} pins" if count else "", layout)))
+        detail = [caption]
+        if profile:
+            detail.extend((profile.name, profile.source_url))
+        elif board["type"] == "esp32-board":
+            detail.append("The pads show the sketch's GPIO connections. Check your board's pinout for physical positions.")
+        detail.extend(self._drawing_data["warnings"])
+        self._save_message(caption, "\n".join(detail))
 
     def set_active(self, active):
-        self.active = active and self.has_sketch_board
-        if self.active:
-            if self._diagram_dirty:
-                self._refresh_board_view()
-            self.refresh_catalog()
-            self._render_if_needed()
+        active = active and self.can_open
+        if self.active == active:
+            return
+        self.active = active
+        if active:
+            self._refresh_diagram()
         else:
-            self._board_timer.stop()
-            if not self._pending_saves:
-                self._retire_surface()
+            self._drawing_data = None
+            self.canvas.set_scene(None, Theme.active_theme)
+            self.references.clear()
+            self.drawing.setCurrentWidget(self.placeholder)
+            self.save_button.setEnabled(False)
+            self.ground_button.setEnabled(False)
 
     def _save_snapshot(self):
-        if not self.save_button.isEnabled() or self._source_path is None:
+        scene = self.canvas.viewport.scene
+        if scene is None or self._source_path is None or self._export is not None:
             return
         stem = re.sub(r"[^\w.-]+", "-", self._source_path.name).strip(".-_")[:48] or "sketch"
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        name = f"{stem}-wiring-{stamp}-{uuid4().hex[:12]}.png"
-        self._save_diagram(_snapshots_directory() / name)
+        path = _snapshots_directory() / f"{stem}-wiring-{stamp}-{uuid4().hex[:12]}.png"
+        ticket = self._export = (self._source_path, path)
+        colors = self.canvas.viewport.colors
+        font = QFont(self.canvas.viewport.font())
+        self.save_button.setEnabled(False)
+        self._save_message("Saving diagram…")
 
-    def _save_diagram(self, path):
-        if not self.save_button.isEnabled():
-            return
-        if path.suffix.casefold() != ".png":
-            self._save_message("Choose a .png file")
-            return
-        current = self.drawing.currentWidget()
-        if current is self.pin_map:
-            buffer = QBuffer()
-            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-            data = bytes(buffer.data()) if self.pin_map.grab().save(buffer, "PNG") else b""
-            self._write_diagram(path, data)
-            return
-        surface = self.surface
-        if surface is None or current is not surface:
-            self._save_message("The drawing is unavailable")
-            return
-        revision, project = surface.revision, self._source_path
-        self._pending_saves += 1
-
-        def completed(result):
-            if not isValid(self) or surface is not self.surface:
-                return
-            self._pending_saves -= 1
+        def render():
             try:
-                if project != self._source_path:
-                    return
-                if surface.revision != revision or self.drawing.currentWidget() is not surface:
-                    self._save_message("The drawing changed before it could be saved")
-                    return
-                prefix = "data:image/png;base64,"
-                try:
-                    data = b64decode(result[len(prefix):], validate=True) if isinstance(result, str) and result.startswith(prefix) else b""
-                except ValueError:
-                    data = b""
-                self._write_diagram(path, data)
-            finally:
-                if not self.active and not self._pending_saves:
-                    self._retire_surface()
+                data = diagram_png(scene, colors, font)
+            except (MemoryError, OSError, RuntimeError, ValueError):
+                data = b""
+            try:
+                if isValid(self):
+                    self._export_finished.emit(ticket, path, data)
+            except RuntimeError:
+                pass  # The workspace closed during export.
 
-        surface.browser_page.runJavaScript("window.exportWiringPng?.() ?? ''", completed)
+        Thread(target=render, name="Schematic PNG", daemon=True).start()
+
+    def _finish_export(self, ticket, path, data):
+        if self._closed or ticket != self._export:
+            return
+        self._export = None
+        self.save_button.setEnabled(self.canvas.viewport.scene is not None)
+        if ticket[0] == self._source_path:
+            self._write_diagram(path, data)
 
     def _write_diagram(self, path, data):
         if not data.startswith(_PNG_SIGNATURE):
@@ -634,8 +363,7 @@ class WiringPane(QWidget):
         output = QSaveFile(str(path))
         if not output.open(QIODevice.OpenModeFlag.WriteOnly):
             self._save_message(output.errorString())
-            return
-        if output.write(data) != len(data):
+        elif output.write(data) != len(data):
             output.cancelWriting()
             self._save_message(output.errorString())
         elif output.commit():
@@ -648,7 +376,8 @@ class WiringPane(QWidget):
         self.caption.setToolTip(tooltip or text)
 
     def _ground_key(self):
-        return self._source_path, _board_key(self.board)
+        board_key = (self.board.target or self.board.identity, self.board.pin_count) if self.board else None
+        return self._source_path, board_key
 
     def _choose_ground_sockets(self):
         grounds = self._drawing_data["grounds"] if self._drawing_data else ()
@@ -659,71 +388,23 @@ class WiringPane(QWidget):
         devices = []
         for part in self._drawing_data["parts"]:
             part_id = part["id"]
-            if part_id not in assigned:
-                continue
-            name = " · ".join(value for value in (part["label"], part.get("caption")) if value)
-            devices.append((part_id, name, assigned[part_id]))
+            if part_id in assigned:
+                name = " · ".join(value for value in (part["label"], part.get("caption")) if value)
+                devices.append((part_id, name, assigned[part_id]))
         key = self._ground_key()
         dialog = GroundSocketsDialog(self, devices, ground_sockets(self.board))
 
         def apply():
             if key == self._ground_key():
                 self._ground_selection[key] = dialog.assignments()
-                self._refresh_board_view()
+                self._refresh_if_active()
 
         dialog.accepted.connect(apply)
         dialog.open()
 
     def apply_theme(self):
-        self.pin_map.update()
-        if self.surface is not None:
-            self.surface.apply_theme(Theme.active_theme)
-        self._render_if_needed()
+        self.canvas.viewport.set_colors(drawing_theme(Theme.active_theme))
 
-    def _render_if_needed(self):
-        if not self.active or self._drawing_data is None:
-            return
-        rendered = (self._drawing_data, Theme.active_theme)
-        if rendered == self._rendered:
-            if self.surface is not None:
-                self.drawing.setCurrentWidget(self.surface)
-            return
-        try:
-            template = _renderer(self.board.target in WOKWI_BOARDS)
-        except OSError:
-            self.placeholder.setText("The offline schematic renderer is unavailable")
-            self.drawing.setCurrentWidget(self.placeholder)
-            self.save_button.setEnabled(False)
-            return
-        data = json.dumps({"diagram": self._drawing_data, "theme": drawing_theme(Theme.active_theme)}).replace("<", "\\u003c")
-        if self.surface is None:
-            self.surface = BrowserSurface(self.drawing)
-            self.surface.browser_page.loadingChanged.connect(self._loaded)
-            self.drawing.addWidget(self.surface)
-        self.drawing.setCurrentWidget(self.surface)
-        self.surface.render_diagram(template.replace("/* DIAGRAM_DATA */", data, 1))
-        self._rendered = rendered
-
-    def _loaded(self, info):
-        status = QWebEngineLoadingInfo.LoadStatus
-        if (self.surface is not None and info.url() == self.surface.document.url
-                and info.status() == status.LoadFailedStatus and self._drawing_data is not None):
-            self.placeholder.setText("Could not open the circuit drawing")
-            self.drawing.setCurrentWidget(self.placeholder)
-            self.save_button.setEnabled(False)
-
-    def _retire_surface(self):
-        self._rendered = None
-        self._pending_saves = 0
-        if self.surface is not None:
-            surface, self.surface = self.surface, None
-            self.drawing.removeWidget(surface)
-            surface.hide()
-            surface.retire()
-
-    def close_browser(self):
-        self.active = False
-        self._board_timer.stop()
-        if self._board_executor is not None:
-            self._board_executor.shutdown(wait=False, cancel_futures=True)
-        self._retire_surface()
+    def shutdown(self):
+        self._closed = True
+        self.set_active(False)

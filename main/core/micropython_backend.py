@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import json
+from collections import deque
 from pathlib import Path
 import tempfile
 import threading
+import time
 
 from main.core.config import load_gui_config, port_occupied_owner
+from main.core.constants import MICROPYTHON_REPL_BAUD
 from main.core.file_utils import get_project_root_source_files
+from main.core.micropython_log import MicroPythonBuildLog, MicroPythonCompileError
 from main.core.sketch_project import read_entry
 from src.modules.micropython_tools import idf_firmware, install_project_tools, run_tool
 from src.modules.platform_runtime import app_cache_dir
@@ -78,11 +82,7 @@ def start(api, kind: str, *, erase: bool = False) -> None:
     api.emit("operation:phase", {"phase": "compile", "is_busy": True, "can_stop": True, "op": op})
     api.emit("window:closable", {"closable": True})
 
-    def report(line, tag="info"):
-        if line.startswith("SERIAL "):
-            api.emit("serial:log", {"text": line[7:], "tag": "serial", "newline": True, "stream": False})
-        else:
-            api.emit("console:log", {"text": line, "tag": tag, "newline": True})
+    log = MicroPythonBuildLog(api, project, selected_board, port)
 
     def cancelled():
         return api._stop_requested
@@ -112,21 +112,41 @@ def start(api, kind: str, *, erase: bool = False) -> None:
     def worker():
         success = False
         try:
-            info = api._resolve_board_info(selected_board) if selected_board else {}
+            firmware = kind in ("firmware", "flash")
+            compile_stage = "Firmware build" if firmware else "Compilation"
+            if firmware:
+                log.heading("BUILDING MICROPYTHON FIRMWARE", "ESP-IDF", stage=compile_stage, activity="Compiling")
+            else:
+                log.heading("COMPILING", "mpy-cross", stage=compile_stage, activity="Compiling")
+            info = dict(api._resolve_board_info(selected_board) or {}) if selected_board else {}
             chip = serial_chip(info)
+            speed, protocol = "", ""
+            if kind == "upload":
+                speed, protocol = str(MICROPYTHON_REPL_BAUD), "MicroPython REPL"
+            elif kind == "flash":
+                from main.core.target_profile import serial_upload_speed
+                info = dict(info, require_upload_port=True, upload_protocol="esptool")
+                speed = serial_upload_speed(info, str(getattr(api, "upload_speed", ""))) or "115200"
+                protocol = "esptool"
+            log.target(info, port=port if protocol else "", speed=speed, protocol=protocol)
             if kind in ("upload", "flash"):
+                log.stage = "Upload"
                 if not chip:
                     raise RuntimeError("Select an exact ESP32-family board in Controls.")
                 verify_port(info)
-            if kind in ("firmware", "flash"):
+            log.stage = compile_stage
+            compile_started = time.monotonic()
+            if firmware:
                 board = firmware_board(info)
                 if not board:
                     raise RuntimeError("Firmware builds support ESP32 Dev Module and ESP32-S3-DevKitC-1.")
-                with idf_firmware(board, report=report, cancelled=cancelled) as (command, directory, env, build):
+                with idf_firmware(board, report=log.report, cancelled=cancelled) as (command, directory, env, build):
+                    if cancelled():
+                        raise InterruptedError("MicroPython operation cancelled.")
+                    log.report(f"Firmware build saved to {build}.")
                     if kind == "flash":
-                        from main.core.target_profile import serial_upload_speed
-                        info = dict(info, require_upload_port=True, upload_protocol="esptool")
-                        speed = serial_upload_speed(info, str(getattr(api, "upload_speed", ""))) or "115200"
+                        log.heading("UPLOADING", "esptool", stage="Upload", activity="Uploading")
+                        upload_started = time.monotonic()
                         bridge = api._monitor_restarts_upload(port, info)
                         reset, images = _flash_recipe(build, chip, external_bridge=bridge)
                         target = [command[0], "-I", "-B", "-u", "-m", "esptool",
@@ -134,41 +154,52 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                         begin_write(info)
                         if erase:
                             run_tool([*target, "--after", "no_reset", "erase_flash"],
-                                     cwd=directory, environment=env, report=report, timeout=120)
+                                     cwd=directory, environment=env, report=log.report, timeout=120)
                             verify_port(info)
                         run_tool([*target, *reset, *images], cwd=directory, environment=env,
-                                 report=report, timeout=240)
+                                 report=log.report, timeout=240)
                         if bridge:
-                            api.set_baud_rate(115200, allow_reset=False)
+                            api.set_baud_rate(MICROPYTHON_REPL_BAUD, allow_reset=False)
                             api._require_board_restart(port, selected_board, info)
+                        log.uploaded(upload_started)
                     else:
-                        report(f"Firmware build saved to {build}.")
+                        elapsed = time.monotonic() - compile_started
+                        log.write(f"  Firmware build successful! ({elapsed:.2f}s)", "success")
             else:
                 if not project or not (project / "main.py").is_file():
                     raise RuntimeError("Open a MicroPython sketch with a root main.py file.")
                 scratch = app_cache_dir() / "micropython-work"
                 scratch.mkdir(parents=True, exist_ok=True)
                 with tempfile.TemporaryDirectory(prefix="sketch-", dir=scratch) as staging:
-                    python, files = _compile(project, Path(staging), report, cancelled)
+                    python, files = _compile(project, Path(staging), log.report, cancelled)
+                    if cancelled():
+                        raise InterruptedError("MicroPython operation cancelled.")
+                    log.compiled(len(files), compile_started)
                     if kind == "upload":
+                        log.heading("UPLOADING", protocol, stage="Upload", activity="Uploading")
+                        upload_started = time.monotonic()
                         begin_write(info)
+                        log.write("  Connecting to the MicroPython REPL…", "magenta")
                         script = Path(__file__).resolve().parents[2] / "src/modules/micropython_serial.py"
                         run_tool([python, "-I", "-B", "-u", script, port, chip, *files],
-                                 cwd=Path(staging), report=report, timeout=240)
+                                 cwd=Path(staging), report=log.report, timeout=240)
+                        log.uploaded(upload_started, files=len(files))
             if cancelled():
                 raise InterruptedError("MicroPython operation cancelled.")
             success = True
-            report(f"{title} completed.", "success")
+            log.progress("Completed")
         except InterruptedError:
-            report(f"{title} cancelled.", "warning")
+            log.write(f"  ■ {log.stage} stopped by user.", "warning")
+            log.progress("Cancelled")
         except Exception as error:
-            report(str(error), "error")
-            api.emit("notification", {"title": f"{title} failed", "message": str(error), "type": "error"})
+            detail = log.failed(error)
+            log.progress("Failed")
+            api.emit("notification", {"title": f"MicroPython {log.stage.lower()} failed", "message": detail, "type": "error"})
         finally:
             try:
                 if monitor_paused and api.current_port == port and not api.serial_running:
                     if success:
-                        api.set_baud_rate(115200, allow_reset=False)
+                        api.set_baud_rate(MICROPYTHON_REPL_BAUD, allow_reset=False)
                     api._start_serial_monitor(operation_handoff=True)
             finally:
                 api.is_busy = False
@@ -182,7 +213,8 @@ def start(api, kind: str, *, erase: bool = False) -> None:
     except RuntimeError as error:
         api._operation_worker = None
         api._release_requested_operation()
-        report(str(error), "error")
+        log.failed(error)
+        log.progress("Failed")
 
 
 def _compile(project: Path, staging: Path, report, cancelled):
@@ -204,7 +236,12 @@ def _compile(project: Path, staging: Path, report, cancelled):
     python = install_project_tools(project, report=report, cancelled=cancelled)
     for target in staged:
         report(f"Compiling {target.name}…")
-        run_tool([python, "-I", "-B", "-m", "mpy_cross", "-s", target.name,
-                  "-o", target.with_suffix(".mpy"), "--", target.name],
-                 cwd=staging, report=report, cancelled=cancelled)
+        output = deque(maxlen=100)
+        result = run_tool([python, "-I", "-B", "-m", "mpy_cross", "-s", target.name,
+                           "-o", target.with_suffix(".mpy"), "--", target.name],
+                          cwd=staging, report=output.append, cancelled=cancelled, check=False)
+        if result:
+            raise MicroPythonCompileError(target.name, result, tuple(output))
+        for line in output:
+            report(line)
     return python, staged

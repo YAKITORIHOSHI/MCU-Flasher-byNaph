@@ -1,4 +1,4 @@
-"""Own independent WebEngine profiles for preview, live devices, and wiring."""
+"""Own independent WebEngine profiles for sketch HTML and device web pages."""
 from __future__ import annotations
 
 from html import escape
@@ -172,10 +172,6 @@ class BrowserSurface(QWebEngineView):
 
     def render_preview(self, markup: str):
         self._publish_document(_preview_document(markup))
-
-    def render_diagram(self, markup: str):
-        """Render the packaged schematic and expose its PNG export on the page."""
-        self._publish_document(_offline_document(markup).encode("utf-8"))
 
     def _publish_document(self, data: bytes):
         self.document.data = data

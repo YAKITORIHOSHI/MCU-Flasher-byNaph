@@ -40,9 +40,11 @@ def runtime_problem(env: dict[str, str]) -> str | None:
     return None
 
 
-def launch_workspace(arguments: list[str], env: dict[str, str]) -> int:
+def launch_workspace(arguments: list[str], env: dict[str, str], *, window=None) -> int:
     """Detach from Terminal, retaining immediate failures in a local log."""
     command = [str(ROOT / ".venv-macos/bin/python"), "-B", str(ROOT / "mcu_flash_gui.py"), *arguments]
+    if window is not None:
+        window.status("Opening MCU Flasher…")
     folder = ROOT / "logs"
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(prefix="macos-launch-", suffix=".log", dir=folder, delete=False) as log:
@@ -57,7 +59,12 @@ def launch_workspace(arguments: list[str], env: dict[str, str]) -> int:
             stream.seek(max(0, path.stat().st_size - 4000))
             detail = stream.read().decode("utf-8", errors="replace")
         print(f"MCU Flasher could not start.\n{detail}\nLaunch log: {path}", file=sys.stderr)
+        if window is not None:
+            window.log(detail or f"Startup stopped. See {path}.", "fail")
+            window.finish(False, "MCU Flasher could not start.")
         return process.returncode or 1
+    if window is not None:
+        window.finish(True, "MCU Flasher is open.")
     return 0
 
 
@@ -68,6 +75,7 @@ def main(argv=None) -> int:
     arguments_in = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repair", action="store_true", help="Repair native runtime dependencies before opening")
+    parser.add_argument("--install-esp-idf", action="store_true", help="Install ESP-IDF in Bootstrap before opening")
     parser.add_argument("--check", action="store_true", help="Diagnose dependencies without installing or launching")
     parser.add_argument("--project", help="Open this sketch folder")
     parser.add_argument("sketch", nargs="?", help="Optional sketch file or folder")
@@ -75,8 +83,9 @@ def main(argv=None) -> int:
     parser.add_argument("--resume-application-update", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(arguments_in)
     from direct.ubuntu.launch import (available_application_update, clean_environment,
-                                      install_application_update)
+                                      install_application_update, offer_micropython_setup)
     env = clean_environment()
+    window = None
     try:
         if not args.check and os.geteuid() == 0:
             raise RuntimeError("Run MCU Flasher as your normal macOS account, without sudo.")
@@ -107,11 +116,17 @@ def main(argv=None) -> int:
             problem = runtime_problem(env)
             if problem:
                 raise RuntimeError(problem)
-        from src.modules.bootstrap_micropython import offer_in_terminal
-        offer_in_terminal(arguments)
-        return launch_workspace(arguments, env)
+        if args.install_esp_idf:
+            window = offer_micropython_setup(["--install-esp-idf", *arguments], env, None, desktop=True)
+        else:
+            from src.modules.bootstrap_micropython import offer_in_terminal
+            offer_in_terminal(arguments)
+        return launch_workspace(arguments, env, window=window)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(str(exc), file=sys.stderr)
+        if window is not None:
+            window.log(str(exc), "fail")
+            window.finish(False, "MCU Flasher could not start.")
         return 1
 
 

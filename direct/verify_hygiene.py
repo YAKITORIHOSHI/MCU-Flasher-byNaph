@@ -116,8 +116,8 @@ class HygieneChecks(unittest.TestCase):
         target = (self.project / ".agents/skills/mcu-sketch-target/SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn(str(self.project.resolve()), workflow)
         self.assertNotIn(str(self.project.resolve()), target)
-        self.assertIn("Board, port and speeds change while the app runs", workflow)
-        self.assertIn("No board, port, baud rate, upload speed, platform, or FQBN is embedded", target)
+        self.assertIn("Report saved values as saved state", workflow)
+        self.assertIn("A family name alone is insufficient", target)
         if sys.platform == "win32":
             for name in ("AGENTS.md", ".opencodeignore", ".opencode", ".agents"):
                 self.assertTrue(self.attributes(self.project / name) & 0x02, name)

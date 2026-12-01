@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
 import os
 from pathlib import Path
 import sys
@@ -19,11 +19,11 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QSize, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QImage, QTextCursor, QWheelEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, QSize, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QImage, QPainter, QTextCursor, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QTabWidget, QTreeWidget,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QPushButton, QTabWidget, QTreeWidget,
 )
 from shiboken6 import isValid
 
@@ -32,20 +32,24 @@ from main.core import board_catalog, config, file_utils
 from main.core.theme import Theme
 from main.qt.main_window import MCUMainWindow
 from main.qt.signals import signals
-from main.qt.sketch_tools.boards import board_choice, reference_choice, reference_header
+from main.qt.sketch_tools.boards import board_choice, reference_header
 from main.qt.sketch_tools.browser import register_preview_scheme
 from main.qt.sketch_tools.panel import _SketchReader
 from main.qt.sketch_tools.parts import sketch_diagram
 from main.qt.sketch_tools.public_catalog import read_public_catalog
-from main.qt.sketch_tools.serial_links import find_links
+from main.qt.sketch_tools.serial_links import find_links, parse_address
 from main.qt.sketch_tools.source import extract_pages
+from main.qt.sketch_tools.wiring_art import paint_component
 from main.qt.sketch_tools.wiring_dialogs import GroundSocketsDialog, open_schematic_guide, open_wiring_notice
+from main.qt.sketch_tools.wiring_model import analyze_project_gpio
+from main.qt.sketch_tools.wiring_scene import WiringScene
 from src.modules.application_sources import is_application_source
 from src.modules.sketch_tool_assets import ASSET_FILES
 
 
 UNO = {"platform": "atmelavr", "board": "uno", "framework": "arduino", "frameworks": ["arduino"], "pio_resolved": True}
 S3 = {"platform": "espressif32", "board": "esp32-s3-devkitc-1", "framework": "arduino", "frameworks": ["arduino"]}
+S3_FQBN = {"backend": "arduino-cli", "arduino_fqbn": "esp32:esp32:esp32s3"}
 ESP32 = {"platform": "espressif32", "board": "esp32dev", "framework": "arduino"}
 ESP32_LED = (
     "#define LED_PIN 21 //<start-%LED%OUTPUT%RESISTOR#1000%-end>\n"
@@ -127,7 +131,7 @@ class SourceChecks(OwnedSketch):
         diagram = sketch_diagram(analysis.references, generic)
         board = diagram["parts"][0]
         self.assertEqual(board["type"], "esp32-board")
-        self.assertEqual(board["caption"], "Logical GPIO layout")
+        self.assertTrue(board["logical"])
         pin = diagram["connections"][0][0].split(":")[1]
         self.assertEqual(board["pinLabels"][pin], "GPIO 21")
         self.assertEqual(diagram["grounds"][0]["source"], "mcu:GND")
@@ -138,13 +142,14 @@ class SourceChecks(OwnedSketch):
             self.assertEqual(board_choice("ESP32 Dev Module", info).target, generic.target)
 
         for model, count, row, left_ground, right_ground in (
-            ("esp32-devkitc-v4", 38, 6, 14, 7),
-            ("esp32-c6-devkitc-1", 32, 7, 15, 12),
+            (replace(generic, pin_count=38), 38, 6, 14, 7),
+            (replace(board_choice("ESP32S3 Dev Module", S3_FQBN), pin_count=44), 44, 18, 22, 21),
+            (board_choice("ESP32-C6", {"platform": "espressif32", "board": "esp32-c6-devkitc-1"}),
+             32, 7, 15, 12),
         ):
-            with self.subTest(model=model):
-                choice = reference_choice(("espressif32", model))
-                self.assertIsNotNone(choice)
-                diagram = sketch_diagram(analysis.references, choice)
+            with self.subTest(model=model.label):
+                self.assertIsNotNone(model.pinout)
+                diagram = sketch_diagram(analysis.references, model)
                 board, led = diagram["parts"]
                 self.assertEqual(board["type"], "esp32-board")
                 self.assertEqual(len(board["pins"]), count)
@@ -152,8 +157,24 @@ class SourceChecks(OwnedSketch):
                 self.assertEqual(diagram["connections"], [[f"mcu:{right[row - 1]}", f"{led['id']}:A"]])
                 self.assertEqual(board["pinNumbers"][right[row - 1]], 21)
                 self.assertEqual(diagram["grounds"][0]["source"], f"mcu:gnd-left-{left_ground}")
-                rerouted = sketch_diagram(analysis.references, choice, {led["id"]: f"gnd-right-{right_ground}"})
+                rerouted = sketch_diagram(analysis.references, model, {led["id"]: f"gnd-right-{right_ground}"})
                 self.assertEqual(rerouted["grounds"][0]["source"], f"mcu:gnd-right-{right_ground}")
+        for model, count in ((generic, 32), (board_choice("ESP32-S3", S3), 36)):
+            model = replace(model, pin_count=count)
+            self.assertIsNone(model.pinout)
+            drawing = sketch_diagram(analysis.references, model)
+            self.assertEqual(drawing["parts"][0]["headerCount"], count)
+            self.assertTrue(drawing["parts"][0]["logical"])
+            self.assertEqual(drawing["grounds"][0]["source"], "mcu:GND")
+
+            snapshot = "\n".join(f"#define SIGNAL_{pin} {pin} //<start-%LED%OUTPUT%-end>" for pin in range(22))
+            _, pins, _ = _SketchReader().read(self.project, {str(self.main_source): snapshot}, "")
+            populated = sketch_diagram(pins.references, model)
+            scene = WiringScene(populated)
+            self.assertEqual(len(populated["connections"]), 22)
+            self.assertEqual(len(scene.board.pads), 23)
+            self.assertEqual(sum(pad.side == "right" for pad in scene.board.pads.values()), count // 2)
+            self.assertEqual(scene.board.pads["GND"].side, "right")
 
     def test_literals_and_wiring_follow_current_sketch_source_and_unsaved_text(self):
         (self.project / "example.txt").write_text('PAGE = """<button>Text preview</button>"""', encoding="utf-8")
@@ -166,10 +187,10 @@ class SourceChecks(OwnedSketch):
         self.assertEqual(notice, "")
         self.assertIn("Hello", self.main_source.read_text(encoding="utf-8"))
         diagram = sketch_diagram(analysis.references, board_choice("Uno", UNO))
-        self.assertEqual(diagram["parts"][0]["type"], "wokwi-arduino-uno")
+        self.assertEqual(diagram["parts"][0]["type"], "uno-board")
         self.assertEqual(len(diagram["connections"]), 2)
         self.assertEqual(list(diagram["series"].values()), [1000.0])
-        self.assertEqual({item["type"] for item in diagram["parts"][1:]}, {"chip-terminal-block"})
+        self.assertEqual({item["type"] for item in diagram["parts"][1:]}, {"LED", "BUZZER"})
         self.assertEqual(len(diagram["grounds"][0]["sinks"]), 2)
         reroute = {diagram["parts"][1]["id"]: "GND.2"}
         self.assertEqual(len(sketch_diagram(analysis.references, board_choice("Uno", UNO), reroute)["grounds"]), 2)
@@ -225,12 +246,66 @@ class SourceChecks(OwnedSketch):
     def test_link_recognition_preserves_serial_text_and_requires_http(self):
         content = "📡 192.168.42.1/control, https://espressif.com/. www.arduino.cc. board.local:8080"
         links = list(find_links(content))
-        self.assertEqual([link.opens_viewer for link in links], [True, False, False, True])
+        self.assertEqual([link.opens_viewer for link in links], [True, False, False, False])
         self.assertEqual(content[links[0].start:links[0].end], "192.168.42.1/control")
         self.assertEqual(list(find_links("file:///tmp/board.html https://user@board.local ftp://x.com 3.14")), [])
         self.assertEqual(list(find_links("http://127.0.0.1:1234/")), [])
-        self.assertTrue(list(find_links("http://127.0.0.1:1234/", ("http", "127.0.0.1", 1234)))[0].opens_viewer)
+        for url in ("192.168.4.1:8080/control", "172.16.0.2", "10.0.0.1", "[fdca::1]:8080", "[::ffff:10.0.0.1]"):
+            self.assertTrue(parse_address(url).device_ip, url)
+        for url in ("127.0.0.1:1234", "8.8.8.8", "arduino.cc", "board.local", "[fe80::1]"):
+            self.assertFalse(parse_address(url).device_ip, url)
+        self.assertIsNone(parse_address("255.255.255.255"))
         self.assertEqual(extract_pages('const char* H = "<b>" "HTML</b>";', "sketch.ino")[0].markup, "<b>HTML</b>")
+
+    def test_requested_component_art_is_present_and_distinct(self):
+        kinds = (
+            "RESISTOR", "DIODE", "SCHOTTKY_DIODE", "ZENER_DIODE", "BIDIRECTIONAL_TVS_DIODE", "PHOTODIODE",
+            "LASER_DIODE", "CERAMIC_CAPACITOR", "ELECTROLYTIC_CAPACITOR", "FILM_CAPACITOR",
+            "DHT11", "DHT22", "HC_SR04", "SOUND_SENSOR", "SOIL_MOISTURE", "WATER_SENSOR",
+            "DIP_SWITCH", "PUSH_BUTTON", "JOYSTICK", "LCD_I2C", "FUSE", "TRANSISTOR", "RELAY",
+            "RFID_READER", "POTENTIOMETER", "TWO_WAY_SWITCH", "INDUCTOR", "LED",
+        )
+        self.main_source.write_text("".join(f"#define PART_{i} {i} //<start-%{kind}%OUTPUT%-end>\n"
+                                           for i, kind in enumerate(kinds)), encoding="utf-8")
+        _, analysis, _ = _SketchReader().read(self.project, {}, str(self.main_source))
+        diagram = sketch_diagram(analysis.references, None)
+        self.assertEqual({part["type"] for part in diagram["parts"][1:]}, set(kinds))
+        images = set()
+        for part in diagram["parts"][1:]:
+            image = QImage(72, 44, QImage.Format.Format_RGB32)
+            image.fill(0xffeeeeee)
+            with QPainter(image) as painter:
+                paint_component(painter, QRectF(0, 0, 72, 44), part["type"], part["style"])
+            pixels = bytes(image.constBits())
+            self.assertNotIn(pixels, images, part["type"])
+            images.add(pixels)
+
+    def test_dense_schematic_routes_keep_wires_and_art_separate(self):
+        self.main_source.write_text("".join(
+            f"#define SIGNAL_{i} {i % 20} //<start-%LED%OUTPUT%RESISTOR#330%-end>\n" for i in range(36)
+        ), encoding="utf-8")
+        _, analysis, _ = _SketchReader().read(self.project, {}, str(self.main_source))
+        uno = board_choice("Arduino Uno R3", UNO)
+        parts = sketch_diagram(analysis.references, uno)["parts"][1:]
+        assigned = {part["id"]: f"GND.{i % 3 + 1}" for i, part in enumerate(parts)}
+        scene = WiringScene(sketch_diagram(analysis.references, uno, assigned))
+        self.assertEqual(len(scene.resistors), 36)
+        self.assertFalse(scene.bridges.isEmpty())
+        tracks = {}
+        for wire in scene.segments:
+            axis = int(wire.start[0] != wire.end[0])
+            fixed = wire.start[axis]
+            start, end = sorted((wire.start[1 - axis], wire.end[1 - axis]))
+            for low, high, net in tracks.get((axis, fixed), ()):
+                if net != wire.net:
+                    self.assertLessEqual(min(high, end), max(low, start), (wire, net))
+            tracks.setdefault((axis, fixed), []).append((start, end, wire.net))
+            for part in scene.parts:
+                inside = part.rect.adjusted(11, 11, -11, -11)
+                cross_start, cross_end = (inside.left(), inside.right()) if axis else (inside.top(), inside.bottom())
+                inner_low, inner_high = (inside.top(), inside.bottom()) if axis else (inside.left(), inside.right())
+                if inner_low < fixed < inner_high:
+                    self.assertLessEqual(min(cross_end, end), max(cross_start, start), (wire, part.data["label"]))
 
 
 class _SketchBackend(PreviewBackend):
@@ -239,6 +314,7 @@ class _SketchBackend(PreviewBackend):
         self.sketch_dir_path = root
         self.active_file_path = str(source)
         self.current_board = "Arduino Uno R3"
+        self.is_ghost_sketch = False
 
     def get_project_files(self):
         return [{"name": Path(self.active_file_path).name, "path": self.active_file_path,
@@ -274,6 +350,7 @@ class WorkspaceChecks(OwnedSketch):
         signals.board_selected.emit({"board_name": self.backend.current_board})
 
     def _close_window(self):
+        self.backend.is_ghost_sketch = False
         self.backend.modified_files.clear()
         with patch("main.qt.main_window._project_root", self.root):
             self.window.close()
@@ -322,7 +399,7 @@ class WorkspaceChecks(OwnedSketch):
                     self.assertFalse(self.panel.isVisible())
                 else:
                     opened.assert_not_called()
-        until(self.panel.isVisible, "A device link should open HTML Preview after the sketch is checked")
+        until(self.panel.isVisible, "A device link should open View")
         self.assertEqual(self.window._controls_bar.btn_ai.text(), "Hide Workbench")
         self.assertEqual(self.panel.viewer.address.text(), "http://192.168.4.1/control")
         self.assertIs(self.panel.currentWidget(), self.panel.viewer)
@@ -332,14 +409,19 @@ class WorkspaceChecks(OwnedSketch):
         self.assertEqual(self.panel.tabBar().accessibleName(), "Workbench")
         until(lambda: self.panel.isTabEnabled(2), "GPIO tab never enabled")
         viewer = self.panel.viewer
-        self._check_narrow_controls(viewer, viewer.preview_button, viewer.live_button, viewer.address,
-                                    viewer.page_picker, viewer._reload_button)
+        self.assertTrue(viewer.view_button.isChecked())
+        self.assertIsNone(viewer.live, "Picking a serial address must wait for the user to open it")
+        self._check_narrow_controls(viewer, viewer.preview_button, viewer.view_button, viewer.address,
+                                    viewer.open_button)
+        viewer.preview_button.click()
+        self.assertFalse(viewer.address.isVisible())
+        self._check_narrow_controls(viewer, viewer.page_picker, viewer._reload_button)
         self.window._editor_panel.bridge.snapshot_buffer(str(self.main_source), "void setup() {}")
         until(lambda: not self.panel.isTabEnabled(2), "Removing the pin configuration kept Schematic active")
         bar = self.panel.tabBar()
         QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(2).center())
-        prompt = next(dialog for dialog in self.window.findChildren(QDialog) if dialog.isVisible())
-        self.assertEqual(prompt.windowTitle(), "No GPIO configured")
+        prompt = until(lambda: self.panel._tool_notice, "Schematic did not ask for a wiring comment")
+        self.assertEqual(prompt.windowTitle(), "No wiring comment found")
         self._check_fixed_dialog(prompt)
         prompt.close()
         self.panel.setCurrentWidget(self.assistant)
@@ -348,32 +430,69 @@ class WorkspaceChecks(OwnedSketch):
         self.assertFalse(self.panel.isTabEnabled(1))
         self.assistant.ensure_started.assert_called_once()
 
-    def test_html_preview_prompts_and_tracks_unsaved_html(self):
+    def test_html_preview_requires_markup_from_the_current_sketch(self):
         self.main_source.write_text(PINS, encoding="utf-8")
-        self.window.toggle_ai_panel(True)
-        self.assertFalse(self.panel.isTabEnabled(1))
+        viewer = self.panel.viewer
         bar = self.panel.tabBar()
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(1).center())
-        prompt = until(lambda: next((dialog for dialog in self.window.findChildren(QDialog) if dialog.isVisible()), None),
-                       "Clicking HTML Preview should explain the missing HTML")
-        self.assertEqual(prompt.windowTitle(), "No HTML found")
-        self._check_fixed_dialog(prompt)
-        self.assertEqual(prompt.findChild(QDialogButtonBox).standardButtons(), QDialogButtonBox.StandardButton.Ok)
-        self.assertEqual(len(prompt.findChild(QDialogButtonBox).buttons()), 1)
+        self.assertFalse(self.panel.isTabEnabled(1))
+        with patch("main.qt.sketch_tools.viewer.BrowserSurface") as start_browser:
+            self.window.toggle_ai_panel(True)
+            until(lambda: self.panel._applied == self.panel._revision, "The empty sketch was not scanned")
+            QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(1).center())
+            self.assertIs(self.panel.currentWidget(), self.assistant)
+            self.assertIsNone(self.panel._tool_notice)
+            QTest.keyClick(bar, Qt.Key.Key_Right)
+            self.assertIs(self.panel.currentWidget(), self.panel.wiring)
+        start_browser.assert_not_called()
+        self.assertFalse(self.panel.isTabEnabled(1))
+        self.assertIn("No HTML", self.panel.tabToolTip(1))
         self.assertTrue(self.panel.isTabEnabled(2))
-        prompt.close()
         bridge = self.window._editor_panel.bridge
         bridge.snapshot_buffer(str(self.main_source), SOURCE)
-        until(lambda: self.panel.isTabEnabled(1), "Unsaved HTML should enable the tab")
-        self.panel.setCurrentWidget(self.panel.viewer)
-        until(lambda: self.panel.viewer.preview is not None, "Unsaved HTML did not render")
+        until(lambda: self.panel.isTabEnabled(1), "Unsaved HTML did not enable the tab")
+        self.assertIsNone(viewer.preview)
+        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(1).center())
+        until(lambda: viewer.preview is not None, "Unsaved HTML did not render")
         self.window.toggle_ai_panel(False)
         bridge.snapshot_buffer(str(self.main_source), PINS)
         self.window.toggle_ai_panel(True)
-        self.assertIsNone(self.panel.viewer.preview, "Reopening the sidebar must wait for the current sketch")
-        until(lambda: not self.panel.isTabEnabled(1), "Removing the HTML should disable the tab")
+        self.assertIsNone(viewer.preview, "Reopening the sidebar must wait for the current sketch")
+        until(lambda: not self.panel.isTabEnabled(1), "Removing the last HTML should disable the tab")
         self.assertIs(self.panel.currentWidget(), self.panel.wiring)
-        self.assertIsNone(self.panel.viewer.preview)
+        self.assertIsNone(viewer.preview)
+
+    def test_switch_to_a_sketch_without_html_drops_the_previous_preview(self):
+        self.window.toggle_ai_panel(True)
+        until(lambda: self.panel.isTabEnabled(1), "The original sketch did not enable HTML Preview")
+        self.panel.setCurrentWidget(self.panel.viewer)
+        preview = until(lambda: self.panel.viewer.preview, "The original preview did not open")
+
+        project = self.root / "PythonSketch"
+        project.mkdir()
+        source = project / "main.py"
+        source.write_text("import micropython\n", encoding="utf-8")
+        self.backend.sketch_dir_path = project
+        self.backend.active_file_path = str(source)
+        self.backend.is_micropython = True
+        self.backend.current_board = "ESP32 Dev Module"
+        self.panel.project_changed({"path": str(project)})
+        self.assertFalse(self.panel.isTabEnabled(1))
+        self.assertIsNot(self.panel.currentWidget(), self.panel.viewer)
+        until(lambda: not isValid(preview), "The preview for the old project was retained")
+        until(lambda: self.panel._applied == self.panel._revision, "The Python sketch was not scanned")
+        self.assertFalse(self.panel.isTabEnabled(1))
+        bar = self.panel.tabBar()
+        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(2).center())
+        notice = self.panel._tool_notice
+        self.assertIn("# wiring comment", notice.findChild(QLabel).text())
+        buttons = notice.findChild(QDialogButtonBox)
+        next(button for button in buttons.buttons() if button.text() == "Pin comments").click()
+        guide = until(lambda: self.window.findChild(QDialog, "wiring-guide-dialog"),
+                      "The GPIO notice did not open the MicroPython guide")
+        self.assertIn("MicroPython", guide.windowTitle())
+        self.assertEqual(guide.findChild(QTabWidget).currentIndex(), 1)
+        capture(guide, "schematic-micropython-pin-comments")
+        guide.close()
 
     def test_both_tabs_follow_all_files_in_a_split_sketch(self):
         header = self.project / "Header.h"
@@ -383,7 +502,7 @@ class WorkspaceChecks(OwnedSketch):
         header.write_text(header_source, encoding="utf-8")
         function.write_text(SPLIT_CPP, encoding="utf-8")
         self.window.toggle_ai_panel(True)
-        until(lambda: self.panel.isTabEnabled(1) and self.panel.isTabEnabled(2),
+        until(lambda: self.panel._applied == self.panel._revision and self.panel.isTabEnabled(2),
               "Both Workbench tabs should find their code in the split sketch")
         viewer, wiring = self.panel.viewer, self.panel.wiring
         self.panel.setCurrentWidget(viewer)
@@ -393,7 +512,7 @@ class WorkspaceChecks(OwnedSketch):
         self.assertIsNone(wiring._drawing_data, "An inactive schematic must not build a diagram")
         self.panel.setCurrentWidget(wiring)
         self.assertEqual(wiring._drawing_data["connections"][0][0], "mcu:13")
-        first_surface = wiring.surface
+        self.assertIsNotNone(wiring.canvas.viewport.scene)
         reference = next(
             item for index in range(wiring.references.topLevelItemCount())
             if "pinMode" in (item := wiring.references.topLevelItem(index)).text(0)
@@ -404,8 +523,7 @@ class WorkspaceChecks(OwnedSketch):
             go_to.assert_called_once_with(str(function), 4)
 
         self.panel.setCurrentWidget(viewer)
-        self.assertIsNone(wiring.surface, "An inactive schematic must release its renderer")
-        until(lambda: not isValid(first_surface), "The inactive renderer is still alive")
+        self.assertIsNone(wiring.canvas.viewport.scene, "An inactive schematic must release its drawing")
         editor.bridge.set_active_file(str(header))
         until(lambda: self.panel._applied == self.panel._revision, "The active source change never settled")
         self.assertEqual(viewer.page_picker.currentText(), "DASHBOARD · Function.cpp")
@@ -420,8 +538,9 @@ class WorkspaceChecks(OwnedSketch):
 
         editor.bridge.snapshot_buffer(str(function), 'void configurePins() {}\n')
         editor.bridge.snapshot_buffer(str(header), "void configurePins();\n")
-        until(lambda: not self.panel.isTabEnabled(1) and not self.panel.isTabEnabled(2),
-              "Removing the last HTML and pin configuration should disable both tabs")
+        until(lambda: not self.panel.isTabEnabled(2), "Removing all GPIO configuration should disable Schematic")
+        self.assertIsNone(viewer.preview)
+        self.assertFalse(self.panel.isTabEnabled(1))
 
     def test_preview_reload_reads_before_navigating(self):
         self.window.toggle_ai_panel(True)
@@ -447,7 +566,7 @@ class WorkspaceChecks(OwnedSketch):
         self.assertFalse(self.panel.isTabEnabled(2))
         self.assertEqual(self.panel.tabToolTip(2), "No board selected")
         self.assertIsNone(wiring._drawing_data)
-        self.assertIsNone(wiring.surface)
+        self.assertIsNone(wiring.canvas.viewport.scene)
         bar = self.panel.tabBar()
         QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(2).center())
         notice = self.panel._tool_notice
@@ -457,8 +576,6 @@ class WorkspaceChecks(OwnedSketch):
         instructions = notice.findChild(QLabel)
         self.assertIn("In Controls, click the Board field", instructions.text())
         self.assertIn("Select Board", instructions.text())
-        self.assertIn("pinMode()", instructions.text())
-        self.assertIn("Open Workbench and select Schematic", instructions.text())
         self.assertGreaterEqual(instructions.height(), instructions.heightForWidth(instructions.width()))
         capture(notice, "schematic-board-instructions")
         buttons = notice.findChild(QDialogButtonBox)
@@ -469,47 +586,53 @@ class WorkspaceChecks(OwnedSketch):
         self._check_fixed_dialog(guide)
         self.assertEqual(guide.findChild(QTabWidget).currentIndex(), 0)
         self.assertFalse(self.panel.isTabEnabled(2))
-        self.assertIsNone(wiring.surface)
+        self.assertIsNone(wiring.canvas.viewport.scene)
         guide.close()
 
         select_board("ESP32-S3")
+        until(lambda: self.panel.isTabEnabled(2), "A selected board and wiring comment should enable Schematic")
         self.assertTrue(self.panel.isTabEnabled(2))
-        self.assertIsNone(wiring.surface)
+        self.assertIsNone(wiring.canvas.viewport.scene)
         self.panel.setCurrentWidget(wiring)
-        surface = until(lambda: wiring.surface, "The selected board should allow the schematic to open")
-        alternate = until(lambda: wiring.board_picker.findText("Arduino Uno R3") + 1,
-                          "The diagram's board overrides never became available") - 1
-        wiring.board_picker.setCurrentIndex(alternate)
-        self.assertEqual(wiring.board.target, ("atmelavr", "uno"))
+        self.assertIsNotNone(wiring.canvas.viewport.scene)
+        self.assertEqual(wiring.board.target, ("espressif32", "esp32-s3-devkitc-1"))
         select_board("")
         self.assertIs(self.panel.currentWidget(), self.panel.viewer)
         self.assertFalse(self.panel.isTabEnabled(2))
         self.assertFalse(wiring.active)
         self.assertFalse(wiring.save_button.isEnabled())
         self.assertIsNone(wiring._drawing_data)
-        self.assertIsNone(wiring.surface)
+        self.assertIsNone(wiring.canvas.viewport.scene)
         self.panel.setCurrentWidget(wiring)
         self.assertIs(self.panel.currentWidget(), self.panel.viewer)
-        until(lambda: not isValid(surface), "The schematic renderer should close when its board is cleared")
 
         select_board("Arduino Uno R3")
         self.assertTrue(self.panel.isTabEnabled(2))
         self.panel.setCurrentWidget(wiring)
-        self.assertIsNotNone(wiring.surface)
+        self.assertIsNotNone(wiring.canvas.viewport.scene)
 
     def _open_schematic(self):
         self.window.toggle_ai_panel(True)
         self.window._h_splitter.setSizes([570, 485])
         until(lambda: self.panel.isTabEnabled(2), "Sketch pins were not recognized")
-        self.panel.setCurrentWidget(self.panel.wiring)
         wiring = self.panel.wiring
-        until(lambda: wiring.surface is not None, "The schematic surface never opened")
-        surface = wiring.surface
-        until(lambda: javascript(surface, "typeof exportWiringPng === 'function'"), "The wiring renderer did not finish")
-        return wiring, surface
+        with patch("main.qt.sketch_tools.viewer.BrowserSurface", side_effect=AssertionError("Schematic started WebEngine")):
+            self.panel.setCurrentWidget(wiring)
+            until(lambda: wiring.canvas.viewport.scene, "The native diagram did not open")
+        return wiring, wiring.canvas.viewport
+
+    def _hover_wire(self, viewport, wire, label):
+        midpoint = (QPointF(*wire.start) + QPointF(*wire.end)) / 2
+        QTest.mouseMove(viewport, QPoint(2, 2))
+        QTest.mouseMove(viewport, viewport.view_transform().map(midpoint).toPoint())
+        card = viewport.findChild(QLabel, "schematic-wire-card")
+        until(lambda: card.isVisible() and card.text() == label, f"Hover card did not show {label}")
+        self.assertTrue(viewport.rect().contains(card.geometry()))
+        self.assertTrue(card.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        return card
 
     def test_per_device_ground_wire_hover_crossings_and_control_wheel(self):
-        wiring, surface = self._open_schematic()
+        wiring, viewport = self._open_schematic()
         led = next(part for part in wiring._drawing_data["parts"] if part["label"] == "LED")
         wiring.ground_button.click()
         dialog = wiring.findChild(GroundSocketsDialog)
@@ -517,85 +640,54 @@ class WorkspaceChecks(OwnedSketch):
         picker = dialog.pickers[led["id"]]
         picker.setCurrentIndex(picker.findData("GND.2"))
         dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
-        until(lambda: javascript(surface, "document.querySelector('#viewport')?.dataset.groundSockets") == "mcu:GND.1,mcu:GND.2",
-              "The components did not get separate ground routes")
+        self.assertEqual(viewport.scene.grounds, {"mcu:GND.1", "mcu:GND.2"})
         self.assertEqual(wiring._drawing_data["grounds"][1]["sinks"], [f"{led['id']}:K"])
-        hovered = ""
-        for step in (6, 10, 14):
-            javascript(surface, f"""
-              (() => {{
-                const viewport = document.querySelector('#viewport');
-                const endpoint = {json.dumps(led['id'] + ':A')};
-                const rect = document.querySelector('[data-endpoint="' + endpoint + '"]').getBoundingClientRect();
-                const scale = new DOMMatrixReadOnly(getComputedStyle(document.querySelector('#parts')).transform).a;
-                window.pointerSampled = false;
-                viewport.dispatchEvent(new PointerEvent('pointermove', {{
-                  clientX: rect.x + rect.width / 2 - {step} * scale, clientY: rect.y + rect.height / 2,
-                  pointerType: 'mouse'
-                }}));
-                requestAnimationFrame(() => {{ window.pointerSampled = true; }});
-              }})()
-            """)
-            until(lambda: javascript(surface, "pointerSampled"), "The hover frame was never sampled")
-            hovered = javascript(surface, "document.querySelector('#wire-tooltip:not([hidden])')?.textContent ?? ''")
-            if hovered:
-                break
-        self.assertEqual(hovered, "GPIO 13")
-        self.assertEqual(javascript(surface, """
-          (() => {
-            const across = {net: 'signal', x1: 0, y1: 20, x2: 90, y2: 20};
-            const vertical = {net: 'other', x1: 30, y1: 0, x2: 30, y2: 40};
-            const junction = {net: 'signal', x1: 60, y1: 0, x2: 60, y2: 40};
-            return JSON.stringify(SchematicRoutes.crosses([across, vertical, junction]).get(across));
-          })()
-        """), '[{"x":30,"radius":6,"direction":-1}]')
-        transform = "getComputedStyle(document.querySelector('#parts')).transform"
-        control_width = "document.querySelector('#more').getBoundingClientRect().width"
-        fitted, width = javascript(surface, transform), javascript(surface, control_width)
-        receiver = surface.focusProxy() or surface
-        position = receiver.mapFrom(surface, QPoint(surface.width() // 2, surface.height() // 2))
-        wheel = QWheelEvent(QPointF(position), QPointF(receiver.mapToGlobal(position)), QPoint(), QPoint(0, -120),
+        self.assertFalse(viewport.scene.bridges.isEmpty())
+        terminal = f"{led['id']}:A"
+        wire = next(wire for wire in viewport.scene.segments if wire.target == terminal)
+        card = self._hover_wire(viewport, wire, "GPIO 13")
+        self.assertIn("GPIO 13", wiring.canvas.status.text())
+        capture(viewport, "schematic-wire-card")
+        ground = next(wire for wire in viewport.scene.segments if wire.target == f"{led['id']}:K")
+        self._hover_wire(viewport, ground, "GND")
+        fitted, width = viewport.view_transform(), wiring.canvas.more_button.width()
+        position = QPointF(viewport.width() / 2, viewport.height() / 2)
+        wheel = QWheelEvent(position, viewport.mapToGlobal(position), QPoint(), QPoint(0, 120),
                             Qt.MouseButton.NoButton, Qt.KeyboardModifier.ControlModifier,
                             Qt.ScrollPhase.NoScrollPhase, False)
-        QCoreApplication.sendEvent(receiver, wheel)
-        until(lambda: javascript(surface, "document.querySelector('#less').disabled"), "Ctrl+wheel missed the drawing")
-        self.assertNotEqual(javascript(surface, transform), fitted)
-        self.assertEqual(javascript(surface, control_width), width)
-        self.assertEqual(surface.zoomFactor(), 1.0)
+        QCoreApplication.sendEvent(viewport, wheel)
+        self.assertGreater(viewport.view_transform().m11(), fitted.m11())
+        self.assertTrue(card.isHidden())
+        self.assertEqual(wiring.canvas.more_button.width(), width)
+        wiring.canvas.fit_button.click()
+        self.assertEqual(viewport.view_transform(), fitted)
 
     def test_schematic_png_board_follow_theme_and_dialogs(self):
-        wiring, surface = self._open_schematic()
-        self.assertEqual(javascript(surface, "document.querySelector('#viewport').dataset.resistors"), "1 kΩ")
-        self.assertTrue(javascript(surface, "Boolean(document.querySelector('wokwi-arduino-uno'))"))
-        self.assertEqual(javascript(surface, "getComputedStyle(document.body).userSelect"), "none")
-        self.assertTrue(javascript(surface, "document.querySelector('#less').click(); document.querySelector('#less').disabled"))
+        wiring, viewport = self._open_schematic()
+        self.assertEqual(viewport.scene.resistors[0][2], "1 kΩ")
+        self.assertEqual(viewport.scene.board.data["type"], "uno-board")
+        wiring.canvas.less_button.click()
+        self.assertFalse(wiring.canvas.less_button.isEnabled())
         pictures = self.root / "Pictures" / "MCU Flasher Snapshots"
         with patch("main.qt.sketch_tools.wiring._snapshots_directory", return_value=pictures):
             wiring.save_button.click()
             self.panel.setCurrentWidget(self.panel.viewer)
+            self.assertIsNone(viewport.scene, "A hidden Schematic must release its drawing even during export")
             pngs = until(lambda: list(pictures.glob("*.png")), "Save diagram did not export the PNG")
-        self.assertIsNone(wiring.surface, "The export must release the hidden renderer when it finishes")
         self.assertEqual(pngs[0].read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
         self.panel.setCurrentWidget(wiring)
-        surface = wiring.surface
-        until(lambda: wiring.board_picker.count() > 1500, "Public boards did not populate")
         self.backend.current_board = "ESP32-S3"
         signals.board_selected.emit({"board_name": self.backend.current_board})
         self.assertEqual(wiring.board.target, ("espressif32", "esp32-s3-devkitc-1"))
-        self.assertEqual(wiring.board_picker.currentIndex(), 0)
-        public_row = next(index for index in range(1, wiring.board_picker.count())
-                          if wiring.board_picker.itemData(index).target == ("espressif32", "esp32-c3-devkitm-1"))
-        wiring.board_picker.setCurrentIndex(public_row)
-        self.assertTrue(wiring.board.public)
-        self.assertEqual(self.backend.current_board, "ESP32-S3")
-        wiring.board_picker.setCurrentIndex(0)
+        self.assertEqual(wiring.pin_count.currentData(), 44)
+        scene = viewport.scene
         signals.theme_changed.emit("solarized_dark")
-        until(lambda: javascript(surface, "document.documentElement.dataset.theme === 'solarized_dark' && "
-                                 "typeof exportWiringPng === 'function'"),
-              "The schematic did not follow the workspace theme")
-        self.assertTrue(javascript(surface, "!customElements.get('wokwi-arduino-uno')"))
-        QTest.qWait(100)
+        self.assertEqual(viewport.colors["mode"], "solarized_dark")
+        self.assertIs(viewport.scene, scene)
         capture(self.window, "workspace-schematic")
+        signals.theme_changed.emit("light")
+        self.assertEqual(viewport.colors["mode"], "light")
+        capture(self.window, "workspace-schematic-light")
 
         dialog = open_wiring_notice(wiring)
         self._check_fixed_dialog(dialog)
@@ -621,95 +713,209 @@ class WorkspaceChecks(OwnedSketch):
         capture(guide, "schematic-device-reference")
         guide.close()
         self._check_narrow_controls(wiring, wiring.save_button, wiring.warning_button, wiring.help_button,
-                                    wiring.board_picker, wiring.ground_button, wiring.beta_tag)
+                                    wiring.pin_count, wiring.ground_button, wiring.beta_tag)
 
     def test_esp32_wires_reach_the_sockets_on_each_rendered_pcb(self):
         self.main_source.write_text(ESP32_LED, encoding="utf-8")
         self.backend.current_board = "ESP32 Dev Module"
         signals.board_selected.emit({"board_name": self.backend.current_board})
-        wiring, surface = self._open_schematic()
-        until(lambda: wiring.board_picker.count() > 1500, "The offline board picker did not populate")
+        wiring, viewport = self._open_schematic()
 
-        def check_pcb(layout, pad_count):
-            until(lambda: javascript(surface, f"""
-                (() => {{
-                  const board = document.querySelector('.esp32-board');
-                  return board?.dataset.layout === {json.dumps(layout)}
-                    && board.querySelectorAll('[data-board-pad]').length === {pad_count}
-                    && typeof exportWiringPng === 'function';
-                }})()
-            """), f"The {layout} ESP32 board with {pad_count} sockets did not render")
-            diagram = wiring._drawing_data
-            endpoints = [diagram["connections"][0][0], diagram["grounds"][0]["source"]]
-            self.assertTrue(javascript(surface, f"""
-                (() => {{
-                  const canvas = document.querySelector('#wires');
-                  if (canvas.previousElementSibling.id !== 'parts' || canvas.nextElementSibling.id !== 'pins')
-                    return false;
-                  return {json.dumps(endpoints)}.every(endpoint => {{
-                    const name = endpoint.split(':')[1];
-                    const pad = document.querySelector('[data-board-pad="' + name + '"]').getBoundingClientRect();
-                    const mark = document.querySelector('[data-endpoint="' + endpoint + '"][data-connected="true"]')
-                      .getBoundingClientRect();
-                    return Math.abs(pad.x + pad.width / 2 - mark.x - mark.width / 2) < .5
-                      && Math.abs(pad.y + pad.height / 2 - mark.y - mark.height / 2) < .5;
-                  }});
-                }})()
-            """))
-            self.assertEqual(javascript(surface, "document.querySelector('#viewport').dataset.wireCount"), "2")
-            self.assertEqual(javascript(surface, "document.querySelector('#viewport').dataset.resistors"), "1 kΩ")
+        def check_pcb(logical, count, rgb):
+            scene = viewport.scene
+            board = scene.board.data
+            self.assertEqual(board["logical"], logical)
+            self.assertEqual(board["headerCount"], count)
+            self.assertEqual(board["rgbLed"], rgb)
+            if not logical:
+                self.assertEqual(len(scene.board.pads), count)
+            else:
+                surface = QImage(scene.board.rect.size().toSize(), QImage.Format.Format_RGB32)
+                surface.fill(Qt.GlobalColor.black)
+                with QPainter(surface) as painter:
+                    scene.paint(painter, viewport.colors, scene.board.rect)
+                self.assertEqual(surface.pixelColor(119, 94), surface.pixelColor(14, 94),
+                                 "The GPIO pads and module must share one painted PCB")
+            endpoints = [wiring._drawing_data["connections"][0][0], wiring._drawing_data["grounds"][0]["source"]]
+            for endpoint in endpoints:
+                part, pad = scene.endpoints[endpoint]
+                self.assertIs(part, scene.board)
+                start = (part.rect.left() + pad.x, part.rect.top() + pad.y)
+                self.assertTrue(any(wire.net == endpoint and wire.start == start for wire in scene.segments))
+            self.assertEqual(scene.resistors[0][2], "1 kΩ")
+            self.assertIn("Logical GPIO" if logical else "Sketch wiring", wiring.caption.text())
 
-        check_pcb("logical", 2)
-        self.assertIn("Logical GPIO layout", wiring.caption.text())
-        self.assertTrue(javascript(surface, "document.querySelector('.esp32-board').textContent.includes('GPIO 21')"))
-        capture(self.window, "esp32-logical")
-        for model, pin_count in (("esp32-devkitc-v4", 38), ("esp32-c6-devkitc-1", 32)):
-            row = next(index for index in range(1, wiring.board_picker.count())
-                       if wiring.board_picker.itemData(index).target == ("espressif32", model))
-            self.assertIn(f"{pin_count}-pin", wiring.board_picker.itemText(row))
-            wiring.board_picker.setCurrentIndex(row)
-            check_pcb("physical", pin_count)
-            capture(self.window, f"esp32-{pin_count}-pin")
+        self.assertEqual(wiring.pin_count.count(), 2)
+        check_pcb(True, None, False)
+        capture(self.window, "esp32-logical-pcb")
+        for count in (32, 38):
+            wiring.pin_count.setCurrentIndex(wiring.pin_count.findData(count))
+            check_pcb(count == 32, count, False)
+            capture(self.window, f"esp32-{count}-pin")
         self.assertEqual(self.backend.current_board, "ESP32 Dev Module")
+        self.backend.current_board = "ESP32-S3"
+        signals.board_selected.emit({"board_name": self.backend.current_board})
+        self.assertEqual(wiring.pin_count.count(), 2)
+        for count in (36, 44):
+            wiring.pin_count.setCurrentIndex(wiring.pin_count.findData(count))
+            check_pcb(count == 36, count, True)
+            capture(self.window, f"esp32-s3-{count}-pin")
+        self.assertEqual(self.backend.current_board, "ESP32-S3")
+        for width in (135, 245, 365, 545):
+            splitter = self.window._h_splitter
+            splitter.setSizes([max(1, splitter.width() - width), width])
+            QApplication.processEvents()
+            positions = []
+            for control in (wiring.save_button, wiring.ground_button, wiring.pin_count):
+                point = control.mapTo(wiring, QPoint())
+                self.assertTrue(control.isVisible())
+                self.assertLessEqual(point.x() + control.width(), wiring.width())
+                positions.append(point)
+            self.assertEqual(len({point.y() for point in positions}), 1)
+            self.assertEqual([point.x() for point in positions], sorted(point.x() for point in positions))
 
         pictures = self.root / "Pictures" / "MCU Flasher Snapshots"
         with patch("main.qt.sketch_tools.wiring._snapshots_directory", return_value=pictures):
             wiring.save_button.click()
             pngs = until(lambda: list(pictures.glob("*.png")), "The ESP32 diagram did not export")
-        self.assertEqual(pngs[0].read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
         exported = QImage(str(pngs[0])).convertToFormat(QImage.Format.Format_RGBA8888)
-        self.assertIn(bytes.fromhex("bfae80ff"), bytes(exported.constBits()), "The PNG should include the PCB's socket rings")
+        self.assertFalse(exported.isNull())
+        self.assertIn(bytes.fromhex("bfae80ff"), bytes(exported.constBits()), "PNG should include the socket rings")
 
-    def test_device_link_requires_html_in_the_current_sketch(self):
-        self.window.toggle_ai_panel(True)
-        until(lambda: self.panel.isTabEnabled(1), "The first sketch should enable HTML Preview")
-        self.panel.setCurrentWidget(self.panel.viewer)
-        until(lambda: self.panel.viewer.preview is not None, "The first sketch did not show its HTML")
-        self.window.toggle_ai_panel(False)
-        self.assistant.ensure_started.reset_mock()
+    def test_ghost_schematic_requires_board_and_wiring_comment_in_both_languages(self):
+        from main.core import ghost_sketch
+        from main.core.sketch_project import ARDUINO, MICROPYTHON
 
-        project = self.root / "PinsOnly"
-        project.mkdir()
-        source = project / "PinsOnly.ino"
-        source.write_text(PINS, encoding="utf-8")
-        (project / "standalone.html").write_text("<button>Standalone</button>", encoding="utf-8")
-        self.backend.sketch_dir_path = project
-        self.backend.active_file_path = str(source)
-        self.panel.project_changed({"path": str(project), "active_file": str(source)})
+        sketches = (
+            (ARDUINO, "GhostSketch.ino", ESP32_LED + SOURCE.splitlines()[-1], 1),
+            (MICROPYTHON, "main.py",
+             'from machine import Pin\nLED_PIN = 21  #<start-%LED%OUTPUT%RESISTOR#1000%-end>\n'
+             'led = Pin(LED_PIN, Pin.OUT)\nPAGE = "<button>Hello</button>"\n', 2),
+        )
+        with (
+            patch.object(ghost_sketch, "_ghost_store_root", return_value=self.root / "ghost"),
+            patch.object(ghost_sketch, "ensure_project_venv"),
+        ):
+            for language, name, contents, pin_line in sketches:
+                with self.subTest(language=language):
+                    project = ghost_sketch.create_ghost_project_path(language)
+                    self.assertTrue(ghost_sketch.is_ghost_project(project))
+                    source = project / name
+                    original = source.read_text(encoding="utf-8")
+                    self.backend.sketch_dir_path = project
+                    self.backend.active_file_path = str(source)
+                    self.backend.is_ghost_sketch = True
+                    self.backend.is_micropython = language == MICROPYTHON
+                    self.backend.current_board = ""
+                    self.window._on_project_updated({"name": project.name, "path": str(project),
+                                                     "preserve_buffers": True})
+                    title = "MicroPython Ghost Sketch" if language == MICROPYTHON else "Ghost Sketch"
+                    self.assertIn(f"{title} [Unsaved]", self.window.windowTitle())
+                    self.assertEqual(self.window._primary_toolbar.lbl_sketch.text(), title)
+                    self.panel.project_changed({"path": str(project), "is_ghost": True})
+                    self.window.toggle_ai_panel(True)
+                    self.assertFalse(self.panel.isTabEnabled(1))
+                    wiring = self.panel.wiring
+                    editor = self.window._editor_panel
+                    editor.bridge.snapshot_buffer(str(source), contents)
+                    until(lambda: self.panel.isTabEnabled(1), "HTML Preview should work without a board")
+                    current = self.panel.currentWidget()
+                    self.assertFalse(self.panel.isTabEnabled(2))
+                    self.assertIsNone(wiring.canvas.viewport.scene)
+                    bar = self.panel.tabBar()
+                    QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(2).center())
+                    notice = until(lambda: self.panel._tool_notice, "Schematic did not ask for a board")
+                    self.assertIs(self.panel.currentWidget(), current)
+                    self.assertEqual(notice.windowTitle(), "No board selected")
+                    self.assertIn("Select Board", notice.findChild(QLabel).text())
+                    next(button for button in notice.findChild(QDialogButtonBox).buttons()
+                         if button.text() == "Instructions").click()
+                    guide = until(lambda: self.window.findChild(QDialog, "wiring-guide-dialog"),
+                                  "The board prompt did not open the guide")
+                    tabs = guide.findChild(QTabWidget)
+                    self.assertEqual(tabs.currentIndex(), 0)
+                    comment = "# wiring comment" if language == MICROPYTHON else "// wiring comment"
+                    self.assertTrue(any(comment in label.text() for label in tabs.currentWidget().findChildren(QLabel)))
+                    tabs.setCurrentIndex(1)
+                    picker = guide.findChild(QComboBox)
+                    copy = next(button for button in guide.findChildren(QPushButton) if button.text() == "Copy example")
+                    prefix = " # " if language == MICROPYTHON else " //"
+                    for index in range(picker.count()):
+                        picker.setCurrentIndex(index)
+                        copy.click()
+                        example = QApplication.clipboard().text()
+                        lines = example.splitlines()
+                        self.assertTrue(lines and all(f"{prefix}<start-" in line for line in lines))
+                        analysis = analyze_project_gpio({source: example})
+                        self.assertFalse(analysis.issues)
+                        self.assertEqual(len(analysis.references), len(lines))
+                        self.assertTrue(all(ref.part and ref.number is not None for ref in analysis.references))
+                    guide.close()
+                    self.backend.current_board = "ESP32 Dev Module"
+                    signals.board_selected.emit({"board_name": self.backend.current_board})
+                    self.window._h_splitter.setSizes([570, 485])
+                    until(lambda: self.panel.isTabEnabled(2), "Selecting a board did not enable the tagged sketch")
+                    self.panel.setCurrentWidget(wiring)
+                    viewport = wiring.canvas.viewport
+                    until(lambda: viewport.scene, "The unsaved Ghost Sketch has no wiring diagram")
+                    self.assertEqual(wiring.board.label, self.backend.current_board)
+                    self.assertIn("GPIO 21", wiring._drawing_data["parts"][0]["pinLabels"].values())
+                    signal = wiring._drawing_data["connections"][0][1]
+                    wire = next(wire for wire in viewport.scene.segments if wire.target == signal)
+                    self._hover_wire(viewport, wire, "GPIO 21")
+                    capture(viewport, f"schematic-{language}-wire-card")
+                    with patch.object(editor, "goto_line") as go_to:
+                        wiring.references.itemActivated.emit(wiring.references.topLevelItem(0), 0)
+                        go_to.assert_called_once_with(str(source), pin_line)
+                    self.assertTrue(self.panel.isTabEnabled(1))
+                    self.panel.setCurrentWidget(self.panel.viewer)
+                    viewer = self.panel.viewer
+                    until(lambda: viewer.preview is not None, "The unsaved Ghost Sketch has no HTML preview")
+                    self.assertFalse(viewer.address.isVisible())
+                    self.assertIn("Hello", viewer._rendered)
+                    without_tag = "\n".join(line.split(" //<start-", 1)[0].split(" #<start-", 1)[0]
+                                            for line in contents.splitlines())
+                    editor.bridge.snapshot_buffer(str(source), without_tag)
+                    QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(2).center())
+                    notice = until(lambda: self.panel._tool_notice, "Schematic did not ask for a wiring comment")
+                    self.assertEqual(notice.windowTitle(), "No wiring comment found")
+                    self.assertIs(self.panel.currentWidget(), viewer)
+                    self.assertIsNone(viewport.scene)
+                    notice.close()
+                    self.assertEqual(source.read_text(encoding="utf-8"), original)
+
+    def test_device_link_opens_view_without_sketch_html(self):
+        self.main_source.write_text(PINS, encoding="utf-8")
         with patch.object(QDesktopServices, "openUrl", return_value=True) as opened:
             self.window._route_serial_link("http://192.168.4.1/")
-            notice = until(lambda: next((dialog for dialog in self.window.findChildren(QDialog)
-                                         if dialog.isVisible() and dialog.windowTitle() == "No HTML found"), None),
-                           "A device link should report the missing HTML in the current sketch")
             opened.assert_not_called()
-        self.assertFalse(self.panel.isVisible())
-        self.assertFalse(self.panel.isTabEnabled(1))
-        self.assertTrue(self.panel.isTabEnabled(2))
-        self.assertEqual(self.panel.viewer.address.text(), "")
-        self.assertIsNone(self.panel.viewer.preview)
-        self.assertIsNone(self.panel.viewer.live)
+        viewer = self.panel.viewer
+        self.assertTrue(self.panel.isVisible())
+        self.assertIs(self.panel.currentWidget(), viewer)
+        self.assertTrue(viewer.view_button.isChecked())
+        self.assertTrue(viewer.address.isVisible())
+        self.assertEqual(viewer.address.text(), "http://192.168.4.1/")
+        self.assertIsNone(viewer.preview)
+        self.assertIsNone(viewer.live)
         self.assistant.ensure_started.assert_not_called()
-        notice.close()
+        until(lambda: self.panel._applied == self.panel._revision, "The source scan did not settle")
+        self.assertFalse(self.panel.isTabEnabled(1))
+        self.assertFalse(viewer.preview_button.isEnabled())
+        viewer.preview_button.click()
+        self.assertTrue(viewer.view_button.isChecked())
+        self.assertTrue(viewer.address.isVisible())
+        self.assertEqual(viewer.address.text(), "http://192.168.4.1/")
+        with patch.object(QDesktopServices, "openUrl", return_value=True) as opened:
+            for text in ("arduino.cc", "http://board.local:8080", "http://127.0.0.1:8080"):
+                viewer.address.setText(text)
+                QTest.keyClick(viewer.address, Qt.Key.Key_Return)
+                self.assertEqual(opened.call_args.args[0], QUrl(parse_address(text).url))
+                self.assertIsNone(viewer.live)
+            self.assertEqual(opened.call_count, 3)
+            viewer.address.setText("http://999.168.0.1")
+            viewer.open_button.click()
+            self.assertEqual(opened.call_count, 3)
+            self.assertEqual(viewer.status.text(), "Invalid address")
 
     def test_preview_is_local_and_live_only_contacts_the_selected_origin(self):
         hits = []
@@ -745,9 +951,8 @@ class WorkspaceChecks(OwnedSketch):
                   f'fetch(\'{address}preview\').catch(()=>parent.postMessage(\'blocked\',\'*\'))">Preview</button>')
         self.window._editor_panel.bridge.snapshot_buffer(
             str(self.main_source), f'const char* PAGE = R"HTML({markup})HTML";')
-        self.panel.viewer.address.setText(address)
         self.window.toggle_ai_panel(True)
-        until(lambda: self.panel.isTabEnabled(1), "The sketch did not enable HTML Preview")
+        until(lambda: self.panel.isTabEnabled(1), "The unsaved HTML did not enable the tab")
         self.panel.setCurrentWidget(self.panel.viewer)
         viewer = self.panel.viewer
         until(lambda: viewer.preview is not None, "The unsaved HTML did not get a preview")
@@ -761,7 +966,15 @@ class WorkspaceChecks(OwnedSketch):
         self.assertEqual(hits, [])
         capture(self.window, "workspace-preview")
 
-        viewer.live_button.click()
+        viewer.view_button.click()
+        self.assertFalse(isValid(preview) and preview.isVisible())
+        self.assertIsNone(viewer.live)
+        viewer.address.setText(address)
+        # Promote just the owned loopback server to a device for the transport
+        # fixture. The routing checks exercise the production IP rule separately.
+        with patch("main.qt.sketch_tools.viewer.parse_address",
+                   return_value=replace(parse_address(address), device_ip=True)):
+            viewer.open_button.click()
         until(lambda: viewer.live is not None and viewer.status.text() == "Device controls enabled",
               "The live viewer did not open the loopback MCU")
         live = viewer.live
@@ -770,7 +983,14 @@ class WorkspaceChecks(OwnedSketch):
         until(lambda: javascript(live, "document.querySelector('#toggle').textContent === 'LOW'"), "Live state did not update")
         self.assertFalse(live.gate.permits(QUrl(f"http://localhost:{server.server_port}/"), navigation=True, main=True))
         self.window._editor_panel.bridge.snapshot_buffer(str(self.main_source), PINS)
-        until(lambda: not self.panel.isTabEnabled(1), "Removing the sketch HTML should close Live")
+        until(lambda: self.panel._applied == self.panel._revision, "The new source snapshot did not settle")
+        self.assertFalse(self.panel.isTabEnabled(1))
+        self.assertFalse(viewer.preview_button.isEnabled())
+        self.assertIs(self.panel.currentWidget(), viewer)
+        self.assertIs(viewer.live, live, "View should stay independent of the sketch HTML")
+        viewer.preview_button.click()
+        self.assertIs(viewer.live, live)
+        self.panel.setCurrentWidget(self.assistant)
         self.assertIsNone(viewer.live)
         self.assertIsNone(viewer.preview)
         until(lambda: not isValid(live), "The retired Live page was retained")

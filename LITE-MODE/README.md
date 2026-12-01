@@ -11,14 +11,15 @@ Bootstrap/release inventory code includes Lite and future public source files au
 ## Open Lite
 
 - **Ubuntu:** open **MCU Flasher Lite** from All Apps (added by the installed
-  MCU Flasher), double-click the executable `UBUNTU`, or run `./LITE-MODE/run.sh`.
+  MCU Flasher), double-click `UBUNTU` on x64 or `UBUNTU_ARM64` on ARM64, or run
+  `./LITE-MODE/run.sh`.
 - **Windows:** double-click `WINDOWS.exe`. `WINDOWS.cmd` is the build-and-launch
   fallback when the executable has not been built.
 
 Keep `LITE-MODE` inside the main project's folder, beside `main/` and `src/`.
 The launchers find their tools relative to themselves, so the complete project
-can be moved. This checkout supplies Ubuntu x64 and Windows x64 executables.
-Ubuntu ARM64 requires a native build, which produces `UBUNTU_ARM64`.
+can be moved. This checkout supplies Ubuntu x64, Ubuntu ARM64 and Windows x64
+executables.
 
 The first launch goes through the main application's Bootstrap for the runtime
 and the board list, in its setup window, then opens Lite. Lite prefers that prepared private
@@ -45,8 +46,9 @@ native executables.
 
 1. **Open sketch** appears when Lite starts without a sketch path. It offers your
    last sketch, so Enter reopens it. Use **Browse** to pick a folder, or enter a
-   folder or source-file path. Choose **Open sketch** to confirm. A sketch folder contains a saved `.ino`, `.cpp` or `.c` file at its
-   root. You can also drop a folder or source file into the workspace.
+   folder or source-file path. Choose **Open sketch** to confirm. Open an Arduino
+   folder with a saved `.ino`, `.cpp` or `.c` file, or a MicroPython folder
+   with `main.py` at its root. You can also drop a folder or source file into the workspace.
    Save in your usual editor. Lite refreshes the open sketch's root sources
    and file list in the background while idle. **Recent sketches** and
    the Open sketch dialog retain your 10 most recently opened folders. Like the
@@ -67,7 +69,7 @@ native executables.
    Lite reopens with the board it was left with; another sketch's window starts
    without one, and no port is ever chosen automatically. Both histories persist
    in Lite's private settings.
-3. **Compile and Upload prepare their tools automatically.** Main and Lite use
+3. **Arduino Compile and Upload prepare their tools automatically.** Main and Lite use
    one native package store, so prepared tools are used directly. Only missing
    requirements are downloaded once. The check
    includes optional uploaders such as `tool-avrdude`, as well as the selected
@@ -83,7 +85,7 @@ native executables.
    the find field before closing Resources. **Resources > Find more** searches the
    PlatformIO registry and installs the displayed version into the shared store.
 4. **Compile**, **Upload** and **Clean** call the existing backend actions.
-   Compile is enabled only with a sketch and configured board/framework. Upload
+   Arduino Compile requires a sketch and configured board/framework. Upload
    additionally requires a selected, currently connected serial port. The worker
    checks readiness again before preparing tools and before dispatching.
    Lite reads saved source bytes again after tool preparation, before Compile
@@ -102,6 +104,19 @@ native executables.
    speed, Connect/Disconnect, sending and CR/LF controls. Selecting a
    port does not open it; Connect uses the main app's passive serial connection.
    Baud changes request no reset. Upload retains the backend's monitor handoff.
+
+### MicroPython
+
+Open a saved MicroPython sketch with a root `main.py`. **Compile** checks its
+Python files with mpy-cross and works without a board. **Upload** sends the files
+over the 115200-baud REPL to a selected ESP32-family board already running
+MicroPython. Lite prepares the sketch tools on the first action in its private
+copy of the project.
+
+For firmware, choose **Resources → MicroPython → Install ESP-IDF**. Lite uses
+the main application's prepared SDK when available. With an ESP32 Dev Module
+or ESP32-S3-DevKitC-1 selected, open that same page to build firmware or confirm
+flashing it to the selected port.
 
 The board picker follows the main app with equal-height, left-aligned rows, a
 Recent boards group without duplicate entries, and a separate **Select Board**

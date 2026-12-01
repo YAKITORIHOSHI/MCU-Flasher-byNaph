@@ -21,6 +21,34 @@ from src.modules.ui_metrics import preferred_size
 from .pin_comments import component_catalog, pin_modes
 
 
+_PIN_EXAMPLES = (
+    ("LED with a 1 kΩ series resistor", (("LED_PIN", 21, "LED%OUTPUT%RESISTOR#1000"),)),
+    ("Buzzer", (("BUZZER_PIN", 23, "BUZZER%OUTPUT"),)),
+    ("Button", (("BUTTON_PIN", 18, "BUTTON%INPUT_PULLUP"),)),
+    ("DHT22 sensor", (("TEMP_PIN", 4, "DHT22%INOUT%PIN#DATA"),)),
+    ("RFID module select", (("RFID_CS", 5, "MFRC522%OUTPUT%PIN#SS"),)),
+    ("Servo signal", (("SERVO_PIN", 19, "SERVO%PWM"),)),
+    ("Two signals on one OLED", (
+        ("OLED_SDA", 16, "OLED%INOUT%ID#screen%PIN#SDA"),
+        ("OLED_SCL", 17, "OLED%OUTPUT%ID#screen%PIN#SCL"),
+    )),
+)
+
+
+def wiring_comment_instruction(*, micropython):
+    if micropython:
+        return "Add a # wiring comment with a <start-%...%-end> tag after a pin assignment."
+    return "Add a // wiring comment with a <start-%...%-end> tag after a pin declaration."
+
+
+def _pin_examples(*, micropython):
+    declaration = "{name} = {pin}  # " if micropython else "#define {name} {pin} //"
+    return tuple((title, tuple(
+        declaration.format(name=name, pin=pin) + f"<start-%{tag}%-end>"
+        for name, pin, tag in pins
+    )) for title, pins in _PIN_EXAMPLES)
+
+
 class WorkbenchDialog(GlassDialog):
     def __init__(self, parent, preferred: QSize, *, fit_text: bool = False):
         super().__init__(parent)
@@ -271,10 +299,10 @@ def _device_reference(tabs):
     tabs.addTab(page, "Device types")
 
 
-def open_schematic_guide(parent, *, pin_comments=False):
+def open_schematic_guide(parent, *, pin_comments=False, micropython=False):
     dialog = WorkbenchDialog(parent, QSize(612, 482))
     dialog.setObjectName("wiring-guide-dialog")
-    dialog.setWindowTitle("Schematic guide")
+    dialog.setWindowTitle("Schematic guide (MicroPython)" if micropython else "Schematic guide")
     theme = Theme.active_theme
     palette, glass = get_palette(theme), glass_tokens(theme)
     inks = themed_log_colors(theme, background=palette["BG_MID"])
@@ -297,12 +325,15 @@ def open_schematic_guide(parent, *, pin_comments=False):
     tabs.setAccessibleName("Schematic guide sections")
 
     start = _guide_page(tabs, "Quick start")
-    _guide_label(start, "Add a GPIO connection", "title")
-    _guide_label(start, "Use pinMode(), an explicit pin in a supported library call, or a pin comment. "
-                        "Pin comments identify the device and any series resistor.")
+    _guide_label(start, "Add a wiring comment", "title")
+    _guide_label(start, wiring_comment_instruction(micropython=micropython)
+                 + " Pin comments identify the device and any series resistor.")
     _guide_label(start, "Check the board and grounds", "title")
-    _guide_label(start, "Follow sketch board uses the board in Controls. Choose the exact board model for its "
-                        "documented header positions. Use Ground sockets to route each device to a specific MCU ground.")
+    _guide_label(start, "Select a board in Controls before opening Schematic. "
+                        "For ESP32 and ESP32-S3 Dev Modules, choose the pin count beside Ground sockets. "
+                        "The 38- and 44-pin drawings use the DevKitC headers. The 32- and 36-pin drawings place logical "
+                        "GPIO on the board. Check the model's pinout for physical positions. "
+                        "Use Ground sockets to choose each device's return.")
     _guide_label(start, "Trace wires and save a PNG", "title")
     _guide_label(start, "Hover a wire to see its GPIO. Humps mark crossings and dots mark junctions. "
                         "Zoom with +, −, or Ctrl+wheel over the drawing. − goes one step below Fit. "
@@ -310,24 +341,14 @@ def open_schematic_guide(parent, *, pin_comments=False):
     start.addStretch()
 
     comments = _guide_page(tabs, "Pin comments")
-    _guide_label(comments, "Put the tag after the pin declaration. Write the "
+    prefix = "#" if micropython else "//"
+    declaration = "assignment" if micropython else "declaration"
+    _guide_label(comments, f"Start the comment with <code>{prefix}</code> after the pin {declaration}. In the tag, write the "
                  f'<b style="color:{inks["info"]}">device type</b>, '
                  f'<b style="color:{inks["success"]}">MCU pin mode</b>, and any '
                  f'<b style="color:{inks["purple"]}">options</b>.',
                  rich=True)
-    _guide_examples(comments, (
-        ("LED with a 1 kΩ series resistor", ("#define LED_PIN 21 //<start-%LED%OUTPUT%RESISTOR#1000%-end>",)),
-        ("Buzzer", ("#define BUZZER_PIN 23 //<start-%BUZZER%OUTPUT%-end>",)),
-        ("Button", ("#define BUTTON_PIN 18 //<start-%BUTTON%INPUT_PULLUP%-end>",)),
-        ("DHT22 sensor", ("#define TEMP_PIN 4 //<start-%DHT22%INOUT%PIN#DATA%-end>",)),
-        ("RFID module select", ("#define RFID_CS 5 //<start-%MFRC522%OUTPUT%PIN#SS%-end>",)),
-        ("Servo signal", ("#define SERVO_PIN 19 //<start-%SERVO%PWM%-end>",)),
-        ("Two signals on one OLED", (
-            "#define OLED_SDA 16 //<start-%OLED%INOUT%ID#screen%PIN#SDA%-end>",
-            "#define OLED_SCL 17 //<start-%OLED%OUTPUT%ID#screen%PIN#SCL%-end>",
-        )),
-        ("MicroPython", ("LED_PIN = 21  # <start-%LED%OUTPUT%RESISTOR#1000%-end>",)),
-    ), inks)
+    _guide_examples(comments, _pin_examples(micropython=micropython), inks)
     _guide_label(comments, "Options", "title")
     _guide_label(comments, "RESISTOR#1000 adds a 1 kΩ series resistor.")
     _guide_label(comments, "Repeat ID#name to group pins on one device. PIN#name labels each terminal.")

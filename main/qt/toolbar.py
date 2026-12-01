@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 # Constants (mirror main.core.constants defaults)
 # ─────────────────────────────────────────────────────────────────────────────
 from main.core.constants import ESP_UPLOAD_SPEEDS, MONITOR_BAUD_RATES
+from main.core.ghost_sketch import ghost_sketch_title
 from main.core.theme import Theme
 from main.qt.icons import ActionButton as QPushButton, icon
 
@@ -822,8 +823,9 @@ class PrimaryToolbar(QToolBar):
         ghost = getattr(self._backend, "is_ghost_sketch", False) is True
         if ghost:
             save, save_all = True, False
-            save_tip = "Save this Ghost Sketch to a folder (Ctrl+S)"
-            all_tip = "Save All is unavailable for a Ghost Sketch: use Save to choose its folder"
+            title = ghost_sketch_title(micropython=self._micropython_project())
+            save_tip = f"Save this {title} to a folder (Ctrl+S)"
+            all_tip = f"Use Save to choose a folder for this {title}"
         elif self._autosave_on:
             save = save_all = False
             save_tip = all_tip = "Auto-Save is on: changes are saved automatically"
@@ -846,7 +848,7 @@ class PrimaryToolbar(QToolBar):
         temporary = getattr(self._backend, "is_ghost_sketch", False) is True
         self.lbl_sketch_icon.setPixmap(icon("cloud" if link else "project").pixmap(16, 16))
         if temporary:
-            text = "Ghost Sketch"
+            text = ghost_sketch_title(micropython=self._micropython_project())
         elif link:
             text = str(link.get("name") or text)
         if len(text) > 40:
@@ -855,7 +857,7 @@ class PrimaryToolbar(QToolBar):
         if self._is_busy():
             self.lbl_sketch.setToolTip("Project switching is unavailable while an action is running")
         elif temporary:
-            self.lbl_sketch.setToolTip("Temporary Ghost Sketch — save to choose a project folder.")
+            self.lbl_sketch.setToolTip(f"Save this {text} to choose a permanent project folder.")
         else:
             self.lbl_sketch.setToolTip(f"{path} — left-click: open in Explorer • right-click: choose where a project opens" if path else "Current sketch folder — left-click: open in Explorer • right-click: choose where a project opens")
         self.set_responsive_width(self.width())
@@ -2180,7 +2182,11 @@ class ControlsBar(QWidget):
 
         def finished(result):
             self._settings_dialog = None
-            if result == dlg.DialogCode.Accepted and dlg.offline_mode_restart_requested:
+            if result == dlg.DialogCode.Accepted and getattr(dlg, "esp_idf_install_requested", False) is True:
+                restart = getattr(self.window(), "restart_for_esp_idf", None)
+                if callable(restart):
+                    QTimer.singleShot(0, self, restart)
+            elif result == dlg.DialogCode.Accepted and dlg.offline_mode_restart_requested:
                 window = self.window()
                 if hasattr(window, "restart_for_offline_mode"):
                     window.restart_for_offline_mode(dlg.offline_mode_previous)

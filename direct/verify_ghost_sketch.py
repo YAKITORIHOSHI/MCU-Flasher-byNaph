@@ -383,6 +383,25 @@ class GhostSketchChecks(unittest.TestCase):
         self.assertTrue(release(str(original))["success"])
         self.assertFalse(original.exists())
 
+    def test_first_ai_edit_in_an_open_ghost_defers_cleanup_for_recovery(self):
+        from main.core.ai_review import AIReviewManager
+        api = self.backend()
+        api.ai_review_manager = AIReviewManager()
+        self.addCleanup(api.ai_review_manager.shutdown)
+        self.assertTrue(api.create_ghost_project()["success"])
+        original = api.sketch_dir_path
+        self.assertFalse(self.ghost.has_ghost_recovery_history(original))
+        source = Path(api.active_file_path)
+        before = source.read_text(encoding="utf-8")
+        after = before + "// Reviewed change\n"
+        source.write_text(after, encoding="utf-8")
+        self.assertTrue(api.ai_review_manager.queue_ai_edit_snapshot(source, before, after))
+        self.assertTrue(self.ghost.has_ghost_recovery_history(original))
+        self.assertTrue(api.save_ghost_project(str(self.root / "saved-with-review"))["success"])
+        result = api.release_saved_ghost(str(original))
+        self.assertTrue(result.get("retained"), result)
+        self.assertTrue(original.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -487,19 +487,27 @@ def bootstrap_terminal(arguments: list[str], env: dict[str, str]) -> bool:
 def offer_micropython_setup(arguments, env, window, *, desktop):
     from src.modules.bootstrap_micropython import DESCRIPTION, complete_offer, offer_in_terminal, offer_pending
 
-    if not offer_pending(arguments):
+    install_requested = "--install-esp-idf" in arguments
+    if not offer_pending(arguments, install_requested=install_requested):
         return window
     if window is None:
         if sys.stdin is not None and sys.stdin.isatty():
-            offer_in_terminal(arguments)
-        elif desktop:
+            if install_requested:
+                complete_offer("install", report=lambda text, _tag: print(text, flush=True))
+            else:
+                offer_in_terminal(arguments)
+            return None
+        if desktop or install_requested:
             window = BootstrapWindow.open(ROOT, env=env, subtitle="Runtime setup · Prepare your workspace")
     if window is not None:
         try:
-            choice = window.ask_micropython(DESCRIPTION)
+            choice = (window.ask_micropython(DESCRIPTION, install_requested=True) if install_requested
+                      else window.ask_micropython(DESCRIPTION))
             complete_offer(choice, report=window.log, cancelled=window.micropython_cancelled)
         finally:
             window.end_micropython_offer()
+    elif install_requested:
+        raise RuntimeError("Bootstrap could not open its ESP-IDF setup window.")
     return window
 
 
@@ -594,6 +602,7 @@ def main(argv=None) -> int:
     arguments_in = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repair", action="store_true", help="Repair native runtime dependencies before opening")
+    parser.add_argument("--install-esp-idf", action="store_true", help="Install ESP-IDF in Bootstrap before opening")
     parser.add_argument("--check", action="store_true", help="Diagnose dependencies without installing or launching")
     parser.add_argument("--install-shortcut", action="store_true", help="Create a shortcut and Applications menu entry")
     parser.add_argument("--project", help="Open this sketch folder")
@@ -666,6 +675,8 @@ def main(argv=None) -> int:
         if not enforce_minimum_cpu_requirement():
             return 1
         arguments = []
+        if args.install_esp_idf:
+            arguments.append("--install-esp-idf")
         if args.lite:
             arguments.append("--lite")
         project = args.project or args.sketch
@@ -754,6 +765,8 @@ def main(argv=None) -> int:
         from direct.ubuntu.user_install import refresh_registered_lite
         refresh_registered_lite(ROOT)
         window = offer_micropython_setup(arguments, env, window, desktop=desktop)
+        if args.install_esp_idf:
+            arguments.remove("--install-esp-idf")
         return launch_workspace(arguments, env, desktop=desktop, window=window)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         report_error(str(exc), desktop=desktop, window=window)

@@ -22,6 +22,7 @@ JS side so editor → Python calls work.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 from pathlib import Path
@@ -40,8 +41,10 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebChannel import QWebChannel
 # pyrefly: ignore [missing-import]
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QApplication
+from shiboken6 import isValid
 
 from main.qt.glass import PageBackdrop, page_backdrop_for
+from main.qt.responsive import EmbeddedGeometryWatcher
 
 # ─────────────────────────────────────────────────────────────────────────────
 # QWebChannel JS bootstrap
@@ -872,7 +875,8 @@ class MonacoEditorPanel(QWidget):
         layout.addWidget(self._recovery_notice)
 
         # ── QWebEngineView ──────────────────────────────────────────────────
-        self._view = QWebEngineView(self)
+        self._viewport = QWidget(self)
+        self._view = QWebEngineView(self._viewport)
         self._view.setProperty("mcuTextPointer", True)
 
         # Configure WebEngine settings for local file access + offline Monaco
@@ -930,14 +934,30 @@ class MonacoEditorPanel(QWidget):
         except Exception:
             pass
 
-        layout.addWidget(self._view)
+        layout.addWidget(self._viewport, 1)
+        self._view_geometry = EmbeddedGeometryWatcher(self._viewport, self._fit_web_view)
+        self._fit_web_view()
 
-        # Load the editor
+        self._backdrop = PageBackdrop(self._viewport, self._send_backdrop)
         self._load_editor()
-        self._backdrop = PageBackdrop(self._view, self._send_backdrop)
+
+    def _fit_web_view(self) -> None:
+        if not isValid(self._view):
+            return
+        rect = self._viewport.rect()
+        ratio = self._viewport.devicePixelRatioF()
+        if 0 < ratio < 1:
+            # Below 100%, Qt WebEngine uses the device-pixel size as its logical
+            # paint bounds. Grow its backing surface inside the clipping parent.
+            # PageBackdrop gives Monaco the visible pane's logical dimensions.
+            rect.setWidth(math.ceil(rect.width() / ratio))
+            rect.setHeight(math.ceil(rect.height() / ratio))
+        if rect != self._view.geometry():
+            self._view.setGeometry(rect)
 
     def _send_backdrop(self, backdrop: dict[str, float]) -> None:
-        self._view.page().runJavaScript(f"window.setGlassBackdrop?.({json.dumps(backdrop)})")
+        if isValid(self._view):
+            self._view.page().runJavaScript(f"window.setGlassBackdrop?.({json.dumps(backdrop)})")
 
     def _load_editor(self) -> None:
         self._project_files_generation = 0
@@ -953,8 +973,9 @@ class MonacoEditorPanel(QWidget):
             query.addQueryItem("font", str(get_editor_font_size()))
             query.addQueryItem("autopairs", "1" if get_editor_auto_pairs() else "0")
             query.addQueryItem("constrained", "1" if self._performance.constrained else "0")
-            backdrop = page_backdrop_for(self._view)
-            query.addQueryItem("backdrop", ",".join(str(backdrop[name]) for name in ("width", "height", "x", "y", "radius")))
+            backdrop = page_backdrop_for(self._viewport)
+            dimensions = ("width", "height", "x", "y", "radius", "hostWidth", "hostHeight")
+            query.addQueryItem("backdrop", ",".join(str(backdrop[name]) for name in dimensions))
             url.setQuery(query)
             self._view.load(url)
         else:
@@ -1451,6 +1472,7 @@ class MonacoEditorPanel(QWidget):
             self._ghost_promotion_pending = None
             self._bridge.ghost_paths_promoted.disconnect(finished)
             if success:
+                self._bridge.retain_current_project_buffers()
                 self._ghost_promotion_receipt = fingerprint
             for succeeded, failed in state["callbacks"]:
                 handler = succeeded if success else failed

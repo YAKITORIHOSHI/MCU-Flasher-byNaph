@@ -24,6 +24,24 @@
       document.documentElement.classList.add('theme-' + theme.replace(/_/g, '-'));
       document.documentElement.classList.toggle('resource-constrained', window.__mcuResourceConstrained);
       document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark';
+
+      const paneSize = {};
+      const axes = [
+        ['hostWidth', '--host-width', 'innerWidth'],
+        ['hostHeight', '--host-height', 'innerHeight']
+      ];
+      // Monaco uses the window bounds to place its floating menus. Below 100%,
+      // the native view has extra backing space outside the visible editor pane.
+      for (const [dimension, , property] of axes) {
+        const viewport = Object.getOwnPropertyDescriptor(window, property);
+        if (viewport?.configurable && viewport.get) {
+          Object.defineProperty(window, property, {
+            ...viewport,
+            get: () => Math.min(viewport.get.call(window), paneSize[dimension] ?? Infinity)
+          });
+        }
+      }
+
       // Line this page's copy of the scene up with its window's. A web view cannot show
       // the window behind it, so the same images are painted here at the same position.
       window.setGlassBackdrop = (backdrop) => {
@@ -31,17 +49,19 @@
         for (const name of ['width', 'height', 'x', 'y', 'radius']) {
           if (Number.isFinite(backdrop[name])) style.setProperty('--scene-' + name, backdrop[name] + 'px');
         }
-        // The widget's own logical size. Chromium rounds a fractional-scale surface up to
-        // whole device pixels, which made the viewport, and the sheet filling it, larger
-        // than the widget: its right and bottom rim were cut off.
-        for (const [name, property] of [['hostWidth', '--host-width'], ['hostHeight', '--host-height']]) {
-          if (Number.isFinite(backdrop[name]) && backdrop[name] > 0) style.setProperty(property, backdrop[name] + 'px');
+        // Pin the sheet to the visible widget even if Chromium rounds its surface up.
+        for (const [dimension, property] of axes) {
+          const size = backdrop[dimension];
+          if (Number.isFinite(size) && size > 0) {
+            paneSize[dimension] = size;
+            style.setProperty(property, size + 'px');
+          }
         }
       };
       const backdrop = (parameters.get('backdrop') || '').split(',').map(Number);
-      if (backdrop.length === 5) {
-        const [width, height, x, y, radius] = backdrop;
-        window.setGlassBackdrop({width, height, x, y, radius});
+      if (backdrop.length >= 5) {
+        const [width, height, x, y, radius, hostWidth, hostHeight] = backdrop;
+        window.setGlassBackdrop({width, height, x, y, radius, hostWidth, hostHeight});
       }
     })();
   </script>
@@ -1694,8 +1714,9 @@
       window.__initQtWebChannel = initQtWebChannel;
     })();
   </script>
-  <!-- Local C-family Monaco bundle. No CDN / network dependency. -->
+  <!-- Local Monaco bundle and Python grammar. -->
   <script src="bundle.js"></script>
+  <script src="python_language.js"></script>
   <script src="editor_pairing.js"></script>
   <script src="project_files.js"></script>
   <script>
@@ -1931,6 +1952,9 @@
         projectLoadInFlight = Promise.resolve(originalLoadProject())
           .then(async () => {
             if ((window._editorReadFailures || 0) !== readFailures) return false;
+            for (const file of window.__mcuProjectFileStore.list()) {
+              window.configureProjectModelLanguage(file.model, file.name);
+            }
             const api = window.pywebview && window.pywebview.api;
             if (!api) return false;
             const generationRequired = !!window.editorBridge || !!api.get_renderer_recovery;
@@ -2641,44 +2665,35 @@
       };
 
       function syncModelLanguageForActiveTab() {
-        if (!window.editorInstance || typeof monaco === 'undefined' || !monaco.editor) return;
-        const activeTab = document.querySelector('#tab-bar .tab.active');
-        const activePath = activeTab ? activeTab._filePath : "";
-        if (!activePath) return;
-
-        const model = window.editorInstance.getModel();
+        const model = window.editorInstance?.getModel();
         if (!model) return;
-
-        const ext = activePath.split('.').pop().toLowerCase();
-        let targetLang = 'cpp';
-        if (ext === 'txt') {
-          targetLang = 'plaintext';
-        } else if (ext === 'md') {
-          targetLang = 'markdown';
-        } else if (ext === 'json') {
-          targetLang = 'json';
-        } else if (ext === 'py') {
-          targetLang = 'python';
-        } else if (ext === 'js') {
-          targetLang = 'javascript';
-        } else if (ext === 'ini') {
-          targetLang = 'ini';
-        } else if (ext === 'c') {
-          targetLang = 'c';
-        } else if (['ino', 'cpp', 'h', 'hpp'].includes(ext)) {
-          targetLang = 'cpp';
-        } else {
-          targetLang = 'plaintext';
+        // The file store selects its model before repainting the active tab.
+        const file = window.__mcuProjectFileStore?.active();
+        if (file?.model === model) {
+          configureProjectModelLanguage(model, file.name);
+          return;
         }
-
-        try {
-          const currentLang = model.getLanguageId ? model.getLanguageId() : '';
-          if (currentLang !== targetLang) {
-            monaco.editor.setModelLanguage(model, targetLang);
-          }
-        } catch (e) { }
+        const activeTab = document.querySelector('#tab-bar .tab.active');
+        configureProjectModelLanguage(model, activeTab?._filePath);
       }
 
+      const sourceLanguages = new Map(Object.entries({
+        ino:'cpp', cpp:'cpp', h:'cpp', hpp:'cpp', c:'c', py:'python', txt:'plaintext',
+        md:'markdown', json:'json', js:'javascript', ini:'ini'
+      }));
+      function configureProjectModelLanguage(model, path) {
+        if (!model || !path) return;
+        const extension = path.split('.').pop().toLowerCase();
+        const language = sourceLanguages.get(extension) || 'plaintext';
+        const previous = model.getLanguageId();
+        if (previous === language) return;
+        monaco.editor.setModelLanguage(model, language);
+        if (language === 'python' || previous === 'python') {
+          model.detectIndentation(true, language === 'python' ? 4 : 2);
+        }
+      }
+
+      window.configureProjectModelLanguage = configureProjectModelLanguage;
       window.syncModelLanguageForActiveTab = syncModelLanguageForActiveTab;
 
       // Compiling is the only code check; edits only carry dirty state and recovery text.

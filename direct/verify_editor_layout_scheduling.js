@@ -127,23 +127,32 @@ frames.shift()();
 assert.equal(layouts, settled + 2, 'An unreadable layout is treated as unfitted, never as fitted');
 assert.equal(frames.length, 0);
 
-// The page's sheet takes its host widget's logical size, never the rounded-up viewport.
-const backdropScript = html.slice(html.indexOf('      window.setGlassBackdrop = (backdrop) => {'),
-                                  html.indexOf('      const backdrop = (parameters.get'));
+// The initial sheet and later menu placement both follow the visible pane.
+const firstScript = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const properties = new Map();
-vm.runInNewContext(backdropScript, {window: {}, document: {documentElement: {style: {
-  setProperty(name, value) { properties.set(name, value); }}}}});
+const pageWindow = {
+  get innerWidth() { return 481; },
+  get innerHeight() { return 286; },
+};
+vm.runInNewContext(firstScript, {
+  window: pageWindow, URLSearchParams,
+  location: {search: '?backdrop=1600,1000,-4,-90,16,421,250'},
+  document: {documentElement: {
+    classList: {add() {}, toggle() {}},
+    style: {setProperty(name, value) { properties.set(name, value); }},
+  }},
+});
 assert.match(html, /#app-container \{[^}]*width: min\(100%, var\(--host-width, 100%\)\);[^}]*height: min\(100%, var\(--host-height, 100%\)\);/,
              'The editor sheet must be bounded by its host widget');
-const pageWindow = {};
-vm.runInNewContext(`${backdropScript}; target.set = window.setGlassBackdrop;`, {
-  window: pageWindow, target: pageWindow,
-  document: {documentElement: {style: {setProperty(name, value) { properties.set(name, value); }}}}});
-pageWindow.set({width: 1600, height: 1000, x: -4, y: -90, radius: 16, hostWidth: 421, hostHeight: 250});
 assert.equal(properties.get('--host-width'), '421px');
 assert.equal(properties.get('--host-height'), '250px');
 assert.equal(properties.get('--scene-radius'), '16px');
-pageWindow.set({width: 1600, height: 1000, x: -4, y: -90, radius: 16, hostWidth: 0, hostHeight: NaN});
-assert.equal(properties.get('--host-width'), '421px', 'A hidden or unmeasured host keeps the last real size');
+assert.equal(pageWindow.innerWidth, 421);
+assert.equal(pageWindow.innerHeight, 250);
+pageWindow.setGlassBackdrop({hostWidth: 460, hostHeight: 275});
+assert.equal(pageWindow.innerWidth, 460);
+assert.equal(pageWindow.innerHeight, 275);
+pageWindow.setGlassBackdrop({hostWidth: 0, hostHeight: NaN});
+assert.equal(properties.get('--host-width'), '460px', 'A hidden or unmeasured host keeps the last real size');
 
 console.log('Monaco layout coalesces geometry/DPR changes, keeps CSS dimensions, corrects drifted sizes, ignores hidden frames, and the sheet follows its host.');

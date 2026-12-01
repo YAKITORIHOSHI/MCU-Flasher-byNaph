@@ -12,6 +12,7 @@ from mpremote.transport_serial import SerialTransport
 
 # The caller uses isolated Python, so the workspace cannot shadow this module.
 sys.path.append(str(Path(__file__).resolve().parents[2]))
+from main.core.constants import MICROPYTHON_REPL_BAUD
 from main.core.monitor_connection import open_passive_serial
 
 
@@ -23,7 +24,7 @@ class PassiveTransport(SerialTransport):
         self.in_raw_repl = self.mounted = False
         self.use_raw_paste = True
         self.is_pty = self._is_pty_device(port)
-        self.serial = open_passive_serial(serial.Serial, port, 115200, timeout=1, write_timeout=2)
+        self.serial = open_passive_serial(serial.Serial, port, MICROPYTHON_REPL_BAUD, timeout=1, write_timeout=2)
 
     def close(self):
         self.serial.close()

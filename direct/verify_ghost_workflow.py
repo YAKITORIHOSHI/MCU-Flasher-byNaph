@@ -63,6 +63,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QToolButto
 from shiboken6 import isValid
 from main import web_bridge
 from main.core import file_utils, ghost_sketch
+from main.core.sketch_project import ARDUINO, MICROPYTHON
 from main.qt.main_window import MCUMainWindow
 from main.qt.project_dialog import ProjectDialog
 from main.qt.signals import signals
@@ -113,10 +114,8 @@ class GhostWorkflowChecks(unittest.TestCase):
         self.stack.enter_context(patch("src.modules.ubuntu_download_manager.quit_if_last_workspace"))
         for target in ("main.qt.responsive.work_area", "main.qt.main_window.work_area"):
             self.stack.enter_context(patch(target, return_value=WorkArea(0, 0, 1440, 960)))
-        for target in ("main.core.ai_review.AIReviewManager", "main.core.ai_review.AIEditWatcher"):
-            self.stack.enter_context(patch(target, side_effect=lambda *a, **k: Mock(
-                get_ai_edit_reviews=Mock(return_value=[]), get_ai_changes=Mock(return_value=[]),
-                user_file_operation=lambda *a, **k: nullcontext())))
+        self.stack.enter_context(patch("main.core.ai_review.AIEditWatcher", side_effect=lambda *a, **k: Mock(
+            user_file_operation=lambda *a, **k: nullcontext())))
         for name in ("_restore_project_compile_state", "_load_compat_cache", "_sync_project_hardware_state",
                      "refresh_cloud_project_link", "update_skip_compile_availability"):
             self.stack.enter_context(patch.object(web_bridge.MCUWebBackendAPI, name))
@@ -150,7 +149,7 @@ class GhostWorkflowChecks(unittest.TestCase):
         self.until(lambda: bool(answers), "JavaScript result", seconds)
         return answers[0]
 
-    def backend(self, project=None):
+    def backend(self, project=None, *, language=ARDUINO):
         if self.windows and not any(isValid(window) for window in self.windows):
             # Shipping workspaces live in separate processes. Sequential fixture
             # windows share this signal bus, including plain toolbar lambdas.
@@ -159,6 +158,7 @@ class GhostWorkflowChecks(unittest.TestCase):
             except RuntimeError:
                 pass
         api = web_bridge.MCUWebBackendAPI()
+        self.addCleanup(api.ai_review_manager.shutdown)
         api._qt_signals = signals
         api.start_services = Mock()
         api.stop_services = Mock()
@@ -167,7 +167,7 @@ class GhostWorkflowChecks(unittest.TestCase):
         api.save_tab_order = lambda paths: setattr(api, "fixture_tab_order", list(paths))
         api.fixture_tab_order = []
         if project is None:
-            result = api.create_ghost_project()
+            result = api.create_ghost_project(language=language)
         else:
             result = api.open_project(str(project))
         self.assertTrue(result.get("success"), result)
@@ -226,7 +226,8 @@ class GhostWorkflowChecks(unittest.TestCase):
         self.pump()
         self.assertTrue(selector._btn_ghost_sketch.isVisible())
         self.assertTrue(selector.grab().save(str(CAPTURES / "project-selector.png")))
-        QTest.mouseClick(selector._btn_ghost_sketch, Qt.MouseButton.LeftButton)
+        with patch.object(selector, "_choose_ghost_language", return_value=ARDUINO):
+            QTest.mouseClick(selector._btn_ghost_sketch, Qt.MouseButton.LeftButton)
         project = selector.selected_project
         self.assertIsNotNone(project)
         selector.deleteLater()
@@ -318,6 +319,37 @@ class GhostWorkflowChecks(unittest.TestCase):
         self.assertTrue(detached.grab().save(str(CAPTURES / "detached-after-save.png")))
         window.close()
         self.until(lambda: not isValid(window), "saved detached workspace destruction")
+
+    def test_micropython_save_loads_saved_sources_and_disposes_the_temporary_project(self):
+        from src.modules.micropython_tools import venv_python
+
+        with patch("src.modules.micropython_tools.idf_ready", return_value=True):
+            api = self.backend(language=MICROPYTHON)
+        ghost = api.sketch_dir_path
+        window, page = self.workspace(api)
+        self.assertFalse(ghost_sketch.has_ghost_recovery_history(ghost))
+        self.assertTrue(venv_python(ghost / ".venv").is_file())
+        source = 'from machine import Pin\nprint("Saved Ω")\n'
+        self.js(page, f"editorInstance.getModel().setValue({json.dumps(source)}); true")
+        self.until(lambda: api.modified_files.get(api.active_file_path), "dirty Python buffer acknowledgement")
+        # The saved folder must open files added on disk since the editor's first load.
+        (ghost / "sensor.py").write_text("from time import sleep_ms\n", encoding="utf-8")
+        target = self.root / "SavedPython"
+        with patch("main.qt.ghost_sketch.ask_ghost_save_location", return_value=(str(self.root), target.name)) as picker:
+            window._shortcut_save_all()
+            self.until(lambda: not window._ghost_sketch.is_saving, "MicroPython save and cleanup")
+            picker.assert_called_once()
+        self.assertFalse(ghost.parent.exists())
+        self.assertFalse(api.is_ghost_sketch)
+        self.assertEqual(api.sketch_dir_path, target)
+        self.assertEqual(api.active_file_path, str(target / "main.py"))
+        self.assertTrue(venv_python(target / ".venv").is_file())
+        self.assertIn(target.name, window.windowTitle())
+        records = json.loads(self.js(page, "JSON.stringify(__mcuProjectFileStore.list().map(file => "
+                                          "[file.path, file.model.getLanguageId(), file.model.getValue()]))"))
+        self.assertEqual(records, [[str(target / "main.py"), "python", source],
+                                   [str(target / "sensor.py"), "python", "from time import sleep_ms\n"]])
+        self.assertEqual((target / "main.py").read_text(encoding="utf-8"), source)
 
     def test_untouched_ghost_closes_unasked_and_edited_close_cancel_and_save_wait_for_real_controller(self):
         api = self.backend()

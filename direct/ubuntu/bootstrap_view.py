@@ -23,6 +23,8 @@ import subprocess
 import sys
 import time
 
+from src.modules.platform_runtime import native_env_name
+
 ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_WINDOW"
 REPLY_ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_REPLY"
 REPLIES = {"shown": b"s", "install": b"i", "later": b"l", "cancel": b"c"}
@@ -35,15 +37,16 @@ _STAGE = re.compile(r"^(?:──|--) \[(\d+)/(\d+)\] (.+?) (?:──|--)$")
 
 
 def _has_display() -> bool:
-    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    return sys.platform == "darwin" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
 def qt_runtime_present(root: Path) -> bool:
     """Whether the private runtime holds PySide6, without importing it here."""
-    python = root / ".venv-linux/bin/python"
+    runtime = root / native_env_name()
+    python = runtime / "bin/python"
     if not python.is_file() or not os.access(python, os.X_OK):
         return False
-    return any((root / ".venv-linux/lib").glob("python3*/site-packages/PySide6/QtWidgets.*so"))
+    return any((runtime / "lib").glob("python3*/site-packages/PySide6/QtWidgets.*so"))
 
 
 class BootstrapWindow:
@@ -71,7 +74,8 @@ class BootstrapWindow:
             folder = root / "logs"
             folder.mkdir(parents=True, exist_ok=True)
             # Only the window's own diagnostics: setup output has its own run log.
-            errors = open(folder / "ubuntu-bootstrap-window.log", "wb")
+            log_name = "macos-bootstrap-window.log" if sys.platform == "darwin" else "ubuntu-bootstrap-window.log"
+            errors = open(folder / log_name, "wb")
         except OSError:
             errors = subprocess.DEVNULL
         environment = dict(env)
@@ -79,7 +83,7 @@ class BootstrapWindow:
         environment.pop(REPLY_ENVIRONMENT_KEY, None)
         try:
             process = subprocess.Popen(
-                [str(root / ".venv-linux/bin/python"), "-B", str(script), "--subtitle", subtitle],
+                [str(root / native_env_name() / "bin/python"), "-B", str(script), "--subtitle", subtitle],
                 cwd=root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=errors, text=True, encoding="utf-8", errors="replace", start_new_session=True,
             )
@@ -200,12 +204,13 @@ class BootstrapWindow:
             return ""
         return next((action for action, code in REPLIES.items() if reply == code), "")
 
-    def ask_micropython(self, description):
+    def ask_micropython(self, description, *, install_requested=False):
         if self._reply is None:
             # A source update may have retained a view from an older launcher.
             self.log("Optional ESP-IDF setup is available in Settings.")
             return None
-        if self._send("micropython_offer", description) and self._read_reply(15) == "shown":
+        args = (description, True) if install_requested else (description,)
+        if self._send("micropython_offer", *args) and self._read_reply(15) == "shown":
             while self.alive():
                 choice = self._read_reply(.2)
                 if choice in ("install", "later"):

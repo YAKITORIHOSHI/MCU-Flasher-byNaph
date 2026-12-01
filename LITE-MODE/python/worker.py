@@ -25,6 +25,9 @@ LITE = Path(__file__).resolve().parents[1]
 ORIGINAL = LITE.parent
 SOURCE_EXTENSIONS = {".ino", ".h", ".hpp", ".cpp", ".c"}
 BUILD_SOURCE_EXTENSIONS = {".ino", ".cpp", ".c"}
+PYTHON_SOURCE_EXTENSIONS = {".py", ".txt"}
+ARDUINO_ENTRY_REQUIRED = "Choose a folder containing a non-empty root .ino, .cpp or .c file"
+MICROPYTHON_UPDATE_REQUIRED = "Close the other Lite windows and reopen Lite to update MicroPython support"
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 SOURCE_REFRESH_SECONDS = 2.0
 MAX_FRAME = 256 * 1024
@@ -196,7 +199,7 @@ def project_folder(source):
     return source
 
 
-def project_source_inventory(source):
+def project_source_inventory(source, *, language="arduino"):
     """A shallow metadata scan. File bytes still decide build and upload reuse."""
     root = source.lstat()
     junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
@@ -204,9 +207,10 @@ def project_source_inventory(source):
         raise ValueError("The open sketch path is no longer a regular folder")
     files = {}
     size = 0
+    extensions = PYTHON_SOURCE_EXTENSIONS if language == "micropython" else SOURCE_EXTENSIONS
     with os.scandir(source) as entries:
         for entry in entries:
-            if Path(entry.name).suffix.lower() not in SOURCE_EXTENSIONS:
+            if Path(entry.name).suffix.lower() not in extensions:
                 continue
             info = os.stat(entry.path, follow_symlinks=False)
             if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == junction:
@@ -221,10 +225,15 @@ def project_source_inventory(source):
     return (root.st_dev, root.st_ino), files
 
 
-def read_project_sources(source, *, inventory=None, require_sketch=True):
+def _has_arduino_source(contents):
+    return any(Path(name).suffix.lower() in BUILD_SOURCE_EXTENSIONS and data.strip()
+               for name, data in contents.items())
+
+
+def read_project_sources(source, *, inventory=None, require_sketch=True, language="arduino"):
     """Capture verifiable root bytes and reject changed membership or contents."""
     if inventory is None:
-        inventory = project_source_inventory(source)
+        inventory = project_source_inventory(source, language=language)
     files = inventory[1]
     contents = {}
     changed = "Sketch files changed during capture. Try again after the editor finishes saving."
@@ -238,12 +247,46 @@ def read_project_sources(source, *, inventory=None, require_sketch=True):
         with (source / name).open("rb") as stream:
             if stream.read(len(data) + 1) != data:
                 raise ValueError(changed)
-    if project_source_inventory(source) != inventory:
+    if project_source_inventory(source, language=language) != inventory:
         raise ValueError(changed)
-    if require_sketch and not any(Path(name).suffix.lower() in BUILD_SOURCE_EXTENSIONS and data.strip()
-                                  for name, data in contents.items()):
-        raise ValueError("Choose a folder containing a non-empty root .ino, .cpp or .c file")
+    if require_sketch:
+        if language == "micropython":
+            if not contents.get("main.py", b"").strip():
+                raise ValueError("Open a MicroPython sketch with a non-empty root main.py file")
+        elif not _has_arduino_source(contents):
+            raise ValueError(ARDUINO_ENTRY_REQUIRED)
     return inventory, contents
+
+
+def _micropython_tools():
+    # A concurrent older window may still own the previous engine snapshot.
+    try:
+        from src.modules import micropython_tools
+    except ImportError:
+        return None
+    return micropython_tools if hasattr(micropython_tools, "_lite_engine_path") else None
+
+
+def read_project_selection(source):
+    """Recognize the main app's MicroPython projects and keep Lite's native C/C++ inputs."""
+    tools = _micropython_tools()
+    python_main = (source / "main.py").is_file()
+    hint = MICROPYTHON_UPDATE_REQUIRED if python_main and tools is None else ""
+    if tools is not None:
+        managed = tools.project_environment_record(source)
+        if managed or python_main:
+            from main.core.sketch_project import inspect_sketch_root
+            validation = inspect_sketch_root(source)
+            if validation.get("language") == "micropython":
+                if validation["success"]:
+                    return "micropython", *read_project_sources(source, language="micropython")
+                hint = validation["error"]
+                if managed:
+                    raise ValueError(hint)
+    inventory, contents = read_project_sources(source, require_sketch=False)
+    if not _has_arduino_source(contents):
+        raise ValueError(hint or f"{ARDUINO_ENTRY_REQUIRED}, or a MicroPython sketch with a root main.py")
+    return "arduino", inventory, contents
 
 
 def stage_project_sources(source, state, contents):
@@ -253,7 +296,8 @@ def stage_project_sources(source, state, contents):
     destination.mkdir(parents=True, exist_ok=True)
     changed = False
     for entry in destination.iterdir():
-        if entry.is_file() and entry.suffix.lower() in SOURCE_EXTENSIONS and entry.name not in contents:
+        if (entry.is_file() and entry.suffix.lower() in (SOURCE_EXTENSIONS | PYTHON_SOURCE_EXTENSIONS)
+                and entry.name not in contents):
             entry.unlink()
             changed = True
     for name, data in contents.items():
@@ -268,9 +312,9 @@ def stage_project_sources(source, state, contents):
 
 def snapshot_sources(source, state):
     """Capture sources into Lite's private build workspace."""
-    inventory, contents = read_project_sources(source)
+    language, inventory, contents = read_project_selection(source)
     destination, _ = stage_project_sources(source, state, contents)
-    return source, destination, sorted(contents), inventory
+    return source, destination, sorted(contents), inventory, language
 
 
 class Output:
@@ -430,6 +474,8 @@ class Worker:
                 owner.status()
 
         self.api = LiteBackend()
+        self.api.project_language = "arduino"
+        self.micropython_tools = _micropython_tools()
         # Use the main catalog's board defaults. Older Lite versions exposed a
         # framework selector; its saved overrides must not silently select a
         # different build target now that board selection owns this choice.
@@ -609,11 +655,23 @@ class Worker:
             "No cancellable operation is running"}
 
     def status(self):
+        target = self.api._resolve_board_info() or {}
+        fixed_speed = fixed_upload_speed(target)
+        tools = self.micropython_tools
+        micropython = {}
+        if tools is not None:
+            from main.core.constants import MICROPYTHON_REPL_BAUD
+            from main.core.micropython_backend import firmware_board, serial_chip
+            if self.api.is_micropython:
+                fixed_speed = MICROPYTHON_REPL_BAUD
+            micropython = {"idf_version": tools.IDF_VERSION, "idf_ready": tools.idf_ready(),
+                           "upload_board": bool(serial_chip(target)), "firmware_board": firmware_board(target)}
         self.output.send("state", {
             "busy": self.busy(), "board": self.api.current_board,
             "port": self.api.current_port, "baud": self.api.current_baud,
             "upload_speed": upload_speed_value(self.api.upload_speed),
-            "fixed_upload_speed": fixed_upload_speed(self.api._resolve_board_info()),
+            "fixed_upload_speed": fixed_speed,
+            "micropython": micropython,
             "starting": self.starting_up(),
             "monitor": self.api.serial_running, "phase": self.api.active_operation or "idle",
             "stop": self.stop_state(),
@@ -652,13 +710,13 @@ class Worker:
         if open_in_new_window and self.source is not None and source != self.source:
             if any(Path(folder) == source for folder in get_occupied_folders()):
                 raise ValueError(f"{source.name} is already open in another Lite window")
-            read_project_sources(source)
+            read_project_selection(source)
             self.output.send("project:window", {"path": str(source)})
             return
         if not set_active_sketch_dir(str(source)):
             raise ValueError(f"{source.name} is already open in another Lite window")
         try:
-            source, staged, files, inventory = snapshot_sources(source, self.state)
+            source, staged, files, inventory, language = snapshot_sources(source, self.state)
         except Exception:
             set_active_sketch_dir(str(self.source) if self.source else None)
             raise
@@ -667,12 +725,13 @@ class Worker:
         self.source = source
         self._source_inventory = inventory
         self.api.sketch_dir_path = staged
-        self.api.active_file_path = str(staged / files[0])
+        self.api.project_language = language
+        self.api.active_file_path = str(staged / ("main.py" if language == "micropython" else files[0]))
         self.api.modified_files.clear()
         self.api._restore_project_compile_state()
         from main.core.config import add_recent_project
         add_recent_project(str(source))
-        self.output.send("project", {"path": str(source), "name": source.name, "files": files})
+        self.output.send("project", {"path": str(source), "name": source.name, "files": files, "language": language})
         self.history(expected_project=str(source))
         self.log(f"Opened {source.name}. {len(files)} root source files captured; originals stay read-only.")
         if self._source_watch is None:
@@ -696,10 +755,11 @@ class Worker:
             if self.closing or self.source is None or self.busy():
                 return
             source, previous = self.source, self._source_inventory
-        inventory = project_source_inventory(source)
+            language = self.api.project_language
+        inventory = project_source_inventory(source, language=language)
         if inventory == previous:
             return
-        inventory, contents = read_project_sources(source, inventory=inventory, require_sketch=False)
+        inventory, contents = read_project_sources(source, inventory=inventory, require_sketch=False, language=language)
         with self._action_lock:
             # An action or project switch may have published newer inputs
             # during the read. It owns the copies, even if it has since finished.
@@ -712,7 +772,7 @@ class Worker:
         if self.closing or cancelled():
             return False
         source = self.source
-        inventory, contents = read_project_sources(source)
+        inventory, contents = read_project_sources(source, language=self.api.project_language)
         with self._action_lock:
             if self.closing or cancelled() or self.source != source:
                 return False
@@ -744,24 +804,53 @@ class Worker:
     def require_action_ready(self, action):
         if self.source is None:
             raise ValueError("Open a sketch folder first")
+        is_python = self.api.project_language == "micropython"
+        if is_python and action == "compile":
+            return
         if not self.api.current_board or self.api.current_board not in self.boards:
             raise ValueError("Select a board first")
-        from main.core.target_profile import target_problem
-        problem = target_problem(self.api._resolve_board_info(), arduino_sketch=False)
-        if problem:
-            raise ValueError(problem)
+        if is_python:
+            from main.core.micropython_backend import serial_chip
+            if not serial_chip(self.api._resolve_board_info()):
+                raise ValueError("Select an exact ESP32-family board for MicroPython Upload")
+        else:
+            from main.core.target_profile import target_problem
+            problem = target_problem(self.api._resolve_board_info(), arduino_sketch=False)
+            if problem:
+                raise ValueError(problem)
         if action == "upload":
-            if not self.api.current_port:
-                raise ValueError("Select a connected serial port before Upload")
-            if self.api.current_port not in {item["device"] for item in self.api._scan_ports()}:
-                raise ValueError("The selected port disconnected. Select a connected port before Upload")
-            self.require_port_owned()
+            self.require_connected_port("Upload")
+
+    def require_connected_port(self, action):
+        if not self.api.current_port:
+            raise ValueError(f"Select a connected serial port before {action}")
+        if self.api.current_port not in {item["device"] for item in self.api._scan_ports()}:
+            raise ValueError(f"The selected port disconnected. Select a connected port before {action}")
+        self.require_port_owned()
 
     def require_port_owned(self):
         from main.core.config import port_owner_window
         owner = port_owner_window(self.api.current_port)
         if owner:
             raise ValueError(f"{self.api.current_port} is selected in {owner}. Release it there first.")
+
+    def run_micropython_firmware(self, request):
+        from main.core.micropython_backend import firmware_board
+
+        if self.source is None or not self.api.is_micropython:
+            raise ValueError("Open a MicroPython sketch first")
+        if not self.micropython_tools.idf_ready():
+            raise ValueError("Install ESP-IDF in Resources → MicroPython")
+        firmware = firmware_board(self.api._resolve_board_info())
+        if not firmware:
+            raise ValueError("Select ESP32 Dev Module or ESP32-S3-DevKitC-1 for firmware")
+        flash = request["cmd"] == "micropython_flash"
+        if flash:
+            if (request.get("source"), request.get("board"), request.get("port"), request.get("firmware")) != (
+                    str(self.source), self.api.current_board, self.api.current_port, firmware):
+                raise ValueError("The sketch, board or port changed. Confirm the firmware target again.")
+            self.require_connected_port("Flash Firmware")
+        self.api.build_micropython_firmware(flash=flash, erase=flash and request.get("erase") is True)
 
     def pio_environment(self):
         core = self.inventory.core
@@ -940,7 +1029,8 @@ class Worker:
         self.output.send("resource:busy", True)
         self.output.send("console:progress", {"action": {
             "library_search": "Searching libraries", "library_install": "Installing library",
-            "board_install": "Preparing board tools"}[action]})
+            "board_install": "Preparing board tools", "micropython_source": "Reading MicroPython sketch",
+            "micropython_install": "Installing ESP-IDF"}[action]})
         def work():
             handed_off = False
             try:
@@ -962,17 +1052,24 @@ class Worker:
                         self.run_tool([str(LITE / "python/preparation.py"), "--library", spec,
                                        "--result", str(self.session / "library-result.json")])
                     completed = "resource:installed", {"spec": spec}
-                else:
+                elif action == "board_install":
                     with self.package_lock():
                         self.prepare_board(info)
                     completed = "resource:installed", {"spec": board}
+                elif action == "micropython_install":
+                    tools = self.micropython_tools
+                    tools.install_idf(report=self.log, cancelled=self.cancel.is_set)
+                    completed = "resource:installed", {"spec": f"ESP-IDF {tools.IDF_VERSION}"}
+                else:
+                    completed = None  # The capture above is all a MicroPython sketch needs before handoff.
                 if after is None:
                     # Stop and publication share ownership: a stopped request
                     # cannot publish late results/success or block a new search.
                     with self._action_lock:
                         if self.cancel.is_set():
                             raise InterruptedError("Resource operation cancelled")
-                        self.output.send(*completed)
+                        if completed is not None:
+                            self.output.send(*completed)
                         self.log("Resource operation completed", "success")
                         self.resource_busy = False
                         self.output.send("resource:busy", False)
@@ -987,8 +1084,9 @@ class Worker:
                         if self.api.current_board != board:
                             raise RuntimeError("The selected board changed; try the action again")
                         self.require_action_ready(after)
-                        self.output.send(*completed)
-                        if after == "upload":
+                        if completed is not None:
+                            self.output.send(*completed)
+                        if after == "upload" and self.api.project_language != "micropython":
                             self.api.skip_compile = True
                         {"compile": self.api.compile_sketch, "upload": self.api.upload_sketch}[after]()
                         self.resource_busy = False
@@ -1184,17 +1282,31 @@ class Worker:
         elif cmd == "baud":
             self.api.set_baud_rate(int(request["value"]), allow_reset=False)
         elif cmd == "upload_speed":
+            if self.api.project_language == "micropython":
+                raise ValueError("MicroPython sketch uploads use the REPL's fixed baud rate")
             self.api.set_upload_speed(int(request["value"]))
         elif cmd == "send":
             self.api.serial_send(str(request.get("text", ""))[:16384], str(request.get("ending", "both")))
         elif cmd in {"compile", "upload", "clean"}:
             if self.source is None:
                 raise ValueError("Open a sketch folder first")
+            is_python = self.api.project_language == "micropython"
             if cmd != "clean":
                 self.require_action_ready(cmd)
-                self.resources({"cmd": "board_install"}, after=cmd)
+                preparation = "micropython_source" if is_python else "board_install"
+                self.resources({"cmd": preparation}, after=cmd)
             else:
+                if is_python:
+                    raise ValueError("MicroPython compile output is temporary")
                 self.api.clean_cache()
+        elif cmd in {"micropython_firmware", "micropython_flash"}:
+            if self.micropython_tools is None:
+                raise ValueError(MICROPYTHON_UPDATE_REQUIRED)
+            self.run_micropython_firmware(request)
+        elif cmd == "micropython_install":
+            if self.micropython_tools is None:
+                raise ValueError(MICROPYTHON_UPDATE_REQUIRED)
+            self.resources(request)
         elif cmd in {"library_search", "library_install", "board_install"}:
             self.resources(request)
         else:
@@ -1318,12 +1430,29 @@ def main():
     os.environ["MCU_LITE_MAIN_CORE"] = str(main_core)
     os.environ["MCU_LITE_MAIN_DOWNLOAD"] = str(main_download)
     os.environ["MCU_LITE_MAIN_EVENTS"] = str(ORIGINAL / "logs/package-jobs")
+    # Preserve Main's receipt identity before XDG and AppData are redirected.
+    # Standalone Lite can still use its own venv and store when Main is unprepared.
+    os.environ.pop("MCU_LITE_MICROPYTHON_DATA", None)
+    if sys.platform == "win32":
+        main_python = ORIGINAL / "src/_python/python.exe"
+        local = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+        main_data = (Path(local) if local else Path.home() / "AppData/Local") / "MCUFlasherByNaph"
+    else:
+        main_python = ORIGINAL / ".venv-linux/bin/python"
+        main_data = main_core.parent.parent
+    main_prepared = main_python.is_file()
+    os.environ["MCU_LITE_MICROPYTHON_PYTHON"] = str(main_python if main_prepared else Path(sys.executable).absolute())
+    if main_prepared:
+        os.environ["MCU_LITE_MICROPYTHON_DATA"] = str(main_data.absolute())
     state = state_directory()
     state.mkdir(parents=True, exist_ok=True)
     for folder in ("tmp", "data", "cache", "config", "windows-local", "windows-roaming"):
         (state / folder).mkdir(exist_ok=True)
     lock, session, engine = start_session(state)
-    os.environ.update(environment(state))
+    isolated = environment(state)
+    for key in os.environ.keys() - isolated.keys():
+        del os.environ[key]
+    os.environ.update(isolated)
     sys.path.insert(0, str(engine))
     child_setup()
     # Backend startup diagnostics never enter the JSON protocol.

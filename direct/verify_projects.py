@@ -26,7 +26,7 @@ from main.core import config
 from main.core.config_store import ConfigSnapshot
 from main.core.cloud_sketch_service import CloudSketchService as _REAL_CLOUD_SERVICE
 from main.qt.main_window import MCUMainWindow
-from main.qt.project_dialog import ProjectDialog, QFileDialog
+from main.qt.project_dialog import ProjectDialog, QFileDialog, _RECENT_LANGUAGE_ROLE
 from main.qt.toolbar import PrimaryToolbar
 from main.qt.theme import build_stylesheet, register_fonts
 from main.qt.garbage_collection import install_gui_garbage_collector
@@ -992,13 +992,24 @@ class ProjectChecks(unittest.TestCase):
         project = self.folder / "recent-project"
         project.mkdir()
         (project / "recent-project.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
-        api.get_recent_projects = Mock(return_value=[str(project)])
+        python = self.folder / "MicroPython project"
+        python.mkdir()
+        (python / "main.py").write_text("from machine import Pin\n", encoding="utf-8")
+        api.get_recent_projects = Mock(return_value=[str(project), str(python)])
         api.open_project = Mock(return_value={"success": True})
         api.open_project_window = Mock(return_value={"success": True})
         parent = QWidget()
         dialog = ProjectDialog(api, parent=parent, open_in_new_window=True)
         try:
-            self.assertEqual(dialog._recent_list.count(), 1)
+            recent = dialog._recent_list
+            self.assertEqual(recent.count(), 2)
+            deadline = time.monotonic() + 3
+            while not recent.item(1).data(_RECENT_LANGUAGE_ROLE) and time.monotonic() < deadline:
+                APP.processEvents()
+                time.sleep(0.01)
+            self.assertEqual([recent.item(row).data(_RECENT_LANGUAGE_ROLE) for row in range(2)],
+                             ["Arduino C++", "MicroPython"])
+            self.assertEqual(recent.item(1).data(Qt.ItemDataRole.UserRole), str(python))
             self.assertTrue(dialog._btn_open_recent.isEnabled())
             dialog._prepare_current_window_switch = lambda target, done, on_wait=None: done(True, "", False)
             with patch.object(dialog, "_choose_project_window", return_value=False):

@@ -78,6 +78,7 @@ class SettingsDialog(GlassDialog):
         self._shared = self._raw_cfg.get("shared", {})
         self.offline_mode_restart_requested = False
         self.offline_mode_previous = self._shared.get("offline_enabled") is True
+        self.esp_idf_install_requested = False
         # The interface size is Qt's start-up factor: a change needs this window restarted.
         self.interface_restart_requested = False
         self._interface_restart_pending = False
@@ -622,10 +623,10 @@ class SettingsDialog(GlassDialog):
 
         layout.addWidget(reset_box)
 
-        from main.qt.micropython_setup import SETUP_DESCRIPTION
         self._idf_card = QGroupBox("MicroPython setup", container)
         idf_layout = QVBoxLayout(self._idf_card)
-        description = QLabel(SETUP_DESCRIPTION, self._idf_card)
+        description = QLabel("Install ESP-IDF in Bootstrap to build MicroPython firmware. "
+                             "Your sketch is saved and reopens after setup.", self._idf_card)
         description.setWordWrap(True)
         idf_layout.addWidget(description)
         install = QPushButton("Install ESP-IDF", self._idf_card)
@@ -793,12 +794,25 @@ class SettingsDialog(GlassDialog):
                 self._flash_firmware.setToolTip(hint)
 
     def _install_esp_idf(self):
-        from main.qt.micropython_setup import MicroPythonSetupDialog
+        from src.modules.micropython_tools import idf_ready
 
-        dialog = MicroPythonSetupDialog(self)
-        dialog.exec()
-        dialog.deleteLater()
-        self._refresh_micropython_cards()
+        if idf_ready():
+            self._refresh_micropython_cards()
+            return
+        backend = self._backend
+        if getattr(backend, "is_busy", False) or getattr(backend, "active_operation", None):
+            QMessageBox.warning(self, "ESP-IDF setup", "Wait for the current operation to finish before running Bootstrap.")
+            return
+        parent = self.parentWidget()
+        warning = getattr(parent, "project_session_warning", lambda: "")()
+        if warning and QMessageBox.question(
+                self, "Install ESP-IDF in Bootstrap?",
+                f"This workspace will reopen after setup.\n\n{warning}",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+            return
+        self.esp_idf_install_requested = True
+        self.accept()
 
     def _run_micropython_firmware(self, *, flash=False):
         from main.core.micropython_backend import firmware_board

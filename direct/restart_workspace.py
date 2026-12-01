@@ -1,4 +1,4 @@
-"""Wait for a saved workspace to exit, then reopen it: through host Bootstrap repair, or as a plain relaunch."""
+"""Wait for a saved workspace to exit, then reopen it through the host launcher."""
 from __future__ import annotations
 
 import argparse
@@ -10,8 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def restart(parent_pid, project="", reopen=False):
-    """reopen=True relaunches normally (a new interface size); otherwise Bootstrap --repair."""
+def restart(parent_pid, project="", reopen=False, *, install_esp_idf=False):
     import psutil
     try:
         parent = psutil.Process(int(parent_pid))
@@ -33,9 +32,13 @@ def restart(parent_pid, project="", reopen=False):
         options = {"start_new_session": True}
     else:
         # A relaunch from the desktop shows refusals the way its menu entry does.
-        command = ["bash", str(ROOT / "direct/ubuntu/run.sh")] + (["--desktop"] if reopen else [])
+        command = ["bash", str(ROOT / "direct/ubuntu/run.sh")]
+        if reopen or install_esp_idf:
+            command.append("--desktop")
         options = {"start_new_session": True}
-    if not reopen:
+    if install_esp_idf:
+        command.append("--install-esp-idf")
+    elif not reopen:
         command.append("--repair")
     if project:
         command.extend(("--project", str(project)))
@@ -48,6 +51,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--parent", type=int, required=True)
     parser.add_argument("--project", default="")
-    parser.add_argument("--reopen", action="store_true", help="Relaunch normally instead of repairing")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--reopen", action="store_true", help="Relaunch normally instead of repairing")
+    modes.add_argument("--install-esp-idf", action="store_true", help="Install ESP-IDF in Bootstrap before reopening")
     arguments = parser.parse_args()
-    raise SystemExit(restart(arguments.parent, arguments.project, arguments.reopen))
+    raise SystemExit(restart(arguments.parent, arguments.project, arguments.reopen,
+                             install_esp_idf=arguments.install_esp_idf))

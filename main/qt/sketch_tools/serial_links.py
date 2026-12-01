@@ -36,6 +36,7 @@ class Address:
     origin: Origin
     on_local_network: bool
     public: bool
+    device_ip: bool
 
 
 @dataclass(frozen=True)
@@ -86,12 +87,12 @@ def parse_address(text: str) -> Address | None:
     except ValueError:
         ip = None
     if ip is not None:
-        if ip.is_unspecified or ip.is_multicast:
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if ip.is_unspecified or ip.is_multicast or str(ip) == "255.255.255.255":
             return None
         host = ip.compressed
-        mapped = getattr(ip, "ipv4_mapped", None) or ip
-        local = any(mapped in network for network in _DEVICE_NETWORKS)
-        public = mapped.is_global and not mapped.is_multicast
+        local = any(ip in network for network in _DEVICE_NETWORKS)
+        public = ip.is_global
         authority = f"[{host}]" if ip.version == 6 else host
     else:
         labels = host.split(".")
@@ -107,11 +108,10 @@ def parse_address(text: str) -> Address | None:
     if port is not None:
         authority = f"{authority}:{port}"
     url = urlunsplit((scheme, authority, split.path or "/", split.query, split.fragment))
-    return Address(url, (scheme, host, port if port is not None else DEFAULT_PORT[scheme]), local, public)
-
-
-def opens_viewer(address: Address, device: Origin | None) -> bool:
-    return address.on_local_network or address.origin == device
+    # Use literal, usable LAN addresses in the embedded browser. A hostname
+    # can change its destination through DNS, and IPv6 link-local URLs need a scope.
+    device_ip = ip is not None and local and not (ip.version == 6 and ip.is_link_local)
+    return Address(url, (scheme, host, port if port is not None else DEFAULT_PORT[scheme]), local, public, device_ip)
 
 
 def _trim(text: str) -> str:
@@ -130,7 +130,7 @@ def _trim(text: str) -> str:
     return text[:end]
 
 
-def find_links(text: str, device: Origin | None = None):
+def find_links(text: str):
     """Yield spans without replacing or adding characters to device output."""
     for match in _LINK.finditer(text):
         raw = match[0]
@@ -140,6 +140,5 @@ def find_links(text: str, device: Origin | None = None):
         address = parse_address(trimmed)
         if address is None:
             continue
-        internal = opens_viewer(address, device)
-        if internal or address.public:
-            yield SerialLink(match.start(), match.start() + len(trimmed), address, internal)
+        if address.on_local_network or address.public:
+            yield SerialLink(match.start(), match.start() + len(trimmed), address, address.device_ip)

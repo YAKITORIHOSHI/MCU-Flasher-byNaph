@@ -17,6 +17,7 @@ import tempfile
 
 from src.modules.platform_runtime import app_cache_dir
 from src.modules.micropython_tools import ensure_project_venv
+from main.core.constants import AI_PROJECT_STORAGE_DIR, PROJECT_BUILD_CACHE_DIR
 from main.core.sketch_project import (
     ARDUINO, ARDUINO_SOURCES, MICROPYTHON, MICROPYTHON_SOURCES, MICROPYTHON_STARTER,
     arduino_main_file, micropython_entry_problem,
@@ -36,6 +37,10 @@ _WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]
 
 _STARTER_FILE = "GhostSketch.ino"
 _STARTER_SOURCE = "void setup() {\n\n}\n\nvoid loop() {\n\n}\n"
+
+
+def ghost_sketch_title(*, micropython: bool = False) -> str:
+    return "MicroPython Ghost Sketch" if micropython else "Ghost Sketch"
 
 
 def ghost_project_unchanged(project_path: str | Path | None) -> bool:
@@ -83,6 +88,17 @@ def create_ghost_project_path(language: str = ARDUINO) -> Path:
 def is_ghost_project(project_path: str | Path | None) -> bool:
     """Recognize only this application's marked, directly owned project roots."""
     return bool(ghost_project_language(project_path))
+
+
+def has_ghost_recovery_history(project: Path) -> bool:
+    """Check presence of a current or legacy recovery directory without opening it."""
+    for parent in (project / PROJECT_BUILD_CACHE_DIR, project):
+        try:
+            (parent / AI_PROJECT_STORAGE_DIR).lstat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
 
 
 def ghost_project_language(project_path: str | Path | None) -> str:

@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QSizePolicy,
 )
 
+from main.core.ghost_sketch import ghost_sketch_title
 from main.qt.signals import signals as sig_bus
 from main.qt.responsive import active_screen, work_area, clamp_window, ScreenWatcher
 from main.qt.glass import (PaneContainer, PaneStack, PaneTabs, bar_pane, invalidate_scene, paint_scene,
@@ -751,9 +752,7 @@ class MCUMainWindow(QMainWindow):
         self._workspace_tools = WorkspaceTools(self._ai_panel, self._backend, self._editor_panel, self)
         self._workspace_tools.setMinimumHeight(_STACKED_ASSISTANT_MINIMUM)
         self._workspace_tools.hide()
-        self._serial_device_origin = None
         self._serial_panel._output.link_activated.connect(self._route_serial_link)
-        self._workspace_tools.viewer.device_selected.connect(self._remember_serial_device)
         self._workspace_tools.reveal_requested.connect(self._reveal_workbench)
         self._h_splitter.addWidget(self._workspace_tools)
         self._h_splitter.setStretchFactor(0, 3)
@@ -1049,7 +1048,7 @@ class MCUMainWindow(QMainWindow):
         SUPPORTED_BOARDS.replace(data.get("boards", {}))
         if self._backend and hasattr(self._backend, "adopt_catalog_labels"):
             self._backend.adopt_catalog_labels()
-        self._workspace_tools.refresh_catalog()
+        self._workspace_tools.refresh_board()
         self._primary_toolbar._update_action_button_states()
         if self._backend and self._backend.current_board:
             self._controls_bar._update_hardware_defaults_for_board(self._backend.current_board, update_monitor=False)
@@ -1356,7 +1355,8 @@ class MCUMainWindow(QMainWindow):
         link = link if isinstance(link, dict) else None
         display_name = str(link.get("name") or name) if link else name
         if getattr(self._backend, "is_ghost_sketch", False) is True:
-            display_name = "Ghost Sketch [Unsaved]"
+            title = ghost_sketch_title(micropython=getattr(self._backend, "is_micropython", False) is True)
+            display_name = f"{title} [Unsaved]"
         self.setWindowTitle(f"MCU Flasher by Naph — {display_name}" + (" [Cloud]" if link else ""))
 
     @Slot(dict)
@@ -1415,14 +1415,18 @@ class MCUMainWindow(QMainWindow):
         """Save, close and reopen this project so Qt starts at the new interface size."""
         self._restart_through_bootstrap(repair=False)
 
-    def _restart_through_bootstrap(self, previous_mode=None, repair=True) -> None:
+    def restart_for_esp_idf(self) -> None:
+        """Save this workspace and reopen it after Bootstrap installs ESP-IDF."""
+        self._restart_through_bootstrap(repair=False, install_esp_idf=True)
+
+    def _restart_through_bootstrap(self, previous_mode=None, repair=True, *, install_esp_idf=False) -> None:
         """Save acknowledged editor bytes before handing restart to Bootstrap.
 
         repair=False reopens the same project through the normal launcher; only
         this window restarts, so other project windows do not block it.
         """
+        from main.core.runtime_recovery import start_workspace_restart
         from src.modules.offline_mode import transition_blocker as _transition_blocker
-        import subprocess
 
         def transition_blocker(backend):
             if repair:
@@ -1447,18 +1451,10 @@ class MCUMainWindow(QMainWindow):
             if blocker or self._is_busy():
                 failed(blocker or "An operation started before restart. Wait for it to finish.")
                 return
-            environment = os.environ.copy()
-            for key in ("PYTHONHOME", "PYTHONPATH", "MCU_FLASHER_WORKSPACE_RUNTIME",
-                        "MCU_FLASHER_OFFLINE_RUNTIME", "MCU_FLASHER_APP_ROOT", "PIP_NO_INDEX"):
-                environment.pop(key, None)
-            command = [sys.executable, "-B", str(_project_root / "direct/restart_workspace.py"),
-                       "--parent", str(os.getpid()), *([] if repair else ["--reopen"]),
-                       "--project", str(getattr(self._backend, "sketch_dir_path", "") or "")]
-            options = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}
+            mode = "--install-esp-idf" if install_esp_idf else "" if repair else "--reopen"
             try:
-                child = subprocess.Popen(command, cwd=_project_root, env=environment,
-                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL, **options)
+                child = start_workspace_restart(_project_root, mode=mode,
+                                                project=getattr(self._backend, "sketch_dir_path", "") or "")
             except OSError as exc:
                 failed(f"{'Bootstrap restart' if repair else 'The restart'} could not start: {exc}")
                 return
@@ -1792,10 +1788,6 @@ class MCUMainWindow(QMainWindow):
         self._ai_visible = visible
         self._sync_ai_and_editor_layout()
 
-    def _remember_serial_device(self, origin) -> None:
-        self._serial_device_origin = origin
-        self._serial_panel._output.remember_device(origin)
-
     def _reveal_workbench(self) -> None:
         if not self._ai_visible:
             self.toggle_ai_panel(True)
@@ -1803,14 +1795,12 @@ class MCUMainWindow(QMainWindow):
     def _route_serial_link(self, url: str) -> None:
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
-        from main.qt.sketch_tools.serial_links import opens_viewer, parse_address
+        from main.qt.sketch_tools.serial_links import parse_address
 
         address = parse_address(url)
         if address is None:
             return
-        if opens_viewer(address, self._serial_device_origin):
-            self._workspace_tools.show_device(address)
-        elif address.public:
+        if not address.device_ip or not self._workspace_tools.show_device(address):
             QDesktopServices.openUrl(QUrl(address.url))
 
     # ── Pane and Editor Layout / Detachment handlers ─────────────────────────

@@ -111,7 +111,7 @@ class UbuntuPtyLifecycleChecks(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         for name in ("AGENTS.md", ".opencodeignore", ".opencode/skills/sketch-workflow/SKILL.md",
-                     ".opencode/skills/mcu-sketch-target/SKILL.md"):
+                     ".opencode/skills/mcu-sketch-target/SKILL.md", ".opencode/skills/serial-monitor-output/SKILL.md"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("Fixture guidance", encoding="utf-8")
@@ -197,6 +197,15 @@ class UbuntuPtyLifecycleChecks(unittest.TestCase):
         with patch("main.core.file_utils.ensure_hidden_read_first_md"), self.assertRaisesRegex(RuntimeError, "instructions could not be prepared"):
             prepare_context(self.backend(), self.root)
 
+    def test_micropython_can_prepare_the_required_assistant_context(self):
+        from main.core.project_scaffold import create_project_scaffold
+
+        with patch("main.core.file_utils._installed_agent_ids", return_value=frozenset({"opencode"})):
+            project = create_project_scaffold(str(self.root), "Micro", language="micropython")
+            self.assertTrue(prepare_context(SimpleNamespace(), project))
+        self.assertIn("MicroPython sketch", (project / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertTrue((project / ".opencode/skills/mcu-sketch-target/SKILL.md").is_file())
+
     def test_actual_backend_queue_acknowledges_the_requested_revision_in_fixture_storage(self):
         from main import web_bridge
         api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
@@ -215,6 +224,7 @@ class UbuntuPtyLifecycleChecks(unittest.TestCase):
             self.assertTrue(prepare_context(api, self.root, timeout=2))
             value = json.loads((storage / "project_state.json").read_text())
             self.assertEqual(value["project_path"], str(self.root))
+            self.assertEqual(value["project_language"], "arduino")
             self.assertIsNone(value["hardware"]["board_name"])
             self.assertIsNone(value["hardware"]["port"])
             old = api._last_synced_hardware_payload
@@ -222,6 +232,15 @@ class UbuntuPtyLifecycleChecks(unittest.TestCase):
             self.assertTrue(prepare_context(api, self.root, timeout=2))
             self.assertNotEqual(api._last_synced_hardware_payload, old)
             self.assertEqual(json.loads((storage / "project_state.json").read_text())["hardware"]["baud_rate"], 57600)
+            api.project_language = "micropython"
+            api.current_board = "Fixture ESP32"
+            api._resolve_board_info = Mock(return_value={"board": "esp32dev", "mcu": "esp32",
+                                                         "platform": "espressif32", "framework": "arduino"})
+            self.assertTrue(prepare_context(api, self.root, timeout=2))
+            value = json.loads((storage / "project_state.json").read_text())
+            self.assertEqual(value["project_language"], "micropython")
+            self.assertEqual(value["hardware"]["framework"], "micropython")
+            self.assertEqual(value["hardware"]["upload_speed"], 115200)
 
     def test_pending_context_times_out_and_cancelled_context_has_no_mutation(self):
         with patch("main.core.file_utils.ensure_hidden_read_first_md") as instructions:

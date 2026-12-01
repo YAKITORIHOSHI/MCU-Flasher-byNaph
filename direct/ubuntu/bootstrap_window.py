@@ -115,10 +115,12 @@ def build_window(subtitle: str, reply=None):
         def set_subtitle(self, text):
             self.sub_lbl.setText(str(text)[:240])
 
-        def begin_micropython_offer(self, description):
+        def begin_micropython_offer(self, description, install_requested=False):
             if reply is not None:
                 self.show_micropython_offer(description, reply)
                 reply("shown")
+                if install_requested is True:
+                    self._install_micropython()
 
         def finish_setup(self, ok, text):
             self.cancellable = False

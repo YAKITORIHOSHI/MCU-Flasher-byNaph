@@ -1,29 +1,21 @@
-"""Build a logical wiring diagram around the selected MCU."""
+"""Build the bounded schematic model from sketch signals and board headers."""
 from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from functools import lru_cache
 from hashlib import blake2s
-import json
-
-from src.modules.sketch_tool_assets import ASSET_ROOT
 
 from .boards import ESP32_DOIT, logical_pin_label, reference_header
 from .pin_comments import group_name
 
 
-_GRAPHICS = ASSET_ROOT / "vendor/wokwi-parts-1.9.2.json"
 UNO_R3 = ("atmelavr", "uno")
-WOKWI_BOARDS = {UNO_R3: "wokwi-arduino-uno", ESP32_DOIT: "wokwi-esp32-devkit-v1"}
-_UNO_PIN_LABELS = {
-    **{str(index): f"D{index}" for index in range(14)},
-    "A5.2": "SCL", "A4.2": "SDA", "3.3V": "3V3",
-    "GND.1": "GND (digital)", "GND.2": "GND (power 1)", "GND.3": "GND (power 2)",
-}
-_UNO_PIN_KEYS = {label: pin for pin, label in _UNO_PIN_LABELS.items()}
+_MAX_LOGICAL_PINS = 64
+_MAX_DEVICES = 60
+_MAX_TERMINALS = 16
+_MAX_CONNECTIONS = 240
 _LIBRARY_GROUPS = {
-    "wokwi-dht22": "sensor", "chip-dht": "sensor", "wokwi-servo": "driver",
+    "DHT11": "sensor", "DHT22": "sensor", "chip-dht": "sensor", "wokwi-servo": "driver",
     "wokwi-lcd1602": "display", "chip-ssd1306": "display", "wokwi-neopixel": "output",
     "chip-onewire": "bus", "chip-i2c": "bus", "chip-spi": "bus", "chip-uart": "bus", "chip-stepper-driver": "driver",
 }
@@ -49,147 +41,155 @@ def ground_sockets(board):
             GroundSocket("GND.2", "Left header · GND", "left"),
         )
     profile = board.pinout if board else None
-    if not profile:
-        return (GroundSocket("GND", "GND (logical)", "right"),)
     sockets = []
-    for side, name, pins in (("left", profile.left_name, profile.left), ("right", profile.right_name, profile.right)):
-        ground_indexes = [index for index, pin in enumerate(pins, 1) if pin.label == "GND"]
-        for ordinal, index in enumerate(ground_indexes, 1):
-            qualifier = f"pin {index} (GND)" if name in {"J1", "J2", "J3"} else (
-                f"GND {ordinal}" if len(ground_indexes) > 1 else "GND"
-            )
-            sockets.append(GroundSocket(f"gnd-{side}-{index}", f"{name} · {qualifier}", side))
+    if profile:
+        for side, name, pins in (("left", profile.left_name, profile.left),
+                                 ("right", profile.right_name, profile.right)):
+            ground_indexes = [index for index, pin in enumerate(pins, 1) if pin.label == "GND"]
+            for ordinal, index in enumerate(ground_indexes, 1):
+                qualifier = f"pin {index} (GND)" if name in {"J1", "J2", "J3"} else (
+                    f"GND {ordinal}" if len(ground_indexes) > 1 else "GND"
+                )
+                sockets.append(GroundSocket(f"gnd-{side}-{index}", f"{name} · {qualifier}", side))
     return tuple(sockets) or (GroundSocket("GND", "GND (logical)", "right"),)
-
-
-@lru_cache(maxsize=1)
-def _physical_pins():
-    return {row["type"]: tuple(row["pins"]) for row in json.loads(_GRAPHICS.read_text(encoding="utf-8"))
-            if row["type"] in WOKWI_BOARDS.values()}
 
 
 def _stable_id(prefix, value):
     return prefix + blake2s(value.encode("utf-8"), digest_size=8).hexdigest()
 
 
-def _part(part_id, kind, label, pins, group):
-    return {"id": part_id, "type": kind, "label": label, "pins": list(pins), "style": group}
-
-
-def _board_port(ref, board, profile, graphic, header):
-    if graphic == "wokwi-arduino-uno":
-        key = _UNO_PIN_KEYS.get(header.label, header.label) if header else None
-        return key, header.label if header else "", None
-    if graphic == "wokwi-esp32-devkit-v1":
-        return (header.label, header.label, None) if header else (None, "", None)
-    if header is None and (profile is not None or ref.number is None):
-        return None, "", None
-    label = header.label if header else logical_pin_label(ref, board)
-    side = "left" if profile and header in profile.left else "right"
-    return _stable_id("pin-", label), label, side
-
-
-def _header_positions(profile):
-    for side, pins in (("left", profile.left), ("right", profile.right)):
-        for index, header in enumerate(pins, 1):
-            if header.label == "GND":
-                pin = f"gnd-{side}-{index}"
-            elif header.number is not None:
-                pin = _stable_id("pin-", header.label)
+def _header_pins(board, profile):
+    uno = board.target == UNO_R3
+    headers = (("top", profile.left[::-1]), ("bottom", profile.right)) if uno else (
+        ("left", profile.left), ("right", profile.right))
+    for side, pins in headers:
+        ground = 0
+        for index, pin in enumerate(pins, 1):
+            if pin.label == "GND":
+                ground += 1
+                if uno:
+                    key = f"GND.{ground + (side == 'bottom')}"
+                elif board.target == ESP32_DOIT:
+                    key = "GND.1" if side == "right" else "GND.2"
+                else:
+                    key = f"gnd-{side}-{index}"
+            elif uno and pin.label.startswith("D") and pin.number is not None:
+                key = str(pin.number)
             else:
-                pin = f"{side}-{index}"
-            yield pin, header.label, side
+                key = _stable_id("pin-", pin.label) if pin.number is not None else f"{side}-{index}"
+            yield key, pin, side
 
 
 def sketch_diagram(references, board, ground_by_device=None):
     """Connect sketch signals and assign each device's ground to a board socket."""
-    graphic = WOKWI_BOARDS.get(board.target) if board else None
     profile = board.pinout if board else None
-    esp32_pcb = board and not graphic and (board.generic_esp32 or (profile and profile.numbering == "esp"))
+    esp_model = board.esp_model if board else None
     sockets = ground_sockets(board)
     socket_names = {socket.pin for socket in sockets}
     ground_by_device = ground_by_device or {}
-    pin_labels, pin_numbers, pin_sides, used = {}, {}, {}, []
+    pin_labels, pin_numbers, pin_sides, used = {}, {}, {}, {}
+    header_keys = {}
+    if profile:
+        for key, pin, side in _header_pins(board, profile):
+            header_keys[pin] = key
+            pin_labels[key] = pin.label
+            pin_sides[key] = side
+            if pin.number is not None:
+                pin_numbers[key] = pin.number
     uses = defaultdict(list)
+    skipped_pins = False
     for ref in references:
-        header = reference_header(ref, profile)
-        port, label, side = _board_port(ref, board, profile, graphic, header)
-        if port is not None and port not in pin_labels:
-            pin_labels[port] = label
-            pin_sides[port] = side
-            used.append(port)
-            number = header.number if header else ref.number
-            if number is not None:
-                pin_numbers[port] = number
+        port = None
+        if profile:
+            port = header_keys.get(reference_header(ref, profile))
+        elif ref.number is not None:
+            label = logical_pin_label(ref, board)
+            key = _stable_id("pin-", label)
+            if key in pin_labels or len(pin_labels) < _MAX_LOGICAL_PINS:
+                port = key
+                pin_labels[key] = label
+                pin_sides[key] = "right"
+                pin_numbers[key] = ref.number
+            else:
+                skipped_pins = True
+        if port is not None:
+            used[port] = None
         if ref.part:
             uses[(ref.part.kind, ref.part.instance)].append((ref.part, port))
 
-    name = profile.center if profile else board.label if board else "Sketch MCU"
-    if graphic:
-        pins = _physical_pins()[graphic]
-        name = "Arduino Uno R3" if board.target == UNO_R3 else "DOIT ESP32 DEVKIT V1"
-        pin_labels = {**_UNO_PIN_LABELS, **pin_labels} if board.target == UNO_R3 else pin_labels
-    elif esp32_pcb and profile:
-        name = profile.name
-        pins = []
-        for pin, label, side in _header_positions(profile):
-            pins.append(pin)
-            pin_labels[pin] = label
-            pin_sides[pin] = side
-    else:
-        pins = [*used, *(socket.pin for socket in sockets)]
+    pin_titles = {socket.pin: socket.label for socket in sockets}
     for socket in sockets:
-        pin_labels[socket.pin] = socket.label
+        pin_labels.setdefault(socket.pin, "GND")
         pin_sides[socket.pin] = socket.side
-    device = _part("mcu", graphic or ("esp32-board" if esp32_pcb else "chip-board"), name, pins, "board")
-    device.update(mcu=True, pinLabels=pin_labels, pinNumbers=pin_numbers, pinSides=pin_sides, usedPins=used,
-                  groundPins=[socket.pin for socket in sockets])
-    if esp32_pcb:
-        device["moduleLabel"] = profile.center if profile else "ESP32"
-        if profile:
-            device["headers"] = {"left": profile.left_name, "right": profile.right_name}
-            device["caption"] = f"{len(pins)} pins"
-        else:
-            device["caption"] = "Logical GPIO layout"
+    if esp_model and profile is None and board.pin_count:
+        # Fill the right header first to keep leads short. Keep all sketch pins
+        # on the PCB when the logical map spans both headers.
+        right_rows = max(board.pin_count // 2, (len(pin_labels) + 1) // 2)
+        signal_pins = [pin for pin in pin_labels if pin not in pin_titles]
+        for pin in signal_pins[right_rows - len(sockets):]:
+            pin_sides[pin] = "left"
+    name = profile.name if profile else board.label if board else "Sketch GPIO"
+    board_type = "esp32-board" if esp_model else "uno-board" if board and board.target == UNO_R3 else "chip-board"
+    board_part = {
+        "id": "mcu", "type": board_type, "label": name, "pins": list(pin_labels), "style": "board",
+        "pinLabels": pin_labels, "pinTitles": pin_titles, "pinNumbers": pin_numbers, "pinSides": pin_sides,
+        "usedPins": list(used), "groundPins": list(pin_titles), "logical": profile is None,
+    }
+    if esp_model:
+        count = len(pin_labels) if profile else board.pin_count
+        board_part.update(moduleLabel=esp_model, headerCount=count, rgbLed=esp_model == "ESP32-S3")
 
-    diagram = {"parts": [device], "connections": [], "series": {}, "warnings": []}
+    warnings = []
+    if skipped_pins:
+        warnings.append(f"Only the first {_MAX_LOGICAL_PINS} logical GPIOs are shown.")
+    if board_part.get("rgbLed") and profile:
+        warnings.append("The onboard RGB LED uses GPIO48 on the original DevKitC-1 and GPIO38 on v1.1.")
+    diagram = {"parts": [board_part], "connections": [], "series": {}, "warnings": warnings}
     sinks_by_socket = defaultdict(list)
-    for key, entries in list(uses.items())[:60]:
+    skipped_connections = False
+    for key, entries in list(uses.items())[:_MAX_DEVICES]:
         signals = defaultdict(set)
         first = entries[0][0]
         group = first.group or _LIBRARY_GROUPS.get(first.kind, "module")
-        labelled_grounds = {use.ground for use, _ in entries}
-        return_pin = first.ground if len(labelled_grounds) == 1 else None
-        if len(labelled_grounds) != 1:
-            diagram["warnings"].append(f"{first.instance}: ground labels disagree")
+        grounds = {use.ground for use, _ in entries}
+        return_pin = first.ground if len(grounds) == 1 else None
+        if len(grounds) != 1:
+            warnings.append(f"{first.instance}: ground labels disagree")
         for use, port in entries:
             signals[use.terminal].add((port, use.resistance))
+        if return_pin in signals:
+            warnings.append(f"{first.instance}: one terminal is used for both signal and ground")
+            return_pin = None
         part_id = _stable_id("device-", "\0".join(key))
-        terminals = list(signals)
-        if return_pin is not None:
-            if return_pin in signals:
-                diagram["warnings"].append(f"{first.instance}: one terminal is used for both signal and ground")
-                return_pin = None
-            else:
-                terminals.append(return_pin)
-        part = _part(part_id, "chip-terminal-block", first.name, terminals, group)
-        part.update(caption=first.instance, groupLabel=group_name(group), groundPin=return_pin,
-                    pinSides={terminal: "right" if terminal == return_pin else "left" for terminal in terminals})
+        terminals = list(signals)[:_MAX_TERMINALS]
+        if len(signals) > _MAX_TERMINALS:
+            warnings.append(f"{first.instance}: only the first {_MAX_TERMINALS} signal terminals are shown.")
+        part = {
+            "id": part_id, "type": first.kind, "label": first.name, "pins": terminals.copy(), "style": group,
+            "caption": first.instance, "groupLabel": group_name(group), "groundPin": return_pin,
+        }
         diagram["parts"].append(part)
         if return_pin:
+            part["pins"].append(return_pin)
             socket = ground_by_device.get(part_id)
             sinks_by_socket[socket if socket in socket_names else sockets[0].pin].append(f"{part_id}:{return_pin}")
-        for terminal, matches in signals.items():
-            port, resistor = next(iter(matches))
+        for terminal in terminals:
+            matches = signals[terminal]
+            port, resistance = next(iter(matches))
             if len(matches) != 1 or port is None:
-                diagram["warnings"].append(f"{first.instance} · {terminal}: signal pin is unresolved or ambiguous")
+                warnings.append(f"{first.instance} · {terminal}: signal pin is unresolved or ambiguous")
+                continue
+            if len(diagram["connections"]) >= _MAX_CONNECTIONS:
+                skipped_connections = True
                 continue
             start, end = f"mcu:{port}", f"{part_id}:{terminal}"
             diagram["connections"].append([start, end])
-            if resistor is not None:
-                diagram["series"][end] = resistor
-    if len(uses) > 60:
-        diagram["warnings"].append(f"{len(uses) - 60} additional components exceed the schematic view limit")
+            if resistance is not None:
+                diagram["series"][end] = resistance
+    if len(uses) > _MAX_DEVICES:
+        warnings.append(f"Only the first {_MAX_DEVICES} components are shown.")
+    if skipped_connections:
+        warnings.append(f"Only the first {_MAX_CONNECTIONS} signal connections are shown.")
     diagram["grounds"] = [{"source": f"mcu:{socket.pin}", "sinks": sinks_by_socket[socket.pin]}
                           for socket in sockets if socket.pin in sinks_by_socket]
     return diagram

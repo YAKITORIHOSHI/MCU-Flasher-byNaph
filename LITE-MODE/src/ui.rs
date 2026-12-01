@@ -308,6 +308,7 @@ const PROJECT_DIALOG: &str = "Open sketch";
 const RESOURCES_DIALOG: &str = "Resources";
 const BOARD_DIALOG: &str = "Choose your board";
 const SPEED_DIALOG: &str = "Upload speed";
+const FIRMWARE_DIALOG: &str = "Flash MicroPython firmware";
 const PROJECT_PATH: &str = "lite-project-path";
 /// Open sketch and Resources share one roomy size, bounded by the workspace.
 const DIALOG_SIZE: Vec2 = egui::vec2(1040.0, 640.0);
@@ -613,6 +614,23 @@ struct Library {
     spec: String,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct MicroPythonTools {
+    idf_version: String,
+    idf_ready: bool,
+    upload_board: bool,
+    firmware_board: String,
+}
+
+struct FlashTarget {
+    source: String,
+    board: String,
+    port: String,
+    firmware: String,
+    erase: bool,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum LogTone {
     Info,
@@ -738,6 +756,9 @@ pub struct LiteApp {
     phase: String,
     error: String,
     source: String,
+    micropython_project: bool,
+    micropython: MicroPythonTools,
+    flash_target: Option<FlashTarget>,
     recent_projects: Vec<String>,
     recent_boards: Vec<String>,
     files: Vec<String>,
@@ -783,6 +804,7 @@ pub struct LiteApp {
     installed: resource_browser::ResourceBrowser,
     resource_tab: bool,
     find_more: bool,
+    micropython_tab: bool,
     library_query: String,
     libraries: Vec<Library>,
     state_path: String,
@@ -958,6 +980,9 @@ impl LiteApp {
             phase: "Starting Python tools".into(),
             error: String::new(),
             source: String::new(),
+            micropython_project: false,
+            micropython: MicroPythonTools::default(),
+            flash_target: None,
             recent_projects: vec![],
             recent_boards: vec![],
             files: vec![],
@@ -998,6 +1023,7 @@ impl LiteApp {
             installed: resource_browser::ResourceBrowser::default(),
             resource_tab: false,
             find_more: false,
+            micropython_tab: false,
             library_query: String::new(),
             libraries: vec![],
             state_path: String::new(),
@@ -1051,7 +1077,11 @@ impl LiteApp {
             #[cfg(test)]
             resource_columns: None,
         };
-        app.build_log.push("MCU Flasher / Lite\nOpen a sketch folder, select its exact board, then Compile or Upload.", "info", true);
+        app.build_log.push(
+            "MCU Flasher / Lite\nOpen an Arduino or MicroPython sketch. Select its board and port to upload.",
+            "info",
+            true,
+        );
         if offline_preview {
             if std::env::args().any(|arg| arg == "--preview-target") {
                 app.event(Event {
@@ -1085,6 +1115,19 @@ impl LiteApp {
             if std::env::args().any(|arg| arg == "--preview-resource-boards") {
                 app.resources_open = true;
                 app.resource_tab = true;
+            }
+            if std::env::args().any(|arg| arg == "--preview-micropython") {
+                app.resources_open = true;
+                app.micropython_tab = true;
+                app.micropython.idf_version = "v5.5.2".into();
+                if !app.board.is_empty() {
+                    app.micropython_project = true;
+                    app.files = vec!["main.py".into(), "boot.py".into()];
+                    app.fixed_speed = Some(115200);
+                    app.micropython.idf_ready = true;
+                    app.micropython.upload_board = true;
+                    app.micropython.firmware_board = "ESP32_GENERIC".into();
+                }
             }
             app.project_dialog = std::env::args().any(|arg| arg == "--preview-projects");
             app.board_dialog = std::env::args().any(|arg| arg == "--preview-boards");
@@ -1187,9 +1230,13 @@ impl LiteApp {
             Some("Wait for the current operation to finish")
         } else if self.source.is_empty() {
             Some("Open a sketch folder first")
+        } else if self.micropython_project && !upload {
+            None
         } else if self.board.is_empty() {
             Some("Choose a board first")
-        } else if self.framework.is_empty() {
+        } else if self.micropython_project && !self.micropython.upload_board {
+            Some("Choose an exact ESP32-family board for MicroPython Upload")
+        } else if !self.micropython_project && self.framework.is_empty() {
             Some("Choose a supported board first")
         } else if upload
             && (self.port.is_empty() || !self.ports.iter().any(|port| port.device == self.port))
@@ -1307,6 +1354,7 @@ impl LiteApp {
             (self.resources_open, RESOURCES_DIALOG),
             (self.board_dialog, BOARD_DIALOG),
             (self.speed_question.is_some(), SPEED_DIALOG),
+            (self.flash_target.is_some(), FIRMWARE_DIALOG),
         ];
         let Some(top) = open
             .iter()
@@ -1329,9 +1377,10 @@ impl LiteApp {
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(top));
         ctx.move_to_top(layer);
         ctx.memory_mut(|memory| memory.set_modal_layer(layer));
-        // The board picker and the speed question handle their own Escape and Enter keys.
+        // The board picker and confirmations handle their own Escape and Enter keys.
         if top != BOARD_DIALOG
             && top != SPEED_DIALOG
+            && top != FIRMWARE_DIALOG
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
             if top == RESOURCES_DIALOG && self.installed.escape_find(ctx) {
@@ -1409,6 +1458,8 @@ impl LiteApp {
                 self.fixed_speed = data["fixed_upload_speed"]
                     .as_u64()
                     .map(|speed| speed as u32);
+                self.micropython =
+                    serde_json::from_value(data["micropython"].clone()).unwrap_or_default();
                 self.starting = data["starting"].as_bool().unwrap_or(false);
                 if !self.busy {
                     self.phase = "Ready".into();
@@ -1439,6 +1490,7 @@ impl LiteApp {
             }
             "project" => {
                 self.source = text("path");
+                self.micropython_project = data["language"].as_str() == Some("micropython");
                 self.project_input = self.source.clone();
                 self.files = serde_json::from_value(data["files"].clone()).unwrap_or_default();
                 self.project_dialog = false;
@@ -1557,7 +1609,7 @@ impl LiteApp {
             .open(&mut open)
             .enabled(self.folder_picker.is_none())
             .show(ctx, |ui| {
-                let help = "Choose a folder with .ino, .cpp or .c files at its root.";
+                let help = "Open an Arduino sketch or a MicroPython folder with main.py.";
                 if ui.available_height() >= 180.0 {
                     ui.add(egui::Label::new(help).truncate());
                 }
@@ -1875,7 +1927,9 @@ impl LiteApp {
         // Two columns need room for a readable list and a readable source.
         let wide = content.width() >= 760.0 && content.height() >= 430.0;
         let mut open = self.resources_open;
-        let minimum = if wide {
+        let minimum = if self.micropython_tab {
+            0.0
+        } else if wide {
             300.0
         } else if self.installed.showing_source() {
             (content.height() - 180.0).clamp(80.0, 620.0)
@@ -1884,9 +1938,9 @@ impl LiteApp {
         };
         let window = picker_window(ctx, RESOURCES_DIALOG, DIALOG_SIZE, minimum)
             .open(&mut open)
-            .vscroll(!wide)
+            .vscroll(!wide || self.micropython_tab)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let find = if ui.available_width() < 300.0 {
                         "Find"
                     } else {
@@ -1897,15 +1951,23 @@ impl LiteApp {
                         (false, true, find),
                         (true, false, "Boards"),
                     ] {
-                        let selected =
-                            self.resource_tab == boards && (boards || self.find_more == more);
+                        let selected = !self.micropython_tab
+                            && self.resource_tab == boards
+                            && (boards || self.find_more == more);
                         if tab(ui, selected, label).clicked() {
                             self.resource_tab = boards;
                             self.find_more = more;
+                            self.micropython_tab = false;
                         }
                     }
+                    if tab(ui, self.micropython_tab, "MicroPython").clicked() {
+                        self.micropython_tab = true;
+                    }
                 });
-                if wide {
+                if self.micropython_tab {
+                    ui.add_space(8.0);
+                    self.micropython_resources(ui);
+                } else if wide {
                     ui.add_space(6.0);
                     self.resource_columns(ui);
                 } else {
@@ -1923,6 +1985,88 @@ impl LiteApp {
         if !open {
             self.installed.open = false;
         }
+    }
+
+    fn micropython_resources(&mut self, ui: &mut egui::Ui) {
+        if self.micropython.idf_version.is_empty() {
+            ui.label("Close the other Lite windows and reopen Lite to update MicroPython support.");
+            return;
+        }
+        if !self.micropython.idf_ready {
+            ui.label("ESP-IDF is optional. Install it to build or flash firmware.");
+            ui.add_enabled_ui(self.idle(), |ui| {
+                if button(
+                    ui,
+                    "Install ESP-IDF",
+                    "",
+                    Tone::Primary,
+                    egui::vec2(ui.available_width().min(180.0), 36.0),
+                )
+                .clicked()
+                {
+                    self.show_build_monitor();
+                    self.action("micropython_install");
+                }
+            });
+            return;
+        }
+        ui.label(format!(
+            "ESP-IDF {} is ready.",
+            self.micropython.idf_version
+        ));
+        if !self.micropython_project {
+            ui.label("Open a MicroPython sketch to build or flash firmware.");
+            return;
+        }
+        let firmware_board = !self.micropython.firmware_board.is_empty();
+        if !firmware_board {
+            ui.label("Select ESP32 Dev Module or ESP32-S3-DevKitC-1 to build firmware.");
+        }
+        let width = ui.available_width().min(148.0);
+        let stacked = ui.available_width() < width * 2.0 + ui.spacing().item_spacing.x;
+        action_row(ui, stacked, 36.0, |ui| {
+            ui.add_enabled_ui(firmware_board && self.idle(), |ui| {
+                if button(
+                    ui,
+                    "Build firmware",
+                    "",
+                    Tone::Secondary,
+                    egui::vec2(width, 36.0),
+                )
+                .clicked()
+                {
+                    self.show_build_monitor();
+                    self.action("micropython_firmware");
+                }
+            });
+            let problem = self.action_problem(true);
+            ui.add_enabled_ui(firmware_board && problem.is_none(), |ui| {
+                if button(
+                    ui,
+                    "Flash firmware",
+                    "",
+                    Tone::Primary,
+                    egui::vec2(width, 36.0),
+                )
+                .on_disabled_hover_text(problem.unwrap_or("Choose a firmware target"))
+                .clicked()
+                {
+                    self.flash_target = Some(FlashTarget {
+                        source: self.source.clone(),
+                        board: self.board.clone(),
+                        port: self.port.clone(),
+                        firmware: self.micropython.firmware_board.clone(),
+                        erase: false,
+                    });
+                }
+            });
+        });
+    }
+
+    fn show_build_monitor(&mut self) {
+        self.resources_open = false;
+        self.serial_tab = false;
+        self.compact_controls = false;
     }
 
     /// Short and narrow windows: one scrolling column, code below its list.
@@ -2154,11 +2298,12 @@ impl LiteApp {
                     .unwrap_or_else(|| "No sketch open".into());
                 ui.add(egui::Label::new(RichText::new(name).font(bold(17.0))).truncate())
                     .on_hover_text(&self.source);
-                ui.label(
-                    RichText::new(format!("{} source files", self.files.len()))
-                        .size(12.0)
-                        .color(palette.muted),
-                );
+                let source_count = if self.micropython_project {
+                    format!("MicroPython · {} source files", self.files.len())
+                } else {
+                    format!("{} source files", self.files.len())
+                };
+                ui.label(RichText::new(source_count).size(12.0).color(palette.muted));
                 ui.add_space(8.0);
                 if button(
                     ui,
@@ -2318,6 +2463,9 @@ impl LiteApp {
                     None => self.speed.to_string(),
                 };
                 let hover = match fixed {
+                    Some(speed) if self.micropython_project => {
+                        format!("MicroPython REPL: {speed} baud")
+                    }
                     Some(0) => {
                         "Uses this board's USB or programmer recipe; no upload speed to choose"
                             .to_owned()
@@ -2470,6 +2618,8 @@ impl LiteApp {
                                 Some("Wait for the current operation")
                             } else if self.source.is_empty() {
                                 Some("Open a sketch folder first")
+                            } else if self.micropython_project {
+                                Some("MicroPython compile output is temporary")
                             } else {
                                 None
                             },
@@ -3132,6 +3282,66 @@ impl LiteApp {
         }
         if self.speed_question.is_some() {
             self.speed_question(ctx);
+        }
+        if self.flash_target.is_some() {
+            self.flash_confirmation(ctx);
+        }
+    }
+
+    fn flash_confirmation(&mut self, ctx: &egui::Context) {
+        let Some(mut target) = self.flash_target.take() else {
+            return;
+        };
+        let can_flash = self.action_problem(true).is_none()
+            && self.micropython_project
+            && self.micropython.idf_ready
+            && target.source == self.source
+            && target.board == self.board
+            && target.port == self.port
+            && target.firmware == self.micropython.firmware_board;
+        let mut open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+        picker_window(ctx, FIRMWARE_DIALOG, egui::vec2(460.0, 205.0), 0.0)
+            .resizable(false)
+            .open(&mut open)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "Replace the firmware on {} at {} with {}?",
+                    target.board, target.port, target.firmware
+                ));
+                ui.checkbox(
+                    &mut target.erase,
+                    "Erase the board's existing flash data first",
+                );
+                ui.add_space(8.0);
+                let width = ui.available_width().min(148.0);
+                let stacked = ui.available_width() < width * 2.0 + ui.spacing().item_spacing.x;
+                action_row(ui, stacked, 36.0, |ui| {
+                    cancel = button(ui, "Cancel", "", Tone::Secondary, egui::vec2(width, 36.0))
+                        .clicked();
+                    ui.add_enabled_ui(can_flash, |ui| {
+                        confirm = button(
+                            ui,
+                            "Flash firmware",
+                            "",
+                            Tone::Primary,
+                            egui::vec2(width, 36.0),
+                        )
+                        .on_disabled_hover_text("Check the selected board and port before flashing")
+                        .clicked();
+                    });
+                });
+                cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+            });
+        if confirm && can_flash && open && !cancel {
+            self.show_build_monitor();
+            self.error.clear();
+            self.send(json!({"cmd": "micropython_flash", "source": target.source, "board": target.board,
+                             "port": target.port, "firmware": target.firmware, "erase": target.erase}));
+        } else if open && !cancel {
+            self.flash_target = Some(target);
         }
     }
 
@@ -4624,6 +4834,41 @@ mod verification {
         app.ports.clear();
         assert!(app.action_problem(true).is_some());
         assert_eq!(app.action_problem(false), None);
+    }
+
+    #[test]
+    fn micropython_uses_the_worker_targets_and_can_compile_without_a_board() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.event(Event {
+            event: "project".into(),
+            data: json!({"path": "/fixture/PythonSketch", "language": "micropython", "files": ["main.py"]}),
+        });
+        assert_eq!(app.action_problem(false), None);
+        assert_eq!(app.action_problem(true), Some("Choose a board first"));
+        app.board = "Arduino Uno".into();
+        assert_eq!(
+            app.action_problem(true),
+            Some("Choose an exact ESP32-family board for MicroPython Upload")
+        );
+        app.event(Event {
+            event: "state".into(),
+            data: json!({"board": "ESP32 Dev Module", "fixed_upload_speed": 115200,
+                         "micropython": {"idf_version": "v5.5.2", "idf_ready": true,
+                                         "upload_board": true, "firmware_board": "ESP32_GENERIC"}}),
+        });
+        assert_eq!(app.fixed_speed, Some(115200));
+        assert!(app.micropython.idf_ready);
+        assert_eq!(app.micropython.firmware_board, "ESP32_GENERIC");
+        assert!(app.action_problem(true).is_some());
+        app.port = "fixture-port".into();
+        app.ports.push(Port {
+            device: app.port.clone(),
+            ..Default::default()
+        });
+        assert_eq!(app.action_problem(true), None);
+        app.ports.clear();
+        assert!(app.action_problem(true).is_some());
     }
 
     #[test]

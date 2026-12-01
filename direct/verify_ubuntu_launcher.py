@@ -1085,9 +1085,9 @@ class _RecordedWindow:
     def alive(self):
         return self.finished is None
 
-    def ask_micropython(self, description):
+    def ask_micropython(self, description, *, install_requested=False):
         self.events.append(("micropython_offer", description))
-        return "later"
+        return "install" if install_requested else "later"
 
     def micropython_cancelled(self):
         return False
@@ -1215,6 +1215,24 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
                 patch.object(launch, "launch_workspace", side_effect=launch_after_choice) as workspace:
             self.assertEqual(launch.main(["--desktop"]), 0)
         choice.assert_called_once_with("later", report=unittest.mock.ANY, cancelled=window.micropython_cancelled)
+        self.assertIs(workspace.call_args.kwargs["window"], window)
+
+    def test_settings_can_request_esp_idf_in_bootstrap_after_deferring_it(self):
+        window = _RecordedWindow()
+        from src.modules import bootstrap_micropython
+
+        with patch.object(launch.BootstrapWindow, "open", return_value=window) as open_window, \
+                patch.object(launch, "runtime_problem", return_value=None), \
+                patch.object(launch, "available_application_update", return_value=None), \
+                patch.object(bootstrap_micropython, "offer_pending", return_value=True) as pending, \
+                patch.object(bootstrap_micropython, "complete_offer") as install, \
+                patch("direct.ubuntu.user_install.refresh_registered_lite"), \
+                patch.object(launch, "launch_workspace", return_value=0) as workspace:
+            self.assertEqual(launch.main(["--desktop", "--install-esp-idf", "--project", "Sketch Ω"]), 0)
+        pending.assert_called_once_with(unittest.mock.ANY, install_requested=True)
+        open_window.assert_called_once()
+        install.assert_called_once_with("install", report=unittest.mock.ANY, cancelled=window.micropython_cancelled)
+        self.assertEqual(workspace.call_args.args[0], ["--project", "Sketch Ω"])
         self.assertIs(workspace.call_args.kwargs["window"], window)
 
     def test_closing_the_window_during_a_download_is_a_cancel(self):

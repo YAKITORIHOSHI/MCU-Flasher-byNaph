@@ -14,13 +14,14 @@ from pathlib import Path
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QUrl
 from PySide6.QtTest import QTest
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -150,8 +151,9 @@ class EmbeddedViewportChecks(unittest.TestCase):
     def fit_host(self, width, height):
         self.view.setMaximumSize(width, height)
         self.host.resize(width, height)
-        wait_for(lambda: abs(self.js("innerWidth") - self.view.width()) <= 1
-                 and abs(self.js("innerHeight") - self.view.height()) <= 1
+        # Measure Chromium's viewport before publishing the visible pane size.
+        wait_for(lambda: abs(self.js("document.documentElement.clientWidth") - self.view.width()) <= 1
+                 and abs(self.js("document.documentElement.clientHeight") - self.view.height()) <= 1
                  and self.view.width() <= width and self.view.height() <= height,
                  "CSS viewport must equal Qt logical view size without a second DPI conversion")
         if width <= 420:
@@ -367,6 +369,114 @@ class EmbeddedViewportChecks(unittest.TestCase):
         self.assertEqual(self.js("fixtureModel.getValue()"), self.js("fixtureContent"))
 
 
+class WorkspaceEditorViewportChecks(unittest.TestCase):
+    def test_editor_paints_and_accepts_input_to_both_edges(self):
+        from direct.verify_runtime import PreviewBackend
+        from main.core import config
+        from main.qt.editor_panel import MonacoEditorPanel
+
+        host = QWidget()
+
+        def dispose():
+            host.close()
+            host.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+        self.addCleanup(dispose)
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(13, 9, 13, 9)
+        with (
+            patch.object(config, "_load_raw_config", return_value={"shared": {}, "instances": {}}),
+            patch.object(config, "get_autosave_settings", return_value=(False, 1500)),
+            patch("src.modules.startup_timing.write"),
+        ):
+            panel = MonacoEditorPanel(PreviewBackend(), ROOT, host)
+            layout.addWidget(panel)
+            host.resize(840, 540)
+            host.show()
+            pane = panel._viewport
+            view = panel._view
+            page = view.page()
+            self.assertTrue(page.profile().isOffTheRecord())
+
+            def js(script):
+                results = []
+                page.runJavaScript(script, results.append)
+                wait_for(lambda: results, "The workspace editor did not reply")
+                return results[0]
+
+            wait_for(lambda: js("window.__mcuProjectLoadReady === true"), "The workspace model did not load")
+            js(r"""(() => {
+                const editor = editorInstance;
+                window.viewportModel = editor.getModel();
+                window.originalText = viewportModel.getValue();
+                editor.executeEdits('fixture', [{
+                    range: new monaco.Range(1, 1, 1, 1), text: '// unsaved\n'
+                }]);
+                editor.pushUndoStop();
+                window.editedText = viewportModel.getValue();
+                const marker = document.createElement('div');
+                marker.style.cssText = 'position:absolute;right:8px;bottom:8px;width:12px;height:12px;'
+                    + 'background:#8040ff;z-index:1000';
+                marker.addEventListener('mousedown', event => {
+                    window.viewportPointer = [event.clientX, event.clientY];
+                });
+                document.getElementById('app-container').append(marker);
+            })()""")
+            self.assertTrue(js("editedText !== originalText"))
+
+            for width, height in ((840, 540), (421, 262), (759, 421)):
+                with self.subTest(width=width, height=height, dpr=view.devicePixelRatioF()):
+                    host.resize(width, height)
+                    wait_for(lambda: js(
+                        f"document.getElementById('app-container').clientWidth === {pane.width()} && "
+                        f"document.getElementById('app-container').clientHeight === {pane.height()} && "
+                        "editorInstance.getLayoutInfo().width === document.getElementById('monaco-anchor').clientWidth && "
+                        "editorInstance.getLayoutInfo().height === document.getElementById('monaco-anchor').clientHeight"
+                    ), "The HTML and Monaco must fit the pane's logical size")
+
+                    point = QPoint(pane.width() - 14, pane.height() - 14)
+
+                    def painted():
+                        image = pane.grab().toImage()
+                        ratio = image.devicePixelRatio()
+                        return image.pixelColor(round(point.x() * ratio), round(point.y() * ratio)).name() == "#8040ff"
+
+                    # DOM rectangles can pass even when Qt leaves a strip unpainted.
+                    wait_for(painted, "The renderer left the bottom-right corner unpainted")
+                    js("window.viewportPointer = null")
+                    QTest.mouseClick(host.windowHandle(), Qt.MouseButton.LeftButton, pos=pane.mapTo(host, point))
+                    wait_for(lambda: js(f"window.viewportPointer?.[0] === {point.x()} && "
+                                        f"window.viewportPointer?.[1] === {point.y()}"),
+                             "Pointer coordinates drifted from the painted editor")
+                    self.assertTrue(js("editorInstance.getModel() === viewportModel && viewportModel.getValue() === editedText"))
+                    self.assertEqual(view.zoomFactor(), 1)
+
+            # The menu fits in the renderer's extra area at Compact scale but
+            # must turn back into the visible pane to remain usable.
+            js("editorInstance.getContribution('editor.contrib.contextmenu').showContextMenu("
+               f"{{x:{pane.width() - 200}, y:{pane.height() - 140}}}); true")
+
+            def menu_bounds():
+                return json.loads(js("""JSON.stringify((() => {
+                    const selector = '.monaco-menu-container';
+                    const editor = editorInstance.getDomNode();
+                    const menu = document.querySelector(selector)
+                        || Array.from(editor.querySelectorAll('.shadow-root-host'))
+                            .map(host => host.shadowRoot?.querySelector(selector)).find(Boolean);
+                    const rect = menu?.getBoundingClientRect();
+                    return rect?.width && rect.height ? [rect.left, rect.top, rect.right, rect.bottom] : null;
+                })())"""))
+
+            wait_for(menu_bounds, "The Monaco context menu did not open")
+            left, top, right, bottom = menu_bounds()
+            self.assertGreaterEqual(left, 0)
+            self.assertGreaterEqual(top, 0)
+            self.assertLessEqual(right, pane.width())
+            self.assertLessEqual(bottom, pane.height())
+            self.assertTrue(js("viewportModel.undo(); viewportModel.getValue() === originalText"))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--render-dir", type=Path)
@@ -379,6 +489,7 @@ if __name__ == "__main__":
         RENDER_DIR = args.render_dir.resolve()
         RENDER_DIR.mkdir(parents=True, exist_ok=True)
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(EmbeddedViewportChecks)
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(WorkspaceEditorViewportChecks))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

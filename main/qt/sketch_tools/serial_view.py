@@ -18,12 +18,11 @@ def _utf16_length(text):
 class _LinkHighlighter(QSyntaxHighlighter):
     def __init__(self, document, theme):
         super().__init__(document)
-        self.device_origin = None
         self.ink = QColor(glass_inks(theme)["info"])
 
     def highlightBlock(self, text):
         previous = offset = 0
-        for link in find_links(text, self.device_origin):
+        for link in find_links(text):
             offset += _utf16_length(text[previous:link.start])
             length = _utf16_length(text[link.start:link.end])
             style = QTextCharFormat()
@@ -53,11 +52,6 @@ class LinkedSerialView(SerialOutputView):
         self.viewport().setMouseTracking(True)
         self.setAccessibleName("Serial output with links")
         self.setAccessibleDescription("Click a link or place the cursor on it and press Enter.")
-
-    def remember_device(self, origin):
-        if origin != self._links.device_origin:
-            self._links.device_origin = origin
-            self._links.rehighlight()
 
     def apply_theme(self, theme):
         super().apply_theme(theme)

@@ -29,6 +29,23 @@
     return tab;
   }
 
+  function addSourceTab(store, path, content) {
+    const name = path.replaceAll('\\', '/').split('/').pop();
+    const model = monaco.editor.createModel(content, 'plaintext');
+    window.configureProjectModelLanguage(model, name);
+    const file = {name, path, model, isDirty:false};
+    model.onDidChangeContent(() => {
+      if (!file.isDirty) {
+        file.isDirty = true;
+        store.refresh(file);
+        window.pywebview?.api?.mark_modified(file.path, true);
+      }
+    });
+    store.add(file);
+    mapTab(store, file);
+    return file;
+  }
+
   async function apply(change) {
     const store = window.__mcuProjectFileStore;
     const api = window.pywebview?.api;
@@ -63,20 +80,7 @@
           if (!current() || key(rootAfterRead) !== key(change.path)) return true;
         }
         if (reply?.success !== true || typeof reply.content !== 'string') return false;
-        const name = change.file.replaceAll('\\', '/').split('/').pop();
-        const extension = name.split('.').pop().toLowerCase();
-        const language = ({c: 'c', py: 'python', txt: 'plaintext'})[extension] || 'cpp';
-        const file = {name, path:change.file,
-          model:monaco.editor.createModel(reply.content, language), isDirty:false};
-        file.model.onDidChangeContent(() => {
-          if (!file.isDirty) {
-            file.isDirty = true;
-            store.refresh(file);
-            window.pywebview?.api?.mark_modified(file.path, true);
-          }
-        });
-        store.add(file);
-        mapTab(store, file);
+        const file = addSourceTab(store, change.file, reply.content);
         if (!store.active() || change.activate === true) store.activate(file);
       } else if (change.activate === true) {
         store.activate(target);
@@ -98,6 +102,7 @@
         } else {
           original.path = change.file;
           original.name = change.file.replaceAll('\\', '/').split('/').pop();
+          window.configureProjectModelLanguage(original.model, original.name);
           tab.id = store.tabId(original.path);
           tab.querySelector('span:first-child').textContent = original.name;
           mapTab(store, original);
@@ -166,14 +171,27 @@
     if (!current() || key(root) !== key(change.path)) return false;
     const paths = new Map(Object.entries(mapping).map(([oldPath, newPath]) => [key(oldPath), newPath]));
     const destinations = new Set(Array.from(paths.values(), key));
-    if (destinations.size !== paths.size) return false;
-    window.closeAllSourcePreviews?.();
+    if (!paths.size || destinations.size !== paths.size) return false;
     const files = store.list().filter(file => !file.preview);
     const moves = files.map(file => ({file, tab:tabFor(store, file), oldPath:file.path,
       newPath:paths.get(key(file.path)) || (destinations.has(key(file.path)) ? file.path : '')}));
     // Validate the whole loaded set before changing any path. An incomplete
     // acknowledgement must never strand a mixture of cache and saved tabs.
-    if (!moves.length || moves.some(move => !move.newPath || !move.tab || move.file.model.isDisposed())) return false;
+    if (moves.some(move => !move.newPath || !move.tab || move.file.model.isDisposed())) return false;
+    const loadedPaths = new Set(moves.map(move => key(move.newPath)));
+    if (loadedPaths.size !== moves.length) return false;
+    // A saved project can contain a source that had not opened as a Ghost tab.
+    // Read it from the saved folder before acknowledging the complete handoff.
+    const missing = [];
+    for (const path of paths.values()) {
+      if (loadedPaths.has(key(path))) continue;
+      const reply = await api.read_file(path);
+      if (!current() || reply?.success !== true || typeof reply.content !== 'string') return false;
+      missing.push({path, content:reply.content});
+    }
+    const openFiles = new Set(store.list().filter(file => !file.preview));
+    if (openFiles.size !== files.length || files.some(file => !openFiles.has(file) || file.model.isDisposed())) return false;
+    window.closeAllSourcePreviews?.();
     const published = window.lastKnownFileContents;
     for (const {file, tab, oldPath, newPath} of moves) {
       file.path = newPath;
@@ -186,6 +204,11 @@
         published[key(newPath)] = published[key(oldPath)];
         if (key(oldPath) !== key(newPath)) delete published[key(oldPath)];
       }
+    }
+    for (const {path, content} of missing) files.push(addSourceTab(store, path, content));
+    if (!store.active()) {
+      const selected = files.find(file => key(file.path) === key(change.active_file));
+      store.activate(selected || files[0]);
     }
     window.__mcuProjectFileListRevision = (window.__mcuProjectFileListRevision || 0) + 1;
     window.projectFileList = files.map(file => ({name:file.name, path:file.path}));

@@ -1658,11 +1658,11 @@ class BootstrapGUI:
         elif self._native_window:
             self._native_window.pump()
 
-    def offer_micropython(self):
+    def offer_micropython(self, *, install_requested=False):
         """Pause the setup worker for a choice in the existing Qt setup view."""
         from src.modules.bootstrap_micropython import DESCRIPTION, complete_offer, offer_pending
 
-        if self._app is None or self._closed or not offer_pending(sys.argv):
+        if self._app is None or self._closed or not offer_pending(sys.argv, install_requested=install_requested):
             return
         window = self._window
         selected = threading.Event()
@@ -1677,7 +1677,12 @@ class BootstrapGUI:
                 choice = action
                 selected.set()
 
-        self.root.after(0, window.show_micropython_offer, DESCRIPTION, reply)
+        def show():
+            window.show_micropython_offer(DESCRIPTION, reply)
+            if install_requested:
+                window._install_micropython()
+
+        self.root.after(0, show)
         while not selected.wait(.1):
             if self._closed:
                 return
@@ -10096,7 +10101,8 @@ def _install_application_update(candidate) -> bool:
                     f"preserved {installed.preserved_files} protected source paths.",
                 )
                 post(lambda: gui.log_ok("Verified GitHub source update installed."))
-                gui.offer_micropython()
+                if "--install-esp-idf" not in sys.argv:
+                    gui.offer_micropython()
                 post(lambda: gui.stop_spinner("Restarting…", ok=True))
                 post(lambda: gui.close_after_delay(0.25))
             except Exception as exc:
@@ -10341,17 +10347,20 @@ def _try_fast_normal_launch() -> bool:
         if detect_previous_crash().get("crashed") or not _startup_webview2_ready():
             return False
         from src.modules.bootstrap_micropython import offer_pending
-        if HAS_PYSIDE6_BOOTSTRAP and offer_pending(sys.argv):
+        install_requested = "--install-esp-idf" in sys.argv
+        if HAS_PYSIDE6_BOOTSTRAP and offer_pending(sys.argv, install_requested=install_requested):
             gui = BootstrapGUI()
 
             def offer():
                 try:
-                    gui.offer_micropython()
+                    gui.offer_micropython(install_requested=install_requested)
                 finally:
                     gui.root.after(0, gui.close)
 
             threading.Thread(target=offer, name="MCUBootstrapMicroPython", daemon=True).start()
             gui.mainloop_until_done()
+            if install_requested:
+                sys.argv.remove("--install-esp-idf")
         proc, _log = _spawn_main_gui()
         if proc is None:
             return False
@@ -11519,7 +11528,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 gui.root.after(0, lambda: gui.log_warn(
                     "The temporary prebuilt ZIP is still present because Windows could not remove it."))
 
-        gui.offer_micropython()
+        gui.offer_micropython(install_requested="--install-esp-idf" in sys.argv)
 
         def _finish():
             if getattr(gui, "_closed", False):
@@ -11886,7 +11895,7 @@ def _is_main_gui_running() -> bool:
 
 def _try_running_instance_launch() -> bool:
     """Open another workspace directly after checking mode/repair readiness."""
-    if _explicit_setup_requested() or not _is_main_gui_running():
+    if "--install-esp-idf" in sys.argv or _explicit_setup_requested() or not _is_main_gui_running():
         return False
     try:
         from src.modules.offline_mode import startup_ready

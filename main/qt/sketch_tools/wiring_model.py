@@ -200,8 +200,10 @@ def _signal_references(operation, instance, kind, title, signals, definitions, l
 def _constructor_signals(kind, args):
     count = len(args)
     if kind == "DHT" and count in (2, 3):
+        if args[1] in {"DHT11", "11"}:
+            return "DHT11", "DHT11 sensor", (("DATA", args[0]),)
         if args[1] in {"DHT22", "22", "AM2302"}:
-            return "wokwi-dht22", "DHT22 sensor", (("DATA", args[0]),)
+            return "DHT22", "DHT22 sensor", (("DATA", args[0]),)
         return "chip-dht", "DHT sensor", (("DATA", args[0]),)
     if kind == "LiquidCrystal" and count in (6, 7, 10, 11):
         roles = ("RS", "RW", "E") if count in (7, 11) else ("RS", "E")

@@ -1088,7 +1088,27 @@ class SketchSkillChecks(Fixture):
         self.assertNotIn("512000", serial, "the monitor offers only the Arduino IDE's rates")
         workflow = (sketch / ".agents/skills/sketch-workflow/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Build Console", workflow)
+        self.assertIn("<folder name>.ino", workflow)
         self.assertNotIn("Syntax", workflow)
+
+    def test_micropython_guidance_matches_the_project_on_every_installed_agent(self):
+        from main.core.project_scaffold import create_project_scaffold
+
+        sketch = create_project_scaffold(str(self.root), "Micro", language="micropython")
+        self.generate(sketch, {"opencode", "antigravity", "claude"})
+        root = (sketch / "AGENTS.md").read_text(encoding="utf-8")
+        for expected in ("MicroPython sketch", "main.py", "boot.py", ".venv", "mpy-cross", "serial REPL", "Bootstrap"):
+            self.assertIn(expected, root)
+        self.assertNotIn("setup()", root)
+        for folder in (".opencode", ".agents", ".claude"):
+            agent = sketch / folder
+            self.assertEqual(self.skills(agent), sorted(self.NAMES))
+            target = (agent / "skills/mcu-sketch-target/SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("project_language", target)
+            self.assertIn("ESP32-family", target)
+            serial = (agent / "skills/serial-monitor-output/SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("print()", serial)
+            self.assertNotIn("Serial.begin", serial)
 
     def test_only_installed_agents_keep_skills_and_user_files_stay(self):
         sketch = self.sketch()
@@ -1096,7 +1116,7 @@ class SketchSkillChecks(Fixture):
         own = sketch / ".claude/settings.local.json"
         own.write_text("{}", encoding="utf-8")
         mine = sketch / ".agents/skills/sketch-workflow/SKILL.md"
-        mine.write_text("---\nname: sketch-workflow\ndescription: My own.\n---\nMine.\n", encoding="utf-8")
+        mine.write_text("---\nname: sketch-workflow\ndescription: My own.\n---\nMine. Read .mcu_flasher_build_cache/project_state.json.\n", encoding="utf-8")
         self.generate(sketch, {"opencode"})
         self.assertEqual(self.skills(sketch / ".opencode"), sorted(self.NAMES), "OpenCode is built in")
         self.assertEqual(self.skills(sketch / ".claude"), [], "Claude is gone, so are its skills")
@@ -1109,12 +1129,20 @@ class SketchSkillChecks(Fixture):
 
     @unittest.skipIf(sys.platform == "win32", "Hermes is isolated on Linux and macOS")
     def test_isolated_hermes_gets_them_in_its_own_home(self):
+        from main.core.project_scaffold import create_project_scaffold
+
         sketch = self.sketch()
+        micro = create_project_scaffold(str(self.root), "Micro", language="micropython")
         place = ai_agents.isolation("hermes")
         place.data.mkdir(parents=True)
+        self.generate(micro, {"opencode", "hermes"})
+        hub = place.data / "skills/mcu-flasher"
+        found = {path.parent.name: path.read_text(encoding="utf-8") for path in hub.glob("*/SKILL.md")}
+        self.assertEqual(set(found), set(self.NAMES))
+        self.assertIn("### Arduino C++", found["sketch-workflow"])
+        self.assertIn("### MicroPython", found["sketch-workflow"])
         self.generate(sketch, {"opencode", "hermes"})
-        found = sorted(path.parent.name for path in (place.data / "skills/mcu-flasher").glob("*/SKILL.md"))
-        self.assertEqual(found, sorted(self.NAMES))
+        self.assertEqual(found, {path.parent.name: path.read_text(encoding="utf-8") for path in hub.glob("*/SKILL.md")})
         self.assertFalse((sketch / ".hermes").exists() or (sketch / ".agents").exists())
 
     def test_the_application_codebase_is_never_given_sketch_skills(self):

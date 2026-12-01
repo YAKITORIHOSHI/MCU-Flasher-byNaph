@@ -15,6 +15,9 @@ import tempfile
 import time
 from uuid import uuid4
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from src.modules.platform_runtime import app_data_dir, native_env_name
 
 MICROPYTHON_VERSION = "1.29.0"
@@ -32,7 +35,20 @@ _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
 _SETUP_RECEIPT = {"schema": 1, "idf": _IDF_SOURCE[2], "micropython": _MP_SOURCE[2], "chips": list(CHIPS)}
 
 
+def _lite_engine_path(variable: str) -> Path | None:
+    """Bind tool subprocesses to the same runtime and store as Lite's copied backend."""
+    state = os.environ.get("MCU_LITE_STATE")
+    value = os.environ.get(variable)
+    if state and value and Path(__file__).resolve().parents[2] == Path(state) / "engine":
+        path = Path(value)
+        if path.is_absolute():
+            return path
+    return None
+
+
 def private_python() -> Path:
+    if base := _lite_engine_path("MCU_LITE_MICROPYTHON_PYTHON"):
+        return base
     root = Path(__file__).resolve().parents[2]
     if sys.platform == "win32":
         return root / "src" / "_python" / "python.exe"
@@ -202,25 +218,46 @@ def install_project_tools(project: Path, *, report, cancelled) -> Path:
                       cancelled=cancelled, check=False)
     if not result:
         return interpreter
+    if os.environ.get("MCU_FLASHER_OFFLINE_RUNTIME") == "1":
+        raise RuntimeError("This sketch needs mpy-cross and mpremote. Prepare its tools with Offline Mode turned off.")
     report("Preparing mpy-cross and mpremote in this sketch’s .venv…")
-    if run_tool([interpreter, "-I", "-B", "-m", "pip", "--version"], cwd=project,
-                cancelled=cancelled, check=False):
-        run_tool([interpreter, "-I", "-B", "-m", "ensurepip"], cwd=project,
-                 report=report, cancelled=cancelled)
-    _pip_install(interpreter, PROGRAM_TOOLS, cwd=project, report=report, cancelled=cancelled)
+    env = _environment()
+    for key in ("MCU_FLASHER_WORKSPACE_RUNTIME", "MCU_FLASHER_OFFLINE_RUNTIME", "MCU_FLASHER_APP_ROOT"):
+        env.pop(key, None)
+    run_tool([private_python(), "-I", "-B", Path(__file__).resolve(), "--prepare-project-tools", project.absolute()],
+             cwd=project, environment=env, report=report, cancelled=cancelled, timeout=300)
     run_tool([interpreter, "-I", "-B", "-c", check, *PROGRAM_TOOLS], cwd=project, cancelled=cancelled)
     return interpreter
 
 
+def _pip_command(interpreter, packages):
+    return [str(interpreter), "-I", "-B", "-m", "pip", "--isolated", "install",
+            "--disable-pip-version-check", "--only-binary=:all:", "--no-input",
+            "--retries", "2", "--timeout", "20", *packages]
+
+
 def _pip_install(interpreter, packages, *, cwd, report, cancelled):
-    run_tool([interpreter, "-I", "-B", "-m", "pip", "--isolated", "install",
-              "--disable-pip-version-check", "--only-binary=:all:", "--no-input",
-              "--retries", "2", "--timeout", "20", *packages], cwd=cwd,
+    run_tool(_pip_command(interpreter, packages), cwd=cwd,
              report=report, cancelled=cancelled, timeout=240)
 
 
+def _prepare_project_packages(project: Path) -> int:
+    """Install pinned tools in a managed sketch, in a Bootstrap child process."""
+    interpreter = venv_python(project / ".venv")
+    record = project_environment_record(project)
+    if record.get("python") != str(interpreter) or record.get("base") != str(private_python()) or not interpreter.is_file():
+        raise RuntimeError("The sketch’s managed Python environment could not be verified.")
+    python = [str(interpreter), "-I", "-B", "-m"]
+    # Children share this worker's process group (or Windows Job) for cancellation.
+    if subprocess.call([*python, "pip", "--version"], cwd=project,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+        subprocess.run([*python, "ensurepip"], cwd=project, check=True)
+    return subprocess.call(_pip_command(interpreter, PROGRAM_TOOLS), cwd=project)
+
+
 def tool_store() -> Path:
-    return app_data_dir() / "micropython" / f"{sys.platform}-{platform.machine().lower()}" / IDF_VERSION
+    data = _lite_engine_path("MCU_LITE_MICROPYTHON_DATA") or app_data_dir()
+    return data / "micropython" / f"{sys.platform}-{platform.machine().lower()}" / IDF_VERSION
 
 
 def idf_ready() -> bool:
@@ -324,11 +361,37 @@ def _idf_command(root: Path, board: str, build: Path):
             "-B", build, "-D", f"MICROPY_BOARD={board}"]
 
 
+def _ensure_idf_python_version(root: Path) -> None:
+    """Record the pinned ESP-IDF major/minor for the app-managed Python environment."""
+    from src.modules.file_access import rename_exclusive
+
+    environment = root / "python"
+    marker = environment / "idf_version.txt"
+    if marker.exists() or marker.is_symlink():
+        return
+    if environment.resolve() != root.resolve() / "python" or not venv_python(environment).is_file():
+        raise RuntimeError("The application’s ESP-IDF Python environment is unavailable.")
+
+    # ESP-IDF creates this marker only when it creates the venv itself.
+    version = ".".join(IDF_VERSION.removeprefix("v").split(".")[:2])
+    with tempfile.TemporaryDirectory(prefix=".idf-version-", dir=environment) as staging:
+        candidate = Path(staging) / marker.name
+        candidate.write_text(version, encoding="utf-8")
+        try:
+            rename_exclusive(candidate, marker)
+        except FileExistsError:
+            # An existing marker belongs to ESP-IDF's own compatibility check.
+            pass
+
+
 def install_idf(*, report, cancelled):
     """Download the two matching releases and only the ESP32/S3 host tools."""
+    if os.environ.get("MCU_FLASHER_WORKSPACE_RUNTIME") or os.environ.get("MCU_FLASHER_OFFLINE_RUNTIME"):
+        raise RuntimeError("ESP-IDF setup runs in Bootstrap. Start it from Settings to reopen this workspace afterward.")
     root = tool_store()
     with _idf_lock(root):
         if idf_ready():
+            _ensure_idf_python_version(root)
             return
         (root / "ready.json").unlink(missing_ok=True)
         base = private_python()
@@ -356,6 +419,7 @@ def install_idf(*, report, cancelled):
             # a venv. Create it with our private host interpreter first.
             run_tool([base, "-I", "-B", "-m", "venv", root / "python"],
                      cwd=root, environment=env, report=report, cancelled=cancelled, timeout=180)
+        _ensure_idf_python_version(root)
         run_tool([*tools, "install-python-env", "--features=core"],
                  cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=600)
         _pip_install(python, [MPY_CROSS], cwd=root, report=report, cancelled=cancelled)
@@ -379,6 +443,7 @@ def idf_firmware(board: str, *, report, cancelled):
     with _idf_lock(root):
         if not idf_ready():
             raise RuntimeError("Install ESP-IDF from Settings to build MicroPython firmware.")
+        _ensure_idf_python_version(root)
         port = root / "micropython/ports/esp32"
         build = root / "builds" / board / "firmware"
         env = _idf_export(root, private_python(), _idf_environment(root), cancelled)
@@ -403,3 +468,11 @@ def idf_firmware(board: str, *, report, cancelled):
                   build / "firmware.bin", build / "micropython.uf2"],
                  cwd=port, environment=env, report=report, cancelled=cancelled)
         yield command, port, env, build
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Prepare a sketch's pinned MicroPython tools in Bootstrap.")
+    parser.add_argument("--prepare-project-tools", type=Path, required=True)
+    raise SystemExit(_prepare_project_packages(parser.parse_args().prepare_project_tools))

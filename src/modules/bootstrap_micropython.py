@@ -9,9 +9,9 @@ from src.modules import micropython_tools
 DESCRIPTION = f"Use ESP-IDF {micropython_tools.IDF_VERSION} to build MicroPython firmware."
 
 
-def offer_pending(arguments) -> bool:
+def offer_pending(arguments, *, install_requested=False) -> bool:
     return ("--lite" not in arguments and "--new-window" not in arguments
-            and micropython_tools.bootstrap_offer_pending())
+            and (not micropython_tools.idf_ready() if install_requested else micropython_tools.bootstrap_offer_pending()))
 
 
 def complete_offer(choice, *, report, cancelled=None):

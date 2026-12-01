@@ -112,6 +112,46 @@ class EditorFeatures(unittest.TestCase):
         self.assertRegex(result['block'], r'^\{\r?\n[ \t]+\r?\n\}$')
         self.assertGreater(result['column'], 1)
 
+    def test_micropython_models_highlight_offline_and_indent_python_blocks(self):
+        self.js(r"""
+          fixture.main = fixture.root + '/main.py';
+          fixture.helper = fixture.root + '/helper.PY';
+          fixture.notes = fixture.root + '/NOTE.txt';
+          fixture.files = {
+            [fixture.main]:'from machine import Pin\nprint("Hello", 22)  # GPIO number\n',
+            [fixture.helper]:'from time import sleep_ms\n',
+            [fixture.notes]:'import is ordinary text\n'
+          };
+          fixture.loaded = false;
+          safeLoadProject().then(value => fixture.loaded = value); true
+        """)
+        embedded.wait_for(lambda: self.js('fixture.loaded === true'), 'MicroPython project did not load')
+        result = self.state(r"""
+          const ed = editorInstance;
+          const model = ed.getModel();
+          const tokens = monaco.editor.tokenize(model.getValue(), model.getLanguageId());
+          const languages = __mcuProjectFileStore.list().map(file => file.model.getLanguageId());
+          __mcuProjectFileStore.activate(__mcuProjectFileStore.list()[2]);
+          const notesLanguage = ed.getModel().getLanguageId();
+          __mcuProjectFileStore.activate(__mcuProjectFileStore.list()[0]);
+          const reactivatedLanguage = ed.getModel().getLanguageId();
+          setEditorAutoPairs(true);
+          model.setValue('if True:');
+          ed.setPosition({lineNumber:1, column:9});
+          ed.trigger('keyboard', 'type', {text:'\n'});
+          // Let the tokenizer reach the new line before sending the next key.
+          model.tokenization.forceTokenization(2);
+          ed.trigger('keyboard', 'type', {text:'('});
+          return {languages, reactivatedLanguage, notesLanguage, tokens, value:model.getValue()};
+        """)
+        self.assertEqual(result['languages'], ['python', 'python', 'plaintext'])
+        self.assertEqual(result['notesLanguage'], 'plaintext')
+        self.assertEqual(result['reactivatedLanguage'], 'python')
+        self.assertEqual(result['tokens'][0][0]['type'], 'keyword.python')
+        self.assertTrue({'string.python', 'number.python', 'comment.python'} <=
+                        {token['type'] for token in result['tokens'][1]})
+        self.assertEqual(result['value'].splitlines(), ['if True:', '    ()'])
+
     def preview(self):
         path = str(Path(self.temporary.name) / 'library/motor.h')
         content = 'void stepRun();\nvoid stepRun(int value);\n'

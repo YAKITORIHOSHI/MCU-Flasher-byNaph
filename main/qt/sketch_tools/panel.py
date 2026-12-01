@@ -4,11 +4,12 @@ from __future__ import annotations
 from pathlib import Path
 from threading import Thread
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QDialogButtonBox, QLabel, QSizePolicy, QVBoxLayout
 from shiboken6 import isValid
 
 from main.core.log_colors import glass_inks
+from main.core.sketch_project import PROJECT_SOURCES
 from main.qt.glass import PaneTabs, WorkspaceTabBar
 from main.qt.icons import tab_icon
 from main.qt.theme import glass_tokens, liquid_button_sheet
@@ -17,7 +18,7 @@ from .boards import board_choice
 from .source import extract_pages, scan_project
 from .viewer import ViewerPane
 from .wiring import WiringPane
-from .wiring_dialogs import WorkbenchDialog, add_text_body, open_schematic_guide
+from .wiring_dialogs import WorkbenchDialog, add_text_body, open_schematic_guide, wiring_comment_instruction
 from .wiring_model import WiringAnalysis, analyze_project_gpio
 
 
@@ -29,6 +30,8 @@ _TABS = (
 _TAB_INSET = 9
 _ICON_CHIP_WIDTH = 38
 _NO_BOARD = "No board selected"
+_NO_WIRING_COMMENT = "No wiring comment found"
+_READING_WIRING = "Reading wiring comments…"
 
 
 class _SketchReader:
@@ -69,7 +72,6 @@ class WorkspaceTools(PaneTabs):
 
     def __init__(self, assistant, backend, editor, parent):
         super().__init__(parent)
-        from main.core.board_catalog import SUPPORTED_BOARDS
 
         self.setObjectName("workspace-tabs")
         self.setProperty("sidePanel", True)
@@ -88,10 +90,7 @@ class WorkspaceTools(PaneTabs):
         self._editor = editor
         self._project = self._project_path()
         self._pending_tab = None
-        self._pending_device = None
         self._tool_notice = None
-        self._has_html = False
-        self._has_gpio = False
         self._closed = False
         self._revision = 0
         self._applied = -1
@@ -105,7 +104,7 @@ class WorkspaceTools(PaneTabs):
         self._scan_finished.connect(self._finish_scan, Qt.ConnectionType.QueuedConnection)
 
         self.viewer = ViewerPane(self)
-        self.wiring = WiringPane(self, SUPPORTED_BOARDS.snapshot)
+        self.wiring = WiringPane(self)
         self.addTab(assistant, _TABS[0][0])
         self._html_index = self.addTab(self.viewer, _TABS[1][0])
         self._wiring_index = self.addTab(self.wiring, _TABS[2][0])
@@ -116,6 +115,7 @@ class WorkspaceTools(PaneTabs):
         self.currentChanged.connect(self._sync_active_tool)
         self._bar.disabled_tab_clicked.connect(self._unavailable_tab_clicked)
         self.viewer.reload_requested.connect(self._reload_html)
+        self.wiring.help_button.clicked.connect(self._open_schematic_guide)
         self.wiring.source_line_selected.connect(self._go_to_pin_reference)
         self._editor.bridge.source_snapshot_changed.connect(self.invalidate_source)
         self.refresh_board()
@@ -128,13 +128,9 @@ class WorkspaceTools(PaneTabs):
         root = self._project_path()
         if root != self._project and not payload.get("preserve_buffers"):
             self._pending_tab = None
-            self._pending_device = None
             self._reload_preview = False
-            self._has_html = self._has_gpio = False
             self.viewer.reset_for_project()
-            self.viewer.device_selected.emit(None)
             self.wiring.set_source(root, ())
-            self._update_tab_availability()
         self._project = root
         self.refresh_board()
         self.invalidate_source()
@@ -146,23 +142,15 @@ class WorkspaceTools(PaneTabs):
         self.wiring.set_board(board_choice(name, details) if name else None)
         self._update_tab_availability()
 
-    def refresh_catalog(self, *_):
-        self.refresh_board()
-        self.wiring.refresh_catalog()
-
     def invalidate_source(self, *_):
         if self._closed:
             return
         self._revision += 1
-        if self._needs_scan():
-            if not self.isTabEnabled(self._html_index):
+        if self.isVisible():
+            self._update_tab_availability()
+            if self._project is not None and not self.isTabEnabled(self._html_index):
                 self.setTabToolTip(self._html_index, "Reading sketch HTML…")
-            if self.wiring.has_sketch_board and not self.isTabEnabled(self._wiring_index):
-                self.setTabToolTip(self._wiring_index, "Reading sketch GPIO…")
             self._scan_timer.start()
-
-    def _needs_scan(self):
-        return self.isVisible() or self._pending_device is not None
 
     def _reload_html(self):
         self._reload_preview = True
@@ -170,7 +158,7 @@ class WorkspaceTools(PaneTabs):
         self._start_scan()
 
     def _start_scan(self):
-        if self._closed or not self._needs_scan() or self._scanning:
+        if self._closed or not self.isVisible() or self._scanning:
             return
         self._scan_timer.stop()
         self._scanning = True
@@ -195,63 +183,75 @@ class WorkspaceTools(PaneTabs):
         self._scanning = False
         if self._closed:
             return
-        if revision != self._revision or not self._needs_scan():
-            if self._needs_scan() and not self._scan_timer.isActive():
+        if revision != self._revision or not self.isVisible():
+            if self.isVisible() and not self._scan_timer.isActive():
                 self._start_scan()
             return
         self._applied = revision
         pages, analysis, notice = result or ((), None, "Could not read the sketch for preview.")
         references = analysis.references if analysis is not None else ()
         issues = analysis.issues if analysis is not None else ()
-        self._has_html = bool(pages)
-        self._has_gpio = any(ref.configured for ref in references)
         reload_preview, self._reload_preview = self._reload_preview, False
         self.viewer.set_pages(pages, notice, reload_preview=reload_preview)
         self.wiring.set_source(self._project, references, issues)
         pending_tab, self._pending_tab = self._pending_tab, None
-        pending_device, self._pending_device = self._pending_device, None
         self._update_tab_availability()
         if self.isVisible() and self.currentWidget() is self.viewer:
-            self.viewer.set_active(True)
-        if pending_device is not None:
-            if self._has_html:
-                self.viewer.select_device(pending_device)
-                self.setCurrentWidget(self.viewer)
-                self.reveal_requested.emit()
-            else:
-                self._show_no_html()
-        elif pending_tab is not None:
+            self.viewer.set_active(True, preview_ready=True)
+        if pending_tab is not None:
             if self.isTabEnabled(pending_tab):
                 self.setCurrentIndex(pending_tab)
             else:
                 self._unavailable_tab_clicked(pending_tab)
 
+    def _viewing_device(self) -> bool:
+        return (self._project is not None and self.currentWidget() is self.viewer
+                and self.viewer.view_button.isChecked())
+
     def _update_tab_availability(self):
         board_selected = self.wiring.has_sketch_board
+        checking_wiring = self._applied != self._revision
+        showing_wiring = self.currentWidget() is self.wiring and self.isTabEnabled(self._wiring_index)
+        wiring_available = self.wiring.can_open and (not checking_wiring or showing_wiring)
+        viewing_device = self._viewing_device()
         available = {
-            self._html_index: self._has_html,
-            self._wiring_index: board_selected and self._has_gpio,
+            self._html_index: self._project is not None and self.viewer.has_preview,
+            self._wiring_index: wiring_available,
         }
-        if not available.get(self.currentIndex(), True):
+        if not available.get(self.currentIndex(), True) and not viewing_device:
             fallback = next((index for index, enabled in available.items() if enabled), 0)
             self.setTabEnabled(fallback, True)
             self.setCurrentIndex(fallback)
-        wiring_reason = "No GPIO configured" if board_selected else _NO_BOARD
-        for index, empty in ((self._html_index, "No HTML found"), (self._wiring_index, wiring_reason)):
-            self.setTabEnabled(index, available[index])
-            self.setTabToolTip(index, _TABS[index][0] if available[index] else empty)
+        html_available = available[self._html_index]
+        if self.isTabEnabled(self._html_index) != html_available:
+            # Disable tab navigation independently of the View page, which
+            # also has an explicit entry point through Serial Monitor links.
+            if viewing_device and not html_available:
+                with QSignalBlocker(self._bar):
+                    self._bar.setTabEnabled(self._html_index, False)
+                    self._bar.setCurrentIndex(self._html_index)
+            else:
+                self._bar.setTabEnabled(self._html_index, html_available)
+        html_reason = "No sketch open" if self._project is None else "No HTML found in this sketch"
+        self.setTabToolTip(self._html_index, _TABS[self._html_index][0] if html_available else html_reason)
+        wiring_reason = _NO_BOARD
+        if board_selected:
+            wiring_reason = _READING_WIRING if checking_wiring else _NO_WIRING_COMMENT
+            if not checking_wiring and self.wiring.first_issue():
+                wiring_reason = "Check the wiring comment"
+        self.setTabEnabled(self._wiring_index, wiring_available)
+        self.setTabToolTip(self._wiring_index, _TABS[self._wiring_index][0] if wiring_available else wiring_reason)
 
     def _unavailable_tab_clicked(self, index):
-        self._pending_device = None
-        if index == self._wiring_index and not self.wiring.has_sketch_board:
+        if index != self._wiring_index:
+            return
+        if not self.wiring.has_sketch_board:
             self._pending_tab = None
             self._open_tool_notice(
                 _NO_BOARD,
-                "1. In Controls, click the Board field. Choose your board and click Select Board.\n\n"
-                "2. Configure a GPIO pin in your sketch with pinMode(), a supported library, or a pin comment.\n\n"
-                "3. Open Workbench and select Schematic.",
+                "In Controls, click the Board field, choose your board, and click Select Board.",
                 "Instructions",
-                lambda: open_schematic_guide(self.window()),
+                self._open_schematic_guide,
                 width=420,
             )
             return
@@ -259,17 +259,16 @@ class WorkspaceTools(PaneTabs):
             self._pending_tab = index
             self._start_scan()
             return
-        if index == self._html_index:
-            self._show_no_html()
-            return
         issue = self.wiring.first_issue()
+        title = "Check the wiring comment" if issue else _NO_WIRING_COMMENT
         message = (f"{issue.path.name}, line {issue.line}\n{issue.message}" if issue else
-                   "Add a pin comment, call pinMode(), or configure a pin in a supported library.")
-        self._open_tool_notice("No GPIO configured", message, "Pin comments",
-                               lambda: open_schematic_guide(self, pin_comments=True))
+                   wiring_comment_instruction(micropython=getattr(self._backend, "is_micropython", False) is True))
+        self._open_tool_notice(title, message, "Pin comments",
+                               lambda: self._open_schematic_guide(pin_comments=True))
 
-    def _show_no_html(self):
-        self._open_tool_notice("No HTML found", "Add HTML to the current sketch to enable this tab.")
+    def _open_schematic_guide(self, *, pin_comments=False):
+        open_schematic_guide(self.window(), pin_comments=pin_comments,
+                             micropython=getattr(self._backend, "is_micropython", False) is True)
 
     def _open_tool_notice(self, title, message, action_label="", action=None, *, width=350):
         if self._tool_notice is not None:
@@ -304,27 +303,31 @@ class WorkspaceTools(PaneTabs):
         self._tool_notice = None
 
     def _go_to_pin_reference(self, path, line):
-        if path and path.parent == self._project and path.suffix.lower() in {".ino", ".c", ".cpp", ".h", ".hpp", ".txt"}:
+        if path and path.parent == self._project and path.suffix.lower() in PROJECT_SOURCES:
             self._editor.goto_line(str(path), line)
 
     def show_device(self, address):
-        self._pending_tab = None
-        self._pending_device = address
-        self.invalidate_source()
-        self._start_scan()
+        if self._project is None:
+            return False
+        self.viewer.select_device(address)
+        self.setCurrentWidget(self.viewer)
+        self.reveal_requested.emit()
+        return True
 
     def _sync_active_tool(self, *_):
         if self._closed:
             return
         visible = self.isVisible()
         current = self.currentWidget()
-        if current is self.wiring and not self.wiring.has_sketch_board:
+        if not self.isTabEnabled(self.currentIndex()) and not self._viewing_device():
             self._update_tab_availability()
             return
         self._pending_tab = None
-        self._pending_device = None
-        self.viewer.set_active(visible and current is self.viewer and self._applied == self._revision)
+        show_viewer = visible and current is self.viewer
+        self.viewer.set_active(show_viewer, preview_ready=show_viewer and self._applied == self._revision)
         self.wiring.set_active(visible and current is self.wiring)
+        if current is not self.wiring and self._applied != self._revision and self.isTabEnabled(self._wiring_index):
+            self._update_tab_availability()
         if visible and current is self._assistant:
             self._assistant.ensure_started()
 
@@ -334,15 +337,14 @@ class WorkspaceTools(PaneTabs):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.invalidate_source()
         self._sync_active_tool()
         self._fit_tabs()
-        self.invalidate_source()
 
     def hideEvent(self, event):
         super().hideEvent(event)
         self._scan_timer.stop()
         self._pending_tab = None
-        self._pending_device = None
         self.viewer.set_active(False)
         self.wiring.set_active(False)
 
@@ -393,10 +395,13 @@ class WorkspaceTools(PaneTabs):
                 padding: 2px 6px; border-radius: 8px; font-size: 11px; font-weight: 600;
             }}
             QPushButton#wiring-warning-button:enabled {{ color: {warning}; }}
+            QComboBox#schematic-pin-count {{ padding-left: 6px; padding-right: 3px; }}
             QScrollArea#wiring-scroll, QWidget#wiring-details {{ background: transparent; }}
             """ + liquid_button_sheet(mode, selector='QPushButton[viewerMode="true"]', padding="4px 4px")
             + liquid_button_sheet(mode, "accent", selector='QPushButton[viewerMode="true"]:checked', padding="4px 4px")
             + liquid_button_sheet(mode, selector='QPushButton[viewerIcon="true"]', padding="3px")
+            + liquid_button_sheet(mode, selector='QPushButton[wiringAction="true"]', padding="4px 4px")
+            + liquid_button_sheet(mode, selector='QPushButton[wiringZoom="true"]', padding="2px")
         )
         self._text_tab_width = None
         self._fit_tabs()
@@ -407,4 +412,4 @@ class WorkspaceTools(PaneTabs):
         self._closed = True
         self._scan_timer.stop()
         self.viewer.set_active(False)
-        self.wiring.close_browser()
+        self.wiring.shutdown()

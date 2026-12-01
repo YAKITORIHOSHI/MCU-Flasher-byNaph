@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+
 from main.core.board_labels import board_target
 
 
 ESP32_DEV_MODULE = ("espressif32", "esp32dev")
+ESP32_S3_DEV_MODULE = ("espressif32", "esp32s3")
+ESP32_S3_DEVKITC = ("espressif32", "esp32-s3-devkitc-1")
 ESP32_DOIT = ("espressif32", "esp32doit-devkit-v1")
 ESP32_DEVKITC_V4 = ("espressif32", "esp32-devkitc-v4")
 ESP32_C6_DEVKITC = ("espressif32", "esp32-c6-devkitc-1")
@@ -79,7 +82,7 @@ _PINOUTS = {
         "https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c6/esp32-c6-devkitc-1/user_guide.html#header-block",
         "esp",
     ),
-    ("espressif32", "esp32-s3-devkitc-1"): Pinout(
+    ESP32_S3_DEVKITC: Pinout(
         "Espressif ESP32-S3-DevKitC-1", "ESP32-S3", "J1", "J3",
         _gpio_pins(("3V3", "3V3", "RST", 4, 5, 6, 7, 15, 16, 17, 18, 8, 3, 46, 9, 10, 11, 12, 13, 14, "5V", "GND")),
         _gpio_pins(("GND", ("TX", 43), ("RX", 44), 1, 2, 42, 41, 40, 39, 38, 37, 36, 35, 0, 45,
@@ -103,31 +106,45 @@ _FQBN_TARGETS = {
     "arduino:renesas_uno:minima": ("renesas-ra", "uno_r4_minima"),
     "arduino:renesas_uno:unor4wifi": ("renesas-ra", "uno_r4_wifi"),
     "esp32:esp32:esp32": ESP32_DEV_MODULE,
+    "esp32:esp32:esp32s3": ESP32_S3_DEV_MODULE,
+    "espressif:esp32:esp32": ESP32_DEV_MODULE,
+    "espressif:esp32:esp32s3": ESP32_S3_DEV_MODULE,
 }
+
 
 @dataclass(frozen=True)
 class BoardChoice:
     label: str
-    platform: str
-    board_id: str
-    framework: str
     identity: tuple
     target: tuple[str, str] | None
-    reference_only: bool = False
-    public: bool = False
+    pin_count: int | None = None
 
     @property
     def pinout(self):
+        if self.pin_count in (32, 36) and self.pin_count in self.pin_counts:
+            return None
+        if self.target == ESP32_DEV_MODULE and self.pin_count == 38:
+            return _PINOUTS[ESP32_DEVKITC_V4]
+        if self.target == ESP32_S3_DEV_MODULE and self.pin_count == 44:
+            return _PINOUTS[ESP32_S3_DEVKITC]
         return _PINOUTS.get(self.target)
 
     @property
-    def generic_esp32(self):
-        return self.target == ESP32_DEV_MODULE
+    def pin_counts(self):
+        if self.target == ESP32_DEV_MODULE:
+            return (32, 38)
+        if self.target in (ESP32_S3_DEV_MODULE, ESP32_S3_DEVKITC):
+            return (36, 44)
+        return ()
 
     @property
-    def target_text(self):
-        return ":".join(part for part in (self.platform, self.board_id) if part)
-
+    def esp_model(self):
+        if self.target == ESP32_DEV_MODULE:
+            return "ESP32"
+        if self.target in (ESP32_S3_DEV_MODULE, ESP32_S3_DEVKITC):
+            return "ESP32-S3"
+        profile = self.pinout
+        return profile.center if profile and profile.numbering == "esp" else None
 
 def board_choice(label, info):
     platform = str(info.get("platform") or "").strip().lower()
@@ -146,47 +163,12 @@ def board_choice(label, info):
         board_id in {"esp32", "esp32dev"} or info.get("arduino_board_id") == "esp32"
     ):
         target = ESP32_DEV_MODULE
-    return BoardChoice(label, platform, board_id, str(info.get("framework") or ""), identity, target,
-                       public=info.get("catalog_source") == "public")
-
-
-def reference_choice(target):
-    pinout = _PINOUTS.get(target)
-    if pinout is not None:
-        platform, board_id = target
-        return BoardChoice(pinout.name, platform, board_id, "arduino", ("reference", *target), target, True)
-    return None
-
-
-def choices_from_catalog(rows):
-    catalog = [board_choice(label, info) for label, info in rows.items()]
-    targets = {choice.target for choice in catalog}
-    references = [reference_choice(target) for target in _PINOUTS if target not in targets]
-    return tuple(sorted(catalog + references, key=lambda choice: (choice.label.casefold(), choice.target_text)))
-
-
-def merge_catalog_sources(saved_rows, public_records):
-    """Keep saved target labels and add public targets, keyed by exact identity."""
-    rows = dict(saved_rows)
-    identities = {board_target(name, entry) for name, entry in rows.items()}
-    names = {name.casefold() for name in rows}
-    for record in public_records:
-        platform, board_id, name = record["platform"], record["id"], record["name"]
-        identity = ("platformio", platform, board_id)
-        if identity in identities:
-            continue
-        label = name
-        if label.casefold() in names:
-            label = f"{name} [{platform}:{board_id}]"
-            while label.casefold() in names:
-                label += " (public)"
-        frameworks = record["frameworks"]
-        framework = "arduino" if "arduino" in frameworks else frameworks[0] if len(frameworks) == 1 else ""
-        rows[label] = {"platform": platform, "board": board_id, "framework": framework,
-                       "frameworks": frameworks, "label": name, "catalog_source": "public"}
-        identities.add(identity)
-        names.add(label.casefold())
-    return rows
+    if platform == ESP32_S3_DEV_MODULE[0] and (
+        board_id == "esp32s3" or (not board_id and info.get("arduino_board_id") == "esp32s3")
+    ):
+        target = ESP32_S3_DEV_MODULE
+    count = 44 if target == ESP32_S3_DEVKITC else None
+    return BoardChoice(label, identity, target, count)
 
 
 def reference_header(reference, pinout):
@@ -223,6 +205,6 @@ def reference_header(reference, pinout):
 def logical_pin_label(reference, board):
     if reference.number is None:
         return reference.argument
-    if board and not board.generic_esp32 and not reference.operation.startswith("gpio_"):
+    if board and not board.esp_model and not reference.operation.startswith("gpio_"):
         return f"Pin {reference.number}"
     return reference.name

@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QApplication, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
-from main.core.ghost_sketch import DEFAULT_SKETCH_NAME, sketch_name_problem
+from main.core.ghost_sketch import DEFAULT_SKETCH_NAME, ghost_sketch_title, sketch_name_problem
 from main.platforms.session_retirement import wait_for_sessions
 from main.qt.glass import GlassDialog
 from main.qt.session_confirmation import confirm_session_end
@@ -27,14 +27,16 @@ class GhostSaveDialog(GlassDialog):
                  *, micropython: bool = False):
         super().__init__(parent)
         self.setObjectName("ghost-save-dialog")
-        self.setWindowTitle("Save sketch")
+        caption = f"Save {ghost_sketch_title(micropython=True)}" if micropython else "Save sketch"
+        self.setWindowTitle(caption)
         self.setModal(True)
         self._micropython = micropython
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(10)
-        title = QLabel("Save sketch", self)
+        title = QLabel(caption, self)
         title.setProperty("role", "title")
+        title.setWordWrap(True)
         layout.addWidget(title)
         form = QFormLayout()
         form.setSpacing(8)
@@ -117,6 +119,7 @@ class GhostSketchController(QObject):
     """Keep temporary build flushes separate from the user's Save intent."""
 
     _saved = Signal(dict)
+    _saved_cleanup_finished = Signal(str, str)
 
     def __init__(self, workspace):
         super().__init__(workspace)
@@ -139,10 +142,15 @@ class GhostSketchController(QObject):
         self._had_sessions = False
         self._sessions_ended = False
         self._saved.connect(self._finish_copy)
+        self._saved_cleanup_finished.connect(self._finish_saved_cleanup)
 
     @property
     def temporary(self) -> bool:
         return getattr(self.workspace._backend, "is_ghost_sketch", False) is True
+
+    @property
+    def title(self) -> str:
+        return ghost_sketch_title(micropython=getattr(self.workspace._backend, "is_micropython", False) is True)
 
     @property
     def needs_recovery(self) -> bool:
@@ -162,14 +170,13 @@ class GhostSketchController(QObject):
             # Nothing was typed into the starter sketch: there is nothing to keep.
             callback(True)
             return
-        message = ("The project files were saved, but the editor has not confirmed its new paths. "
-                   "Save retries the editor update. Discard leaves the saved files on disk and closes this workspace."
+        message = ("The saved project files are on disk. Choose Save to retry opening the project."
                    if self.needs_recovery else
-                   "This Ghost Sketch has no permanent location. Save the project before leaving?")
+                   f"This {self.title} has no permanent location. Save the project before leaving?")
         if warning:
             message += "\n\n" + warning
         choice = QMessageBox.question(
-            parent, "Save Ghost Sketch?",
+            parent, f"Save {self.title}?",
             message,
             QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Save,
@@ -354,25 +361,14 @@ class GhostSketchController(QObject):
                                           + "The sketch was saved. Reopen its tools to start fresh sessions.").strip()
             # Release only the exact temporary project after the retained models
             # have acknowledged their new source paths.
-            self._release_project(payload["old_path"], preserve_recovery=True)
             self._promotion_recovery = None
-            warning, self._save_warning = self._save_warning, ""
-            try:
-                # A taken name was numbered without asking, so say where the sketch went.
-                self.workspace._backend.emit("notification", {
-                    "title": "Ghost Sketch saved",
-                    "message": warning or f"Saved to {payload.get('path', '')}",
-                    "type": "warning" if warning else "success"})
-            except Exception:
-                pass  # Reporting cannot veto already-published source files.
-            self._complete(True)
+            self._release_project(payload["old_path"], preserve_recovery=True, saved_path=payload["path"])
 
         def failed():
             self._promotion_recovery = payload
             self._fail(
-                "The project files were saved, but the editor could not confirm their new paths. "
-                "The temporary copy is retained and the editor is locked. Press Save to retry, "
-                "or close the workspace to choose whether to keep it open.",
+                "The project files were saved. The temporary copy is still available. "
+                "Press Save to retry opening the saved project.",
                 keep_editor_locked=True,
             )
 
@@ -381,9 +377,24 @@ class GhostSketchController(QObject):
             failure_callback=failed,
         )
 
-    def _release_project(self, path: str, preserve_recovery: bool = False, *, retirements=()) -> None:
+    @Slot(str, str)
+    def _finish_saved_cleanup(self, saved_path: str, cleanup_error: str) -> None:
+        warning, self._save_warning = self._save_warning, ""
+        if cleanup_error:
+            warning = f"{warning or f'Saved to {saved_path}.'} {cleanup_error}"
+        try:
+            self.workspace._backend.emit("notification", {
+                "title": f"{self.title} saved",
+                "message": warning or f"Saved to {saved_path}",
+                "type": "warning" if warning else "success"})
+        except Exception:
+            pass  # Reporting cannot veto already-published source files.
+        self._complete(True)
+
+    def _release_project(self, path: str, preserve_recovery: bool = False, *, retirements=(), saved_path="") -> None:
         backend = self.workspace._backend
         def release():
+            error = ""
             try:
                 wait_for_sessions(retirements)
                 result = (backend.release_saved_ghost(path) if preserve_recovery
@@ -393,12 +404,14 @@ class GhostSketchController(QObject):
                         "title": "Ghost Sketch recovery retained" if result.get("retained") else "Ghost Sketch cleanup",
                         "message": result["warning"], "type": "warning"})
                 if result.get("success") is not True:
-                    backend.emit("console:log", {"text": result.get("error", "Temporary sketch cleanup failed."),
-                                                 "tag": "warning", "newline": True})
+                    error = result.get("error") or f"Could not remove the temporary sketch at {path}."
             except Exception as exc:
+                error = f"Temporary sketch retained at {path}. {exc}"
+            if saved_path:
+                self._saved_cleanup_finished.emit(saved_path, error)
+            elif error:
                 try:
-                    backend.emit("console:log", {"text": f"Temporary sketch retained at {path}. {exc}",
-                                                 "tag": "warning", "newline": True})
+                    backend.emit("console:log", {"text": error, "tag": "warning", "newline": True})
                 except Exception:
                     pass  # Retain the temporary project when reporting is unavailable.
         try:
@@ -406,7 +419,8 @@ class GhostSketchController(QObject):
             # Python must finish this owned deletion before normal process exit.
             threading.Thread(target=release, name="MCU_GhostCleanup", daemon=False).start()
         except RuntimeError:
-            pass  # Source copies remain recoverable if cleanup cannot start.
+            if saved_path:
+                self._finish_saved_cleanup(saved_path, f"Could not remove the temporary sketch at {path}.")
 
     def discard_after_close(self, retirements=()) -> None:
         path = (self._promotion_recovery["old_path"] if self.needs_recovery else
@@ -426,7 +440,7 @@ class GhostSketchController(QObject):
         self._complete(False, keep_editor_locked=keep_editor_locked)
         if self._sessions_ended:
             message += "\n\nThe previous project sessions have ended."
-        title = "Editor path update incomplete" if keep_editor_locked else "Ghost Sketch not saved"
+        title = "Saved project could not open" if keep_editor_locked else "Ghost Sketch not saved"
         QMessageBox.warning(self.workspace, title, message)
         if failed:
             failed()
