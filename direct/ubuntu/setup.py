@@ -210,7 +210,7 @@ def main(argv=None) -> int:
         register_completed_installation(ROOT)
         print(f"{label} runtime ready. Launch with: bash direct/ubuntu/run.sh")
         if args.launch:
-            command = [str(python), str(ROOT / "mcu_flash_gui.py")]
+            command = [str(python), str(ROOT / "mcu_flash_gui.py"), "--from-bootstrap"]
             if args.project:
                 command += ["--project", args.project]
             if args.new_window:

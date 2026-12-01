@@ -486,7 +486,8 @@ def bootstrap_terminal(arguments: list[str], env: dict[str, str]) -> bool:
 
 def launch_workspace(arguments: list[str], env: dict[str, str], *, desktop: bool,
                      window: BootstrapWindow | None = None) -> int:
-    command = [str(ROOT / ".venv-linux/bin/python"), "-B", str(ROOT / "mcu_flash_gui.py"), *arguments]
+    command = [str(ROOT / ".venv-linux/bin/python"), "-B", str(ROOT / "mcu_flash_gui.py"),
+               "--from-bootstrap", *arguments]
     product = "MCU Flasher Lite" if "--lite" in arguments else "MCU Flasher"
     if "--lite" in arguments:
         from src.modules.lite_launch import lite_command

@@ -86,6 +86,8 @@ class AIPanel(QWidget):
         self._view_failures = 0
         self._ai_hwnd: Optional[int] = None
         self._agent = agent_spec(DEFAULT_AGENT)
+        self._codex_no_daemon = False
+        self._session_project = None
         self._badge = ("info", "Ready", "TEXT_DIM")
 
         self._embed_poll_timer = QTimer(self)
@@ -320,7 +322,7 @@ class AIPanel(QWidget):
         return [str(get_private_python_exe()), str(_project_root / "src/modules/dedicated_AI.py"),
                 "--launch-ai", target_dir, "--agent", self._agent.id]
 
-    def _start_ai(self, project_dir=None, *, check_network=True) -> None:
+    def _start_ai(self, project_dir=None, *, check_network=True, codex_no_daemon=False) -> None:
         if check_network and not self._check_internet():
             reply = QMessageBox.question(
                 self,
@@ -342,6 +344,8 @@ class AIPanel(QWidget):
             return
 
         target_dir = str(Path(project_dir or self._get_sketch_dir()).resolve())
+        self._session_project = target_dir
+        self._codex_no_daemon = self._agent.id == "codex" and codex_no_daemon
 
         self._sync_project_hardware_state(target_dir)
 
@@ -363,6 +367,8 @@ class AIPanel(QWidget):
 
         try:
             cmd = self._launch_command(target_dir)
+            if self._codex_no_daemon:
+                cmd.append("--codex-no-daemon")
             if sys.platform == "win32":
                 from src.modules.windows_tool_session import WindowsToolSession
                 self._tool_session = WindowsToolSession()
@@ -373,7 +379,8 @@ class AIPanel(QWidget):
             self.set_responsive_width(self.width())
             self._update_restart()
             self._poll_attempts = 0
-            self._loader_card.show_progress("Starting a session…", 1)
+            message = "Retrying Codex without its daemon…" if self._codex_no_daemon else "Starting a session…"
+            self._loader_card.show_progress(message, 1)
             self._embed_poll_timer.start()
         except Exception as e:
             self._assistant_start_failed(f"The assistant process could not start: {e}")
@@ -471,14 +478,15 @@ class AIPanel(QWidget):
         """Reveal rendered output early and keep the badge tied to CLI readiness."""
         self._ready_poll_attempts += 1
 
+        if self._tool_session:
+            self._poll_tool_view(self._tool_session.directory)
+            return
+
         # If the background process died, stop and show error
         if self._proc and self._proc.poll() is not None:
             self._assistant_start_failed("The assistant process ended unexpectedly.")
             return
 
-        if self._tool_session:
-            self._poll_tool_view(self._tool_session.directory)
-            return
         target_dir = Path(self._get_sketch_dir()).resolve()
         markers = (target_dir / ".mcu_flasher_build_cache" / ".ai_ready_signal",
                    target_dir / ".ai_ready_signal")
@@ -519,6 +527,14 @@ class AIPanel(QWidget):
         phase, error = self._read_tool_view(directory)
         if error:
             self._assistant_start_failed(error)
+            return
+        if phase == "codex-daemon-failed" and self._agent.id == "codex" and not self._codex_no_daemon:
+            project = self._session_project
+            self._stop_ai()
+            self._start_ai(project, check_network=False, codex_no_daemon=True)
+            return
+        if self._proc and self._proc.poll() is not None:
+            self._assistant_start_failed("The assistant process ended unexpectedly.")
             return
         hwnd = self._ai_hwnd
         try:

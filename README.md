@@ -104,6 +104,39 @@ latest version.
 | Recover a stuck board | **Settings** → **Soft Reset** or **Hard Reset** for the selected board |
 | Show hidden toolbars | **View → Show All Toolbars** |
 
+An Arduino project needs a root `<folder name>.ino` that defines both
+`setup()` and `loop()`. If the project has one clear main `.ino` under a
+different name, the project selector offers to rename its folder before opening it.
+
+### MicroPython on ESP32
+
+Choose **MicroPython** in **Ghost Sketch** or **New**. To open an existing
+MicroPython sketch, select the folder containing `main.py`. Keep additional
+Python modules beside it. MCU Flasher creates a private `.venv` in each sketch
+using `src/_python` on Windows and the application's native private Python on
+Linux and macOS. The environment gets `mpy-cross` and `mpremote` on first use.
+
+To import a standalone file such as `servo.py`, select it in **Project** and
+confirm the move into `servo/servo.py`. When the file uses MicroPython APIs
+such as `machine`, MCU Flasher creates the sketch’s `.venv` there and adds
+`main.py` to start the imported file. Other Python files can be moved into
+their own folder without creating a sketch environment.
+
+- **Compile** checks the saved Python files with `mpy-cross`. It works without a
+  board selected.
+- **Upload** copies the saved Python files to the selected ESP32-family board
+  over its MicroPython serial REPL, then restarts the interpreter to run
+  `main.py`. Select the exact board and serial port in **Controls**.
+- **Settings → MicroPython Firmware** builds or flashes the interpreter itself
+  for **ESP32 Dev Module** and **ESP32-S3-DevKitC-1**. Flashing replaces the
+  board’s firmware. The confirmation offers a separate option to erase existing
+  flash data.
+
+Bootstrap offers the optional ESP-IDF download once. Choose **Not now** to
+continue, or start setup later under **Settings → MicroPython setup**. The
+installation uses MicroPython v1.29.0 with its recommended ESP-IDF v5.5.2 and
+keeps the SDK’s Python environment separate from each sketch. [MicroPython ESP32 build instructions](https://github.com/micropython/micropython/blob/v1.29.0/ports/esp32/README.md)
+
 The window cannot be closed while firmware is being written, erased or
 recovered, so a board is never left half-flashed. A serial port selected in one
 window is shown as in use in the others.

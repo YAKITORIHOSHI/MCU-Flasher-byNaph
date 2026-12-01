@@ -11,7 +11,6 @@ existing-project preview lists root files and identifies the MAIN .ino file.
 from __future__ import annotations
 
 import sys
-import re
 from pathlib import Path
 from typing import Callable, Optional, TYPE_CHECKING
 
@@ -34,25 +33,15 @@ from main.qt.taskbar import window_hidden, window_shown
 from src.modules.ui_palette import setup_text_palette
 
 from main.core.constants import is_application_codebase_dir
+from main.core.file_utils import get_project_root_source_files
+from main.core.python_project_import import inspect_python_import, is_shared_folder
+from main.core.sketch_project import ARDUINO, MICROPYTHON, PROJECT_SOURCES, inspect_sketch_root
 
 # The project selector opens at this share of the usable screen height.
 PROJECT_SELECTOR_HEIGHT = 0.8
 from main.core.project_scaffold import create_project_scaffold, sanitized_project_name
 
-# Supported sketch file extensions
-SUPPORTED_EXTS = {".ino", ".cpp", ".c", ".h", ".hpp", ".txt"}
-PROJECT_ENTRY_SOURCE_EXTS = {".ino", ".cpp", ".c"}
-PROJECT_SOURCE_CONTENT_PROBE_BYTES = 8192
 PROJECT_PREVIEW_MAX_FILES = 256
-PROJECT_PREVIEW_MAX_INO_ANALYSIS = 32
-PROJECT_PREVIEW_INO_SCAN_BYTES = 2 * 1024 * 1024
-
-_SETUP_DEFINITION_RE = re.compile(
-    r'\bvoid\s+setup\s*\(\s*(?:void)?\s*\)\s*\{', re.MULTILINE
-)
-_LOOP_DEFINITION_RE = re.compile(
-    r'\bvoid\s+loop\s*\(\s*(?:void)?\s*\)\s*\{', re.MULTILINE
-)
 
 
 class _ProjectPreviewSignals(QObject):
@@ -61,83 +50,29 @@ class _ProjectPreviewSignals(QObject):
 
 def _scan_existing_project_preview(raw_path: str) -> dict:
     """Read a selected project's shallow root contents away from the GUI thread."""
-    result = {
-        "folder": "", "error": "", "files": [], "files_omitted": 0,
-        "valid_sources": [], "entrypoints": {}, "main_file": "",
-        "analysis_limited": False,
-    }
     try:
-        path = Path(raw_path)
-        if path.is_dir():
-            folder = path
-        elif path.is_file():
-            folder = path.parent
-        else:
-            result["error"] = "This folder does not exist. Choose an existing sketch folder."
-            return result
-        if is_application_codebase_dir(folder):
-            result["error"] = "The MCU Flasher application folder cannot be opened as a sketch project."
-            return result
+        requested = Path(raw_path).expanduser().absolute()
+        path = requested.resolve()
+        folder = path.parent if path.is_file() else path
+        python_file = requested.is_file() and requested.suffix.lower() == ".py"
 
-        entries = sorted(
-            (item for item in folder.iterdir()
-             if item.is_file() and item.suffix.lower() in SUPPORTED_EXTS),
-            key=lambda item: item.name.casefold(),
-        )
-        result["folder"] = str(folder)
-        result["files_omitted"] = max(0, len(entries) - PROJECT_PREVIEW_MAX_FILES)
-        entries = entries[:PROJECT_PREVIEW_MAX_FILES]
-        result["files"] = [item.name for item in entries]
+        def preview_import():
+            plan = inspect_python_import(requested)
+            hint = f"Open this file to prepare a sketch in {plan.folder.name}." if plan.micropython else plan.problem
+            return {"folder": str(folder), "files": [path.name], "error": hint}
 
-        owners: dict[str, dict[str, int]] = {}
-        setup_owners: set[str] = set()
-        loop_owners: set[str] = set()
-        ino_count = 0
-        for item in entries:
-            ext = item.suffix.lower()
-            if ext not in PROJECT_ENTRY_SOURCE_EXTS:
-                continue
-            try:
-                read_limit = (PROJECT_PREVIEW_INO_SCAN_BYTES if ext == ".ino"
-                              else PROJECT_SOURCE_CONTENT_PROBE_BYTES)
-                with item.open("rb") as handle:
-                    content = handle.read(read_limit)
-                if content[:PROJECT_SOURCE_CONTENT_PROBE_BYTES].strip():
-                    result["valid_sources"].append(item.name)
-                if ext != ".ino":
-                    continue
-
-                ino_count += 1
-                if ino_count > PROJECT_PREVIEW_MAX_INO_ANALYSIS:
-                    result["analysis_limited"] = True
-                    continue
-                if item.stat().st_size > read_limit:
-                    result["analysis_limited"] = True
-                text = content.decode("utf-8", errors="replace")
-                setup_count = len(_SETUP_DEFINITION_RE.findall(text))
-                loop_count = len(_LOOP_DEFINITION_RE.findall(text))
-                if setup_count or loop_count:
-                    owners[item.name] = {"setup": setup_count, "loop": loop_count}
-                    if setup_count:
-                        setup_owners.add(item.name)
-                    if loop_count:
-                        loop_owners.add(item.name)
-            except OSError:
-                continue
-
-        result["entrypoints"] = owners
-        if (len(setup_owners) == 1 and len(loop_owners) == 1
-                and setup_owners == loop_owners):
-            result["main_file"] = next(iter(setup_owners))
-        else:
-            ino_files = [item.name for item in entries if item.suffix.lower() == ".ino"]
-            if len(ino_files) == 1:
-                result["main_file"] = ino_files[0]
-    except OSError as exc:
-        result["error"] = f"Could not read this project's files: {exc}"
+        if python_file and is_shared_folder(folder):
+            return preview_import()
+        entries = [] if is_application_codebase_dir(folder) else get_project_root_source_files(folder, PROJECT_SOURCES)
+        result = inspect_sketch_root(folder, entries)
+        if python_file and (not result["success"] or result.get("language") != MICROPYTHON):
+            return preview_import()
+        main = Path(result["source"]).name if result.get("source") else ""
+        files = ([main] if main else []) + [item.name for item in entries if item.name != main]
+        return dict(result, main_file=main, files=files[:PROJECT_PREVIEW_MAX_FILES],
+                    files_omitted=max(0, len(files) - PROJECT_PREVIEW_MAX_FILES))
     except Exception as exc:
-        result["error"] = f"Could not preview this project: {exc}"
-    return result
+        return {"error": f"Could not preview this project. {exc}"}
 
 
 class _ProjectPreviewWorker(QRunnable):
@@ -181,6 +116,24 @@ class _ProjectPrompt(QMessageBox):
         paint_scene(self, veiled=True)
 
 
+def confirm_arduino_folder_rename(parent, folder: Path, validation: dict, style=None) -> bool:
+    prompt = _ProjectPrompt(parent)
+    if style:
+        style(prompt)
+    prompt.setTextFormat(Qt.TextFormat.PlainText)
+    prompt.setWindowTitle("Rename sketch folder?")
+    prompt.setText(f"The main sketch is {Path(validation['source']).name}.")
+    prompt.setInformativeText(f"Rename the folder “{folder.name}” to “{validation['rename_to']}” to open this sketch?")
+    rename = prompt.addButton("Rename Folder", QMessageBox.ButtonRole.AcceptRole)
+    cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
+    prompt.setDefaultButton(cancel)
+    prompt.setEscapeButton(cancel)
+    prompt.exec()
+    confirmed = prompt.clickedButton() is rename
+    prompt.deleteLater()
+    return confirmed
+
+
 def _get_project_files_fast(folder_path: Path | str) -> list[str]:
     """Scan folder for sketch source files and return sorted names."""
     try:
@@ -191,8 +144,8 @@ def _get_project_files_fast(folder_path: Path | str) -> list[str]:
         for item in p.iterdir():
             if item.is_file():
                 ext = item.suffix.lower()
-                if ext in SUPPORTED_EXTS:
-                    prio = 0 if ext == ".ino" else (1 if ext in (".h", ".hpp") else (2 if ext == ".cpp" else 3))
+                if ext in PROJECT_SOURCES:
+                    prio = 0 if ext == ".ino" or item.name == "main.py" else 1
                     found.append((prio, item.name))
         found.sort(key=lambda x: (x[0], x[1].lower()))
         return [name for _, name in found]
@@ -256,8 +209,12 @@ class ProjectDialog(GlassDialog):
         self._screen_watcher = ScreenWatcher(self)
         self._load_recents()
 
-        # The existing-project path intentionally starts empty. The Browse
-        # action opens Documents without preselecting a project for the user.
+    def show_open_problem(self, message: str, path: str = "") -> None:
+        if path:
+            self._open_path_edit.setText(path)
+        self._set_label_tone(self._existing_status, "error")
+        self._existing_status.set_icon("error")
+        self._existing_status.setText(message)
 
     def _is_busy(self) -> bool:
         if self._backend and (self._backend.is_busy
@@ -662,7 +619,7 @@ class ProjectDialog(GlassDialog):
     def _setup_existing_tab(self) -> None:
         tab, layout, actions = self._make_tab("Existing")
         self._existing_content_layout = layout
-        hint = QLabel("Choose the main .ino file or enter its project folder.", tab)
+        hint = QLabel("Choose the main .ino or main.py file, or enter its project folder.", tab)
         hint.setWordWrap(True)
         hint.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         layout.addWidget(hint)
@@ -745,6 +702,10 @@ class ProjectDialog(GlassDialog):
         self._btn_browse_parent = self._action("Browse…", "secondary", self._browse_parent, self._form_box)
         parent_row.addWidget(self._btn_browse_parent)
         form.addRow("Location", parent_row)
+        self._language_combo = QComboBox(self._form_box)
+        self._language_combo.addItem("Arduino C++", ARDUINO)
+        self._language_combo.addItem("MicroPython", MICROPYTHON)
+        form.addRow("Sketch language", self._language_combo)
         self._template_combo = QComboBox(self._form_box)
         self._template_combo.setMinimumWidth(0)
         self._template_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -761,6 +722,7 @@ class ProjectDialog(GlassDialog):
         layout.addWidget(self._form_box)
         self._new_preview_lbl = self._reading_label(parent=tab)
         layout.addWidget(self._new_preview_lbl)
+        self._language_combo.currentIndexChanged.connect(self._update_new_preview)
         self._update_new_preview()
         self._new_status = QLabel("", tab)
         self._new_status.setWordWrap(True)
@@ -770,19 +732,38 @@ class ProjectDialog(GlassDialog):
         self._btn_create = self._action("Create project", "primary", self._create_project, tab)
         actions.addWidget(self._btn_create)
 
+    def _choose_ghost_language(self) -> str | None:
+        prompt = _ProjectPrompt(self)
+        self._style_project_prompt(prompt)
+        prompt.setWindowTitle("Ghost Sketch")
+        prompt.setText("Choose a language for this Ghost Sketch.")
+        arduino = prompt.addButton("Arduino C++", QMessageBox.ButtonRole.ActionRole)
+        micropython = prompt.addButton("MicroPython", QMessageBox.ButtonRole.ActionRole)
+        cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
+        prompt.setDefaultButton(cancel)
+        prompt.setEscapeButton(cancel)
+        prompt.exec()
+        language = {arduino: ARDUINO, micropython: MICROPYTHON}.get(prompt.clickedButton())
+        prompt.deleteLater()
+        return language
+
     def _create_ghost_sketch(self) -> None:
-        """Create temporary source storage only after workspace choice/protection."""
+        """Create temporary source storage only after workspace choice and protection."""
         if self._is_busy():
+            return
+        language = self._choose_ghost_language()
+        if not language:
             return
         # Stay on the page the user is viewing; report on that page's status line.
         status = self._current_status_label()
         result = {}
         def create(in_new_window):
             if self._backend:
-                reply = self._backend.create_ghost_project(open_in_new_window=in_new_window)
+                options = {"language": language} if language == MICROPYTHON else {}
+                reply = self._backend.create_ghost_project(open_in_new_window=in_new_window, **options)
             else:
                 from main.core.ghost_sketch import create_ghost_project_path
-                path = create_ghost_project_path()
+                path = create_ghost_project_path(language)
                 reply = {"success": True, "path": str(path)}
             result.update(reply)
             return reply
@@ -877,7 +858,7 @@ class ProjectDialog(GlassDialog):
         self._existing_files_list.setMaximumHeight(16777215)
         self._set_existing_preview_expanded(False)
         self._existing_preview_lbl.hide()
-        if result.get("error"):
+        if result.get("error") and not result.get("files"):
             self._existing_preview_lbl.setText(result["error"])
             self._set_label_tone(self._existing_preview_lbl, "error")
             self._existing_preview_lbl.show()
@@ -899,7 +880,7 @@ class ProjectDialog(GlassDialog):
                 missing = "loop()" if "loop" not in roles else "setup()"
                 badge = f"MAIN · {', '.join(f'{role}()' for role in roles)} · {missing} missing"
             elif is_main:
-                badge = "MAIN SKETCH · entry points not detected"
+                badge = "MAIN · MicroPython" if result.get("language") == MICROPYTHON else "MAIN SKETCH"
             else:
                 badge = " · ".join(f"{role}()" for role in roles)
             text = f"{name}  —  {badge}" if badge else name
@@ -927,26 +908,7 @@ class ProjectDialog(GlassDialog):
             self._existing_files_list.scrollToTop()
             self._style_existing_file_items()
 
-        sources = list(result.get("valid_sources", ()))
-        if not sources:
-            self._existing_preview_lbl.setText(
-                "Existing projects need a non-empty .ino, .cpp, or .c file in this folder. "
-                "Use New project to create one."
-            )
-            self._set_label_tone(self._existing_preview_lbl, "warn")
-            self._existing_preview_lbl.show()
-            return
-
-        notices = []
-        ino_files = [name for name in files if Path(name).suffix.lower() == ".ino"]
-        if ino_files and not entrypoints:
-            notices.append(
-                "No setup()/loop() definition was detected in the root .ino files."
-            )
-        if result.get("analysis_limited"):
-            notices.append(
-                "Entry-point detection was limited for oversized or numerous .ino files."
-            )
+        notices = [result["error"]] if result.get("error") else []
         if result.get("files_omitted"):
             notices.append(f"{result['files_omitted']} additional files are not shown.")
         if notices:
@@ -958,6 +920,12 @@ class ProjectDialog(GlassDialog):
         name = sanitized_project_name(self._new_name_edit.text(), fallback="MySketch")
         parent = self._new_parent_edit.text().strip() or str(Path.home() / "Documents")
         target = Path(parent) / name
+        python = self._language_combo.currentData() == MICROPYTHON
+        for widget in (self._template_combo, self._cb_include_h, self._cb_include_cpp):
+            self._new_form.setRowVisible(widget, not python)
+        if python:
+            self._new_preview_lbl.setText(f"{target}\nCreates main.py and a private .venv.")
+            return
         files = [f"{name}.ino"]
         if self._cb_include_h.isChecked():
             files.append(f"{name}.h")
@@ -1011,10 +979,11 @@ class ProjectDialog(GlassDialog):
         # tab; backend validation still applies to its containing project root.
         selected, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Existing Sketch / Project File (.ino, .cpp, .h, .txt)",
+            "Select a sketch file",
             start,
-            "Project Files & Sketches (*.ino *.cpp *.h *.hpp *.txt platformio.ini);;"
+            "Project Files & Sketches (*.ino *.py *.cpp *.c *.h *.hpp *.txt);;"
             "Arduino Sketches (*.ino);;"
+            "MicroPython Sources (*.py);;"
             "C/C++ Source & Headers (*.cpp *.h *.hpp);;"
             "Text Files (*.txt);;"
             "All Files (*.*)"
@@ -1053,16 +1022,17 @@ class ProjectDialog(GlassDialog):
             self._existing_status.set_icon("error")
             self._existing_status.setText("Please select a folder path.")
             return
-        requested_path = Path(path).expanduser()
+        requested_path = Path(path).expanduser().absolute()
+        selected_python = (str(requested_path) if requested_path.suffix.lower() == ".py" and requested_path.is_file()
+                           else None)
         try:
             requested_path = requested_path.resolve()
         except (OSError, RuntimeError):
             requested_path = requested_path.absolute()
-        selected_file = str(requested_path) if requested_path.is_file() else None
+        selected_file = selected_python or (str(requested_path) if requested_path.is_file() else None)
         p = requested_path
         if p.is_file():
             p = p.parent
-        path = str(p)
         if is_application_codebase_dir(p):
             self._set_label_tone(self._existing_status, "error")
             self._existing_status.set_icon("error")
@@ -1073,22 +1043,88 @@ class ProjectDialog(GlassDialog):
             self._existing_status.set_icon("error")
             self._existing_status.setText("The specified folder does not exist.")
             return
-        validation = self._validate_existing_project_folder(p)
+        self._open_validated_project(p, self._existing_status, selected_file)
+
+    def _open_validated_project(self, folder: Path, status: QLabel, active_file: str | None = None) -> None:
+        requested = Path(active_file) if active_file and Path(active_file).suffix.lower() == ".py" else folder
+        validation = self._validate_existing_project_folder(requested)
+        if validation.get("python_import"):
+            self._offer_python_import(validation["python_import"], status)
+            return
+        rename_to = validation.get("rename_to", "")
+        opened = folder
         if not validation.get("success"):
-            self._set_label_tone(self._existing_status, "error")
-            self._existing_status.set_icon("error")
-            self._existing_status.setText(f"{validation.get('error', 'Could not open project.')}")
+            self._set_label_tone(status, "error")
+            status.set_icon("error")
+            status.setText(validation.get("error", "Could not open project."))
+            if (not rename_to or self._backend is None
+                    or not confirm_arduino_folder_rename(self, folder, validation, self._style_project_prompt)):
+                return
+
+        def open_selected(in_new_window):
+            nonlocal opened, active_file
+            if rename_to:
+                opened = self._backend.rename_arduino_sketch_folder(str(folder), rename_to)
+                if active_file:
+                    active_file = str(opened / Path(active_file).name)
+                self._open_path_edit.setText(active_file or str(opened))
+            return self._open_project(str(opened), in_new_window, active_file)
+
+        self._dispatch_project_action(str(folder), rename_to or folder.name, open_selected,
+                                      lambda: self._accept_selected_project(opened), status)
+
+    def _offer_python_import(self, plan, status: QLabel) -> None:
+        if plan.folder == plan.source.parent and not plan.micropython:
+            status.setText(plan.problem)
+            return
+        prompt = _ProjectPrompt(self)
+        self._style_project_prompt(prompt)
+        prompt.setTextFormat(Qt.TextFormat.PlainText)
+        prompt.setWindowTitle("Create MicroPython sketch?" if plan.micropython else "Organize Python file?")
+        if plan.folder != plan.source.parent:
+            prompt.setText(f"Move {plan.source.name} into a new folder named “{plan.folder.name}”?")
+            prompt.setInformativeText(str(plan.folder))
+        else:
+            prompt.setText(f"Prepare {plan.source.name} in “{plan.folder.name}”?")
+        if plan.micropython:
+            prompt.setInformativeText(f"The sketch folder will contain main.py and its own .venv.\n\n{plan.folder}")
+        label = "Create Sketch" if plan.micropython else "Move File"
+        confirm = prompt.addButton(label, QMessageBox.ButtonRole.AcceptRole)
+        cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
+        prompt.setDefaultButton(cancel)
+        prompt.setEscapeButton(cancel)
+        prompt.exec()
+        accepted = prompt.clickedButton() is confirm
+        prompt.deleteLater()
+        if not accepted or self._is_busy():
             return
 
-        self._dispatch_project_action(
-            path,
-            p.name,
-            lambda in_new_window: self._open_project(
-                path, in_new_window, active_file=selected_file,
-            ),
-            lambda: self._accept_selected_project(p),
-            self._existing_status,
-        )
+        def move():
+            if self._backend:
+                path = self._backend.import_standalone_python(plan)
+            else:
+                from main.core.python_project_import import import_python_file
+                path = import_python_file(plan)
+            self._open_path_edit.setText(str(path))
+            return path
+
+        if plan.micropython:
+            def open_import(in_new_window):
+                path = move()
+                return self._open_project(str(path.parent), in_new_window, str(path))
+
+            self._dispatch_project_action(str(plan.folder), plan.folder.name, open_import,
+                                          lambda: self._accept_selected_project(plan.folder), status)
+        else:
+            try:
+                path = move()
+                self._set_label_tone(status, "muted")
+                status.set_icon("ok")
+                status.setText(f"Moved {path.name} into {path.parent.name}. {plan.problem}")
+            except (OSError, ValueError, RuntimeError) as error:
+                self._set_label_tone(status, "error")
+                status.set_icon("error")
+                status.setText(str(error))
 
     def _create_project(self) -> None:
         if self._is_busy():
@@ -1118,6 +1154,7 @@ class ProjectDialog(GlassDialog):
         clean_name = sanitized_project_name(name)
         target = Path(parent).resolve() / clean_name
         tmpl = self._template_combo.currentData() or "standard"
+        language = self._language_combo.currentData()
 
         def create(in_new_window: bool) -> dict:
             options = {
@@ -1125,6 +1162,8 @@ class ProjectDialog(GlassDialog):
                 "include_cpp": self._cb_include_cpp.isChecked(),
                 "template_type": tmpl,
             }
+            if language == MICROPYTHON:
+                options["language"] = language
             if self._backend:
                 return self._backend.create_project(
                     parent_dir=parent, name=name,
@@ -1229,19 +1268,7 @@ class ProjectDialog(GlassDialog):
             self._recent_preview_lbl.set_icon("error")
             self._recent_preview_lbl.setText("The MCU Flasher application folder cannot be opened as a project.")
             return
-        validation = self._validate_existing_project_folder(p)
-        if not validation.get("success"):
-            self._recent_preview_lbl.set_icon("error")
-            self._recent_preview_lbl.setText(f"{validation.get('error', 'Could not open project.')}")
-            return
-
-        self._dispatch_project_action(
-            path,
-            p.name,
-            lambda in_new_window: self._open_project(path, in_new_window),
-            lambda: self._accept_selected_project(p),
-            self._recent_preview_lbl,
-        )
+        self._open_validated_project(p, self._recent_preview_lbl)
 
     def _clear_recents(self) -> None:
         if self._backend:
@@ -1508,7 +1535,12 @@ class ProjectDialog(GlassDialog):
                 return self._backend.validate_existing_project_folder(str(folder))
             except Exception as exc:
                 return {"success": False, "error": str(exc)}
-        return {"success": True}
+        if folder.is_file() and folder.suffix.lower() == ".py":
+            result = inspect_sketch_root(folder.parent)
+            if not result["success"] or result.get("language") != MICROPYTHON or is_shared_folder(folder.parent):
+                return {"success": False, "python_import": inspect_python_import(folder)}
+            return result
+        return inspect_sketch_root(folder)
 
     def _setup_open_projects_tab(self) -> None:
         tab, layout, actions = self._make_tab("Open windows")

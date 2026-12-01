@@ -39,7 +39,7 @@ MAX_RESPONSE_BYTES = 24 * 1024 * 1024
 MAX_HISTORY_BYTES = 16 * 1024 * 1024
 MAX_REVISIONS = 20
 MAX_SKETCHES = 100
-SOURCE_SUFFIXES = frozenset({".ino", ".cpp", ".c", ".h", ".hpp", ".txt"})
+SOURCE_SUFFIXES = frozenset({".ino", ".cpp", ".c", ".h", ".hpp", ".py", ".txt"})
 LINK_NAME = ".mcu_cloud_link.json"
 MAX_WORKING_FOLDERS = 1024
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -234,9 +234,9 @@ def _root_snapshot(root: Path | str) -> dict[str, dict[str, str]]:
         raise CloudError("A sketch source file could not be read. Check folder access and try again.") from None
     if not result:
         raise CloudError("This project has no root sketch sources or text notes to upload.")
-    if not any(Path(entry["name"]).suffix.lower() in {".ino", ".cpp", ".c"}
+    if not any((entry["name"] == "main.py" or Path(entry["name"]).suffix.lower() in {".ino", ".cpp", ".c"})
                and entry["content"].strip() for entry in result.values()):
-        raise CloudError("A cloud sketch needs at least one nonempty root .ino, .cpp or .c source file.")
+        raise CloudError("A cloud sketch needs a nonempty root sketch source.")
     return result
 
 
@@ -260,7 +260,7 @@ def _validate_snapshot(value: Any) -> dict[str, bytes]:
         if entry.get("sha256") != hashlib.sha256(raw).hexdigest():
             raise CloudError("Cloud source verification failed. No local files were changed.")
         result[name] = raw
-    if not any(Path(name).suffix.lower() in {".ino", ".cpp", ".c"} and raw.decode("utf-8").strip()
+    if not any((name == "main.py" or Path(name).suffix.lower() in {".ino", ".cpp", ".c"}) and raw.strip()
                for name, raw in result.items()):
         raise CloudError("The cloud snapshot has no primary sketch source. No local files were changed.")
     return result

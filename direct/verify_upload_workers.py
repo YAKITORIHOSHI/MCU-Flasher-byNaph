@@ -91,6 +91,7 @@ class UploadWorkerChecks(unittest.TestCase):
                      "isolated_upload", "exec"), self.ns)
         self.api = self.ns["MCUWebBackendAPI"]()
         b = self.api
+        b.is_micropython = False
         b.current_board, b.current_port = "Fixture ESP32", "COM99"
         b.sketch_dir_path = self.root
         b.active_operation = "upload"

@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 
 from main.core.constants import is_application_codebase_dir
+from main.core.sketch_project import ARDUINO, MICROPYTHON, MICROPYTHON_STARTER
+from src.modules.micropython_tools import ensure_project_venv
 
 
 def sanitized_project_name(name: str, fallback: str = "NewSketch") -> str:
@@ -19,15 +21,23 @@ def create_project_scaffold(
     include_h: bool = False,
     include_cpp: bool = False,
     template_type: str = "standard",
+    language: str = ARDUINO,
 ) -> Path:
     """Write a new sketch folder, refusing any existing target directory."""
     clean_name = sanitized_project_name(name)
     target_dir = Path(parent_dir).resolve() / clean_name
     if is_application_codebase_dir(parent_dir) or is_application_codebase_dir(target_dir):
         raise ValueError("Cannot create sketch inside MCU Flasher application folder.")
+    if language not in (ARDUINO, MICROPYTHON):
+        raise ValueError("Choose Arduino C++ or MicroPython.")
 
     # This is the ownership gate: never adopt or overwrite an existing folder.
     target_dir.mkdir(parents=True, exist_ok=False)
+    if language == MICROPYTHON:
+        with (target_dir / "main.py").open("x", encoding="utf-8") as stream:
+            stream.write(MICROPYTHON_STARTER)
+        ensure_project_venv(target_dir)
+        return target_dir
     header_include = f'#include "{clean_name}.h"\n' if include_h else ""
     if template_type == "bare":
         body = (

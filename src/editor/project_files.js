@@ -65,7 +65,7 @@
         if (reply?.success !== true || typeof reply.content !== 'string') return false;
         const name = change.file.replaceAll('\\', '/').split('/').pop();
         const extension = name.split('.').pop().toLowerCase();
-        const language = extension === 'c' ? 'c' : extension === 'txt' ? 'plaintext' : 'cpp';
+        const language = ({c: 'c', py: 'python', txt: 'plaintext'})[extension] || 'cpp';
         const file = {name, path:change.file,
           model:monaco.editor.createModel(reply.content, language), isDirty:false};
         file.model.onDidChangeContent(() => {

@@ -577,7 +577,7 @@ class PrimaryToolbar(QToolBar):
 
     def _save_and_build(self, upload: bool) -> None:
         def ready():
-            return bool(self._backend and self._backend.current_board and
+            return bool(self._backend and (self._backend.current_board or self._micropython_project()) and
                         (not upload or self._upload_ready()) and not self._is_busy())
 
         def run():
@@ -605,7 +605,7 @@ class PrimaryToolbar(QToolBar):
             self._backend.stop_operation()
 
     def _do_clean(self) -> None:
-        if not self._backend or self._is_busy():
+        if not self._backend or self._is_busy() or self._micropython_project():
             return
         sketch = getattr(self._backend, "sketch_dir_path", None)
         from PySide6.QtWidgets import QMessageBox
@@ -837,6 +837,7 @@ class PrimaryToolbar(QToolBar):
 
     def update_sketch_label(self, path: str) -> None:
         self.refresh_save_actions()
+        self._update_action_button_states()
         self._current_sketch_path = path
         p = Path(path)
         text = p.name if p.name else path
@@ -973,11 +974,17 @@ class PrimaryToolbar(QToolBar):
     def _upload_ready(self) -> bool:
         if not self._backend or not self._backend.current_board:
             return False
+        if self._micropython_project():
+            from main.core.micropython_backend import serial_chip
+            return bool(self._backend.current_port and serial_chip(self._backend._resolve_board_info()))
         if self._backend.current_port:
             return True
         from main.core.target_profile import upload_target_ready
         resolver = getattr(self._backend, "_resolve_board_info", None)
         return upload_target_ready(resolver() if resolver else {})
+
+    def _micropython_project(self) -> bool:
+        return getattr(self._backend, "is_micropython", False) is True
 
     def _update_action_button_states(self) -> None:
         """Serial uploads require a port; verified native programmers use USB."""
@@ -1005,15 +1012,24 @@ class PrimaryToolbar(QToolBar):
         board_selected = bool(self._backend and self._backend.current_board)
         upload_ready = self._upload_ready()
         native_upload = upload_ready and not self._backend.current_port
+        python = self._micropython_project()
+        compile_ready = board_selected or python
 
-        self.btn_compile.setToolTip("Compile sketch (Ctrl+R)" if board_selected else "Select a board to compile.")
-        self.btn_upload.setToolTip("Select a board to upload." if not board_selected else (
-            "Compile & upload through this board's native USB/programmer interface (Ctrl+U)." if native_upload else (
-                "Compile & upload (Ctrl+U)" if upload_ready else "Select a serial port to upload.")
-        ))
+        if python:
+            self.btn_compile.setToolTip("Compile MicroPython source files (Ctrl+R).")
+            self.btn_upload.setToolTip("Upload sketch files to a board already running MicroPython (Ctrl+U)."
+                                       if upload_ready else "Select an exact ESP32-family board and a serial port.")
+        else:
+            self.btn_compile.setToolTip("Compile sketch (Ctrl+R)" if board_selected else "Select a board to compile.")
+            self.btn_upload.setToolTip("Select a board to upload." if not board_selected else (
+                "Compile & upload through this board's native USB/programmer interface (Ctrl+U)." if native_upload else (
+                    "Compile & upload (Ctrl+U)" if upload_ready else "Select a serial port to upload.")
+            ))
 
-        self.btn_compile.setEnabled(board_selected)
-        self.btn_compile.setCursor(Qt.CursorShape.PointingHandCursor if board_selected else Qt.CursorShape.ArrowCursor)
+        self.btn_clean.setEnabled(not python)
+        self.btn_clean.setToolTip("MicroPython compile output is temporary." if python else "Clean build cache")
+        self.btn_compile.setEnabled(compile_ready)
+        self.btn_compile.setCursor(Qt.CursorShape.PointingHandCursor if compile_ready else Qt.CursorShape.ArrowCursor)
         self.btn_upload.setEnabled(upload_ready)
         self.btn_upload.setCursor(Qt.CursorShape.PointingHandCursor if upload_ready else Qt.CursorShape.ArrowCursor)
         self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor if self.btn_stop.isEnabled() else Qt.CursorShape.ArrowCursor)

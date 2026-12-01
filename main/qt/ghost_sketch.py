@@ -23,11 +23,13 @@ class GhostSaveDialog(GlassDialog):
     Only the name is checked here: storage is read by the save worker, never the GUI thread.
     """
 
-    def __init__(self, parent=None, default_parent: str = "", name: str = DEFAULT_SKETCH_NAME):
+    def __init__(self, parent=None, default_parent: str = "", name: str = DEFAULT_SKETCH_NAME,
+                 *, micropython: bool = False):
         super().__init__(parent)
         self.setObjectName("ghost-save-dialog")
         self.setWindowTitle("Save sketch")
         self.setModal(True)
+        self._micropython = micropython
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(10)
@@ -85,7 +87,8 @@ class GhostSaveDialog(GlassDialog):
     def _describe(self, *_args) -> None:
         problem = self.problem()
         name = self.sketch_name()
-        self.note.setText(problem or (f"Creates the folder '{name}' with {name}.ino as its main sketch. "
+        main = "main.py and its .venv" if self._micropython else f"{name}.ino as its main sketch"
+        self.note.setText(problem or (f"Creates the folder '{name}' with {main}. "
                                       f"If that name is taken there, '{name} (1)', '{name} (2)'… is used."))
         self.save_button.setEnabled(not problem)
 
@@ -99,9 +102,9 @@ class GhostSaveDialog(GlassDialog):
             self.accept()
 
 
-def ask_ghost_save_location(parent, default_parent: str) -> tuple[str, str] | None:
+def ask_ghost_save_location(parent, default_parent: str, *, micropython=False) -> tuple[str, str] | None:
     """(folder to save in, sketch name), or None when the user cancels."""
-    dialog = GhostSaveDialog(parent, default_parent)
+    dialog = GhostSaveDialog(parent, default_parent, micropython=micropython)
     try:
         if dialog.exec() != GhostSaveDialog.DialogCode.Accepted:
             return None
@@ -205,7 +208,9 @@ class GhostSketchController(QObject):
             return
         source = str(self.workspace._backend.sketch_dir_path)
         parent = QApplication.activeModalWidget() or self.workspace
-        chosen = ask_ghost_save_location(parent, self.workspace._backend.get_default_project_parent())
+        backend = self.workspace._backend
+        options = {"micropython": True} if getattr(backend, "is_micropython", False) is True else {}
+        chosen = ask_ghost_save_location(parent, backend.get_default_project_parent(), **options)
         if not chosen:
             if failure_callback:
                 failure_callback()

@@ -59,6 +59,13 @@ _first_run_ports.comports = lambda *args, **kwargs: []
 def _first_run_no_serial(*args, **kwargs):
     raise AssertionError("First-launch verification must never open a serial device")
 _first_run_serial.Serial = _first_run_no_serial
+from PySide6.QtCore import QTimer as _FirstRunTimer
+from main.qt.micropython_setup import MicroPythonSetupDialog as _FirstRunOptionalSetup
+_first_run_setup_exec = _FirstRunOptionalSetup.exec
+def _first_run_defer_optional_setup(dialog):
+    _FirstRunTimer.singleShot(0, dialog, dialog._defer.click)
+    return _first_run_setup_exec(dialog)
+_FirstRunOptionalSetup.exec = _first_run_defer_optional_setup
 '''
 
 GUI_SMOKE = '''
@@ -313,7 +320,7 @@ def execute(fixture: Path, timeout: int, *, allow_small_runner=False) -> dict:
     env = _environment(fixture)
     if allow_small_runner:
         env["MCU_FIRST_RUN_ALLOW_SMALL_RUNNER"] = "1"
-    sketch = fixture / "sketch"
+    sketch = fixture / "probe"
     sketch.mkdir()
     (sketch / "probe.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
     core = fixture / "data/mcu-flasher/platformio" / platform.machine()

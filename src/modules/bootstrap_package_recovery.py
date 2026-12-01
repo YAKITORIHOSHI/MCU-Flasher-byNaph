@@ -393,24 +393,8 @@ def _copy_package_stream(source, staging, copier, args, kwargs, log=None):
 def _publish_absent(source, destination):
     if os.path.lexists(destination):
         raise RuntimeError(f"Package destination appeared; existing files retained: {destination}")
-    if sys.platform.startswith("linux"):
-        # renameat2 prevents replacing even an empty directory in the check/rename gap.
-        import ctypes
-        native = ctypes.CDLL(None, use_errno=True)
-        if native.renameat2(-100, os.fsencode(source), -100, os.fsencode(destination), 1):
-            code = ctypes.get_errno()
-            raise OSError(code, os.strerror(code), str(destination))
-    elif sys.platform == "darwin":
-        # macOS's equivalent of the Linux guard; RENAME_EXCL is 0x4 in <stdio.h>.
-        import ctypes
-        native = ctypes.CDLL(None, use_errno=True)
-        if native.renamex_np(os.fsencode(source), os.fsencode(destination), 0x4):
-            code = ctypes.get_errno()
-            raise OSError(code, os.strerror(code), str(destination))
-    else:
-        from src.modules.bootstrap_platformio import extended_windows_path
-        # Windows rename refuses an existing destination, including empty trees.
-        os.rename(extended_windows_path(source), extended_windows_path(destination))
+    from src.modules.file_access import rename_exclusive
+    rename_exclusive(source, destination)
     _sync_dir(destination.parent)
 
 

@@ -448,6 +448,8 @@ class GhostProjectSelectorChecks(unittest.TestCase):
         self.stack.enter_context(patch('main.core.config.get_theme_mode', return_value='default'))
         self.stack.enter_context(patch('main.core.config.get_open_projects', return_value=[]))
         self.stack.enter_context(patch('main.qt.cloud_sketch_panel.CloudSketchService', return_value=InertLayoutCloudService()))
+        self.stack.enter_context(patch('main.qt.project_dialog.ProjectDialog._choose_ghost_language',
+                                       return_value='arduino'))
         self.parent = QWidget()
         self.addCleanup(self.parent.deleteLater)
         self.parent._active_operation = None

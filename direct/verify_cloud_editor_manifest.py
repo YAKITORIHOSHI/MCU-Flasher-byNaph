@@ -25,13 +25,18 @@ def isolated_backend_class():
     tree = ast.parse((ROOT / "main/web_bridge.py").read_text(encoding="utf-8"))
     original = next(node for node in tree.body if isinstance(node, ast.ClassDef)
                     and node.name == "MCUWebBackendAPI")
-    methods = [node for node in original.body if isinstance(node, ast.FunctionDef)
-               and node.name in {"get_project_files", "get_cloud_project_files"}]
-    assert len(methods) == 2
+    from main.core.sketch_project import ARDUINO, ARDUINO_SOURCES, MICROPYTHON, MICROPYTHON_SOURCES
+    names = {"is_micropython", "project_source_extensions", "_is_main_file",
+             "get_project_files", "get_cloud_project_files"}
+    methods = [node for node in original.body if isinstance(node, ast.FunctionDef) and node.name in names]
+    assert len(methods) == len(names)
     selected = ast.ClassDef(name="IsolatedBackend", bases=[], keywords=[],
                             body=methods, decorator_list=[])
-    scope = {"Any": Any, "get_sketch_files_fast": file_utils.get_sketch_files_fast,
-             "is_application_codebase_dir": is_application_codebase_dir}
+    scope = {"Any": Any, "Path": Path, "get_sketch_files_fast": file_utils.get_sketch_files_fast,
+             "get_project_root_source_files": file_utils.get_project_root_source_files,
+             "is_application_codebase_dir": is_application_codebase_dir,
+             "ARDUINO": ARDUINO, "ARDUINO_SOURCES": ARDUINO_SOURCES,
+             "MICROPYTHON": MICROPYTHON, "MICROPYTHON_SOURCES": MICROPYTHON_SOURCES}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[selected], type_ignores=[])),
                  "isolated-cloud-editor-backend", "exec"), scope)
     return scope["IsolatedBackend"]

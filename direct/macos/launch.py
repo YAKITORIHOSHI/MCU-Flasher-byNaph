@@ -42,7 +42,8 @@ def runtime_problem(env: dict[str, str]) -> str | None:
 
 def launch_workspace(arguments: list[str], env: dict[str, str]) -> int:
     """Detach from Terminal, retaining immediate failures in a local log."""
-    command = [str(ROOT / ".venv-macos/bin/python"), "-B", str(ROOT / "mcu_flash_gui.py"), *arguments]
+    command = [str(ROOT / ".venv-macos/bin/python"), "-B", str(ROOT / "mcu_flash_gui.py"),
+               "--from-bootstrap", *arguments]
     folder = ROOT / "logs"
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(prefix="macos-launch-", suffix=".log", dir=folder, delete=False) as log:

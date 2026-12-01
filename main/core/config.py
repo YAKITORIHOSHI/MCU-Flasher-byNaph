@@ -1217,7 +1217,7 @@ def focus_project_window(hwnd: int = 0, pid: int = 0) -> bool:
         return False
 
 
-def set_active_sketch_dir(folder_path: str, hwnd: int = 0):
+def set_active_sketch_dir(folder_path: str, hwnd: int = 0, *, prepare=None):
     """Claim a project atomically; never let two windows edit the same sketch."""
     if folder_path:
         try:
@@ -1229,6 +1229,8 @@ def set_active_sketch_dir(folder_path: str, hwnd: int = 0):
         with config_lock(Path.home() / ".mcu_gui_config.json"):
             if folder_path and find_project_window(folder_path, exclude_self=True):
                 return False
+            if prepare is not None:
+                prepare()
             cfg = load_gui_config()
             cfg["active_sketch_dir"] = folder_path or ""
             if hwnd:

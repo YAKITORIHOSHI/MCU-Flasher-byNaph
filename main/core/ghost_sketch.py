@@ -16,17 +16,21 @@ import stat
 import tempfile
 
 from src.modules.platform_runtime import app_cache_dir
+from src.modules.micropython_tools import ensure_project_venv
+from main.core.sketch_project import (
+    ARDUINO, ARDUINO_SOURCES, MICROPYTHON, MICROPYTHON_SOURCES, MICROPYTHON_STARTER,
+    arduino_main_file, micropython_entry_problem,
+)
 
-SOURCE_EXTENSIONS = frozenset({".ino", ".cpp", ".c", ".h", ".hpp", ".txt"})
 _MARKER = ".ghost-sketch.json"
 _PROJECT_NAME = "GhostSketch"
 _MARKER_BYTES = json.dumps({"schema": 1, "project": _PROJECT_NAME}, sort_keys=True).encode("utf-8")
+_PYTHON_MARKER = json.dumps({"schema": 1, "project": _PROJECT_NAME, "language": MICROPYTHON},
+                            sort_keys=True).encode("utf-8")
 # Saving works like the Arduino IDE: the user names the sketch, the folder is created for it,
 # and the .ino holding setup() and loop() takes the folder's name.
 DEFAULT_SKETCH_NAME = "MySketch"
 _MAX_NUMBERED_FOLDERS = 10_000
-_SETUP = re.compile(r"\bvoid\s+setup\s*\(", re.MULTILINE)
-_LOOP = re.compile(r"\bvoid\s+loop\s*\(", re.MULTILINE)
 _WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$", re.IGNORECASE)
 
 
@@ -40,10 +44,12 @@ def ghost_project_unchanged(project_path: str | Path | None) -> bool:
         return False
     try:
         project = Path(project_path)
-        sources = [path for path in project.iterdir() if path.suffix.lower() in SOURCE_EXTENSIONS]
-        if len(sources) != 1 or sources[0].name != _STARTER_FILE or not sources[0].is_file():
+        python = ghost_project_language(project) == MICROPYTHON
+        starter, content = ("main.py", MICROPYTHON_STARTER) if python else (_STARTER_FILE, _STARTER_SOURCE)
+        sources = [path for path in project.iterdir() if path.suffix.lower() in _source_extensions(project)]
+        if len(sources) != 1 or sources[0].name != starter or not sources[0].is_file():
             return False
-        return sources[0].read_bytes() == _STARTER_SOURCE.encode("utf-8")
+        return sources[0].read_bytes() == content.encode("utf-8")
     except (OSError, ValueError):
         return False
 
@@ -52,42 +58,62 @@ def _ghost_store_root() -> Path:
     return app_cache_dir() / "ghost-sketches"
 
 
-def create_ghost_project_path() -> Path:
+def create_ghost_project_path(language: str = ARDUINO) -> Path:
     """Create an independent local project without asking for a save location."""
+    if language not in (ARDUINO, MICROPYTHON):
+        raise ValueError("Choose Arduino C++ or MicroPython.")
     store = _ghost_store_root().resolve()
     store.mkdir(parents=True, exist_ok=True)
     session = Path(tempfile.mkdtemp(prefix="ghost-", dir=store))
     project = session / _PROJECT_NAME
-    project.mkdir()
-    (project / "GhostSketch.ino").write_text(_STARTER_SOURCE, encoding="utf-8", newline="")
-    (session / _MARKER).write_bytes(_MARKER_BYTES)
+    try:
+        project.mkdir()
+        if language == MICROPYTHON:
+            (project / "main.py").write_text(MICROPYTHON_STARTER, encoding="utf-8", newline="")
+            ensure_project_venv(project)
+        else:
+            (project / _STARTER_FILE).write_text(_STARTER_SOURCE, encoding="utf-8", newline="")
+        (session / _MARKER).write_bytes(_PYTHON_MARKER if language == MICROPYTHON else _MARKER_BYTES)
+    except Exception:
+        shutil.rmtree(session)
+        raise
     return project
 
 
 def is_ghost_project(project_path: str | Path | None) -> bool:
     """Recognize only this application's marked, directly owned project roots."""
+    return bool(ghost_project_language(project_path))
+
+
+def ghost_project_language(project_path: str | Path | None) -> str:
     if not project_path:
-        return False
+        return ""
     try:
         project = Path(project_path).absolute()
         session = project.parent
         if (project.name != _PROJECT_NAME or not session.name.startswith("ghost-")
                 or session.parent.resolve() != _ghost_store_root().resolve()
                 or session.is_symlink() or project.is_symlink() or not project.is_dir()):
-            return False
+            return ""
         marker = session / _MARKER
         if marker.is_symlink() or not marker.is_file():
-            return False
+            return ""
         with marker.open("rb") as stream:
-            return stream.read(512) == _MARKER_BYTES
+            value = stream.read(512)
+        return {_MARKER_BYTES: ARDUINO, _PYTHON_MARKER: MICROPYTHON}.get(value, "")
     except (OSError, ValueError, RuntimeError):
-        return False
+        return ""
+
+
+def _source_extensions(project: Path):
+    return MICROPYTHON_SOURCES if ghost_project_language(project) == MICROPYTHON else ARDUINO_SOURCES
 
 
 def _source_snapshot(project: Path) -> dict[str, tuple[tuple[int, int, int, int], bytes]]:
     sources = {}
+    extensions = _source_extensions(project)
     for path in project.iterdir():
-        if path.suffix.lower() not in SOURCE_EXTENSIONS:
+        if path.suffix.lower() not in extensions:
             continue
         metadata = path.lstat()
         if not stat.S_ISREG(metadata.st_mode):
@@ -131,10 +157,11 @@ def promote_ghost_project(project_path: str | Path, destination: str | Path,
     destination_identity = target.stat() if target.exists() else None
     source_identity = source.stat()
     snapshot = _source_snapshot(source)
+    extensions = _source_extensions(source)
     saved_names = [renames.get(name, name) for name in snapshot]
     if (any(name not in snapshot for name in renames)
             or len({name.casefold() for name in saved_names}) != len(saved_names)
-            or any(Path(name).name != name or Path(name).suffix.lower() not in SOURCE_EXTENSIONS
+            or any(Path(name).name != name or Path(name).suffix.lower() not in extensions
                    for name in saved_names)):
         raise ValueError("The saved source names would collide. Choose another sketch name.")
     stage = Path(tempfile.mkdtemp(prefix=".mcu-ghost-save-", dir=target.parent))
@@ -200,18 +227,6 @@ def sketch_name_problem(name: str) -> str:
     return ""
 
 
-def main_sketch_source(sources: dict[str, bytes]) -> str | None:
-    """The root .ino defining setup() and loop(); the Arduino IDE names the folder after it."""
-    inos = sorted(name for name in sources if name.lower().endswith(".ino"))
-    def defines(name, pattern):
-        return bool(pattern.search(sources[name].decode("utf-8", "replace")))
-    for wanted in ((_SETUP, _LOOP), (_SETUP,), (_LOOP,)):
-        for name in inos:
-            if all(defines(name, pattern) for pattern in wanted):
-                return name
-    return inos[0] if inos else None
-
-
 def plan_ghost_save(project_path: str | Path, parent: str | Path,
                     name: str = DEFAULT_SKETCH_NAME) -> tuple[Path, dict[str, str]]:
     """Choose ``parent/name``, or ``name (1)``, ``(2)``… when taken, and the main sketch's new name.
@@ -225,9 +240,19 @@ def plan_ghost_save(project_path: str | Path, parent: str | Path,
     folder = Path(parent).expanduser().absolute()
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError("Choose an existing folder to save the sketch in.")
-    sources = {path.name: path.read_bytes() for path in Path(project_path).iterdir()
-               if path.suffix.lower() in SOURCE_EXTENSIONS and path.is_file() and not path.is_symlink()}
-    main = main_sketch_source(sources)
+    root = Path(project_path)
+    extensions = _source_extensions(root)
+    sources = {path.name: path.read_bytes() for path in root.iterdir()
+               if path.suffix.lower() in extensions and path.is_file() and not path.is_symlink()}
+    main = None
+    if extensions == MICROPYTHON_SOURCES:
+        problem = micropython_entry_problem(root / "main.py") if "main.py" in sources else "Add a root main.py before saving."
+        if problem:
+            raise ValueError(problem)
+    else:
+        main = arduino_main_file(sources)
+        if main is None:
+            raise ValueError("Put one definition each of setup() and loop() in the main .ino before saving.")
     others = {source.casefold() for source in sources if source != main}
     for number in range(_MAX_NUMBERED_FOLDERS + 1):
         candidate = name if number == 0 else f"{name} ({number})"

@@ -542,7 +542,7 @@ class EditorBridgeAPI(QObject):
         path = Path(file_path).resolve()
         if path.parent != Path(self._backend.sketch_dir_path).resolve():
             return
-        if path.suffix.lower() in {".ino", ".cpp", ".c", ".h", ".hpp", ".txt"}:
+        if path.suffix.lower() in {".ino", ".cpp", ".c", ".h", ".hpp", ".py", ".txt"}:
             key = str(path)
             previous = self._buffer_snapshots.get(key)
             self._buffer_snapshots[key] = content

@@ -19,10 +19,10 @@ ALLOWED_EXTENSIONS = (".h", ".cpp", ".ino", ".hpp", ".c", ".txt")
 _INVALID_NAME_CHARACTERS = set('<>:"/\\|?*')
 
 
-def split_requested_name(raw: str, extension: str) -> str:
+def split_requested_name(raw: str, extension: str, extensions=ALLOWED_EXTENSIONS) -> str:
     """The typed name keeps an extension it already has; otherwise the chosen one is added."""
     name = raw.strip()
-    if name.lower().endswith(ALLOWED_EXTENSIONS):
+    if name.lower().endswith(extensions):
         return name
     return name + extension
 
@@ -44,6 +44,7 @@ class NewFileDialog(GlassDialog):
     def __init__(self, backend, parent=None, *, default_extension: str = ".h"):
         super().__init__(parent)
         self._backend = backend
+        self._extensions = (".py", ".txt") if getattr(backend, "is_micropython", False) is True else ALLOWED_EXTENSIONS
         self.created_path = ""
         self.setObjectName("new-file-dialog")
         self.setWindowTitle("New file")
@@ -68,8 +69,8 @@ class NewFileDialog(GlassDialog):
         fields.addWidget(self.name_edit, 1)
         self.extension_combo = QComboBox(row)
         self.extension_combo.setAccessibleName("File extension")
-        self.extension_combo.addItems(list(ALLOWED_EXTENSIONS))
-        if default_extension in ALLOWED_EXTENSIONS:
+        self.extension_combo.addItems(list(self._extensions))
+        if default_extension in self._extensions:
             self.extension_combo.setCurrentText(default_extension)
         fields.addWidget(self.extension_combo)
         layout.addWidget(row)
@@ -91,7 +92,7 @@ class NewFileDialog(GlassDialog):
     def _sync_extension_from_name(self, text: str) -> None:
         # A typed extension and the selector never disagree about what will be created.
         typed = text.strip().lower()
-        for extension in ALLOWED_EXTENSIONS:
+        for extension in self._extensions:
             if typed.endswith(extension):
                 self.extension_combo.setCurrentText(extension)
                 self.extension_combo.setEnabled(False)
@@ -99,7 +100,7 @@ class NewFileDialog(GlassDialog):
         self.extension_combo.setEnabled(True)
 
     def requested_name(self) -> str:
-        return split_requested_name(self.name_edit.text(), self.extension_combo.currentText())
+        return split_requested_name(self.name_edit.text(), self.extension_combo.currentText(), self._extensions)
 
     def _show_problem(self, message: str) -> None:
         from main.core.log_colors import glass_inks

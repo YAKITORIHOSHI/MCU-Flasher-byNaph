@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 from main.qt.glass import GlassDialog
 
-SKETCH_EXTENSIONS = frozenset({".ino", ".h", ".hpp", ".cpp", ".c", ".txt"})
+SKETCH_EXTENSIONS = frozenset({".ino", ".h", ".hpp", ".cpp", ".c", ".py", ".txt"})
 MAX_FILES = 512
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_BYTES = 16 * 1024 * 1024

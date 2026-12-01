@@ -1,0 +1,272 @@
+"""Verify MicroPython project admission, owned environments and setup without a board."""
+from __future__ import annotations
+
+import importlib
+from contextlib import nullcontext
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import ModuleType
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from main import web_bridge
+from main.core import ghost_sketch, micropython_backend, sketch_project
+from main.core import python_project_import as importer
+from main.core.project_scaffold import create_project_scaffold
+from main.qt import micropython_setup
+from src.modules import micropython_tools as tools
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+APP = QApplication.instance() or QApplication([])
+
+
+class SketchChecks(unittest.TestCase):
+    def setUp(self):
+        fixture = ROOT / "temp/audit"
+        fixture.mkdir(parents=True, exist_ok=True)
+        self.directory = tempfile.TemporaryDirectory(prefix="micropython-", dir=fixture)
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+
+    def test_environment_is_created_only_for_a_valid_sketch_and_reused(self):
+        project = self.root / "Python"
+        project.mkdir()
+        main = project / "main.py"
+        for invalid in ("# comment only\n", "return 1\n", "def broken(:\n"):
+            main.write_text(invalid, encoding="utf-8")
+            self.assertFalse(sketch_project.inspect_sketch_root(project)["success"])
+            self.assertFalse((project / ".venv").exists())
+        main.write_text("from machine import Pin\nprint(Pin)\n", encoding="utf-8")
+        self.assertEqual(sketch_project.inspect_sketch_root(project)["language"], "micropython")
+        python = tools.ensure_project_venv(project)
+        actual = tools.run_tool([python, "-I", "-B", "-c",
+                                 "import sys; assert sys.prefix != sys.base_prefix; print(sys.prefix)"],
+                                cwd=project, capture=True)
+        self.assertEqual(Path(actual[-1]), project / ".venv")
+        with patch.object(tools, "run_tool", side_effect=AssertionError("repeated environment creation")):
+            self.assertEqual(tools.ensure_project_venv(project), python)
+
+    def test_foreign_venv_is_preserved(self):
+        external = self.root / ".venv"
+        external.mkdir()
+        sentinel = external / "pyvenv.cfg"
+        sentinel.write_text("from another application\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "already has a .venv"):
+            tools.ensure_project_venv(self.root)
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "from another application\n")
+
+    def test_loose_python_organizes_files_with_venv_only_for_micropython(self):
+        micro = self.root / "servo.py"
+        code = b"from machine import Pin\nif __name__ == '__main__':\n    started = True\n"
+        micro.write_bytes(code)
+        plan = importer.inspect_python_import(micro)
+        self.assertTrue(plan.micropython)
+        self.assertFalse(plan.folder.exists())
+        placed = importer.import_python_file(plan)
+        self.assertEqual(placed, self.root / "servo" / "servo.py")
+        self.assertEqual(placed.read_bytes(), code)
+        self.assertFalse(micro.exists())
+        self.assertTrue(sketch_project.inspect_sketch_root(placed.parent)["success"])
+        self.assertFalse((self.root / ".venv").exists())
+        self.assertTrue(tools.project_environment_record(placed.parent))
+
+        plain = self.root / "report.py"
+        plain.write_text("# from machine import Pin\nfrom pathlib import Path\n", encoding="utf-8")
+        plan = importer.inspect_python_import(plain)
+        self.assertFalse(plan.micropython)
+        placed = importer.import_python_file(plan)
+        self.assertEqual([path.name for path in placed.parent.iterdir()], ["report.py"])
+        self.assertFalse(sketch_project.inspect_sketch_root(placed.parent)["success"])
+
+    def test_loose_main_py_in_shared_folder_gets_a_new_isolated_folder(self):
+        shared = self.root / "Documents"
+        shared.mkdir()
+        source = shared / "main.py"
+        source.write_text("import machine\n", encoding="utf-8")
+        backend = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        with patch.object(web_bridge, "_system_documents_directory", return_value=shared):
+            result = backend.validate_existing_project_folder(str(source))
+            self.assertFalse(result["success"])
+            self.assertEqual(result["python_import"].folder, shared / "main")
+            self.assertFalse(backend.validate_existing_project_folder(str(shared))["success"])
+        path = importer.import_python_file(result["python_import"])
+        self.assertEqual(path, shared / "main" / "main.py")
+        self.assertTrue((path.parent / ".venv").is_dir())
+        self.assertFalse((shared / ".venv").exists())
+
+    def test_failed_import_keeps_the_source_and_preserves_destination_collisions(self):
+        source = self.root / "servo.py"
+        source.write_text("from machine import Pin\n", encoding="utf-8")
+        plan = importer.inspect_python_import(source)
+        plan.folder.mkdir()
+        with self.assertRaises(FileExistsError):
+            importer.import_python_file(plan)
+        self.assertTrue(source.exists())
+        plan.folder.rmdir()
+        with patch.object(importer, "ensure_project_venv", side_effect=RuntimeError("fixture")):
+            with self.assertRaisesRegex(RuntimeError, "fixture"):
+                importer.import_python_file(plan)
+        self.assertTrue(source.exists())
+        self.assertFalse(plan.folder.exists())
+        source.write_text("import machine\nprint('changed')\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            importer.import_python_file(plan)
+
+    def test_sketch_move_recreates_the_environment_and_keeps_the_previous_one(self):
+        old = self.root / "Old"
+        old.mkdir()
+        tools.ensure_project_venv(old)
+        (old / ".venv" / "original.txt").write_text("preserve me")
+        current = old.rename(self.root / "New")
+        self.assertEqual(tools.ensure_project_venv(current), tools.venv_python(current / ".venv"))
+        retained, = current.glob(".venv-previous-*")
+        self.assertEqual((retained / "original.txt").read_text(), "preserve me")
+
+    def test_python_ghost_and_permanent_scaffold_use_main_py(self):
+        with patch.object(ghost_sketch, "app_cache_dir", return_value=self.root):
+            ghost = ghost_sketch.create_ghost_project_path("micropython")
+            self.assertTrue(ghost_sketch.is_ghost_project(ghost))
+            self.assertTrue(ghost_sketch.ghost_project_unchanged(ghost))
+            (ghost / "driver.py").write_text("def run(): pass\n", encoding="utf-8")
+            target, renames = ghost_sketch.plan_ghost_save(ghost, self.root)
+            self.assertEqual(renames, {})
+            ghost_sketch.promote_ghost_project(ghost, target)
+            self.assertEqual({p.name for p in target.iterdir()}, {"main.py", "driver.py"})
+            self.assertEqual(sketch_project.inspect_sketch_root(target)["language"], "micropython")
+        new = create_project_scaffold(str(self.root), "PythonSketch", language="micropython")
+        self.assertTrue((new / "main.py").is_file())
+        self.assertTrue(tools.project_environment_record(new))
+
+    def test_arduino_folder_uses_definitions_and_refuses_existing_destination(self):
+        project = self.root / "servo_test"
+        project.mkdir()
+        main = project / "servo.ino"
+        main.write_text("void setup() {}\nvoid loop(void) {}\n", encoding="utf-8")
+        (project / "servo_test.txt").write_text("Notes\n", encoding="utf-8")
+        (project / "servo_test.ino").write_text(
+            "/* void setup() {} */\nvoid loop();\nstruct Helper { void loop() {} };\n", encoding="utf-8")
+        self.assertEqual(sketch_project.inspect_sketch_root(project).get("rename_to"), "servo")
+        backend = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        destination = self.root / "servo"
+        destination.mkdir()
+        with patch("main.core.config_store.config_lock", return_value=nullcontext()), \
+                patch.object(web_bridge, "find_project_window", return_value=None):
+            with self.assertRaises(FileExistsError):
+                backend.rename_arduino_sketch_folder(str(project), destination.name)
+            self.assertTrue(project.is_dir() and destination.is_dir())
+            destination.rmdir()
+            self.assertEqual(backend.rename_arduino_sketch_folder(str(project), destination.name), destination)
+        self.assertTrue(sketch_project.inspect_sketch_root(destination)["success"])
+        self.assertFalse(project.exists())
+
+    def test_arduino_main_requires_the_exact_lowercase_extension(self):
+        project = self.root / "Sketch"
+        project.mkdir()
+        (project / "Sketch.INO").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+        result = sketch_project.inspect_sketch_root(project)
+        self.assertFalse(result["success"])
+        self.assertNotIn("rename_to", result)
+        self.assertIn("lowercase .ino", result["error"])
+
+    def test_ghost_language_prompt_has_explicit_choices(self):
+        from main.qt.project_dialog import ProjectDialog, _ProjectPrompt
+        from main.qt.glass import GlassDialog
+
+        for answer, language in (("Arduino C++", "arduino"), ("MicroPython", "micropython"), ("Cancel", None)):
+            parent = GlassDialog()
+            self.addCleanup(parent.deleteLater)
+            parent._style_project_prompt = lambda prompt: None
+
+            def click():
+                prompt = APP.activeModalWidget()
+                try:
+                    button = next((button for button in prompt.buttons() if button.text().replace("&", "") == answer), None)
+                    if button:
+                        button.click()
+                finally:
+                    if prompt.isVisible():
+                        prompt.reject()
+            QTimer.singleShot(0, click)
+            with patch.object(_ProjectPrompt, "paintEvent"):
+                self.assertEqual(ProjectDialog._choose_ghost_language(parent), language)
+
+    def test_bootstrap_decline_is_remembered_and_leaves_idf_pending(self):
+        store = self.root / "v5.5.2"
+        prompt = Mock()
+        with patch.object(tools, "tool_store", return_value=store), \
+                patch.object(micropython_setup, "MicroPythonSetupDialog", return_value=prompt):
+            self.assertTrue(tools.bootstrap_offer_pending())
+            micropython_setup.offer_during_bootstrap()
+            micropython_setup.offer_during_bootstrap()
+            prompt.exec.assert_called_once()
+            self.assertFalse(tools.bootstrap_offer_pending())
+            self.assertFalse(tools.idf_ready())
+
+    def test_serial_requires_a_matching_interpreter_before_writing(self):
+        mpremote = ModuleType("mpremote")
+        transport = ModuleType("mpremote.transport_serial")
+        transport.SerialTransport = object
+        with patch.dict(sys.modules, {"mpremote": mpremote, "mpremote.transport_serial": transport}):
+            protocol = importlib.import_module("src.modules.micropython_serial")
+        self.addCleanup(sys.modules.pop, "src.modules.micropython_serial", None)
+        device = Mock()
+        device.eval.return_value = ("esp32", "Board with ESP32-S3")
+        with patch.object(protocol, "PassiveTransport", return_value=device):
+            with self.assertRaisesRegex(RuntimeError, "device reports"):
+                protocol.upload("fixture-port", "esp32", [])
+        device.fs_writefile.assert_not_called()
+        device.close.assert_called_once()
+
+    def test_compile_routes_around_platformio_and_firmware_requires_exact_mapping(self):
+        backend = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        backend.project_language = "micropython"
+        with patch.object(micropython_backend, "start") as start:
+            backend.compile_sketch()
+            backend.upload_sketch()
+            backend.build_micropython_firmware(flash=True)
+        self.assertEqual([call.args[1] for call in start.call_args_list], ["compile", "upload", "flash"])
+        info = {"platform": "espressif32", "board": "esp32dev", "mcu": "esp32"}
+        self.assertEqual(micropython_backend.firmware_board(info), "ESP32_GENERIC")
+        self.assertFalse(micropython_backend.firmware_board(dict(info, pio_resolved=False)))
+        self.assertFalse(micropython_backend.firmware_board(dict(info, board="different_layout")))
+
+    def test_flash_recipe_uses_every_idf_image_and_retains_native_usb_reset(self):
+        images = {
+            "0x1000": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
+            "0x10000": "micropython.bin", "0xe000": "ota_data_initial.bin",
+        }
+        recipe = {
+            "write_flash_args": ["--flash_mode", "dio"],
+            "extra_esptool_args": {"before": "default_reset", "after": "hard_reset", "chip": "esp32", "stub": True},
+            "flash_files": images,
+        }
+        (self.root / "flasher_args.json").write_text(json.dumps(recipe))
+        for name in images.values():
+            image = self.root / name
+            image.parent.mkdir(parents=True, exist_ok=True)
+            image.write_bytes(b"firmware fixture")
+
+        native, arguments = micropython_backend._flash_recipe(self.root, "esp32", external_bridge=False)
+        bridge, _ = micropython_backend._flash_recipe(self.root, "esp32", external_bridge=True)
+        self.assertIn("hard_reset", native)
+        self.assertIn("no_reset", bridge)
+        for offset, name in images.items():
+            self.assertEqual(arguments[arguments.index(offset) + 1], str(self.root / name))
+        with self.assertRaisesRegex(ValueError, "different chip"):
+            micropython_backend._flash_recipe(self.root, "esp32s3", external_bridge=False)
+        (self.root / images["0x8000"]).unlink()
+        with self.assertRaisesRegex(ValueError, "missing flash image"):
+            micropython_backend._flash_recipe(self.root, "esp32", external_bridge=False)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

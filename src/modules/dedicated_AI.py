@@ -6,6 +6,7 @@ and xterm.js connected to a ConPTY (pywinpty) backend. Identical to Monaco Edito
 """
 
 import os
+import re
 import sys
 import json
 import time
@@ -774,10 +775,11 @@ def _assistant_font_size() -> int:
 
 # Private OSC telling the assistant page a session is ending; xterm never displays it.
 _RESTART_SEQUENCE = "\x1b]7337;restart\x07"
+_CODEX_FAILED = "__MCU_FLASHER_CODEX_FAILED__"
 
 
 class TerminalServer:
-    def __init__(self, port=8765, target_dir=None, command=None, agent=None, *, owner=None):
+    def __init__(self, port=8765, target_dir=None, command=None, agent=None, *, owner=None, codex_no_daemon=False):
         self.port = port
         self.target_dir = target_dir or os.getcwd()
         # The chosen assistant (main.core.ai_agents.Agent); None is the built-in OpenCode.
@@ -785,6 +787,7 @@ class TerminalServer:
         self.agent_name = agent.name if agent is not None else "OpenCode"
         self.command = command or find_opencode_cli() or "opencode"
         self.owner = owner
+        self.codex_no_daemon = bool(agent and agent.id == "codex" and codex_no_daemon)
         self.directory = None
         self.pty = None
         self.loop = None
@@ -812,11 +815,17 @@ class TerminalServer:
             invocation = " ".join((invocation, *self.agent.arguments))
         if self.agent is None or self.agent.takes_project:
             invocation += ' "%MCU_TERMINAL_PROJECT%"'
+        if self.codex_no_daemon:
+            invocation += " --no-daemon"
+        failed = ""
+        if self.owner is not None and self.agent is not None and self.agent.id == "codex":
+            after_failure = " & exit /b 1" if self.codex_no_daemon else ""
+            failed = f"if errorlevel 1 (echo {_CODEX_FAILED}{after_failure}) & "
         return (
             'cls && '
             # The @ stops cmd.exe echoing this supervisor line before each session.
             f'for /L %i in (0,0,1) do @( {invocation} & '
-            f'timeout /t 1 /nobreak >nul )\r\n'
+            f'{failed}timeout /t 1 /nobreak >nul )\r\n'
         )
 
     def _write_view_state(self, phase, reason=""):
@@ -871,6 +880,7 @@ class TerminalServer:
                 return
             self._browser_connected = True
         messages = aiter(websocket)
+        from main.core.ai_agents import codex_daemon_start_failed
         try:
             page = await self._start_browser(websocket, messages)
         except Exception as exc:
@@ -911,6 +921,9 @@ class TerminalServer:
         # Thread: PTY -> WebSocket
         ready_marker_written = [False]
         ready_marker_lock = threading.Lock()
+        codex_starting = self.owner is not None and agent_id == "codex"
+        codex_retry_requested = False
+        startup_tail = ""
         spawn_ts = [time.time()]
         last_data_ts = [time.time()]
         output_seen = [False]
@@ -990,8 +1003,10 @@ class TerminalServer:
             interactive. A connected WebView/WebSocket is intentionally not enough:
             the browser surface can exist several seconds before OpenCode is ready.
             """
+            nonlocal codex_starting
             with ready_marker_lock:
-                if ready_marker_written[0]:
+                if (ready_marker_written[0] or codex_retry_requested
+                        or (codex_starting and codex_daemon_start_failed(startup_tail))):
                     return
                 try:
                     if self.owner is not None:
@@ -1003,8 +1018,30 @@ class TerminalServer:
                         from main.core.file_utils import hide_hidden_attribute
                         hide_hidden_attribute(sig)
                     ready_marker_written[0] = True
+                    codex_starting = False
                 except OSError:
                     pass
+
+        def codex_launch_failed(data):
+            """Wait for a failed CLI exit as well as the daemon diagnostic."""
+            nonlocal startup_tail, codex_retry_requested
+            with ready_marker_lock:
+                if not codex_starting:
+                    return False
+                startup_tail = (startup_tail + data)[-8192:]
+                plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", startup_tail).replace("\r", "\n")
+                diagnostic, marker, _rest = plain.partition(f"\n{_CODEX_FAILED}\n")
+                if not marker:
+                    return False
+                startup_tail = ""
+                if self.codex_no_daemon:
+                    self.publish_error("Codex could not start without its daemon.\n\n" + diagnostic.strip()[-2000:])
+                    return True
+                if codex_daemon_start_failed(diagnostic):
+                    self._write_view_state("codex-daemon-failed")
+                    codex_retry_requested = True
+                    return True
+                return False
 
         async def send_output(data):
             nonlocal pending_output
@@ -1027,6 +1064,8 @@ class TerminalServer:
                             raise EOFError("The Windows terminal exited.")
                         time.sleep(.025)
                     else:
+                        if codex_starting and codex_launch_failed(data):
+                            return
                         output_seen[0] = True
                         output_chunks[0] += 1
                         output_bytes[0] += len(data.encode("utf-8", errors="replace"))
@@ -1046,7 +1085,7 @@ class TerminalServer:
                         except Exception:
                             pass
                         if self.loop and self.loop.is_running():
-                            delivery = asyncio.run_coroutine_threadsafe(send_output(data), self.loop)
+                            delivery = asyncio.run_coroutine_threadsafe(send_output(data.replace(_CODEX_FAILED, "")), self.loop)
                             delivery.result()
                 except Exception as err:
                     if self.is_running:
@@ -1098,9 +1137,11 @@ class TerminalServer:
                 # The fallback has no painted-frame event. It can show output
                 # as soon as its fitted terminal has started.
                 with ready_marker_lock:
-                    if not ready_marker_written[0]:
+                    if not ready_marker_written[0] and not codex_retry_requested:
                         self._write_view_state("painted")
             async for message in messages:
+                if codex_retry_requested:
+                    continue  # The workspace will retire this terminal and its owned process tree.
                 try:
                     msg = json.loads(message)
                 except (ValueError, TypeError):
@@ -1111,9 +1152,10 @@ class TerminalServer:
                     if msg.get('generation', 0) == generation:
                         write_ready_marker("interface-" + str(msg.get('reason', 'ready'))[:16])
                 elif msg.get('type') == 'startup_painted':
-                    if (self.owner is not None and page_reports_ready and msg.get('generation') == generation
-                            and not ready_marker_written[0]):
-                        self._write_view_state("painted")
+                    if self.owner is not None and page_reports_ready and msg.get('generation') == generation:
+                        with ready_marker_lock:
+                            if not ready_marker_written[0] and not codex_retry_requested:
+                                self._write_view_state("painted")
                 elif msg.get('type') == 'ack':
                     count = msg.get('chars')
                     if type(count) is int and count > 0:
@@ -1155,7 +1197,7 @@ class TerminalServer:
             if self.is_running and self.owner is not None:
                 self.publish_error(f"{self.agent_name}'s terminal connection failed: {exc}")
         finally:
-            if self.is_running and self.owner is not None and not self.error:
+            if self.is_running and self.owner is not None and not self.error and not codex_retry_requested:
                 self.publish_error(f"{self.agent_name}'s terminal view disconnected.")
             self.is_running = False
             output_progress.set()
@@ -1374,7 +1416,7 @@ def _pre_hide_console_for_conpty():
         pass
 
 
-def run_standalone_ai(target_directory=None, agent_id="opencode"):
+def run_standalone_ai(target_directory=None, agent_id="opencode", *, codex_no_daemon=False):
     """Entry point when executed as an independent AI terminal process."""
     from main.core.ai_agents import agent as agent_spec, find_agent
     from src.modules.windows_tool_session import stop_on_owner_close, take_tool_directory
@@ -1427,7 +1469,8 @@ def run_standalone_ai(target_directory=None, agent_id="opencode"):
         raise RuntimeError(f"{spec.name} could not be found. Repair or reinstall it and retry.")
     if webview is None and owner is not None:
         raise RuntimeError("The Assistant could not load WebView2 support. Run Bootstrap repair.")
-    server = TerminalServer(port=port, target_dir=target_dir, command=command, agent=spec, owner=owner)
+    server = TerminalServer(port=port, target_dir=target_dir, command=command, agent=spec, owner=owner,
+                            codex_no_daemon=codex_no_daemon)
     stop_on_owner_close(owner, server.stop)
 
     def run_server_loop():
@@ -1561,4 +1604,7 @@ if __name__ == "__main__":
         position = arguments.index("--agent")
         chosen = arguments[position + 1] if position + 1 < len(arguments) else chosen
         del arguments[position:position + 2]
-    run_standalone_ai(arguments[0] if arguments else os.getcwd(), chosen)
+    codex_no_daemon = "--codex-no-daemon" in arguments
+    if codex_no_daemon:
+        arguments.remove("--codex-no-daemon")
+    run_standalone_ai(arguments[0] if arguments else os.getcwd(), chosen, codex_no_daemon=codex_no_daemon)

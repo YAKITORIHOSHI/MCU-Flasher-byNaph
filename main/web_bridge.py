@@ -39,18 +39,15 @@ from src.modules.platformio_build_env import (
 )
 from main.core.project_scaffold import create_project_scaffold
 from main.core.ghost_sketch import (
-    create_ghost_project_path, discard_ghost_project_path, is_ghost_project,
-    promote_ghost_project,
+    create_ghost_project_path, discard_ghost_project_path, ghost_project_language,
+    is_ghost_project, promote_ghost_project, sketch_name_problem,
 )
+from main.core.sketch_project import (
+    ARDUINO, ARDUINO_SOURCES, MICROPYTHON, MICROPYTHON_SOURCES, inspect_sketch_root,
+)
+from src.modules.micropython_tools import ensure_project_venv
 
 SCRIPT_DIR = _project_root
-
-
-# Existing projects are intentionally stricter than new-project scaffolding.
-# Opening a broad folder such as Documents must never create a sketch, claim
-# ownership, or cause generated project metadata to appear there.
-_PROJECT_ENTRY_SOURCE_EXTENSIONS = frozenset({".ino", ".cpp", ".c"})
-_PROJECT_SOURCE_CONTENT_PROBE_BYTES = 8192
 
 
 def _system_documents_directory() -> Path:
@@ -437,6 +434,14 @@ class MCUWebBackendAPI:
         return bool(path and path == getattr(self, "_ghost_project_path", None))
 
     @property
+    def is_micropython(self) -> bool:
+        return getattr(self, "project_language", ARDUINO) == MICROPYTHON
+
+    @property
+    def project_source_extensions(self):
+        return MICROPYTHON_SOURCES if self.is_micropython else ARDUINO_SOURCES
+
+    @property
     def cloud_sketch_service(self):
         # Construction performs no network or keyring operations. The cloud
         # panel calls every storage/service operation from its worker.
@@ -498,6 +503,7 @@ class MCUWebBackendAPI:
         config = load_gui_config()
         self.sketch_dir_path: Optional[Path] = None
         self._ghost_project_path: Optional[Path] = None
+        self.project_language = ARDUINO
 
         self.active_file_path: Optional[str] = None
         self.modified_files: dict[str, bool] = {}
@@ -1216,21 +1222,28 @@ class MCUWebBackendAPI:
     # ──────────────────────────────────────────────────────────
     # JS-RPC: PROJECT MANAGEMENT & FILES
     # ──────────────────────────────────────────────────────────
+    def _is_main_file(self, path: Path) -> bool:
+        if path.parent != self.sketch_dir_path:
+            return False
+        if self.is_micropython:
+            return path.name == "main.py"
+        return path.suffix.lower() == ".ino" and path.stem == path.parent.name
+
     def get_project_files(self) -> list[dict[str, Any]]:
         """Return all editable files in the current sketch folder."""
         if not self.sketch_dir_path or not self.sketch_dir_path.is_dir() or is_application_codebase_dir(self.sketch_dir_path):
             return []
         try:
-            paths = list(get_sketch_files_fast(self.sketch_dir_path, supported_extensions={".ino", ".cpp", ".c", ".h", ".hpp", ".txt"}))
-            # Sort main sketch first
-            paths.sort(key=lambda p: (0 if p.suffix.lower() == ".ino" else 1, p.name.lower()))
+            paths = (get_project_root_source_files(self.sketch_dir_path, MICROPYTHON_SOURCES)
+                     if self.is_micropython else get_sketch_files_fast(self.sketch_dir_path))
+            paths.sort(key=lambda p: (not self._is_main_file(p), p.suffix.lower() != ".ino", p.name.lower()))
             res = []
             for p in paths:
                 res.append({
                     "name": p.name,
                     "path": str(p),
                     "extension": p.suffix.lower(),
-                    "is_main": p.suffix.lower() == ".ino",
+                    "is_main": self._is_main_file(p),
                     "is_modified": self.modified_files.get(str(p), False),
                 })
             return res
@@ -1243,8 +1256,8 @@ class MCUWebBackendAPI:
             if not self.sketch_dir_path or not self.sketch_dir_path.is_dir() or is_application_codebase_dir(self.sketch_dir_path):
                 return {"success": False, "files": []}
             paths = get_sketch_files_fast(self.sketch_dir_path,
-                supported_extensions={".ino", ".cpp", ".c", ".h", ".hpp", ".txt"}, strict=True)
-            paths.sort(key=lambda p: (0 if p.suffix.lower() == ".ino" else 1, p.name.lower()))
+                supported_extensions=self.project_source_extensions, strict=True)
+            paths.sort(key=lambda p: (not self._is_main_file(p), p.suffix.lower() != ".ino", p.name.lower()))
             return {"success": True, "files": [{"name": p.name, "path": str(p)} for p in paths]}
         except Exception:
             # A failed scan must not certify an empty or partially readable sketch.
@@ -1549,6 +1562,8 @@ class MCUWebBackendAPI:
 
     def check_can_skip_compile(self, board_name: str | None = None) -> bool:
         """Check whether a precompiled firmware binary exists and source code has not changed."""
+        if self.is_micropython:
+            return False
         needs_recomp, _ = self._needs_recompile(board_name)
         return not needs_recomp
 
@@ -2483,13 +2498,13 @@ class MCUWebBackendAPI:
         if target.exists():
             return {"success": False, "error": f"File '{clean_name}' already exists."}
         ext = target.suffix.lower()
-        if ext not in {".ino", ".h", ".hpp", ".cpp", ".c", ".txt"}:
-            return {"success": False, "error": f"Unsupported file extension '{ext}' (allowed: .ino, .h, .cpp, .c, .txt)."}
+        if ext not in self.project_source_extensions:
+            return {"success": False, "error": f"Use one of these extensions: {', '.join(sorted(self.project_source_extensions))}."}
 
         content = ""
         if ext in (".h", ".hpp"):
             content = "#pragma once\n"
-        elif ext == ".ino":
+        elif self._is_main_file(target) and ext == ".ino":
             content = "void setup() {\n\n}\n\nvoid loop() {\n\n}\n"
 
         try:
@@ -2513,8 +2528,10 @@ class MCUWebBackendAPI:
         if any(not name.strip() or Path(name.strip()).name != name.strip() or "/" in name or "\\" in name
                for name in (old_name, new_name)) or old_file.is_symlink() or new_file.is_symlink():
             return {"success": False, "error": "Use a source filename in the project root."}
-        if new_file.suffix.lower() not in {".ino", ".h", ".hpp", ".cpp", ".c", ".txt"}:
+        if new_file.suffix.lower() not in self.project_source_extensions:
             return {"success": False, "error": "Choose a supported sketch file extension."}
+        if self._is_main_file(old_file):
+            return {"success": False, "error": "Keep the main sketch’s filename so the project can reopen."}
         if not old_file.is_file():
             return {"success": False, "error": f"File '{old_name}' not found."}
         if new_file.exists():
@@ -2546,7 +2563,9 @@ class MCUWebBackendAPI:
             return {"success": False, "error": f"File '{filename}' not found."}
         if self._file_has_unsaved_changes(target):
             return {"success": False, "error": f"Save or discard unsaved changes in '{target.name}' before deleting it."}
-        all_sources = get_sketch_files_fast(self.sketch_dir_path)
+        if self._is_main_file(target):
+            return {"success": False, "error": "The project needs its main sketch file."}
+        all_sources = get_sketch_files_fast(self.sketch_dir_path, self.project_source_extensions)
         if len(all_sources) <= 1:
             return {"success": False, "error": "Cannot delete the only source file in the project."}
         try:
@@ -2592,48 +2611,101 @@ class MCUWebBackendAPI:
         self.emit("skip_compile:availability", False)
 
     def validate_existing_project_folder(self, folder_path: str) -> dict[str, Any]:
-        """Confirm that an existing-project request names a usable sketch root.
+        """Check a folder or preview an explicitly selected standalone Python file."""
+        from main.core.python_project_import import inspect_python_import, is_shared_folder
+        from src.modules.micropython_tools import project_environment_record
 
-        This is deliberately a shallow, bounded probe: it reads the root once
-        and inspects at most a small prefix of each eligible firmware source.
-        It runs before any project ownership, history, cache, or metadata work.
-        """
+        request = Path(folder_path).expanduser().absolute()
+        python_source = request if request.suffix.lower() == ".py" and request.is_file() else None
         try:
-            folder = Path(folder_path).expanduser().resolve()
+            folder = request.resolve()
         except (OSError, RuntimeError):
-            folder = Path(folder_path).expanduser().absolute()
+            folder = request
         if folder.is_file():
             folder = folder.parent
-        if not folder.is_dir():
-            return {"success": False, "error": "Select an existing sketch folder."}
-        if is_application_codebase_dir(folder):
-            return {
-                "success": False,
-                "error": "The MCU Flasher application folder cannot be opened as an Arduino sketch project.",
-            }
-        if _paths_refer_to_same_location(folder, _system_documents_directory()):
+        documents = _paths_refer_to_same_location(folder, _system_documents_directory())
+        if documents and python_source is None:
             return {
                 "success": False,
                 "error": "Select a sketch folder inside Documents, not the Documents folder itself.",
             }
 
-        if is_ghost_project(folder):
-            return {"success": True, "folder": str(folder), "source": ""}
-
-        for source in get_project_root_source_files(folder, _PROJECT_ENTRY_SOURCE_EXTENSIONS):
+        def preview_import(path):
             try:
-                with source.open("rb") as handle:
-                    if handle.read(_PROJECT_SOURCE_CONTENT_PROBE_BYTES).strip():
-                        return {"success": True, "folder": str(folder), "source": str(source)}
-            except OSError:
-                continue
-        return {
-            "success": False,
-            "error": (
-                "Select a sketch folder containing a non-empty .ino, .cpp, or .c source file "
-                "in that folder. Use New project to create one."
-            ),
-        }
+                plan = inspect_python_import(path)
+            except (OSError, ValueError) as error:
+                return {"success": False, "error": str(error)}
+            return {"success": False, "python_import": plan, "error":
+                    "Open this file from the project selector to give it its own sketch folder."}
+
+        if python_source and (documents or is_shared_folder(folder)):
+            return preview_import(python_source)
+        ghost_language = ghost_project_language(folder)
+        if ghost_language == ARDUINO:
+            return {"success": True, "folder": str(folder), "source": "", "language": ARDUINO}
+        result = inspect_sketch_root(folder)
+        if ghost_language == MICROPYTHON and result.get("language") != MICROPYTHON:
+            return {"success": False, "error": "This MicroPython sketch needs a root main.py file."}
+        if result.get("language") == MICROPYTHON:
+            if not python_source and is_shared_folder(folder):
+                return {"success": False, "error": "Select the Python file or a dedicated sketch folder."}
+            if result["success"] or ghost_language or project_environment_record(folder):
+                return result
+        if python_source:
+            return preview_import(python_source)
+        if not result.get("language") and folder.is_dir() and not is_shared_folder(folder):
+            named_script = folder / f"{folder.name}.py"
+            if named_script.is_file():
+                candidate = preview_import(named_script)
+                plan = candidate.get("python_import")
+                if plan and plan.micropython:
+                    return candidate
+        return result
+
+    def import_standalone_python(self, plan) -> Path:
+        """Move the file only after the selector has confirmed its import plan."""
+        from main.core.config_store import config_lock
+        from main.core.python_project_import import import_python_file
+
+        if self.is_busy or getattr(self, "active_operation", None) is not None:
+            raise RuntimeError("Wait for the active operation before importing a Python file.")
+        with config_lock(Path.home() / ".mcu_gui_config.json"):
+            if find_project_window(plan.source.parent) or find_project_window(plan.folder):
+                raise ValueError("Close the matching project window before moving its Python file.")
+            return import_python_file(plan)
+
+    def rename_arduino_sketch_folder(self, folder_path: str, name: str) -> Path:
+        """Apply the selector's confirmed rename to the currently verified main sketch."""
+        from main.core.config_store import config_lock
+        from src.modules.file_access import rename_exclusive
+
+        if self.is_busy or getattr(self, "active_operation", None) is not None:
+            raise RuntimeError("Wait for the current action before renaming the sketch folder.")
+        folder = Path(folder_path).resolve(strict=True)
+        problem = sketch_name_problem(name)
+        if problem:
+            raise ValueError(problem)
+        validation = self.validate_existing_project_folder(str(folder))
+        if validation.get("rename_to") != name:
+            raise ValueError("The main sketch changed. Select the folder again.")
+        destination = folder.with_name(name)
+        with config_lock(Path.home() / ".mcu_gui_config.json"):
+            if find_project_window(folder) or find_project_window(destination):
+                raise ValueError("Close the matching sketch window before renaming its folder.")
+            if destination.exists() and folder.name.casefold() == name.casefold() and folder.samefile(destination):
+                intermediate = folder.with_name(f".mcu-sketch-rename-{uuid4().hex}")
+                rename_exclusive(folder, intermediate)
+                try:
+                    rename_exclusive(intermediate, destination)
+                except OSError:
+                    try:
+                        rename_exclusive(intermediate, folder)
+                    except OSError as error:
+                        raise OSError(f"The sketch folder is still at {intermediate}.") from error
+                    raise
+            else:
+                rename_exclusive(folder, destination)
+        return destination
 
     def open_project(self, folder_path: str, active_file: Optional[str] = None) -> dict[str, Any]:
         """Open and switch to an existing sketch directory or code file."""
@@ -2658,7 +2730,9 @@ class MCUWebBackendAPI:
         else:
             return {"success": False, "error": f"Path does not exist: {folder_path}"}
 
-        validation = self.validate_existing_project_folder(str(p))
+        selected = Path(active_file) if active_file else None
+        validation_path = selected if selected and selected.suffix.lower() == ".py" and selected.parent == p else p
+        validation = self.validate_existing_project_folder(str(validation_path))
         if not validation.get("success"):
             return validation
         p = Path(validation["folder"])
@@ -2681,7 +2755,20 @@ class MCUWebBackendAPI:
 
         # Claim before any project mutation. A simultaneous opener must lose
         # this claim without touching the project's files.
-        if not set_active_sketch_dir(str(p), hwnd=getattr(self, "_hwnd", 0)):
+        language = validation.get("language", ARDUINO)
+
+        def prepare_python():
+            try:
+                ensure_project_venv(p)
+            except OSError as error:
+                raise RuntimeError(f"Could not create the project’s .venv. {error}") from error
+
+        claim_options = {"prepare": prepare_python} if language == MICROPYTHON else {}
+        try:
+            claimed = set_active_sketch_dir(str(p), hwnd=getattr(self, "_hwnd", 0), **claim_options)
+        except (RuntimeError, ValueError) as error:
+            return {"success": False, "error": str(error)}
+        if not claimed:
             owner = find_project_window(p, exclude_self=True)
             if owner:
                 focus_project_window(owner.get("hwnd", 0), owner.get("pid", 0))
@@ -2690,6 +2777,7 @@ class MCUWebBackendAPI:
                              "Could not register the project. Check that your settings folder is writable."}
 
         self.sketch_dir_path = p
+        self.project_language = language
         self._cloud_project_link = None
         self.refresh_cloud_project_link()
         ghost = is_ghost_project(p)
@@ -2721,6 +2809,7 @@ class MCUWebBackendAPI:
             "name": p.name,
             "files": files,
             "active_file": self.active_file_path,
+            "language": language,
         }
         if ghost:
             payload["is_ghost"] = True
@@ -2734,14 +2823,16 @@ class MCUWebBackendAPI:
                     self.set_baud_rate(int(detected_baud), allow_reset=False)
             except Exception:
                 pass
-        threading.Thread(target=_bg_detect_baud, name="MCU_DetectBaud", daemon=True).start()
+        if not self.is_micropython:
+            threading.Thread(target=_bg_detect_baud, name="MCU_DetectBaud", daemon=True).start()
 
         self.emit("notification", {
             "title": "Project Opened",
             "message": f"Loaded sketch: {p.name}",
             "type": "info",
         })
-        self._restore_project_compile_state()
+        if not self.is_micropython:
+            self._restore_project_compile_state()
         self.update_skip_compile_availability()
         self._load_compat_cache()
         self._sync_project_hardware_state(p)
@@ -2782,7 +2873,8 @@ class MCUWebBackendAPI:
             return {"success": False, "error": message}
         target = Path(folder_path).resolve()
         folder = target.parent if target.is_file() else target
-        validation = self.validate_existing_project_folder(str(folder))
+        validation_path = target if target.is_file() and target.suffix.lower() == ".py" else folder
+        validation = self.validate_existing_project_folder(str(validation_path))
         if not validation.get("success"):
             return validation
         folder = Path(validation["folder"])
@@ -2933,14 +3025,14 @@ class MCUWebBackendAPI:
         except Exception:
             return str(Path.home())
 
-    def create_ghost_project(self, open_in_new_window: bool = False) -> dict[str, Any]:
+    def create_ghost_project(self, open_in_new_window: bool = False, *, language: str = ARDUINO) -> dict[str, Any]:
         """Open a fresh local sketch that does not yet have a permanent location."""
         if (self.is_busy or getattr(self, "active_operation", None) is not None
                 or getattr(self, "_current_op_phase", None) is not None):
             return {"success": False, "error": "Wait for the current action before opening Ghost Sketch."}
         path = None
         try:
-            path = create_ghost_project_path()
+            path = create_ghost_project_path(language)
             result = (self.open_project_window(str(path)) if open_in_new_window
                       else self.open_project(str(path)))
             if not result.get("success"):
@@ -2993,11 +3085,18 @@ class MCUWebBackendAPI:
             if find_project_window(target):
                 return {"success": False, "error": "The selected project is already open in another window."}
             target = promote_ghost_project(old, destination, renames=renames)
+            if self.is_micropython:
+                try:
+                    ensure_project_venv(target)
+                except (OSError, RuntimeError, ValueError) as error:
+                    return {"success": False, "saved_path": str(target),
+                            "error": f"The sources were saved to {target}. Creating its .venv failed. {error}"}
+            extensions = self.project_source_extensions
             saved_as = {renames.get(name, name): name for name in
                         (path.name for path in old.iterdir()
-                         if path.suffix.lower() in {".ino", ".cpp", ".c", ".h", ".hpp", ".txt"})}
+                         if path.suffix.lower() in extensions)}
             mapping = {str(old / saved_as.get(path.name, path.name)): str(path) for path in target.iterdir()
-                       if path.suffix.lower() in {".ino", ".cpp", ".c", ".h", ".hpp", ".txt"}}
+                       if path.suffix.lower() in extensions}
             if not mapping:
                 return {"success": False, "saved_path": str(target), "error":
                         "The saved source list could not be read. Ghost Sketch remains open."}
@@ -3018,6 +3117,7 @@ class MCUWebBackendAPI:
             self._project_files_revision = getattr(self, "_project_files_revision", 0) + 1
             payload = {"path": str(target), "name": target.name, "files": files,
                        "active_file": self.active_file_path, "is_ghost": False,
+                       "language": self.project_language,
                        "operation": "ghost_saved", "preserve_buffers": True,
                        "old_path": str(old), "path_mapping": mapping}
             result = {"success": True, "project": payload, "old_path": str(old), "path_mapping": mapping}
@@ -3110,6 +3210,8 @@ class MCUWebBackendAPI:
         include_cpp: bool = False,
         template_type: str = "standard",
         open_in_new_window: bool = False,
+        *,
+        language: str = ARDUINO,
     ) -> dict[str, Any]:
         """Create a new sketch folder with full scaffold (matching old ProjectSelectorDialog)."""
         if (self.is_busy or getattr(self, "active_operation", None) is not None
@@ -3127,7 +3229,7 @@ class MCUWebBackendAPI:
         try:
             target_dir = create_project_scaffold(
                 parent_dir, name, include_h=include_h, include_cpp=include_cpp,
-                template_type=template_type,
+                template_type=template_type, language=language,
             )
             ensure_hidden_read_first_md(target_dir)
             return (self.open_project_window(str(target_dir)) if open_in_new_window
@@ -4185,6 +4287,9 @@ class MCUWebBackendAPI:
 
     def compile_sketch(self):
         """Run sketch compilation on a background thread."""
+        if self.is_micropython:
+            from main.core.micropython_backend import start
+            return start(self, "compile")
         if self.is_busy or self.active_operation or self._operation_worker_alive():
             return
 
@@ -4638,10 +4743,10 @@ class MCUWebBackendAPI:
 
             target_ino_cpp_names: set[str] = set()
             if ino_files:
-                sketch_dir_name = sketch_dir.name.lower()
+                sketch_dir_name = sketch_dir.name
                 primary_ino = None
                 for p in ino_files.values():
-                    if p.stem.lower() == sketch_dir_name:
+                    if p.stem == sketch_dir_name:
                         primary_ino = p
                         break
                 if not primary_ino:
@@ -7245,6 +7350,9 @@ class MCUWebBackendAPI:
     # ──────────────────────────────────────────────────────────
     def upload_sketch(self):
         """Compile and upload firmware to the target microcontroller."""
+        if self.is_micropython:
+            from main.core.micropython_backend import start
+            return start(self, "upload")
         if self.is_busy or self.active_operation or self._operation_worker_alive():
             return
 
@@ -9221,6 +9329,11 @@ class MCUWebBackendAPI:
 
         threading.Thread(target=_worker, name="MCU_ResetPulse", daemon=True).start()
 
+    def build_micropython_firmware(self, *, flash=False, erase=False):
+        if self.is_micropython:
+            from main.core.micropython_backend import start
+            start(self, "flash" if flash else "firmware", erase=erase)
+
     def _start_reset_worker(self, kind, worker):
         """Reserve the operation before dispatch, including early failure cleanup."""
         if self.is_busy or self.active_operation or self._operation_worker_alive():
@@ -9268,7 +9381,9 @@ class MCUWebBackendAPI:
         return True
 
     def hard_reset(self, erase_flash: bool = False):
-        """Perform a safe board-specific hard reset matching LATEST-WORKING-MCU- FLASHER."""
+        """Perform a board-specific hard reset."""
+        if self.is_micropython:
+            return {"success": False, "error": "Use MicroPython Firmware in Settings to replace the board firmware."}
         if self.is_busy or self.active_operation:
             self.emit("console:log", {"text": "Busy — wait for the current operation before resetting.", "tag": "warning", "newline": True})
             return
@@ -9631,6 +9746,8 @@ class MCUWebBackendAPI:
 
     def soft_reset(self):
         """Perform a soft reset by compiling and uploading the clean board-specific recovery sketch."""
+        if self.is_micropython:
+            return {"success": False, "error": "Use Reset in the Serial Monitor to restart the board."}
         if self.is_busy or self.active_operation:
             self.emit("console:log", {"text": "Busy — wait for the current operation before resetting.", "tag": "warning", "newline": True})
             return
@@ -10175,6 +10292,13 @@ class MCUWebBackendAPI:
 
     def stop_operation(self):
         """Cancel the currently running compilation or building phase safely."""
+        if self.is_micropython and getattr(self, "active_operation", None) in ("compile", "upload"):
+            with self._lock:
+                if self._current_op_phase != "compiling" or self._stop_requested:
+                    return
+                self._stop_requested = True
+            self.emit("console:log", {"text": "Stopping the MicroPython build…", "tag": "warning", "newline": True})
+            return
         if getattr(self, "_framework_download_active", False):
             self.emit("console:log", {"text": "Wait for the native package installation to finish before stopping.", "tag": "warning", "newline": True})
             return

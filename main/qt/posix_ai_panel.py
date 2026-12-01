@@ -12,7 +12,8 @@ from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QStackedLayout, QSizePolicy
 
-from main.core.ai_agents import DEFAULT_AGENT, agent as agent_spec, agent_argv, agent_environment, find_agent, last_agent, remember_agent
+from main.core.ai_agents import (DEFAULT_AGENT, agent as agent_spec, agent_argv, agent_environment,
+                                 codex_daemon_start_failed, find_agent, last_agent, remember_agent)
 from main.core.theme import Theme, get_palette
 from main.qt.agent_chooser import AgentChooser
 from main.qt.agent_picker import AgentPicker
@@ -61,6 +62,8 @@ class OpenCodeSession(TerminalInteractionBridge):
         self._starting = False
         self._start_error = ""
         self._diagnostic_tail = ""
+        self._codex_no_daemon = False
+        self._interface_seen = False
         self._output_seen = False
         self._dimensions = (24, 80)
         self._policy = OpenCodeRestartPolicy()
@@ -91,8 +94,11 @@ class OpenCodeSession(TerminalInteractionBridge):
         self._exit_observer = PromptInputTracker(self.cwd, source="assistant")
         self._diagnostic_tail = ""
         self._output_seen = False
+        self._interface_seen = False
         argv = (opencode_argv(self.executable, self.cwd) if self.agent.id == DEFAULT_AGENT
                 else agent_argv(self.agent.id, self.executable, self.cwd))
+        if self.agent.id == "codex" and self._codex_no_daemon:
+            argv.append("--no-daemon")
         child = PtySession(self.cwd, argv, self)
         child.extra_environment = agent_environment(self.agent.id)
         child.assistant_active = True
@@ -137,11 +143,20 @@ class OpenCodeSession(TerminalInteractionBridge):
         self._retire_child(child)
         intentional = self._intentional_exit and time.monotonic() - self._exit_requested_at <= 10.0
         self._intentional_exit = False
-        if self._policy.allow_restart(intentional=intentional):
+        codex_startup = self.agent.id == "codex" and not self._interface_seen
+        if (codex_startup and not intentional and not self._codex_no_daemon
+                and codex_daemon_start_failed(self._diagnostic_tail)):
+            self._codex_no_daemon = True
+            self.status.emit("loading", "Retrying Codex without its daemon…")
+            self._restart_timer.start()
+            return
+        failed_retry = codex_startup and self._codex_no_daemon
+        if not failed_retry and self._policy.allow_restart(intentional=intentional):
             self.status.emit("loading", f"Starting a fresh {self.agent.name} session…")
             self._restart_timer.start()
         else:
-            text = f"{self.agent.name} stopped repeatedly. The assistant stays attached; retry after checking its configuration."
+            text = ("Codex could not start without its daemon." if failed_retry else
+                    f"{self.agent.name} stopped repeatedly. Check its configuration and retry.")
             if self._diagnostic_tail.strip():
                 text += "\n\n" + self._diagnostic_tail.strip()
             self.status.emit("error", text)
@@ -188,11 +203,16 @@ class OpenCodeSession(TerminalInteractionBridge):
     def report_interface_ready(self, generation, reason):
         """The page saw OpenCode's interface painted; assistant_readiness.js decides."""
         if not self._closed and generation == self._generation and self._child:
+            if (self.agent.id == "codex" and not self._interface_seen
+                    and codex_daemon_start_failed(self._diagnostic_tail)):
+                return
+            self._interface_seen = True
             self.interface_ready.emit(generation, reason)
 
     def retry(self):
         if not self._closed and not self._child and not self._restart_timer.isActive():
             self._policy.reset()
+            self._codex_no_daemon = False
             return self._spawn()
         return False
 

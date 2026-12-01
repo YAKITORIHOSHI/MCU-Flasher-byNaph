@@ -15,6 +15,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 import tempfile
@@ -54,6 +55,11 @@ TAKEOVER = "\x1b[s\x1b[?1049h\x1b[>4;1m\x1b[?2027h\x1b[?2004h\x1b[?1000h\x1b[?10
 PROBE = "\x1b]4;0;?\x07\x1b_Gi=31337,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c\x1b[>4;0m\x1b[>5u"
 BANNER = ("Microsoft Windows [Version 10.0.26100.2605]\r\n(c) Microsoft Corporation. All rights reserved.\r\n\r\n"
           'C:\\Sketches\\demo>for /L %i in (0,0,1) do ( "opencode" "C:\\Sketches\\demo" & timeout /t 1 /nobreak >nul )\r\n')
+CODEX_DAEMON_ERROR = (
+    "\x1b[31mError:\x1b[0m shared background server could not start\r\n"
+    "To work without the background server, rerun the same command with --no-daemon "
+    "(including resume or fork and its arguments).\r\n"
+)
 
 
 def blank_frame(rows=24, cols=80):
@@ -604,25 +610,27 @@ class WindowsServerChecks(unittest.TestCase):
         self.marker = self.root / ".mcu_flasher_build_cache/.ai_ready_signal"
         tree = ast.parse((ROOT / "src/modules/dedicated_AI.py").read_text(encoding="utf-8-sig"))
         wanted = [node for node in tree.body if (isinstance(node, ast.ClassDef) and node.name == "TerminalServer")
-                  or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "_RESTART_SEQUENCE"
-                                                           for target in node.targets))]
+                  or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
+                      and target.id in {"_RESTART_SEQUENCE", "_CODEX_FAILED"} for target in node.targets))]
         self.pty = SimpleNamespace(write=Mock(), close=Mock(), read=Mock(return_value=""))
-        self.scope = dict(os=os, sys=sys, json=json, time=time, asyncio=asyncio, Path=Path, threading=threading,
+        self.scope = dict(os=os, sys=sys, json=json, re=re, time=time, asyncio=asyncio, Path=Path, threading=threading,
                           PtyProcess=SimpleNamespace(spawn=Mock(return_value=self.pty)))
         exec(compile(ast.Module(body=wanted, type_ignores=[]), "<dedicated-server-fixture>", "exec"), self.scope)
         self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode")
 
-    def run_socket(self, *messages, socket=None):
+    def run_socket(self, *messages, socket=None, read_output=False):
         if socket is None:
             socket = _Socket(self.marker, *(messages or (dict(type="client_ready"),)))
         started = []
 
         class Recorder:
             def __init__(self, target=None, **_):
+                self.target = target
                 started.append(target)
 
             def start(self):
-                pass
+                if read_output and self.target.__name__ == "pty_read_loop":
+                    self.target()
 
         with patch.object(threading, "Thread", Recorder), \
              patch("src.modules.ai_prompt_context.PromptInputTracker._publish"), \
@@ -652,6 +660,35 @@ class WindowsServerChecks(unittest.TestCase):
         server = self.scope["TerminalServer"](target_dir=str(self.root), command="C:/fixture path/agy.exe", agent=agent("antigravity"))
         self.assertIn('"%MCU_ASSISTANT_EXE%" --dangerously-skip-permissions & timeout',
                       server._supervised_opencode_command())
+
+    def test_codex_failed_exit_publishes_retry_and_cannot_be_overwritten_by_paint(self):
+        from main.core.ai_agents import agent
+        self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-codex",
+                                                   agent=agent("codex"), owner=self.root)
+        (self.root / "embedded").write_text("[600, 360]", encoding="utf-8")
+        marker = self.scope["_CODEX_FAILED"]
+        self.pty.read.side_effect = [CODEX_DAEMON_ERROR, marker[:12], marker[12:] + "\r\n"]
+        self.run_socket(dict(type="page_ready"), dict(type="client_ready", readiness=True),
+                        dict(type="startup_painted", generation=0), dict(type="interface_ready", generation=0),
+                        dict(type="input", data="do not replay\r"), read_output=True)
+        command, = (call.args[0] for call in self.pty.write.call_args_list)
+        self.assertIn(f"if errorlevel 1 (echo {marker})", command)
+        self.assertNotIn("--no-daemon", command)
+        self.assertEqual(json.loads((self.root / "view.json").read_text())["phase"], "codex-daemon-failed")
+        self.assertFalse((self.root / "error.txt").exists())
+
+    def test_codex_retry_uses_no_daemon_and_surfaces_its_failure(self):
+        from main.core.ai_agents import agent
+        self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-codex",
+                                                   agent=agent("codex"), owner=self.root, codex_no_daemon=True)
+        (self.root / "embedded").write_text("[600, 360]", encoding="utf-8")
+        marker = self.scope["_CODEX_FAILED"]
+        self.pty.read.side_effect = [f"Error: the retry was rejected\r\n{marker}\r\n"]
+        self.run_socket(dict(type="page_ready"), dict(type="client_ready", readiness=True), read_output=True)
+        command = self.pty.write.call_args.args[0]
+        self.assertIn('"%MCU_ASSISTANT_EXE%" --no-daemon', command)
+        self.assertIn(f"echo {marker} & exit /b 1", command)
+        self.assertIn("the retry was rejected", (self.root / "error.txt").read_text(encoding="utf-8"))
 
     def test_the_page_decides_and_byte_timing_stays_out_of_the_way(self):
         socket, _started = self.run_socket(dict(type="client_ready", readiness=True),
@@ -801,6 +838,23 @@ class WindowsPanelChecks(unittest.TestCase):
 
     def report_phase(self, phase):
         (self.root / "view.json").write_text(json.dumps({"phase": phase}), encoding="utf-8")
+
+    def test_codex_marker_retries_once_for_the_original_project(self):
+        panel = self.panel
+        self.owned_panel()
+        panel._agent = self.module.agent_spec("codex")
+        panel._session_project = str(self.root)
+        self.report_phase("codex-daemon-failed")
+        retire = panel._tool_session.close
+
+        def relaunch(path, *, check_network, codex_no_daemon):
+            panel._codex_no_daemon = codex_no_daemon
+
+        with patch.object(panel, "_start_ai", side_effect=relaunch) as start:
+            panel._poll_for_ai_readiness()
+            panel._poll_tool_view(self.root)
+            start.assert_called_once_with(str(self.root), check_network=False, codex_no_daemon=True)
+        wait_for(lambda: retire.called, "The old Windows assistant was not retired")
 
     def test_owned_page_attaches_while_the_badge_stays_loading(self):
         panel = self.panel
@@ -1176,6 +1230,16 @@ if "--animated-inline" in sys.argv:
     while os.read(0, 4096):
         pass
     sys.exit(0)
+if "--daemon-failure" in sys.argv:
+    no_daemon = "--no-daemon" in sys.argv
+    with open("codex-launches", "a", encoding="utf-8") as log:
+        log.write("no-daemon\n" if no_daemon else "normal\n")
+    if not no_daemon:
+        out(DAEMON_ERROR)
+        sys.exit(1)
+    if "--fail-again" in sys.argv:
+        out("Error: the retry was rejected\r\n")
+        sys.exit(1)
 out(QUERIES)
 out(TAKEOVER)
 out(PROBE)
@@ -1197,7 +1261,7 @@ while True:
         self.project = Path(directory.name)
         constants = "".join(f"{name} = {value!r}\n" for name, value in (
             ("QUERIES", QUERIES), ("TAKEOVER", TAKEOVER), ("PROBE", PROBE),
-            ("BLANK", blank_frame()), ("INTERFACE", interface_frame())))
+            ("BLANK", blank_frame()), ("INTERFACE", interface_frame()), ("DAEMON_ERROR", CODEX_DAEMON_ERROR)))
         program = self.project / "fixture.py"
         program.write_text(constants + self.PROGRAM, encoding="utf-8")
         self.executable = self.project / "opencode-fixture"
@@ -1206,7 +1270,7 @@ while True:
     def open_panel(self, *arguments, agent_id="opencode", blank_seconds=1.6):
         self.executable.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " -I "
                                    + shlex.quote(str(self.project / "fixture.py")) + " "
-                                   + " ".join(arguments) + "\n", encoding="utf-8")
+                                   + " ".join(arguments) + ' "$@"\n', encoding="utf-8")
         self.executable.chmod(0o700)
         with patch.object(self.ai, "find_opencode_cli", return_value=str(self.executable)), \
              patch.object(self.ai, "find_agent", return_value=str(self.executable)), \
@@ -1276,8 +1340,29 @@ while True:
             wait_for(lambda: panel._state == "active", "The live assistant never became Active")
             self.assertIn("Ready for a prompt", self.terminal_screen(panel))
 
+    def test_codex_daemon_failure_retries_with_a_fresh_pty(self):
+        with self.open_panel("--daemon-failure", agent_id="codex", blank_seconds=.05) as panel:
+            wait_for(lambda: panel._state == "active", "Codex never started after its daemon failed")
+            self.assertIn("Ask anything", self.terminal_screen(panel))
+            self.assertEqual((self.project / "codex-launches").read_text().splitlines(), ["normal", "no-daemon"])
+
+    def test_codex_failed_retry_gives_control_back_to_the_user(self):
+        with self.open_panel("--daemon-failure", "--fail-again", agent_id="codex") as panel:
+            wait_for(lambda: panel._state == "error", "A failed Codex retry never reported its error")
+            self.assertEqual((self.project / "codex-launches").read_text().splitlines(), ["normal", "no-daemon"])
+            self.assertFalse(panel._session._restart_timer.isActive())
+
 
 class DiagnosticFilterChecks(unittest.TestCase):
+    def test_only_a_shared_server_startup_error_suggests_no_daemon(self):
+        from main.core.ai_agents import codex_daemon_start_failed
+        self.assertTrue(codex_daemon_start_failed(CODEX_DAEMON_ERROR))
+        self.assertTrue(codex_daemon_start_failed("Error: shared app-server on a network filesystem"))
+        self.assertFalse(codex_daemon_start_failed("local daemon connection failed; starting embedded app server"))
+        self.assertFalse(codex_daemon_start_failed("Export AWS credentials, then run codex --no-daemon"))
+        self.assertFalse(codex_daemon_start_failed("Error: --no-daemon cannot be used with --remote."))
+        self.assertFalse(codex_daemon_start_failed("Error: connection refused by API endpoint"))
+
     def test_graphics_probe_payload_is_control_data_not_text(self):
         from main.qt.posix_ai_panel import _ANSI_OUTPUT
         self.assertEqual(_ANSI_OUTPUT.sub("", PROBE), "")

@@ -400,6 +400,23 @@ def agent_argv(agent_id: str, executable, project) -> list[str]:
     return [executable, *spec.arguments, *([os.path.abspath(project)] if spec.takes_project else [])]
 
 
+def codex_daemon_start_failed(output: str) -> bool:
+    """Recognize Codex's shared-server startup failure and its suggested retry."""
+    import re
+
+    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
+    text = " ".join(plain.casefold().split())
+    if "cannot be used with --remote" in text:
+        return False
+    if "rerun the same command with --no-daemon" in text and "background server" in text:
+        return True
+    return bool(re.search(
+        r"\berror:\s+.{0,140}\b(?:daemon|shared (?:background server|app-server|server))\b"
+        r".{0,140}\b(?:network (?:filesystem|share)|operation not supported|"
+        r"connection refused|permission denied|not supported on this filesystem)\b", text,
+    ))
+
+
 def agent_environment(agent_id: str, base=None) -> dict[str, str | None]:
     """Changes to a session's environment, where None removes a variable.
 

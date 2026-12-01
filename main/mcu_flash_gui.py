@@ -264,6 +264,10 @@ def main() -> int:
         if icon_path.exists():
             app.setWindowIcon(QIcon(str(icon_path)))
 
+        if "--from-bootstrap" in sys.argv and "--new-window" not in sys.argv:
+            from main.qt.micropython_setup import offer_during_bootstrap
+            offer_during_bootstrap()
+
         # ── Create backend ────────────────────────────────────────────────────
         api = MCUWebBackendAPI()
 
@@ -286,6 +290,8 @@ def main() -> int:
                         proj_arg = str(candidate)
                         break
 
+        requested_project = proj_arg
+        project_error = ""
         if proj_arg:
             try:
                 candidate = Path(proj_arg).resolve()
@@ -307,6 +313,7 @@ def main() -> int:
                                 if opened.get("already_open"):
                                     mark_session_clean_exit(os.getpid())
                                     return 0
+                                project_error = opened.get("error", "")
                                 proj_arg = None
                         else:
                             proj_arg = None
@@ -316,6 +323,7 @@ def main() -> int:
                             if opened.get("already_open"):
                                 mark_session_clean_exit(os.getpid())
                                 return 0
+                            project_error = opened.get("error", "")
                             proj_arg = None
                     else:
                         proj_arg = None
@@ -324,6 +332,8 @@ def main() -> int:
         if not proj_arg:
             # Show Project Selector dialog before showing the main window
             dlg = ProjectDialog(backend=api)
+            if project_error:
+                dlg.show_open_problem(project_error, requested_project or "")
             dlg.show()
             dlg.raise_()
             dlg.activateWindow()

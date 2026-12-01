@@ -252,9 +252,10 @@ class GhostSketchChecks(unittest.TestCase):
         self.assertEqual(renames, {"GhostSketch.ino": "Robot (1).ino"})
 
     def test_the_main_sketch_is_the_ino_that_defines_setup_and_loop(self):
-        pick = self.ghost.main_sketch_source
-        self.assertEqual(pick({"a.ino": b"void loop() {}", "b.ino": b"void setup() {}\nvoid loop() {}"}), "b.ino")
-        self.assertEqual(pick({"only.ino": b"// empty"}), "only.ino")
+        from main.core.sketch_project import arduino_main_file as pick
+        self.assertEqual(pick({"a.ino": b"void helper() {}", "b.ino": b"void setup() {}\nvoid loop() {}"}), "b.ino")
+        self.assertIsNone(pick({"a.ino": b"void loop() {}", "b.ino": b"void setup() {}\nvoid loop() {}"}))
+        self.assertIsNone(pick({"only.ino": b"// empty"}))
         self.assertIsNone(pick({"notes.txt": b""}))
         for bad in ("", "a/b", "x:y", " lead", "trail.", "con", "COM1.txt", "x" * 121):
             self.assertTrue(self.ghost.sketch_name_problem(bad), bad)

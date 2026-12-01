@@ -9,6 +9,25 @@ import subprocess
 import sys
 
 
+def rename_exclusive(source: Path, destination: Path) -> None:
+    """Rename a file or directory without replacing an existing destination."""
+    if sys.platform == "win32":
+        from src.modules.bootstrap_platformio import extended_windows_path
+        os.rename(extended_windows_path(source), extended_windows_path(destination))
+        return
+
+    import ctypes
+    native = ctypes.CDLL(None, use_errno=True)
+    source_bytes, destination_bytes = os.fsencode(source), os.fsencode(destination)
+    if sys.platform == "darwin":
+        result = native.renamex_np(source_bytes, destination_bytes, 0x4)  # RENAME_EXCL
+    else:
+        result = native.renameat2(-100, source_bytes, -100, destination_bytes, 1)  # RENAME_NOREPLACE
+    if result:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(destination))
+
+
 def is_sync_managed_path(path, *, environment=None, platform=None):
     if (platform or sys.platform) != "win32":
         return False

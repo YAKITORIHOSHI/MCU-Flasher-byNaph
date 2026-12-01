@@ -840,6 +840,11 @@ class CloudSketchPanel(QWidget):
             else:
                 try:
                     response = self._backend.open_project_window(str(value)) if self._backend else {"success": False}
+                    if response.get("rename_to") and self._backend:
+                        from main.qt.project_dialog import confirm_arduino_folder_rename
+                        if confirm_arduino_folder_rename(self, Path(value), response):
+                            value = self._backend.rename_arduino_sketch_folder(str(value), response["rename_to"])
+                            response = self._backend.open_project_window(str(value))
                     if response.get("success"):
                         self._status.setText("Cloud sketch opened in its own workspace.")
                         self._complete_job()
@@ -847,8 +852,8 @@ class CloudSketchPanel(QWidget):
                         return
                     else:
                         self._status.setText(response.get("error", "The cloud sketch window could not open."))
-                except Exception:
-                    self._status.setText("The cloud sketch window could not open. Try again.")
+                except Exception as error:
+                    self._status.setText(f"The cloud sketch window could not open. {error}")
         elif kind in {"pull", "restore"}:
             self._reload_pending = result
             self._reload_current()

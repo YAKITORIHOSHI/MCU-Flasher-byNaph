@@ -1652,6 +1652,19 @@ def ensure_hidden_read_first_md(sketch_dir) -> None:
         s_dir = Path(sketch_dir)
         if not s_dir.exists() or not s_dir.is_dir():
             return
+        from src.modules.micropython_tools import project_environment_record
+        micropython = bool(project_environment_record(s_dir))
+        sketch_files = (
+            "  - `main.py` and other root `*.py` files (MicroPython sketch sources)\n"
+            "  - `NOTE.txt` and other root text notes requested by the user\n"
+            "- Compile checks the sketch with mpy-cross. Upload sends the root Python files to the selected MicroPython board.\n"
+            "- The app manages the host tools inside `.venv/`. Keep project code and board modules in the sketch root.\n"
+        ) if micropython else (
+            "  - `*.ino` (Main Arduino sketch file at root)\n"
+            "  - `*.h` / `*.hpp` (C/C++ header files at root)\n"
+            "  - `*.cpp` / `*.c` (C/C++ source code files at root)\n"
+            "  - `NOTE.txt` / `*.txt` (Notes & project documentation files created for the user)\n"
+        )
 
         # 1. Clean up old obsolete duplicate instruction files
         redundant_files = (
@@ -1690,6 +1703,8 @@ def ensure_hidden_read_first_md(sketch_dir) -> None:
             ".vscode/\n"
             ".clangd/\n"
             ".cache/\n"
+            ".venv/\n"
+            ".venv-previous-*/\n"
         )
         ign_path = s_dir / ".opencodeignore"
         try:
@@ -1713,11 +1728,8 @@ def ensure_hidden_read_first_md(sketch_dir) -> None:
             "- Never inspect `platformio.ini`, scan hardware package folders, or guess board selection.\n\n"
             "### 2STEP 2: Read & Edit ONLY Main Sketch Files at Root\n"
             "- For firmware work, use only primary sketch source files at this project's root:\n"
-            "  - `*.ino` (Main Arduino sketch file at root)\n"
-            "  - `*.h` / `*.hpp` (C/C++ header files at root)\n"
-            "  - `*.cpp` / `*.c` (C/C++ source code files at root)\n"
-            "  - `NOTE.txt` / `*.txt` (Notes & project documentation files created for the user)\n"
-            "- Do NOT search, traverse, or inspect parent directories or external sibling folders.\n"
+            + sketch_files
+            + "- Do NOT search, traverse, or inspect parent directories or external sibling folders.\n"
             "- Do NOT create nested source directories or submodules unless explicitly requested.\n\n"
             "### 3STEP 3: Check Notifications & History When Troubleshooting\n"
             f"- If the user asks about a compilation error, upload failure, or reset issue, read `{PROJECT_BUILD_CACHE_DIR}/dbs_notif.json` (read-only) to see:\n"
@@ -1747,7 +1759,7 @@ def ensure_hidden_read_first_md(sketch_dir) -> None:
 
         # 4. Portable skills, for each coding agent on this computer, where it reads them.
         if not is_application_codebase_dir(s_dir):
-            _install_sketch_skills(s_dir)
+            _install_sketch_skills(s_dir, micropython=micropython)
     except Exception:
         pass
 
@@ -1785,11 +1797,21 @@ def forget_installed_agents() -> None:
     _installed_agents_cache = (0.0, frozenset())
 
 
-def _sketch_skills() -> dict[str, str]:
+def _sketch_skills(*, micropython=False) -> dict[str, str]:
     """The skills every coding agent gets in a sketch, by name."""
     cache = PROJECT_BUILD_CACHE_DIR
     backups = f"{cache}/{AI_PROJECT_STORAGE_DIR}"
     footer = f"\n---\n*{_SKILL_MARKER} for this sketch's coding assistants; it is rewritten when the sketch opens.*\n"
+    source_rules = (
+        "- `main.py` runs on boot. Add Python modules as root `*.py` files.\n"
+        "- Use the board's MicroPython APIs. Use `print()` for output in Serial Monitor.\n"
+        "- Build Console reports mpy-cross errors. Upload copies the saved Python files to the selected board.\n"
+        "- Keep the app-managed `.venv/` out of edits.\n\n"
+    ) if micropython else (
+        "- `*.ino` (the main Arduino sketch and its other tabs)\n"
+        "- `*.h` and `*.hpp` (headers)\n"
+        "- `*.cpp` and `*.c` (C/C++ sources)\n\n"
+    )
     workflow = (
         "---\n"
         "name: sketch-workflow\n"
@@ -1806,10 +1828,8 @@ def _sketch_skills() -> dict[str, str]:
         "Report only values present there; never infer a board or port from `platformio.ini`, package folders or older "
         "generated text.\n\n"
         "## 2. Edit only the sketch's root files\n"
-        "- `*.ino`: the main Arduino sketch, and other tabs of it\n"
-        "- `*.h`, `*.hpp`: headers\n"
-        "- `*.cpp`, `*.c`: C/C++ sources\n"
-        "- `NOTE.txt` and other root text notes the user asks for\n\n"
+        + source_rules
+        + "- `NOTE.txt` and other root text notes the user asks for\n\n"
         "Never read parent or sibling folders, and never create nested source folders unless the user asks.\n\n"
         "## 3. Compile and upload results\n"
         "The Build Console shows every compiler error and warning with its file and line, and the upload log. When the "
@@ -1827,6 +1847,8 @@ def _sketch_skills() -> dict[str, str]:
         "section.\n"
         + footer
     )
+    if micropython:
+        return {"sketch-workflow": workflow}
     serial = (
         "---\n"
         "name: serial-monitor-output\n"
@@ -1958,17 +1980,20 @@ def _remove_generated_skills(root: Path, names) -> None:
             pass
 
 
-def _install_sketch_skills(s_dir: Path) -> None:
+def _install_sketch_skills(s_dir: Path, *, micropython=False) -> None:
     """Write the sketch skills for every installed coding agent and retire them for the others."""
-    skills = _sketch_skills()
+    skills = _sketch_skills(micropython=micropython)
+    standard_skills = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output")
     installed = _installed_agent_ids()
     wanted = {folder for agent_id, folder in _AGENT_SKILL_FOLDERS if agent_id in installed}
     for folder in dict.fromkeys(folder for _agent_id, folder in _AGENT_SKILL_FOLDERS):
         root = s_dir / folder
         if folder not in wanted:
-            _remove_generated_skills(root, skills)
+            _remove_generated_skills(root, standard_skills)
             continue
         try:
+            if micropython:
+                _remove_generated_skills(root, set(standard_skills) - skills.keys())
             for name, content in skills.items():
                 target = root / "skills" / name / "SKILL.md"
                 if target.exists() and not _is_generated_skill(target, name):
@@ -1978,7 +2003,8 @@ def _install_sketch_skills(s_dir: Path) -> None:
             hide_generated_directory(root)
         except OSError:
             pass
-    if "hermes" in installed:
+    # Hermes uses one shared skill directory for every open sketch.
+    if "hermes" in installed and not micropython:
         try:
             from main.core.ai_agents import isolation
             place = isolation("hermes")

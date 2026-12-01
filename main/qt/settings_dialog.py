@@ -622,6 +622,36 @@ class SettingsDialog(GlassDialog):
 
         layout.addWidget(reset_box)
 
+        from main.qt.micropython_setup import SETUP_DESCRIPTION
+        self._idf_card = QGroupBox("MicroPython setup", container)
+        idf_layout = QVBoxLayout(self._idf_card)
+        description = QLabel(SETUP_DESCRIPTION, self._idf_card)
+        description.setWordWrap(True)
+        idf_layout.addWidget(description)
+        install = QPushButton("Install ESP-IDF", self._idf_card)
+        install.clicked.connect(self._install_esp_idf)
+        idf_layout.addWidget(install, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self._idf_card)
+
+        self._firmware_card = QGroupBox("MicroPython Firmware", container)
+        firmware_layout = QVBoxLayout(self._firmware_card)
+        firmware_note = QLabel("Build the board’s runtime with ESP-IDF. Use Upload in the workspace to send your sketch.",
+                               self._firmware_card)
+        firmware_note.setWordWrap(True)
+        firmware_layout.addWidget(firmware_note)
+        firmware_actions = QHBoxLayout()
+        self._build_firmware = QPushButton("Build firmware", self._firmware_card)
+        self._flash_firmware = QPushButton("Flash firmware…", self._firmware_card)
+        self._build_firmware.clicked.connect(lambda: self._run_micropython_firmware())
+        self._flash_firmware.clicked.connect(lambda: self._run_micropython_firmware(flash=True))
+        firmware_actions.addWidget(self._build_firmware)
+        firmware_actions.addWidget(self._flash_firmware)
+        firmware_actions.addStretch()
+        firmware_layout.addLayout(firmware_actions)
+        layout.addWidget(self._firmware_card)
+        reset_box.setVisible(getattr(self._backend, "is_micropython", False) is not True)
+        self._refresh_micropython_cards()
+
         # Finish scroll setup
         self.scroll.setWidget(container)
         self._form_rows = [(cpu_row, cpu_lbl), (font_row, font_lbl), (theme_row, theme_lbl), (ed_row, ed_lbl),
@@ -743,6 +773,60 @@ class SettingsDialog(GlassDialog):
             QMessageBox.warning(self, "Reset unavailable", "Select a resolved board and serial port with a supported reset strategy. Soft Reset requires the Arduino framework.")
             return None
         return name, port, dict(info), caps
+
+    def _refresh_micropython_cards(self):
+        from main.core.micropython_backend import firmware_board
+        from src.modules.micropython_tools import idf_ready
+
+        ready = idf_ready()
+        self._idf_card.setVisible(not ready)
+        enabled = ready and getattr(self._backend, "is_micropython", False) is True
+        self._firmware_card.setVisible(enabled)
+        if enabled:
+            valid = bool(firmware_board(self._backend._resolve_board_info()))
+            busy = self._backend.is_busy
+            self._build_firmware.setEnabled(valid and not busy)
+            self._flash_firmware.setEnabled(valid and not busy and bool(self._backend.current_port))
+            if not valid:
+                hint = "Select ESP32 Dev Module or ESP32-S3-DevKitC-1 in Controls."
+                self._build_firmware.setToolTip(hint)
+                self._flash_firmware.setToolTip(hint)
+
+    def _install_esp_idf(self):
+        from main.qt.micropython_setup import MicroPythonSetupDialog
+
+        dialog = MicroPythonSetupDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+        self._refresh_micropython_cards()
+
+    def _run_micropython_firmware(self, *, flash=False):
+        from main.core.micropython_backend import firmware_board
+        from src.modules.micropython_tools import idf_ready
+
+        backend = self._backend
+        if not backend or not backend.is_micropython or backend.is_busy or not idf_ready():
+            return
+        selection = (backend.sketch_dir_path, backend.current_board, backend.current_port)
+        board, port = selection[1:]
+        runtime = firmware_board(backend._resolve_board_info())
+        if not runtime or (flash and not port):
+            return
+        erase = False
+        if flash:
+            dialog = QMessageBox(QMessageBox.Icon.Warning, "Flash MicroPython firmware?",
+                                 f"Replace the firmware on {board} at {port} with {runtime}?",
+                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
+            checkbox = QCheckBox("Erase the board’s existing flash data first", dialog)
+            dialog.setCheckBox(checkbox)
+            dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            confirmed = dialog.exec() == QMessageBox.StandardButton.Yes
+            erase = checkbox.isChecked()
+            dialog.deleteLater()
+            if not confirmed or selection != (backend.sketch_dir_path, backend.current_board, backend.current_port):
+                return
+        backend.build_micropython_firmware(flash=flash, erase=erase)
+        self.accept()
 
     def _run_hard_reset(self) -> None:
         target = self._reset_target(hard=True)

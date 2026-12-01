@@ -162,7 +162,7 @@ class ProjectChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(config, "_peer_instance_registries",
                                               lambda: ((self.lite_registry,),)))
         (self.folder / "sketch").mkdir()
-        (self.folder / "sketch/demo.ino").write_text("void setup() {}\nvoid loop() {}\n")
+        (self.folder / "sketch/sketch.ino").write_text("void setup() {}\nvoid loop() {}\n")
         self.assertTrue(config._save_raw_config({"instances": {}, "shared": {}}))
 
     def backend(self):
@@ -268,7 +268,8 @@ class ProjectChecks(unittest.TestCase):
                 self.assertTrue(dialog.isVisible())
                 # Space remains the explicit native button keyboard action.
                 dialog._btn_ghost_sketch.setFocus()
-                QTest.keyClick(dialog._btn_ghost_sketch, Qt.Key.Key_Space)
+                with patch.object(dialog, "_choose_ghost_language", return_value="arduino"):
+                    QTest.keyClick(dialog._btn_ghost_sketch, Qt.Key.Key_Space)
                 create.assert_called_once()
                 self.assertEqual(dialog.selected_project, self.folder / "StartupGhost")
             finally:
@@ -375,7 +376,7 @@ class ProjectChecks(unittest.TestCase):
             self.assertTrue(any("setup()" in item.text() for item in split_rows))
             self.assertTrue(any("loop()" in item.text() for item in split_rows))
             self.assertTrue(all(not item.icon().isNull() for item in split_rows))
-            self.assertTrue(dialog._existing_preview_lbl.isHidden())
+            self.assertIn("setup() and loop() in split-entrypoints.ino", dialog._existing_preview_lbl.text())
 
             no_source_project = self.folder / "no-root-source"
             no_source_project.mkdir()
@@ -384,7 +385,7 @@ class ProjectChecks(unittest.TestCase):
             dialog._open_path_edit.setText(str(no_source_project))
             self.wait_for_existing_preview(dialog)
             self.assertFalse(dialog._existing_preview_lbl.isHidden())
-            self.assertIn("non-empty .ino, .cpp, or .c", dialog._existing_preview_lbl.text())
+            self.assertIn("Arduino .ino", dialog._existing_preview_lbl.text())
             if RENDER_DIR:
                 APP.processEvents()
                 self.assertLess(dialog._existing_files_list.height(), 60)
@@ -561,7 +562,7 @@ class ProjectChecks(unittest.TestCase):
              patch.object(web_bridge.subprocess, "Popen", return_value=child) as spawn, \
              patch("src.modules.private_python_guard.is_running_private_python", return_value=True), \
              patch.object(QTimer, "singleShot"):
-            result = api.open_project_window(str(self.folder / "sketch/demo.ino"))
+            result = api.open_project_window(str(self.folder / "sketch/sketch.ino"))
         self.assertFalse(result["success"])
         self.assertIn("action is in progress", result["error"])
         spawn.assert_not_called()
@@ -595,7 +596,7 @@ class ProjectChecks(unittest.TestCase):
         api = self.backend()
         api.is_busy, api.active_operation = False, None
         api.get_project_files = Mock()
-        sketch = self.folder / "sketch/demo.ino"
+        sketch = self.folder / "sketch/sketch.ino"
         before = sketch.read_bytes()
         with patch.object(web_bridge, "find_project_window", side_effect=[None, {"pid": 202}]), \
              patch.object(web_bridge, "set_active_sketch_dir", return_value=False), \
@@ -636,9 +637,9 @@ class ProjectChecks(unittest.TestCase):
         self.assertFalse(documents_result["success"])
         self.assertIn("inside Documents", documents_result["error"])
         self.assertFalse(current_result["success"])
-        self.assertIn("non-empty .ino", current_result["error"])
+        self.assertIn("setup() and loop()", current_result["error"])
         self.assertFalse(new_window_result["success"])
-        self.assertIn("non-empty .ino", new_window_result["error"])
+        self.assertIn("setup() and loop()", new_window_result["error"])
         self.assertEqual(document_source.read_text(encoding="utf-8"), "void setup() {}\nvoid loop() {}\n")
         self.assertEqual(empty_source.read_text(encoding="utf-8"), " \n\t")
         self.assertEqual(sorted(item.name for item in empty.iterdir()), ["empty.ino"])
@@ -665,12 +666,48 @@ class ProjectChecks(unittest.TestCase):
                 dialog._open_existing()
             choose_window.assert_not_called()
             dirty_prompt.assert_not_called()
-            self.assertIn("non-empty .ino", dialog._existing_status.text())
+            self.assertIn("Arduino .ino", dialog._existing_status.text())
             self.assertIsNone(dialog.selected_project)
         finally:
             dialog.close()
             dialog.deleteLater()
             parent.deleteLater()
+            APP.processEvents()
+
+    def test_folder_rename_requires_consent_before_opening_an_arduino_sketch(self):
+        from main.qt.project_dialog import _ProjectPrompt
+
+        folder = self.folder / "ESP32Servo_test"
+        folder.mkdir()
+        sketch = folder / "servo.ino"
+        sketch.write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+        (folder / "servo.txt").write_text("Notes.\n", encoding="utf-8")
+        api = self.backend()
+        api.is_busy, api.active_operation = False, None
+        api.get_recent_projects = Mock(return_value=[])
+        api.open_project = Mock(return_value={"success": True})
+        dialog = ProjectDialog(api)
+        try:
+            dialog._open_path_edit.setText(str(sketch))
+
+            with patch.object(_ProjectPrompt, "exec"), patch.object(_ProjectPrompt, "clickedButton", return_value=None):
+                dialog._open_existing()
+            self.assertTrue(sketch.exists())
+            api.open_project.assert_not_called()
+
+            chosen = []
+            def click_rename(prompt):
+                chosen.append(next(button for button in prompt.buttons() if button.text() == "Rename Folder"))
+            with patch.object(_ProjectPrompt, "exec", click_rename), \
+                    patch.object(_ProjectPrompt, "clickedButton", lambda prompt: chosen[-1]):
+                dialog._open_existing()
+            renamed = self.folder / "servo"
+            self.assertEqual(dialog.selected_project, renamed)
+            self.assertFalse(folder.exists())
+            self.assertTrue((renamed / "servo.txt").is_file())
+            api.open_project.assert_called_once_with(str(renamed), active_file=str(renamed / "servo.ino"))
+        finally:
+            dialog.deleteLater()
             APP.processEvents()
 
     def test_new_project_creation_and_open_are_blocked_while_busy(self):
@@ -931,7 +968,7 @@ class ProjectChecks(unittest.TestCase):
         project = self.folder / "multi-ino-project"
         project.mkdir()
         (project / "a-helper.ino").write_text("void helper() {}\n", encoding="utf-8")
-        main_ino = project / "z-main.ino"
+        main_ino = project / f"{project.name}.ino"
         main_ino.write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
         parent = QWidget()
         dialog = ProjectDialog(api, parent=parent, open_in_new_window=True)
@@ -1032,7 +1069,7 @@ class ProjectChecks(unittest.TestCase):
     def test_selected_ino_is_preserved_for_new_window_and_same_project_navigation(self):
         project = self.folder / "selected-ino-project"
         project.mkdir()
-        main_ino = project / "sketch-main.ino"
+        main_ino = project / f"{project.name}.ino"
         main_ino.write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
 
         api = self.backend()
