@@ -54,6 +54,7 @@ def debug_only_runtime_file(name: str) -> bool:
 REQUIRED_LAUNCHERS = ('LAUNCHER/WINDOWS.exe', 'LAUNCHER/UBUNTU', 'LAUNCHER/UBUNTU_ARM64',
                       'LAUNCHER/MacOS.command', 'LAUNCHER/FEDORA', 'LAUNCHER/FEDORA_ARM64',
                       'LAUNCHER/LINUX_MINT', 'LAUNCHER/README.md')
+REQUIRED_LITE_ENTRIES = ('LITE-MODE/UBUNTU', 'LITE-MODE/UBUNTU_ARM64', 'LITE-MODE/run.sh')
 
 
 def validate_launcher_entries(entries):
@@ -85,6 +86,23 @@ def validate_launcher_entries(entries):
         raise RuntimeError('Invalid Windows GUI launcher executable.')
     if not entries['LAUNCHER/MacOS.command'][0].startswith(b'#!/bin/bash\n'):
         raise RuntimeError('Invalid executable macOS launcher entry.')
+
+
+def validate_lite_entries(entries):
+    """Check the Lite workbench launchers keep their native bits in the release archive."""
+    missing = set(REQUIRED_LITE_ENTRIES) - set(entries)
+    if missing:
+        raise RuntimeError(f'Missing Lite launcher entry: {sorted(missing)[0]}')
+    for name, cpu in (('LITE-MODE/UBUNTU', 62), ('LITE-MODE/UBUNTU_ARM64', 183)):
+        raw, mode = entries[name]
+        if mode & 0o111 != 0o111:
+            raise RuntimeError(f'Lite launcher must remain executable: {name}')
+        if (len(raw) < 64 or raw[:7] != b'\x7fELF\x02\x01\x01'
+                or int.from_bytes(raw[16:18], 'little') not in (2, 3)
+                or int.from_bytes(raw[18:20], 'little') != cpu):
+            raise RuntimeError(f'Invalid native Lite launcher: {name}')
+    if entries['LITE-MODE/run.sh'][1] & 0o111 != 0o111:
+        raise RuntimeError('Lite runner must remain executable: LITE-MODE/run.sh')
 
 
 def bundled_revision_entry(commit, committed_at=''):
@@ -315,10 +333,14 @@ def build(output, report_dir):
                 if digest.hexdigest() != entry['sha256']:
                     raise RuntimeError(f"Archive bytes changed: {entry['path']}")
             launcher_entries = {}
+            lite_entries = {}
             for item in inventory:
                 if item.filename.startswith('LAUNCHER/'):
                     launcher_entries[item.filename] = bundle.read(item), (item.external_attr >> 16) & 0o777
+                elif item.filename in REQUIRED_LITE_ENTRIES:
+                    lite_entries[item.filename] = bundle.read(item), (item.external_attr >> 16) & 0o777
             validate_launcher_entries(launcher_entries)
+            validate_lite_entries(lite_entries)
             # Updates are always on; the key stays false for older Bootstraps that still read it.
             if json.loads(bundle.read('src/dbs/bootstrap_config.json')) != {'skip_updates': False}:
                 raise RuntimeError('The committed Bootstrap defaults are not fresh.')

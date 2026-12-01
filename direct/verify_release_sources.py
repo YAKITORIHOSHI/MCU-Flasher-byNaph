@@ -23,6 +23,15 @@ from direct.build_release import include_committed_source
 from direct import build_release
 
 
+def lite_elf(machine):
+    """A minimal native header; the fixture never runs the Lite workbench."""
+    header = bytearray(64)
+    header[:7] = b'\x7fELF\x02\x01\x01'
+    header[16:18] = (3).to_bytes(2, 'little')
+    header[18:20] = machine.to_bytes(2, 'little')
+    return bytes(header)
+
+
 class ReleaseSourceChecks(unittest.TestCase):
     def launcher_entries(self):
         return {name: ((ROOT / name).read_bytes(), 0o644 if name.endswith(('.exe', '.md')) else 0o755)
@@ -43,6 +52,25 @@ class ReleaseSourceChecks(unittest.TestCase):
         for extra in ('LAUNCHER/UBUNTU.desktop', 'LAUNCHER/WINDOWS.vbs', 'LAUNCHER/unknown'):
             with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, 'launcher'):
                 build_release.validate_launcher_entries({**entries, extra: (b'legacy entry', 0o755)})
+
+    def lite_entries(self):
+        return {name: ((ROOT / name).read_bytes(), 0o755)
+                for name in ('LITE-MODE/UBUNTU', 'LITE-MODE/UBUNTU_ARM64', 'LITE-MODE/run.sh')}
+
+    def test_release_preserves_lite_launchers_and_native_permissions(self):
+        entries = self.lite_entries()
+        build_release.validate_lite_entries(entries)
+        for name in entries:
+            with self.subTest(missing=name), self.assertRaisesRegex(RuntimeError, 'Lite'):
+                build_release.validate_lite_entries({key: value for key, value in entries.items() if key != name})
+        for name in entries:
+            with self.subTest(mode=name), self.assertRaisesRegex(RuntimeError, 'executable'):
+                build_release.validate_lite_entries({**entries, name: (entries[name][0], 0o644)})
+        for name, cpu in (('LITE-MODE/UBUNTU', 183), ('LITE-MODE/UBUNTU_ARM64', 62)):
+            original, mode = entries[name]
+            wrong_cpu = original[:18] + cpu.to_bytes(2, 'little') + original[20:]
+            with self.subTest(cpu=name), self.assertRaisesRegex(RuntimeError, 'Lite'):
+                build_release.validate_lite_entries({**entries, name: (wrong_cpu, mode)})
 
     def test_release_refuses_damaged_windows_executable(self):
         entries = self.launcher_entries()
@@ -151,6 +179,9 @@ class ReleaseArchiveChecks(unittest.TestCase):
             'main/gui.py': b'print("committed source")\n',
             'src/dbs/bootstrap_config.json': b'{"skip_updates": false}\n',
             'src/launch.vbs': b"' Windows fixture\n",
+            'LITE-MODE/UBUNTU': lite_elf(62),
+            'LITE-MODE/UBUNTU_ARM64': lite_elf(183),
+            'LITE-MODE/run.sh': b'#!/bin/sh\n',
         }
         self.sources.update({name: (ROOT / name).read_bytes()
                              for name in build_release.REQUIRED_LAUNCHERS})
@@ -177,7 +208,8 @@ class ReleaseArchiveChecks(unittest.TestCase):
         # Record every archived mode in Git: Windows and SMB may expose
         # synthetic working modes, including executable data files.
         for name in committed:
-            executable = name in build_release.REQUIRED_LAUNCHERS and not name.endswith(('.exe', '.md'))
+            executable = ((name in build_release.REQUIRED_LAUNCHERS or name in build_release.REQUIRED_LITE_ENTRIES)
+                          and not name.endswith(('.exe', '.md')))
             self.git('update-index', '--chmod=+x' if executable else '--chmod=-x', '--', name)
         hooks = self.fixture / 'empty-hooks'
         hooks.mkdir()
@@ -231,6 +263,9 @@ class ReleaseArchiveChecks(unittest.TestCase):
             launchers = {name: (bundle.read(name), bundle.getinfo(name).external_attr >> 16 & 0o777)
                          for name in build_release.REQUIRED_LAUNCHERS}
             build_release.validate_launcher_entries(launchers)
+            lite = {name: (bundle.read(name), bundle.getinfo(name).external_attr >> 16 & 0o777)
+                    for name in build_release.REQUIRED_LITE_ENTRIES}
+            build_release.validate_lite_entries(lite)
         self.assertEqual(manifest['archive_layout'], 'project-files-at-root')
         self.assertEqual(manifest['files'], len(expected))
         self.assertEqual(manifest['windows_private_runtime_files'], len(self.runtime))
