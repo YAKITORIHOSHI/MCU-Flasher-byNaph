@@ -6,6 +6,7 @@ from contextlib import nullcontext
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -240,6 +241,31 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(env["GIT_CONFIG_KEY_2"], "core.autocrlf")
         self.assertEqual(env["GIT_CONFIG_VALUE_2"], "false")
         self.assertEqual(env["IDF_TOOLS_PATH"], str(self.root))
+
+    def test_windows_git_checks_out_text_files_with_the_line_endings_lock_hashes_expect(self):
+        git = shutil.which("git")
+        if git is None:
+            self.skipTest("Git is not installed")
+        with patch.object(sys, "platform", "win32"), patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0"}):
+            env = tools._idf_environment(self.root)
+        source = self.root / "tinyusb"
+        source.mkdir()
+        (source / ".gitattributes").write_text("* text=auto\n*.c text\n", encoding="utf-8")
+        (source / "usb.c").write_bytes(b"int a;\nint b;\n")
+
+        def git_run(*args, environment=env):
+            subprocess.run([git, *args], cwd=self.root, env=environment, check=True,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        git_run("-C", str(source), "init", "-q")
+        git_run("-C", str(source), "add", ".")
+        git_run("-C", str(source), "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
+                "commit", "-q", "-m", "fixture")
+        without_eol = {key: value for key, value in env.items() if not key.startswith("GIT_CONFIG_")}
+        # core.eol=crlf stands in for Windows Git's native line ending.
+        for name, environment in (("windows-default", without_eol), ("setup", env)):
+            git_run("clone", "-q", "-c", "core.eol=crlf", str(source), name, environment=environment)
+        self.assertEqual((self.root / "windows-default/usb.c").read_bytes(), b"int a;\r\nint b;\r\n")
+        self.assertEqual((self.root / "setup/usb.c").read_bytes(), b"int a;\nint b;\n")
 
     def test_opening_micropython_without_idf_preserves_the_project(self):
         (self.root / "main.py").write_text("from machine import Pin\n", encoding="utf-8")

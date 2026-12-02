@@ -589,7 +589,9 @@ def _idf_environment(root: Path) -> dict[str, str]:
         # Select native Windows paths even when starting from MSYS/Git Bash.
         for name in ("MSYSTEM", "MSYSTEM_PREFIX", "MSYS"):
             env.pop(name, None)
-        git_child_config(env, ("core.longpaths", "true"), ("core.autocrlf", "false"))
+        # Git writes files marked "text" with Windows' CRLF, so ESP-IDF rejected git components
+        # (tinyusb) as corrupted: lock hashes are of the LF files every other system checks out.
+        git_child_config(env, ("core.longpaths", "true"), ("core.autocrlf", "false"), ("core.eol", "lf"))
     return env
 
 
