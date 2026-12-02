@@ -145,14 +145,12 @@ def bootstrap_helpers(fixture):
     gui.write_text("# fixture only")
     scope = {"Path": Path, "os": os, "sys": sys, "subprocess": subprocess, "tempfile": tempfile,
              "SCRIPT_DIR": fixture, "GUI_SCRIPT": gui,
-             "STARTUP_HEALTH_FILE": fixture / "health.json",
              "_startup_installation_identity": lambda: str(fixture.resolve()).casefold(),
              "_explicit_setup_requested": Mock(return_value=False),
              "check_webview2_runtime": Mock(return_value=True),
              "_startup_required_paths": lambda: [gui],
              "_get_safe_platformio_core_dir": lambda _: str(fixture / "core"),
-             "_record_bootstrap_log": Mock(),
-             "_read_startup_health_snapshot": Mock(side_effect=AssertionError("Live launch must not read stale fingerprints"))}
+             "_record_bootstrap_log": Mock()}
     exec(compile(module, "<isolated startup helpers>", "exec"), scope)
     return scope
 
@@ -179,9 +177,9 @@ class LaunchChecks(unittest.TestCase):
         self.child.wait.side_effect = subprocess.TimeoutExpired("fixture", 1.0)
         self.scope["_spawn_main_gui"] = Mock(return_value=(self.child, None))
 
-    def test_running_workspace_bypasses_stale_health_but_observes_child(self):
+    def test_running_workspace_opens_another_and_observes_child(self):
         self.assertTrue(self.scope["_try_running_instance_launch"]())
-        self.scope["_read_startup_health_snapshot"].assert_not_called()
+        self.scope["_spawn_main_gui"].assert_called_once_with()
         self.child.wait.assert_called_once_with(timeout=1.0)
         self.crash.assert_called_once_with(self.fixture)
 
@@ -210,9 +208,9 @@ class LaunchChecks(unittest.TestCase):
         self.scope["check_webview2_runtime"].return_value = True
         self.child.wait.side_effect = None
         self.child.wait.return_value = 1
-        self.scope["STARTUP_HEALTH_FILE"].write_text("fixture readiness")
         self.assertFalse(self.scope["_try_running_instance_launch"]())
-        self.assertFalse(self.scope["STARTUP_HEALTH_FILE"].exists())
+        self.scope["_record_bootstrap_log"].assert_called_with(
+            "RECOVERY", "Additional workspace exited early (1); verification required.")
         self.scope["_spawn_main_gui"].return_value = (None, None)
         self.assertFalse(self.scope["_try_running_instance_launch"]())
 

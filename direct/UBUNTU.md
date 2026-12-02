@@ -786,9 +786,9 @@ selection, compact/wide widget ownership, source-tab keyboard navigation,
 detach/reattach and native Linux PTY/lock behavior. It uses simulated sketch data and
 never opens a real serial port, builds firmware, or flashes hardware.
 The performance verifier checks bounded display/event queues, newline-free
-streams, serial Clear, latest-revision parsing, GUI-thread completion and local
-warm-launch health helpers with temporary fixtures. The Windows bootstrap fast
-path is Windows-only; Ubuntu continues using its native virtual environment.
+streams, serial Clear, latest-revision parsing and GUI-thread completion with
+temporary fixtures. It also checks Arduino CLI readiness for additional Windows
+workspaces.
 `.github/workflows/compatibility.yml` runs that verifier on Windows and Ubuntu.
 The workflow also runs the recent pointer/focus, saved-preference, Documents
 browse, incremental catalog, storage I/O and upload-worker regression fixtures

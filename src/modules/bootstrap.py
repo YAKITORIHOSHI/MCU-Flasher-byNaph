@@ -4,15 +4,13 @@ bootstrap.py — MCU Upload GUI Dependency Bootstrap
 ==================================================
 Ensures pip, pyserial, psutil, pywin32 (Windows), pywebview, pywinpty,
 websockets, esptool, certifi, PlatformIO Core, and the WebView2 runtime are
-installed and verified before launching the main GUI. Online version checks
-are kept out of this short-lived launcher process so a slow network cannot
-leave child interpreters behind.
+installed and verified before launching the main GUI.
 
 Called by MCU-Flash-GUI.vbs. The private runtime ships Qt, so the setup window
 opens immediately. If those packages are missing or damaged, a plain-text view
 reports progress until they are repaired, then the same setup moves to Qt.
-Verified warm launches use a local health snapshot. First runs, changed
-installations, explicit repair and recorded crashes run dependency verification.
+Every standalone Windows start checks for an application update, then runs and
+logs the full installation checks before opening the workspace.
 """
 
 import hashlib
@@ -1096,12 +1094,7 @@ def _ensure_platformio_core_prebuilt(gui: "BootstrapGUI | None" = None, *,
 
 
 # One store only: Bootstrap and every GUI subprocess must resolve the same core_dir.
-# PlatformIO configuration is intentionally deferred.  Importing bootstrap is
-# part of the normal launch decision, so creating junctions/directories and
-# editing the user's global PlatformIO config here would put filesystem work
-# back on the fast path.  The setup worker configures it before any install or
-# build preparation; a normal launch receives the already-validated core path
-# from the installation health snapshot instead.
+# Defer PlatformIO configuration to the setup worker so importing Bootstrap does not change it.
 os.environ["PYTHONUNBUFFERED"] = "1"
 
 if sys.platform == "win32":
@@ -9776,63 +9769,8 @@ def _relaunch_visible_if_hidden():
     pass
 
 
-def _is_env_healthy() -> bool:
-    """
-    Fast-path check: returns True only when the venv exists, the current
-    interpreter IS the venv interpreter, and all required packages import
-    cleanly.  If True, bootstrap can skip all setup work and launch the GUI
-    immediately without showing the bootstrap window at all.
-    """
-    venv_dir = SCRIPT_DIR / "env"
-    try:
-        current_exe = Path(sys.executable).resolve()
-        if venv_dir.resolve() not in current_exe.parents:
-            return False
-    except Exception:
-        return False
-
-    try:
-        import serial  # noqa: F401
-        import serial.tools.list_ports  # noqa: F401
-        # pyrefly: ignore [missing-import]
-        import platformio  # noqa: F401
-        # pyrefly: ignore [missing-import]
-        import esptool  # noqa: F401
-        # pyrefly: ignore [missing-import]
-        import webview  # noqa: F401
-        # pyrefly: ignore [missing-import]
-        import psutil  # noqa: F401
-        # pyrefly: ignore [missing-import]
-        import certifi  # noqa: F401
-        # pyrefly: ignore [missing-import]
-        import websockets  # noqa: F401
-        # pyrefly: ignore [missing-import]
-    except ImportError:
-        return False
-
-    return _check_import_libclang()
-
-
-# ─────────────────────────────────────────────────────────────
-# Fast normal-launch health snapshot
-# ─────────────────────────────────────────────────────────────
-# The bootstrap process remains the repair/setup entry point, but a valid
-# installation must not pay the full setup transaction on every launch.  This
-# small manifest is deliberately local and conservative: a missing file,
-# changed app/runtime fingerprint, or unreadable snapshot falls back to the
-# existing setup UI.  No network, installer, or optional-package import is
-# performed while deciding the normal path.
-STARTUP_HEALTH_SCHEMA = 4
-
-
 def _user_startup_state_dir() -> Path:
-    """Return a writable, per-user state location for the launch manifest.
-
-    Deployed builds may live below ``Program Files`` or on a read-only network
-    share.  Startup health is user state, not application content, so never
-    assume that ``SCRIPT_DIR`` is writable and never share one user's snapshot
-    with another user on the same machine.
-    """
+    """Return a writable, per-user directory for Bootstrap state."""
     override = os.environ.get("MCU_FLASHER_STATE_DIR", "").strip()
     if override:
         return Path(os.path.expandvars(os.path.expanduser(override)))
@@ -9845,85 +9783,12 @@ def _user_startup_state_dir() -> Path:
     return Path(base) / "MCUFlasherByNaph"
 
 
-STARTUP_HEALTH_FILE = _user_startup_state_dir() / "startup_health.json"
 _STARTUP_REQUIRED_PACKAGE_DIRS = ("serial", "psutil", "shiboken6", "PySide6", "platformio", "websockets", "clang",
                                   "setuptools", "future", "past")
 from src.modules.mbed_compat import REQUIRED_FILES as _MBED_STARTUP_FILES
 _STARTUP_REQUIRED_PACKAGE_FILES = (*_MBED_STARTUP_FILES, "clang/cindex.py",
     "clang/native/" + ("libclang.dll" if sys.platform == "win32" else
                        "libclang.dylib" if sys.platform == "darwin" else "libclang.so"))
-
-
-def _startup_app_fingerprint() -> str:
-    """Return a cheap fingerprint for files that define the launch contract."""
-    gui_target = SCRIPT_DIR / "mcu_flash_gui.py"
-    tracked = (
-        gui_target,
-        SCRIPT_DIR / "main" / "mcu_flash_gui.py",
-        SCRIPT_DIR / "main" / "web_bridge.py",
-        SCRIPT_DIR / "main" / "core" / "serial_stream.py",
-        SCRIPT_DIR / "main" / "qt" / "serial_panel.py",
-        SCRIPT_DIR / "main" / "qt" / "signals.py",
-        SCRIPT_DIR / "src" / "modules" / "bootstrap.py",
-        SCRIPT_DIR / "src" / "modules" / "bootstrap_console.py",
-        SCRIPT_DIR / "src" / "modules" / "bootstrap_qt.py",
-        SCRIPT_DIR / "src" / "modules" / "bootstrap_presentation.py",
-        SCRIPT_DIR / "src" / "modules" / "bootstrap_dispatch.py",
-        SCRIPT_DIR / "main" / "qt" / "setup_components.py",
-        SCRIPT_DIR / "main" / "qt" / "icons.py",
-        SCRIPT_DIR / "src" / "modules" / "launcher.py",
-        SCRIPT_DIR / "src" / "modules" / "offline_bootstrap.py",
-        SCRIPT_DIR / "src" / "modules" / "bootstrap_board_coverage.py",
-        SCRIPT_DIR / "src" / "modules" / "bootstrap_arduino_sources.py",
-        SCRIPT_DIR / "src" / "modules" / "package_jobs.py",
-        SCRIPT_DIR / "src" / "modules" / "board_preparation.py",
-        SCRIPT_DIR / "src" / "modules" / "board_index_targets.py",
-        SCRIPT_DIR / "src" / "modules" / "arduino_cli_support.py",
-        SCRIPT_DIR / "src" / "modules" / "arduino_board_selection.py",
-        SCRIPT_DIR / "src" / "modules" / "platformio_locks.py",
-        SCRIPT_DIR / "src" / "modules" / "offline_runtime.py",
-        SCRIPT_DIR / "src" / "modules" / "offline_mode.py",
-        SCRIPT_DIR / "src" / "modules" / "offline_platformio.py",
-        SCRIPT_DIR / "src" / "modules" / "bootstrap_platformio.py",
-        SCRIPT_DIR / "src" / "modules" / "bootstrap_seed.py",
-        SCRIPT_DIR / "src" / "modules" / "bootstrap_updates.py",
-        SCRIPT_DIR / "src" / "modules" / "windows_tool_paths.py",
-        SCRIPT_DIR / "src" / "modules" / "mbed_compat.py",
-        SCRIPT_DIR / "src" / "modules" / "zephyr_compat.py",
-        SCRIPT_DIR / "src" / "modules" / "zephyr_board_aliases.cmake",
-        SCRIPT_DIR / "main" / "core" / "board_catalog.py",
-        SCRIPT_DIR / "main" / "core" / "package_activity.py",
-        SCRIPT_DIR / "main" / "core" / "arduino_backend.py",
-        SCRIPT_DIR / "main" / "core" / "arduino_inputs.py",
-        SCRIPT_DIR / "main" / "core" / "compiled_cache.py",
-        SCRIPT_DIR / "main" / "qt" / "compat_panel.py",
-        SCRIPT_DIR / "main" / "qt" / "package_progress.py",
-        SCRIPT_DIR / "main" / "qt" / "package_coverage.py",
-        SCRIPT_DIR / "main" / "core" / "target_profile.py",
-        SCRIPT_DIR / "direct" / "offline-packages.json",
-        SCRIPT_DIR / "src" / "modules" / "crash_detector.py",
-    )
-    rows = []
-    for path in tracked:
-        try:
-            stat = path.stat()
-            rows.append((str(path.relative_to(SCRIPT_DIR)), stat.st_size, stat.st_mtime_ns))
-        except OSError:
-            rows.append((str(path.relative_to(SCRIPT_DIR)), None, None))
-    return json.dumps(rows, separators=(",", ":"), sort_keys=True)
-
-
-def _startup_compatibility_fingerprint() -> str:
-    """Detect changed compatibility providers without importing them on warm launch."""
-    site = _startup_site_packages_dir()
-    rows = []
-    for name in _STARTUP_REQUIRED_PACKAGE_FILES:
-        try:
-            stat = (site / name).stat() if site is not None else None
-            rows.append((name, stat.st_size, stat.st_mtime_ns) if stat else (name, None, None))
-        except OSError:
-            rows.append((name, None, None))
-    return json.dumps(rows, separators=(",", ":"))
 
 
 def _startup_installation_identity() -> str:
@@ -9934,26 +9799,11 @@ def _startup_installation_identity() -> str:
         return str(SCRIPT_DIR).casefold()
 
 
-def _startup_python_identity() -> str:
-    """Name the interpreter this launch started in, whatever Setup points children at.
-
-    Setup switches ``sys.executable`` to env/Scripts/python.exe, while the next launch
-    starts in src/_python again. Recording the switched path made every snapshot stale,
-    so every Windows start ran the whole Bootstrap and repeated its prompts.
-    """
-    path = Path(_ORIGINAL_PYTHON_EXECUTABLE)
-    if path.name.lower() == "pythonw.exe":
-        path = path.with_name("python.exe")
-    return str(path).casefold()
-
-
 def _startup_site_packages_dir() -> Path | None:
     """Resolve the current runtime or venv site-packages directory without importing it."""
     current = Path(sys.executable).resolve()
 
-    # Match _spawn_main_gui's preferred runtime. A healthy private Python may
-    # launch the installed venv; validating the unused site's packages would
-    # incorrectly force setup on every launch after a move or repair.
+    # Match the runtime _spawn_main_gui prefers for the next workspace.
     venv_dir = SCRIPT_DIR / "env"
     venv_site = venv_dir / "Lib" / "site-packages"
     if sys.platform == "win32" and venv_site.is_dir() and any(
@@ -10016,82 +9866,6 @@ def _startup_required_paths() -> list[Path]:
     return paths
 
 
-def _read_startup_health_snapshot() -> dict | None:
-    """Return a valid cached health snapshot, or ``None`` for repair mode."""
-    try:
-        if _startup_site_packages_dir() is None:
-            return None
-        data = json.loads(STARTUP_HEALTH_FILE.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return None
-        if int(data.get("schema", 0)) != STARTUP_HEALTH_SCHEMA:
-            return None
-        if data.get("installation_root") != _startup_installation_identity():
-            return None
-        if data.get("python_executable") != _startup_python_identity():
-            return None
-        if data.get("app_fingerprint") != _startup_app_fingerprint():
-            return None
-        if data.get("compatibility_fingerprint") != _startup_compatibility_fingerprint():
-            return None
-        current_python_version = ".".join(str(x) for x in sys.version_info[:3])
-        if data.get("python_version") != current_python_version:
-            return None
-        if not bool(data.get("critical_ready")):
-            return None
-        if not all(path.exists() for path in _startup_required_paths()):
-            return None
-        core_dir = str(data.get("platformio_core_dir") or "").strip()
-        if core_dir and not Path(core_dir).exists():
-            return None
-        from src.modules.offline_mode import offline_enabled, startup_ready
-        if data.get("offline_enabled", False) != offline_enabled():
-            return None
-        if not core_dir or not startup_ready(core_dir):
-            return None
-        return data
-    except (OSError, ValueError, TypeError):
-        return None
-
-
-def _write_startup_health_snapshot() -> bool:
-    """Persist the successful setup result atomically for future warm launches."""
-    temporary: Path | None = None
-    try:
-        from src.modules.offline_mode import offline_enabled
-        if _startup_site_packages_dir() is None:
-            return False
-        STARTUP_HEALTH_FILE.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "schema": STARTUP_HEALTH_SCHEMA,
-            "installation_root": _startup_installation_identity(),
-            "python_executable": _startup_python_identity(),
-            "app_fingerprint": _startup_app_fingerprint(),
-            "compatibility_fingerprint": _startup_compatibility_fingerprint(),
-            "python_version": ".".join(str(x) for x in sys.version_info[:3]),
-            "python_executable_name": Path(sys.executable).name,
-            "critical_ready": all(path.exists() for path in _startup_required_paths()),
-            "platformio_core_dir": os.environ.get("PLATFORMIO_CORE_DIR", ""),
-            "offline_enabled": offline_enabled(),
-            "verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        if not payload["critical_ready"]:
-            return False
-        temporary = STARTUP_HEALTH_FILE.with_name(
-            f"{STARTUP_HEALTH_FILE.name}.tmp-{os.getpid()}"
-        )
-        temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        os.replace(temporary, STARTUP_HEALTH_FILE)
-        return True
-    except OSError:
-        if temporary is not None:
-            try:
-                temporary.unlink(missing_ok=True)
-            except Exception:
-                pass
-        return False
-
-
 def _explicit_setup_requested() -> bool:
     """Return true when the caller intentionally requested repair/setup."""
     requested = {"--repair", "--setup", "--force-setup", "--force-repair", "--reinstall", "--plan", "--board-source"}
@@ -10100,24 +9874,32 @@ def _explicit_setup_requested() -> bool:
     return (SCRIPT_DIR / ".force_rebuild").exists()
 
 
-def _available_application_update():
-    """Check the canonical GitHub source branch before a normal launch.
+def _available_application_update(report=None):
+    """Check the canonical GitHub source branch and optionally report the outcome.
 
     This is independent from component/package update checks below.  The
     request has a short finite timeout so an offline launch remains responsive;
     an available revision is staged only after this function returns it.
     """
+    def notify(message):
+        if report is not None:
+            report(message)
+
     if {"--resume-application-update", "--resume-setup-window"} & set(sys.argv):
+        message = "Application update check skipped while resuming Bootstrap."
+        _record_bootstrap_log("UPDATE", message)
+        notify(message)
         return None
     try:
         from src.modules import app_update
         config = load_bootstrap_config()
         if not app_update.automatic_updates_enabled(config):
-            _record_bootstrap_log("UPDATE", "Automatic application updates are disabled by policy.")
+            message = "Automatic application updates are disabled by policy."
+            _record_bootstrap_log("UPDATE", message)
+            notify(message)
             return None
         outcome = []
-        # The request timeout does not cover name resolution, which can block for
-        # many seconds on poor Wi-Fi while no window is visible yet.
+        # Name resolution can outlast the request timeout.
         checker = threading.Thread(
             target=lambda: outcome.append(app_update.check_for_update(
                 SCRIPT_DIR, config=config, timeout=app_update.STARTUP_CHECK_TIMEOUT_SECONDS)),
@@ -10125,28 +9907,36 @@ def _available_application_update():
         checker.start()
         checker.join(app_update.STARTUP_CHECK_BUDGET_SECONDS)
         if not outcome:
-            _record_bootstrap_log("UPDATE", "Application update check exceeded its startup budget; continuing.")
+            message = "Application update check exceeded its startup budget; continuing."
+            _record_bootstrap_log("UPDATE", message)
+            notify(message)
             return None
         checked = outcome[0]
         if checked.status == "available":
-            _record_bootstrap_log(
-                "UPDATE",
-                f"GitHub source update available: {checked.candidate.branch}@{checked.candidate.commit[:12]}",
-            )
+            message = f"GitHub source update available: {checked.candidate.branch}@{checked.candidate.commit[:12]}"
+            _record_bootstrap_log("UPDATE", message)
+            notify(message)
             return checked.candidate
         if checked.status == "current" and checked.candidate is not None:
-            _record_bootstrap_log(
-                "UPDATE",
-                f"GitHub source is current at {checked.candidate.branch}@{checked.candidate.commit[:12]}.",
-            )
+            message = f"GitHub source is current at {checked.candidate.branch}@{checked.candidate.commit[:12]}."
+            _record_bootstrap_log("UPDATE", message)
+            notify(message)
         if checked.status == "unidentified":
-            _record_bootstrap_log("UPDATE", f"Application update check left this copy alone: {checked.detail}")
+            message = f"Application update check left this copy alone: {checked.detail}"
+            _record_bootstrap_log("UPDATE", message)
+            notify(message)
         if checked.status == "unavailable":
-            _record_bootstrap_log("UPDATE", f"Application update check unavailable: {checked.detail}")
+            message = f"Application update check unavailable: {checked.detail}"
+            _record_bootstrap_log("UPDATE", message)
+            notify(message)
         elif checked.status == "skipped":
-            _record_bootstrap_log("UPDATE", f"Application update check skipped: {checked.detail}")
+            message = f"Application update check skipped: {checked.detail}"
+            _record_bootstrap_log("UPDATE", message)
+            notify(message)
     except Exception as exc:
-        _record_bootstrap_log("UPDATE", f"Application update check failed safely: {exc}")
+        message = f"Application update check failed safely: {exc}"
+        _record_bootstrap_log("UPDATE", message)
+        notify(message)
     return None
 
 
@@ -10223,12 +10013,6 @@ def _restart_after_application_update(flag: str = "--resume-application-update",
     """
     retained = [str(arg) for arg in sys.argv[1:]
                 if arg not in ("--resume-application-update", "--resume-setup-window")]
-    try:
-        # A source update can alter dependencies outside the inexpensive
-        # warm-launch fingerprint, so the restarted Bootstrap must recheck.
-        STARTUP_HEALTH_FILE.unlink(missing_ok=True)
-    except OSError as exc:
-        _record_bootstrap_log("UPDATE", f"Could not clear warm-launch health after source update: {exc}")
     # Setup may have switched sys.executable to the env's console python.exe.
     command = [_ORIGINAL_PYTHON_EXECUTABLE, "-B", str(SCRIPT_DIR / "src" / "modules" / "bootstrap.py"),
                flag, *retained]
@@ -10426,77 +10210,31 @@ def _startup_webview2_ready() -> bool:
     return False
 
 
-def _try_fast_normal_launch(gui: BootstrapGUI) -> bool:
-    """Open a verified installation from this start's window; False sends the start through setup."""
-    if _explicit_setup_requested() or _read_startup_health_snapshot() is None:
-        return False
-    try:
-        from crash_detector import detect_previous_crash
-        if detect_previous_crash().get("crashed") or not _startup_webview2_ready():
-            return False
-        from src.modules.bootstrap_micropython import offer_pending
-        install_requested = "--install-esp-idf" in sys.argv
-        if offer_pending(sys.argv, install_requested=install_requested):
-            if gui._app is None:
-                # Never a console for optional setup: the full pipeline repairs
-                # the window's Qt first, then installs ESP-IDF in that window.
-                _record_bootstrap_log("RECOVERY", "ESP-IDF setup needs the Bootstrap window; repairing its Qt runtime first.")
-                return False
-            gui.TOTAL_STEPS = 1
-            gui.set_status("Preparing ESP-IDF setup…")
-            try:
-                ready = gui.offer_micropython(install_requested=install_requested)
-            except Exception as exc:
-                _record_bootstrap_exception(f"ESP-IDF setup stopped: {exc}")
-                ready = False
-            if install_requested:
-                sys.argv.remove("--install-esp-idf")
-            if not ready:
-                gui.set_status("Opening MCU Flasher; MicroPython stays unavailable until ESP-IDF is installed.")
-                time.sleep(6.0)  # The failure stays readable; the workspace opens either way.
-        gui.set_status("Opening MCU Flasher…")
-        proc, _log = _spawn_main_gui()
-        if proc is None:
-            return False
-        try:
-            exit_code = proc.wait(timeout=1.0)
-        except subprocess.TimeoutExpired:
-            return True
-        if exit_code == 0:
-            return True  # A user may close the picker immediately.
-        STARTUP_HEALTH_FILE.unlink(missing_ok=True)
-        _record_bootstrap_log("RECOVERY", f"Warm launch exited with code {exit_code}; running dependency repair.")
-    except Exception as exc:
-        _record_bootstrap_log("WARN", f"Warm launch unavailable: {exc}")
-    return False
-
-
 def _run_start_in_thread(gui: BootstrapGUI, check_update: bool, update_settled: threading.Event):
-    """Every start runs in Bootstrap's window: the GitHub update, the health checks, then
-    the workspace, or full setup in the same window when the checks find something to repair."""
+    """Check for an application update, then run and log every installation check before opening the workspace."""
     try:
         try:
             if check_update:
-                gui.set_status("Checking for updates…")
-                candidate = _available_application_update()
+                gui.root.after(0, lambda: gui.log_section("Checking for Application Updates"))
+                candidate = _available_application_update(
+                    report=lambda text: gui.root.after(0, lambda: gui.log_status(text))
+                )
                 if candidate is not None and _install_application_update(candidate, gui):
                     gui.restart_after_update = True
                     gui.root.after(0, gui.close_after_delay, 0.25)
                     return
         finally:
             update_settled.set()
-        if not _explicit_setup_requested():
-            gui.set_status("Checking the installation…")
-            if _try_fast_normal_launch(gui):
-                _record_bootstrap_log("FINISH", "Main GUI opened after Bootstrap's startup checks.")
-                gui.root.after(0, gui.close)
-                return
     except Exception as exc:
         _record_bootstrap_exception(f"Startup checks stopped; running setup: {exc}")
     if gui._closed:
         return
-    # The update and ESP-IDF stages drew their own one-step bar.
-    gui.TOTAL_STEPS, gui._step_index = BootstrapGUI.TOTAL_STEPS, 0
+
+    def reset_setup_progress():
+        gui.TOTAL_STEPS, gui._step_index = BootstrapGUI.TOTAL_STEPS, 0
+
+    # Reset after the queued update heading, which advances the step counter.
+    gui.root.after(0, reset_setup_progress)
     _record_bootstrap_log("START", "Executing Bootstrap verification pipeline.")
     # Clean up the narrow class of orphaned update probes produced by older
     # releases before checking the normal GUI instance. This is best-effort
@@ -11223,9 +10961,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
 
         gui.root.after(0, _log_worker_start)
 
-        # PlatformIO setup is a repair/install concern, not an import-time
-        # concern.  Keep directory/junction/configuration work on this worker
-        # so a normal launch can skip it entirely.
+        # Keep PlatformIO configuration under the shared tool-store lease.
         from src.modules.package_jobs import package_core_directory
         with _bootstrap_tool_store_lease(gui, package_core_directory()):
             _configure_platformio_environment(SCRIPT_DIR)
@@ -11702,11 +11438,6 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 return
             gui.log_ok("All dependencies ready!")
 
-            # The next launch can now use the local fast path.  A failed write
-            # is non-fatal; the existing bootstrap flow remains the fallback.
-            if _write_startup_health_snapshot():
-                gui.log_ok("Warm-launch health snapshot saved.")
-
             # Clear crash state now that bootstrap has verified / healed the environment
             try:
                 from crash_detector import clear_crash_state
@@ -11838,7 +11569,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
 # run from a dev shortcut, etc.) instead of only ever being safe when
 # invoked through launcher.py. Sharing the one lock file means either entry
 # point blocks the other.
-_BOOTSTRAP_LOCK_FILE = STARTUP_HEALTH_FILE.parent / "launcher.lock"
+_BOOTSTRAP_LOCK_FILE = _user_startup_state_dir() / "launcher.lock"
 
 
 def _bootstrap_process_is_alive(pid: int) -> bool:
@@ -12080,7 +11811,6 @@ def _try_running_instance_launch() -> bool:
             return True
         if exit_code == 0:
             return True
-        STARTUP_HEALTH_FILE.unlink(missing_ok=True)
         _record_bootstrap_log("RECOVERY", f"Additional workspace exited early ({exit_code}); verification required.")
         return False
     except Exception as exc:
@@ -12187,10 +11917,9 @@ def main():
         _record_bootstrap_log("FINISH", "Existing main GUI detected; spawning new window directly.")
         return
 
-    # Every start shows Bootstrap's window (user, 2026-12-02). It checks GitHub for
-    # an application update, then the installation's health, and opens the
-    # workspace; full setup runs in the same window only when something needs
-    # repair. An installed update restarts Bootstrap once on the new source.
+    # Every standalone start shows Bootstrap's window. It checks for an application
+    # update, then runs and logs every installation check before opening the workspace.
+    # An installed update restarts Bootstrap once on the new source.
     for attempt in range(2):
         gui = BootstrapGUI()
         _gui = gui

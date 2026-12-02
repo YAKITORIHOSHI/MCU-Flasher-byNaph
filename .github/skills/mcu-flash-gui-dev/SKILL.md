@@ -30,8 +30,8 @@ independent of sketch projects and project Clean. Verify with owned fixtures.
 Bootstrap source refreshes check the canonical GitHub `main` branch before a
 standalone Windows or native Ubuntu launch, stage and verify a shallow
 exact-commit clone under per-user state, preserve local user/runtime/installer
-data and defer while a workspace is active. Windows invalidates warm-launch
-health before restart; Ubuntu re-execs its launcher with a one-shot resume
+data and defer while a workspace is active. Windows restarts Bootstrap after
+an update, and every start runs and logs the full installation checks; Ubuntu re-execs its launcher with a one-shot resume
 marker. Git working copies are skipped; an immutable GitHub archive is only the
 fallback when Git is unavailable. Use `direct/verify_app_update.py` and
 `direct/verify_ubuntu_launcher.py` for isolated updater coverage.

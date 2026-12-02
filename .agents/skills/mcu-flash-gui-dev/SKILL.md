@@ -103,8 +103,8 @@ fixtures never touch a real one. Verify `verify_ai_revert.py`.
 (WebView2, Arduino CLI, Node.js LTS, private Python) and the bundled installers
 otherwise; the USB drivers are not in winget. Arduino CLI and Node.js unpack for the
 user from checked archives, so neither asks for permission. `PromptLedger` asks once
-per component and installer; setup or repair asks again on purpose. A normal start
-elevates nothing: the warm-launch snapshot compares the Python that will run the app.
+per component and installer; setup or repair asks again on purpose. Every start
+runs the full checks, and a normal one repeats no settled question.
 Verify `verify_windows_components.py`, `verify_bootstrap_updates.py`.
 
 **Lite.** `LITE-MODE/AGENTS.md` owns its rules: the window reopens as it was left
@@ -1718,7 +1718,7 @@ setup, downloader and editor fixtures. Windows Qt ranges and native Ubuntu at
   LFS installer payloads. Preserve settings, sketches, caches, runtimes,
   installers, catalog data, user instructions and active launchers; never touch
   a Git working copy. Defer refresh while a workspace is active. Windows
-  invalidates warm-launch health, retains its update worker until it stops and
+  retains its update worker until it stops and
   restarts through a child process, because Windows' exec family does not quote
   arguments and a folder with a space would break it. The updating process still
   holds `launcher.lock`, so the child (`--resume-application-update`) adopts it
@@ -2083,8 +2083,7 @@ local manifest discovery and reject stale framework choices. Unknown versions,
 custom board roots or supplied aliases retain normal preparation checks.
 Apply the same exact-version/source/manifest guards to the absent Olimex
 STM32-H103 Mbed target in framework-mbed 6.61700.231105. Retain its other
-frameworks and never substitute another board with the same MCU. Startup health
-tracks the compatibility modules, migration file and availability validators.
+frameworks and never substitute another board with the same MCU.
 
 The application compiles, flashes and monitors exact PlatformIO targets through declared frameworks. ESP32, ESP8266 and AVR retain optimized Windows paths; additional resolved targets use native PlatformIO upload. New hardware needs compatible definitions and packages; do not promise arbitrary future boards. Native **PySide6** panels in `main/qt/` connect to `MCUWebBackendAPI` in `main/web_bridge.py`; `mcu_flash_gui.py` forwards startup.
 
@@ -2137,7 +2136,7 @@ The application compiles, flashes and monitors exact PlatformIO targets through 
    **Startup readiness contract**
    - Construct the main workspace only after project selection. Do not prewarm hidden WebEngine views while the picker is open. Show the window before scheduling idempotent service startup; the editor loader handles its own readiness.
    - Keep hardware enumeration, root-source scans, parsing and metadata reconciliation off the GUI thread. Use cached ports in controls and populate them through the monitor worker. Defer catalog discovery until initial painting settles; never scan USB package trees at module import.
-   - Every Windows start opens Bootstrap's window (the user's rule): the GitHub update check, an update install and the health checks run in it, then the workspace opens, or full setup continues in the same window. Windows warm launch uses a per-user health snapshot validated against installation path, interpreter/version, startup source fingerprints and required runtime paths. Missing/stale health, explicit repair and recorded crashes use setup. Check immediate child failure before accepting the fast path; never replay hardware writes or CLI commands.
+   - Every Windows start opens Bootstrap's window (the user's rule): it logs the GitHub update check and any update install, then runs and logs every installation check before the workspace opens. There is no warm-launch shortcut. Only a start while a workspace runs skips the checks: `_try_running_instance_launch` opens another workspace when the required paths exist and falls back to the checks if that child exits at once. Never replay hardware writes or CLI commands.
    - Slow storage is independent of CPU speed. `main/core/storage_resources.py` queues read-only host volume/sysfs hints in one bounded worker with TTL caches; default callers never wait. Build/Bootstrap workers may wait at most 350 ms total and must pass the current project/tool-store paths. Known HDD/USB-removable paths cap jobs at two, network paths at one; unknown storage retains the CPU/RAM policy. Do not benchmark-write, relocate user data, or run WMI/shell probes during UI construction. Verify with `direct/verify_storage_resources.py` and `direct/verify_storage_io.py` using isolated fixtures.
    - Startup of an already-attached MCU is passive: never set manual reset pending or pulse DTR/RTS on initial connection. Reset only from explicit reset controls or the upload flow.
 

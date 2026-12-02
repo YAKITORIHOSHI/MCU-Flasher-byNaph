@@ -532,8 +532,6 @@ class BootstrapRestartChecks(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.fixture, True)
         self.root = self.fixture / "Install Folder With Spaces"
         (self.root / "src" / "modules").mkdir(parents=True)
-        self.health = self.fixture / "health.json"
-        self.health.write_text("{}", encoding="utf-8")
         self.received = self.fixture / "received.json"
         self.log = []
 
@@ -556,7 +554,7 @@ class BootstrapRestartChecks(unittest.TestCase):
         (self.root / "src" / "modules" / "bootstrap.py").write_text(child_source, encoding="utf-8")
         self.lock = self.fixture / "launcher.lock"
         self.lock.write_text(str(os.getpid()), encoding="utf-8")
-        namespace = {"STARTUP_HEALTH_FILE": self.health, "SCRIPT_DIR": self.root, "sys": SimpleNamespace(
+        namespace = {"SCRIPT_DIR": self.root, "sys": SimpleNamespace(
             # Setup may switch sys.executable to env's console python.exe; the restart must not use it.
             argv=argv, executable="setup-switched-console-python.exe", exit=sys.exit), "subprocess": subprocess, "os": os,
             "_BOOTSTRAP_LOCK_FILE": self.lock, "_ORIGINAL_PYTHON_EXECUTABLE": sys.executable,
@@ -639,7 +637,6 @@ class BootstrapRestartChecks(unittest.TestCase):
         arguments = json.loads(self.received.read_text(encoding="utf-8"))
         self.assertEqual(Path(arguments[0]), self.root / "src" / "modules" / "bootstrap.py")
         self.assertEqual(arguments[1:], ["--resume-application-update", "--hidden", "--project", "C:\\My Sketch"])
-        self.assertFalse(self.health.exists(), "the restarted Bootstrap must recheck readiness")
 
     def test_failed_child_returns_so_the_installed_application_still_opens(self):
         self._restart("raise SystemExit(3)\n", ["launcher.py"])()
@@ -1036,19 +1033,18 @@ class IncrementalSourceChecks(unittest.TestCase):
         self.assertEqual(list((cache.parent / "staging").iterdir()), [])
 
 class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
-    def test_bootstrap_checks_before_fast_launch_and_invalidates_warm_health_after_refresh(self):
+    def test_bootstrap_checks_for_updates_before_installation_checks(self):
         source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
         tree = ast.parse(source)
         start = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_run_start_in_thread")
         start_source = ast.get_source_segment(source, start) or ""
-        self.assertLess(start_source.index("_available_application_update()"), start_source.index("_try_fast_normal_launch(gui)"))
+        self.assertLess(start_source.index("_available_application_update("), start_source.index("_run_setup_in_thread(gui)"))
         main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
         # A closed window never ends the process while source files are being replaced.
         self.assertIn("update_settled.wait()", ast.get_source_segment(source, main) or "")
         restart = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                        and node.name == "_restart_after_application_update")
         restart_source = ast.get_source_segment(source, restart) or ""
-        self.assertIn("STARTUP_HEALTH_FILE.unlink", restart_source)
         self.assertIn("except OSError", restart_source)
         # The Windows exec family does not quote, so it breaks on folders with spaces.
         self.assertNotIn("os.exec", restart_source)
@@ -1063,47 +1059,80 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
         from src.modules import bootstrap
 
         class Window:
-            TOTAL_STEPS = 1
+            TOTAL_STEPS = 9
+            restart_after_update = False
+            restart_for_window = False
+            _offline_setup_done = None
 
             def __init__(self):
                 self._closed = False
-                self._app = object()
-                self._step_index = 3
+                self.TOTAL_STEPS = 1
+                self._step_index = 0
                 self.calls = []
-                self.root = SimpleNamespace(after=lambda _delay, callback, *arguments: callback(*arguments))
+                self.queued = []
+                self.root = SimpleNamespace(after=lambda _delay, callback, *args: self.queued.append((callback, args)))
+                windows.append(self)
+
+            def mainloop_until_done(self):
+                self.calls_before_dispatch = self.calls.copy()
+                for callback, args in self.queued:
+                    callback(*args)
+
+            def log_section(self, title):
+                self._step_index += 1
+                self.calls.append(("log_section", title))
 
             def __getattr__(self, name):
                 return lambda *arguments: self.calls.append((name, *arguments))
 
-        candidate = SimpleNamespace(branch="main", commit="a" * 40)
-        for update, healthy, outcome in ((True, True, "restart"), (False, True, "workspace"), (False, False, "setup")):
-            window, settled = Window(), threading.Event()
-            with self.subTest(outcome), \
-                    patch.object(bootstrap, "_available_application_update", return_value=candidate if update else None), \
-                    patch.object(bootstrap, "_install_application_update", return_value=True) as install, \
-                    patch.object(bootstrap, "_explicit_setup_requested", return_value=False), \
-                    patch.object(bootstrap, "_try_fast_normal_launch", return_value=healthy) as launch, \
+        def thread(target, args=(), **_options):
+            return SimpleNamespace(start=lambda: target(*args), join=lambda _timeout: None)
+
+        windows_sys = SimpleNamespace(platform="win32", argv=["bootstrap.py"], executable=sys.executable, exit=sys.exit)
+        threads = SimpleNamespace(Thread=thread, Event=threading.Event)
+        candidate = app_update.SourceCandidate("a" * 40, "main")
+        current = f"GitHub source is current at main@{candidate.commit[:12]}."
+        available = f"GitHub source update available: main@{candidate.commit[:12]}"
+        for status, installed, message in (("current", False, current), ("available", False, available),
+                                           ("available", True, available)):
+            windows = []
+            with self.subTest(status=status, installed=installed), \
+                    patch.object(bootstrap, "BootstrapGUI", Window), \
+                    patch.object(bootstrap, "_gui", None), \
+                    patch.object(bootstrap, "sys", windows_sys), \
+                    patch.object(bootstrap, "threading", threads), \
+                    patch.object(bootstrap, "_verify_storage_drive_type"), \
+                    patch.object(bootstrap, "_try_running_instance_launch", return_value=False), \
+                    patch.object(bootstrap, "load_bootstrap_config", return_value={}), \
+                    patch.object(app_update, "automatic_updates_enabled", return_value=True), \
+                    patch.object(app_update, "check_for_update", return_value=app_update.UpdateCheck(status, candidate)), \
+                    patch.object(bootstrap, "_install_application_update", return_value=installed) as install, \
+                    patch.object(bootstrap, "_restart_after_application_update", side_effect=SystemExit(0)) as restart, \
                     patch.object(bootstrap, "_recover_stale_update_processes", return_value=0), \
-                    patch.object(bootstrap, "_record_bootstrap_log"), \
+                    patch.object(bootstrap, "_record_bootstrap_log") as record, \
                     patch.object(bootstrap, "_run_setup_in_thread") as setup:
-                bootstrap._run_start_in_thread(window, True, settled)
-            self.assertTrue(settled.is_set())
-            self.assertIn(("set_status", "Checking for updates…"), window.calls)
-            self.assertEqual(vars(window).get("restart_after_update"), True if outcome == "restart" else None)
-            if outcome == "restart":
-                install.assert_called_once_with(candidate, window)
-                self.assertIn(("close_after_delay", 0.25), window.calls)
-                launch.assert_not_called()
-            else:
-                install.assert_not_called()
-                launch.assert_called_once_with(window)
-            self.assertEqual(("close",) in window.calls, outcome == "workspace")
-            if outcome == "setup":
-                # Full setup continues in this window with its own step count.
-                setup.assert_called_once_with(window)
-                self.assertEqual((window.TOTAL_STEPS, window._step_index), (bootstrap.BootstrapGUI.TOTAL_STEPS, 0))
-            else:
-                setup.assert_not_called()
+                with self.assertRaises(SystemExit) as finished:
+                    bootstrap.main()
+                self.assertEqual(finished.exception.code, 0)
+                self.assertEqual(len(windows), 1)
+                window = windows[0]
+                self.assertEqual(window.calls_before_dispatch, [])
+                self.assertEqual(window.calls[:2], [
+                    ("log_section", "Checking for Application Updates"), ("log_status", message),
+                ])
+                record.assert_any_call("UPDATE", message)
+                if status == "available":
+                    install.assert_called_once_with(candidate, window)
+                else:
+                    install.assert_not_called()
+                if installed:
+                    restart.assert_called_once_with()
+                    self.assertEqual(window.calls[2:], [("close_after_delay", 0.25)])
+                    setup.assert_not_called()
+                else:
+                    restart.assert_not_called()
+                    setup.assert_called_once_with(window)
+                    self.assertEqual((window.TOTAL_STEPS, window._step_index), (Window.TOTAL_STEPS, 0))
 
     def test_bootstrap_window_shows_a_live_row_that_clears_before_the_next_message(self):
         import threading
@@ -1212,28 +1241,21 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
                 bootstrap.BootstrapGUI(text_fallback=False)
         console.assert_not_called()
 
-    def test_esp_idf_request_without_qt_repairs_before_any_window(self):
-        from types import ModuleType
-        from src.modules import bootstrap, bootstrap_micropython
+    def test_esp_idf_request_without_qt_reaches_the_setup_worker(self):
+        import threading
+        from src.modules import bootstrap
 
-        crash = ModuleType("crash_detector")
-        crash.detect_previous_crash = lambda: {}
-        with patch.object(bootstrap, "_explicit_setup_requested", return_value=False), \
-                patch.object(bootstrap, "_read_startup_health_snapshot", return_value={}), \
-                patch.dict(sys.modules, {"crash_detector": crash}), \
-                patch.object(bootstrap, "_startup_webview2_ready", return_value=True), \
-                patch.object(bootstrap_micropython, "offer_pending", return_value=True), \
-                patch.object(bootstrap, "BootstrapGUI") as window, \
+        root = SimpleNamespace(after=lambda _delay, callback: callback())
+        window = SimpleNamespace(root=root, _app=None, _closed=False)
+        with patch.object(bootstrap, "_run_setup_in_thread") as setup, \
+                patch.object(bootstrap, "_recover_stale_update_processes", return_value=0), \
                 patch.object(bootstrap, "_spawn_main_gui") as workspace, \
-                patch.object(bootstrap, "_record_bootstrap_log") as record, \
+                patch.object(bootstrap, "_record_bootstrap_log"), \
                 patch.object(sys, "argv", ["bootstrap.py", "--install-esp-idf"]):
-            # The start window is windowless until setup restores Qt.
-            self.assertFalse(bootstrap._try_fast_normal_launch(SimpleNamespace(_app=None)))
-            # The full pipeline keeps the request and installs after Qt is repaired.
+            bootstrap._run_start_in_thread(window, False, threading.Event())
             self.assertIn("--install-esp-idf", sys.argv)
-        window.assert_not_called()
+        setup.assert_called_once_with(window)
         workspace.assert_not_called()
-        self.assertEqual(record.call_args.args[0], "RECOVERY")
 
 
 if __name__ == "__main__":

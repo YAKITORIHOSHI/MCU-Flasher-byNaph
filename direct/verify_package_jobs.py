@@ -413,7 +413,6 @@ class PackageJobChecks(unittest.TestCase):
                          check_cp210x_driver=Mock(return_value=True), check_opencode_cli=Mock(return_value=True),
                          _existing_opencode_installation=Mock(return_value='C:/fixture/opencode.cmd'),
                          ensure_opencode_cli=Mock(return_value=True), run_update_checks=Mock(),
-                         _write_startup_health_snapshot=Mock(return_value=False),
                          _cleanup_platformio_prebuilt_archive=Mock(return_value=True),
                          _cleanup_release_packages=Mock(return_value=True))
         calls = []

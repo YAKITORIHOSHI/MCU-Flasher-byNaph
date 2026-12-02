@@ -2,7 +2,7 @@
 """Hardware-free performance regressions with isolated fixtures and real Qt.
 
 Checks bounded streaming memory, latest-edit parsing, background service startup
-and warm-launch fallback without running installers or writing live metadata.
+and additional workspace readiness without running installers or writing live metadata.
 """
 from __future__ import annotations
 
@@ -962,7 +962,7 @@ class PerformanceChecks(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         api.emit.assert_called_once_with("skip_compile:availability", True)
 
-    def test_windows_warm_launch_requires_the_arduino_cli(self):
+    def test_windows_additional_workspace_requires_the_arduino_cli(self):
         tree = ast.parse((ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig"))
         node = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_startup_required_paths")
         with tempfile.TemporaryDirectory() as directory:
@@ -973,124 +973,9 @@ class PerformanceChecks(unittest.TestCase):
                      "find_arduino_cli": lambda: None}
             exec(compile(ast.Module(body=[node], type_ignores=[]), "<required paths>", "exec"), scope)
             self.assertIn(cache, scope["_startup_required_paths"]())
-            self.assertFalse(cache.exists(), "A missing CLI must fail the warm-launch check")
+            self.assertFalse(cache.exists(), "A missing CLI must fail the additional workspace readiness check")
             scope["find_arduino_cli"] = lambda: "C:/Tools/arduino-cli.exe"
             self.assertIn(Path("C:/Tools/arduino-cli.exe"), scope["_startup_required_paths"]())
-
-    def test_warm_launch_health_and_failed_child_fallback(self):
-        # Load only the pure health helpers: never execute bootstrap/setup.
-        names = {"_startup_app_fingerprint", "_startup_compatibility_fingerprint", "_startup_installation_identity", "_startup_python_identity", "_startup_required_paths", "_read_startup_health_snapshot", "_write_startup_health_snapshot", "_explicit_setup_requested", "_startup_webview2_ready", "_try_fast_normal_launch"}
-        tree = ast.parse((ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig"))
-        helpers = ast.Module(body=[node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names], type_ignores=[])
-        scratch = ROOT / "temp/scratch"
-        scratch.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=scratch) as directory:
-            fixture = Path(directory)
-            site = fixture / "site"
-            site.mkdir()
-            gui = fixture / "mcu_flash_gui.py"
-            gui.write_text("# fixture", encoding="utf-8")
-            dep = site / "serial"
-            dep.mkdir()
-            qt = site / "PySide6"
-            qt.mkdir()
-            for name in ("QtCore.pyd", "QtGui.pyd", "QtWidgets.pyd", "QtSvg.pyd", "QtNetwork.pyd", "QtWebChannel.pyd",
-                         "QtWebEngineCore.pyd", "QtWebEngineWidgets.pyd", "QtWebEngineProcess.exe",
-                         "plugins/platforms/qwindows.dll"):
-                (qt / name).parent.mkdir(parents=True, exist_ok=True)
-                (qt / name).write_text("fixture presence only", encoding="utf-8")
-            (site / "winpty").mkdir()
-            from src.modules.mbed_compat import REQUIRED_FILES
-            for name in REQUIRED_FILES:
-                provider = site / name
-                provider.parent.mkdir(parents=True, exist_ok=True)
-                provider.write_text("isolated compatibility presence fixture", encoding="utf-8")
-            for name in ("src/editor/index.html", "src/editor/bundle.js", "src/editor/qwebchannel.js", "src/editor/project_files.js", "src/editor/editor_pairing.js", "src/editor/editor_saves.js", "src/editor/source_navigation.js", "src/modules/source_navigation.py", "src/modules/sample_symbols.py", "src/editor/terminal.html", "src/assets/xterm/xterm.js", "src/assets/xterm/xterm.css"):
-                asset = fixture / name
-                asset.parent.mkdir(parents=True, exist_ok=True)
-                asset.write_text("offline asset fixture", encoding="utf-8")
-            from src.modules.sketch_tool_assets import ASSET_FILES
-            for name in ASSET_FILES:
-                asset = fixture / name
-                asset.parent.mkdir(parents=True, exist_ok=True)
-                asset.write_text("sketch tool asset fixture", encoding="utf-8")
-            adapter = fixture / "src/modules/mbed_compat.py"
-            adapter.parent.mkdir(parents=True, exist_ok=True)
-            adapter.write_text("# isolated compatibility selector fixture", encoding="utf-8")
-            for name in ("zephyr_compat.py", "zephyr_board_aliases.cmake"):
-                (adapter.parent / name).write_text("# isolated Zephyr compatibility fixture", encoding="utf-8")
-            scope = {"Path": Path, "sys": sys, "os": os, "time": time, "json": json, "subprocess": subprocess,
-                     "_ORIGINAL_PYTHON_EXECUTABLE": str(fixture / "src/_python/pythonw.exe"),
-                     "SCRIPT_DIR": fixture, "GUI_SCRIPT": gui, "STARTUP_HEALTH_FILE": fixture / "health.json",
-                     "STARTUP_HEALTH_SCHEMA": 4, "_STARTUP_REQUIRED_PACKAGE_DIRS": ("serial",),
-                     "_STARTUP_REQUIRED_PACKAGE_FILES": REQUIRED_FILES,
-                     "_startup_site_packages_dir": lambda: site, "_record_bootstrap_log": Mock(),
-                     "check_webview2_runtime": Mock(return_value=True),
-                     # The fixture GUI script stands in for an installed Arduino-CLI on Windows.
-                     "find_arduino_cli": lambda: str(gui), "ARDUINO_CLI_CACHE_FILE": fixture / "arduino_cli_path.txt"}
-            exec(compile(helpers, "<isolated bootstrap helpers>", "exec"), scope)
-            from src.modules import offline_bootstrap
-            import platform as host_platform
-            offline_core = fixture / "native-core"
-            offline_core.mkdir()
-            (offline_core / "fixture.json").write_text("{}")
-            from src.modules.bootstrap_board_coverage import REPORT
-            (offline_core / REPORT).write_text(json.dumps({"schema": 1, "boards": []}))
-            certificate = {"schema": offline_bootstrap.SCHEMA, "plan": offline_bootstrap.plan_hash(offline_bootstrap.load_plan()),
-                           "default_plan": offline_bootstrap.plan_hash(offline_bootstrap.load_plan()),
-                           "host": sys.platform, "architecture": host_platform.machine(), "files": ["fixture.json", REPORT],
-                           "board_coverage": {"schema": 1, "path": REPORT, "total": 0,
-                                              "ready_count": 0, "unavailable_count": 0}}
-            (offline_core / offline_bootstrap.MARKER).write_text(json.dumps(certificate))
-            with patch.object(sys, "argv", ["bootstrap.py"]), \
-                 patch.dict(os.environ, {"PLATFORMIO_CORE_DIR": str(offline_core)}), \
-                 patch("src.modules.offline_mode._configuration", return_value={"shared": {"offline_enabled": True}}), \
-                 patch("src.modules.offline_mode.ROOT", fixture), \
-                 patch.dict(sys.modules, {"crash_detector": SimpleNamespace(detect_previous_crash=lambda: {"crashed": False})}):
-                self.assertIsNone(scope["_read_startup_health_snapshot"]())
-                self.assertTrue(scope["_write_startup_health_snapshot"]())
-                child = Mock()
-                child.wait.side_effect = subprocess.TimeoutExpired("fixture", 1)
-                scope["_spawn_main_gui"] = Mock(return_value=(child, None))
-                self.assertTrue(scope["_try_fast_normal_launch"](Mock()))
-                scope["_spawn_main_gui"].reset_mock()
-                scope["check_webview2_runtime"].return_value = False
-                self.assertFalse(scope["_try_fast_normal_launch"](Mock()))
-                scope["_spawn_main_gui"].assert_not_called()
-                scope["check_webview2_runtime"].return_value = True
-                # Setup points children at env/, then the next start is src/_python
-                # again, windowed or not: the same launch must stay warm.
-                switched = fixture / "env/Scripts/python.exe"
-                switched.parent.mkdir(parents=True)
-                switched.write_bytes(b"fixture")
-                with patch.object(sys, "executable", str(switched)):
-                    self.assertTrue(scope["_write_startup_health_snapshot"]())
-                self.assertIsNotNone(scope["_read_startup_health_snapshot"]())
-                for other, warm in (("src/_python/python.exe", True), ("other/python.exe", False)):
-                    with patch.dict(scope, {"_ORIGINAL_PYTHON_EXECUTABLE": str(fixture / other)}):
-                        self.assertEqual(scope["_read_startup_health_snapshot"]() is not None, warm, other)
-                for arguments in (["--repair"], ["--plan", "custom-plan.json"]):
-                    with patch.object(sys, "argv", ["bootstrap.py", *arguments]):
-                        self.assertFalse(scope["_try_fast_normal_launch"](Mock()))
-                child.wait.side_effect = None
-                child.wait.return_value = 1
-                self.assertFalse(scope["_try_fast_normal_launch"](Mock()))
-                self.assertFalse(scope["STARTUP_HEALTH_FILE"].exists())
-                self.assertTrue(scope["_write_startup_health_snapshot"]())
-                gui.write_text("# changed fixture", encoding="utf-8")
-                self.assertIsNone(scope["_read_startup_health_snapshot"]())
-                self.assertTrue(scope["_write_startup_health_snapshot"]())
-                provider = site / "past/builtins/misc.py"
-                provider.write_text("changed provider fixture", encoding="utf-8")
-                self.assertIsNone(scope["_read_startup_health_snapshot"]())
-                self.assertTrue(scope["_write_startup_health_snapshot"]())
-                provider.unlink()
-                self.assertIsNone(scope["_read_startup_health_snapshot"]())
-                self.assertFalse(scope["_write_startup_health_snapshot"]())
-                provider.write_text("restored provider fixture", encoding="utf-8")
-                self.assertTrue(scope["_write_startup_health_snapshot"]())
-                dep.rmdir()
-                self.assertIsNone(scope["_read_startup_health_snapshot"]())
 
 
 if __name__ == "__main__":
