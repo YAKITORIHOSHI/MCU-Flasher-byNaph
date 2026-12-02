@@ -962,6 +962,21 @@ class PerformanceChecks(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         api.emit.assert_called_once_with("skip_compile:availability", True)
 
+    def test_windows_warm_launch_requires_the_arduino_cli(self):
+        tree = ast.parse((ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig"))
+        node = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_startup_required_paths")
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "arduino_cli_path.txt"
+            scope = {"Path": Path, "sys": SimpleNamespace(platform="win32", executable="python.exe"),
+                     "SCRIPT_DIR": Path(directory), "GUI_SCRIPT": Path(directory) / "mcu_flash_gui.py",
+                     "_startup_site_packages_dir": lambda: None, "ARDUINO_CLI_CACHE_FILE": cache,
+                     "find_arduino_cli": lambda: None}
+            exec(compile(ast.Module(body=[node], type_ignores=[]), "<required paths>", "exec"), scope)
+            self.assertIn(cache, scope["_startup_required_paths"]())
+            self.assertFalse(cache.exists(), "A missing CLI must fail the warm-launch check")
+            scope["find_arduino_cli"] = lambda: "C:/Tools/arduino-cli.exe"
+            self.assertIn(Path("C:/Tools/arduino-cli.exe"), scope["_startup_required_paths"]())
+
     def test_warm_launch_health_and_failed_child_fallback(self):
         # Load only the pure health helpers: never execute bootstrap/setup.
         names = {"_startup_app_fingerprint", "_startup_compatibility_fingerprint", "_startup_installation_identity", "_startup_python_identity", "_startup_required_paths", "_read_startup_health_snapshot", "_write_startup_health_snapshot", "_explicit_setup_requested", "_startup_webview2_ready", "_try_fast_normal_launch"}
@@ -979,7 +994,10 @@ class PerformanceChecks(unittest.TestCase):
             dep.mkdir()
             qt = site / "PySide6"
             qt.mkdir()
-            for name in ("QtCore.pyd", "QtGui.pyd", "QtWidgets.pyd", "QtWebChannel.pyd", "QtWebEngineCore.pyd", "QtWebEngineWidgets.pyd"):
+            for name in ("QtCore.pyd", "QtGui.pyd", "QtWidgets.pyd", "QtSvg.pyd", "QtNetwork.pyd", "QtWebChannel.pyd",
+                         "QtWebEngineCore.pyd", "QtWebEngineWidgets.pyd", "QtWebEngineProcess.exe",
+                         "plugins/platforms/qwindows.dll"):
+                (qt / name).parent.mkdir(parents=True, exist_ok=True)
                 (qt / name).write_text("fixture presence only", encoding="utf-8")
             (site / "winpty").mkdir()
             from src.modules.mbed_compat import REQUIRED_FILES
@@ -1007,7 +1025,9 @@ class PerformanceChecks(unittest.TestCase):
                      "STARTUP_HEALTH_SCHEMA": 4, "_STARTUP_REQUIRED_PACKAGE_DIRS": ("serial",),
                      "_STARTUP_REQUIRED_PACKAGE_FILES": REQUIRED_FILES,
                      "_startup_site_packages_dir": lambda: site, "_record_bootstrap_log": Mock(),
-                     "check_webview2_runtime": Mock(return_value=True)}
+                     "check_webview2_runtime": Mock(return_value=True),
+                     # The fixture GUI script stands in for an installed Arduino-CLI on Windows.
+                     "find_arduino_cli": lambda: str(gui), "ARDUINO_CLI_CACHE_FILE": fixture / "arduino_cli_path.txt"}
             exec(compile(helpers, "<isolated bootstrap helpers>", "exec"), scope)
             from src.modules import offline_bootstrap
             import platform as host_platform

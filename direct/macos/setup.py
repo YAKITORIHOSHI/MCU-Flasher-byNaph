@@ -32,7 +32,7 @@ def main(argv=None) -> int:
     if os.geteuid() == 0:
         print("Run setup as your normal macOS account, without sudo.", file=sys.stderr)
         return 1
-    from direct.ubuntu.setup import clean_native_bootstrap_environment, prepare_environment_directory
+    from direct.ubuntu.setup import clean_native_bootstrap_environment, prepare_environment_directory, validate_runtime
     from src.modules.platform_runtime import native_platformio_dir
     env = clean_native_bootstrap_environment()
     stage = "private Python environment"
@@ -53,8 +53,7 @@ def main(argv=None) -> int:
                        check=True, env=env, cwd=ROOT)
         record_runtime_architecture(ENV_DIR, architecture)
         stage = "native runtime validation"
-        subprocess.run([str(python), "-c", "from direct.macos.preflight import runtime_preflight; runtime_preflight()"],
-                       check=True, env=env, cwd=ROOT)
+        validate_runtime(python, "from direct.macos.preflight import runtime_preflight; runtime_preflight()", env=env)
         stage = "native Arduino CLI"
         from direct.ubuntu.arduino_cli import ensure_arduino_cli
         ensure_arduino_cli(env=env)

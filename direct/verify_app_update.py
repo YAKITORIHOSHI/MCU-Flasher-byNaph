@@ -557,8 +557,9 @@ class BootstrapRestartChecks(unittest.TestCase):
         self.lock = self.fixture / "launcher.lock"
         self.lock.write_text(str(os.getpid()), encoding="utf-8")
         namespace = {"STARTUP_HEALTH_FILE": self.health, "SCRIPT_DIR": self.root, "sys": SimpleNamespace(
-            argv=argv, executable=sys.executable, exit=sys.exit), "subprocess": subprocess, "os": os,
-            "_BOOTSTRAP_LOCK_FILE": self.lock,
+            # Setup may switch sys.executable to env's console python.exe; the restart must not use it.
+            argv=argv, executable="setup-switched-console-python.exe", exit=sys.exit), "subprocess": subprocess, "os": os,
+            "_BOOTSTRAP_LOCK_FILE": self.lock, "_ORIGINAL_PYTHON_EXECUTABLE": sys.executable,
             "_record_bootstrap_log": lambda level, message: self.log.append(message)}
         code = self._segments(("_write_bootstrap_slot_owner", "_bootstrap_try_create_lock_exclusive",
                                "_restart_after_application_update"))

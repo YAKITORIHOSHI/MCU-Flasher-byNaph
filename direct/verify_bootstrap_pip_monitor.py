@@ -469,6 +469,7 @@ class PipMonitorChecks(unittest.TestCase):
         scope["PIP_PACKAGES_SPEC"] = [dict(id="pyside6", name="Qt fixture",
             check=lambda: False, pip_args=["not-a-real-package"], critical=True)]
         scope["_run_pip_install"] = Mock(side_effect=AssertionError("Closed setup tried installation"))
+        scope["_bootstrap_holds_target_qt"] = lambda: False  # Bootstrap runs on another Qt; pip may proceed.
         from src.modules import windows_tool_paths
         original_run = monitor.run
         def cancelled_download(command, **options):

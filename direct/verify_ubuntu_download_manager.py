@@ -154,6 +154,19 @@ class DownloaderChecks(unittest.TestCase):
         self.assertEqual(spawn.call_args.args[0], [str(self.root / "pythonw.exe"), str(script)])
         self.assertEqual(spawn.call_args.kwargs["creationflags"], 0)
 
+    def test_windows_manager_runs_on_the_workspace_interpreter_without_a_console(self):
+        scripts = self.root / "env/Scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "pythonw.exe").write_bytes(b"MZ")
+        from src.modules import private_python_guard
+        with patch.object(download_dialog.sys, "platform", "win32"), \
+                patch.object(download_dialog.sys, "executable", str(scripts / "python.exe")), \
+                patch.object(private_python_guard, "get_private_python_exe",
+                             side_effect=AssertionError("src/_python may lack PySide6")):
+            self.assertEqual(download_dialog._find_python_executable(), scripts / "pythonw.exe")
+            (scripts / "pythonw.exe").unlink()
+            self.assertEqual(download_dialog._find_python_executable(), scripts / "python.exe")
+
     def test_another_live_workspace_keeps_shared_manager_and_last_window_quits(self):
         from main.core import config
         channel = self.channel()

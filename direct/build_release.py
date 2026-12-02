@@ -39,6 +39,12 @@ REQUIRED_RUNTIME = ('python.exe', 'pythonw.exe', 'python3.dll', 'python314.dll',
                     'vcruntime140.dll', 'vcruntime140_1.dll', 'Lib/os.py',
                     'Lib/encodings/__init__.py', 'Lib/site.py',
                     'Lib/ensurepip/__init__.py', 'Lib/venv/__init__.py',
+                    'Lib/site-packages/shiboken6/Shiboken.pyd',
+                    'Lib/site-packages/PySide6/plugins/platforms/qwindows.dll',
+                    *(f'Lib/site-packages/PySide6/{name}.pyd' for name in (
+                        'QtCore', 'QtGui', 'QtSvg', 'QtNetwork', 'QtWebChannel', 'QtWebEngineCore',
+                        'QtWebEngineWidgets')),
+                    'Lib/site-packages/PySide6/QtWebEngineProcess.exe',
                     'Lib/site-packages/PySide6/QtWidgets.pyd')
 BUNDLED_REVISION = 'src/dbs/source_revision.json'
 
@@ -48,9 +54,11 @@ def debug_only_runtime_file(name: str) -> bool:
 
     ``.pdb`` holds debug symbols. Release QtWebEngine loads ``*.pak`` and
     ``v8_context_snapshot.bin``; their ``.debug`` twins belong to debug Qt builds.
+    ``.obj`` are compiler leftovers in PySide6's wheel; at 181 characters they
+    pushed extraction past Explorer's 260-character limit, leaving Qt incomplete.
     """
     lowered = name.lower()
-    return lowered.endswith(('.pdb', '.debug.pak', '.debug.bin'))
+    return lowered.endswith(('.pdb', '.debug.pak', '.debug.bin', '.obj'))
 REQUIRED_LAUNCHERS = ('LAUNCHER/WINDOWS.exe', 'LAUNCHER/UBUNTU', 'LAUNCHER/UBUNTU_ARM64',
                       'LAUNCHER/MacOS.command', 'LAUNCHER/FEDORA', 'LAUNCHER/FEDORA_ARM64',
                       'LAUNCHER/LINUX_MINT', 'LAUNCHER/README.md')

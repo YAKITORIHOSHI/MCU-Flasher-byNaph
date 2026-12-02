@@ -13,8 +13,9 @@ Bootstrap/release inventory code includes Lite and future public source files au
 - **Ubuntu:** open **MCU Flasher Lite** from All Apps (added by the installed
   MCU Flasher), double-click `UBUNTU` on x64 or `UBUNTU_ARM64` on ARM64, or run
   `./LITE-MODE/run.sh`.
-- **Windows:** double-click `WINDOWS.exe`. `WINDOWS.cmd` is the build-and-launch
-  fallback when the executable has not been built.
+- **Windows:** double-click `WINDOWS.exe`, or search for **MCU Flasher Lite** in
+  Start once setup has run. `WINDOWS.cmd` is the build-and-launch fallback when
+  the executable has not been built.
 
 Keep `LITE-MODE` inside the main project's folder, beside `main/` and `src/`.
 The launchers find their tools relative to themselves, so the complete project

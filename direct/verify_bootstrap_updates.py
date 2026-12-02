@@ -442,6 +442,51 @@ def bootstrap_functions(names, **values):
     return namespace
 
 
+class ArduinoCliChecks(unittest.TestCase):
+    def setup_functions(self, found, working, installed):
+        """Bootstrap's CLI step with every install and lookup replaced."""
+        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
+        nodes = [node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)
+                 and node.name in ("_working_arduino_cli", "ensure_arduino_cli")]
+        state = {"installed": False}
+        def install():
+            state["installed"] = True
+            return True
+        namespace = dict(
+            Path=Path, SCRIPT_DIR=ROOT, ok=Mock(), warn=Mock(), fail=Mock(), section=Mock(),
+            find_arduino_cli=lambda: found, _search_arduino_cli_install_dirs=lambda: None,
+            _user_arduino_cli=lambda: installed if state["installed"] else None,
+            _arduino_cli_version_of=lambda cli: "1.5.1" if cli in working else None,
+            _is_process_elevated=lambda: False, _install_arduino_cli_with_winget=Mock(return_value=False),
+            _install_arduino_cli_for_user=Mock(side_effect=install), _cache_arduino_cli_path=Mock())
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(ROOT / "src/modules/bootstrap.py"), "exec"), namespace)
+        return namespace
+
+    def test_a_cli_that_does_not_run_is_replaced(self):
+        user = "C:/Users/fixture/AppData/Local/Programs/Arduino CLI/arduino-cli.exe"
+        namespace = self.setup_functions("C:/stale/arduino-cli.exe", {user}, user)
+        self.assertTrue(namespace["ensure_arduino_cli"]())
+        namespace["_install_arduino_cli_for_user"].assert_called_once_with()
+        namespace["_cache_arduino_cli_path"].assert_called_with(user)
+        self.assertIn("does not run", namespace["warn"].call_args.args[0])
+
+    def test_a_working_cli_is_kept(self):
+        namespace = self.setup_functions("C:/tools/arduino-cli.exe", {"C:/tools/arduino-cli.exe"}, None)
+        self.assertTrue(namespace["ensure_arduino_cli"]())
+        namespace["_install_arduino_cli_for_user"].assert_not_called()
+
+
+class RunningToolkitChecks(unittest.TestCase):
+    def test_bootstrap_never_upgrades_the_qt_its_window_runs_on(self):
+        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
+        tree = ast.parse(source)
+        packages = next(node for node in tree.body if isinstance(node, ast.Assign)
+                        and any(getattr(target, "id", "") == "_UPDATE_CHECK_PACKAGES" for target in node.targets))
+        self.assertNotIn("pyside6", ast.literal_eval(packages.value))
+        checks = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "run_update_checks")
+        self.assertNotIn('"PySide6"', ast.get_source_segment(source, checks))
+
+
 class OpenCodeDamageChecks(unittest.TestCase):
     """A damaged npm OpenCode is recognised by its files alone; nothing is run."""
 

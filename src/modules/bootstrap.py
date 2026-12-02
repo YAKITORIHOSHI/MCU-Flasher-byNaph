@@ -1315,9 +1315,33 @@ def _prepare_bootstrap_qt_path():
     importlib.invalidate_caches()
 
 
+def _bootstrap_holds_target_qt() -> bool:
+    """True when this Windows process runs on env's Qt, whose loaded files pip cannot replace."""
+    if sys.platform != "win32":
+        return False
+    site = os.path.normcase(str((SCRIPT_DIR / "env" / "Lib" / "site-packages").resolve())) + os.sep
+    return any(name.partition(".")[0] in ("PySide6", "shiboken6")
+               and os.path.normcase(str(getattr(module, "__file__", None) or "")).startswith(site)
+               for name, module in tuple(sys.modules.items()))
+
+
 def _load_bootstrap_qt():
     _prepare_bootstrap_qt_path()
     from PySide6.QtWidgets import QApplication
+    if QApplication.instance() is None:
+        # A missing platform plugin aborts QApplication, and Bootstrap with it; try it in a child.
+        import PySide6
+        probe = ("import sys; sys.path.insert(0, sys.argv[1]); import PySide6.QtSvg; "
+                 "from PySide6.QtWidgets import QApplication; QApplication([])")
+        try:
+            started = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", probe, str(Path(PySide6.__file__).resolve().parents[1])],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            started = False
+        if not started:
+            raise ImportError("Qt is installed but could not start; setup restores it")
     from src.modules.bootstrap_qt import BootstrapDialog
     return QApplication, BootstrapDialog
 
@@ -1334,10 +1358,13 @@ def _bootstrap_qt_context():
 _BOOTSTRAP_QT_IMPORT_ERROR = ""
 _BOOTSTRAP_QT_PARTIAL_NATIVE = False
 try:
+    if "--resume-setup-window" in sys.argv:
+        # Restarted to restore Qt: load none of it, so pip can replace its files.
+        raise ImportError("Qt is being restored")
     _prepare_bootstrap_qt_path()
     from PySide6.QtWidgets import QApplication
     HAS_PYSIDE6_BOOTSTRAP = True
-except (ImportError, OSError) as _qt_import_error:
+except Exception as _qt_import_error:  # A damaged Qt can raise anything; setup restores it.
     HAS_PYSIDE6_BOOTSTRAP = False
     _BOOTSTRAP_QT_IMPORT_ERROR = str(_qt_import_error)
     _BOOTSTRAP_QT_PARTIAL_NATIVE = any(
@@ -1376,8 +1403,8 @@ class _BootstrapRootProxy:
 
 class BootstrapGUI:
     """
-    Displays bootstrap progress in a native PySide6 (Qt for Python) window,
-    or as plain text until a missing or damaged Qt has been repaired.
+    Displays bootstrap progress in a native PySide6 (Qt for Python) window.
+    Until a missing or damaged Qt is restored, events wait in a windowless view.
     All methods are safe to call from worker threads.
     """
     TOTAL_STEPS = 9
@@ -1414,8 +1441,8 @@ class BootstrapGUI:
             except Exception as error:
                 _record_bootstrap_exception(f"Bootstrap Qt view could not open: {error}")
         if self._app is None and not text_fallback:
-            # Optional work (ESP-IDF) never opens a console window; the caller
-            # falls back to the full pipeline, which repairs Qt first.
+            # Optional work (ESP-IDF) needs the window; the caller falls back
+            # to the full pipeline, which restores Qt first.
             raise RuntimeError("The Bootstrap window could not open: " + (
                 globals().get("_BOOTSTRAP_QT_IMPORT_ERROR", "") or "Qt is unavailable"))
         if self._app is None:
@@ -1469,10 +1496,11 @@ class BootstrapGUI:
             # The event is acknowledged only after the Qt event loop starts;
             # the creating thread must return to mainloop_until_done first.
             return request["ok"]
-        request["event"].wait(max(0.0, min(30.0, float(timeout))))
+        request["event"].wait(max(0.0, min(120.0, float(timeout))))
         return request["ok"]
 
     def _promote_to_qt(self, request):
+        global _BOOTSTRAP_QT_IMPORT_ERROR
         if self._closed or self._app is not None or self._native_window is None:
             request["ok"] = self._app is not None
             request["event"].set()
@@ -1498,8 +1526,9 @@ class BootstrapGUI:
             self._app = None
             self._window = native
             self._signals.attach(native.dispatch)
-            _record_bootstrap_exception(f"Qt setup window could not open; setup continues in text: {error}")
-            self.log_warn("Could not open the setup window; setup continues here. See the setup log for details.")
+            _BOOTSTRAP_QT_IMPORT_ERROR = str(error)
+            _record_bootstrap_exception(f"Qt setup window could not open: {error}")
+            self.log_warn("Could not open the setup window. See the setup log for details.")
             request["event"].set()
 
     def _append(self, text: str, tag: str = "normal"):
@@ -2124,7 +2153,7 @@ def _install_python_update(package_id: str) -> bool:
 
 _UPDATE_CHECK_PACKAGES = [
     "python", "pip", "pyserial", "psutil", "pywebview",
-    "pywinpty", "websockets", "esptool", "pyside6", "platformio", "arduino-cli",
+    "pywinpty", "websockets", "esptool", "platformio", "arduino-cli",
 ]
 
 
@@ -2247,12 +2276,13 @@ def run_update_checks():
         ("pywinpty",   lambda: check_pip_package_update("pywinpty", "winpty")),
         ("websockets", lambda: check_pip_package_update("websockets")),
         ("esptool",    lambda: check_pip_package_update("esptool")),
-        ("pyside6",    lambda: check_pip_package_update("PySide6", "PySide6.QtWidgets")),
         ("platformio", lambda: check_pio_update()),
         ("arduino-cli",lambda: check_arduino_cli_update()),
     ]
     # OpenCode is not checked: Bootstrap installs it once when it is missing
-    # and never updates or reinstalls it (see ensure_opencode_cli).
+    # and never updates or reinstalls it (see ensure_opencode_cli). Neither is
+    # PySide6: this window runs on it, and Windows cannot replace loaded Qt
+    # DLLs, so an upgrade here left it half-installed. Repair reinstalls it.
     if sys.platform == "win32":
         checks.append(("pywin32", lambda: check_pip_package_update("pywin32")))
 
@@ -2906,11 +2936,13 @@ def _check_import_certifi() -> bool:
     return _check_spec("certifi")
 
 def _check_import_pyside6() -> bool:
-    """Verify PySide6 + PySide6-WebEngine are importable in the target environment.
+    """Verify PySide6 + PySide6-WebEngine import and start in the target environment.
 
     ``find_spec`` can report a package as installed even when one of its
-    startup dependencies is broken.  Verify the real import in a fresh
-    subprocess to catch DLL-load failures on first install.
+    startup dependencies is broken.  Verify in a fresh subprocess: a missing
+    DLL fails the import, and a missing platform plugin aborts QApplication,
+    which would otherwise crash every launch instead of being reinstalled.
+    QtWebEngineProcess.exe starts only with the editor, so its file is checked.
     """
     if not (_check_spec("PySide6.QtWidgets") and _check_spec("PySide6.QtWebEngineWidgets")):
         return False
@@ -2920,7 +2952,10 @@ def _check_import_pyside6() -> bool:
         result = subprocess.run(
             [
                 str(target_py), "-c",
-                "import PySide6.QtWidgets; import PySide6.QtWebEngineWidgets",
+                "import os, PySide6, PySide6.QtSvg, PySide6.QtNetwork, PySide6.QtWebChannel, "
+                "PySide6.QtWebEngineCore, PySide6.QtWebEngineWidgets; from PySide6.QtWidgets import QApplication; "
+                "QApplication([]); raise SystemExit(not os.path.isfile("
+                "os.path.join(os.path.dirname(PySide6.__file__), 'QtWebEngineProcess.exe')))",
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -3264,6 +3299,14 @@ def ensure_pip_packages_parallel(
                 status(f"{spec['name']}: not installed, will download and install.")
 
     missing_specs = [spec for spec, installed in zip(active_specs, installed_flags) if not installed]
+
+    if (gui is not None and "--resume-setup-window" not in sys.argv
+            and any(spec["id"] == "pyside6" for spec in missing_specs) and _bootstrap_holds_target_qt()):
+        # Windows keeps loaded Qt files locked, so pip cannot repair them; a fresh Bootstrap loads none.
+        _record_bootstrap_log("SETUP", "PySide6 needs repair while this window runs on it; restarting Bootstrap.")
+        gui.restart_for_window = True
+        gui.close()
+        return False
 
     if not missing_specs:
         # All packages already present — skip the progress table entirely
@@ -8034,6 +8077,14 @@ def _install_arduino_cli_with_winget() -> bool:
     return installed and find_arduino_cli() is not None
 
 
+def _working_arduino_cli() -> str | None:
+    """The first Arduino-CLI that answers ``version``: an interrupted download only looks installed."""
+    for cli in (find_arduino_cli(), _user_arduino_cli(), _search_arduino_cli_install_dirs()):
+        if _arduino_cli_version_of(cli):
+            return cli
+    return None
+
+
 def ensure_arduino_cli() -> bool:
     """
     Prepare only the Arduino CLI executable; exact selected cores use the worker.
@@ -8047,15 +8098,17 @@ def ensure_arduino_cli() -> bool:
     global _LAST_ARDUINO_CLI_ERROR
     _LAST_ARDUINO_CLI_ERROR = ""
 
-    cli = find_arduino_cli()
+    cli = _working_arduino_cli()
     if cli:
         ok("Arduino-CLI is already installed")
         _cache_arduino_cli_path(cli)
         return True
 
     section("Installing Arduino-CLI")
+    if broken := find_arduino_cli():
+        warn(f"Arduino-CLI at {broken} does not run; installing a working copy.")
     if (_is_process_elevated() and _install_arduino_cli_with_winget()) or _install_arduino_cli_for_user():
-        cli = find_arduino_cli()
+        cli = _working_arduino_cli()
         if cli:
             ok(f"Arduino-CLI installed successfully: {cli}")
             _cache_arduino_cli_path(cli)
@@ -8078,7 +8131,7 @@ def ensure_arduino_cli() -> bool:
         # _LAST_ARDUINO_CLI_ERROR already set by _run_arduino_cli_msi with the real reason
         return False
 
-    cli = find_arduino_cli()
+    cli = _working_arduino_cli()
     if cli:
         ok(f"Arduino-CLI installed successfully: {cli}")
         _cache_arduino_cli_path(cli)
@@ -9950,9 +10003,16 @@ def _startup_required_paths() -> list[Path]:
         paths.extend(site / name for name in _STARTUP_REQUIRED_PACKAGE_FILES)
         if sys.platform == "win32":
             paths.extend(site / "PySide6" / name for name in (
-                "QtCore.pyd", "QtGui.pyd", "QtWidgets.pyd", "QtWebChannel.pyd", "QtWebEngineCore.pyd", "QtWebEngineWidgets.pyd",
+                "QtCore.pyd", "QtGui.pyd", "QtWidgets.pyd", "QtSvg.pyd", "QtNetwork.pyd", "QtWebChannel.pyd",
+                "QtWebEngineCore.pyd", "QtWebEngineWidgets.pyd", "QtWebEngineProcess.exe",
+                "plugins/platforms/qwindows.dll",
             ))
             paths.append(site / "winpty")
+    if sys.platform == "win32":
+        # Arduino-CLI lives outside the app. find_arduino_cli() drops a stale cache file, so
+        # a missing CLI leaves that file absent and sends this launch through setup.
+        cli = find_arduino_cli()
+        paths.append(Path(cli) if cli else ARDUINO_CLI_CACHE_FILE)
     return paths
 
 
@@ -10047,7 +10107,7 @@ def _available_application_update():
     request has a short finite timeout so an offline launch remains responsive;
     an available revision is staged only after this function returns it.
     """
-    if "--resume-application-update" in sys.argv:
+    if {"--resume-application-update", "--resume-setup-window"} & set(sys.argv):
         return None
     try:
         from src.modules import app_update
@@ -10178,24 +10238,27 @@ def _install_application_update(candidate) -> bool:
     return bool(outcome.get("installed"))
 
 
-def _restart_after_application_update() -> None:
-    """Hand over to the newly written Bootstrap source.
+def _restart_after_application_update(flag: str = "--resume-application-update",
+                                      reason: str = "after a verified application update") -> None:
+    """Hand over to a fresh Bootstrap: newly written source, or Qt this one could not load.
 
     Windows' exec family joins arguments without quoting them, so a folder with a
     space in its name would start Python on a truncated path after this process
     had already gone. A child process quotes correctly and leaves this one able
     to continue if the new Bootstrap fails immediately.
     """
-    retained = [str(arg) for arg in sys.argv[1:] if arg != "--resume-application-update"]
+    retained = [str(arg) for arg in sys.argv[1:]
+                if arg not in ("--resume-application-update", "--resume-setup-window")]
     try:
         # A source update can alter dependencies outside the inexpensive
         # warm-launch fingerprint, so the restarted Bootstrap must recheck.
         STARTUP_HEALTH_FILE.unlink(missing_ok=True)
     except OSError as exc:
         _record_bootstrap_log("UPDATE", f"Could not clear warm-launch health after source update: {exc}")
-    command = [str(sys.executable), "-B", str(SCRIPT_DIR / "src" / "modules" / "bootstrap.py"),
-               "--resume-application-update", *retained]
-    _record_bootstrap_log("UPDATE", "Restarting Bootstrap after a verified application update.")
+    # Setup may have switched sys.executable to the env's console python.exe.
+    command = [_ORIGINAL_PYTHON_EXECUTABLE, "-B", str(SCRIPT_DIR / "src" / "modules" / "bootstrap.py"),
+               flag, *retained]
+    _record_bootstrap_log("UPDATE", f"Restarting Bootstrap {reason}.")
     # This process still holds the launcher lock; the child adopts it from us.
     try:
         restarted = subprocess.Popen(command)
@@ -11175,10 +11238,12 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             current_py_resolved = Path(sys.executable).resolve()
             in_private_src = (SCRIPT_DIR / "src" / "_python").resolve() in current_py_resolved.parents or current_py_resolved == (SCRIPT_DIR / "src" / "_python" / "python.exe").resolve()
             if not heal_result and not in_private_src:
-                gui.root.after(0, lambda: gui.log_fail(
-                    "Fatal Error: System Python installed on host PC is strictly denied. "
-                    "MCU Flasher requires the private runtime at src/_python/."
-                ))
+                fatal = ("Fatal Error: System Python installed on host PC is strictly denied. "
+                         "MCU Flasher requires the private runtime at src/_python/.")
+                gui.root.after(0, lambda: gui.log_fail(fatal))
+                if gui._app is None:  # No window shows that line, and nothing would end this process.
+                    gui.show_error("MCU Flasher by Naph — Setup Error", f"{fatal}\n\nLog: {get_bootstrap_log_file()}")
+                    gui.close()
                 return False
             if not ensure_python_system_environment():
                 gui.root.after(0, lambda: gui.log_warn("Could not permanently update System environment variables."))
@@ -11320,6 +11385,34 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                     gui.root.after(0, _venv_activate_fail)
                     return
 
+        # The setup window needs Qt. Restore only Qt while no window can show, so
+        # installers, packages and every repair below appear in Bootstrap's window.
+        if gui._app is None:
+            restored = "--resume-setup-window" in sys.argv
+            if not restored and any(name.partition(".")[0] in ("PySide6", "shiboken6") for name in sys.modules):
+                # Windows cannot replace Qt files this process loaded; restore Qt in a fresh Bootstrap.
+                gui.restart_for_window = True
+                gui.close()
+                return
+            if not ensure_pip() or not ensure_pip_packages_parallel(gui, package_ids={"pyside6"}):
+                _record_bootstrap_log("ERROR", "PySide6 for the setup window could not be installed.")
+                gui.show_error("MCU Flasher by Naph — Setup Error",
+                               "MCU Flasher could not install PySide6, which its setup window needs.\n\n"
+                               "Check the internet connection, then start MCU Flasher again.\n\n"
+                               f"Log: {get_bootstrap_log_file()}")
+                gui.close()
+                return
+            if not gui.request_qt_promotion(timeout=90):  # Above the window probe's 60 s.
+                if restored:
+                    detail = globals().get("_BOOTSTRAP_QT_IMPORT_ERROR", "") or "Qt could not start"
+                    gui.show_error("MCU Flasher by Naph — Setup Error",
+                                   f"MCU Flasher's setup window could not open: {detail}\n\n"
+                                   f"Log: {get_bootstrap_log_file()}")
+                else:
+                    gui.restart_for_window = True
+                gui.close()
+                return
+
         # On Windows, batch machine-level installs (WebView2, Arduino CLI,
         # CP210x, Node LTS) into one elevated helper. If the VBS launcher was
         # already run as Administrator, install the bundled Windows set right
@@ -11352,6 +11445,8 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             return
 
         if not ensure_pip_packages_parallel(gui):
+            if getattr(gui, "restart_for_window", False):
+                return  # A fresh Bootstrap repairs the Qt this one runs on.
             _fail_and_exit("Python Dependencies", "One or more required pip packages failed to install.")
             return
         gui.root.after(0, lambda: gui.log_ok(
@@ -11575,12 +11670,14 @@ def _run_setup_in_thread(gui: BootstrapGUI):
         if sys.platform == "win32":
             # Start and Windows Search then find the app by name wherever its folder is;
             # each run writes it again, so a moved folder is followed. Never a reason to stop.
-            try:
-                from src.modules.start_menu import ensure_entry
-                entry_ok, entry_message = ensure_entry(SCRIPT_DIR)
-            except Exception as exc:
-                entry_ok, entry_message = False, f"The Start menu entry could not be written: {exc}"
-            gui.root.after(0, lambda: gui.log_ok(entry_message) if entry_ok else gui.log_warn(entry_message))
+            for lite in (False, True):  # The app, then MCU Flasher Lite.
+                try:
+                    from src.modules.start_menu import ensure_entry
+                    entry_ok, entry_message = ensure_entry(SCRIPT_DIR, lite=lite)
+                except Exception as exc:
+                    entry_ok, entry_message = False, f"The Start menu entry could not be written: {exc}"
+                gui.root.after(0, lambda entry_ok=entry_ok, entry_message=entry_message:
+                               gui.log_ok(entry_message) if entry_ok else gui.log_warn(entry_message))
 
         # ── Summary & launch ─────────────────────────────────────────
         # Finish package-file work while Bootstrap still owns the visible handoff.
@@ -11881,7 +11978,7 @@ def _bootstrap_python_parent_pid(pid: int) -> int | None:
 
 
 def _adopt_bootstrap_slot_handoff() -> bool:
-    """Take the launcher lock from the Bootstrap that restarted us after an update.
+    """Take the launcher lock from the Bootstrap that restarted us (update or Qt restore).
 
     The updating process still holds the lock while it starts this one, so an
     ordinary claim reported "already starting up" and left nothing running.
@@ -11889,7 +11986,7 @@ def _adopt_bootstrap_slot_handoff() -> bool:
     verified Windows Python redirector between them. This needs nothing from
     the parent, so copies whose old Bootstrap performs the update hand over too.
     """
-    if "--resume-application-update" not in sys.argv:
+    if not {"--resume-application-update", "--resume-setup-window"} & set(sys.argv):
         return False
     parent_pid = os.getppid()
     if _write_bootstrap_slot_owner(parent_pid, os.getpid()):
@@ -12125,6 +12222,10 @@ def main():
     t.start()
 
     gui.mainloop_until_done()
+    if getattr(gui, "restart_for_window", False):
+        _restart_after_application_update("--resume-setup-window", "to open its window with the restored Qt")
+        gui.show_error("MCU Flasher by Naph — Setup Error",
+                       f"MCU Flasher's setup window could not open.\n\nLog: {get_bootstrap_log_file()}")
     # The GUI never waits on child teardown. Keep the bootstrap host alive
     # after its event loop exits until a cancelled board-pack child is reaped.
     preparation_done = getattr(gui, "_offline_setup_done", None)

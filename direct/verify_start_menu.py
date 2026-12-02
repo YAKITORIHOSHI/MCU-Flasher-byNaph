@@ -41,13 +41,13 @@ class SetupCall(unittest.TestCase):
         self.folder = self.base / "Programs"
         self.calls = []
 
-    def ensure(self, result=None, error=None):
+    def ensure(self, result=None, error=None, **choice):
         def run(command, **options):
             self.calls.append((command, options))
             if error is not None:
                 raise error
             return result or SimpleNamespace(returncode=0, stderr="")
-        return start_menu.ensure_entry(self.root, run=run, folder=self.folder)
+        return start_menu.ensure_entry(self.root, run=run, folder=self.folder, **choice)
 
     def test_setup_writes_it_in_a_child_process(self):
         ok, message = self.ensure()
@@ -59,6 +59,21 @@ class SetupCall(unittest.TestCase):
                                    str(self.root / "LAUNCHER" / "WINDOWS.exe"),
                                    str(self.root / "src" / "assets" / "mcu_icon.ico"), str(self.root)])
         self.assertEqual((options["timeout"], options["capture_output"]), (start_menu.WRITE_SECONDS, True))
+
+    def test_lite_gets_its_own_entry_without_the_apps_taskbar_id(self):
+        lite = self.root / "LITE-MODE"
+        ok, message = self.ensure(lite=True)
+        self.assertFalse(ok)
+        self.assertTrue(message.startswith("Lite's Start menu entry was not added"), message)
+        self.assertEqual(self.calls, [], "Nothing runs without Lite's launcher")
+        (lite / "assets").mkdir(parents=True)
+        (lite / "WINDOWS.exe").write_bytes(b"MZ")
+        (lite / "assets" / "lite.ico").write_bytes(b"\0\0\1\0")
+        ok, message = self.ensure(lite=True)
+        self.assertEqual((ok, message), (True, "MCU Flasher Lite is in the Start menu, so Windows Search finds it by name."))
+        command, _options = self.calls[-1]
+        self.assertEqual(command[3:], [str(self.folder / "MCU Flasher Lite.lnk"), str(lite / "WINDOWS.exe"),
+                                       str(lite / "assets" / "lite.ico"), str(lite), "", start_menu.LITE_DESCRIPTION])
 
     def test_failures_are_words_and_never_exceptions(self):
         ok, message = self.ensure(SimpleNamespace(returncode=1, stderr="first\nSave failed (0x80070005)\n"))

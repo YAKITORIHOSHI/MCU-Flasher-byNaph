@@ -74,6 +74,26 @@ def prepare_environment_directory(directory: Path) -> None:
             candidate.unlink()
 
 
+def validate_runtime(python: Path, preflight: str, *, env) -> None:
+    """Run the runtime check; pip trusts Qt's metadata, so damaged Qt files get one forced reinstall."""
+    check = [str(python), "-c", preflight]
+    try:
+        subprocess.run(check, check=True, env=env, cwd=ROOT)
+        return
+    except subprocess.CalledProcessError:
+        pass  # Reinstall the installed Qt below, then check once more.
+    version = subprocess.run([str(python), "-c", "from importlib.metadata import version; print(version('PySide6'))"],
+                             capture_output=True, text=True, env=env, cwd=ROOT).stdout.strip()
+    if version:
+        print(f"Reinstalling PySide6 {version}, whose files failed the runtime check...", flush=True)
+        subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--no-user",
+                        "--force-reinstall", "--no-deps", "--only-binary=:all:",
+                        *(f"{name}=={version}" for name in ("PySide6", "PySide6-Essentials", "PySide6-Addons", "shiboken6"))],
+                       env=env, cwd=ROOT)
+    # The check's own error explains a failure better than the reinstall's (e.g. offline).
+    subprocess.run(check, check=True, env=env, cwd=ROOT)
+
+
 def main(argv=None) -> int:
     from src.modules.ubuntu_release import enforce_supported_ubuntu
     if not enforce_supported_ubuntu():
@@ -169,9 +189,7 @@ def main(argv=None) -> int:
         record_runtime_architecture(ENV_DIR, architecture)
         stage = "native runtime validation"
         announce("Runtime check")
-        subprocess.run([str(python), "-c",
-                        "from direct.ubuntu.preflight import runtime_preflight; runtime_preflight()"],
-                       check=True, env=env, cwd=ROOT)
+        validate_runtime(python, "from direct.ubuntu.preflight import runtime_preflight; runtime_preflight()", env=env)
         stage = "native Arduino CLI"
         announce("Arduino CLI")
         from direct.ubuntu.arduino_cli import ensure_arduino_cli

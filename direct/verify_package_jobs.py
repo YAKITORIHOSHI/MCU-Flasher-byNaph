@@ -377,7 +377,7 @@ class PackageJobChecks(unittest.TestCase):
         with jobs.package_store_lease(self.core, 'prepare', root=self.events):
             pass
 
-    def windows_setup_worker(self, seed_error=None, *, webview2_ready=True):
+    def windows_setup_worker(self, seed_error=None, *, webview2_ready=True, adjust=None):
         """Execute the real worker while replacing every external setup action."""
         source = ROOT / 'src/modules/bootstrap.py'
         tree = ast.parse(source.read_text(encoding='utf-8-sig'))
@@ -391,7 +391,8 @@ class PackageJobChecks(unittest.TestCase):
         main_script = self.folder / 'mcu_flash_gui.py'
         main_script.write_text('# Isolated launch target\n', encoding='utf-8')
         namespace = dict(Path=Path, os=os, threading=threading,
-                         sys=SimpleNamespace(platform='win32', executable=str(self.folder / 'env/Scripts/python.exe')),
+                         sys=SimpleNamespace(platform='win32', argv=['bootstrap.py'],
+                                             executable=str(self.folder / 'env/Scripts/python.exe')),
                          subprocess=SimpleNamespace(PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT,
                              CREATE_NO_WINDOW=0x08000000,
                              Popen=Mock(return_value=SimpleNamespace(pid=1234, wait=lambda: 0))),
@@ -441,6 +442,8 @@ class PackageJobChecks(unittest.TestCase):
         namespace['_stream_offline_setup_output'] = lambda *args, **kwargs: 0 if offline_stage(*args, **kwargs) else 1
         namespace['_spawn_main_gui'] = Mock(side_effect=lambda: (SimpleNamespace(poll=lambda: None), None)
                                              if after_repair() else None)
+        if adjust:
+            adjust(namespace, gui)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), namespace)
         from src.modules import bootstrap_recovery, offline_bootstrap
         with patch.object(jobs, 'package_core_directory', return_value=self.core), \
@@ -456,6 +459,50 @@ class PackageJobChecks(unittest.TestCase):
                 patch.object(offline_bootstrap, 'clean_bootstrap_environment', return_value={}):
             namespace['_run_setup_in_thread'](gui)
         return namespace, gui, calls
+
+    def test_windows_without_a_window_restores_only_qt_before_installers(self):
+        order = []
+        def adjust(namespace, gui):
+            gui._app, namespace['sys'].modules = None, {}
+            namespace['ensure_pip_packages_parallel'] = Mock(
+                side_effect=lambda _gui, **options: order.append(('pip', options.get('package_ids'))) or True)
+            installers = namespace['_prepare_bundled_windows_installers'].return_value
+            namespace['_prepare_bundled_windows_installers'] = Mock(
+                side_effect=lambda _gui: order.append(('installers',)) or installers)
+            gui.request_qt_promotion.side_effect = lambda **_options: order.append(('window',)) or True
+        namespace, gui, calls = self.windows_setup_worker(adjust=adjust)
+        self.assertEqual(order[:4], [('pip', {'pyside6'}), ('window',), ('installers',), ('pip', None)])
+        self.assertEqual(calls[-1], 'after-repair')
+        gui.show_error.assert_not_called()
+
+    def test_windows_hands_qt_it_loaded_to_one_fresh_bootstrap(self):
+        def adjust(namespace, gui):
+            gui._app, namespace['sys'].modules = None, {'PySide6': object()}
+        namespace, gui, calls = self.windows_setup_worker(adjust=adjust)
+        self.assertIs(gui.restart_for_window, True)
+        namespace['ensure_pip_packages_parallel'].assert_not_called()
+        namespace['_prepare_bundled_windows_installers'].assert_not_called()
+        gui.show_error.assert_not_called()
+
+        def resumed(namespace, gui):
+            gui._app, namespace['sys'].modules = None, {}
+            namespace['sys'].argv = ['bootstrap.py', '--resume-setup-window']
+            gui.request_qt_promotion.return_value = False
+        namespace, gui, calls = self.windows_setup_worker(adjust=resumed)
+        self.assertIsNot(gui.restart_for_window, True, 'A resumed Bootstrap never restarts again')
+        self.assertIn('setup window could not open', gui.show_error.call_args.args[1])
+        namespace['_prepare_bundled_windows_installers'].assert_not_called()
+
+    def test_windows_package_repair_of_running_qt_restarts_quietly(self):
+        def adjust(namespace, gui):
+            def full_pass(running, **_options):
+                running.restart_for_window = True
+                return False
+            namespace['ensure_pip_packages_parallel'] = Mock(side_effect=full_pass)
+        namespace, gui, calls = self.windows_setup_worker(adjust=adjust)
+        self.assertIs(gui.restart_for_window, True)
+        gui.show_error.assert_not_called()
+        namespace['_spawn_main_gui'].assert_not_called()
 
     def test_windows_repair_guards_seed_scons_and_offline_packs_before_launch(self):
         namespace, gui, calls = self.windows_setup_worker()

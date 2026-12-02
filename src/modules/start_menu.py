@@ -1,4 +1,4 @@
-"""MCU Flasher's entry in the Windows Start menu, written by Setup.
+"""MCU Flasher's entries in the Windows Start menu, written by Setup: the app and MCU Flasher Lite.
 
 Windows lists the shortcuts in this account's Start Menu\\Programs folder among its apps,
 so with one there MCU Flasher is found by name wherever its folder is. The shortcut starts
@@ -22,6 +22,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 NAME = "MCU Flasher by Naph"
 DESCRIPTION = "Compile and upload sketches to microcontroller boards"
+LITE_NAME = "MCU Flasher Lite"
+LITE_DESCRIPTION = "A lightweight workbench for compiling and uploading sketches"
 # main.qt.taskbar's ID: the taskbar shows this shortcut's name and icon for those windows.
 APP_USER_MODEL_ID = "naph.mcuflasher.gui.v3"
 WRITE_SECONDS = 30
@@ -88,9 +90,9 @@ def programs_folder() -> Path | None:
     return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" if appdata else None
 
 
-def entry_path(folder: Path | None = None) -> Path | None:
+def entry_path(folder: Path | None = None, name: str = NAME) -> Path | None:
     folder = folder or programs_folder()
-    return folder / f"{NAME}.lnk" if folder else None
+    return folder / f"{name}.lnk" if folder else None
 
 
 # ── The shell link, through COM ──────────────────────────────────────────────
@@ -164,12 +166,13 @@ def write_link(link_path: Path, target: Path, icon: Path, working: Path, *, argu
             _check(_method(link, _LINK_SET_WORKING_DIRECTORY, text)(str(working)), "SetWorkingDirectory")
             _check(_method(link, _LINK_SET_DESCRIPTION, text)(description), "SetDescription")
             _check(_method(link, _LINK_SET_ICON_LOCATION, text, ctypes.c_int)(str(icon), 0), "SetIconLocation")
-            store = _query(link, _PROPERTY_STORE_IID)
-            key = _PropertyKey(_APP_ID_FORMAT, _APP_ID)
-            value = _PropVariant(type=_VT_LPWSTR, text=app_id)
-            _check(_method(store, _STORE_SET_VALUE, ctypes.POINTER(_PropertyKey), ctypes.POINTER(_PropVariant))(
-                ctypes.byref(key), ctypes.byref(value)), "Setting the app ID")
-            _check(_method(store, _STORE_COMMIT)(), "Commit")
+            if app_id:  # Without one, the taskbar matches windows to this shortcut by its target.
+                store = _query(link, _PROPERTY_STORE_IID)
+                key = _PropertyKey(_APP_ID_FORMAT, _APP_ID)
+                value = _PropVariant(type=_VT_LPWSTR, text=app_id)
+                _check(_method(store, _STORE_SET_VALUE, ctypes.POINTER(_PropertyKey), ctypes.POINTER(_PropVariant))(
+                    ctypes.byref(key), ctypes.byref(value)), "Setting the app ID")
+                _check(_method(store, _STORE_COMMIT)(), "Commit")
             persist = _query(link, _PERSIST_FILE_IID)
             _check(_method(persist, _FILE_SAVE, text, ctypes.c_int)(str(staged), 1), "Save")
         finally:
@@ -208,36 +211,44 @@ def read_link(link_path: Path) -> dict:
 
 # ── Setup's call ─────────────────────────────────────────────────────────────
 
-def ensure_entry(root: Path = ROOT, *, run=subprocess.run, folder: Path | None = None) -> tuple[bool, str]:
-    """Write the Start menu entry for the app in ``root``; (written, what to log). Never raises."""
+def ensure_entry(root: Path = ROOT, *, run=subprocess.run, folder: Path | None = None,
+                 lite: bool = False) -> tuple[bool, str]:
+    """Write the Start menu entry for the app (or Lite) in ``root``; (written, what to log). Never raises."""
     if sys.platform != "win32" and run is subprocess.run:
         return True, ""
-    launcher = Path(root) / "LAUNCHER" / "WINDOWS.exe"
+    root = Path(root)
+    if lite:
+        # Lite's windows carry no app ID of their own, so its shortcut sets none.
+        name, working, what, extra = LITE_NAME, root / "LITE-MODE", "Lite's Start menu entry", ["", LITE_DESCRIPTION]
+        launcher, icon = working / "WINDOWS.exe", working / "assets" / "lite.ico"
+    else:
+        name, working, what, extra = NAME, root, "The Start menu entry", []
+        launcher, icon = root / "LAUNCHER" / "WINDOWS.exe", root / "src" / "assets" / "mcu_icon.ico"
     if not launcher.is_file():
-        return False, f"The Start menu entry was not added: {launcher} is missing."
-    link = entry_path(folder)
+        return False, f"{what} was not added: {launcher} is missing."
+    link = entry_path(folder, name)
     if link is None:
-        return False, "The Start menu entry was not added: this account has no Start menu folder."
-    icon = Path(root) / "src" / "assets" / "mcu_icon.ico"
+        return False, f"{what} was not added: this account has no Start menu folder."
     command = [sys.executable, "-I", str(Path(__file__).resolve()), str(link), str(launcher),
-               str(icon if icon.is_file() else launcher), str(root)]
+               str(icon if icon.is_file() else launcher), str(working), *extra]
     options = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
     try:
         result = run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
                      timeout=WRITE_SECONDS, **options)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        return False, f"The Start menu entry could not be written: {exc}"
+        return False, f"{what} could not be written: {exc}"
     if result.returncode:
         reason = (result.stderr or "").strip().splitlines()[-1:] or [f"exit {result.returncode}"]
-        return False, f"The Start menu entry could not be written: {reason[0]}"
-    return True, f"{NAME} is in the Start menu, so Windows Search finds it by name."
+        return False, f"{what} could not be written: {reason[0]}"
+    return True, f"{name} is in the Start menu, so Windows Search finds it by name."
 
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 5:
-            raise SystemExit("usage: start_menu.py LINK TARGET ICON WORKING_FOLDER")
-        write_link(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]))
+        if len(sys.argv) not in (5, 7):
+            raise SystemExit("usage: start_menu.py LINK TARGET ICON WORKING_FOLDER [APP_ID DESCRIPTION]")
+        named = dict(zip(("app_id", "description"), sys.argv[5:]))
+        write_link(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), **named)
     except OSError as exc:
         print(exc, file=sys.stderr)
         sys.exit(1)

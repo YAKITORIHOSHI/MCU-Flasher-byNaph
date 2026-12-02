@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the plain-text setup view with no window toolkit, installers or live writes."""
+"""Verify the windowless setup view with no window toolkit, console, installers or live writes."""
 from __future__ import annotations
 
 import argparse
@@ -10,10 +10,13 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any, Optional
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -206,51 +209,53 @@ from src.modules import bootstrap_console
         namespace["_record_bootstrap_exception"].assert_not_called()
 
 
-class WindowsConsoleChecks(unittest.TestCase):
-    """The Win32 call sequence, with the native boundary replaced."""
+class WindowsNoConsoleChecks(unittest.TestCase):
+    """Until Qt is restored, Windows shows nothing: no console and no other window."""
 
-    def view(self, windll, opened=None):
-        record = Mock()
-        with patch("ctypes.windll", windll, create=True), patch.object(sys, "platform", "win32"), \
-                patch("builtins.open", return_value=opened if opened is not None else io.StringIO()):
-            view = ConsoleBootstrapView(Mock(), record, dispatcher=BootstrapDispatcher())
-        return view, record
-
-    def test_windowless_python_opens_a_console_that_cannot_be_closed_by_accident(self):
-        windll = MagicMock()
-        windll.kernel32.GetConsoleWindow.side_effect = [0, 99]
-        windll.kernel32.AllocConsole.return_value = 1
-        view, record = self.view(windll)
-        windll.kernel32.FreeConsole.assert_called_once()
-        windll.kernel32.AllocConsole.assert_called_once()
-        windll.user32.DeleteMenu.assert_called_once_with(windll.user32.GetSystemMenu.return_value, 0xF060, 0)
-        windll.kernel32.SetConsoleCtrlHandler.assert_called_once_with(None, True)
-        windll.kernel32.SetConsoleTitleW.assert_called()
-        self.assertTrue(view._owns_console)
-        record.assert_not_called()
-        windll.kernel32.FreeConsole.reset_mock()
+    def test_windows_view_never_opens_a_console_and_keeps_events_for_the_window(self):
+        windll, record = MagicMock(), Mock()
         with patch("ctypes.windll", windll, create=True), patch.object(sys, "platform", "win32"):
+            view = ConsoleBootstrapView(Mock(), record, dispatcher=BootstrapDispatcher())
+            view._on_log("Retained for the window", "ok")
+            view._on_progress(40)
             view.retire()
-        windll.kernel32.FreeConsole.assert_called_once()
-        self.assertTrue(view.closed)
-
-    def test_failed_console_leaves_setup_running_without_output(self):
-        windll = MagicMock()
-        windll.kernel32.GetConsoleWindow.return_value = 0
-        windll.kernel32.AllocConsole.return_value = 0
-        view, record = self.view(windll)
         self.assertIsNone(view._stream)
-        self.assertFalse(view._owns_console)
-        view._on_log("Retained for the window", "ok")
+        self.assertEqual(windll.mock_calls, [])
         self.assertEqual(view.snapshot(), [("Retained for the window", "ok")])
+        self.assertTrue(view.closed)
         record.assert_not_called()
 
-    def test_console_error_is_recorded_and_setup_continues(self):
-        windll = MagicMock()
-        windll.kernel32.GetConsoleWindow.side_effect = OSError("Fixture console failure")
-        view, record = self.view(windll)
-        self.assertIsNone(view._stream)
-        self.assertIn("Fixture console failure", record.call_args.args[0])
+
+class QtFirstChecks(unittest.TestCase):
+    """Only Qt is restored windowless; installers, packages and repairs show in the window."""
+
+    def test_only_qt_loaded_from_env_blocks_its_own_repair(self):
+        # The worker paths themselves run in verify_package_jobs.py's Windows setup fixture.
+        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
+        node = next(node for node in ast.parse(source).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "_bootstrap_holds_target_qt")
+        root = Path(tempfile.mkdtemp(dir=ROOT / "temp"))
+        self.addCleanup(shutil.rmtree, root, True)
+        loaded = lambda path: {"PySide6": SimpleNamespace(__file__=str(path)), "json": json}
+        scope = {"os": os, "Path": Path, "SCRIPT_DIR": root,
+                 "sys": SimpleNamespace(platform="win32", modules=loaded(root / "env/Lib/site-packages/PySide6/__init__.py"))}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<qt owner>", "exec"), scope)
+        self.assertTrue(scope["_bootstrap_holds_target_qt"]())
+        scope["sys"].modules = loaded(root / "src/_python/Lib/site-packages/PySide6/__init__.py")
+        self.assertFalse(scope["_bootstrap_holds_target_qt"](), "pip may replace env while Bootstrap runs on src/_python")
+        scope["sys"].modules = {}
+        self.assertFalse(scope["_bootstrap_holds_target_qt"]())
+
+    def test_workspace_without_qt_hands_repair_to_the_bootstrap_window(self):
+        gui = ast.parse((ROOT / "main/mcu_flash_gui.py").read_text(encoding="utf-8-sig"))
+        launches = [{item.value for item in ast.walk(node) if isinstance(item, ast.Constant)}
+                    for node in ast.walk(gui) if isinstance(node, ast.Call) and ast.unparse(node.func) == "subprocess.Popen"]
+        self.assertIn({"wscript.exe", "direct", "runThisOnWindows.vbs", "--repair"}, launches)
+        self.assertTrue((ROOT / "direct/runThisOnWindows.vbs").is_file())
+        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
+        explicit = next(node for node in ast.parse(source).body
+                        if isinstance(node, ast.FunctionDef) and node.name == "_explicit_setup_requested")
+        self.assertIn("--repair", {item.value for item in ast.walk(explicit) if isinstance(item, ast.Constant)})
 
 
 def main():
@@ -262,7 +267,7 @@ def main():
     if REPORT_DIR:
         REPORT_DIR.mkdir(parents=True, exist_ok=True)
     loader = unittest.defaultTestLoader
-    suite = unittest.TestSuite((loader.loadTestsFromTestCase(ColdViewChecks), loader.loadTestsFromTestCase(WindowsConsoleChecks)))
+    suite = unittest.TestSuite((loader.loadTestsFromTestCase(ColdViewChecks), loader.loadTestsFromTestCase(WindowsNoConsoleChecks), loader.loadTestsFromTestCase(QtFirstChecks)))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     return 0 if result.wasSuccessful() else 1
 

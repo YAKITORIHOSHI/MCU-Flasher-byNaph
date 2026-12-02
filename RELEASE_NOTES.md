@@ -50,7 +50,8 @@ see the [README](README.md).
   stop, and opens new sessions in the saved folder after the editor confirms it.
 - **MicroPython.** Ghost Sketch and New offer Arduino C++ or MicroPython.
   MicroPython sketches need ESP-IDF (about 5 GB), which downloads only when you
-  ask, inside the Bootstrap window, and stays in the app folder. Each sketch keeps
+  ask, inside the Bootstrap window, and stays in the app folder (on the same
+  drive outside OneDrive when the app is in a OneDrive folder). Each sketch keeps
   its own `.venv` beside `main.py`. Compile checks it with `mpy-cross` for a
   supported MCU (not AVR), Upload copies it to an ESP32-family board over the
   MicroPython REPL, and ESP32 and ESP32-S3 firmware can be built and flashed.
@@ -102,13 +103,16 @@ see the [README](README.md).
 - **Setup and repair.** The first launch prepares a private Python runtime, the
   required packages, the board list and the default boards' tools (Arduino
   Uno, NodeMCU and ESP32 Dev Module), plus the CP210x and CH34x USB drivers on
-  Windows, in its own setup window, and adds MCU Flasher to the Windows Start menu
-  so Windows Search finds it. Windows Bootstrap installs WebView2 when it is
+  Windows, in its own setup window, and adds MCU Flasher and MCU Flasher Lite to
+  the Windows Start menu so Windows Search finds them. Windows Bootstrap installs WebView2 when it is
   missing and verifies its registration. It finishes its package cleanup before
   opening the workspace. Any other board's compiler and uploader
   download the first time you compile for it. Windows components come from winget
   where it offers them, and a normal start asks for no permission. A repair launch
-  rebuilds anything missing. If setup is ended part-way (for example from Task
+  rebuilds anything missing. Windows restores a missing or damaged Qt runtime
+  first, with no console window, and the workspace offers that repair when it
+  finds Qt broken. A missing Arduino CLI, or one that does not run, sends the next
+  start through setup, which installs a working one. If setup is ended part-way (for example from Task
   Manager), the next start stops what it left running, returns the boards and tools
   to the last safe point and continues, resuming partial downloads; a failed board
   step is retried once the same way.

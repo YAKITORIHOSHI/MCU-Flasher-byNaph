@@ -113,6 +113,8 @@ try:
     from main.qt.main_window import MCUMainWindow
     from main.qt.project_dialog import ProjectDialog
     from main.qt.theme import register_fonts, build_stylesheet, install_no_focus_lines
+    # WebEngine too: a missing piece of it must reach the repair offer, not the crash dialog.
+    from main.qt.sketch_tools.browser import register_preview_scheme
     _PYSIDE6_AVAILABLE = True
 except ImportError:
     QTimer = None  # type: ignore
@@ -200,18 +202,23 @@ def main() -> int:
         # ── PySide6 availability check ────────────────────────────────────────
         if not _PYSIDE6_AVAILABLE or QApplication is None:
             record_crash_event("missing_dependency", "PySide6 is not installed", exc_type="ImportError", pid=os.getpid())
+            if sys.platform == "win32":
+                # Repair belongs to the Bootstrap window; offer it instead of a dead end.
+                prompt = ("MCU Flasher's Qt runtime (PySide6) is missing or damaged.\n\n"
+                          "Choose OK to repair it now in the Bootstrap window.")
+                try:
+                    if ctypes.windll.user32.MessageBoxW(0, prompt, "MCU Flasher — Repair needed", 0x31) == 1:
+                        import subprocess
+                        subprocess.Popen(["wscript.exe", str(_project_root / "direct" / "runThisOnWindows.vbs"), "--repair"],
+                                         cwd=str(_project_root))
+                except Exception as exc:
+                    print(f"MCU Flasher could not start Bootstrap repair: {exc}", file=sys.stderr)
+                return 1
             msg = (
                 "MCU Flasher error: PySide6 is not installed.\n\n"
                 + ("Run bash direct/macos/run.sh --repair to repair dependencies." if sys.platform == "darwin" else
-                   "Run python3 direct/ubuntu/setup.py to repair dependencies."
-                   if sys.platform.startswith("linux") else
-                   "Please run bootstrap or runThisOnWindows.vbs to install all dependencies.")
+                   "Run python3 direct/ubuntu/setup.py to repair dependencies.")
             )
-            if sys.platform == "win32":
-                try:
-                    ctypes.windll.user32.MessageBoxW(0, msg, "MCU Flasher — Error", 0x10)
-                except Exception:
-                    pass
             print(msg, file=sys.stderr)
             return 1
 
@@ -225,7 +232,6 @@ def main() -> int:
 
         # ── Qt Application ────────────────────────────────────────────────────
         from main.qt.interface_size import prepare_interface_size, settle_interface_size
-        from main.qt.sketch_tools.browser import register_preview_scheme
         interface_factor = prepare_interface_size()
         register_preview_scheme()
         app = QApplication.instance() or QApplication(sys.argv)

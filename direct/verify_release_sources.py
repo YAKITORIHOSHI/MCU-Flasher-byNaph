@@ -315,7 +315,9 @@ class ReleaseArchiveChecks(unittest.TestCase):
     def test_debug_only_runtime_files_stay_out_of_the_release(self):
         debug = ('python314.pdb', 'DLLs/libcrypto-3.pdb',
                  'Lib/site-packages/PySide6/resources/qtwebengine_devtools_resources.debug.pak',
-                 'Lib/site-packages/PySide6/resources/v8_context_snapshot.debug.bin')
+                 'Lib/site-packages/PySide6/resources/v8_context_snapshot.debug.bin',
+                 'Lib/site-packages/PySide6/qml/Qt/labs/assetdownloader/objects-Debug/'
+                 'QmlAssetDownloaderPrivateplugin_init/QmlAssetDownloaderPrivateplugin_init.cpp.obj')
         kept = ('Lib/site-packages/PySide6/resources/qtwebengine_devtools_resources.pak',
                 'Lib/site-packages/PySide6/resources/v8_context_snapshot.bin')
         for name in debug + kept:

@@ -24,8 +24,12 @@ _manager_process = None
 
 
 def _find_python_executable() -> Path:
-    """Strictly return the private Python executable in src/_python. No fallbacks."""
+    """The private interpreter this workspace runs on, whose Qt is known to work."""
     from src.modules.private_python_guard import get_private_python_exe
+    if sys.platform == "win32":
+        current = Path(sys.executable)
+        windowed = current.with_name("pythonw.exe")
+        return windowed if windowed.is_file() else current
     return get_private_python_exe(prefer_pythonw=True)
 
 

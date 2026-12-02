@@ -236,6 +236,26 @@ class UbuntuBootstrapChecks(unittest.TestCase):
         self.assertIn("Ubuntu prerequisites", output.getvalue())
         self.assertIn("sudo apt install libxcb-cursor0", output.getvalue())
 
+    def test_damaged_qt_files_get_one_forced_reinstall_before_the_final_check(self):
+        calls = []
+
+        def run(command, **options):
+            calls.append(command)
+            if len(calls) == 1 and options.get("check"):  # The first runtime check finds a missing Qt file.
+                raise setup.subprocess.CalledProcessError(1, command)
+            return SimpleNamespace(returncode=0, stdout="6.11.2\n")
+
+        with patch.object(setup.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            setup.validate_runtime(Path("/env/bin/python"), "check()", env={})
+        self.assertEqual(calls[0], calls[-1])
+        pip = calls[2]
+        self.assertIn("--force-reinstall", pip)
+        self.assertEqual(pip[-4:], ["PySide6==6.11.2", "PySide6-Essentials==6.11.2",
+                                    "PySide6-Addons==6.11.2", "shiboken6==6.11.2"])
+        with patch.object(setup.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as healthy:
+            setup.validate_runtime(Path("/env/bin/python"), "check()", env={})
+        healthy.assert_called_once()
+
     def test_missing_native_libraries_show_exact_recovery_packages(self):
         self.host_mocks()
         with patch.object(preflight.ctypes.util, "find_library", side_effect=lambda name: None if name in ("asound", "xcb-cursor") else name), \
