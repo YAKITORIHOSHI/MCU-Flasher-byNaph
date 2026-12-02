@@ -1106,6 +1106,7 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
         gui = bootstrap.BootstrapGUI.__new__(bootstrap.BootstrapGUI)
         gui._app = object()
         gui._closed = False
+        gui._step_index = 9
         gui.root = SimpleNamespace(after=lambda _delay, callback, *args: callback(*args))
         events = []
 
@@ -1115,17 +1116,73 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
             reply("install")
             reply("cancel")
 
-        def complete(choice, *, report, cancelled):
+        def complete(choice, *, view, cancelled):
             self.assertEqual(choice, "install")
+            self.assertIsInstance(view, bootstrap._BootstrapSetupView)
             self.assertTrue(cancelled())
             events.append("complete")
+            return False
 
         gui._window = SimpleNamespace(show_micropython_offer=show_offer,
                                       end_micropython_offer=lambda: events.append("hide"))
         with patch.object(bootstrap_micropython, "offer_pending", return_value=True), \
                 patch.object(bootstrap_micropython, "complete_offer", side_effect=complete):
-            gui.offer_micropython()
+            self.assertFalse(gui.offer_micropython())
         self.assertEqual(events, ["show", "complete", "hide"])
+        # The optional stage gets its own share of the overall bar.
+        self.assertEqual(gui.TOTAL_STEPS, 10)
+
+    def test_windows_text_view_never_installs_esp_idf(self):
+        from src.modules import bootstrap, bootstrap_micropython
+
+        gui = bootstrap.BootstrapGUI.__new__(bootstrap.BootstrapGUI)
+        gui._app = None
+        gui._closed = False
+        warnings = []
+        gui.root = SimpleNamespace(after=lambda _delay, callback, *args: callback(*args))
+        gui.log_warn = warnings.append
+        gui.request_qt_promotion = Mock(return_value=False)
+        with patch.object(bootstrap_micropython, "offer_pending", return_value=True), \
+                patch.object(bootstrap_micropython, "complete_offer") as complete:
+            self.assertFalse(gui.offer_micropython(install_requested=True))
+        gui.request_qt_promotion.assert_called_once_with()
+        complete.assert_not_called()
+        self.assertIn("Bootstrap window", warnings[0])
+        self.assertIn("Settings → MicroPython setup", warnings[0])
+
+    def test_esp_idf_window_refuses_the_text_console(self):
+        from src.modules import bootstrap, bootstrap_console
+
+        with patch.object(bootstrap, "HAS_PYSIDE6_BOOTSTRAP", True), \
+                patch.object(bootstrap.BootstrapGUI, "_open_qt_view", side_effect=RuntimeError("no display")), \
+                patch.object(bootstrap, "_record_bootstrap_exception"), \
+                patch.object(bootstrap_console, "ConsoleBootstrapView") as console:
+            with self.assertRaisesRegex(RuntimeError, "Bootstrap window could not open"):
+                bootstrap.BootstrapGUI(text_fallback=False)
+        console.assert_not_called()
+
+    def test_esp_idf_request_without_qt_repairs_before_any_window(self):
+        from types import ModuleType
+        from src.modules import bootstrap, bootstrap_micropython
+
+        crash = ModuleType("crash_detector")
+        crash.detect_previous_crash = lambda: {}
+        with patch.object(bootstrap, "_explicit_setup_requested", return_value=False), \
+                patch.object(bootstrap, "_read_startup_health_snapshot", return_value={}), \
+                patch.dict(sys.modules, {"crash_detector": crash}), \
+                patch.object(bootstrap, "_startup_webview2_ready", return_value=True), \
+                patch.object(bootstrap_micropython, "offer_pending", return_value=True), \
+                patch.object(bootstrap, "HAS_PYSIDE6_BOOTSTRAP", False), \
+                patch.object(bootstrap, "BootstrapGUI") as window, \
+                patch.object(bootstrap, "_spawn_main_gui") as workspace, \
+                patch.object(bootstrap, "_record_bootstrap_log") as record, \
+                patch.object(sys, "argv", ["bootstrap.py", "--install-esp-idf"]):
+            self.assertFalse(bootstrap._try_fast_normal_launch())
+            # The full pipeline keeps the request and installs after Qt is repaired.
+            self.assertIn("--install-esp-idf", sys.argv)
+        window.assert_not_called()
+        workspace.assert_not_called()
+        self.assertEqual(record.call_args.args[0], "RECOVERY")
 
 
 if __name__ == "__main__":

@@ -161,6 +161,36 @@ class WindowChecks(unittest.TestCase):
         self.assertEqual(self.window.winId(), original)
         self.assertEqual(set(self.app.topLevelWidgets()), top_levels)
 
+    def test_esp_idf_setup_is_one_live_row_in_the_original_window(self):
+        from src.modules import bootstrap_micropython as offer
+        from src.modules.micropython_tools import SetupStatus
+
+        self.window.resize(760, 620)
+        self.feed(("progress", 85.0), ("micropython_offer", offer.DESCRIPTION, True), end=False)
+        rows = [offer.progress_row(SetupStatus("Downloading", "ESP-IDF source", percent, percent / 10))
+                for percent in (10, 40)]
+        self.feed(("log", f"\n── {offer.TITLE} ──", "section"),
+                  ("log", "    Cloning into 'esp-idf'...", "detail"),
+                  *(("update_block", "pio", row) for row in rows), ("progress", 4.0), end=False)
+        summary = self.window.summary_edit.toPlainText()
+        details = self.window.log_edit.toPlainText()
+        self.assertIn(offer.TITLE, summary)
+        self.assertNotIn("Cloning into", summary)
+        self.assertIn("Cloning into 'esp-idf'...", details)
+        # One live row: the second update replaced the first instead of adding a line.
+        self.assertEqual(details.count("Downloading — ESP-IDF source"), 1)
+        self.assertIn(" 40%", details)
+        self.assertNotIn(" 10%", details)
+        card = self.window.package_rows[0]
+        self.assertTrue(card.isVisible())
+        self.assertEqual(self.window.pct_lbl.text(), "4%")
+        self.render("esp-idf-one-live-row")
+        self.feed(("clear_block",), ("log", "  MicroPython firmware tools are ready.", "ok"),
+                  ("progress", 100.0), ("micropython_offer_done",), end=False)
+        self.assertNotIn("Downloading — ESP-IDF source", self.window.log_edit.toPlainText())
+        self.assertFalse(card.isVisible())
+        self.assertEqual(self.window.prog_bar.value(), 100)
+
     def test_close_defers_esp_idf_and_keeps_the_bootstrap_window(self):
         from src.modules.bootstrap_micropython import DESCRIPTION
 

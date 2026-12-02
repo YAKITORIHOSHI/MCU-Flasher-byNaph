@@ -239,6 +239,13 @@ class BootstrapWindow:
     def set_progress(self, percent: float) -> None:
         self._send("progress", max(0.0, min(100.0, float(percent))))
 
+    def update_block(self, text: str) -> None:
+        """Replace the window's live progress row, as package downloads do."""
+        self._send("update_block", "pio", str(text)[:65536])
+
+    def clear_block(self) -> None:
+        self._send("clear_block")
+
     def subtitle(self, text: str) -> None:
         self._send("subtitle", str(text))
 

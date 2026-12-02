@@ -105,8 +105,10 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
             str(worker.state / "engine")], capture_output=True, text=True, check=True, timeout=10)
         check(Path(probe.stdout.strip()) == base_python, "isolated project-tool children use the same private Python")
 
-        def install(*, report, cancelled):
+        def install(*, report, cancelled, progress=None):
             report("Installing a fixture receipt")
+            for percent in (10, 60):
+                progress(tools.SetupStatus("Downloading", "ESP-IDF source", percent, percent / 10))
             for path in (store / "esp-idf/tools/idf.py", store / "micropython/ports/esp32/CMakeLists.txt",
                          tools.venv_python(store / "python")):
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,7 +119,7 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
 
         started = threading.Event()
 
-        def pending_install(*, report, cancelled):
+        def pending_install(*, report, cancelled, **_options):
             started.set()
             if not worker.cancel.wait(5) or not cancelled():
                 raise AssertionError("Lite did not cancel ESP-IDF setup")
@@ -136,10 +138,17 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
         with patch.object(tools, "install_idf", side_effect=install) as installer:
             worker.dispatch({"cmd": "status"})
             check(not installer.called, "Lite startup and status never install the optional SDK")
+            before = len(worker.output.events)
             worker.dispatch({"cmd": "micropython_install"})
             worker.catalog_thread.join(timeout=5)
             check(installer.call_count == 1 and tools.idf_ready(),
                   "explicit Lite setup uses Main's ESP-IDF installer and readiness receipt")
+            rows = [data for event, data in worker.output.events[before:]
+                    if event == "console:log" and "ESP-IDF source" in data.get("text", "")]
+            check(len(rows) == 2 and rows[0].get("progress_key")
+                  and rows[0]["progress_key"] == rows[1]["progress_key"] and "60%" in rows[1]["text"]
+                  and not any("fixture receipt" in str(data) for _event, data in worker.output.events[before:]),
+                  "Lite shows ESP-IDF setup as one replace-in-place line; setup.log keeps the output")
 
         with (patch.object(worker.api, "build_micropython_firmware") as firmware,
               patch.object(worker.api, "_scan_ports", return_value=[{"device": "fixture-port"}])):

@@ -38,6 +38,8 @@ _DEPENDENCY_ERROR = re.compile(
     r"(?:^|:\s*)(?:No matching distribution found\b|"
     r"Could not find a version that satisfies\b|ResolutionImpossible\b)", re.I)
 _TAGS = frozenset(("normal", "dim", "section", "subsection", "ok", "warn", "fail", "update"))
+# Installer output whose progress already has a live row: Technical details only.
+DETAIL_TAG = "detail"
 
 
 @dataclass(frozen=True)
@@ -222,6 +224,8 @@ class BootstrapPresentation:
         accepted.append(event)
 
     def summaries(self, text, tag="normal"):
+        if tag == DETAIL_TAG:
+            return ()
         tag = tag if tag in _TAGS else "normal"
         accepted = []
         if tag == "section":
@@ -353,5 +357,5 @@ class BootstrapPresentation:
         self._failure_remaining = max(0, min(6, int(snapshot.get("failure_remaining", 0))))
 
 
-__all__ = ["PackageRow", "SummaryEvent", "BootstrapPresentation", "parse_package_rows",
+__all__ = ["DETAIL_TAG", "PackageRow", "SummaryEvent", "BootstrapPresentation", "parse_package_rows",
            "compact_package_text", "concise_status"]

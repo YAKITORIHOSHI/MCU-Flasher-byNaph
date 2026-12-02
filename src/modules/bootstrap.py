@@ -1382,7 +1382,7 @@ class BootstrapGUI:
     """
     TOTAL_STEPS = 9
 
-    def __init__(self):
+    def __init__(self, *, text_fallback: bool = True):
         self._start_time = time.time()
         self._status_text = "Initialising…"
         self._overall_progress = 0.0
@@ -1413,6 +1413,11 @@ class BootstrapGUI:
                 self._open_qt_view()
             except Exception as error:
                 _record_bootstrap_exception(f"Bootstrap Qt view could not open: {error}")
+        if self._app is None and not text_fallback:
+            # Optional work (ESP-IDF) never opens a console window; the caller
+            # falls back to the full pipeline, which repairs Qt first.
+            raise RuntimeError("The Bootstrap window could not open: " + (
+                globals().get("_BOOTSTRAP_QT_IMPORT_ERROR", "") or "Qt is unavailable"))
         if self._app is None:
             from src.modules.bootstrap_console import ConsoleBootstrapView
             self._native_window = ConsoleBootstrapView(self, _record_bootstrap_exception, dispatcher=self._signals)
@@ -1658,16 +1663,22 @@ class BootstrapGUI:
         elif self._native_window:
             self._native_window.pump()
 
-    def offer_micropython(self, *, install_requested=False):
-        """Pause the setup worker for a choice in the existing Qt setup view."""
+    def offer_micropython(self, *, install_requested=False) -> bool:
+        """Run requested ESP-IDF setup in this Qt setup window; True once it is ready.
+
+        The text view exists only until a missing or damaged Qt is repaired, so
+        ESP-IDF setup never runs there: it asks for the window first and, without
+        one, leaves MicroPython unavailable while Arduino C++ continues.
+        """
         from src.modules.bootstrap_micropython import DESCRIPTION, complete_offer, offer_pending
 
         if self._closed or not offer_pending(sys.argv, install_requested=install_requested):
-            return
-        if self._app is None:
-            complete_offer("install", cancelled=lambda: self._closed,
-                           report=lambda text, tag: self.root.after(0, self._append, text, tag))
-            return
+            return False
+        if self._app is None and not self.request_qt_promotion():
+            self.root.after(0, self.log_warn,
+                            "ESP-IDF setup needs the Bootstrap window, which could not open. "
+                            "Run Bootstrap repair, then install ESP-IDF from Settings → MicroPython setup.")
+            return False
         window = self._window
         selected = threading.Event()
         cancelled = threading.Event()
@@ -1682,6 +1693,8 @@ class BootstrapGUI:
                 selected.set()
 
         def show():
+            # One more stage for the overall bar; earlier posted stages ran first.
+            self.TOTAL_STEPS = max(self._total_steps_safe(), self._step_index + 1)
             window.show_micropython_offer(DESCRIPTION, reply)
             if install_requested:
                 window._install_micropython()
@@ -1689,13 +1702,14 @@ class BootstrapGUI:
         self.root.after(0, show)
         while not selected.wait(.1):
             if self._closed:
-                return
+                return False
         try:
             if not self._closed:
-                complete_offer(choice, cancelled=lambda: self._closed or cancelled.is_set(),
-                               report=lambda text, tag: self.root.after(0, self._append, text, tag))
+                return complete_offer(choice, view=_BootstrapSetupView(self),
+                                      cancelled=lambda: self._closed or cancelled.is_set())
         finally:
             self.root.after(0, window.end_micropython_offer)
+        return False
 
     def mainloop_until_done(self):
         # The text view ends during a successful promotion. The same creating
@@ -1733,6 +1747,41 @@ class BootstrapGUI:
             if self._signals:
                 self._signals.sig_close.emit()
 
+
+
+class _BootstrapSetupView:
+    """bootstrap_micropython's view contract on this setup window, posted to its thread."""
+
+    def __init__(self, gui: BootstrapGUI):
+        self._gui = gui
+        self._live = False
+
+    def _post(self, func, *args):
+        self._gui.root.after(0, func, *args)
+
+    def section(self, text):
+        self._post(self._gui.log_section, text)
+
+    def detail(self, text):
+        # Technical details and the durable log only; the live row summarizes it.
+        self._post(self._gui._append, f"    {text}", "detail")
+
+    def progress(self, status):
+        from src.modules.bootstrap_micropython import progress_row, status_text
+        self._live = True
+        self._post(self._gui.update_platformio_progress_block, progress_row(status))
+        self._post(self._gui.set_status, status_text(status))
+        self._post(self._gui.set_progress_percent, status.overall)
+
+    def end_progress(self):
+        if self._live:
+            self._live = False
+            self._post(self._gui.clear_platformio_progress_block)
+
+    def result(self, text, tag="normal"):
+        self._post(self._gui._append, f"  {text}", tag)
+        if tag == "ok":
+            self._post(self._gui.set_progress_percent, 100)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -10351,13 +10400,25 @@ def _try_fast_normal_launch() -> bool:
         from src.modules.bootstrap_micropython import offer_pending
         install_requested = "--install-esp-idf" in sys.argv
         if offer_pending(sys.argv, install_requested=install_requested):
-            gui = BootstrapGUI()
+            if not HAS_PYSIDE6_BOOTSTRAP:
+                # Never a console for optional setup: the full pipeline repairs
+                # the window's Qt first, then installs ESP-IDF in that window.
+                _record_bootstrap_log("RECOVERY", "ESP-IDF setup needs the Bootstrap window; repairing its Qt runtime first.")
+                return False
+            gui = BootstrapGUI(text_fallback=False)
+            gui.TOTAL_STEPS = 1
+            gui.set_status("Preparing ESP-IDF setup…")
 
             def offer():
+                ready = False
                 try:
-                    gui.offer_micropython(install_requested=install_requested)
+                    ready = gui.offer_micropython(install_requested=install_requested)
                 finally:
-                    gui.root.after(0, gui.close)
+                    text = ("ESP-IDF is ready. Opening MCU Flasher…" if ready else
+                            "Opening MCU Flasher; MicroPython stays unavailable until ESP-IDF is installed.")
+                    gui.root.after(0, gui.stop_spinner, text, ready)
+                    # A failure stays readable for a moment; the workspace opens either way.
+                    gui.root.after(0, gui.close_after_delay, BOOTSTRAP_CLOSE_DELAY_S if ready else 6.0)
 
             threading.Thread(target=offer, name="MCUBootstrapMicroPython", daemon=True).start()
             gui.mainloop_until_done()

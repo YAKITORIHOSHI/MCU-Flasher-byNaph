@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from collections import deque
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -134,7 +136,9 @@ def run_tool(command, *, cwd: Path, environment=None, report=None, cancelled=Non
             if progress is not None and progress == last_progress:
                 return
             last_progress = progress
-            tail.append(line)
+            if progress is None or capture:
+                # A failure quotes the tail; bare download percentages explain nothing.
+                tail.append(line)
             if report:
                 report(line)
 
@@ -173,6 +177,172 @@ def run_tool(command, *, cwd: Path, environment=None, report=None, cancelled=Non
                 pass
         process.stdout.close()
         process.wait(timeout=5)
+
+
+@dataclass(frozen=True)
+class SetupStatus:
+    """One live ESP-IDF setup line: what runs now, its own percentage and the overall one."""
+
+    phase: str
+    item: str
+    percent: int | None
+    overall: float
+
+
+_GIT_PHASES = (("Receiving objects", 0.0, 0.85), ("Resolving deltas", 0.85, 0.05),
+               ("Updating files", 0.90, 0.10))
+_GIT_PROGRESS = re.compile(r"^(?:remote: )?(Receiving objects|Resolving deltas|Updating files|"
+                           r"Counting objects|Compressing objects|Enumerating objects):\s+(\d{1,3})%")
+_SUBMODULE_REGISTERED = re.compile(r"^Submodule '.+' \(.+\) registered for path '.+'$")
+_SUBMODULE_DONE = re.compile(r"^Submodule path '.+': checked out '[0-9a-f]{7,64}'$")
+_TOOL_LIST = re.compile(r"^Installing tools: (.+)$")
+_TOOL_START = re.compile(r"^(Installing|Skipping) [\w.+-]+@\S+")
+_PIP_COLLECTING = re.compile(r"^Collecting \S")
+
+
+class SetupProgress:
+    """Turn ESP-IDF setup output into one replace-in-place progress line.
+
+    Setup output stays complete in setup.log and Technical details; only the
+    live line summarizes it. Bare download percentages and Git counters are
+    progress, so they update the line instead of being repeated as log text.
+    """
+
+    STAGES = {
+        "git": ("Downloading", "private Git", 2),
+        "esp-idf": ("Downloading", "ESP-IDF source", 8),
+        "micropython": ("Downloading", "MicroPython source", 4),
+        "submodules": ("Downloading", "ESP-IDF components", 16),
+        "tools": ("Installing", "ESP32 and ESP32-S3 toolchains", 40),
+        "python": ("Preparing", "ESP-IDF Python environment", 20),
+        "configure": ("Preparing", "firmware configurations", 10),
+    }
+    MIN_INTERVAL = 0.12
+
+    def __init__(self, emit=None, *, clock=time.monotonic):
+        self._emit = emit
+        self._clock = clock
+        self._done = set()
+        self._stage = None
+        self._fraction = 0.0
+        self._shown = None
+        self._last_emit = float("-inf")
+        self._submodules = [0, 0, 1]  # registered, checked out, expected
+        self._tools = [0, 0, None, 0.0]  # listed, finished, active tool, its fraction
+        self._collected = 0
+
+    @property
+    def stage(self):
+        return self._stage
+
+    def begin(self, key, *, expected=None):
+        if self._stage is not None and self._stage != key:
+            self._done.add(self._stage)
+        self._stage, self._fraction = key, 0.0
+        if key == "submodules":
+            self._submodules = [0, 0, max(1, int(expected or 1))]
+        self._publish(force=True)
+
+    def skip(self, key):
+        self._done.add(key)
+
+    def fraction(self, value):
+        """Report a stage fraction measured directly (for example a sized download)."""
+        self._advance(value)
+
+    def finish(self):
+        if self._stage is not None:
+            self._done.add(self._stage)
+            self._fraction = 0.0
+        self._stage = None
+
+    def overall(self):
+        total = sum(weight for _phase, _item, weight in self.STAGES.values())
+        done = sum(self.STAGES[key][2] for key in self._done if key in self.STAGES)
+        if self._stage in self.STAGES and self._stage not in self._done:
+            done += self.STAGES[self._stage][2] * self._fraction
+        return max(0.0, min(100.0, 100.0 * done / total))
+
+    def consume(self, line):
+        """Update the live line from one output line; True when the line is only progress."""
+        stage = self._stage
+        if stage is None:
+            return False
+        text = line.strip()
+        if stage in ("git", "esp-idf", "micropython", "submodules"):
+            match = _GIT_PROGRESS.match(text)
+            if match:
+                if stage != "submodules":
+                    for name, start, span in _GIT_PHASES:
+                        if match.group(1) == name:
+                            self._advance(start + span * int(match.group(2)) / 100)
+                # Git ends every counter with ", done."; that line remains in the log.
+                return not text.endswith("done.")
+            if stage == "submodules":
+                registered, finished, expected = self._submodules
+                if _SUBMODULE_REGISTERED.match(text):
+                    registered += 1
+                elif _SUBMODULE_DONE.match(text):
+                    finished += 1
+                self._submodules = [registered, finished, expected]
+                self._advance(finished / max(registered, expected, finished, 1))
+            return False
+        if stage == "tools":
+            listed, finished, active, part = self._tools
+            if text.endswith("%") and text[:-1].isdigit():
+                if active is not None:
+                    self._tools[3] = 0.85 * min(100, int(text[:-1])) / 100
+                    self._advance_tools()
+                return True
+            if text == "Done":
+                return True
+            if (match := _TOOL_LIST.match(text)):
+                self._tools[0] = listed + len([name for name in match.group(1).split(",") if name.strip()])
+            elif (match := _TOOL_START.match(text)):
+                if active is not None:
+                    finished += 1
+                if match.group(1) == "Skipping":
+                    self._tools = [self._tools[0], finished + 1, None, 0.0]
+                else:
+                    self._tools = [self._tools[0], finished, text.split()[1], 0.0]
+            elif text.startswith("Extracting ") and active is not None:
+                self._tools[3] = 0.9
+            self._advance_tools()
+            return False
+        if stage == "python":
+            if _PIP_COLLECTING.match(text):
+                self._collected += 1
+                # The core requirements resolve to a few dozen packages.
+                self._advance(0.9 * (1 - 0.94 ** self._collected))
+            elif text.startswith("Successfully installed "):
+                self._advance(0.95)
+            return False
+        return False
+
+    def _advance_tools(self):
+        listed, finished, active, part = self._tools
+        if listed:
+            self._advance((finished + (part if active is not None else 0.0)) / listed)
+
+    def _advance(self, value):
+        value = max(0.0, min(1.0, float(value)))
+        if value > self._fraction:
+            self._fraction = value
+            self._publish()
+
+    def _publish(self, *, force=False):
+        if self._emit is None or self._stage not in self.STAGES:
+            return
+        phase, item, _weight = self.STAGES[self._stage]
+        percent = int(self._fraction * 100)
+        if self._stage == "python" and not self._collected and percent == 0:
+            percent = None  # Creating the environment reports no measurable progress.
+        shown = (self._stage, percent)
+        now = self._clock()
+        if not force and (shown == self._shown or now - self._last_emit < self.MIN_INTERVAL):
+            return
+        self._shown, self._last_emit = shown, now
+        self._emit(SetupStatus(phase, item, percent, self.overall()))
 
 
 def project_environment_record(project: Path) -> dict:
@@ -374,17 +544,21 @@ def _git_path(root):
     return shutil.which("git")
 
 
-def _prepare_git(root, env, report, cancelled):
+def _prepare_git(root, env, report, cancelled, progress=None):
     git = _git_path(root)
     if git is None:
         if sys.platform != "win32":
             raise RuntimeError("Git is required to download MicroPython and ESP-IDF. Install Git, then retry.")
-        git = str(_install_mingit(root, report, cancelled))
+        if progress is not None:
+            progress.begin("git")
+        git = str(_install_mingit(root, report, cancelled, progress))
+    elif progress is not None:
+        progress.skip("git")
     env["PATH"] = str(Path(git).parent) + os.pathsep + env.get("PATH", "")
     return git
 
 
-def _install_mingit(root, report, cancelled):
+def _install_mingit(root, report, cancelled, progress=None):
     """Publish an official, checksum-pinned Windows Git under the SDK lock."""
     from urllib.request import Request, urlopen
     from src.modules.file_access import rename_exclusive
@@ -404,6 +578,10 @@ def _install_mingit(root, report, cancelled):
     with tempfile.TemporaryDirectory(prefix=".mingit-", dir=root) as staging:
         archive = Path(staging) / filename
         with urlopen(Request(url, headers={"User-Agent": "MCU-Flasher"}), timeout=25) as response, archive.open("wb") as output:
+            try:
+                size = int(response.headers.get("Content-Length") or 0)
+            except ValueError:
+                size = 0
             while True:
                 if cancelled and cancelled():
                     raise InterruptedError("MicroPython operation cancelled.")
@@ -417,6 +595,8 @@ def _install_mingit(root, report, cancelled):
                     raise ValueError("The private Git download is larger than expected.")
                 digest.update(chunk)
                 output.write(chunk)
+                if progress is not None and size > 0:
+                    progress.fraction(0.9 * min(1.0, received / size))
         if digest.hexdigest() != expected:
             raise ValueError("The private Git archive did not match the pinned publisher checksum.")
         content = Path(staging) / "git"
@@ -448,9 +628,11 @@ def _transient_git_failure(error):
     ))
 
 
-def _checkout(root, name, source, git, env, report, cancelled):
+def _checkout(root, name, source, git, env, report, cancelled, progress=None):
     path = root / name
     url, tag, commit = source
+    if progress is not None:
+        progress.begin(name)
     if not path.exists():
         from src.modules.file_access import rename_exclusive
         for attempt in range(2):
@@ -464,6 +646,8 @@ def _checkout(root, name, source, git, env, report, cancelled):
                     if attempt or not _transient_git_failure(error):
                         raise
                     report(f"Connection dropped while downloading {name}. Retrying once…")
+                    if progress is not None:
+                        progress.begin(name)
                     continue
                 _verify_checkout(git, clone, commit, env, cancelled)
                 rename_exclusive(clone, path)
@@ -478,7 +662,7 @@ def _verify_checkout(git, path, commit, env, cancelled):
         raise RuntimeError(f"{path.name} does not match the pinned release. Move the changed checkout aside and retry.")
 
 
-def _prepare_idf_submodules(git, idf, env, report, cancelled):
+def _prepare_idf_submodules(git, idf, env, report, cancelled, progress=None):
     rows = run_tool([git, "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"],
                     cwd=idf, environment=env, capture=True, cancelled=cancelled)
     paths = [row.split(None, 1)[1] for row in rows]
@@ -487,6 +671,8 @@ def _prepare_idf_submodules(git, idf, env, report, cancelled):
     selected = [path for path in paths if path not in _OTHER_CHIP_SUBMODULES]
     command = [git, "-c", "protocol.file.allow=never", "submodule", "update", "--init", "--recursive",
                "--filter=tree:0", "--jobs", "4", "--", *selected]
+    if progress is not None:
+        progress.begin("submodules", expected=len(selected))
     try:
         run_tool(command, cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=1200)
     except RuntimeError as error:
@@ -553,8 +739,12 @@ def _ensure_idf_python_version(root: Path) -> None:
             pass
 
 
-def install_idf(*, report, cancelled):
-    """Download the two matching releases and only the ESP32/S3 host tools."""
+def install_idf(*, report, cancelled, progress=None):
+    """Download the two matching releases and only the ESP32/S3 host tools.
+
+    ``report`` receives the installer's own output lines; ``progress``, when
+    given, receives a ``SetupStatus`` for one replace-in-place progress line.
+    """
     if os.environ.get("MCU_FLASHER_WORKSPACE_RUNTIME") or os.environ.get("MCU_FLASHER_OFFLINE_RUNTIME"):
         raise RuntimeError("ESP-IDF setup runs in Bootstrap. Start it from Settings to reopen this workspace afterward.")
     root = tool_store()
@@ -563,14 +753,17 @@ def install_idf(*, report, cancelled):
             _ensure_idf_python_version(root)
             return
         log_path = root / "setup.log"
+        tracker = SetupProgress(progress)
         with log_path.open("w", encoding="utf-8", errors="replace", buffering=1) as log:
             def record(line):
+                if tracker.consume(line):
+                    return
                 log.write(line + "\n")
                 report(line)
 
             record(f"ESP-IDF setup log: {log_path}")
             try:
-                _prepare_idf(root, record, cancelled)
+                _prepare_idf(root, record, cancelled, tracker)
             except (InterruptedError, KeyboardInterrupt):
                 record("ESP-IDF setup cancelled.")
                 raise
@@ -579,7 +772,8 @@ def install_idf(*, report, cancelled):
                 raise
 
 
-def _prepare_idf(root: Path, report, cancelled):
+def _prepare_idf(root: Path, report, cancelled, progress=None):
+    progress = progress if progress is not None else SetupProgress()
     (root / "ready.json").unlink(missing_ok=True)
     base = private_python()
     if not base.is_file():
@@ -589,16 +783,17 @@ def _prepare_idf(root: Path, report, cancelled):
     if root != physical_root:
         report(f"Using Windows tool path {root}. The SDK stays at {physical_root}.")
     env = _idf_environment(root)
-    git = _prepare_git(root, env, report, cancelled)
+    git = _prepare_git(root, env, report, cancelled, progress)
     versions = run_tool([base, "-I", "-B", "-c", "import sys; print(sys.version.split()[0])"],
                         cwd=root, environment=env, cancelled=cancelled, capture=True)
     report(f"Using the application’s private Python {versions[-1]}.")
     report(f"Downloading ESP-IDF {IDF_VERSION} and MicroPython {MICROPYTHON_VERSION} to {root}…")
-    idf = _checkout(root, "esp-idf", _IDF_SOURCE, git, env, report, cancelled)
-    mp = _checkout(root, "micropython", _MP_SOURCE, git, env, report, cancelled)
+    idf = _checkout(root, "esp-idf", _IDF_SOURCE, git, env, report, cancelled, progress)
+    mp = _checkout(root, "micropython", _MP_SOURCE, git, env, report, cancelled, progress)
     report("Preparing the pinned ESP-IDF submodules…")
-    _prepare_idf_submodules(git, idf, env, report, cancelled)
+    _prepare_idf_submodules(git, idf, env, report, cancelled, progress)
     report("Installing ESP-IDF tools for ESP32 and ESP32-S3…")
+    progress.begin("tools")
     build_tools = _idf_build_tools(root)
     tools = [base, "-E", "-s", "-B", "-u", idf / "tools/idf_tools.py", "--tools-json", build_tools]
     _install_idf_tools([*tools, "install", "--targets", ",".join(CHIPS)], cwd=idf, env=env,
@@ -607,6 +802,7 @@ def _prepare_idf(root: Path, report, cancelled):
         _install_idf_tools([*tools, "install", "--targets", ",".join(CHIPS), "cmake", "ninja"], cwd=idf,
                            env=env, report=report, cancelled=cancelled, timeout=600)
     report("Preparing ESP-IDF’s private Python environment…")
+    progress.begin("python")
     python = venv_python(root / "python")
     if (not python.is_file() or not (root / "python/pyvenv.cfg").is_file()
             or run_tool([python, "--version"], cwd=root, environment=env, cancelled=cancelled, check=False)):
@@ -629,11 +825,16 @@ def _prepare_idf(root: Path, report, cancelled):
     if not any(IDF_VERSION in line for line in version):
         raise RuntimeError(f"ESP-IDF did not report {IDF_VERSION}.")
     report("Checking the ESP32 and ESP32-S3 firmware configurations…")
+    progress.begin("configure")
     port = mp / "ports/esp32"
-    for board in ("ESP32_GENERIC", "ESP32_GENERIC_S3"):
+    boards = ("ESP32_GENERIC", "ESP32_GENERIC_S3")
+    for index, board in enumerate(boards):
+        progress.fraction(index / len(boards))
         setup = root / "builds" / board / "submodules"
         run_tool([*_idf_command(root, board, setup), "-D", "UPDATE_SUBMODULES=1", "reconfigure"],
                  cwd=port, environment=activated, report=report, cancelled=cancelled, timeout=600)
+    progress.fraction(1.0)
+    progress.finish()
     _write_record(root / "ready.json", dict(_SETUP_RECEIPT, base=str(private_base)))
 
 

@@ -1065,8 +1065,21 @@ class Worker:
                     completed = "resource:installed", {"spec": board}
                 elif action == "micropython_install":
                     tools = self.micropython_tools
-                    tools.install_idf(report=self.log, cancelled=self.cancel.is_set)
                     completed = "resource:installed", {"spec": f"ESP-IDF {tools.IDF_VERSION}"}
+                    if hasattr(tools, "SetupProgress"):
+                        # One replace-in-place line; setup.log keeps the installer's output.
+                        key = f"esp-idf-setup:{os.getpid()}"
+
+                        def progress(status, version=tools.IDF_VERSION):
+                            shown = f" · {status.percent}%" if status.percent is not None else "…"
+                            self.log(f"ESP-IDF {version} · {status.phase} {status.item}{shown}", progress_key=key)
+
+                        self.log(f"Installing ESP-IDF {tools.IDF_VERSION}. Its full output is in "
+                                 f"{tools.tool_store() / 'setup.log'}")
+                        tools.install_idf(report=lambda _line: None, cancelled=self.cancel.is_set,
+                                          progress=progress)
+                    else:
+                        tools.install_idf(report=self.log, cancelled=self.cancel.is_set)
                 else:
                     completed = None  # The capture above is all a MicroPython sketch needs before handoff.
                 if after is None:

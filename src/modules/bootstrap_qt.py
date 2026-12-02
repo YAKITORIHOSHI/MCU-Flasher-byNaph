@@ -487,6 +487,7 @@ class BootstrapDialog(GlassDialog):
 
         self._micropython_reply = None
         self._micropython_installing = False
+        self._micropython_previous_progress = None
         self._micropython_description = QLabel(footer)
         self._micropython_description.setWordWrap(True)
         footer_layout.addWidget(self._micropython_description)
@@ -764,6 +765,7 @@ class BootstrapDialog(GlassDialog):
             "section": cyan,
             "subsection": cyan,
             "dim": text_dim,
+            "detail": text_dim,
             "update": magenta,
             "normal": text_c,
             "pip_row": cyan,
@@ -927,6 +929,8 @@ class BootstrapDialog(GlassDialog):
     @Slot(float)
     def _on_progress(self, val: float):
         v = max(0, min(100, int(round(val))))
+        # Reported ESP-IDF progress replaces the value shown before setup began.
+        self._micropython_previous_progress = None
         self.overall_row.set_progress(v)
 
     @Slot(str, bool)
@@ -958,9 +962,12 @@ class BootstrapDialog(GlassDialog):
             label.setMinimumHeight(label.heightForWidth(width))
 
     def end_micropython_offer(self):
-        if self._micropython_installing:
+        # Setup that reported progress leaves the bar at its outcome; one
+        # stopped before its first report shows the earlier value again.
+        if self._micropython_installing and self._micropython_previous_progress is not None:
             self.overall_row.set_progress(self._micropython_previous_progress)
-            self._micropython_installing = False
+        self._micropython_installing = False
+        self._micropython_previous_progress = None
         self._micropython_reply = None
         self._micropython_description.hide()
         self._micropython_install.hide()

@@ -485,18 +485,21 @@ def bootstrap_terminal(arguments: list[str], env: dict[str, str]) -> bool:
 
 
 def offer_micropython_setup(arguments, env, window):
-    from src.modules.bootstrap_micropython import DESCRIPTION, complete_offer, offer_pending
+    from src.modules.bootstrap_micropython import (DESCRIPTION, TerminalSetupView, WindowSetupView,
+                                                   complete_offer, offer_pending)
 
     if not offer_pending(arguments, install_requested="--install-esp-idf" in arguments):
         return window
+    subtitle = "Optional setup · MicroPython firmware tools"
     if window is None and (sys.stdin is None or not sys.stdin.isatty()):
-        window = BootstrapWindow.open(ROOT, env=env, subtitle="Runtime setup · Prepare your workspace")
+        window = BootstrapWindow.open(ROOT, env=env, subtitle=subtitle)
     if window is None:
-        complete_offer("install", report=lambda text, _tag: print(text, flush=True))
+        complete_offer("install", view=TerminalSetupView())
         return None
+    window.subtitle(subtitle)
     try:
         choice = window.ask_micropython(DESCRIPTION, install_requested=True)
-        complete_offer(choice, report=window.log, cancelled=window.micropython_cancelled)
+        complete_offer(choice, view=WindowSetupView(window), cancelled=window.micropython_cancelled)
     finally:
         window.end_micropython_offer()
     return window

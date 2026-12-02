@@ -217,8 +217,10 @@ class SketchChecks(unittest.TestCase):
             self.assertFalse(bootstrap_micropython.offer_pending(["--lite"], install_requested=True))
             self.assertFalse(bootstrap_micropython.offer_pending(["--new-window"], install_requested=True))
             self.assertTrue(bootstrap_micropython.offer_pending([], install_requested=True))
-            bootstrap_micropython.complete_offer("later", report=Mock())
+            view = Mock()
+            self.assertFalse(bootstrap_micropython.complete_offer("later", view=view))
             installer.assert_not_called()
+            self.assertEqual(view.method_calls, [])
 
     def test_idf_environment_keeps_downloads_and_temporary_files_in_the_installation(self):
         store = tools.tool_store()
@@ -245,6 +247,20 @@ class SketchChecks(unittest.TestCase):
         with patch.object(tools, "idf_ready", return_value=False):
             result = api.open_project(str(self.root))
         self.assertTrue(result["esp_idf_required"])
+        self.assertFalse((self.root / ".venv").exists())
+
+    def test_invalid_python_project_reports_its_problem_before_esp_idf(self):
+        (self.root / "main.py").write_text("import pathlib\nprint(pathlib.Path.cwd())\n", encoding="utf-8")
+        api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        api.is_busy = False
+        with patch.object(tools, "idf_ready", return_value=False):
+            validation = api.validate_existing_project_folder(str(self.root))
+            result = api.open_project(str(self.root))
+        self.assertEqual(validation.get("language"), "micropython")
+        self.assertFalse(validation["success"])
+        self.assertFalse(result["success"])
+        self.assertNotIn("esp_idf_required", result)
+        self.assertEqual(result["error"], validation["error"])
         self.assertFalse((self.root / ".venv").exists())
 
     def test_idf_installer_requires_clean_bootstrap_outside_the_workspace(self):
@@ -275,12 +291,122 @@ class SketchChecks(unittest.TestCase):
             run.assert_not_called()
 
     def test_bootstrap_install_failure_is_optional_and_can_be_retried_in_settings(self):
-        report = Mock()
+        view = Mock()
         with patch.object(tools, "tool_store", return_value=self.root / "v5.5.2"), \
                 patch.object(tools, "install_idf", side_effect=OSError("Network unavailable")) as install:
-            bootstrap_micropython.complete_offer("install", report=report)
-        install.assert_called_once()
-        report.assert_called_with("ESP-IDF setup failed. Network unavailable\nYou can retry in Settings.", "warn")
+            self.assertFalse(bootstrap_micropython.complete_offer("install", view=view))
+        install.assert_called_once_with(report=view.detail, cancelled=None, progress=view.progress)
+        view.end_progress.assert_called_once_with()
+        failed, retry = (call.args for call in view.result.call_args_list)
+        self.assertEqual(failed, ("ESP-IDF setup failed: Network unavailable", "warn"))
+        self.assertEqual(retry[1], "warn")
+        self.assertIn("Settings → MicroPython setup", retry[0])
+        self.assertIn(str(self.root / "v5.5.2" / "setup.log"), retry[0])
+
+    def test_bootstrap_setup_view_gets_one_live_row_and_one_result(self):
+        view = Mock()
+        status = tools.SetupStatus("Downloading", "ESP-IDF source", 40, 3.2)
+
+        def install(*, report, cancelled, progress):
+            report("Cloning into 'esp-idf'...")
+            progress(status)
+
+        with patch.object(tools, "install_idf", side_effect=install):
+            self.assertTrue(bootstrap_micropython.complete_offer("install", view=view))
+        self.assertEqual([call[0] for call in view.method_calls],
+                         ["section", "detail", "progress", "end_progress", "result"])
+        self.assertEqual(view.result.call_args.args[1], "ok")
+        head, bar = bootstrap_micropython.progress_row(status).splitlines()
+        self.assertEqual(head, f"  ESP-IDF {tools.IDF_VERSION}: Downloading — ESP-IDF source")
+        self.assertEqual((bar.count("▰"), bar.count("▱")), (20, 30))
+        self.assertTrue(bar.endswith(" 40%"))
+        from src.modules.bootstrap_presentation import parse_package_rows
+        row, = parse_package_rows("pio", bootstrap_micropython.progress_row(status))
+        self.assertEqual((row.name, row.status, row.percent), ("ESP-IDF source", "Downloading", 40))
+        waiting = tools.SetupStatus("Preparing", "ESP-IDF Python environment", None, 70.0)
+        self.assertEqual(bootstrap_micropython.progress_row(waiting),
+                         f"  ESP-IDF {tools.IDF_VERSION}: Preparing — ESP-IDF Python environment")
+
+    def test_esp_idf_setup_output_becomes_one_progress_line(self):
+        events = []
+        ticks = iter(range(1_000_000))
+        tracker = tools.SetupProgress(events.append, clock=lambda: float(next(ticks)))
+        tracker.skip("git")
+        tracker.begin("esp-idf")
+        clone = ["Cloning into 'esp-idf'...", "remote: Counting objects:  50% (5/10)",
+                 "Receiving objects:  40% (4/10), 1.00 MiB | 1.00 MiB/s",
+                 "Receiving objects: 100% (10/10), 2.00 MiB | 1.00 MiB/s, done.",
+                 "Updating files:  50% (5/10)", "Updating files: 100% (10/10), done."]
+        self.assertEqual([line for line in clone if not tracker.consume(line)], [clone[0], clone[3], clone[5]])
+        tracker.begin("micropython")
+        tracker.begin("submodules", expected=2)
+        for path in ("a", "b"):
+            self.assertFalse(tracker.consume(f"Submodule '{path}' (https://example.invalid/{path}.git) "
+                                             f"registered for path 'components/{path}'"))
+        self.assertFalse(tracker.consume("Submodule path 'components/a': checked out '" + "0" * 40 + "'"))
+        self.assertEqual(events[-1].percent, 50)
+        tracker.begin("tools")
+        for line in ("Installing tools: xtensa-esp-elf@1, cmake@2", "Installing xtensa-esp-elf@1",
+                     "Downloading https://example.invalid/xtensa.tar.xz"):
+            self.assertFalse(tracker.consume(line))
+        self.assertTrue(all(tracker.consume(line) for line in ("10%", "60%", "100%", "Done")))
+        self.assertFalse(tracker.consume("Skipping cmake@2 (already installed)"))
+        tracker.begin("python")
+        self.assertIsNone(events[-1].percent)
+        self.assertFalse(tracker.consume("Collecting click"))
+        tracker.begin("configure")
+        tracker.fraction(1.0)
+        overall = [event.overall for event in events]
+        self.assertEqual(overall, sorted(overall))
+        self.assertEqual((events[-1].item, events[-1].percent, overall[-1]), ("firmware configurations", 100, 100.0))
+
+    def test_esp_idf_progress_is_paced_and_never_moves_back(self):
+        now = [0.0]
+        events = []
+        tracker = tools.SetupProgress(events.append, clock=lambda: now[0])
+        tracker.begin("esp-idf")
+        for percent in range(1, 100):
+            self.assertTrue(tracker.consume(f"Receiving objects: {percent:3d}% ({percent}/100)"))
+        self.assertEqual(len(events), 1)
+        now[0] += 1
+        tracker.consume("Receiving objects:  10% (10/100)")
+        self.assertEqual(len(events), 1)
+        tracker.consume("Resolving deltas:  50% (1/2)")
+        self.assertEqual([event.percent for event in events], [0, 87])
+
+    def test_terminal_setup_view_prints_each_phase_once(self):
+        import io
+        stream = io.StringIO()
+        view = bootstrap_micropython.TerminalSetupView(stream)
+        for percent in (0, 10, 20):
+            view.progress(tools.SetupStatus("Downloading", "ESP-IDF source", percent, percent / 10))
+        view.detail("Cloning into 'esp-idf'...")
+        view.progress(tools.SetupStatus("Installing", "ESP32 and ESP32-S3 toolchains", 5, 31.0))
+        view.result("MicroPython firmware tools are ready.", "ok")
+        self.assertEqual(stream.getvalue().splitlines(), [
+            f"ESP-IDF {tools.IDF_VERSION} · Downloading ESP-IDF source · 0%",
+            f"ESP-IDF {tools.IDF_VERSION} · Installing ESP32 and ESP32-S3 toolchains · 5%",
+            "MicroPython firmware tools are ready."])
+
+    def test_idf_setup_log_keeps_output_but_not_progress_counters(self):
+        def prepare(root, report, cancelled, progress):
+            progress.begin("esp-idf")
+            for line in ("Cloning into 'esp-idf'...", "Receiving objects:  40% (4/10)",
+                         "Receiving objects: 100% (10/10), done."):
+                report(line)
+
+        report = Mock()
+        statuses = []
+        with patch.object(tools, "tool_store", return_value=self.root), \
+                patch.object(tools, "_prepare_idf", side_effect=prepare), \
+                patch.dict(os.environ, {"MCU_FLASHER_WORKSPACE_RUNTIME": "", "MCU_FLASHER_OFFLINE_RUNTIME": ""}):
+            tools.install_idf(report=report, cancelled=None, progress=statuses.append)
+        log = (self.root / "setup.log").read_text(encoding="utf-8")
+        self.assertIn("Cloning into 'esp-idf'...", log)
+        self.assertIn("Receiving objects: 100% (10/10), done.", log)
+        self.assertNotIn("40%", log)
+        self.assertNotIn("40%", "".join(call.args[0] for call in report.call_args_list))
+        self.assertEqual(statuses[0].item, "ESP-IDF source")
 
     def test_sdk_plan_preserves_pinned_compilers_and_omits_debug_tools(self):
         manifest = self.root / "esp-idf/tools/tools.json"

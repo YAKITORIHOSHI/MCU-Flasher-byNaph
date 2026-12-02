@@ -1225,7 +1225,9 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
             self.assertEqual(launch.main(["--desktop", "--install-esp-idf", "--project", "Sketch Ω"]), 0)
         pending.assert_called_once_with(unittest.mock.ANY, install_requested=True)
         open_window.assert_called_once()
-        install.assert_called_once_with("install", report=unittest.mock.ANY, cancelled=window.micropython_cancelled)
+        install.assert_called_once_with("install", view=unittest.mock.ANY, cancelled=window.micropython_cancelled)
+        self.assertIsInstance(install.call_args.kwargs["view"], bootstrap_micropython.WindowSetupView)
+        self.assertIn(("subtitle", "Optional setup · MicroPython firmware tools"), window.events)
         self.assertEqual(workspace.call_args.args[0], ["--project", "Sketch Ω"])
         self.assertIs(workspace.call_args.kwargs["window"], window)
 

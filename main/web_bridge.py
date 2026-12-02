@@ -2733,7 +2733,10 @@ class MCUWebBackendAPI:
         selected = Path(active_file) if active_file else None
         validation_path = selected if selected and selected.suffix.lower() == ".py" and selected.parent == p else p
         validation = self.validate_existing_project_folder(str(validation_path))
-        if validation.get("language") == MICROPYTHON or getattr(validation.get("python_import"), "micropython", False):
+        # As in the project selector: an invalid sketch reports its own problem;
+        # only a valid MicroPython sketch or import waits for ESP-IDF.
+        if ((validation.get("success") and validation.get("language") == MICROPYTHON)
+                or getattr(validation.get("python_import"), "micropython", False)):
             from src.modules.micropython_tools import idf_ready
             if not idf_ready():
                 return {"success": False, "esp_idf_required": True,
