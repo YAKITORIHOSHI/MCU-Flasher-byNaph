@@ -556,6 +556,9 @@ class InstalledTab(QWidget):
         self.lbl_search_status = QLabel("0 installed")
         self.lbl_search_status.setProperty("packageTone", "dim")
         row.addWidget(self.lbl_search_status)
+        self.update_all_btn = _action("Update All", self.app._update_all)
+        self.update_all_btn.setEnabled(False)
+        row.addWidget(self.update_all_btn)
         layout.addLayout(row)
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
@@ -645,6 +648,13 @@ class InstalledTab(QWidget):
             return
         self.installed_items = items
         self.execute_search()
+        self.refresh_update_all_state()
+
+    def refresh_update_all_state(self):
+        running = self.app._update_queue is not None
+        self.update_all_btn.setText("Cancel" if running else "Update All")
+        self.update_all_btn.setEnabled(running or (not self.app._busy and any(
+            item.get("update_available") for item in self.installed_items)))
 
     def selected_item(self):
         index = self.listbox.currentIndex()
@@ -1172,6 +1182,7 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         self._busy = False
         self._active_download_tab = None
         self._downloading_item_name = None
+        self._update_queue = None  # Update All's remaining packages while it runs.
         self._cancel_event = threading.Event()
         self._is_hidden = False
         self._is_online = True
@@ -1756,6 +1767,7 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         tab.set_download_action("Cancel", self._cancel_download)
         self._set_status(status)
         self.progress.setRange(0, 0)
+        self.installed_tab.refresh_update_all_state()
 
     def _download(self, tab, cleanup_old=None, already_available=False):
         name = tab.selected_name()
@@ -1810,6 +1822,44 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
                           (old_path, old_archive), metadata, self._active_package_job,
                           failed=lambda error: self._download_start_error(tab, f"Unable to start download update:\n{error}"))
 
+    def _update_all(self):
+        """Update every installed package that has an update, one after another."""
+        if self._update_queue is not None:
+            self._update_cancelled = True
+            self._update_queue.clear()
+            if self._busy:
+                self._cancel_download()
+            return
+        pending = [item for item in self._installed_items if item.get("update_available")]
+        if self._busy or not pending:
+            return
+        self._update_queue = deque(pending)
+        self._update_total, self._update_failures, self._update_cancelled = len(pending), [], False
+        self._next_update()
+
+    def _next_update(self):
+        while self._update_queue:
+            item = self._update_queue.popleft()
+            done = self._update_total - len(self._update_queue)
+            self._download_update(item["name"], item["type"] == "Board Platform", item.get("path", ""), item.get("archive", ""))
+            if self._busy:
+                self._set_status(f"Updating {done} of {self._update_total}: {item['name']}…")
+                return
+            self._update_failures.append(f"{item['name']}: the update could not start")
+        if self._update_queue is None:
+            return
+        self._update_queue = None
+        self.installed_tab.refresh_update_all_state()
+        failures, total = self._update_failures, self._update_total
+        if self._update_cancelled:
+            self._set_status("Update All cancelled")
+        elif failures:
+            self._set_status(f"Updated {total - len(failures)} of {total} package(s)")
+            QMessageBox.warning(self, "Update All", f"{total - len(failures)} of {total} package(s) updated.\n\n"
+                                "Not updated:\n" + "\n".join(failures))
+        else:
+            self._set_status(f"Updated {total} package(s)")
+
     def _prepare_existing_board(self, tab):
         if self._busy:
             return
@@ -1856,6 +1906,10 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         self.installed_tab.refresh_update_button_state()
         self._update_version_status(self.lib_tab)
         self._update_version_status(self.board_tab)
+        if self._update_queue is not None:
+            QTimer.singleShot(0, self._next_update)
+        else:
+            self.installed_tab.refresh_update_all_state()
 
     def _download_done(self, tab, _filepath, preparing=False):
         status = "Board preparation is running in the background" if preparing else "Download complete"
@@ -1867,10 +1921,18 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         self._compute_installed_items_async()
 
     def _download_cancelled(self, tab):
+        if self._update_queue is not None:
+            self._update_cancelled = True
+            self._update_queue.clear()
         self._end_transfer(tab, "Download cancelled")
 
     def _download_error(self, tab, message):
+        name = self._downloading_item_name
         self._end_transfer(tab, "Download failed")
+        if self._update_queue is not None:
+            # Update All reports every failure once it ends instead of a dialog per package.
+            self._update_failures.append(f"{name}: {message}")
+            return
         QMessageBox.critical(self, "Download Error", message)
 
 

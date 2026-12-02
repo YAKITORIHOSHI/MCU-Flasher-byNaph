@@ -243,6 +243,55 @@ class BrowserWindowChecks(QtBrowserFixture):
         self.assertFalse(tab.update_btn.isEnabled())
         self.assertEqual(tab.lbl_update_status.text(), "Installed")
 
+    def test_update_all_updates_each_package_in_turn_and_reports_failures_once(self):
+        window, tab = self.app, self.app.installed_tab
+        window._compute_installed_items_async = Mock()
+        items = [dict(name=name, type=kind, path=str(self.folder / name), installed_version="1.0.0",
+                      latest_version="2.0.0", update_available=update, archive="")
+                 for name, kind, update in (("Sensor", "Library", True), ("Core", "Board Platform", True),
+                                            ("Current", "Library", False))]
+        window._installed_items = items
+        tab.populate(items)
+        self.assertTrue(tab.update_all_btn.isEnabled())
+        started, finish = [], {"Sensor": "done", "Core": "failed"}
+
+        def update(name, is_board, old_path, _archive):
+            started.append((name, is_board, old_path))
+            self.assertEqual(tab.update_all_btn.text(), "Update All" if len(started) == 1 else "Cancel")
+            target = window.board_tab if is_board else window.lib_tab
+            window._begin_transfer(target, name, f"Downloading update {name}…")
+            if finish.get(name) == "done":
+                pb.QTimer.singleShot(0, lambda: window._download_done(target, ""))
+            elif finish.get(name) == "failed":
+                pb.QTimer.singleShot(0, lambda: window._download_error(target, "checksum mismatch"))
+        with patch.object(window, "_download_update", side_effect=update), \
+                patch.object(pb.QMessageBox, "warning") as summary, patch.object(pb.QMessageBox, "critical") as dialog:
+            tab.update_all_btn.click()
+            self.assertEqual(tab.update_all_btn.text(), "Cancel")
+            self.until(lambda: window._update_queue is None)
+        self.assertEqual(started, [("Sensor", False, str(self.folder / "Sensor")), ("Core", True, str(self.folder / "Core"))])
+        dialog.assert_not_called()
+        summary.assert_called_once()
+        self.assertIn("1 of 2", summary.call_args.args[2])
+        self.assertIn("Core: checksum mismatch", summary.call_args.args[2])
+        self.assertEqual(tab.update_all_btn.text(), "Update All")
+
+        # Cancel stops the running update and starts no other.
+        started.clear()
+        finish.clear()
+        with patch.object(window, "_download_update", side_effect=update), patch.object(pb.QMessageBox, "warning") as summary:
+            tab.update_all_btn.click()
+            tab.update_all_btn.click()
+            self.assertTrue(window._cancel_event.is_set())
+            window._download_cancelled(window.lib_tab)
+            self.until(lambda: window._update_queue is None)
+        self.assertEqual([name for name, *_ in started], ["Sensor"])
+        summary.assert_not_called()
+        self.assertEqual(window.status_label.text(), "Update All cancelled")
+
+        tab.populate([dict(items[2])])
+        self.assertFalse(tab.update_all_btn.isEnabled(), "Nothing to update")
+
     def test_delete_asks_then_removes_on_a_worker_and_declining_keeps_files(self):
         window = self.app
         tab = window.installed_tab
