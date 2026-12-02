@@ -42,51 +42,42 @@ class SketchChecks(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
 
-    def test_clean_project_sweeps_recursively_and_previews_the_same_paths(self):
+    def test_clean_project_removes_only_python_caches_and_interrupted_venv_copies(self):
         project = self.root / "Sketch"
         previous = project / ".venv-previous-abcd1234"
-        kept = {"main.py", "notes.TXT", "lib/util.py", "bak/old.py", ".venv/pyvenv.cfg", ".Git/config",
-                ".mcu_flasher_build_cache/project_state.json", ".mcu_cloud_link.json", "data.bin.",
-                ".venv-previous-backup/notes.py", "lib/.venv-previous-deadbeef/keep.py"}
-        discarded = {"lib/data.bin", "image.png", "AGENTS.md", ".opencode/skills/x/SKILL.md",
-                     ".venv-previous-backup/data.bin", "lib/.venv-previous-deadbeef/.mcu-flasher-micropython.json"}
+        kept = {"main.py", "notes.TXT", "lib/util.py", "image.png", "data.bin", "AGENTS.md",
+                ".opencode/skills/x/SKILL.md", ".venv/pyvenv.cfg", ".venv/lib/__pycache__/site.pyc", ".Git/config",
+                ".mcu_flasher_build_cache/project_state.json", ".mcu_cloud_link.json",
+                ".venv-previous-backup/notes.py", "lib/.venv-previous-deadbeef/.mcu-flasher-micropython.json",
+                "odd/__pycache__/name."}
+        caches = {"__pycache__/main.cpython-312.pyc", "lib/__pycache__/util.cpython-312.pyc",
+                  ".opencode/skills/x/__pycache__/tool.pyc", f"{previous.name}/x.py"}
         fixture = Path(extended_windows_path(project))
-        self.addCleanup((fixture / "data.bin.").unlink, missing_ok=True)
-        for name in kept | discarded | {f"{previous.name}/x.py"}:
+        self.addCleanup((fixture / "odd/__pycache__/name.").unlink, missing_ok=True)
+        for name in kept | caches:
             file = fixture / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(name, encoding="utf-8")
         tools._write_record(previous / tools._PROJECT_RECEIPT, {"schema": 1, "kind": "micropython"})
-        (project / "image.png").chmod(stat.S_IREAD)
+        (project / "lib/__pycache__/util.cpython-312.pyc").chmod(stat.S_IREAD)
         (previous / "x.py").chmod(stat.S_IREAD)
-        (project / "empty_dir").mkdir()
 
         outside = self.root / "outside"
-        outside.mkdir()
-        sentinel = outside / "keep.bin"
+        (outside / "__pycache__").mkdir(parents=True)
+        sentinel = outside / "__pycache__" / "keep.pyc"
         sentinel.write_text("outside", encoding="utf-8")
-        expected = discarded | {
-            previous.name, ".opencode/skills/x", ".opencode/skills", ".opencode", "empty_dir",
-        }
         try:
             (project / "external").symlink_to(outside, target_is_directory=True)
+            (previous / "external").symlink_to(outside, target_is_directory=True)
         except (OSError, NotImplementedError):
             pass
-        else:
-            expected.add("external")
-            (previous / "external").symlink_to(outside, target_is_directory=True)
 
-        before = sorted(project.rglob("*"))
-        preview, failures = tools.clean_project(project, dry_run=True)
-        self.assertCountEqual(preview, expected)
+        removed, failures = tools.clean_project(project)
+        self.assertCountEqual(removed, ["__pycache__", "lib/__pycache__", ".opencode/skills/x/__pycache__",
+                                        previous.name])
         self.assertEqual(failures, [])
-        self.assertEqual(sorted(project.rglob("*")), before)
-
-        self.assertEqual(tools.clean_project(project), (preview, []))
-        self.assertEqual({p.relative_to(project).as_posix() for p in project.rglob("*")}, kept | {
-            "lib", "bak", ".venv", ".Git", ".mcu_flasher_build_cache",
-            ".venv-previous-backup", "lib/.venv-previous-deadbeef",
-        })
+        self.assertEqual([name for name in kept if not (fixture / name).is_file()], [])
+        self.assertFalse(any(os.path.lexists(project / name) for name in caches))
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "outside")
 
     def test_clean_refuses_unsafe_roots_before_scanning(self):
@@ -111,7 +102,7 @@ class SketchChecks(unittest.TestCase):
                 patch.object(tools.os, "scandir", side_effect=AssertionError("Unsafe folder was scanned")):
             for path, reason in protected:
                 with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
-                    tools.clean_project(path, dry_run=True)
+                    tools.clean_project(path)
         self.assertTrue(sentinel.is_file())
 
     def owned_venv(self):

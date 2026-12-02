@@ -1,6 +1,7 @@
 """Explicit permanent-save UI for temporary Ghost Sketch projects."""
 from __future__ import annotations
 
+from pathlib import Path
 import threading
 import time
 from typing import Callable
@@ -156,7 +157,7 @@ class GhostSketchController(QObject):
     def needs_recovery(self) -> bool:
         return self._promotion_recovery is not None
 
-    def confirm_leave(self, callback: Callable[[bool], None]) -> None:
+    def confirm_leave(self, callback: Callable[[bool], None], *, closing: bool = False) -> None:
         """A successful build does not make a temporary project permanent."""
         if self.is_saving:
             callback(False)
@@ -166,9 +167,11 @@ class GhostSketchController(QObject):
             return
         parent = QApplication.activeModalWidget() or self.workspace
         warning = self._session_warning()
-        if not self.needs_recovery and not warning and self._unchanged():
-            # Nothing was typed into the starter sketch: there is nothing to keep.
-            callback(True)
+        if not self.needs_recovery and self._unchanged():
+            # Nothing to keep, so no save question. Sessions end as for any sketch: unasked on
+            # close, confirmed on a project switch.
+            callback(closing or not warning or confirm_session_end(
+                parent, "Switch project?", warning, "End Sessions and Switch"))
             return
         message = ("The saved project files are on disk. Choose Save to retry opening the project."
                    if self.needs_recovery else
@@ -189,11 +192,23 @@ class GhostSketchController(QObject):
 
     def _unchanged(self) -> bool:
         backend = self.workspace._backend
-        modified = getattr(backend, "modified_files", None) or {}
-        if any(bool(flag) for flag in modified.values()):
-            return False
         from main.core.ghost_sketch import ghost_project_unchanged
-        return ghost_project_unchanged(getattr(backend, "sketch_dir_path", None))
+        if not ghost_project_unchanged(getattr(backend, "sketch_dir_path", None)):
+            return False
+        # Text typed and then undone leaves a dirty flag but matches the untouched starter.
+        bridge = getattr(getattr(self.workspace, "_editor_panel", None), "bridge", None)
+        buffers = bridge.source_snapshots() if bridge is not None else {}
+        for path, modified in (getattr(backend, "modified_files", None) or {}).items():
+            if not modified:
+                continue
+            try:
+                path = Path(path).resolve()
+                text = buffers.get(str(path))
+                if text is None or text.encode("utf-8") != path.read_bytes():
+                    return False
+            except (OSError, ValueError):
+                return False
+        return True
 
     def _session_warning(self):
         return getattr(self.workspace, "project_session_warning", lambda: "")()

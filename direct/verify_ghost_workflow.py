@@ -381,6 +381,30 @@ class GhostWorkflowChecks(unittest.TestCase):
         self.assertFalse(api.is_ghost_sketch)
         self.until(lambda: not project.exists(), "Save-and-close temporary release")
 
+    def test_ghost_edited_back_to_its_starter_closes_unasked_in_both_languages(self):
+        for language in (ARDUINO, MICROPYTHON):
+            with self.subTest(language=language):
+                with patch("src.modules.micropython_tools.idf_ready", return_value=True):
+                    api = self.backend(language=language)
+                project = api.sketch_dir_path
+                window, page = self.workspace(api)
+                # The page forwards edit text once its content listener is installed.
+                self.until(lambda: self.js(page, "!!window.editorInstance?._buffer_listener_added"), "edit listener")
+                starter = self.js(page, "window.editorInstance.getValue()")
+                self.js(page, "window.editorInstance.setValue('typed'); true")
+                self.until(lambda: any(api.modified_files.values()), "dirty buffer acknowledgement")
+                self.js(page, f"window.editorInstance.setValue({json.dumps(starter)}); true")
+                buffer = str(Path(api.active_file_path).resolve())
+                self.until(lambda: window._editor_panel.bridge.source_snapshots().get(buffer) == starter,
+                           "restored buffer acknowledgement")
+                # A running session ends on close as for any sketch; it does not force a save question.
+                window.project_session_warning = lambda: "This will end Bash."
+                self.questions.reset_mock()
+                with patch("main.qt.ghost_sketch.confirm_session_end", side_effect=AssertionError("asked")):
+                    window.close()
+                    self.until(lambda: not isValid(window) and not project.exists(), "restored Ghost closes unasked")
+                self.questions.assert_not_called()
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, add_help=False)

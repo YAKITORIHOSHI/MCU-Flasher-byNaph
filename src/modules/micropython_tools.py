@@ -37,7 +37,6 @@ _OTHER_CHIP_SUBMODULES = {
     for chip in ("esp32c2", "esp32c5", "esp32c6", "esp32h2")
 }
 _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
-_CLOUD_LINK = ".mcu_cloud_link.json"  # main.core.cloud_sketch_service.LINK_NAME
 _SETUP_RECEIPT = {"schema": 2, "idf": _IDF_SOURCE[2], "micropython": _MP_SOURCE[2], "chips": list(CHIPS)}
 _SETUP_FINISHED = "ESP-IDF setup finished."
 
@@ -402,85 +401,61 @@ def _remove_clean_tree(path: Path) -> None:
         shutil.rmtree(path, onerror=lambda remove, name, error: _retry_clean_removal(remove, name, error[1]))
 
 
-def clean_project(project: Path | None, *, dry_run=False) -> tuple[list[str], list[str]]:
-    """Sweep a MicroPython sketch, returning removed paths relative to its root and any failures."""
-    project = _clean_project_root(project)
-    removed, failures = [], []
-    # Kept whole by name, whatever their type: git history cannot be rebuilt.
-    kept_names = {".venv", ".git", constants.PROJECT_BUILD_CACHE_DIR}
-    kept_endings = (".", " ")
+def _receipt_marked(path: Path) -> bool:
+    try:
+        return stat.S_ISREG((path / _PROJECT_RECEIPT).lstat().st_mode)
+    except OSError:
+        return False
 
-    def remove_path(path, remove):
-        if not dry_run:
-            try:
-                remove(path)
-            except PermissionError as error:
-                _retry_clean_removal(remove, path, error)
-        removed.append(path.relative_to(project).as_posix())
 
-    def can_remove_previous(path, name):
-        if path.parent != project or not re.fullmatch(r"\.venv-previous-[0-9a-f]{8}", name):
-            return False
-        try:
-            receipt = (path / _PROJECT_RECEIPT).lstat()
-        except FileNotFoundError:
-            return False
-        if not stat.S_ISREG(receipt.st_mode):
-            return False
-
-        # Bulk removal would bypass the sweep's mount and filename checks.
-        pending = [path]
-        while pending:
-            with os.scandir(pending.pop()) as entries:
-                for entry in entries:
-                    if entry.name.endswith(kept_endings):
+def _tree_removable(path: Path) -> bool:
+    """rmtree would cross mount points, and Windows misreads names ending in a dot or space."""
+    pending = [path]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.name.endswith((".", " ")):
+                    return False
+                junction = _is_junction(entry)
+                if junction or entry.is_dir(follow_symlinks=False):
+                    child = Path(entry.path)
+                    if os.path.ismount(child):
                         return False
-                    junction = _is_junction(entry)
-                    if junction or entry.is_dir(follow_symlinks=False):
-                        child = Path(entry.path)
-                        if os.path.ismount(child):
-                            return False
-                        if not junction:
-                            pending.append(child)
-        return True
+                    if not junction:
+                        pending.append(child)
+    return True
 
+
+def clean_project(project: Path | None) -> tuple[list[str], list[str]]:
+    """Remove a MicroPython sketch's regenerable folders, returning their relative paths and any failures.
+
+    Compile and upload stage their bytes outside the sketch, so only Python's __pycache__ folders
+    and the .venv copies an interrupted refresh left behind go; every other file stays."""
+    root = _clean_project_root(project)
+    removed, failures = [], []
     # shortcut: path-based traversal, so a folder swapped for a link between scan and delete
     # can redirect a delete; use dir_fd traversal if sketches may live in folders other users can write.
-    def sweep(folder):
-        if folder.is_symlink() or _is_junction(folder):
-            raise OSError("Folder became a link during Clean.")
-        with os.scandir(folder) as entries:
-            children = sorted(entries, key=lambda entry: entry.name)
-        empty = True
-        for entry in children:
-            name = entry.name.lower()
-            if name in kept_names or name.endswith(kept_endings):
-                empty = False
-                continue
-            path = Path(entry.path)
+    for folder, names, _files in os.walk(root):
+        here, descend = Path(folder), []
+        for name in sorted(names):
+            path = here / name
+            relative = path.relative_to(root).as_posix()
             try:
-                junction = _is_junction(entry)
-                directory = not junction and entry.is_dir(follow_symlinks=False)
-                if ((directory or junction) and os.path.ismount(path)
-                        or not directory and (path.suffix.lower() in {".py", ".txt"}
-                                              or folder == project and name == _CLOUD_LINK)):
-                    empty = False
-                elif directory and not can_remove_previous(path, name):
-                    empty = sweep(path) and empty
-                else:
-                    remove = _remove_clean_tree if directory else (os.rmdir if junction else os.unlink)
-                    remove_path(path, remove)
+                if (name.lower() in {".venv", ".git"} or name.endswith((".", " ")) or path.is_symlink()
+                        or _is_junction(path) or os.path.ismount(path)):
+                    continue
+                previous = (here == root and re.fullmatch(r"\.venv-previous-[0-9a-f]{8}", name)
+                            and _receipt_marked(path))
+                if name.lower() == "__pycache__" or previous:
+                    if _tree_removable(path):
+                        (_remove_venv_tree if previous else _remove_clean_tree)(path)
+                        removed.append(relative)
+                    continue
             except OSError as error:
-                failures.append(f"{path.relative_to(project).as_posix()}: {error}")
-                empty = False
-        if empty and folder != project:
-            remove_path(folder, os.rmdir)
-        return empty
-
-    try:
-        sweep(project)
-    except OSError as error:
-        failures.append(f"{project}: {error}")
+                failures.append(f"{relative}: {error}")
+                continue
+            descend.append(name)
+        names[:] = descend
     return removed, failures
 
 

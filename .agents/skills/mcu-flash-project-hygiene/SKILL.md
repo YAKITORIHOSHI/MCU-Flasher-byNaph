@@ -123,7 +123,10 @@ permanent folder and copies only supported root `.ino`, `.cpp`, `.c`, `.h`,
 `.hpp` and `.txt` sources after editor acknowledgement. Keep build caches and
 journals out of that copy. Lock editing through copy and model-path remap;
 preserve undo/tab state and leave autosave disabled until permanent save.
-Save/Discard/Cancel is required on close or switch even after a clean build.
+Save/Discard/Cancel is required on close or switch even after a clean build,
+unless the project still holds only its untouched starter (a dirty buffer whose
+text matches it counts as untouched): then close ends its sessions unasked and a
+switch confirms them as for any sketch.
 Retain the temporary original through failed publication or remap. After
 acknowledged permanent save, retain it if an AI recovery-history directory
 exists; check only directory existence, never backup contents or `.state`.
@@ -267,13 +270,13 @@ Classify paths before changing attributes or deleting anything:
 - Preserve incremental objects after ordinary source or linker failures. Repair
   only the selected board workspace after explicit cache-corruption evidence.
 - Arduino project Clean removes only that sketch's generated build material after
-  confirmation. MicroPython Clean (the user's rule) deletes everything except
-  `.py`/`.txt` files at any depth, `.venv`, `.git`, `.mcu_flasher_build_cache` and
-  the root cloud link (names compared case-insensitively). It never follows links or
-  enters mount points, keeps names ending in a dot or space, removes whole only
-  receipt-marked root `.venv-previous-<8 hex>` copies, refuses home, root and
-  application folders, lists deletions in its confirmation (editor `run_action`
-  refuses it) and rebuilds a managed `.venv` with rollback (skipped in Offline Mode). Preserve app-owned shared Hard/Soft Reset builds across project
+  confirmation. MicroPython Clean is a refresh (the user's rule): after a plain
+  confirmation (the editor's Clean runs it like Arduino's) it removes only
+  `__pycache__` folders and receipt-marked root `.venv-previous-<8 hex>` copies,
+  never entering `.venv`, `.git`, links, mount points or names ending in a dot or
+  space, and keeps every other file (sources, data, AI assistant files, cloud link,
+  settings). It refuses home, root and application folders and rebuilds a managed
+  `.venv` with rollback (skipped in Offline Mode). Preserve app-owned shared Hard/Soft Reset builds across project
   switches and project Clean. Partition reset storage by native host, exact board
   and framework; validate template/configuration and firmware bytes before reuse.
 - Patch `SCRIPT_DIR`, temp-path helpers, and deletion helpers in tests so a test

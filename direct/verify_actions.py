@@ -132,7 +132,7 @@ class ActionChecks(unittest.TestCase):
         self.assertTrue(cached.exists())
         self.assertIn("Another build is running", logs)
 
-    def test_micropython_clean_sweeps_then_refreshes_without_touching_platformio(self):
+    def test_micropython_clean_removes_caches_then_refreshes_without_touching_platformio(self):
         _, cached = self.clean_with_object_cache()
         b = self.api
         b.is_micropython = True
@@ -142,7 +142,7 @@ class ActionChecks(unittest.TestCase):
         object_cache = self.ns["clear_object_cache"] = Mock()
         lease = self.ns["package_store_lease"] = Mock()
         steps = Mock()
-        steps.sweep.return_value = (["data.bin"], [])
+        steps.sweep.return_value = (["__pycache__"], [])
 
         def refresh(project, *, report, cancelled):
             self.assertEqual(project, self.root)
@@ -156,8 +156,8 @@ class ActionChecks(unittest.TestCase):
         self.assertTrue(success, logs)
         steps.sweep.assert_called_once_with(self.root)
         self.assertEqual([call[0] for call in steps.mock_calls], ["sweep", "refresh"])
-        self.assertIn("Cleaning sketch folder…", logs)
-        self.assertIn("Removed 1 item from the sketch folder.", logs)
+        self.assertIn("Refreshing sketch…", logs)
+        self.assertIn("Removed 1 cache folder.", logs)
         self.assertIn("Rebuilding .venv…", logs)
         self.assertIn("Installing pinned tools", logs)
         self.assertIn("Clean complete.", logs)
@@ -171,10 +171,10 @@ class ActionChecks(unittest.TestCase):
         self.api.is_micropython = True
         for failures, refresh_error, title, level in (
                 ([], RuntimeError("offline fixture"), "Clean Complete", "warning"),
-                (["locked.bin: locked fixture"], None, "Clean Failed", "error"),
-                (["locked.bin: locked fixture"], RuntimeError("offline fixture"), "Clean Failed", "error")):
+                (["lib/__pycache__: locked fixture"], None, "Clean Failed", "error"),
+                (["lib/__pycache__: locked fixture"], RuntimeError("offline fixture"), "Clean Failed", "error")):
             with self.subTest(level=level), \
-                    patch.object(micropython_tools, "clean_project", return_value=(["data.bin"], failures)), \
+                    patch.object(micropython_tools, "clean_project", return_value=(["__pycache__"], failures)), \
                     patch.object(micropython_tools, "refresh_project_venv", side_effect=refresh_error):
                 self.api.emit.reset_mock()
                 success, logs = self.clean_result()
@@ -186,19 +186,13 @@ class ActionChecks(unittest.TestCase):
                     self.assertIn(expected, logs)
                     self.assertIn(expected, notification["message"])
 
-    def test_editor_clean_refuses_micropython_and_allows_arduino_dispatch(self):
+    def test_editor_clean_dispatches_for_micropython_and_arduino(self):
         b = self.api
         b.clean_cache = Mock()
-        b.is_micropython = True
-        result = b.run_action(" clean ")
-        self.assertFalse(result["success"])
-        b.clean_cache.assert_not_called()
-        event, payload = b.emit.call_args.args
-        self.assertEqual((event, payload["tag"]), ("console:log", "warning"))
-        self.assertIn("toolbar’s Clean button", payload["text"])
-        b.is_micropython = False
-        self.assertTrue(b.run_action("clean")["success"])
-        b.clean_cache.assert_called_once_with()
+        for micropython in (True, False):
+            b.is_micropython = micropython
+            self.assertTrue(b.run_action(" clean ")["success"])
+        self.assertEqual(b.clean_cache.call_count, 2)
 
     def test_preparation_lease_rejects_reset_without_hardware_calls(self):
         with package_store_lease(self.root / "tool-store", "prepare", root=self.api._package_event_root):

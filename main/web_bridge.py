@@ -2591,10 +2591,6 @@ class MCUWebBackendAPI:
         elif act == "stop":
             self.stop_operation()
         elif act == "clean":
-            if self.is_micropython:
-                message = "Use the toolbar’s Clean button to review and confirm MicroPython sketch cleanup."
-                self.emit("console:log", {"text": message, "tag": "warning", "newline": True})
-                return {"success": False, "error": message}
             self.clean_cache()
         elif act == "soft_reset":
             self.soft_reset()
@@ -10174,7 +10170,7 @@ class MCUWebBackendAPI:
 
 
     def clean_cache(self):
-        """Clean the Arduino build cache or the confirmed MicroPython sketch folder."""
+        """Clean the Arduino build cache, or refresh a MicroPython sketch's .venv and caches."""
         if self.is_busy or self.active_operation or self._operation_worker_alive():
             self.emit("console:log", {"text": "Wait for the previous operation and its worker to finish before Clean.", "tag": "warning", "newline": True})
             return
@@ -10187,7 +10183,7 @@ class MCUWebBackendAPI:
         self._current_op_phase = "cleaning"
         self.emit("operation:phase", {"phase": "clean", "is_busy": True, "can_stop": False, "op": "clean"})
         self.emit("window:closable", {"closable": True})
-        action = "Cleaning sketch folder…" if micropython else "Cleaning build cache"
+        action = "Refreshing sketch…" if micropython else "Cleaning build cache"
         self.emit("console:progress", {"action": action})
 
         cfg = load_gui_config()
@@ -10211,8 +10207,8 @@ class MCUWebBackendAPI:
 
             removed, failures = clean_project(sketch)
             count = len(removed)
-            summary = f"Removed {count} item" + ("" if count == 1 else "s")
-            report(f"{summary} from the sketch folder.")
+            summary = f"Removed {count} cache folder" + ("" if count == 1 else "s")
+            report(f"{summary}.")
             report("Rebuilding .venv…")
             self.emit("console:progress", {"action": "Rebuilding .venv…"})
             warning = ""
@@ -10223,7 +10219,7 @@ class MCUWebBackendAPI:
                 report(warning, "warning")
             _invalidate_compile_state()
             if failures:
-                raise RuntimeError("Some sketch items could not be removed: " + "; ".join(failures)
+                raise RuntimeError("Some cache folders could not be removed: " + "; ".join(failures)
                                    + (f". {warning}" if warning else ""))
             report("Clean complete, but .venv was not refreshed." if warning else "Clean complete.",
                    "warning" if warning else "success")

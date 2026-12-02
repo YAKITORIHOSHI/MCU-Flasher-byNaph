@@ -2239,7 +2239,7 @@ class MCUMainWindow(QMainWindow):
                     decision.append(ready)
                 elif ready:
                     QTimer.singleShot(0, self.close)
-            ghost.confirm_leave(after_prompt)
+            ghost.confirm_leave(after_prompt, closing=True)
             prompting[0] = False
             if not decision or not decision[0]:
                 event.ignore()

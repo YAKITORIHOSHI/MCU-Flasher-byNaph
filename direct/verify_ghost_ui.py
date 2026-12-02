@@ -435,6 +435,22 @@ controller._release_project(sys.argv[3])
         done.assert_called_once_with(True)
         self.window._backend.discard_ghost_project.assert_not_called()
 
+    def test_unchanged_ghost_never_asks_to_save_and_confirms_sessions_only_on_switch(self):
+        self.window.project_session_warning = lambda: "This will end Bash."
+        done = Mock()
+        with patch("main.core.ghost_sketch.ghost_project_unchanged", return_value=True), \
+                patch("main.qt.ghost_sketch.QMessageBox.question") as question, \
+                patch("main.qt.ghost_sketch.confirm_session_end", return_value=False) as confirm:
+            self.controller.confirm_leave(done, closing=True)
+            done.assert_called_once_with(True)
+            confirm.assert_not_called()
+            done.reset_mock()
+            self.controller.confirm_leave(done)
+            done.assert_called_once_with(False)
+            self.assertEqual(confirm.call_args.args[1:],
+                             ("Switch project?", "This will end Bash.", "End Sessions and Switch"))
+        question.assert_not_called()
+
     def test_pending_promotion_refuses_close_or_repeat_save(self):
         with patch("main.qt.ghost_sketch.ask_ghost_save_location", return_value=(fixture_path(), "SavedSketch")) as picker:
             self.controller.request_save()

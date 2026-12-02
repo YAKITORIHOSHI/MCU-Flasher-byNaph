@@ -2519,7 +2519,8 @@ MCU Flasher by Naph/
   only in the save worker. Lock editing through acknowledged buffer
   flush, supported root-source copy and model-path remap, preserving undo/tab
   state. Disable autosave until permanent save; require Save/Discard/Cancel on
-  close or project switch even after a clean compile. After acknowledged save,
+  close or project switch even after a clean compile, but never for an untouched
+  starter (including text typed and then undone back to it). After acknowledged save,
   retain the temporary original if an AI recovery-history directory exists;
   check only directory existence, never backup contents or `.state`. Keep this
   automatic retention separate from explicit discard. Verify the isolated
