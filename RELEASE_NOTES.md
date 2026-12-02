@@ -48,6 +48,12 @@ see the [README](README.md).
   preserving the temporary original and refusing occupied destinations.
   Saving with live terminal or Assistant sessions asks first, waits for them to
   stop, and opens new sessions in the saved folder after the editor confirms it.
+- **MicroPython.** Ghost Sketch and New offer Arduino C++ or MicroPython.
+  MicroPython sketches need ESP-IDF (about 5 GB), which downloads only when you
+  ask, inside the Bootstrap window, and stays in the app folder. Each sketch keeps
+  its own `.venv` beside `main.py`. Compile checks it with `mpy-cross` for a
+  supported MCU (not AVR), Upload copies it to an ESP32-family board over the
+  MicroPython REPL, and ESP32 and ESP32-S3 firmware can be built and flashed.
 - **Workbench.** AI Assistant, HTML Preview, and Schematic share the
   collapsible right panel. HTML Preview renders embedded pages from the current
   sketch's source files and unsaved edits. Preview blocks device requests.
