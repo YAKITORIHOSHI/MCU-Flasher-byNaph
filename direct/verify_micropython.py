@@ -399,11 +399,13 @@ class SketchChecks(unittest.TestCase):
         statuses = []
         with patch.object(tools, "tool_store", return_value=self.root), \
                 patch.object(tools, "_prepare_idf", side_effect=prepare), \
+                patch.object(tools, "idf_ready", side_effect=[False, True]), \
                 patch.dict(os.environ, {"MCU_FLASHER_WORKSPACE_RUNTIME": "", "MCU_FLASHER_OFFLINE_RUNTIME": ""}):
             tools.install_idf(report=report, cancelled=None, progress=statuses.append)
         log = (self.root / "setup.log").read_text(encoding="utf-8")
         self.assertIn("Cloning into 'esp-idf'...", log)
         self.assertIn("Receiving objects: 100% (10/10), done.", log)
+        self.assertTrue(log.rstrip().endswith("ESP-IDF setup finished."))
         self.assertNotIn("40%", log)
         self.assertNotIn("40%", "".join(call.args[0] for call in report.call_args_list))
         self.assertEqual(statuses[0].item, "ESP-IDF source")
@@ -452,6 +454,111 @@ class SketchChecks(unittest.TestCase):
             self.assertFalse(tools.idf_ready())
         self.assertIn("ESP-IDF setup failed: source download failed",
                       (self.root / "setup.log").read_text(encoding="utf-8"))
+        with patch.object(tools, "tool_store", return_value=self.root):
+            self.assertEqual(tools.setup_problem(), "ESP-IDF setup failed: source download failed")
+
+    def _ready_store(self, base):
+        for path in (tools.venv_python(self.root / "python"), self.root / "esp-idf/tools/idf.py",
+                     self.root / "micropython/ports/esp32/CMakeLists.txt", self.root / "build-tools.json"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        (self.root / "tools").mkdir(exist_ok=True)
+        tools._write_record(self.root / "ready.json", dict(tools._SETUP_RECEIPT, base=str(base)))
+
+    def test_readiness_accepts_another_spelling_of_the_same_interpreter(self):
+        application = self.root / "application"
+        python = application / "runtime/python"
+        python.parent.mkdir(parents=True)
+        python.touch()
+        alias = self.root / "alias"
+        alias.symlink_to(application, target_is_directory=True)
+        self._ready_store(alias / "runtime/python")
+        with patch.object(tools, "tool_store", return_value=self.root), \
+                patch.object(tools, "private_python", return_value=python):
+            self.assertTrue(tools.idf_ready())
+            self.assertEqual(tools.setup_problem(), "")
+        moved = self.root / "moved/runtime/python"
+        moved.parent.mkdir(parents=True)
+        moved.touch()
+        with patch.object(tools, "tool_store", return_value=self.root), \
+                patch.object(tools, "private_python", return_value=moved):
+            self.assertFalse(tools.idf_ready())
+
+    def test_finished_install_must_pass_the_workspace_readiness_check(self):
+        with patch.object(tools, "tool_store", return_value=self.root), \
+                patch.object(tools, "_prepare_idf"), \
+                patch.dict(os.environ, {"MCU_FLASHER_WORKSPACE_RUNTIME": "", "MCU_FLASHER_OFFLINE_RUNTIME": ""}):
+            with self.assertRaisesRegex(RuntimeError, "readiness check"):
+                tools.install_idf(report=Mock(), cancelled=None)
+            self.assertIn("did not pass the readiness check", tools.setup_problem())
+
+    def test_locked_download_folder_is_published_after_the_lock_clears(self):
+        source, destination = self.root / "download", self.root / "published"
+        source.mkdir()
+        locked = PermissionError(13, "Access is denied")
+        from src.modules import file_access
+        with patch.object(file_access, "rename_exclusive", side_effect=[locked, locked, None]) as rename, \
+                patch.object(tools.time, "sleep") as sleep:
+            tools._rename_into_place(source, destination, attempts=60)
+        self.assertEqual(rename.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        with patch.object(file_access, "rename_exclusive", side_effect=FileExistsError(17, "exists")) as rename:
+            with self.assertRaises(FileExistsError):
+                tools._rename_into_place(source, destination, attempts=60)
+        rename.assert_called_once()
+
+    def test_finished_clone_is_reused_when_it_could_not_be_published(self):
+        commit = "a" * 40
+        clones = []
+
+        def fake_run(command, **kwargs):
+            command = [str(part) for part in command]
+            if command[1] == "clone":
+                clones.append(command)
+                Path(command[-1]).mkdir(parents=True)
+                (Path(command[-1]) / "README").write_text("pinned", encoding="utf-8")
+                return 0
+            if command[1:3] == ["rev-parse", "HEAD"]:
+                return [commit] if Path(kwargs["cwd"]).is_dir() else ["fatal: not a git repository"]
+            raise AssertionError(command)
+
+        source = ("https://example.invalid/esp-idf.git", "v5.5.2", commit)
+        report = Mock()
+        with patch.object(tools, "run_tool", side_effect=fake_run), \
+                patch.object(tools, "_rename_into_place", side_effect=PermissionError(13, "Access is denied")):
+            with self.assertRaises(PermissionError):
+                tools._checkout(self.root, "esp-idf", source, "git", {}, report, None)
+        self.assertEqual(len(clones), 1)
+        self.assertFalse((self.root / "esp-idf").exists())
+        with patch.object(tools, "run_tool", side_effect=fake_run):
+            path = tools._checkout(self.root, "esp-idf", source, "git", {}, report, None)
+        self.assertEqual(len(clones), 1, "A finished clone must never be downloaded again.")
+        self.assertEqual((path / "README").read_text(encoding="utf-8"), "pinned")
+        self.assertFalse((self.root / ".esp-idf.download").exists())
+        self.assertFalse((self.root / ".esp-idf.download.json").exists())
+        report.assert_any_call("Reusing the finished esp-idf download.")
+
+    def test_interrupted_clone_is_downloaded_again(self):
+        commit = "b" * 40
+        partial = self.root / ".micropython.download"
+        partial.mkdir()
+        (partial / "half").write_text("partial", encoding="utf-8")
+        clones = []
+
+        def fake_run(command, **kwargs):
+            command = [str(part) for part in command]
+            if command[1] == "clone":
+                self.assertFalse(Path(command[-1]).exists(), "A partial clone must be removed first.")
+                clones.append(command)
+                Path(command[-1]).mkdir()
+                return 0
+            return [commit]
+
+        with patch.object(tools, "run_tool", side_effect=fake_run):
+            tools._checkout(self.root, "micropython", ("https://example.invalid/mp.git", "v1", commit),
+                            "git", {}, Mock(), None)
+        self.assertEqual(len(clones), 1)
+        self.assertFalse((self.root / "micropython/half").exists())
 
     def test_private_git_is_only_prepared_when_missing(self):
         with patch.object(sys, "platform", "win32"), patch.object(tools, "_git_path", return_value=None), \

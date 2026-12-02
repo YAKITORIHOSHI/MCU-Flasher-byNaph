@@ -36,6 +36,7 @@ _OTHER_CHIP_SUBMODULES = {
 }
 _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
 _SETUP_RECEIPT = {"schema": 2, "idf": _IDF_SOURCE[2], "micropython": _MP_SOURCE[2], "chips": list(CHIPS)}
+_SETUP_FINISHED = "ESP-IDF setup finished."
 
 # Keep Espressif's versions and hashes. This app uses neither GDB nor JTAG/DFU
 # to build or flash these boards. S3 may still need the RISC-V ULP toolchain.
@@ -481,14 +482,58 @@ def _idf_execution_paths(root: Path, base: Path) -> tuple[Path, Path]:
                            "Use a folder such as D:\\MCUFlasher and retry.") from error
 
 
+def _same_interpreter(recorded, current: Path) -> bool:
+    """One interpreter location, whatever spelling (case, 8.3 name, junction) recorded it."""
+    if not isinstance(recorded, str) or not recorded:
+        return False
+
+    def location(value):
+        # Resolve the folder, not the file: a Linux venv's python links to the
+        # system interpreter, and a moved application must still not match.
+        path = os.path.abspath(value)
+        return os.path.normcase(os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)))
+
+    try:
+        return location(recorded) == location(str(current))
+    except (OSError, ValueError):
+        return False
+
+
 def idf_ready() -> bool:
     root = tool_store()
-    return (_record(root / "ready.json") == dict(_SETUP_RECEIPT, base=str(private_python()))
+    record = _record(root / "ready.json")
+    return (_same_interpreter(record.pop("base", None), private_python())
+            and record == _SETUP_RECEIPT
             and (root / "esp-idf/tools/idf.py").is_file()
             and (root / "micropython/ports/esp32/CMakeLists.txt").is_file()
             and (root / "tools").is_dir()
             and (root / "build-tools.json").is_file()
             and venv_python(root / "python").is_file())
+
+
+def setup_problem() -> str:
+    """Why the last ESP-IDF setup stopped, from its log; empty when ready or never attempted."""
+    if idf_ready():
+        return ""
+    log = tool_store() / "setup.log"
+    try:
+        if log.is_symlink():
+            return ""
+        with log.open("rb") as stream:
+            stream.seek(max(0, log.stat().st_size - 16_384))
+            lines = stream.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    for index in range(len(lines) - 1, -1, -1):
+        line = lines[index].strip()
+        if line == _SETUP_FINISHED:
+            return ""
+        if line == "ESP-IDF setup cancelled.":
+            return line
+        if line.startswith("ESP-IDF setup failed: "):
+            detail = [row.strip() for row in lines[index + 1:index + 5] if row.strip()]
+            return "\n".join([line, *detail])[:900]
+    return "The previous ESP-IDF setup did not finish." if lines else ""
 
 
 @contextmanager
@@ -561,7 +606,6 @@ def _prepare_git(root, env, report, cancelled, progress=None):
 def _install_mingit(root, report, cancelled, progress=None):
     """Publish an official, checksum-pinned Windows Git under the SDK lock."""
     from urllib.request import Request, urlopen
-    from src.modules.file_access import rename_exclusive
     from src.modules.windows_components import _unpack
 
     machine = platform.machine().lower()
@@ -604,7 +648,7 @@ def _install_mingit(root, report, cancelled, progress=None):
         with (content / "cmd/git.exe").open("rb") as binary:
             if binary.read(2) != b"MZ":
                 raise ValueError("The private Git archive has no Windows Git executable.")
-        rename_exclusive(content, root / "mingit")
+        _rename_into_place(content, root / "mingit", cancelled=cancelled)
     return root / "mingit/cmd/git.exe"
 
 
@@ -628,16 +672,54 @@ def _transient_git_failure(error):
     ))
 
 
+def _remove_tree(path: Path) -> None:
+    """Remove an app-owned download, including Git's read-only pack files on Windows."""
+    def writable(function, name, _error):
+        os.chmod(name, 0o700)
+        function(name)
+
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=writable)
+        else:
+            shutil.rmtree(path, onerror=writable)
+
+
+def _rename_into_place(source: Path, destination: Path, *, cancelled=None, attempts=None, delay=0.5) -> None:
+    """Publish a finished download; Windows antivirus and indexers briefly lock new folders."""
+    from src.modules.file_access import rename_exclusive
+
+    attempts = attempts or (60 if sys.platform == "win32" else 1)
+    for attempt in range(attempts):
+        try:
+            rename_exclusive(source, destination)
+            return
+        except FileExistsError:
+            raise
+        except OSError:
+            if attempt + 1 >= attempts:
+                raise
+            if cancelled and cancelled():
+                raise InterruptedError("MicroPython operation cancelled.") from None
+            time.sleep(delay)
+
+
 def _checkout(root, name, source, git, env, report, cancelled, progress=None):
+    """Clone into a staging folder and publish it; a finished clone is never downloaded twice."""
     path = root / name
     url, tag, commit = source
     if progress is not None:
         progress.begin(name)
     if not path.exists():
-        from src.modules.file_access import rename_exclusive
-        for attempt in range(2):
-            with tempfile.TemporaryDirectory(prefix=".clone-", dir=root) as staging:
-                clone = Path(staging) / name
+        clone = root / f".{name}.download"
+        finished = root / f".{name}.download.json"
+        if not (_record(finished).get("commit") == commit and clone.is_dir()
+                and _checkout_matches(git, clone, commit, env, cancelled)):
+            finished.unlink(missing_ok=True)
+            for attempt in range(2):
+                _remove_tree(clone)
                 try:
                     run_tool([git, "clone", "--progress", "--depth", "1", "--single-branch", "--branch", tag,
                               url, clone], cwd=root, environment=env, report=report,
@@ -649,16 +731,25 @@ def _checkout(root, name, source, git, env, report, cancelled, progress=None):
                     if progress is not None:
                         progress.begin(name)
                     continue
-                _verify_checkout(git, clone, commit, env, cancelled)
-                rename_exclusive(clone, path)
                 break
+            _verify_checkout(git, clone, commit, env, cancelled)
+            _write_record(finished, {"commit": commit})
+        else:
+            report(f"Reusing the finished {name} download.")
+        _rename_into_place(clone, path, cancelled=cancelled)
+        finished.unlink(missing_ok=True)
     _verify_checkout(git, path, commit, env, cancelled)
     return path
 
 
+def _checkout_matches(git, path, commit, env, cancelled) -> bool:
+    result = run_tool([git, "rev-parse", "HEAD"], cwd=path, environment=env, cancelled=cancelled,
+                      capture=True, check=False)
+    return isinstance(result, list) and bool(result) and result[-1] == commit
+
+
 def _verify_checkout(git, path, commit, env, cancelled):
-    result = run_tool([git, "rev-parse", "HEAD"], cwd=path, environment=env, cancelled=cancelled, capture=True)
-    if not result or result[-1] != commit:
+    if not _checkout_matches(git, path, commit, env, cancelled):
         raise RuntimeError(f"{path.name} does not match the pinned release. Move the changed checkout aside and retry.")
 
 
@@ -770,6 +861,11 @@ def install_idf(*, report, cancelled, progress=None):
             except Exception as error:
                 record(f"ESP-IDF setup failed: {error}")
                 raise
+            if not idf_ready():
+                # The workspace asks this same question; never report success it would refuse.
+                record("ESP-IDF setup failed: the finished SDK did not pass the readiness check.")
+                raise RuntimeError("The finished SDK did not pass the readiness check.")
+            record(_SETUP_FINISHED)
 
 
 def _prepare_idf(root: Path, report, cancelled, progress=None):
@@ -783,6 +879,12 @@ def _prepare_idf(root: Path, report, cancelled, progress=None):
     if root != physical_root:
         report(f"Using Windows tool path {root}. The SDK stays at {physical_root}.")
     env = _idf_environment(root)
+    for stale in physical_root.glob(".clone-*"):
+        # Earlier releases staged clones here; a locked one could outlive its cleanup.
+        try:
+            _remove_tree(stale)
+        except OSError:
+            pass
     git = _prepare_git(root, env, report, cancelled, progress)
     versions = run_tool([base, "-I", "-B", "-c", "import sys; print(sys.version.split()[0])"],
                         cwd=root, environment=env, cancelled=cancelled, capture=True)
@@ -831,6 +933,8 @@ def _prepare_idf(root: Path, report, cancelled, progress=None):
     for index, board in enumerate(boards):
         progress.fraction(index / len(boards))
         setup = root / "builds" / board / "submodules"
+        # A probe left by an earlier attempt can name another root spelling; CMake refuses that cache.
+        _remove_tree(setup)
         run_tool([*_idf_command(root, board, setup), "-D", "UPDATE_SUBMODULES=1", "reconfigure"],
                  cwd=port, environment=activated, report=report, cancelled=cancelled, timeout=600)
     progress.fraction(1.0)

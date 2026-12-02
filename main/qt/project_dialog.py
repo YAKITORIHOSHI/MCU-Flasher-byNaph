@@ -820,7 +820,7 @@ class ProjectDialog(GlassDialog):
 
     def offer_esp_idf_setup(self, status: QLabel | None = None, *, ghost=False) -> None:
         from main.core.runtime_recovery import start_workspace_restart
-        from src.modules.micropython_tools import IDF_VERSION, idf_ready
+        from src.modules.micropython_tools import IDF_VERSION, idf_ready, setup_problem, tool_store
 
         status = status if status is not None else self._current_status_label()
         workspace = self.parentWidget()
@@ -833,13 +833,19 @@ class ProjectDialog(GlassDialog):
             warning = workspace.project_session_warning()
             if warning:
                 message += f"\n\n{warning}"
+        # Say why the last setup stopped instead of offering the same download blindly.
+        problem = setup_problem()
+        if problem:
+            message = (f"The last ESP-IDF setup did not complete:\n{problem}\n\n"
+                       f"Full log: {tool_store() / 'setup.log'}\n\n{message}")
         prompt = _ProjectPrompt(self)
         self._style_project_prompt(prompt)
         prompt.setTextFormat(Qt.TextFormat.PlainText)
         prompt.setWindowTitle("ESP-IDF required")
         prompt.setText(f"Install ESP-IDF {IDF_VERSION} before {action}.")
         prompt.setInformativeText(message)
-        download = prompt.addButton("Download ESP-IDF", QMessageBox.ButtonRole.AcceptRole)
+        download = prompt.addButton("Retry ESP-IDF setup" if problem else "Download ESP-IDF",
+                                    QMessageBox.ButtonRole.AcceptRole)
         cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
         prompt.setDefaultButton(cancel)
         prompt.setEscapeButton(cancel)

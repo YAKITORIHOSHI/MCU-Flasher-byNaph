@@ -629,6 +629,12 @@ class SettingsDialog(GlassDialog):
                              "Your sketch is saved and reopens after setup.", self._idf_card)
         description.setWordWrap(True)
         idf_layout.addWidget(description)
+        self._idf_problem = QLabel(self._idf_card)
+        self._idf_problem.setWordWrap(True)
+        self._idf_problem.setTextFormat(Qt.TextFormat.PlainText)
+        self._idf_problem.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._idf_problem.hide()
+        idf_layout.addWidget(self._idf_problem)
         install = QPushButton("Install ESP-IDF", self._idf_card)
         install.clicked.connect(self._install_esp_idf)
         idf_layout.addWidget(install, 0, Qt.AlignmentFlag.AlignLeft)
@@ -777,10 +783,14 @@ class SettingsDialog(GlassDialog):
 
     def _refresh_micropython_cards(self):
         from main.core.micropython_backend import firmware_board
-        from src.modules.micropython_tools import idf_ready
+        from src.modules.micropython_tools import idf_ready, setup_problem, tool_store
 
         ready = idf_ready()
         self._idf_card.setVisible(not ready)
+        problem = "" if ready else setup_problem()
+        self._idf_problem.setText(f"The last setup did not complete:\n{problem}\n\nFull log: {tool_store() / 'setup.log'}"
+                                  if problem else "")
+        self._idf_problem.setVisible(bool(problem))
         enabled = ready and getattr(self._backend, "is_micropython", False) is True
         self._firmware_card.setVisible(enabled)
         if enabled:
