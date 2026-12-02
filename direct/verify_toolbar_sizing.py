@@ -23,7 +23,7 @@ os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMainWindow, QPlainTextEdit, QToolBar, QToolButton
+from PySide6.QtWidgets import QApplication, QMainWindow, QPlainTextEdit, QPushButton, QToolBar, QToolButton
 from main.core.theme import Theme
 from main.qt.theme import build_stylesheet, register_fonts
 from main.qt.toolbar import ControlsBar, PrimaryToolbar
@@ -151,6 +151,32 @@ class ToolbarSizingChecks(unittest.TestCase):
         self.resize(1280)
         self.assertFalse(self.toolbar.btn_download.isHidden())
         self.essentials()
+
+    def test_skip_compile_hides_for_micropython_sketches_and_returns_for_arduino(self):
+        compact_width = next(width for width in range(1280, 520, -10)
+                             if (self.resize(width), self.controls.is_compact())[1])
+        self.assertTrue(self.controls.cb_skip_compile.isVisible())
+        self.backend.is_micropython = True
+        self.controls._on_project_updated({"is_ghost": True})
+        self.assertTrue(self.controls.cb_skip_compile.isHidden())
+        self.assertTrue(self.controls.cb_timestamp.isVisible())
+        self.assertFalse(self.controls.is_compact())
+
+        self.resize(480, 312)
+        self.assertTrue(self.controls.cb_skip_compile.isHidden())
+        self.controls._toggle_options_menu()
+        pump()
+        self.assertTrue(self.controls._opt_popup.isVisible())
+        labels = {button.text() for button in self.controls._opt_popup.findChildren(QPushButton)}
+        self.assertIn("Timestamps", labels)
+        self.assertNotIn("Skip Compile", labels)
+        self.controls._opt_popup.close()
+        pump()
+
+        self.resize(compact_width)
+        self.backend.is_micropython = False
+        self.controls._on_project_updated({"is_ghost": False})
+        self.assertTrue(self.controls.cb_skip_compile.isVisible())
 
     def test_resize_history_theme_and_long_project_never_hide_essentials(self):
         ratio = APP.primaryScreen().devicePixelRatio()

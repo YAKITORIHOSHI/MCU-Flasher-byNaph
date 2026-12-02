@@ -2399,6 +2399,7 @@ class ControlsBar(QWidget):
         self.on_skip_compile_availability(False)
         self._backend.update_skip_compile_availability()
         self._update_action_button_states_on_controls()
+        self.set_responsive_width(self.width())
 
     def sync_timestamp(self, enabled: bool) -> None:
         if hasattr(self, "cb_timestamp") and self.cb_timestamp.isChecked() != enabled:
@@ -2522,7 +2523,7 @@ class ControlsBar(QWidget):
             self._controls_reflow_timer.start(0)
         return result
 
-    def _reflow(self, width: int) -> None:
+    def _reflow(self, width: int, micropython: bool) -> None:
         # Use actual content hints so translated labels and system fonts fit too.
         groups = self._groups
         tiny = self._is_tiny(width)
@@ -2533,7 +2534,7 @@ class ControlsBar(QWidget):
             group.setDirection(QBoxLayout.Direction.LeftToRight if short else QBoxLayout.Direction.TopToBottom)
             self._group_labels[index].setVisible(not short or (index == 2 and getattr(self, "_speed_caption_inline", False)))
         self.cb_timestamp.setVisible(not tiny)
-        self.cb_skip_compile.setVisible(not tiny)
+        self.cb_skip_compile.setVisible(not tiny and not micropython)
         if tiny:
             self.board_selector.setMinimumWidth(70)
             self.port_combo.setMinimumWidth(100)
@@ -2631,6 +2632,7 @@ class ControlsBar(QWidget):
         try:
             width = min(max(1, int(width)), self.width()) if self.isVisible() else max(1, int(width))
             self._current_width = width
+            micropython = getattr(self._backend, "is_micropython", False) is True
             for widget in (self.board_selector, self.port_combo, self.upload_speed_combo,
                            self.cb_timestamp, self.cb_skip_compile):
                 widget.ensurePolished()
@@ -2657,8 +2659,9 @@ class ControlsBar(QWidget):
                 fm = widget.fontMetrics()
                 return widget.sizeHint().width() + fm.horizontalAdvance(text) - fm.horizontalAdvance(widget.text())
 
-            checkboxes = (checkbox_width(self.cb_timestamp, "Timestamps")
-                          + checkbox_width(self.cb_skip_compile, "Skip Compile") + 3)
+            checkboxes = checkbox_width(self.cb_timestamp, "Timestamps")
+            if not micropython:
+                checkboxes += checkbox_width(self.cb_skip_compile, "Skip Compile") + 3
             workspace = checkboxes + sum(max(button.minimumWidth(), button.sizeHint().width()) for button in actions) + 18
             caption = self.lbl_spd.fontMetrics().horizontalAdvance("Upload speed")
             # Stacked above its field the caption shares the field's width. On one row it
@@ -2679,10 +2682,11 @@ class ControlsBar(QWidget):
                 # monitors, and need no scrolling marquee once they fit.
                 board_width += min(spare // 2, max(0, 420 - board_width))
                 port_width += min(spare // 4, max(0, 320 - port_width))
-            signature = (detached, width, board_width, port_width, speed_width, fields, workspace,
+            signature = (micropython, detached, width, board_width, port_width, speed_width, fields, workspace,
                          compact, abbreviate, self._short_window, self._tiny_window, self._cramped_window,
                          self._speed_caption_inline, self.font().toString())
-            if signature == getattr(self, "_controls_signature", None):
+            previous_signature = getattr(self, "_controls_signature", None)
+            if signature == previous_signature:
                 return
             self._controls_signature = signature
             self.board_selector.setMinimumWidth(board_width)
@@ -2694,7 +2698,8 @@ class ControlsBar(QWidget):
             if detached:
                 self.btn_toggle_monitors.setVisible(False)
             self.btn_opt_dropdown.setVisible(compact)
-            if not compact and self._opt_popup is not None:
+            language_changed = previous_signature is not None and previous_signature[0] != micropython
+            if self._opt_popup is not None and (not compact or language_changed):
                 self._opt_popup.close()
                 self._opt_popup = None
 
@@ -2706,7 +2711,7 @@ class ControlsBar(QWidget):
                     widget.setText(label)
             for group in self._groups:
                 group.invalidate()
-            self._reflow(width)
+            self._reflow(width, micropython)
         finally:
             self._updating_responsive = False
 
@@ -2724,7 +2729,11 @@ class ControlsBar(QWidget):
         mw = self.window()
 
         if self._row_mode == 5:
-            for label, checkbox in (("Timestamps", self.cb_timestamp), ("Skip Compile", self.cb_skip_compile)):
+            micropython = getattr(self._backend, "is_micropython", False) is True
+            checkboxes = [("Timestamps", self.cb_timestamp)]
+            if not micropython:
+                checkboxes.append(("Skip Compile", self.cb_skip_compile))
+            for label, checkbox in checkboxes:
                 popup.add_button(
                     ("" if checkbox.isChecked() else "") + label,
                     checkbox.click, Theme.BG_LIGHT, Theme.BG_HOVER,
