@@ -524,7 +524,7 @@ class SettingsDialog(GlassDialog):
         # ── 6. Startup ───────────────────────────────────────────────────────
         startup_box = QGroupBox("Startup")
         sv = QVBoxLayout(startup_box)
-        startup_lbl = QLabel("Each Windows start checks for an application update and runs every installation check, with its log, before the workspace opens. Ubuntu uses its native Python environment. Resource limits apply automatically on 4- and 6-core devices.")
+        startup_lbl = QLabel("Each Windows start checks for an application update and runs every installation check, with its log, before the workspace opens; a window opened while the workspace already runs opens directly. Ubuntu uses its native Python environment. Resource limits apply automatically on 4- and 6-core devices.")
         startup_lbl.setWordWrap(True)
         startup_lbl.setProperty("role", "dim")
         sv.addWidget(startup_lbl)

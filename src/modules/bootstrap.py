@@ -10239,7 +10239,12 @@ def _run_start_in_thread(gui: BootstrapGUI, check_update: bool, update_settled: 
     # Clean up the narrow class of orphaned update probes produced by older
     # releases before checking the normal GUI instance. This is best-effort
     # and never touches unrelated Python processes.
-    recovered_updates = _recover_stale_update_processes()
+    try:
+        recovered_updates = _recover_stale_update_processes()
+    except Exception as exc:
+        # Every start passes here; a failed process scan must not strand the window.
+        recovered_updates = 0
+        _record_bootstrap_exception(f"Stale update probe cleanup skipped: {exc}")
     if recovered_updates:
         _record_bootstrap_log(
             "RECOVERY",
@@ -11431,12 +11436,21 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 gui.root.after(0, lambda: gui.log_warn(
                     "The temporary prebuilt ZIP is still present because Windows could not remove it."))
 
-        gui.offer_micropython(install_requested="--install-esp-idf" in sys.argv)
+        from src.modules.bootstrap_micropython import offer_pending
+        esp_idf_requested = "--install-esp-idf" in sys.argv
+        # Still pending afterwards: the requested ESP-IDF setup failed or was cancelled.
+        esp_idf_missing = (not gui.offer_micropython(install_requested=esp_idf_requested)
+                           and offer_pending(sys.argv, install_requested=esp_idf_requested))
+        # That failure stays readable before the workspace opens.
+        close_delay = 6.0 if esp_idf_missing else BOOTSTRAP_CLOSE_DELAY_S
 
         def _finish():
             if getattr(gui, "_closed", False):
                 return
-            gui.log_ok("All dependencies ready!")
+            if esp_idf_missing:
+                gui.log_warn("Required dependencies are ready; MicroPython stays unavailable until ESP-IDF is installed.")
+            else:
+                gui.log_ok("All dependencies ready!")
 
             # Clear crash state now that bootstrap has verified / healed the environment
             try:
@@ -11471,10 +11485,10 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 bootstrap_hidden.set()
 
         gui.root.after(
-            int(BOOTSTRAP_CLOSE_DELAY_S * 1000),
+            int(close_delay * 1000),
             _hide_bootstrap,
         )
-        bootstrap_hidden.wait(timeout=BOOTSTRAP_CLOSE_DELAY_S + 5.0)
+        bootstrap_hidden.wait(timeout=close_delay + 5.0)
 
         # A closed Setup must not publish readiness or start a workspace later.
         if getattr(gui, "_closed", False):

@@ -1241,6 +1241,19 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
                 bootstrap.BootstrapGUI(text_fallback=False)
         console.assert_not_called()
 
+    def test_failed_process_scan_still_runs_the_checks(self):
+        import threading
+        from src.modules import bootstrap
+
+        window = SimpleNamespace(root=SimpleNamespace(after=lambda _delay, callback: callback()), _app=None, _closed=False)
+        with patch.object(bootstrap, "_run_setup_in_thread") as setup, \
+                patch.object(bootstrap, "_recover_stale_update_processes", side_effect=OSError("fixture scan")), \
+                patch.object(bootstrap, "_record_bootstrap_exception") as recorded, \
+                patch.object(bootstrap, "_record_bootstrap_log"):
+            bootstrap._run_start_in_thread(window, False, threading.Event())
+        setup.assert_called_once_with(window)
+        recorded.assert_called_once_with("Stale update probe cleanup skipped: fixture scan")
+
     def test_esp_idf_request_without_qt_reaches_the_setup_worker(self):
         import threading
         from src.modules import bootstrap

@@ -459,6 +459,19 @@ class PackageJobChecks(unittest.TestCase):
             namespace['_run_setup_in_thread'](gui)
         return namespace, gui, calls
 
+    def test_failed_esp_idf_request_stays_readable_before_the_workspace(self):
+        def adjust(namespace, gui):
+            namespace['sys'].argv.append('--install-esp-idf')
+            gui.offer_micropython.return_value = False
+        with patch('src.modules.micropython_tools.idf_ready', return_value=False):
+            namespace, gui, _calls = self.windows_setup_worker(adjust=adjust)
+        gui.offer_micropython.assert_called_once_with(install_requested=True)
+        gui.log_warn.assert_any_call(
+            'Required dependencies are ready; MicroPython stays unavailable until ESP-IDF is installed.')
+        self.assertNotIn(('All dependencies ready!',), [entry.args for entry in gui.log_ok.call_args_list])
+        self.assertIn(6000, [entry.args[0] for entry in gui.root.after.call_args_list])
+        namespace['_spawn_main_gui'].assert_called_once_with()
+
     def test_windows_without_a_window_restores_only_qt_before_installers(self):
         order = []
         def adjust(namespace, gui):
