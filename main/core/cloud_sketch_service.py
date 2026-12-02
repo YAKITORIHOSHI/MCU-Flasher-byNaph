@@ -757,6 +757,22 @@ class CloudSketchService:
             raise CloudError("The cloud sketch revision is invalid.")
         return value
 
+    def _list_row(self, sketch_id: str) -> dict:
+        meta = self._meta(sketch_id)
+        keys, _ = self._database("GET", f"cloud_sketches/{sketch_id}/versions/r{meta['revision']}/files",
+                                 query={"shallow": "true"})
+        names = []
+        if isinstance(keys, dict):
+            for key in keys:
+                padded = key + "=" * (-len(key) % 4)
+                try:
+                    names.append(base64.b64decode(padded, altchars=b"-_", validate=True).decode("utf-8"))
+                except ValueError:
+                    continue
+        language = ("MicroPython" if "main.py" in names and not any(name.lower().endswith(".ino") for name in names)
+                    else "Arduino C++")
+        return dict(meta, language=language)
+
     def list_sketches(self) -> list[dict]:
         with self._lock:
             value, _ = self._database("GET", "cloud_sketches", query={"shallow": "true"})
@@ -765,10 +781,10 @@ class CloudSketchService:
             if not isinstance(value, dict) or len(value) > MAX_SKETCHES:
                 raise CloudError("This account exceeds the supported 100 cloud sketches.")
             ids = [_safe_id(key) for key in value]
-            # An owned, finite pool keeps metadata-only listing inexpensive and never
-            # downloads every source/history just to show the project selector.
+            # An owned, finite pool reads metadata and shallow file names only; it never
+            # downloads sources or history just to show the project selector.
             with concurrent.futures.thread.ThreadPoolExecutor(max_workers=2, thread_name_prefix="cloud-list") as pool:
-                rows = list(pool.map(self._meta, ids))
+                rows = list(pool.map(self._list_row, ids))
             return sorted(rows, key=lambda row: row.get("updated_at", 0), reverse=True)
 
     def _record(self, sketch_id: str) -> tuple[dict, str]:

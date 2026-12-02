@@ -234,6 +234,38 @@ class CloudChecks(unittest.TestCase):
         self.assertEqual(payload["email"], "user@example.com")
         self.assertFalse(self.store.values)
 
+    def test_listing_classifies_current_revisions_using_only_shallow_file_keys(self):
+        self.login()
+        (self.local / "Sketch.ino").unlink()
+        (self.local / "Sketch.INO").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+        (self.local / "main.py").write_text("from machine import Pin\n", encoding="utf-8")
+        arduino = self.service.upload_project(self.local, "Sensor")
+        previous = self.service.upload_project(self.local, "Script")
+        python_root = self.folder / "python"
+        python_root.mkdir()
+        shutil.copyfile(self.local / "main.py", python_root / "main.py")
+        micropython = self.service.upload_project(python_root, "Script", replace_id=previous["id"],
+                                                  expected_revision=previous["revision"])
+        records = self.http.data["users"][self.http.uid]["cloud_sketches"]
+        records[micropython["id"]]["versions"]["r2"]["files"].update(a=True, _w=True)
+        self.http.calls.clear()
+
+        rows = self.service.list_sketches()
+        self.assertEqual({row["id"]: row["language"] for row in rows},
+                         {arduino["id"]: "Arduino C++", micropython["id"]: "MicroPython"})
+        base = f"/users/{self.http.uid}/cloud_sketches"
+        expected = [("GET", base, ["true"])]
+        for meta in (arduino, micropython):
+            sketch = f"{base}/{meta['id']}"
+            expected.extend([("GET", sketch + "/meta", None),
+                             ("GET", f"{sketch}/versions/r{meta['revision']}/files", ["true"])])
+        requests = []
+        for request in self.http.calls:
+            url = urllib.parse.urlsplit(request.full_url)
+            requests.append((request.get_method(), url.path.removesuffix(".json"),
+                             urllib.parse.parse_qs(url.query).get("shallow")))
+        self.assertCountEqual(requests, expected)
+
     def test_duplicate_upload_requires_choice_and_numbers_available_names(self):
         self.login()
         first = self.service.upload_project(self.local, "Sensor")

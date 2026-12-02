@@ -26,6 +26,7 @@ from main.qt.cloud_sketch_panel import (
 )
 from main.core.cloud_sketch_service import CloudLocalConflict
 from main.qt.project_dialog import ProjectDialog
+from main.qt.sketch_row_delegate import SKETCH_LANGUAGE_ROLE
 from main.qt.theme import build_stylesheet, register_fonts
 from main.qt.garbage_collection import install_gui_garbage_collector
 
@@ -43,7 +44,7 @@ class FakeService:
         self.calls = []
         self.threads = []
         self.rows = [{"id": "fixture", "name": "Sensor sketch", "revision": 3,
-                      "file_count": 2, "updated_at": 1791619200000}]
+                      "file_count": 2, "updated_at": 1791619200000, "language": "Arduino C++"}]
         self.list_error = False
         self.hold = None
         self._store = object()
@@ -293,6 +294,26 @@ class CloudUIChecks(unittest.TestCase):
         self.assertFalse(hasattr(panel, "_configure_toggle"))
         self.assertFalse(hasattr(panel, "_connection_section"))
         self.assertFalse(panel._pull_btn.isEnabled())
+
+    def test_cloud_rows_expose_language_and_keep_their_two_line_size(self):
+        arduino = self.service.rows[0]
+        micropython = dict(arduino, id="python", name="Python sketch", language="MicroPython")
+        legacy = dict(arduino, id="legacy", name="Legacy sketch")
+        del legacy["language"]
+        self.service.rows = [arduino, micropython, legacy]
+        listing = self.panel()._sketches
+        self.assertEqual(listing.count(), 3)
+        for row, (name, tag) in enumerate((("Sensor sketch", "Arduino C++"),
+                                           ("Python sketch", "MicroPython"), ("Legacy sketch", None))):
+            with self.subTest(tag=tag):
+                item = listing.item(row)
+                detail = "Version 3 · 2 files"
+                self.assertEqual(item.text(), f"{name}\n{detail}")
+                self.assertFalse(item.icon().isNull())
+                self.assertEqual(listing.sizeHintForRow(row), listing.sizeHintForRow(2))
+                self.assertEqual(item.data(SKETCH_LANGUAGE_ROLE), tag)
+                self.assertEqual(item.data(Qt.ItemDataRole.AccessibleTextRole),
+                                 f"{name} ({tag}), {detail}" if tag else None)
 
     def test_failed_sign_in_clears_previous_private_sketch_list(self):
         panel = self.panel()

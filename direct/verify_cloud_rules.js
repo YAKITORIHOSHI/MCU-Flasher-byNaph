@@ -39,8 +39,11 @@ async function req(method, node, value, token) {
   const one=await account('one-'+Date.now()+'@example.com'), two=await account('two-'+Date.now()+'@example.com');
   const node='users/'+one.localId+'/cloud_sketches/fixture';
   const now=Date.now();
-  const files={U2tldGNoLmlubw:{name:'Sketch.ino',content:'void setup() {}',sha256:'a'.repeat(64)}};
-  const rec={schema:1,meta:{id:'fixture',name:'Sketch',owner_uid:one.localId,revision:1,created_at:now,updated_at:now,file_count:1},versions:{r1:{revision:1,created_at:now,files}}};
+  const files={
+    U2tldGNoLmlubw:{name:'Sketch.ino',content:'void setup() {}',sha256:'a'.repeat(64)},
+    bWFpbi5weQ:{name:'main.py',content:'from machine import Pin',sha256:'b'.repeat(64)},
+  };
+  const rec={schema:1,meta:{id:'fixture',name:'Sketch',owner_uid:one.localId,revision:1,created_at:now,updated_at:now,file_count:2},versions:{r1:{revision:1,created_at:now,files}}};
   assert.notEqual((await req('PUT',node,rec))[0],200,'Anonymous writes must fail');
   assert.equal((await req('PUT',node,rec,one.idToken))[0],200,'Own source write must pass');
   const own=await req('GET',node,undefined,one.idToken);

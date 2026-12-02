@@ -17,18 +17,19 @@ from typing import Callable, Optional, TYPE_CHECKING
 if TYPE_CHECKING:
     from main.web_bridge import MCUWebBackendAPI
 
-from PySide6.QtCore import Qt, QTimer, QStandardPaths, QObject, QRunnable, QThreadPool, Signal, QRectF, QSize, QUrl
+from PySide6.QtCore import Qt, QTimer, QStandardPaths, QObject, QRunnable, QThreadPool, Signal, QSize, QUrl
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QDesktopServices
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QTabWidget, QTabBar,
     QWidget, QListWidget, QListWidgetItem, QPushButton, QLabel,
     QLineEdit, QFileDialog, QComboBox, QCheckBox, QGroupBox, QFormLayout,
     QFrame, QApplication, QMessageBox, QScrollArea, QSizePolicy, QLayout,
-    QAbstractItemView, QStyle, QStyleOptionViewItem, QStyledItemDelegate,
+    QAbstractItemView, QStyledItemDelegate,
 )
 from main.qt.icons import ActionButton as QPushButton, IconLabel as QLabel, icon
 from main.qt.setup_components import GlassCard
 from main.qt.glass import GlassDialog, WorkspaceTabBar, paint_scene
+from main.qt.sketch_row_delegate import SketchRowDelegate, SKETCH_LANGUAGE_ROLE as _RECENT_LANGUAGE_ROLE
 from main.qt.taskbar import window_hidden, window_shown
 from src.modules.ui_palette import setup_text_palette
 
@@ -44,7 +45,6 @@ PROJECT_SELECTOR_HEIGHT = 0.8
 from main.core.project_scaffold import create_project_scaffold, sanitized_project_name
 
 PROJECT_PREVIEW_MAX_FILES = 256
-_RECENT_LANGUAGE_ROLE = Qt.ItemDataRole.UserRole + 1
 _LANGUAGE_LABELS = {ARDUINO: "Arduino C++", MICROPYTHON: "MicroPython"}
 
 
@@ -104,57 +104,6 @@ class _ProjectPreviewWorker(QRunnable):
 
     def run(self):
         self.signals.finished.emit(self.revision, self.scan())
-
-
-class _RecentProjectRowDelegate(QStyledItemDelegate):
-    """Keep the language beside the name while Qt handles row selection and hover."""
-
-    def set_colors(self, palette):
-        self._name_ink = QColor(palette["TEXT"])
-        self._selected_ink = QColor(palette["TEXT_BRIGHT"])
-        self._path_ink = QColor(palette["TEXT_DIM"])
-        self._tag_outline = QPen(QColor(palette["CYAN"]))
-
-    def sizeHint(self, option, index):
-        return QSize(0, 2 * option.fontMetrics.height() + 22)
-
-    def paint(self, painter, option, index):
-        row = QStyleOptionViewItem(option)
-        self.initStyleOption(row, index)
-        row.text = ""
-        row.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, row, painter, row.widget)
-
-        path = index.data(Qt.ItemDataRole.UserRole)
-        tag = index.data(_RECENT_LANGUAGE_ROLE)
-        metrics = row.fontMetrics
-        text_rect = row.rect.adjusted(10, 8, -10, -8)
-        text_rect.setHeight(metrics.height() + 4)
-        tag_width = metrics.horizontalAdvance(tag) + 16 if tag else 0
-        name_width = text_rect.width() - (tag_width + 7 if tag else 0)
-        name = metrics.elidedText(Path(path).name, Qt.TextElideMode.ElideRight, max(0, name_width))
-        painter.save()
-        painter.setClipRect(row.rect, Qt.ClipOperation.IntersectClip)
-        painter.setFont(row.font)
-        selected = bool(row.state & QStyle.StateFlag.State_Selected)
-        name_ink = self._selected_ink if selected else self._name_ink
-        painter.setPen(name_ink)
-        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        painter.drawText(text_rect, align, name)
-        if tag:
-            x = text_rect.x() + metrics.horizontalAdvance(name) + (7 if name else 0)
-            pill = QRectF(x + 0.5, text_rect.y() + 0.5, tag_width - 1, text_rect.height() - 1)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(self._tag_outline)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(pill, pill.height() / 2, pill.height() / 2)
-            painter.setPen(name_ink)
-            painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
-
-        text_rect.translate(0, text_rect.height() + 2)
-        text_rect.setHeight(metrics.height())
-        painter.setPen(self._selected_ink if selected else self._path_ink)
-        painter.drawText(text_rect, align, metrics.elidedText(path, Qt.TextElideMode.ElideMiddle, text_rect.width()))
-        painter.restore()
 
 
 class _ProjectFileRowDelegate(QStyledItemDelegate):
@@ -922,7 +871,7 @@ class ProjectDialog(GlassDialog):
         self._recent_list = QListWidget(tab)
         self._recent_list.setMinimumHeight(90)
         self._recent_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._recent_list.setItemDelegate(_RecentProjectRowDelegate(self._recent_list))
+        self._recent_list.setItemDelegate(SketchRowDelegate(self._recent_list, recent=True))
         self._recent_list.itemClicked.connect(self._on_recent_clicked)
         self._recent_list.itemDoubleClicked.connect(self._open_selected_recent)
         layout.addWidget(self._recent_list, 1)

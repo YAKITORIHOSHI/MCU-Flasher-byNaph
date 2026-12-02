@@ -24,6 +24,7 @@ from main.qt.setup_components import GlassCard
 from main.qt.assistant_loader import _PhaseTrace
 from main.core.cloud_sketch_service import CloudSketchService, CloudNameConflict, CloudLocalConflict, CloudError, read_project_link
 from main.qt.combo_popup import GlassMenu
+from main.qt.sketch_row_delegate import SKETCH_LANGUAGE_ROLE, SketchRowDelegate
 
 
 _CLOUD_UI_GATE = threading.Lock()
@@ -567,6 +568,7 @@ class CloudSketchPanel(QWidget):
         self._sketches.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self._sketches.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._sketches.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self._sketches.setItemDelegate(SketchRowDelegate(self._sketches))
         self._sketches.currentItemChanged.connect(self._selection_changed)
         self._sketches.itemDoubleClicked.connect(lambda *_: self._open_cloud())
         sketches.addWidget(self._sketches, 1)
@@ -1049,10 +1051,15 @@ class CloudSketchPanel(QWidget):
             self._sketches.clear()
             target = None
             for row in state["sketches"][:100]:
-                item = QListWidgetItem(f"{row.get('name', 'Cloud sketch')}\nVersion {row.get('revision', '')} · {row.get('file_count', 0)} files")
+                name = row.get("name", "Cloud sketch")
+                detail = f"Version {row.get('revision', '')} · {row.get('file_count', 0)} files"
+                item = QListWidgetItem(f"{name}\n{detail}")
                 item.setData(Qt.ItemDataRole.UserRole, row)
+                if tag := row.get("language"):
+                    item.setData(SKETCH_LANGUAGE_ROLE, tag)
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{name} ({tag}), {detail}")
                 item.setIcon(icon("cloud", self._palette["CYAN"]))
-                item.setToolTip(f"{row.get('name', 'Cloud sketch')}\nUpdated {self._display_time(row.get('updated_at'))}")
+                item.setToolTip(f"{name}\nUpdated {self._display_time(row.get('updated_at'))}")
                 self._sketches.addItem(item)
                 if row.get("id") == selected:
                     target = item
@@ -1504,6 +1511,7 @@ class CloudSketchPanel(QWidget):
         adjusted = setup_text_palette({"T_" + key: value for key, value in original.items()}, glass=True)
         pal = self._palette = dict(original)
         pal.update({key[2:]: value for key, value in adjusted.items() if key.startswith("T_")})
+        self._sketches.itemDelegate().set_colors(pal)
         for card in self._cards:
             card.set_palette(original)
         from main.qt.theme import glass_tokens, liquid_button_sheet

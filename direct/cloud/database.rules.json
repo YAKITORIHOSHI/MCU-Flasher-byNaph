@@ -42,7 +42,7 @@
                   ".validate": "newData.hasChildren()",
                   "$file": {
                     ".validate": "newData.hasChildren(['name', 'content', 'sha256']) && (!data.parent().parent().exists() || data.exists()) && $file.matches(/^[A-Za-z0-9_-]{1,320}$/)",
-                    "name": {".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 240 && !newData.val().beginsWith('.') && !newData.val().contains('/') && !newData.val().contains('\\\\') && !newData.val().contains(':') && newData.val().matches(/^.+\\.(ino|cpp|c|h|hpp|txt)$/i) && (!data.exists() || newData.val() == data.val())"},
+                    "name": {".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 240 && !newData.val().beginsWith('.') && !newData.val().contains('/') && !newData.val().contains('\\\\') && !newData.val().contains(':') && newData.val().matches(/^.+\\.(ino|cpp|c|h|hpp|py|txt)$/i) && (!data.exists() || newData.val() == data.val())"},
                     "content": {".validate": "newData.isString() && newData.val().length <= 1048576 && (!data.exists() || newData.val() == data.val())"},
                     "sha256": {".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{64}$/) && (!data.exists() || newData.val() == data.val())"},
                     "$other": {".validate": false}
