@@ -818,16 +818,18 @@ class ProjectDialog(GlassDialog):
         prompt.deleteLater()
         return language
 
-    def _offer_ghost_esp_idf_setup(self, status: QLabel) -> None:
+    def offer_esp_idf_setup(self, status: QLabel | None = None, *, ghost=False) -> None:
         from main.core.runtime_recovery import start_workspace_restart
         from src.modules.micropython_tools import IDF_VERSION, idf_ready
 
+        status = status if status is not None else self._current_status_label()
         workspace = self.parentWidget()
         restart = getattr(workspace, "restart_for_esp_idf", None)
-        message = "Bootstrap will download ESP-IDF. Choose Ghost Sketch and MicroPython again after setup."
+        action = "creating a MicroPython Ghost Sketch" if ghost else "opening a MicroPython sketch"
+        message = "Bootstrap will download ESP-IDF. Select your MicroPython sketch again after setup."
         if callable(restart):
             message = ("Bootstrap will download ESP-IDF and reopen your current sketch. "
-                       "Open Project to choose Ghost Sketch and MicroPython again after setup.")
+                       "Open Project to select your MicroPython sketch again after setup.")
             warning = workspace.project_session_warning()
             if warning:
                 message += f"\n\n{warning}"
@@ -835,7 +837,7 @@ class ProjectDialog(GlassDialog):
         self._style_project_prompt(prompt)
         prompt.setTextFormat(Qt.TextFormat.PlainText)
         prompt.setWindowTitle("ESP-IDF required")
-        prompt.setText(f"Install ESP-IDF {IDF_VERSION} before creating a MicroPython Ghost Sketch.")
+        prompt.setText(f"Install ESP-IDF {IDF_VERSION} before {action}.")
         prompt.setInformativeText(message)
         download = prompt.addButton("Download ESP-IDF", QMessageBox.ButtonRole.AcceptRole)
         cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
@@ -873,7 +875,7 @@ class ProjectDialog(GlassDialog):
         if language == MICROPYTHON:
             from src.modules.micropython_tools import idf_ready
             if not idf_ready():
-                self._offer_ghost_esp_idf_setup(status)
+                self.offer_esp_idf_setup(status, ghost=True)
                 return
         result = {}
         def create(in_new_window):
@@ -1171,6 +1173,11 @@ class ProjectDialog(GlassDialog):
     def _open_validated_project(self, folder: Path, status: QLabel, active_file: str | None = None) -> None:
         requested = Path(active_file) if active_file and Path(active_file).suffix.lower() == ".py" else folder
         validation = self._validate_existing_project_folder(requested)
+        if validation.get("success") and validation.get("language") == MICROPYTHON:
+            from src.modules.micropython_tools import idf_ready
+            if not idf_ready():
+                self.offer_esp_idf_setup(status)
+                return
         if validation.get("python_import"):
             self._offer_python_import(validation["python_import"], status)
             return
@@ -1197,6 +1204,11 @@ class ProjectDialog(GlassDialog):
                                       lambda: self._accept_selected_project(opened), status)
 
     def _offer_python_import(self, plan, status: QLabel) -> None:
+        if plan.micropython:
+            from src.modules.micropython_tools import idf_ready
+            if not idf_ready():
+                self.offer_esp_idf_setup(status)
+                return
         if plan.folder == plan.source.parent and not plan.micropython:
             status.setText(plan.problem)
             return
@@ -1278,6 +1290,11 @@ class ProjectDialog(GlassDialog):
         target = Path(parent).resolve() / clean_name
         tmpl = self._template_combo.currentData() or "standard"
         language = self._language_combo.currentData()
+        if language == MICROPYTHON:
+            from src.modules.micropython_tools import idf_ready
+            if not idf_ready():
+                self.offer_esp_idf_setup(self._new_status)
+                return
 
         def create(in_new_window: bool) -> dict:
             options = {

@@ -484,30 +484,21 @@ def bootstrap_terminal(arguments: list[str], env: dict[str, str]) -> bool:
     return False
 
 
-def offer_micropython_setup(arguments, env, window, *, desktop):
-    from src.modules.bootstrap_micropython import DESCRIPTION, complete_offer, offer_in_terminal, offer_pending
+def offer_micropython_setup(arguments, env, window):
+    from src.modules.bootstrap_micropython import DESCRIPTION, complete_offer, offer_pending
 
-    install_requested = "--install-esp-idf" in arguments
-    if not offer_pending(arguments, install_requested=install_requested):
+    if not offer_pending(arguments, install_requested="--install-esp-idf" in arguments):
         return window
+    if window is None and (sys.stdin is None or not sys.stdin.isatty()):
+        window = BootstrapWindow.open(ROOT, env=env, subtitle="Runtime setup · Prepare your workspace")
     if window is None:
-        if sys.stdin is not None and sys.stdin.isatty():
-            if install_requested:
-                complete_offer("install", report=lambda text, _tag: print(text, flush=True))
-            else:
-                offer_in_terminal(arguments)
-            return None
-        if desktop or install_requested:
-            window = BootstrapWindow.open(ROOT, env=env, subtitle="Runtime setup · Prepare your workspace")
-    if window is not None:
-        try:
-            choice = (window.ask_micropython(DESCRIPTION, install_requested=True) if install_requested
-                      else window.ask_micropython(DESCRIPTION))
-            complete_offer(choice, report=window.log, cancelled=window.micropython_cancelled)
-        finally:
-            window.end_micropython_offer()
-    elif install_requested:
-        raise RuntimeError("Bootstrap could not open its ESP-IDF setup window.")
+        complete_offer("install", report=lambda text, _tag: print(text, flush=True))
+        return None
+    try:
+        choice = window.ask_micropython(DESCRIPTION, install_requested=True)
+        complete_offer(choice, report=window.log, cancelled=window.micropython_cancelled)
+    finally:
+        window.end_micropython_offer()
     return window
 
 
@@ -764,7 +755,7 @@ def main(argv=None) -> int:
                 window.log("The private runtime is ready.", "ok")
         from direct.ubuntu.user_install import refresh_registered_lite
         refresh_registered_lite(ROOT)
-        window = offer_micropython_setup(arguments, env, window, desktop=desktop)
+        window = offer_micropython_setup(arguments, env, window)
         if args.install_esp_idf:
             arguments.remove("--install-esp-idf")
         return launch_workspace(arguments, env, desktop=desktop, window=window)

@@ -619,6 +619,7 @@ struct Library {
 struct MicroPythonTools {
     idf_version: String,
     idf_ready: bool,
+    compile_board: bool,
     upload_board: bool,
     firmware_board: String,
 }
@@ -1125,6 +1126,7 @@ impl LiteApp {
                     app.files = vec!["main.py".into(), "boot.py".into()];
                     app.fixed_speed = Some(115200);
                     app.micropython.idf_ready = true;
+                    app.micropython.compile_board = true;
                     app.micropython.upload_board = true;
                     app.micropython.firmware_board = "ESP32_GENERIC".into();
                 }
@@ -1230,11 +1232,13 @@ impl LiteApp {
             Some("Wait for the current operation to finish")
         } else if self.source.is_empty() {
             Some("Open a sketch folder first")
-        } else if self.micropython_project && !upload {
-            None
         } else if self.board.is_empty() {
             Some("Choose a board first")
-        } else if self.micropython_project && !self.micropython.upload_board {
+        } else if self.micropython_project && !self.micropython.idf_ready {
+            Some("Install ESP-IDF in Resources → MicroPython")
+        } else if self.micropython_project && !upload && !self.micropython.compile_board {
+            Some("Choose a MicroPython-compatible MCU")
+        } else if self.micropython_project && upload && !self.micropython.upload_board {
             Some("Choose an exact ESP32-family board for MicroPython Upload")
         } else if !self.micropython_project && self.framework.is_empty() {
             Some("Choose a supported board first")
@@ -1993,7 +1997,7 @@ impl LiteApp {
             return;
         }
         if !self.micropython.idf_ready {
-            ui.label("ESP-IDF is optional. Install it to build or flash firmware.");
+            ui.label("Install ESP-IDF to open and build MicroPython sketches.");
             ui.add_enabled_ui(self.idle(), |ui| {
                 if button(
                     ui,
@@ -4837,16 +4841,18 @@ mod verification {
     }
 
     #[test]
-    fn micropython_uses_the_worker_targets_and_can_compile_without_a_board() {
+    fn micropython_requires_a_compatible_worker_target() {
         let ctx = egui::Context::default();
         let mut app = LiteApp::with_context(&ctx, true);
         app.event(Event {
             event: "project".into(),
             data: json!({"path": "/fixture/PythonSketch", "language": "micropython", "files": ["main.py"]}),
         });
-        assert_eq!(app.action_problem(false), None);
+        assert_eq!(app.action_problem(false), Some("Choose a board first"));
         assert_eq!(app.action_problem(true), Some("Choose a board first"));
+        app.micropython.idf_ready = true;
         app.board = "Arduino Uno".into();
+        assert_eq!(app.action_problem(false), Some("Choose a MicroPython-compatible MCU"));
         assert_eq!(
             app.action_problem(true),
             Some("Choose an exact ESP32-family board for MicroPython Upload")
@@ -4855,11 +4861,12 @@ mod verification {
             event: "state".into(),
             data: json!({"board": "ESP32 Dev Module", "fixed_upload_speed": 115200,
                          "micropython": {"idf_version": "v5.5.2", "idf_ready": true,
-                                         "upload_board": true, "firmware_board": "ESP32_GENERIC"}}),
+                                         "compile_board": true, "upload_board": true, "firmware_board": "ESP32_GENERIC"}}),
         });
         assert_eq!(app.fixed_speed, Some(115200));
         assert!(app.micropython.idf_ready);
         assert_eq!(app.micropython.firmware_board, "ESP32_GENERIC");
+        assert_eq!(app.action_problem(false), None);
         assert!(app.action_problem(true).is_some());
         app.port = "fixture-port".into();
         app.ports.push(Port {

@@ -288,6 +288,7 @@ def main() -> int:
 
         requested_project = proj_arg
         project_error = ""
+        esp_idf_required = False
         if proj_arg:
             try:
                 candidate = Path(proj_arg).resolve()
@@ -310,6 +311,7 @@ def main() -> int:
                                     mark_session_clean_exit(os.getpid())
                                     return 0
                                 project_error = opened.get("error", "")
+                                esp_idf_required = opened.get("esp_idf_required", False)
                                 proj_arg = None
                         else:
                             proj_arg = None
@@ -320,6 +322,7 @@ def main() -> int:
                                 mark_session_clean_exit(os.getpid())
                                 return 0
                             project_error = opened.get("error", "")
+                            esp_idf_required = opened.get("esp_idf_required", False)
                             proj_arg = None
                     else:
                         proj_arg = None
@@ -331,6 +334,8 @@ def main() -> int:
             if project_error:
                 dlg.show_open_problem(project_error, requested_project or "")
             dlg.show()
+            if esp_idf_required:
+                QTimer.singleShot(0, dlg, dlg.offer_esp_idf_setup)
             dlg.raise_()
             dlg.activateWindow()
             if sys.platform == "win32":

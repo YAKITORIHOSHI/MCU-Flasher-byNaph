@@ -1,13 +1,46 @@
 """Keep Windows tool-specific path identities consistent across junctions."""
 from __future__ import annotations
 
+import hashlib
 import ntpath
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from contextlib import contextmanager
 from functools import wraps
+
+
+def git_child_config(environment, *settings):
+    """Scope Git settings to this child and all of its nested Git calls."""
+    count = int(environment.get("GIT_CONFIG_COUNT", "0"))
+    if count < 0:
+        raise ValueError("Invalid GIT_CONFIG_COUNT in bootstrap environment")
+    for index, (key, value) in enumerate(settings, start=count):
+        environment[f"GIT_CONFIG_KEY_{index}"] = key
+        environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    environment["GIT_CONFIG_COUNT"] = str(count + len(settings))
+
+
+def windows_short_path(path: Path) -> Path:
+    """Use an existing DOS spelling only after checking it names the same file."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            get_short_path = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+            get_short_path.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+            get_short_path.restype = wintypes.DWORD
+            buffer = ctypes.create_unicode_buffer(32768)
+            size = get_short_path(str(path), buffer, len(buffer))
+            if 0 < size < len(buffer):
+                short = Path(buffer.value)
+                if short.samefile(path):
+                    return short
+        except (OSError, AttributeError):
+            pass
+    return path
 
 
 def python_install_path(path):
@@ -15,20 +48,50 @@ def python_install_path(path):
     path = Path(path)
     if sys.platform != "win32":
         return path
-    try:
-        import ctypes
-        buffer = ctypes.create_unicode_buffer(32768)
-        if ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, len(buffer)):
-            short = Path(buffer.value)
-            if short.samefile(path):
-                return short
-    except (OSError, AttributeError):
-        pass
+    if (short := windows_short_path(path)) != path:
+        return short
     # Python and pip support extended paths even when NTFS 8.3 names are off.
     value = os.path.abspath(os.fspath(path))
     if value.startswith("\\\\?\\"):
         return Path(value)
     return Path("\\\\?\\UNC\\" + value[2:] if value.startswith("\\\\") else "\\\\?\\" + value)
+
+
+def esp_idf_path_ok(path: Path) -> bool:
+    value = str(path)
+    return len(value) <= 90 and value.isascii() and not any(c.isspace() or c in "();" for c in value)
+
+
+def esp_idf_installation_alias(application: Path) -> Path:
+    """Give IDF a stable, verified short junction on the application's own drive."""
+    application = application.resolve(strict=True)
+    drive = application.drive
+    if not re.fullmatch(r"[A-Za-z]:", drive):
+        raise OSError("The application must be on a local Windows drive to use a short ESP-IDF path.")
+    namespace = Path(application.anchor) / ".mcuflasher-app"
+    namespace.mkdir(exist_ok=True)
+    attrs = namespace.lstat().st_file_attributes
+    if not namespace.is_dir() or attrs & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        raise OSError(f"The Windows tool namespace is redirected: {namespace}")
+    identity = hashlib.sha256(os.path.normcase(str(application)).encode("utf-8")).hexdigest()[:12]
+    alias = namespace / f"mpy-{identity}"
+    if not os.path.lexists(alias):
+        # cmd expands these quoted variables once. Delayed expansion is off,
+        # so literal percent or exclamation marks in the install path survive.
+        env = dict(os.environ, MCU_IDF_ALIAS=str(alias), MCU_IDF_APP=str(application))
+        command = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/cmd.exe"
+        command_line = f'"{command}" /d /v:off /c mklink /J "%MCU_IDF_ALIAS%" "%MCU_IDF_APP%"'
+        result = subprocess.run(command_line, executable=str(command), cwd=namespace, env=env,
+                                stdin=subprocess.DEVNULL,
+                                capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
+        if result.returncode and not os.path.lexists(alias):
+            detail = result.stderr.decode("utf-8", "replace").strip()
+            raise OSError(detail or f"Windows could not create the ESP-IDF path alias: {alias}")
+    if not (alias.lstat().st_reparse_tag == 0xA0000003 and alias.is_dir() and alias.samefile(application)):
+        raise OSError(f"The ESP-IDF path alias has a different owner: {alias}")
+    from main.core.file_utils import hide_generated_directory
+    hide_generated_directory(namespace)
+    return alias
 
 
 def pip_environment(environment=None):

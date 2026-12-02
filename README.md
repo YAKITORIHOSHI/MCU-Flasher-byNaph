@@ -108,10 +108,10 @@ An Arduino project needs a root `<folder name>.ino` that defines both
 `setup()` and `loop()`. If the project has one clear main `.ino` under a
 different name, the project selector offers to rename its folder before opening it.
 
-### MicroPython on ESP32
+### MicroPython
 
-Choose **MicroPython** in **Ghost Sketch** or **New**. MicroPython Ghost Sketches
-require ESP-IDF. The selector offers to download it in Bootstrap if it is missing.
+Choose **MicroPython** in **Ghost Sketch** or **New**. When ESP-IDF is missing,
+the project selector offers to download it before creating or opening a MicroPython sketch.
 To open an existing MicroPython sketch, select the folder containing `main.py`. Keep additional
 Python modules beside it. MCU Flasher creates a private `.venv` in each sketch
 using `src/_python` on Windows and the application's native private Python on
@@ -123,9 +123,13 @@ such as `machine`, MCU Flasher creates the sketch’s `.venv` there and adds
 `main.py` to start the imported file. Other Python files can be moved into
 their own folder without creating a sketch environment.
 
-- **Compile** checks the saved Python files with `mpy-cross`. It works without a
-  board selected. The Build Console shows diagnostics grouped by source file and
-  timing summaries.
+- **Compile** checks saved Python files with `mpy-cross` for a selected board
+  with a supported MCU. The compatibility check follows upstream MicroPython
+  families, including ESP32, ESP8266, RP2040/RP2350, STM32, SAMD, i.MX RT,
+  Nordic nRF, Renesas RA, TI CC3200, Alif Ensemble and PSoC Edge.
+  The Build Console shows file diagnostics and timings. Device-specific modules
+  and peripherals still depend on the firmware running on the board.
+  [Upstream MicroPython firmware catalog](https://micropython.org/download/)
 - **Upload** copies the saved Python files to the selected ESP32-family board
   over its MicroPython serial REPL, then restarts the interpreter to run
   `main.py`. Select the exact board and serial port in **Controls**.
@@ -134,11 +138,16 @@ their own folder without creating a sketch environment.
   board’s firmware. The confirmation offers a separate option to erase existing
   flash data.
 
-Bootstrap offers the optional ESP-IDF download once. To install it later, use
+To install or retry ESP-IDF from an open workspace, use
 **Settings → MicroPython setup → Install ESP-IDF**. MCU Flasher saves the sketch,
 installs the tools in Bootstrap, then reopens the same workspace. The installation
-uses MicroPython v1.29.0 with its recommended ESP-IDF v5.5.2 and keeps the SDK’s
-Python environment separate from each sketch. [MicroPython ESP32 build instructions](https://github.com/micropython/micropython/blob/v1.29.0/ports/esp32/README.md)
+uses MicroPython v1.29.0 and ESP-IDF v5.5.2. The SDK, downloads and SDK Python
+environment live in the application’s hidden `src/micropython` on Windows or
+`src/.micropython` on Linux and macOS. On Windows, setup can shorten tool paths
+with a junction on the same drive and prepare private Git if it is missing.
+A setup failure leaves Arduino C++ workspaces available. The SDK folder for
+your host and ESP-IDF version contains the latest `setup.log`.
+[MicroPython ESP32 build instructions](https://github.com/micropython/micropython/blob/v1.29.0/ports/esp32/README.md)
 
 The Assistant gets guidance for the opened sketch’s language, entry point,
 board selection, build logs, and Serial Monitor. It reads live hardware choices

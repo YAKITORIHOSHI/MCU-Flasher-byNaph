@@ -1,4 +1,4 @@
-"""Verify MicroPython project admission, owned environments and setup without a board."""
+"""Verify MicroPython project admission, target compatibility and owned environments."""
 from __future__ import annotations
 
 import importlib
@@ -210,20 +210,42 @@ class SketchChecks(unittest.TestCase):
             with patch.object(_ProjectPrompt, "paintEvent"):
                 self.assertEqual(ProjectDialog._choose_ghost_language(parent), language)
 
-    def test_bootstrap_decline_is_remembered_and_leaves_idf_pending(self):
-        store = self.root / "v5.5.2"
-        with patch.object(tools, "tool_store", return_value=store), \
+    def test_bootstrap_only_installs_esp_idf_on_request(self):
+        with patch.object(tools, "tool_store", return_value=self.root / "v5.5.2"), \
                 patch.object(tools, "install_idf") as installer:
-            self.assertTrue(bootstrap_micropython.offer_pending([]))
-            self.assertFalse(bootstrap_micropython.offer_pending(["--lite"]))
-            self.assertFalse(bootstrap_micropython.offer_pending(["--new-window"]))
-            bootstrap_micropython.complete_offer(None, report=Mock())
-            self.assertTrue(bootstrap_micropython.offer_pending([]))
+            self.assertFalse(bootstrap_micropython.offer_pending([]))
+            self.assertFalse(bootstrap_micropython.offer_pending(["--lite"], install_requested=True))
+            self.assertFalse(bootstrap_micropython.offer_pending(["--new-window"], install_requested=True))
+            self.assertTrue(bootstrap_micropython.offer_pending([], install_requested=True))
             bootstrap_micropython.complete_offer("later", report=Mock())
             installer.assert_not_called()
-            self.assertFalse(bootstrap_micropython.offer_pending([]))
-            self.assertTrue(bootstrap_micropython.offer_pending([], install_requested=True))
-            self.assertFalse(tools.idf_ready())
+
+    def test_idf_environment_keeps_downloads_and_temporary_files_in_the_installation(self):
+        store = tools.tool_store()
+        self.assertEqual(store.parents[2], ROOT / "src")
+        env = tools._idf_environment(self.root)
+        for name in ("TEMP", "TMP", "TMPDIR", "PIP_CACHE_DIR", "IDF_COMPONENT_CACHE_PATH",
+                     "IDF_PATH", "IDF_TOOLS_PATH", "IDF_PYTHON_ENV_PATH"):
+            self.assertTrue(Path(env[name]).is_relative_to(self.root), name)
+
+    def test_windows_store_uses_the_installation_and_enables_git_long_paths(self):
+        with patch.object(sys, "platform", "win32"), patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0"}):
+            self.assertEqual(tools.tool_store().parents[1], ROOT / "src" / "micropython")
+            env = tools._idf_environment(self.root)
+        self.assertEqual(env["GIT_CONFIG_KEY_1"], "core.longpaths")
+        self.assertEqual(env["GIT_CONFIG_VALUE_1"], "true")
+        self.assertEqual(env["GIT_CONFIG_KEY_2"], "core.autocrlf")
+        self.assertEqual(env["GIT_CONFIG_VALUE_2"], "false")
+        self.assertEqual(env["IDF_TOOLS_PATH"], str(self.root))
+
+    def test_opening_micropython_without_idf_preserves_the_project(self):
+        (self.root / "main.py").write_text("from machine import Pin\n", encoding="utf-8")
+        api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        api.is_busy = False
+        with patch.object(tools, "idf_ready", return_value=False):
+            result = api.open_project(str(self.root))
+        self.assertTrue(result["esp_idf_required"])
+        self.assertFalse((self.root / ".venv").exists())
 
     def test_idf_installer_requires_clean_bootstrap_outside_the_workspace(self):
         with patch.dict(os.environ, {"MCU_FLASHER_WORKSPACE_RUNTIME": "1"}), \
@@ -237,6 +259,7 @@ class SketchChecks(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         (self.root / "tools").mkdir()
+        (self.root / "build-tools.json").touch()
         base = tools.private_python()
         tools._write_record(self.root / "ready.json", dict(tools._SETUP_RECEIPT, base=str(base)))
         marker = self.root / "python/idf_version.txt"
@@ -258,6 +281,73 @@ class SketchChecks(unittest.TestCase):
             bootstrap_micropython.complete_offer("install", report=report)
         install.assert_called_once()
         report.assert_called_with("ESP-IDF setup failed. Network unavailable\nYou can retry in Settings.", "warn")
+
+    def test_sdk_plan_preserves_pinned_compilers_and_omits_debug_tools(self):
+        manifest = self.root / "esp-idf/tools/tools.json"
+        manifest.parent.mkdir(parents=True)
+        pinned = [{"name": name, "versions": [{"name": "pinned", "sha256": "expected"}]}
+                  for name in sorted(tools._BUILD_TOOLS)]
+        unexpected = [{"name": "openocd-esp32"}, {"name": "xtensa-esp-elf-gdb"}, {"name": "dfu-util"}]
+        manifest.write_text(json.dumps({"version": 1, "tools": pinned + unexpected}), encoding="utf-8")
+        result = tools._idf_build_tools(self.root)
+        self.assertEqual(json.loads(result.read_bytes()), {"version": 1, "tools": pinned})
+        self.assertEqual(len(json.loads(manifest.read_bytes())["tools"]), len(pinned) + len(unexpected))
+
+    def test_idf_progress_keeps_changes_without_repeating_percentages(self):
+        report = Mock()
+        result = tools.run_tool(
+            [sys.executable, "-I", "-B", "-c",
+             "import sys; sys.stdout.write('15%\\r' * 500 + '16%\\rDone.\\n')"],
+            cwd=self.root, report=report, capture=True,
+        )
+        self.assertEqual(result, ["15%", "16%", "Done."])
+        self.assertEqual([event.args[0] for event in report.call_args_list], result)
+
+    def test_sdk_archive_fallback_reuses_pinned_manifest_and_store(self):
+        original = {"IDF_TOOLS_PATH": str(self.root)}
+        command = ["python", "idf_tools.py", "--tools-json", "build-tools.json", "install"]
+        report = Mock()
+        with patch.object(tools, "run_tool", side_effect=[
+            RuntimeError("ERROR: Failed to download, and retry count has expired"), 0,
+        ]) as run:
+            tools._install_idf_tools(command, cwd=self.root, env=original, report=report,
+                                     cancelled=None, timeout=600)
+        self.assertEqual(run.call_args_list[0].args, run.call_args_list[1].args)
+        self.assertEqual(run.call_args_list[1].kwargs["environment"],
+                         dict(original, IDF_GITHUB_ASSETS="dl.espressif.com/github_assets"))
+        self.assertNotIn("IDF_GITHUB_ASSETS", original)
+
+    def test_incomplete_sdk_records_failure_without_readiness(self):
+        with patch.object(tools, "tool_store", return_value=self.root), \
+                patch.object(tools, "_prepare_idf", side_effect=RuntimeError("source download failed")), \
+                patch.dict(os.environ, {"MCU_FLASHER_WORKSPACE_RUNTIME": "", "MCU_FLASHER_OFFLINE_RUNTIME": ""}):
+            with self.assertRaisesRegex(RuntimeError, "source download failed"):
+                tools.install_idf(report=Mock(), cancelled=None)
+            self.assertFalse(tools.idf_ready())
+        self.assertIn("ESP-IDF setup failed: source download failed",
+                      (self.root / "setup.log").read_text(encoding="utf-8"))
+
+    def test_private_git_is_only_prepared_when_missing(self):
+        with patch.object(sys, "platform", "win32"), patch.object(tools, "_git_path", return_value=None), \
+                patch.object(tools, "_install_mingit", return_value=self.root / "mingit/cmd/git.exe") as install:
+            env = {"PATH": "fixture-path"}
+            git = tools._prepare_git(self.root, env, Mock(), None)
+        install.assert_called_once()
+        self.assertEqual(git, str(self.root / "mingit/cmd/git.exe"))
+        self.assertEqual(env["PATH"], str(self.root / "mingit/cmd") + os.pathsep + "fixture-path")
+
+    def test_windows_path_prefers_a_verified_short_spelling(self):
+        from pathlib import PureWindowsPath
+        from src.modules import windows_tool_paths as paths
+        root = PureWindowsPath(r"D:\Install with spaces\src\micropython\win32-amd64\v5.5.2")
+        base = PureWindowsPath(r"D:\Install with spaces\src\_python\python.exe")
+        short_root = PureWindowsPath(r"D:\INSTAL~1\src\micropython\win32-amd64\v5.5.2")
+        short_base = PureWindowsPath(r"D:\INSTAL~1\src\_python\python.exe")
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(paths, "windows_short_path", side_effect=[short_root, short_base]), \
+                patch.object(paths, "esp_idf_installation_alias") as alias:
+            self.assertEqual(tools._idf_execution_paths(root, base), (short_root, short_base))
+        alias.assert_not_called()
 
     def test_serial_requires_a_matching_interpreter_before_writing(self):
         mpremote = ModuleType("mpremote")
@@ -287,15 +377,16 @@ class SketchChecks(unittest.TestCase):
         self.assertFalse(micropython_backend.firmware_board(dict(info, pio_resolved=False)))
         self.assertFalse(micropython_backend.firmware_board(dict(info, board="different_layout")))
 
-    def micro_console_operation(self, operation, run_tool):
+    def micro_console_operation(self, operation, run_tool, *, target=None):
         api = Mock(is_busy=False, active_operation=None, current_board="ESP32 Dev Module", current_port="COM10",
                    sketch_dir_path=self.root, _stop_requested=False, _op_session_id=1, serial_running=False)
         api._operation_worker_alive.return_value = False
         api._block_if_pending_ai_edits.return_value = False
         api._lock = threading.Lock()
-        api._resolve_board_info.return_value = {"platform": "espressif32", "board": "esp32dev", "mcu": "esp32"}
+        api._resolve_board_info.return_value = target or {"platform": "espressif32", "board": "esp32dev", "mcu": "esp32"}
         (self.root / "main.py").write_text("from machine import Pin\n", encoding="utf-8")
-        with patch.object(micropython_backend, "app_cache_dir", return_value=self.root), \
+        with patch.object(micropython_backend, "tool_store", return_value=self.root), \
+                patch.object(micropython_backend, "idf_ready", return_value=True), \
                 patch.object(micropython_backend, "load_gui_config", return_value={}), \
                 patch.object(micropython_backend, "port_occupied_owner", return_value=None), \
                 patch.object(micropython_backend, "install_project_tools", return_value=sys.executable), \
@@ -305,6 +396,21 @@ class SketchChecks(unittest.TestCase):
             self.assertFalse(api._operation_worker.is_alive())
         console = [call.args[1] for call in api.emit.call_args_list if call.args[0] == "console:log"]
         return api, console
+
+    def test_compile_refuses_avr_before_running_the_compiler(self):
+        compiler = Mock()
+        _api, console = self.micro_console_operation("compile", compiler, target={
+            "platform": "atmelavr", "board": "uno", "mcu": "atmega328p",
+        })
+        compiler.assert_not_called()
+        self.assertTrue(any("MicroPython-compatible MCU" in row["text"] for row in console))
+
+    def test_compile_accepts_upstream_supported_mcu_families(self):
+        for chip in ("RP2350A", "SAMD21G18A", "STM32U585", "MIMXRT1062DVL6A",
+                     "NRF52840", "RA6M5", "ESP8266"):
+            self.assertTrue(micropython_backend.program_target({"board": "fixture", "mcu": chip}), chip)
+        self.assertFalse(micropython_backend.program_target({"board": "fixture", "mcu": "RP2040",
+                                                            "pio_resolution_status": "ambiguous"}))
 
     def test_compile_console_uses_arduino_style_file_diagnostics(self):
         def compile_error(_command, *, report, **_options):

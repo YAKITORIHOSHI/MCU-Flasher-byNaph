@@ -546,13 +546,25 @@ class GhostProjectSelectorChecks(unittest.TestCase):
                 else:
                     restart.assert_not_called()
 
+    def test_existing_micropython_sketch_prompts_before_switching_projects(self):
+        dialog = self.dialog()
+        folder = Path(fixture_path('ExistingMicroPython'))
+        with patch.object(dialog, '_validate_existing_project_folder',
+                          return_value={'success': True, 'language': 'micropython'}), \
+                patch('src.modules.micropython_tools.idf_ready', return_value=False), \
+                patch.object(dialog, 'offer_esp_idf_setup') as offer, \
+                patch.object(dialog, '_dispatch_project_action') as dispatch:
+            dialog._open_validated_project(folder, dialog._existing_status)
+        offer.assert_called_once_with(dialog._existing_status)
+        dispatch.assert_not_called()
+
     def test_micro_ghost_opens_when_idf_is_ready(self):
         dialog = self.dialog(startup=True)
         with patch.object(dialog, '_choose_ghost_language', return_value='micropython'), \
                 patch('src.modules.micropython_tools.idf_ready', return_value=True), \
                 patch('main.core.ghost_sketch.create_ghost_project_path',
                       return_value=Path(fixture_path('MicroGhost'))) as create, \
-                patch.object(dialog, '_offer_ghost_esp_idf_setup') as offer:
+                patch.object(dialog, 'offer_esp_idf_setup') as offer:
             dialog._btn_ghost_sketch.click()
         create.assert_called_once_with('micropython')
         offer.assert_not_called()

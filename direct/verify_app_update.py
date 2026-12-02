@@ -1098,7 +1098,7 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
         # The live row goes away before the next line is written under it.
         self.assertLess(names.index("clear_platformio_progress_block"),
                         calls.index(("log_status", "GitHub source update verified. Restarting MCU Flasher…")))
-        self.assertLess(names.index("offer_micropython"), names.index("close_after_delay"))
+        self.assertNotIn("offer_micropython", names)
 
     def test_windows_bootstrap_worker_uses_the_existing_window_and_receives_cancel(self):
         from src.modules import bootstrap, bootstrap_micropython

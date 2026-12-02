@@ -578,8 +578,7 @@ class PrimaryToolbar(QToolBar):
 
     def _save_and_build(self, upload: bool) -> None:
         def ready():
-            return bool(self._backend and (self._backend.current_board or self._micropython_project()) and
-                        (not upload or self._upload_ready()) and not self._is_busy())
+            return not self._is_busy() and (self._upload_ready() if upload else self._compile_ready())
 
         def run():
             # Saving editor models is asynchronous; selections or busy state
@@ -973,6 +972,14 @@ class PrimaryToolbar(QToolBar):
             # Delegate to action button gating (board/port awareness)
             self._update_action_button_states()
 
+    def _compile_ready(self) -> bool:
+        if not self._backend or not self._backend.current_board:
+            return False
+        if self._micropython_project():
+            from main.core.micropython_backend import program_target
+            return program_target(self._backend._resolve_board_info())
+        return True
+
     def _upload_ready(self) -> bool:
         if not self._backend or not self._backend.current_board:
             return False
@@ -1015,10 +1022,11 @@ class PrimaryToolbar(QToolBar):
         upload_ready = self._upload_ready()
         native_upload = upload_ready and not self._backend.current_port
         python = self._micropython_project()
-        compile_ready = board_selected or python
+        compile_ready = self._compile_ready()
 
         if python:
-            self.btn_compile.setToolTip("Compile MicroPython source files (Ctrl+R).")
+            self.btn_compile.setToolTip("Compile MicroPython source files (Ctrl+R)." if compile_ready else
+                                        "Select a MicroPython-compatible MCU in Controls.")
             self.btn_upload.setToolTip("Upload sketch files to a board already running MicroPython (Ctrl+U)."
                                        if upload_ready else "Select an exact ESP32-family board and a serial port.")
         else:

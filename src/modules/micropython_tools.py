@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ from uuid import uuid4
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from src.modules.platform_runtime import app_data_dir, native_env_name
+from src.modules.platform_runtime import native_env_name
 
 MICROPYTHON_VERSION = "1.29.0"
 IDF_VERSION = "v5.5.2"
@@ -32,7 +33,20 @@ _OTHER_CHIP_SUBMODULES = {
     for chip in ("esp32c2", "esp32c5", "esp32c6", "esp32h2")
 }
 _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
-_SETUP_RECEIPT = {"schema": 1, "idf": _IDF_SOURCE[2], "micropython": _MP_SOURCE[2], "chips": list(CHIPS)}
+_SETUP_RECEIPT = {"schema": 2, "idf": _IDF_SOURCE[2], "micropython": _MP_SOURCE[2], "chips": list(CHIPS)}
+
+# Keep Espressif's versions and hashes. This app uses neither GDB nor JTAG/DFU
+# to build or flash these boards. S3 may still need the RISC-V ULP toolchain.
+_BUILD_TOOLS = {
+    "xtensa-esp-elf", "riscv32-esp-elf", "esp32ulp-elf", "cmake", "ninja",
+    "idf-exe", "esp-rom-elfs",
+}
+_MINGIT_RELEASE = "2.56.1"
+_MINGIT = {
+    "amd64": ("64-bit", "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd"),
+    "arm64": ("arm64", "96571e442e90523a90e5fd8661b4c4e43bc192910f3c6db938816e6955b4cc8c"),
+    "x86": ("32-bit", "e9b2c628c6d3bfc86405568d05979c605ee994172eb232cc4cbc4daf54425829"),
+}
 
 
 def _lite_engine_path(variable: str) -> Path | None:
@@ -108,12 +122,18 @@ def run_tool(command, *, cwd: Path, environment=None, report=None, cancelled=Non
         process = subprocess.Popen(command, start_new_session=True, **options)
 
     deadline = time.monotonic() + timeout
-    tail = deque(maxlen=100)
+    tail = deque(maxlen=4096 if capture else 100)
     pending = bytearray()
+    last_progress = None
 
     def show(line):
+        nonlocal last_progress
         line = line.decode("utf-8", "replace").strip()
         if line:
+            progress = line if line.endswith("%") and line[:-1].isdigit() else None
+            if progress is not None and progress == last_progress:
+                return
+            last_progress = progress
             tail.append(line)
             if report:
                 report(line)
@@ -222,6 +242,9 @@ def install_project_tools(project: Path, *, report, cancelled) -> Path:
         raise RuntimeError("This sketch needs mpy-cross and mpremote. Prepare its tools with Offline Mode turned off.")
     report("Preparing mpy-cross and mpremote in this sketch’s .venv…")
     env = _environment()
+    scratch = tool_store() / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    env.update(TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
     for key in ("MCU_FLASHER_WORKSPACE_RUNTIME", "MCU_FLASHER_OFFLINE_RUNTIME", "MCU_FLASHER_APP_ROOT"):
         env.pop(key, None)
     run_tool([private_python(), "-I", "-B", Path(__file__).resolve(), "--prepare-project-tools", project.absolute()],
@@ -232,12 +255,12 @@ def install_project_tools(project: Path, *, report, cancelled) -> Path:
 
 def _pip_command(interpreter, packages):
     return [str(interpreter), "-I", "-B", "-m", "pip", "--isolated", "install",
-            "--disable-pip-version-check", "--only-binary=:all:", "--no-input",
+            "--disable-pip-version-check", "--only-binary=:all:", "--no-input", "--no-cache-dir",
             "--retries", "2", "--timeout", "20", *packages]
 
 
-def _pip_install(interpreter, packages, *, cwd, report, cancelled):
-    run_tool(_pip_command(interpreter, packages), cwd=cwd,
+def _pip_install(interpreter, packages, *, cwd, report, cancelled, environment=None):
+    run_tool(_pip_command(interpreter, packages), cwd=cwd, environment=environment,
              report=report, cancelled=cancelled, timeout=240)
 
 
@@ -256,8 +279,36 @@ def _prepare_project_packages(project: Path) -> int:
 
 
 def tool_store() -> Path:
-    data = _lite_engine_path("MCU_LITE_MICROPYTHON_DATA") or app_data_dir()
-    return data / "micropython" / f"{sys.platform}-{platform.machine().lower()}" / IDF_VERSION
+    src = Path(__file__).resolve().parents[2] / "src"
+    name = "micropython" if sys.platform == "win32" else ".micropython"
+    store = _lite_engine_path("MCU_LITE_MICROPYTHON_STORE") or src / name
+    return store / f"{sys.platform}-{platform.machine().lower()}" / IDF_VERSION
+
+
+def _idf_execution_paths(root: Path, base: Path) -> tuple[Path, Path]:
+    """Choose Windows-safe tool paths while retaining the physical store and lock."""
+    if sys.platform != "win32":
+        return root, base
+    from src.modules.windows_tool_paths import esp_idf_installation_alias, esp_idf_path_ok, windows_short_path
+
+    if esp_idf_path_ok(root / "esp-idf") and esp_idf_path_ok(base):
+        return root, base
+    short_root, short_base = windows_short_path(root), windows_short_path(base)
+    if esp_idf_path_ok(short_root / "esp-idf") and esp_idf_path_ok(short_base):
+        return short_root, short_base
+    application = root.parents[3].resolve(strict=True)
+    try:
+        alias = esp_idf_installation_alias(application)
+        live_root = alias / root.resolve(strict=True).relative_to(application)
+        base_path = base.resolve(strict=True)
+        if base_path.is_relative_to(application):
+            short_base = alias / base_path.relative_to(application)
+        if esp_idf_path_ok(live_root / "esp-idf") and esp_idf_path_ok(short_base):
+            return live_root, short_base
+        raise ValueError("The short spelling is incompatible with ESP-IDF.")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise RuntimeError("ESP-IDF needs a short Windows path without spaces or parentheses. "
+                           "Use a folder such as D:\\MCUFlasher and retry.") from error
 
 
 def idf_ready() -> bool:
@@ -266,21 +317,19 @@ def idf_ready() -> bool:
             and (root / "esp-idf/tools/idf.py").is_file()
             and (root / "micropython/ports/esp32/CMakeLists.txt").is_file()
             and (root / "tools").is_dir()
+            and (root / "build-tools.json").is_file()
             and venv_python(root / "python").is_file())
-
-
-def bootstrap_offer_pending() -> bool:
-    return not idf_ready() and not _record(tool_store().parent / "bootstrap-offer.json").get("seen")
-
-
-def remember_bootstrap_offer() -> None:
-    _write_record(tool_store().parent / "bootstrap-offer.json", {"seen": True})
 
 
 @contextmanager
 def _idf_lock(root: Path):
     """One installer or firmware build at a time across workspace processes."""
+    if root.resolve() != root.absolute():
+        raise RuntimeError("The MicroPython SDK folder is redirected. Setup needs a folder inside the application.")
     root.mkdir(parents=True, exist_ok=True)
+    from main.core.file_utils import hide_generated_directory
+
+    hide_generated_directory(root.parent.parent)
     with (root / "activity.lock").open("a+b") as stream:
         try:
             if os.name == "nt":
@@ -297,12 +346,106 @@ def _idf_lock(root: Path):
 
 def _idf_environment(root: Path) -> dict[str, str]:
     env = _environment()
-    env.update(IDF_PATH=str(root / "esp-idf"), IDF_TOOLS_PATH=str(root),
+    scratch = root / "tmp"
+    scratch.mkdir(exist_ok=True)
+    env.update(TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch),
+               PIP_CACHE_DIR=str(root / "pip-cache"), PIP_CONFIG_FILE=os.devnull,
+               PIP_DISABLE_PIP_VERSION_CHECK="1", PIP_NO_INPUT="1",
+               IDF_COMPONENT_CACHE_PATH=str(root / "component-cache"), CCACHE_DIR=str(root / "ccache"),
+               IDF_PATH=str(root / "esp-idf"), IDF_TOOLS_PATH=str(root),
                IDF_PYTHON_ENV_PATH=str(root / "python"), GIT_TERMINAL_PROMPT="0",
                GIT_HTTP_LOW_SPEED_LIMIT="1", GIT_HTTP_LOW_SPEED_TIME="90",
-               IDF_SKIP_CHECK_SUBMODULES="1",
-               PYTHONUNBUFFERED="1")
+               GIT_OPTIONAL_LOCKS="0", IDF_SKIP_CHECK_SUBMODULES="1", PYTHONUNBUFFERED="1")
+    from src.modules.windows_tool_paths import git_child_config
+    git_child_config(env, ("credential.helper", ""))
+    if sys.platform == "win32":
+        # Select native Windows paths even when starting from MSYS/Git Bash.
+        for name in ("MSYSTEM", "MSYSTEM_PREFIX", "MSYS"):
+            env.pop(name, None)
+        git_child_config(env, ("core.longpaths", "true"), ("core.autocrlf", "false"))
     return env
+
+
+def _git_path(root):
+    if sys.platform == "win32":
+        private = root / "mingit" / "cmd" / "git.exe"
+        if private.is_file():
+            return str(private)
+    return shutil.which("git")
+
+
+def _prepare_git(root, env, report, cancelled):
+    git = _git_path(root)
+    if git is None:
+        if sys.platform != "win32":
+            raise RuntimeError("Git is required to download MicroPython and ESP-IDF. Install Git, then retry.")
+        git = str(_install_mingit(root, report, cancelled))
+    env["PATH"] = str(Path(git).parent) + os.pathsep + env.get("PATH", "")
+    return git
+
+
+def _install_mingit(root, report, cancelled):
+    """Publish an official, checksum-pinned Windows Git under the SDK lock."""
+    from urllib.request import Request, urlopen
+    from src.modules.file_access import rename_exclusive
+    from src.modules.windows_components import _unpack
+
+    machine = platform.machine().lower()
+    entry = _MINGIT.get({"x86_64": "amd64", "aarch64": "arm64", "i386": "x86"}.get(machine, machine))
+    if entry is None:
+        raise RuntimeError(f"Git is unavailable and this Windows architecture has no bundled MinGit selection ({machine}).")
+    arch, expected = entry
+    filename = f"MinGit-{_MINGIT_RELEASE}-{arch}.zip"
+    url = f"https://github.com/git-for-windows/git/releases/download/v{_MINGIT_RELEASE}.windows.1/{filename}"
+    report(f"Downloading private Git for ESP-IDF ({filename})…")
+    deadline = time.monotonic() + 240
+    digest = hashlib.sha256()
+    received = 0
+    with tempfile.TemporaryDirectory(prefix=".mingit-", dir=root) as staging:
+        archive = Path(staging) / filename
+        with urlopen(Request(url, headers={"User-Agent": "MCU-Flasher"}), timeout=25) as response, archive.open("wb") as output:
+            while True:
+                if cancelled and cancelled():
+                    raise InterruptedError("MicroPython operation cancelled.")
+                if time.monotonic() > deadline:
+                    raise TimeoutError("The private Git download exceeded its time limit.")
+                chunk = response.read(256 * 1024)
+                if not chunk:
+                    break
+                received += len(chunk)
+                if received > 64 * 1024**2:
+                    raise ValueError("The private Git download is larger than expected.")
+                digest.update(chunk)
+                output.write(chunk)
+        if digest.hexdigest() != expected:
+            raise ValueError("The private Git archive did not match the pinned publisher checksum.")
+        content = Path(staging) / "git"
+        _unpack(archive, content)
+        with (content / "cmd/git.exe").open("rb") as binary:
+            if binary.read(2) != b"MZ":
+                raise ValueError("The private Git archive has no Windows Git executable.")
+        rename_exclusive(content, root / "mingit")
+    return root / "mingit/cmd/git.exe"
+
+
+def _idf_build_tools(root: Path) -> Path:
+    """Select only build and serial-flash dependencies from the pinned manifest."""
+    source = json.loads((root / "esp-idf/tools/tools.json").read_text(encoding="utf-8"))
+    selected = [tool for tool in source["tools"] if tool["name"] in _BUILD_TOOLS]
+    if {tool["name"] for tool in selected} != _BUILD_TOOLS:
+        raise RuntimeError("The ESP-IDF release is missing one or more pinned build tool definitions.")
+    manifest = root / "build-tools.json"
+    _write_record(manifest, dict(source, tools=selected))
+    return manifest
+
+
+def _transient_git_failure(error):
+    detail = str(error).casefold()
+    return any(message in detail for message in (
+        "early eof", "connection reset", "connection timed out", "operation timed out",
+        "could not resolve host", "remote end hung up", "unexpected disconnect",
+        "http/2 stream", "returned error: 502", "returned error: 503", "returned error: 504",
+    ))
 
 
 def _checkout(root, name, source, git, env, report, cancelled):
@@ -310,12 +453,21 @@ def _checkout(root, name, source, git, env, report, cancelled):
     url, tag, commit = source
     if not path.exists():
         from src.modules.file_access import rename_exclusive
-        with tempfile.TemporaryDirectory(prefix=".clone-", dir=root) as staging:
-            clone = Path(staging) / name
-            run_tool([git, "clone", "--progress", "--depth", "1", "--single-branch", "--branch", tag, url, clone],
-                     cwd=root, environment=env, report=report, cancelled=cancelled, timeout=600)
-            _verify_checkout(git, clone, commit, env, cancelled)
-            rename_exclusive(clone, path)
+        for attempt in range(2):
+            with tempfile.TemporaryDirectory(prefix=".clone-", dir=root) as staging:
+                clone = Path(staging) / name
+                try:
+                    run_tool([git, "clone", "--progress", "--depth", "1", "--single-branch", "--branch", tag,
+                              url, clone], cwd=root, environment=env, report=report,
+                             cancelled=cancelled, timeout=600)
+                except RuntimeError as error:
+                    if attempt or not _transient_git_failure(error):
+                        raise
+                    report(f"Connection dropped while downloading {name}. Retrying once…")
+                    continue
+                _verify_checkout(git, clone, commit, env, cancelled)
+                rename_exclusive(clone, path)
+                break
     _verify_checkout(git, path, commit, env, cancelled)
     return path
 
@@ -333,18 +485,35 @@ def _prepare_idf_submodules(git, idf, env, report, cancelled):
     if not _OTHER_CHIP_SUBMODULES.issubset(paths):
         raise RuntimeError("The ESP-IDF checkout has a different submodule inventory from the pinned release.")
     selected = [path for path in paths if path not in _OTHER_CHIP_SUBMODULES]
-    run_tool([git, "-c", "protocol.file.allow=never", "submodule", "update", "--init", "--recursive",
-              "--filter=tree:0", "--jobs", "4", "--", *selected],
-             cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=1200)
+    command = [git, "-c", "protocol.file.allow=never", "submodule", "update", "--init", "--recursive",
+               "--filter=tree:0", "--jobs", "4", "--", *selected]
+    try:
+        run_tool(command, cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=1200)
+    except RuntimeError as error:
+        if not _transient_git_failure(error):
+            raise
+        report("Connection dropped while downloading ESP-IDF submodules. Retrying once…")
+        run_tool(command, cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=1200)
     status = run_tool([git, "submodule", "status", "--recursive", "--", *selected],
                       cwd=idf, environment=env, capture=True, cancelled=cancelled)
     if len(status) < len(selected) or any(row.startswith(("-", "+", "U")) for row in status):
         raise RuntimeError("One or more ESP-IDF submodules are missing their pinned revision.")
 
 
+def _install_idf_tools(command, *, cwd, env, report, cancelled, timeout):
+    try:
+        run_tool(command, cwd=cwd, environment=env, report=report, cancelled=cancelled, timeout=timeout)
+    except RuntimeError as error:
+        if "failed to download, and retry count has expired" not in str(error).casefold():
+            raise
+        report("The ESP-IDF tool download failed. Retrying from Espressif’s mirror…")
+        mirror = dict(env, IDF_GITHUB_ASSETS="dl.espressif.com/github_assets")
+        run_tool(command, cwd=cwd, environment=mirror, report=report, cancelled=cancelled, timeout=timeout)
+
+
 def _idf_export(root, base, env, cancelled):
     idf = root / "esp-idf/tools/idf_tools.py"
-    lines = run_tool([base, "-E", "-s", "-B", idf, "export", "--format", "key-value"],
+    lines = run_tool([base, "-E", "-s", "-B", idf, "--tools-json", root / "build-tools.json", "export", "--format", "key-value"],
                      cwd=root, environment=env, cancelled=cancelled, capture=True)
     activated = dict(env)
     for line in lines:
@@ -393,47 +562,79 @@ def install_idf(*, report, cancelled):
         if idf_ready():
             _ensure_idf_python_version(root)
             return
-        (root / "ready.json").unlink(missing_ok=True)
-        base = private_python()
-        env = _idf_environment(root)
-        git = shutil.which("git")
-        if not git:
-            raise RuntimeError("Git is required to download MicroPython and ESP-IDF. Install Git, then retry.")
-        versions = run_tool([base, "-I", "-B", "-c", "import sys; print(sys.version.split()[0])"],
-                            cwd=root, cancelled=cancelled, capture=True)
-        report(f"Using the application’s private Python {versions[-1]}.")
-        report(f"Downloading ESP-IDF {IDF_VERSION} and MicroPython {MICROPYTHON_VERSION}…")
-        idf = _checkout(root, "esp-idf", _IDF_SOURCE, git, env, report, cancelled)
-        mp = _checkout(root, "micropython", _MP_SOURCE, git, env, report, cancelled)
-        _prepare_idf_submodules(git, idf, env, report, cancelled)
-        report("Installing ESP-IDF tools for ESP32 and ESP32-S3…")
-        tools = [base, "-E", "-s", "-B", "-u", idf / "tools/idf_tools.py"]
-        run_tool([*tools, "install", "--targets", ",".join(CHIPS)],
-                 cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=1200)
-        if sys.platform != "win32":
-            run_tool([*tools, "install", "--targets", ",".join(CHIPS), "cmake", "ninja"],
-                     cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=600)
-        python = venv_python(root / "python")
-        if not python.is_file():
-            # The official installer refuses to create its own environment from
-            # a venv. Create it with our private host interpreter first.
-            run_tool([base, "-I", "-B", "-m", "venv", root / "python"],
-                     cwd=root, environment=env, report=report, cancelled=cancelled, timeout=180)
-        _ensure_idf_python_version(root)
-        run_tool([*tools, "install-python-env", "--features=core"],
-                 cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=600)
-        _pip_install(python, [MPY_CROSS], cwd=root, report=report, cancelled=cancelled)
-        activated = _idf_export(root, base, env, cancelled)
-        version = run_tool([python, "-E", "-s", "-B", idf / "tools/idf.py", "--version"],
-                           cwd=root, environment=activated, cancelled=cancelled, capture=True)
-        if not any(IDF_VERSION in line for line in version):
-            raise RuntimeError(f"ESP-IDF did not report {IDF_VERSION}.")
-        port = mp / "ports/esp32"
-        for board in ("ESP32_GENERIC", "ESP32_GENERIC_S3"):
-            setup = root / "builds" / board / "submodules"
-            run_tool([*_idf_command(root, board, setup), "-D", "UPDATE_SUBMODULES=1", "reconfigure"],
-                     cwd=port, environment=activated, report=report, cancelled=cancelled, timeout=600)
-        _write_record(root / "ready.json", dict(_SETUP_RECEIPT, base=str(base)))
+        log_path = root / "setup.log"
+        with log_path.open("w", encoding="utf-8", errors="replace", buffering=1) as log:
+            def record(line):
+                log.write(line + "\n")
+                report(line)
+
+            record(f"ESP-IDF setup log: {log_path}")
+            try:
+                _prepare_idf(root, record, cancelled)
+            except (InterruptedError, KeyboardInterrupt):
+                record("ESP-IDF setup cancelled.")
+                raise
+            except Exception as error:
+                record(f"ESP-IDF setup failed: {error}")
+                raise
+
+
+def _prepare_idf(root: Path, report, cancelled):
+    (root / "ready.json").unlink(missing_ok=True)
+    base = private_python()
+    if not base.is_file():
+        raise RuntimeError("The application's private Python is unavailable. Run Bootstrap Repair.")
+    physical_root, private_base = root, base
+    root, base = _idf_execution_paths(root, base)
+    if root != physical_root:
+        report(f"Using Windows tool path {root}. The SDK stays at {physical_root}.")
+    env = _idf_environment(root)
+    git = _prepare_git(root, env, report, cancelled)
+    versions = run_tool([base, "-I", "-B", "-c", "import sys; print(sys.version.split()[0])"],
+                        cwd=root, environment=env, cancelled=cancelled, capture=True)
+    report(f"Using the application’s private Python {versions[-1]}.")
+    report(f"Downloading ESP-IDF {IDF_VERSION} and MicroPython {MICROPYTHON_VERSION} to {root}…")
+    idf = _checkout(root, "esp-idf", _IDF_SOURCE, git, env, report, cancelled)
+    mp = _checkout(root, "micropython", _MP_SOURCE, git, env, report, cancelled)
+    report("Preparing the pinned ESP-IDF submodules…")
+    _prepare_idf_submodules(git, idf, env, report, cancelled)
+    report("Installing ESP-IDF tools for ESP32 and ESP32-S3…")
+    build_tools = _idf_build_tools(root)
+    tools = [base, "-E", "-s", "-B", "-u", idf / "tools/idf_tools.py", "--tools-json", build_tools]
+    _install_idf_tools([*tools, "install", "--targets", ",".join(CHIPS)], cwd=idf, env=env,
+                       report=report, cancelled=cancelled, timeout=1200)
+    if sys.platform != "win32":
+        _install_idf_tools([*tools, "install", "--targets", ",".join(CHIPS), "cmake", "ninja"], cwd=idf,
+                           env=env, report=report, cancelled=cancelled, timeout=600)
+    report("Preparing ESP-IDF’s private Python environment…")
+    python = venv_python(root / "python")
+    if (not python.is_file() or not (root / "python/pyvenv.cfg").is_file()
+            or run_tool([python, "--version"], cwd=root, environment=env, cancelled=cancelled, check=False)):
+        # The official installer refuses to create its own environment from
+        # a venv. Create it with our private host interpreter first.
+        run_tool([base, "-I", "-B", "-m", "venv", "--without-pip", root / "python"],
+                 cwd=root, environment=env, report=report, cancelled=cancelled, timeout=180)
+    # Retry pip preparation even if an interrupted setup left python.exe.
+    if run_tool([python, "-I", "-B", "-m", "pip", "--version"],
+                cwd=root, environment=env, cancelled=cancelled, check=False):
+        run_tool([python, "-I", "-B", "-m", "ensurepip"], cwd=root,
+                 environment=env, report=report, cancelled=cancelled, timeout=180)
+    _ensure_idf_python_version(root)
+    run_tool([*tools, "install-python-env", "--features=core"],
+             cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=600)
+    _pip_install(python, [MPY_CROSS], cwd=root, report=report, cancelled=cancelled, environment=env)
+    activated = _idf_export(root, base, env, cancelled)
+    version = run_tool([python, "-E", "-s", "-B", idf / "tools/idf.py", "--version"],
+                       cwd=root, environment=activated, cancelled=cancelled, capture=True)
+    if not any(IDF_VERSION in line for line in version):
+        raise RuntimeError(f"ESP-IDF did not report {IDF_VERSION}.")
+    report("Checking the ESP32 and ESP32-S3 firmware configurations…")
+    port = mp / "ports/esp32"
+    for board in ("ESP32_GENERIC", "ESP32_GENERIC_S3"):
+        setup = root / "builds" / board / "submodules"
+        run_tool([*_idf_command(root, board, setup), "-D", "UPDATE_SUBMODULES=1", "reconfigure"],
+                 cwd=port, environment=activated, report=report, cancelled=cancelled, timeout=600)
+    _write_record(root / "ready.json", dict(_SETUP_RECEIPT, base=str(private_base)))
 
 
 @contextmanager
@@ -443,10 +644,16 @@ def idf_firmware(board: str, *, report, cancelled):
     with _idf_lock(root):
         if not idf_ready():
             raise RuntimeError("Install ESP-IDF from Settings to build MicroPython firmware.")
+        root, base = _idf_execution_paths(root, private_python())
         _ensure_idf_python_version(root)
         port = root / "micropython/ports/esp32"
         build = root / "builds" / board / "firmware"
-        env = _idf_export(root, private_python(), _idf_environment(root), cancelled)
+        env = _idf_environment(root)
+        git = _git_path(root)
+        if not git:
+            raise RuntimeError("Git is unavailable. Run MicroPython setup again.")
+        env["PATH"] = str(Path(git).parent) + os.pathsep + env.get("PATH", "")
+        env = _idf_export(root, base, env, cancelled)
         command = _idf_command(root, board, build)
         compiler = run_tool([command[0], "-I", "-B", "-c", "from mpy_cross import mpy_cross; print(mpy_cross)"],
                             cwd=port, environment=env, cancelled=cancelled, capture=True)

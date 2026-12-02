@@ -29,6 +29,8 @@ def is_application_source(name: str) -> bool:
     path = safe_relative(name)
     if path.parts[0] in DEVELOPMENT_ROOTS or any(part in EXCLUDED for part in path.parts):
         return False
+    if path.parts[:2] in {("src", "micropython"), ("src", ".micropython")}:
+        return False
     if path.name in STATE_NAMES or path.suffix in {".pyc", ".pyo"} or name == MANIFEST:
         return False
     if path.parts[0] == "LITE-MODE" and any(part in LITE_PRIVATE for part in path.parts[1:-1]):

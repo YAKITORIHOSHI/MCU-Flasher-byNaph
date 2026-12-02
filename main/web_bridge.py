@@ -2733,6 +2733,11 @@ class MCUWebBackendAPI:
         selected = Path(active_file) if active_file else None
         validation_path = selected if selected and selected.suffix.lower() == ".py" and selected.parent == p else p
         validation = self.validate_existing_project_folder(str(validation_path))
+        if validation.get("language") == MICROPYTHON or getattr(validation.get("python_import"), "micropython", False):
+            from src.modules.micropython_tools import idf_ready
+            if not idf_ready():
+                return {"success": False, "esp_idf_required": True,
+                        "error": "Install ESP-IDF before opening this MicroPython sketch."}
         if not validation.get("success"):
             return validation
         p = Path(validation["folder"])
@@ -3238,6 +3243,12 @@ class MCUWebBackendAPI:
                 "success": False,
                 "error": "Creating or changing project is not allowed while an action is in progress.",
             }
+
+        if language == MICROPYTHON:
+            from src.modules.micropython_tools import idf_ready
+            if not idf_ready():
+                return {"success": False, "esp_idf_required": True,
+                        "error": "Install ESP-IDF before creating a MicroPython sketch."}
 
         try:
             target_dir = create_project_scaffold(

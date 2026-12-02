@@ -40,7 +40,8 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
     (project / "boot.py").write_text("# boot configuration\n", encoding="utf-8")
     (project / "notes.txt").write_text("Fixture", encoding="utf-8")
     worker.api.current_board = worker.api.current_port = ""
-    worker.dispatch({"cmd": "project", "path": str(project / "main.py")})
+    with patch.object(tools, "idf_ready", return_value=True):
+        worker.dispatch({"cmd": "project", "path": str(project / "main.py")})
     staged = worker.api.sketch_dir_path
     check(worker.api.is_micropython and worker.source == project and staged != project
           and (staged / "main.py").read_bytes() == code and (staged / "boot.py").is_file()
@@ -57,18 +58,24 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
                   "MicroPython tools use the certified private snapshot")
         return 0
 
-    with (patch.object(micropython_backend, "install_project_tools", return_value=base_python) as prepare,
+    with (patch.object(micropython_backend, "idf_ready", return_value=True),
+          patch.object(micropython_backend, "tool_store", return_value=base),
+          patch.object(micropython_backend, "install_project_tools", return_value=base_python) as prepare,
           patch.object(micropython_backend, "run_tool", side_effect=run),
           patch.object(worker, "prepare_board", side_effect=AssertionError("MicroPython entered PlatformIO")),
           patch.object(worker.api, "_check_write_connection"),
           patch.object(worker.api, "_stop_serial_monitor"),
           patch.object(worker.api, "_start_serial_monitor"),
           patch.object(worker.api, "_scan_ports", return_value=[{"device": "fixture-port"}])):
+        check("Select a board" in refusal({"cmd": "compile"}), "MicroPython Compile requires a board")
+        worker.api.current_board = uno
+        check("MicroPython-compatible MCU" in refusal({"cmd": "compile"}), "MicroPython Compile refuses AVR")
+        worker.api.current_board = esp
         worker.dispatch({"cmd": "compile"})
         worker.catalog_thread.join(timeout=5)
         worker.api._operation_worker.join(timeout=5)
         check(len(commands) == 2 and all("mpy_cross" in command for command in commands),
-              "boardless MicroPython Compile uses Main's mpy-cross for both Python files")
+              "ESP32 MicroPython Compile uses Main's mpy-cross for both Python files")
         check(prepare.call_args.args == (staged,), "MicroPython project tools stay in Lite's private copy")
         check("temporary" in refusal({"cmd": "clean"}), "MicroPython Clean explains the temporary build")
         worker.api.current_board, worker.api.current_port = uno, "fixture-port"
@@ -88,7 +95,7 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
 
     shared = base / "main-data"
     with patch.dict(os.environ, {"MCU_LITE_MICROPYTHON_PYTHON": str(base_python),
-                                "MCU_LITE_MICROPYTHON_DATA": str(shared)}):
+                                "MCU_LITE_MICROPYTHON_STORE": str(shared)}):
         store = tools.tool_store()
         check(store.is_relative_to(shared) and tools.private_python() == base_python and not tools.idf_ready(),
               "Lite reads Main's ESP-IDF store without preparing it automatically")
@@ -105,6 +112,7 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
             (store / "tools").mkdir()
+            (store / "build-tools.json").touch()
             tools._write_record(store / "ready.json", dict(tools._SETUP_RECEIPT, base=str(base_python)))
 
         started = threading.Event()

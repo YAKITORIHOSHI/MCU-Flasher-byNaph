@@ -117,10 +117,7 @@ def main(argv=None) -> int:
             if problem:
                 raise RuntimeError(problem)
         if args.install_esp_idf:
-            window = offer_micropython_setup(["--install-esp-idf", *arguments], env, None, desktop=True)
-        else:
-            from src.modules.bootstrap_micropython import offer_in_terminal
-            offer_in_terminal(arguments)
+            window = offer_micropython_setup(["--install-esp-idf", *arguments], env, None)
         return launch_workspace(arguments, env, window=window)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(str(exc), file=sys.stderr)

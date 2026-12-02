@@ -1196,25 +1196,19 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
         self.assertEqual(events[-2:], [{"event": "log", "args": ["adopted after restart", "ok"]},
                                        {"event": "finish", "args": [True, "Ready"]}])
 
-    def test_optional_esp_idf_reuses_the_adopted_bootstrap_before_launch(self):
+    def test_regular_desktop_launch_skips_optional_esp_idf(self):
         window = _RecordedWindow()
         from src.modules import bootstrap_micropython
-
-        def launch_after_choice(_arguments, _env, *, desktop, window):
-            self.assertTrue(desktop)
-            self.assertEqual(window.events[-1], ("micropython_offer_done",))
-            return 0
 
         with patch.object(launch.BootstrapWindow, "adopt", return_value=window), \
                 patch.object(launch.BootstrapWindow, "open", side_effect=AssertionError("Another Bootstrap window")), \
                 patch.object(launch, "runtime_problem", return_value=None), \
                 patch.object(launch, "available_application_update", return_value=None), \
-                patch.object(bootstrap_micropython, "offer_pending", return_value=True), \
                 patch.object(bootstrap_micropython, "complete_offer") as choice, \
                 patch("direct.ubuntu.user_install.refresh_registered_lite"), \
-                patch.object(launch, "launch_workspace", side_effect=launch_after_choice) as workspace:
+                patch.object(launch, "launch_workspace", return_value=0) as workspace:
             self.assertEqual(launch.main(["--desktop"]), 0)
-        choice.assert_called_once_with("later", report=unittest.mock.ANY, cancelled=window.micropython_cancelled)
+        choice.assert_not_called()
         self.assertIs(workspace.call_args.kwargs["window"], window)
 
     def test_settings_can_request_esp_idf_in_bootstrap_after_deferring_it(self):

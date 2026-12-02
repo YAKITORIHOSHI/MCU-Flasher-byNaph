@@ -38,10 +38,10 @@ _ARDUINO_RUN = """Select the exact board and framework in **Controls** for **Com
 target's transport and needs the corresponding connection. Use **Build Console** for file and line diagnostics
 and upload results. Use **Serial Monitor** for behavior after a successful upload."""
 
-_MICROPYTHON_RUN = """**Compile** checks the saved root `.py` files with `mpy-cross`. It works without a board or ESP-IDF.
+_MICROPYTHON_RUN = """**Compile** checks the saved root `.py` files with `mpy-cross`. Select a board with a MicroPython-compatible MCU in **Controls**.
 **Upload** copies those Python files over the serial REPL to an exact ESP32-family target already running
 MicroPython, then restarts the interpreter. For runtime exceptions or missing device imports, read the traceback
-in **Serial Monitor**. Download ESP-IDF in Bootstrap before creating a MicroPython Ghost Sketch. The
+in **Serial Monitor**. Install ESP-IDF through Bootstrap before creating or opening a MicroPython sketch. The
 **MicroPython Firmware** actions build or replace the board interpreter for ESP32 Dev Module or
 ESP32-S3-DevKitC-1. Keep firmware flashing separate from uploading a sketch."""
 

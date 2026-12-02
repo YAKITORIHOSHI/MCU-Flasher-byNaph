@@ -96,8 +96,10 @@ def _inventory(root):
             continue
         _plain(base, directory=True)
         for current, directories, names in os.walk(base, followlinks=False):
-            lite_scratch = {"target", "bin", ".tools", ".local", ".venv", "evidence"} if folder == "LITE-MODE" else set()
-            directories[:] = sorted(name for name in directories if name not in EXCLUDED and name not in lite_scratch)
+            private = {"target", "bin", ".tools", ".local", ".venv", "evidence"} if folder == "LITE-MODE" else set()
+            if Path(current) == root / "src":
+                private.update({"micropython", ".micropython"})
+            directories[:] = sorted(name for name in directories if name not in EXCLUDED and name not in private)
             for name in directories:
                 _plain(Path(current) / name, directory=True)
             for name in sorted(names):

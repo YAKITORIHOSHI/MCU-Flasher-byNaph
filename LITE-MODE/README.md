@@ -108,13 +108,13 @@ native executables.
 ### MicroPython
 
 Open a saved MicroPython sketch with a root `main.py`. **Compile** checks its
-Python files with mpy-cross and works without a board. **Upload** sends the files
+Python files with mpy-cross for a selected board with a supported MCU. **Upload** sends the files
 over the 115200-baud REPL to a selected ESP32-family board already running
 MicroPython. Lite prepares the sketch tools on the first action in its private
 copy of the project.
 
-For firmware, choose **Resources → MicroPython → Install ESP-IDF**. Lite uses
-the main application's prepared SDK when available. With an ESP32 Dev Module
+If setup is required, choose **Resources → MicroPython → Install ESP-IDF**.
+Lite shares the main application’s codebase-local SDK. With an ESP32 Dev Module
 or ESP32-S3-DevKitC-1 selected, open that same page to build firmware or confirm
 flashing it to the selected port.
 

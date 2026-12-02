@@ -210,8 +210,6 @@ def main(argv=None) -> int:
         register_completed_installation(ROOT)
         print(f"{label} runtime ready. Launch with: bash direct/ubuntu/run.sh")
         if args.launch:
-            from src.modules.bootstrap_micropython import offer_in_terminal
-            offer_in_terminal(["--new-window"] if args.new_window else [])
             command = [str(python), str(ROOT / "mcu_flash_gui.py")]
             if args.project:
                 command += ["--project", args.project]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import deque
 from pathlib import Path
 import tempfile
@@ -13,23 +14,54 @@ from main.core.constants import MICROPYTHON_REPL_BAUD
 from main.core.file_utils import get_project_root_source_files
 from main.core.micropython_log import MicroPythonBuildLog, MicroPythonCompileError
 from main.core.sketch_project import read_entry
-from src.modules.micropython_tools import idf_firmware, install_project_tools, run_tool
-from src.modules.platform_runtime import app_cache_dir
+from src.modules.micropython_tools import idf_firmware, idf_ready, install_project_tools, run_tool, tool_store
 
-_ESP32_CHIPS = frozenset({"esp32", "esp32c2", "esp32c3", "esp32c5", "esp32c6", "esp32p4", "esp32s2", "esp32s3"})
+_ESP32_CHIPS = frozenset({"esp32", "esp32c2", "esp32c3", "esp32c5", "esp32c6", "esp32h2", "esp32p4", "esp32s2", "esp32s3"})
 _FIRMWARE_BOARDS = {
     ("esp32", "esp32dev"): "ESP32_GENERIC",
     ("esp32s3", "esp32-s3-devkitc-1"): "ESP32_GENERIC_S3",
 }
 
 
+# MCU families in the upstream MicroPython firmware catalog. mpy-cross checks
+# Python source at the family level; firmware and REPL upload have separate gates.
+_OTHER_PROGRAM_CHIPS = re.compile(
+    r"esp8266|rp2040|rp2350[ab]?|(?:at)?samd(?:21|51)[a-z0-9]+|"
+    r"stm32(?:f0|f4|f7|g0|g4|h5|h7|l0|l1|l4|n6|u5|wb|wl)[a-z0-9]+|"
+    r"m?imxrt(?:101[015]|102[01]|105[02]|106[0124]|117[06])[a-z0-9]*|"
+    r"nrf(?:51(?:422|822)|528(?:32|40)|9160)|ra(?:4m1|4w1|6m1|6m2|6m5)|"
+    r"cc3200|ae722f80f55d5xx|pse846gps2dbzc4"
+)
+
+
+def _chip_name(info: dict) -> str:
+    return str(info.get("mcu") or info.get("build_mcu") or "").strip().lower().replace("-", "")
+
+
+def _exact_platformio_board(info: dict) -> bool:
+    return bool(info.get("board") and info.get("pio_resolved") is not False
+                and info.get("pio_resolution_status") != "ambiguous")
+
+
 def serial_chip(info: dict) -> str:
-    chip = str(info.get("mcu") or info.get("build_mcu") or "").lower().replace("-", "")
-    if (info.get("platform") == "espressif32" and info.get("pio_resolved") is not False
-            and info.get("pio_resolution_status") != "ambiguous" and info.get("board")
-            and chip in _ESP32_CHIPS):
+    chip = _chip_name(info)
+    if _exact_platformio_board(info) and info.get("platform") == "espressif32" and chip in _ESP32_CHIPS:
         return chip
     return ""
+
+
+def program_target(info: dict) -> bool:
+    chip = _chip_name(info)
+    if serial_chip(info):
+        return True
+    if not _OTHER_PROGRAM_CHIPS.fullmatch(chip):
+        return False
+    if _exact_platformio_board(info):
+        return True
+    if info.get("backend") == "arduino-cli":
+        from src.modules.arduino_cli_support import source_target_proof
+        return source_target_proof(info)
+    return False
 
 
 def firmware_board(info: dict) -> str:
@@ -129,6 +161,10 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                 speed = serial_upload_speed(info, str(getattr(api, "upload_speed", ""))) or "115200"
                 protocol = "esptool"
             log.target(info, port=port if protocol else "", speed=speed, protocol=protocol)
+            if kind == "compile" and not program_target(info):
+                raise RuntimeError("Select a MicroPython-compatible MCU in Controls before compiling.")
+            if not idf_ready():
+                raise RuntimeError("Install ESP-IDF from MicroPython settings before using this sketch.")
             if kind in ("upload", "flash"):
                 log.stage = "Upload"
                 if not chip:
@@ -168,7 +204,7 @@ def start(api, kind: str, *, erase: bool = False) -> None:
             else:
                 if not project or not (project / "main.py").is_file():
                     raise RuntimeError("Open a MicroPython sketch with a root main.py file.")
-                scratch = app_cache_dir() / "micropython-work"
+                scratch = tool_store() / "sketch-work"
                 scratch.mkdir(parents=True, exist_ok=True)
                 with tempfile.TemporaryDirectory(prefix="sketch-", dir=scratch) as staging:
                     python, files = _compile(project, Path(staging), log.report, cancelled)

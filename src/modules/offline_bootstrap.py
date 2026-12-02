@@ -313,12 +313,8 @@ def clean_bootstrap_environment(env=None):
     if sys.platform == "win32":
         # Zephyr's upstream module installer expands our short junction before
         # Git checkouts. Scope long-path support to bootstrap children only.
-        count = int(env.get("GIT_CONFIG_COUNT", "0"))
-        if count < 0:
-            raise ValueError("Invalid GIT_CONFIG_COUNT in bootstrap environment")
-        env[f"GIT_CONFIG_KEY_{count}"] = "core.longpaths"
-        env[f"GIT_CONFIG_VALUE_{count}"] = "true"
-        env["GIT_CONFIG_COUNT"] = str(count + 1)
+        from src.modules.windows_tool_paths import git_child_config
+        git_child_config(env, ("core.longpaths", "true"))
     return env
 
 

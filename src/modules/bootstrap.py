@@ -1662,7 +1662,11 @@ class BootstrapGUI:
         """Pause the setup worker for a choice in the existing Qt setup view."""
         from src.modules.bootstrap_micropython import DESCRIPTION, complete_offer, offer_pending
 
-        if self._app is None or self._closed or not offer_pending(sys.argv, install_requested=install_requested):
+        if self._closed or not offer_pending(sys.argv, install_requested=install_requested):
+            return
+        if self._app is None:
+            complete_offer("install", cancelled=lambda: self._closed,
+                           report=lambda text, tag: self.root.after(0, self._append, text, tag))
             return
         window = self._window
         selected = threading.Event()
@@ -10101,8 +10105,6 @@ def _install_application_update(candidate) -> bool:
                     f"preserved {installed.preserved_files} protected source paths.",
                 )
                 post(lambda: gui.log_ok("Verified GitHub source update installed."))
-                if "--install-esp-idf" not in sys.argv:
-                    gui.offer_micropython()
                 post(lambda: gui.stop_spinner("Restarting…", ok=True))
                 post(lambda: gui.close_after_delay(0.25))
             except Exception as exc:
@@ -10348,7 +10350,7 @@ def _try_fast_normal_launch() -> bool:
             return False
         from src.modules.bootstrap_micropython import offer_pending
         install_requested = "--install-esp-idf" in sys.argv
-        if HAS_PYSIDE6_BOOTSTRAP and offer_pending(sys.argv, install_requested=install_requested):
+        if offer_pending(sys.argv, install_requested=install_requested):
             gui = BootstrapGUI()
 
             def offer():

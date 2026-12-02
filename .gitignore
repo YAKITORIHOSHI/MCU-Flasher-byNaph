@@ -193,3 +193,6 @@ old-*
 /.opencodeignore
 /AGENTS.md
 /.ai_ready_signal
+
+/src/micropython/
+/src/.micropython/

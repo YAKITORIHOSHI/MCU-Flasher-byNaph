@@ -625,7 +625,7 @@ class SettingsDialog(GlassDialog):
 
         self._idf_card = QGroupBox("MicroPython setup", container)
         idf_layout = QVBoxLayout(self._idf_card)
-        description = QLabel("Install ESP-IDF in Bootstrap to build MicroPython firmware. "
+        description = QLabel("Install ESP-IDF in Bootstrap to use MicroPython sketches. "
                              "Your sketch is saved and reopens after setup.", self._idf_card)
         description.setWordWrap(True)
         idf_layout.addWidget(description)

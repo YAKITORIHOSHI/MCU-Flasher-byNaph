@@ -258,6 +258,10 @@ def read_project_sources(source, *, inventory=None, require_sketch=True, languag
     return inventory, contents
 
 
+def _shared_micropython_store():
+    return ORIGINAL / "src" / ("micropython" if sys.platform == "win32" else ".micropython")
+
+
 def _micropython_tools():
     # A concurrent older window may still own the previous engine snapshot.
     try:
@@ -279,6 +283,8 @@ def read_project_selection(source):
             validation = inspect_sketch_root(source)
             if validation.get("language") == "micropython":
                 if validation["success"]:
+                    if not tools.idf_ready():
+                        raise ValueError("Install ESP-IDF in Resources → MicroPython before opening this sketch")
                     return "micropython", *read_project_sources(source, language="micropython")
                 hint = validation["error"]
                 if managed:
@@ -382,7 +388,7 @@ class Worker:
         self.cancel = threading.Event()
         self.last_ports = []
         self.protected = protect_original(ORIGINAL, writable=tuple(
-            path for path in (self.main_core, self.package_events) if path is not None))
+            path for path in (self.main_core, self.package_events, _shared_micropython_store()) if path is not None))
         if main_download is not None:
             self.protected.append(Path(main_download).resolve())
         from main.web_bridge import MCUWebBackendAPI, SUPPORTED_BOARDS
@@ -661,11 +667,11 @@ class Worker:
         micropython = {}
         if tools is not None:
             from main.core.constants import MICROPYTHON_REPL_BAUD
-            from main.core.micropython_backend import firmware_board, serial_chip
+            from main.core.micropython_backend import firmware_board, program_target, serial_chip
             if self.api.is_micropython:
                 fixed_speed = MICROPYTHON_REPL_BAUD
             micropython = {"idf_version": tools.IDF_VERSION, "idf_ready": tools.idf_ready(),
-                           "upload_board": bool(serial_chip(target)), "firmware_board": firmware_board(target)}
+                           "compile_board": program_target(target), "upload_board": bool(serial_chip(target)), "firmware_board": firmware_board(target)}
         self.output.send("state", {
             "busy": self.busy(), "board": self.api.current_board,
             "port": self.api.current_port, "baud": self.api.current_baud,
@@ -805,13 +811,14 @@ class Worker:
         if self.source is None:
             raise ValueError("Open a sketch folder first")
         is_python = self.api.project_language == "micropython"
-        if is_python and action == "compile":
-            return
         if not self.api.current_board or self.api.current_board not in self.boards:
             raise ValueError("Select a board first")
         if is_python:
-            from main.core.micropython_backend import serial_chip
-            if not serial_chip(self.api._resolve_board_info()):
+            from main.core.micropython_backend import program_target, serial_chip
+            info = self.api._resolve_board_info()
+            if action == "compile" and not program_target(info):
+                raise ValueError("Select a MicroPython-compatible MCU in the board picker")
+            if action == "upload" and not serial_chip(info):
                 raise ValueError("Select an exact ESP32-family board for MicroPython Upload")
         else:
             from main.core.target_profile import target_problem
@@ -1430,20 +1437,13 @@ def main():
     os.environ["MCU_LITE_MAIN_CORE"] = str(main_core)
     os.environ["MCU_LITE_MAIN_DOWNLOAD"] = str(main_download)
     os.environ["MCU_LITE_MAIN_EVENTS"] = str(ORIGINAL / "logs/package-jobs")
-    # Preserve Main's receipt identity before XDG and AppData are redirected.
-    # Standalone Lite can still use its own venv and store when Main is unprepared.
-    os.environ.pop("MCU_LITE_MICROPYTHON_DATA", None)
+    # The copied backend shares the original application's private tools.
     if sys.platform == "win32":
         main_python = ORIGINAL / "src/_python/python.exe"
-        local = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
-        main_data = (Path(local) if local else Path.home() / "AppData/Local") / "MCUFlasherByNaph"
     else:
         main_python = ORIGINAL / ".venv-linux/bin/python"
-        main_data = main_core.parent.parent
-    main_prepared = main_python.is_file()
-    os.environ["MCU_LITE_MICROPYTHON_PYTHON"] = str(main_python if main_prepared else Path(sys.executable).absolute())
-    if main_prepared:
-        os.environ["MCU_LITE_MICROPYTHON_DATA"] = str(main_data.absolute())
+    os.environ["MCU_LITE_MICROPYTHON_PYTHON"] = str(main_python if main_python.is_file() else Path(sys.executable).absolute())
+    os.environ["MCU_LITE_MICROPYTHON_STORE"] = str(_shared_micropython_store().absolute())
     state = state_directory()
     state.mkdir(parents=True, exist_ok=True)
     for folder in ("tmp", "data", "cache", "config", "windows-local", "windows-roaming"):
