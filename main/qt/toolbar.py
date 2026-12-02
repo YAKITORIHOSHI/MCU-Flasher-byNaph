@@ -997,6 +997,10 @@ class PrimaryToolbar(QToolBar):
 
     def _update_action_button_states(self) -> None:
         """Serial uploads require a port; verified native programmers use USB."""
+        if self.btn_download.isHidden() != self._micropython_project():
+            # Board and library Resources do not apply to MicroPython sketches.
+            self.btn_download.setVisible(not self._micropython_project())
+            QTimer.singleShot(0, lambda: self.set_responsive_width(self.width()))
         reason = self._action_block_reason()
         if reason:
             # Selection updates and a stale idle event cannot make a running
@@ -1155,7 +1159,8 @@ class PrimaryToolbar(QToolBar):
                     actions.extend(self._button_width(button, button.text()) for button in secondary[2:])
                 right = [30 if tiny else self._button_width(button, labels[button])
                          for button in (self.btn_project, self.btn_cloud)]
-                right.append(self._button_width(self.btn_download, "Resources") if resource_text else 28)
+                if not self.btn_download.isHidden():
+                    right.append(self._button_width(self.btn_download, "Resources") if resource_text else 28)
                 if sketch:
                     right[:0] = [self.lbl_sketch_icon.sizeHint().width(), self.lbl_sketch.sizeHint().width()]
                 # Both ends clear the rounded sheet the window paints under this bar.

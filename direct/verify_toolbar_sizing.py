@@ -134,6 +134,24 @@ class ToolbarSizingChecks(unittest.TestCase):
                                self.controls.btn_toggle_monitors, self.controls.btn_settings, self.controls.btn_ai):
                     self.contained(button, self.controls)
 
+    def test_resources_hides_for_micropython_sketches_and_returns_for_arduino(self):
+        self.resize(1280)
+        compact_width = next(width for width in range(1280, 300, -10)
+                             if (self.resize(width), self.toolbar.is_compact())[1])
+        self.backend.is_micropython = True
+        self.toolbar.update_sketch_label("/fixture/MicroPython Ghost Sketch")
+        pump()
+        self.assertTrue(self.toolbar.btn_download.isHidden())
+        # Its room goes back to the other actions: the bar fits uncompacted where it did not before.
+        self.resize(compact_width)
+        self.assertFalse(self.toolbar.is_compact())
+        self.backend.is_micropython = False
+        self.toolbar.update_sketch_label("/fixture/Arduino Sketch")
+        pump()
+        self.resize(1280)
+        self.assertFalse(self.toolbar.btn_download.isHidden())
+        self.essentials()
+
     def test_resize_history_theme_and_long_project_never_hide_essentials(self):
         ratio = APP.primaryScreen().devicePixelRatio()
         content_font = QFont(self.editor.font())

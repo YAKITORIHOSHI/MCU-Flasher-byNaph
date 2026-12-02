@@ -93,6 +93,9 @@ see the [README](README.md).
   request.
 - **Boards and libraries.** Browse, download and prepare board packages and
   Arduino libraries, and read their example sketches. Each board is listed once.
+  **Update All** on the Installed tab updates every package that has an update,
+  one after another. Resources is hidden for MicroPython sketches, which do not
+  use it.
   Offline Mode prepares every default board's tools in advance and uses local
   packages only.
 - **Board recovery.** Soft and Hard Reset reflash a board to a known state,
