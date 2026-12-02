@@ -266,8 +266,12 @@ Classify paths before changing attributes or deleting anything:
   and are cleanly registered for manual Clean operations.
 - Preserve incremental objects after ordinary source or linker failures. Repair
   only the selected board workspace after explicit cache-corruption evidence.
-- Project Clean removes only that sketch's generated build material after
-  confirmation. Preserve app-owned shared Hard/Soft Reset builds across project
+- Arduino project Clean removes only that sketch's generated build material after
+  confirmation. MicroPython Clean (the user's rule) deletes everything except
+  `.py`/`.txt` files at any depth, `.venv`, `.git`, `.mcu_flasher_build_cache` and
+  the root cloud link; it never follows links, refuses home, root and application
+  folders, lists deletions in its confirmation (editor `run_action` refuses it) and
+  rebuilds a managed `.venv` with rollback. Preserve app-owned shared Hard/Soft Reset builds across project
   switches and project Clean. Partition reset storage by native host, exact board
   and framework; validate template/configuration and firmware bytes before reuse.
 - Patch `SCRIPT_DIR`, temp-path helpers, and deletion helpers in tests so a test

@@ -12,6 +12,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from uuid import uuid4
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from main.core import constants
 from src.modules.platform_runtime import native_env_name
 
 MICROPYTHON_VERSION = "1.29.0"
@@ -35,6 +37,7 @@ _OTHER_CHIP_SUBMODULES = {
     for chip in ("esp32c2", "esp32c5", "esp32c6", "esp32h2")
 }
 _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
+_CLOUD_LINK = ".mcu_cloud_link.json"  # main.core.cloud_sketch_service.LINK_NAME
 _SETUP_RECEIPT = {"schema": 2, "idf": _IDF_SOURCE[2], "micropython": _MP_SOURCE[2], "chips": list(CHIPS)}
 _SETUP_FINISHED = "ESP-IDF setup finished."
 
@@ -346,9 +349,112 @@ class SetupProgress:
         self._emit(SetupStatus(phase, item, percent, self.overall()))
 
 
+def _is_junction(path: Path | os.DirEntry) -> bool:
+    if hasattr(path, "is_junction"):
+        return path.is_junction()
+    if sys.platform == "win32":
+        try:
+            return os.lstat(path).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+        except FileNotFoundError:
+            pass
+    return False
+
+
+def _clean_project_root(project: Path | None) -> Path:
+    if project is None:
+        raise ValueError("Open a MicroPython sketch folder before cleaning.")
+    try:
+        project = Path(project).expanduser()
+        if not stat.S_ISDIR(project.lstat().st_mode) or _is_junction(project):
+            raise ValueError(f"Clean requires a real sketch directory ({project}).")
+        project = project.resolve(strict=True)
+        home = Path.home().resolve()
+    except (OSError, RuntimeError) as error:
+        raise ValueError(f"Could not verify the sketch folder {project}. {error}") from error
+    if project == project.parent or os.path.ismount(project):
+        raise ValueError(f"Clean cannot remove files from a filesystem root ({project}).")
+    if constants.is_application_codebase_dir(project) or constants.SCRIPT_DIR.is_relative_to(project):
+        raise ValueError(f"Clean cannot remove files from or around the MCU Flasher application ({project}).")
+    if home.is_relative_to(project):
+        raise ValueError(f"Clean cannot remove files from your home directory or a folder containing it ({project}).")
+    return project
+
+
+def _retry_clean_removal(remove, path, error):
+    if sys.platform != "win32" or not isinstance(error, PermissionError) or remove not in (os.unlink, os.rmdir):
+        raise error
+    info = os.lstat(path)
+    if not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+        raise error
+    if os.chmod in os.supports_follow_symlinks:
+        os.chmod(path, stat.S_IWRITE, follow_symlinks=False)
+    elif not stat.S_ISLNK(info.st_mode) and not _is_junction(Path(path)):
+        os.chmod(path, stat.S_IWRITE)
+    else:
+        raise error
+    remove(path)
+
+
+def _remove_clean_tree(path: Path) -> None:
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_retry_clean_removal)
+    else:
+        shutil.rmtree(path, onerror=lambda remove, name, error: _retry_clean_removal(remove, name, error[1]))
+
+
+def clean_project(project: Path | None, *, dry_run=False) -> tuple[list[str], list[str]]:
+    """Sweep a MicroPython sketch, returning removed paths relative to its root and any failures."""
+    project = _clean_project_root(project)
+    removed, failures = [], []
+    # Kept whole by name, whatever their type: git history cannot be rebuilt.
+    kept_names = {".venv", ".git", constants.PROJECT_BUILD_CACHE_DIR}
+
+    def remove_path(path, remove):
+        if not dry_run:
+            try:
+                remove(path)
+            except PermissionError as error:
+                _retry_clean_removal(remove, path, error)
+        removed.append(path.relative_to(project).as_posix())
+
+    def sweep(folder):
+        if folder.is_symlink() or _is_junction(folder):
+            raise OSError("Folder became a link during Clean.")
+        with os.scandir(folder) as entries:
+            children = sorted(entries, key=lambda entry: entry.name)
+        empty = True
+        for entry in children:
+            path = Path(entry.path)
+            name = os.path.normcase(entry.name)
+            try:
+                junction = _is_junction(entry)
+                directory = not junction and entry.is_dir(follow_symlinks=False)
+                if (name in kept_names
+                        or not directory and (path.suffix.lower() in {".py", ".txt"}
+                                              or folder == project and name == _CLOUD_LINK)):
+                    empty = False
+                elif directory and not name.startswith(".venv-previous-"):
+                    empty = sweep(path) and empty
+                else:
+                    remove = _remove_clean_tree if directory else (os.rmdir if junction else os.unlink)
+                    remove_path(path, remove)
+            except OSError as error:
+                failures.append(f"{path.relative_to(project).as_posix()}: {error}")
+                empty = False
+        if empty and folder != project:
+            remove_path(folder, os.rmdir)
+        return empty
+
+    try:
+        sweep(project)
+    except OSError as error:
+        failures.append(f"{project}: {error}")
+    return removed, failures
+
+
 def project_environment_record(project: Path) -> dict:
     root = project / ".venv"
-    if root.is_symlink():
+    if root.is_symlink() or _is_junction(root):
         return {}
     record = _record(root / _PROJECT_RECEIPT)
     return record if record.get("schema") == 1 and record.get("kind") == "micropython" else {}
@@ -421,6 +527,38 @@ def install_project_tools(project: Path, *, report, cancelled) -> Path:
     run_tool([private_python(), "-I", "-B", Path(__file__).resolve(), "--prepare-project-tools", project.absolute()],
              cwd=project, environment=env, report=report, cancelled=cancelled, timeout=300)
     run_tool([interpreter, "-I", "-B", "-c", check, *PROGRAM_TOOLS], cwd=project, cancelled=cancelled)
+    return interpreter
+
+
+def refresh_project_venv(project: Path, *, report, cancelled) -> Path | None:
+    """Reinstall the sketch tools while retaining the old environment for rollback."""
+    from src.modules.file_access import rename_exclusive
+
+    project = _clean_project_root(project)
+    root = project / ".venv"
+    if not os.path.lexists(root):
+        return install_project_tools(project, report=report, cancelled=cancelled)
+    if not project_environment_record(project):
+        report("Kept .venv because MCU Flasher did not create it.")
+        return None
+
+    previous = project / f".venv-previous-{uuid4().hex[:8]}"
+    rename_exclusive(root, previous)
+    try:
+        interpreter = install_project_tools(project, report=report, cancelled=cancelled)
+    except BaseException as error:
+        try:
+            if not root.is_symlink() and not _is_junction(root) and root.is_dir():
+                _remove_clean_tree(root)
+            rename_exclusive(previous, root)
+        except OSError as restore_error:
+            raise RuntimeError(f"{error} Could not restore .venv. The previous environment is at {previous}. "
+                               f"{restore_error}") from restore_error
+        raise
+    try:
+        _remove_clean_tree(previous)
+    except OSError as error:
+        report(f"Could not remove {previous.name}; the next Clean removes it. {error}")
     return interpreter
 
 

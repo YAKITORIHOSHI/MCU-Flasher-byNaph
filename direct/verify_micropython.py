@@ -6,6 +6,7 @@ from contextlib import nullcontext
 import json
 import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 import sys
@@ -39,6 +40,127 @@ class SketchChecks(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix="micropython-", dir=fixture)
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
+
+    def test_clean_project_sweeps_recursively_and_previews_the_same_paths(self):
+        project = self.root / "Sketch"
+        kept = {"main.py", "notes.TXT", "lib/util.py", "bak/old.py", ".venv/pyvenv.cfg", ".git/config",
+                ".mcu_flasher_build_cache/project_state.json", ".mcu_cloud_link.json"}
+        discarded = {"lib/data.bin", "image.png", "AGENTS.md", ".opencode/skills/x/SKILL.md",
+                     ".venv-previous-abcd1234/x.py"}
+        for name in kept | discarded:
+            file = project / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(name, encoding="utf-8")
+        (project / "image.png").chmod(stat.S_IREAD)
+        (project / ".venv-previous-abcd1234/x.py").chmod(stat.S_IREAD)
+        (project / "empty_dir").mkdir()
+
+        outside = self.root / "outside"
+        outside.mkdir()
+        sentinel = outside / "keep.bin"
+        sentinel.write_text("outside", encoding="utf-8")
+        expected = (discarded - {".venv-previous-abcd1234/x.py"}) | {
+            ".venv-previous-abcd1234", ".opencode/skills/x", ".opencode/skills", ".opencode", "empty_dir",
+        }
+        try:
+            (project / "external").symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            expected.add("external")
+            (project / ".venv-previous-abcd1234/external").symlink_to(outside, target_is_directory=True)
+
+        before = sorted(project.rglob("*"))
+        preview, failures = tools.clean_project(project, dry_run=True)
+        self.assertCountEqual(preview, expected)
+        self.assertEqual(failures, [])
+        self.assertEqual(sorted(project.rglob("*")), before)
+
+        self.assertEqual(tools.clean_project(project), (preview, []))
+        self.assertEqual({p.relative_to(project).as_posix() for p in project.rglob("*")},
+                         kept | {"lib", "bak", ".venv", ".git", ".mcu_flasher_build_cache"})
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "outside")
+
+    def test_clean_refuses_unsafe_roots_before_scanning(self):
+        app = self.root / "application"
+        app.mkdir()
+        home = self.root / "users" / "home"
+        home.mkdir(parents=True)
+        sentinel = self.root / "keep.bin"
+        sentinel.touch()
+        protected = [(self.root, "MCU Flasher application"), (app, "MCU Flasher application"),
+                     (home, "home directory"), (home.parent, "home directory"),
+                     (Path(self.root.anchor), "filesystem root"),
+                     (sentinel, "real sketch directory")]
+        alias = self.root / "alias"
+        try:
+            alias.symlink_to(home, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            protected.append((alias, "real sketch directory"))
+        with patch.object(tools.constants, "SCRIPT_DIR", app), patch.object(Path, "home", return_value=home), \
+                patch.object(tools.os, "scandir", side_effect=AssertionError("Unsafe folder was scanned")):
+            for path, reason in protected:
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
+                    tools.clean_project(path, dry_run=True)
+        self.assertTrue(sentinel.is_file())
+
+    def owned_venv(self):
+        env = self.root / ".venv"
+        tools._write_record(env / tools._PROJECT_RECEIPT, {"schema": 1, "kind": "micropython"})
+        (env / "original.txt").write_text("original", encoding="utf-8")
+        return env
+
+    def test_refresh_replaces_managed_venv_and_removes_previous_copy(self):
+        env = self.owned_venv()
+
+        def install(project, *, report, cancelled):
+            self.assertFalse(env.exists())
+            previous, = project.glob(".venv-previous-*")
+            self.assertRegex(previous.name, r"^\.venv-previous-[0-9a-f]{8}$")
+            self.assertTrue((previous / "original.txt").is_file())
+            env.mkdir()
+            (env / "fresh.txt").touch()
+            return tools.venv_python(env)
+
+        report, cancelled = Mock(), Mock(return_value=False)
+        with patch.object(tools, "install_project_tools", side_effect=install) as installer:
+            self.assertEqual(tools.refresh_project_venv(self.root, report=report, cancelled=cancelled),
+                             tools.venv_python(env))
+        installer.assert_called_once_with(self.root, report=report, cancelled=cancelled)
+        self.assertTrue((env / "fresh.txt").is_file())
+        self.assertFalse((env / "original.txt").exists())
+        self.assertEqual(list(self.root.glob(".venv-previous-*")), [])
+
+    def test_refresh_restores_managed_venv_after_install_failure(self):
+        env = self.owned_venv()
+        error = RuntimeError("offline fixture")
+
+        def install(*args, **kwargs):
+            env.mkdir()
+            (env / "partial.txt").touch()
+            raise error
+
+        with patch.object(tools, "install_project_tools", side_effect=install), self.assertRaises(RuntimeError) as raised:
+            tools.refresh_project_venv(self.root, report=Mock(), cancelled=lambda: False)
+        self.assertIs(raised.exception, error)
+        self.assertEqual((env / "original.txt").read_text(encoding="utf-8"), "original")
+        self.assertTrue(tools.project_environment_record(self.root))
+        self.assertFalse((env / "partial.txt").exists())
+        self.assertEqual(list(self.root.glob(".venv-previous-*")), [])
+
+    def test_refresh_keeps_foreign_venv(self):
+        env = self.root / ".venv"
+        env.mkdir()
+        (env / "pyvenv.cfg").write_text("foreign", encoding="utf-8")
+        report = Mock()
+        with patch.object(tools, "install_project_tools") as install:
+            tools.refresh_project_venv(self.root, report=report, cancelled=lambda: False)
+        install.assert_not_called()
+        self.assertIn("MCU Flasher did not create it", report.call_args.args[0])
+        self.assertEqual((env / "pyvenv.cfg").read_text(encoding="utf-8"), "foreign")
+        self.assertEqual(list(self.root.glob(".venv-previous-*")), [])
 
     def test_environment_is_created_only_for_a_valid_sketch_and_reused(self):
         project = self.root / "Python"

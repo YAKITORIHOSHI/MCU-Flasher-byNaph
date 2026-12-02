@@ -17,8 +17,9 @@ UI state updates (busy / idle) come from the MCUSignals bus.
 """
 from __future__ import annotations
 
+import stat
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -605,26 +606,71 @@ class PrimaryToolbar(QToolBar):
             self._backend.stop_operation()
 
     def _do_clean(self) -> None:
-        if not self._backend or self._is_busy() or self._micropython_project():
+        if not self._backend or self._is_busy():
             return
         sketch = getattr(self._backend, "sketch_dir_path", None)
-        from PySide6.QtWidgets import QMessageBox
-        ret = QMessageBox.question(
+        micropython = self._micropython_project()
+        if micropython:
+            ret = self._confirm_micropython_clean(sketch)
+        else:
+            ret = QMessageBox.question(
+                self.window(),
+                "Clear All Board Build Caches?",
+                "Clean will remove generated project configuration and ALL cached "
+                "builds for every board used with this sketch.\n\n"
+                "The next Compile or Upload for those boards may need a first-time rebuild. "
+                "Dedicated Hard/Soft Reset board caches are preserved.\n\n"
+                "Your .ino/.cpp/.c/.h source files, other user files, and shared "
+                "PlatformIO frameworks/toolchains will NOT be removed.\n\n"
+                "Continue with Clean?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+        if (ret == QMessageBox.StandardButton.Yes and not self._is_busy()
+                and getattr(self._backend, "sketch_dir_path", None) == sketch
+                and self._micropython_project() == micropython):
+            self._backend.clean_cache()
+
+    def _confirm_micropython_clean(self, sketch: Path | None) -> QMessageBox.StandardButton:
+        from src.modules.micropython_tools import clean_project
+
+        try:
+            removed, failures = clean_project(sketch, dry_run=True)
+        except ValueError as error:
+            QMessageBox.warning(self.window(), "Cannot Clean MicroPython Sketch", str(error))
+            return QMessageBox.StandardButton.No
+
+        # A deleted folder stands for everything deleted inside it.
+        folders = set(removed)
+        shown = [name for name in removed
+                 if not any(str(parent) in folders for parent in PurePosixPath(name).parents)]
+        names = []
+        for name in shown[:8]:
+            try:
+                if stat.S_ISDIR((sketch / name).lstat().st_mode):
+                    name += "/"
+            except OSError:
+                pass
+            names.append(name)
+        if len(shown) > 8:
+            names.append(f"and {len(shown) - 8} more")
+        preview = "To delete:\n" + "\n".join(names) if names else "Nothing needs deleting."
+        if failures:
+            preview += "\nSome items could not be checked."
+
+        return QMessageBox.question(
             self.window(),
-            "Clear All Board Build Caches?",
-            "Clean will remove generated project configuration and ALL cached "
-            "builds for every board used with this sketch.\n\n"
-            "The next Compile or Upload for those boards may need a first-time rebuild. "
-            "Dedicated Hard/Soft Reset board caches are preserved.\n\n"
-            "Your .ino/.cpp/.c/.h source files, other user files, and shared "
-            "PlatformIO frameworks/toolchains will NOT be removed.\n\n"
-            "Continue with Clean?",
+            "Clean This MicroPython Sketch?",
+            f"Sketch folder\n{sketch}\n\n{preview}\n\n"
+            ".py and .txt files stay wherever they are, and so do .venv, .git, the cloud link and "
+            "MCU Flasher’s hidden project settings. Everything else in this folder is deleted, "
+            "including AI assistant files such as AGENTS.md and .opencode, which are generated again "
+            "when needed.\n\n"
+            "Clean then rebuilds .venv with fresh mpy-cross and mpremote. This needs internet access; "
+            "if the rebuild fails, your current .venv is kept.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
-        if (ret == QMessageBox.StandardButton.Yes and not self._is_busy()
-                and getattr(self._backend, "sketch_dir_path", None) == sketch):
-            self._backend.clean_cache()
 
     def _do_reload(self) -> None:
         mw = self._workspace()
@@ -1040,8 +1086,9 @@ class PrimaryToolbar(QToolBar):
                     "Compile & upload (Ctrl+U)" if upload_ready else "Select a serial port to upload.")
             ))
 
-        self.btn_clean.setEnabled(not python)
-        self.btn_clean.setToolTip("MicroPython compile output is temporary." if python else "Clean build cache")
+        self.btn_clean.setEnabled(True)
+        self.btn_clean.setToolTip("Delete everything except .py and .txt files, then rebuild .venv"
+                                  if python else "Clean build cache")
         self.btn_compile.setEnabled(compile_ready)
         self.btn_compile.setCursor(Qt.CursorShape.PointingHandCursor if compile_ready else Qt.CursorShape.ArrowCursor)
         self.btn_upload.setEnabled(upload_ready)

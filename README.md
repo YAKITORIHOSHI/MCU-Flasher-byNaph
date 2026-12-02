@@ -116,6 +116,9 @@ To open an existing MicroPython sketch, select the folder containing `main.py`. 
 Python modules beside it. MCU Flasher creates a private `.venv` in each sketch
 using `src/_python` on Windows and the application's native private Python on
 Linux and macOS. The environment gets `mpy-cross` and `mpremote` on first use.
+**Clean** asks first, then deletes everything in the sketch except `.py` and `.txt`
+files, `.venv`, `.git`, the cloud link and MCU Flasher's hidden settings, and
+rebuilds `.venv` with fresh tools (this needs internet access).
 
 To import a standalone file such as `servo.py`, select it in **Project** and
 confirm the move into `servo/servo.py`. When the file uses MicroPython APIs

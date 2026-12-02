@@ -2591,6 +2591,10 @@ class MCUWebBackendAPI:
         elif act == "stop":
             self.stop_operation()
         elif act == "clean":
+            if self.is_micropython:
+                message = "Use the toolbar’s Clean button to review and confirm MicroPython sketch cleanup."
+                self.emit("console:log", {"text": message, "tag": "warning", "newline": True})
+                return {"success": False, "error": message}
             self.clean_cache()
         elif act == "soft_reset":
             self.soft_reset()
@@ -10170,30 +10174,75 @@ class MCUWebBackendAPI:
 
 
     def clean_cache(self):
-        """Clean intermediate build files, temporary directories, and generated configs matching LATEST-WORKING-MCU- FLASHER."""
+        """Clean the Arduino build cache or the confirmed MicroPython sketch folder."""
         if self.is_busy or self.active_operation or self._operation_worker_alive():
             self.emit("console:log", {"text": "Wait for the previous operation and its worker to finish before Clean.", "tag": "warning", "newline": True})
             return
 
         sketch = self.sketch_dir_path
+        micropython = self.is_micropython
         self.is_busy = True
         self._begin_operation_session()
         self.active_operation = "clean"
         self._current_op_phase = "cleaning"
         self.emit("operation:phase", {"phase": "clean", "is_busy": True, "can_stop": False, "op": "clean"})
         self.emit("window:closable", {"closable": True})
-        self.emit("console:progress", {"action": "Cleaning build cache"})
+        action = "Cleaning sketch folder…" if micropython else "Cleaning build cache"
+        self.emit("console:progress", {"action": action})
 
         cfg = load_gui_config()
         if getattr(self, "clear_console_on_action", cfg.get("clear_console_on_action", True)):
             self.emit("console:clear", None)
 
-        self.emit("console:log", {"text": "Cleaning build cache...", "tag": "header", "newline": True})
+        self.emit("console:log", {"text": action if micropython else "Cleaning build cache...", "tag": "header", "newline": True})
+
+        def _invalidate_compile_state():
+            self._last_source_hash = ""
+            self._last_compiled_board = ""
+            self.skip_compile = False
+            self.emit("skip_compile:availability", False)
+            _sketch_ram_cache.invalidate()
+
+        def _clean_micropython(sketch_name):
+            from src.modules.micropython_tools import clean_project, refresh_project_venv
+
+            def report(text, tag="info"):
+                self.emit("console:log", {"text": text, "tag": tag, "newline": True})
+
+            removed, failures = clean_project(sketch)
+            count = len(removed)
+            summary = f"Removed {count} item" + ("" if count == 1 else "s")
+            report(f"{summary} from the sketch folder.")
+            report("Rebuilding .venv…")
+            self.emit("console:progress", {"action": "Rebuilding .venv…"})
+            warning = ""
+            try:
+                refresh_project_venv(sketch, report=report, cancelled=lambda: self._stop_requested)
+            except Exception as error:
+                warning = f"Could not refresh .venv. {error}"
+                report(warning, "warning")
+            _invalidate_compile_state()
+            if failures:
+                raise RuntimeError("Some sketch items could not be removed: " + "; ".join(failures)
+                                   + (f". {warning}" if warning else ""))
+            report("Clean complete, but .venv was not refreshed." if warning else "Clean complete.",
+                   "warning" if warning else "success")
+            self.emit("notification", {
+                "title": "Clean Complete",
+                "message": f"{summary} from '{sketch_name}'." + (f" {warning}" if warning else ""),
+                "type": "warning" if warning else "success",
+                "category": "system",
+                "details": {"sketch": str(sketch), "removed_count": count, "removed_items": removed},
+            })
 
         def _worker():
             sketch_name = sketch.name if sketch else "Project"
             clean_success = False
             try:
+                if micropython:
+                    _clean_micropython(sketch_name)
+                    clean_success = True
+                    return
                 cache_root = get_project_build_cache_root(sketch, create=False)
                 targets = [
                     (cache_root / "boards", "exact-board build workspaces"),
@@ -10246,12 +10295,7 @@ class MCUWebBackendAPI:
                         "tag": "warning", "newline": True,
                     })
 
-                # Invalidate all in-memory caches and reset compile tracking
-                self._last_source_hash = ""
-                self._last_compiled_board = ""
-                self.skip_compile = False
-                self.emit("skip_compile:availability", False)
-                _sketch_ram_cache.invalidate()
+                _invalidate_compile_state()
 
                 if failures:
                     raise RuntimeError("Some cache items could not be removed: " + "; ".join(failures))

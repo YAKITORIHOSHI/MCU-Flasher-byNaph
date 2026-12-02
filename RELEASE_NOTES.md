@@ -43,7 +43,8 @@ see the [README](README.md).
   folders whose permissions are managed by the share. With Auto-Save on, edits
   save themselves; a Ghost Sketch offers only Save, which chooses its folder.
 - **Projects.** Local sketches, new-project templates, temporary Ghost Sketches
-  and Cloud sketches with conflict-safe Push and Pull. Each project can open in
+  and Cloud sketches with conflict-safe Push and Pull; Recent and Cloud lists tag
+  each sketch Arduino C++ or MicroPython. Each project can open in
   its own window. Ghost Sketch saves support new and empty network folders,
   preserving the temporary original and refusing occupied destinations.
   Saving with live terminal or Assistant sessions asks first, waits for them to
@@ -55,6 +56,9 @@ see the [README](README.md).
   its own `.venv` beside `main.py`. Compile checks it with `mpy-cross` for a
   supported MCU (not AVR), Upload copies it to an ESP32-family board over the
   MicroPython REPL, and ESP32 and ESP32-S3 firmware can be built and flashed.
+  Skip Compile is hidden for these sketches. Clean asks first, then deletes
+  everything except `.py` and `.txt` files, `.venv`, `.git`, the cloud link and
+  MCU Flasher's hidden settings, and rebuilds `.venv` with fresh tools.
 - **Workbench.** AI Assistant, HTML Preview, and Schematic share the
   collapsible right panel. HTML Preview renders embedded pages from the current
   sketch's source files and unsaved edits. Preview blocks device requests.

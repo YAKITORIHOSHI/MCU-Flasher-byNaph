@@ -13,7 +13,8 @@ import sys
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -23,10 +24,11 @@ os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMainWindow, QPlainTextEdit, QPushButton, QToolBar, QToolButton
+from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QToolBar, QToolButton
 from main.core.theme import Theme
 from main.qt.theme import build_stylesheet, register_fonts
 from main.qt.toolbar import ControlsBar, PrimaryToolbar
+from src.modules import micropython_tools
 from src.modules.ui_metrics import WorkArea
 from verify_runtime import PreviewBackend
 
@@ -177,6 +179,78 @@ class ToolbarSizingChecks(unittest.TestCase):
         self.backend.is_micropython = False
         self.controls._on_project_updated({"is_ghost": False})
         self.assertTrue(self.controls.cb_skip_compile.isVisible())
+
+    def test_micropython_clean_previews_and_requires_confirmation_in_both_layouts(self):
+        audit = ROOT / "temp/audit"
+        audit.mkdir(parents=True, exist_ok=True)
+        scratch = TemporaryDirectory(prefix="toolbar-clean-", dir=audit)
+        self.addCleanup(scratch.cleanup)
+        project = Path(scratch.name)
+        (project / ".opencode").mkdir()
+        self.backend.sketch_dir_path = project
+        self.backend.is_micropython = True
+        self.backend.clean_cache = Mock()
+        self.toolbar.update_sketch_label(str(project))
+        self.assertTrue(self.toolbar.btn_clean.isEnabled())
+        self.assertEqual(self.toolbar.btn_clean.toolTip(), "Delete everything except .py and .txt files, then rebuild .venv")
+
+        removed = [".opencode/SKILL.md", ".opencode", "AGENTS.md", "lib/data.bin",
+                   *[f"image-{i}.png" for i in range(8)]]
+        buttons = QMessageBox.StandardButton
+        with patch.object(micropython_tools, "clean_project", return_value=(removed, [])) as preview, \
+                patch.object(QMessageBox, "question", side_effect=[buttons.No, buttons.Yes]) as question:
+            self.toolbar._do_clean()
+            self.backend.clean_cache.assert_not_called()
+            preview.assert_called_once_with(project, dry_run=True)
+            _, title, text, choices, default = question.call_args.args
+            self.assertEqual((title, choices, default), ("Clean This MicroPython Sketch?", buttons.Yes | buttons.No, buttons.No))
+            for item in (str(project), "\n.opencode/\n", "AGENTS.md", "\nlib/data.bin\n", ".txt", ".py",
+                         "and 3 more", ".git", "hidden project settings", "cloud link", "mpy-cross", "mpremote",
+                         "internet", "rebuild fails"):
+                self.assertIn(item, text)
+            self.assertNotIn("image-5.png", text)
+            self.assertNotIn(".opencode/SKILL.md", text)
+
+            self.resize(480)
+            self.toolbar._toggle_actions_menu()
+            clean = next(button for button in self.toolbar._actions_popup.findChildren(QPushButton)
+                         if button.text() == "Clean")
+            clean.click()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            APP.processEvents()
+            self.backend.clean_cache.assert_called_once_with()
+            self.assertEqual(question.call_count, 2)
+
+    def test_micropython_clean_warns_on_unsafe_folder_and_rechecks_after_yes(self):
+        self.backend.is_micropython = True
+        self.backend.clean_cache = Mock()
+        with patch.object(QMessageBox, "warning") as warning, patch.object(QMessageBox, "question") as question, \
+                patch.object(micropython_tools, "clean_project", side_effect=ValueError("Unsafe folder")) as preview:
+            self.toolbar._do_clean()
+            self.assertIn("Unsafe folder", warning.call_args.args[2])
+            question.assert_not_called()
+
+            def switch_sketch(*args):
+                self.backend.sketch_dir_path /= "another"
+                return QMessageBox.StandardButton.Yes
+
+            preview.side_effect = None
+            preview.return_value = ([], [])
+            question.side_effect = switch_sketch
+            self.toolbar._do_clean()
+            self.assertIn("Nothing needs deleting.", question.call_args.args[2])
+        self.backend.clean_cache.assert_not_called()
+
+    def test_arduino_clean_still_shows_build_cache_confirmation(self):
+        self.backend.clean_cache = Mock()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes) as question, \
+                patch.object(micropython_tools, "clean_project") as preview:
+            self.toolbar._do_clean()
+        preview.assert_not_called()
+        self.assertEqual(question.call_args.args[1], "Clear All Board Build Caches?")
+        self.assertIn("ALL cached builds for every board", question.call_args.args[2])
+        self.assertEqual(question.call_args.args[-1], QMessageBox.StandardButton.No)
+        self.backend.clean_cache.assert_called_once_with()
 
     def test_resize_history_theme_and_long_project_never_hide_essentials(self):
         ratio = APP.primaryScreen().devicePixelRatio()

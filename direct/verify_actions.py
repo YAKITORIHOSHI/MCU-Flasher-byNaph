@@ -10,12 +10,14 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from typing import Any
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from main.core.constants import board_reset_capabilities
+from src.modules import micropython_tools
 from src.modules.package_jobs import package_store_lease
 
 
@@ -26,7 +28,7 @@ class ActionChecks(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(dir=audit)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        methods = {"_start_reset_worker", "hard_reset", "soft_reset", "clean_cache",
+        methods = {"_start_reset_worker", "hard_reset", "soft_reset", "clean_cache", "run_action",
                    "_new_upload_progress_state", "_fast_upload_retry_allowed",
                    "compile_sketch", "upload_sketch", "_release_requested_operation",
                    "_start_resolved_upload", "set_timestamp_enabled",
@@ -36,7 +38,7 @@ class ActionChecks(unittest.TestCase):
         cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in methods]
         cls.bases = []
         self.pending = []
-        self.ns = dict(Path=Path, os=os, sys=sys, time=SimpleNamespace(sleep=lambda _: None),
+        self.ns = dict(Any=Any, Path=Path, os=os, sys=sys, time=SimpleNamespace(sleep=lambda _: None),
                        threading=SimpleNamespace(Thread=lambda **kw: SimpleNamespace(
                            start=lambda: self.pending.append(kw["target"]), is_alive=lambda: False)),
                        board_reset_capabilities=board_reset_capabilities, load_gui_config=lambda: {},
@@ -54,6 +56,7 @@ class ActionChecks(unittest.TestCase):
         self.api = self.ns["MCUWebBackendAPI"]()
         b = self.api
         b._package_event_root = self.root / "events"
+        b.is_micropython = False
         b.is_busy = False
         b.active_operation = None
         b._operation_worker = None
@@ -128,6 +131,74 @@ class ActionChecks(unittest.TestCase):
         self.assertTrue(success, logs)
         self.assertTrue(cached.exists())
         self.assertIn("Another build is running", logs)
+
+    def test_micropython_clean_sweeps_then_refreshes_without_touching_platformio(self):
+        _, cached = self.clean_with_object_cache()
+        b = self.api
+        b.is_micropython = True
+        b.skip_compile = True
+        b._last_source_hash = b._last_compiled_board = "cached"
+        build_paths = self.ns["get_project_build_cache_root"] = Mock()
+        object_cache = self.ns["clear_object_cache"] = Mock()
+        lease = self.ns["package_store_lease"] = Mock()
+        steps = Mock()
+        steps.sweep.return_value = (["data.bin"], [])
+
+        def refresh(project, *, report, cancelled):
+            self.assertEqual(project, self.root)
+            self.assertFalse(cancelled())
+            report("Installing pinned tools")
+
+        steps.refresh.side_effect = refresh
+        with patch.object(micropython_tools, "clean_project", steps.sweep), \
+                patch.object(micropython_tools, "refresh_project_venv", steps.refresh):
+            success, logs = self.clean_result()
+        self.assertTrue(success, logs)
+        steps.sweep.assert_called_once_with(self.root)
+        self.assertEqual([call[0] for call in steps.mock_calls], ["sweep", "refresh"])
+        self.assertIn("Cleaning sketch folder…", logs)
+        self.assertIn("Removed 1 item from the sketch folder.", logs)
+        self.assertIn("Rebuilding .venv…", logs)
+        self.assertIn("Installing pinned tools", logs)
+        self.assertIn("Clean complete.", logs)
+        for platformio_call in (build_paths, object_cache, lease):
+            platformio_call.assert_not_called()
+        self.assertTrue(cached.is_file())
+        self.assertEqual((b._last_source_hash, b._last_compiled_board, b.skip_compile), ("", "", False))
+        self.ns["_sketch_ram_cache"].invalidate.assert_called_once()
+
+    def test_micropython_clean_reports_refresh_failure_as_warning_and_sweep_failure_as_error(self):
+        self.api.is_micropython = True
+        for failures, refresh_error, title, level in (
+                ([], RuntimeError("offline fixture"), "Clean Complete", "warning"),
+                (["locked.bin: locked fixture"], None, "Clean Failed", "error"),
+                (["locked.bin: locked fixture"], RuntimeError("offline fixture"), "Clean Failed", "error")):
+            with self.subTest(level=level), \
+                    patch.object(micropython_tools, "clean_project", return_value=(["data.bin"], failures)), \
+                    patch.object(micropython_tools, "refresh_project_venv", side_effect=refresh_error):
+                self.api.emit.reset_mock()
+                success, logs = self.clean_result()
+                self.assertEqual(success, not failures)
+                notification, = [call.args[1] for call in self.api.emit.call_args_list
+                                 if call.args[0] == "notification"]
+                self.assertEqual((notification["title"], notification["type"]), (title, level))
+                for expected in [str(refresh_error)] * bool(refresh_error) + failures:
+                    self.assertIn(expected, logs)
+                    self.assertIn(expected, notification["message"])
+
+    def test_editor_clean_refuses_micropython_and_allows_arduino_dispatch(self):
+        b = self.api
+        b.clean_cache = Mock()
+        b.is_micropython = True
+        result = b.run_action(" clean ")
+        self.assertFalse(result["success"])
+        b.clean_cache.assert_not_called()
+        event, payload = b.emit.call_args.args
+        self.assertEqual((event, payload["tag"]), ("console:log", "warning"))
+        self.assertIn("toolbar’s Clean button", payload["text"])
+        b.is_micropython = False
+        self.assertTrue(b.run_action("clean")["success"])
+        b.clean_cache.assert_called_once_with()
 
     def test_preparation_lease_rejects_reset_without_hardware_calls(self):
         with package_store_lease(self.root / "tool-store", "prepare", root=self.api._package_event_root):
