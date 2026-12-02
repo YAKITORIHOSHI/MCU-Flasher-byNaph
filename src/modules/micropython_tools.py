@@ -453,6 +453,15 @@ def tool_store() -> Path:
     src = Path(__file__).resolve().parents[2] / "src"
     name = "micropython" if sys.platform == "win32" else ".micropython"
     store = _lite_engine_path("MCU_LITE_MICROPYTHON_STORE") or src / name
+    if sys.platform == "win32":
+        from src.modules.file_access import is_sync_managed_path
+        from src.modules.windows_tool_paths import drive_tool_folder
+        unsynced = drive_tool_folder(store.resolve(), "idf")
+        # OneDrive locks and uploads ESP-IDF's files mid-setup; keep them unsynced on the same drive.
+        # Once there, every process uses it, even one started without OneDrive's variables.
+        # shortcut: a partial store older versions left in the app folder is not deleted; clean it if users ask.
+        if is_sync_managed_path(store) or unsynced.is_dir():
+            store = unsynced
     return store / f"{sys.platform}-{platform.machine().lower()}" / IDF_VERSION
 
 
@@ -462,22 +471,23 @@ def _idf_execution_paths(root: Path, base: Path) -> tuple[Path, Path]:
         return root, base
     from src.modules.windows_tool_paths import esp_idf_installation_alias, esp_idf_path_ok, windows_short_path
 
-    if esp_idf_path_ok(root / "esp-idf") and esp_idf_path_ok(base):
-        return root, base
-    short_root, short_base = windows_short_path(root), windows_short_path(base)
-    if esp_idf_path_ok(short_root / "esp-idf") and esp_idf_path_ok(short_base):
-        return short_root, short_base
-    application = root.parents[3].resolve(strict=True)
-    try:
-        alias = esp_idf_installation_alias(application)
-        live_root = alias / root.resolve(strict=True).relative_to(application)
-        base_path = base.resolve(strict=True)
-        if base_path.is_relative_to(application):
-            short_base = alias / base_path.relative_to(application)
-        if esp_idf_path_ok(live_root / "esp-idf") and esp_idf_path_ok(short_base):
-            return live_root, short_base
+    def spelling(path, probe, depth):
+        if esp_idf_path_ok(probe(path)):
+            return path
+        if esp_idf_path_ok(probe(short := windows_short_path(path))):
+            return short
+        application = path.parents[depth].resolve(strict=True)
+        live = esp_idf_installation_alias(application) / path.resolve(strict=True).relative_to(application)
+        if esp_idf_path_ok(probe(live)):
+            return live
         raise ValueError("The short spelling is incompatible with ESP-IDF.")
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+
+    try:
+        # <app>/src/micropython/<host>/<version> and <app>/src/_python/python.exe. A store
+        # OneDrive moved out is already short, so only an in-app store can need the alias.
+        return (spelling(root, lambda path: path / "esp-idf", 3),
+                spelling(base, lambda path: path, 2))
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as error:
         raise RuntimeError("ESP-IDF needs a short Windows path without spaces or parentheses. "
                            "Use a folder such as D:\\MCUFlasher and retry.") from error
 
@@ -545,6 +555,8 @@ def _idf_lock(root: Path):
     from main.core.file_utils import hide_generated_directory
 
     hide_generated_directory(root.parent.parent)
+    if root.parents[2].name == ".mcuflasher-app":
+        hide_generated_directory(root.parents[2])
     with (root / "activity.lock").open("a+b") as stream:
         try:
             if os.name == "nt":

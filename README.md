@@ -143,7 +143,9 @@ To install or retry ESP-IDF from an open workspace, use
 installs the tools in Bootstrap, then reopens the same workspace. The installation
 uses MicroPython v1.29.0 and ESP-IDF v5.5.2. The SDK, downloads and SDK Python
 environment live in the application’s hidden `src/micropython` on Windows or
-`src/.micropython` on Linux and macOS. On Windows, setup can shorten tool paths
+`src/.micropython` on Linux and macOS. An application inside OneDrive keeps them
+unsynced in the hidden `.mcuflasher-app` folder at the root of its drive, because
+OneDrive locks files while ESP-IDF installs. On Windows, setup can shorten tool paths
 with a junction on the same drive and prepare private Git if it is missing.
 A setup failure leaves Arduino C++ workspaces available. The SDK folder for
 your host and ESP-IDF version contains the latest `setup.log`.

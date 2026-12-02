@@ -5,6 +5,7 @@ import importlib
 from contextlib import nullcontext
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -581,6 +582,56 @@ class SketchChecks(unittest.TestCase):
                 patch.object(paths, "esp_idf_installation_alias") as alias:
             self.assertEqual(tools._idf_execution_paths(root, base), (short_root, short_base))
         alias.assert_not_called()
+
+    def test_cloud_synced_windows_store_moves_to_the_drive_tool_folder(self):
+        from src.modules import file_access
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(file_access, "is_sync_managed_path", return_value=True) as synced:
+            store = tools.tool_store()
+        synced.assert_called_once_with(ROOT / "src" / "micropython")
+        self.assertEqual(store.parents[2], Path(ROOT.anchor) / ".mcuflasher-app")
+        self.assertRegex(store.parents[1].name, r"^idf-[0-9a-f]{12}$")
+
+    def test_relocated_store_aliases_only_the_private_python(self):
+        from pathlib import PureWindowsPath
+        from src.modules import windows_tool_paths as paths
+
+        class Resolved(PureWindowsPath):
+            def resolve(self, strict=False):
+                return self
+
+        root = Resolved(r"C:\.mcuflasher-app\idf-0123456789ab\win32-amd64\v5.5.2")
+        base = Resolved(r"C:\Users\Owner\OneDrive - Contoso\MCU Flasher\src\_python\python.exe")
+        alias = Resolved(r"C:\.mcuflasher-app\mpy-0123456789ab")
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(paths, "windows_short_path", side_effect=lambda path: path), \
+                patch.object(paths, "esp_idf_installation_alias", return_value=alias) as make_alias:
+            self.assertEqual(tools._idf_execution_paths(root, base), (root, alias / "src/_python/python.exe"))
+        make_alias.assert_called_once_with(base.parents[2])
+
+    def test_a_drive_store_in_use_is_kept_without_onedrive_variables(self):
+        from src.modules import file_access, windows_tool_paths as paths
+        existing = Path(tempfile.mkdtemp(dir=ROOT / "temp"))
+        self.addCleanup(shutil.rmtree, existing, True)
+        for folder, expected in ((existing, existing), (existing / "absent", ROOT / "src" / "micropython")):
+            with patch.object(sys, "platform", "win32"), \
+                    patch.object(file_access, "is_sync_managed_path", return_value=False), \
+                    patch.object(paths, "drive_tool_folder", return_value=folder):
+                self.assertEqual(tools.tool_store().parents[1], expected)
+
+    def test_short_lite_python_outside_the_app_needs_no_alias(self):
+        from pathlib import PureWindowsPath
+        from src.modules import windows_tool_paths as paths
+
+        class Resolved(PureWindowsPath):
+            def resolve(self, strict=False):
+                return self
+
+        root = Resolved(r"C:\MCU\src\micropython\win32-amd64\v5.5.2")
+        base = Resolved(r"C:\Py314\python.exe")  # MCU_LITE_PYTHON: too shallow to have an app folder
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(paths, "esp_idf_installation_alias", side_effect=AssertionError("Short paths need no alias")):
+            self.assertEqual(tools._idf_execution_paths(root, base), (root, base))
 
     def test_serial_requires_a_matching_interpreter_before_writing(self):
         mpremote = ModuleType("mpremote")

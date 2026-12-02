@@ -62,19 +62,24 @@ def esp_idf_path_ok(path: Path) -> bool:
     return len(value) <= 90 and value.isascii() and not any(c.isspace() or c in "();" for c in value)
 
 
+def drive_tool_folder(path: Path, prefix: str) -> Path:
+    """A short folder for ``path`` in the app's namespace at the root of its own drive."""
+    identity = hashlib.sha256(os.path.normcase(str(path)).encode("utf-8")).hexdigest()[:12]
+    return Path(path.anchor) / ".mcuflasher-app" / f"{prefix}-{identity}"
+
+
 def esp_idf_installation_alias(application: Path) -> Path:
     """Give IDF a stable, verified short junction on the application's own drive."""
     application = application.resolve(strict=True)
     drive = application.drive
     if not re.fullmatch(r"[A-Za-z]:", drive):
         raise OSError("The application must be on a local Windows drive to use a short ESP-IDF path.")
-    namespace = Path(application.anchor) / ".mcuflasher-app"
+    alias = drive_tool_folder(application, "mpy")
+    namespace = alias.parent
     namespace.mkdir(exist_ok=True)
     attrs = namespace.lstat().st_file_attributes
     if not namespace.is_dir() or attrs & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
         raise OSError(f"The Windows tool namespace is redirected: {namespace}")
-    identity = hashlib.sha256(os.path.normcase(str(application)).encode("utf-8")).hexdigest()[:12]
-    alias = namespace / f"mpy-{identity}"
     if not os.path.lexists(alias):
         # cmd expands these quoted variables once. Delayed expansion is off,
         # so literal percent or exclamation marks in the install path survive.
