@@ -408,6 +408,7 @@ def clean_project(project: Path | None, *, dry_run=False) -> tuple[list[str], li
     removed, failures = [], []
     # Kept whole by name, whatever their type: git history cannot be rebuilt.
     kept_names = {".venv", ".git", constants.PROJECT_BUILD_CACHE_DIR}
+    kept_endings = (".", " ")
 
     def remove_path(path, remove):
         if not dry_run:
@@ -417,6 +418,34 @@ def clean_project(project: Path | None, *, dry_run=False) -> tuple[list[str], li
                 _retry_clean_removal(remove, path, error)
         removed.append(path.relative_to(project).as_posix())
 
+    def can_remove_previous(path, name):
+        if path.parent != project or not re.fullmatch(r"\.venv-previous-[0-9a-f]{8}", name):
+            return False
+        try:
+            receipt = (path / _PROJECT_RECEIPT).lstat()
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISREG(receipt.st_mode):
+            return False
+
+        # Bulk removal would bypass the sweep's mount and filename checks.
+        pending = [path]
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.name.endswith(kept_endings):
+                        return False
+                    junction = _is_junction(entry)
+                    if junction or entry.is_dir(follow_symlinks=False):
+                        child = Path(entry.path)
+                        if os.path.ismount(child):
+                            return False
+                        if not junction:
+                            pending.append(child)
+        return True
+
+    # shortcut: path-based traversal, so a folder swapped for a link between scan and delete
+    # can redirect a delete; use dir_fd traversal if sketches may live in folders other users can write.
     def sweep(folder):
         if folder.is_symlink() or _is_junction(folder):
             raise OSError("Folder became a link during Clean.")
@@ -424,16 +453,19 @@ def clean_project(project: Path | None, *, dry_run=False) -> tuple[list[str], li
             children = sorted(entries, key=lambda entry: entry.name)
         empty = True
         for entry in children:
+            name = entry.name.lower()
+            if name in kept_names or name.endswith(kept_endings):
+                empty = False
+                continue
             path = Path(entry.path)
-            name = os.path.normcase(entry.name)
             try:
                 junction = _is_junction(entry)
                 directory = not junction and entry.is_dir(follow_symlinks=False)
-                if (name in kept_names
+                if ((directory or junction) and os.path.ismount(path)
                         or not directory and (path.suffix.lower() in {".py", ".txt"}
                                               or folder == project and name == _CLOUD_LINK)):
                     empty = False
-                elif directory and not name.startswith(".venv-previous-"):
+                elif directory and not can_remove_previous(path, name):
                     empty = sweep(path) and empty
                 else:
                     remove = _remove_clean_tree if directory else (os.rmdir if junction else os.unlink)
@@ -530,6 +562,17 @@ def install_project_tools(project: Path, *, report, cancelled) -> Path:
     return interpreter
 
 
+def _remove_venv_tree(path: Path) -> None:
+    # Antivirus and indexers can briefly lock freshly copied executables.
+    for _ in range(5):
+        try:
+            _remove_clean_tree(path)
+            return
+        except OSError:
+            time.sleep(0.5)
+    _remove_clean_tree(path)
+
+
 def refresh_project_venv(project: Path, *, report, cancelled) -> Path | None:
     """Reinstall the sketch tools while retaining the old environment for rollback."""
     from src.modules.file_access import rename_exclusive
@@ -538,6 +581,9 @@ def refresh_project_venv(project: Path, *, report, cancelled) -> Path | None:
     root = project / ".venv"
     if not os.path.lexists(root):
         return install_project_tools(project, report=report, cancelled=cancelled)
+    if os.environ.get("MCU_FLASHER_OFFLINE_RUNTIME") == "1":
+        report("Offline Mode is on, so .venv was kept.")
+        return None
     if not project_environment_record(project):
         report("Kept .venv because MCU Flasher did not create it.")
         return None
@@ -549,14 +595,14 @@ def refresh_project_venv(project: Path, *, report, cancelled) -> Path | None:
     except BaseException as error:
         try:
             if not root.is_symlink() and not _is_junction(root) and root.is_dir():
-                _remove_clean_tree(root)
+                _remove_venv_tree(root)
             rename_exclusive(previous, root)
         except OSError as restore_error:
             raise RuntimeError(f"{error} Could not restore .venv. The previous environment is at {previous}. "
                                f"{restore_error}") from restore_error
         raise
     try:
-        _remove_clean_tree(previous)
+        _remove_venv_tree(previous)
     except OSError as error:
         report(f"Could not remove {previous.name}; the next Clean removes it. {error}")
     return interpreter

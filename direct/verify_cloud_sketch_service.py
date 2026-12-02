@@ -266,6 +266,19 @@ class CloudChecks(unittest.TestCase):
                              urllib.parse.parse_qs(url.query).get("shallow")))
         self.assertCountEqual(requests, expected)
 
+        files_path = f"{base}/{micropython['id']}/versions/r{micropython['revision']}/files.json"
+
+        def unavailable(request, **kwargs):
+            url = urllib.parse.urlsplit(request.full_url)
+            if url.path == files_path and urllib.parse.parse_qs(url.query).get("shallow") == ["true"]:
+                self.http.fail(request, 500, "Fixture file keys unavailable")
+            return self.http(request, **kwargs)
+
+        with patch.object(self.service, "_transport", unavailable):
+            rows = {row["id"]: row for row in self.service.list_sketches()}
+        self.assertNotIn("language", rows[micropython["id"]])
+        self.assertEqual(rows[arduino["id"]]["language"], "Arduino C++")
+
     def test_duplicate_upload_requires_choice_and_numbers_available_names(self):
         self.login()
         first = self.service.upload_project(self.local, "Sensor")
@@ -319,6 +332,9 @@ class CloudChecks(unittest.TestCase):
             with self.assertRaises(cloud.CloudConflict):
                 operation()
             self.http.force_conflict = False
+        for request in self.http.calls:
+            url = urllib.parse.urlsplit(request.full_url)
+            self.assertFalse("/versions/" in url.path and "shallow" in urllib.parse.parse_qs(url.query), url.path)
         self.assertEqual({row["name"] for row in self.service.list_sketches()}, {"Sensor", "Other"})
 
     def test_invalid_or_long_names_are_rejected_without_writes(self):

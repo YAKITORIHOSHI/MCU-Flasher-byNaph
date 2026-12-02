@@ -26,6 +26,7 @@ from main.core import python_project_import as importer
 from main.core.project_scaffold import create_project_scaffold
 from src.modules import bootstrap_micropython
 from src.modules import micropython_tools as tools
+from src.modules.bootstrap_platformio import extended_windows_path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -43,24 +44,29 @@ class SketchChecks(unittest.TestCase):
 
     def test_clean_project_sweeps_recursively_and_previews_the_same_paths(self):
         project = self.root / "Sketch"
-        kept = {"main.py", "notes.TXT", "lib/util.py", "bak/old.py", ".venv/pyvenv.cfg", ".git/config",
-                ".mcu_flasher_build_cache/project_state.json", ".mcu_cloud_link.json"}
+        previous = project / ".venv-previous-abcd1234"
+        kept = {"main.py", "notes.TXT", "lib/util.py", "bak/old.py", ".venv/pyvenv.cfg", ".Git/config",
+                ".mcu_flasher_build_cache/project_state.json", ".mcu_cloud_link.json", "data.bin.",
+                ".venv-previous-backup/notes.py", "lib/.venv-previous-deadbeef/keep.py"}
         discarded = {"lib/data.bin", "image.png", "AGENTS.md", ".opencode/skills/x/SKILL.md",
-                     ".venv-previous-abcd1234/x.py"}
-        for name in kept | discarded:
-            file = project / name
+                     ".venv-previous-backup/data.bin", "lib/.venv-previous-deadbeef/.mcu-flasher-micropython.json"}
+        fixture = Path(extended_windows_path(project))
+        self.addCleanup((fixture / "data.bin.").unlink, missing_ok=True)
+        for name in kept | discarded | {f"{previous.name}/x.py"}:
+            file = fixture / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(name, encoding="utf-8")
+        tools._write_record(previous / tools._PROJECT_RECEIPT, {"schema": 1, "kind": "micropython"})
         (project / "image.png").chmod(stat.S_IREAD)
-        (project / ".venv-previous-abcd1234/x.py").chmod(stat.S_IREAD)
+        (previous / "x.py").chmod(stat.S_IREAD)
         (project / "empty_dir").mkdir()
 
         outside = self.root / "outside"
         outside.mkdir()
         sentinel = outside / "keep.bin"
         sentinel.write_text("outside", encoding="utf-8")
-        expected = (discarded - {".venv-previous-abcd1234/x.py"}) | {
-            ".venv-previous-abcd1234", ".opencode/skills/x", ".opencode/skills", ".opencode", "empty_dir",
+        expected = discarded | {
+            previous.name, ".opencode/skills/x", ".opencode/skills", ".opencode", "empty_dir",
         }
         try:
             (project / "external").symlink_to(outside, target_is_directory=True)
@@ -68,7 +74,7 @@ class SketchChecks(unittest.TestCase):
             pass
         else:
             expected.add("external")
-            (project / ".venv-previous-abcd1234/external").symlink_to(outside, target_is_directory=True)
+            (previous / "external").symlink_to(outside, target_is_directory=True)
 
         before = sorted(project.rglob("*"))
         preview, failures = tools.clean_project(project, dry_run=True)
@@ -77,8 +83,10 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(sorted(project.rglob("*")), before)
 
         self.assertEqual(tools.clean_project(project), (preview, []))
-        self.assertEqual({p.relative_to(project).as_posix() for p in project.rglob("*")},
-                         kept | {"lib", "bak", ".venv", ".git", ".mcu_flasher_build_cache"})
+        self.assertEqual({p.relative_to(project).as_posix() for p in project.rglob("*")}, kept | {
+            "lib", "bak", ".venv", ".Git", ".mcu_flasher_build_cache",
+            ".venv-previous-backup", "lib/.venv-previous-deadbeef",
+        })
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "outside")
 
     def test_clean_refuses_unsafe_roots_before_scanning(self):
@@ -112,6 +120,7 @@ class SketchChecks(unittest.TestCase):
         (env / "original.txt").write_text("original", encoding="utf-8")
         return env
 
+    @patch.dict(os.environ, {"MCU_FLASHER_OFFLINE_RUNTIME": ""})
     def test_refresh_replaces_managed_venv_and_removes_previous_copy(self):
         env = self.owned_venv()
 
@@ -133,23 +142,48 @@ class SketchChecks(unittest.TestCase):
         self.assertFalse((env / "original.txt").exists())
         self.assertEqual(list(self.root.glob(".venv-previous-*")), [])
 
+    @patch.dict(os.environ, {"MCU_FLASHER_OFFLINE_RUNTIME": ""})
     def test_refresh_restores_managed_venv_after_install_failure(self):
         env = self.owned_venv()
-        error = RuntimeError("offline fixture")
+        error = RuntimeError("install fixture")
+        remove_tree = tools._remove_clean_tree
 
         def install(*args, **kwargs):
             env.mkdir()
             (env / "partial.txt").touch()
             raise error
 
-        with patch.object(tools, "install_project_tools", side_effect=install), self.assertRaises(RuntimeError) as raised:
+        def remove_partial(path):
+            if remove.call_count == 1:
+                raise OSError("fixture lock")
+            remove_tree(path)
+
+        with patch.object(tools, "install_project_tools", side_effect=install), \
+                patch.object(tools, "_remove_clean_tree", side_effect=remove_partial) as remove, \
+                patch.object(tools.time, "sleep") as sleep, self.assertRaises(RuntimeError) as raised:
             tools.refresh_project_venv(self.root, report=Mock(), cancelled=lambda: False)
         self.assertIs(raised.exception, error)
+        self.assertEqual([call.args for call in remove.call_args_list], [(env,), (env,)])
+        sleep.assert_called_once_with(0.5)
         self.assertEqual((env / "original.txt").read_text(encoding="utf-8"), "original")
         self.assertTrue(tools.project_environment_record(self.root))
         self.assertFalse((env / "partial.txt").exists())
         self.assertEqual(list(self.root.glob(".venv-previous-*")), [])
 
+    def test_refresh_keeps_managed_venv_in_offline_mode(self):
+        env = self.owned_venv()
+        before = {path.name: path.read_bytes() for path in env.iterdir()}
+        report = Mock()
+        with patch.dict(os.environ, {"MCU_FLASHER_OFFLINE_RUNTIME": "1"}), \
+                patch.object(tools, "install_project_tools") as install, \
+                patch("src.modules.file_access.rename_exclusive") as rename:
+            self.assertIsNone(tools.refresh_project_venv(self.root, report=report, cancelled=lambda: False))
+        install.assert_not_called()
+        rename.assert_not_called()
+        report.assert_called_once_with("Offline Mode is on, so .venv was kept.")
+        self.assertEqual({path.name: path.read_bytes() for path in env.iterdir()}, before)
+
+    @patch.dict(os.environ, {"MCU_FLASHER_OFFLINE_RUNTIME": ""})
     def test_refresh_keeps_foreign_venv(self):
         env = self.root / ".venv"
         env.mkdir()

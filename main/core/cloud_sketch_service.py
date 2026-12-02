@@ -759,8 +759,11 @@ class CloudSketchService:
 
     def _list_row(self, sketch_id: str) -> dict:
         meta = self._meta(sketch_id)
-        keys, _ = self._database("GET", f"cloud_sketches/{sketch_id}/versions/r{meta['revision']}/files",
-                                 query={"shallow": "true"})
+        try:
+            keys, _ = self._database("GET", f"cloud_sketches/{sketch_id}/versions/r{meta['revision']}/files",
+                                     query={"shallow": "true"})
+        except CloudError:
+            return meta
         names = []
         if isinstance(keys, dict):
             for key in keys:
@@ -773,7 +776,7 @@ class CloudSketchService:
                     else "Arduino C++")
         return dict(meta, language=language)
 
-    def list_sketches(self) -> list[dict]:
+    def list_sketches(self, *, languages=True) -> list[dict]:
         with self._lock:
             value, _ = self._database("GET", "cloud_sketches", query={"shallow": "true"})
             if value is None:
@@ -784,7 +787,7 @@ class CloudSketchService:
             # An owned, finite pool reads metadata and shallow file names only; it never
             # downloads sources or history just to show the project selector.
             with concurrent.futures.thread.ThreadPoolExecutor(max_workers=2, thread_name_prefix="cloud-list") as pool:
-                rows = list(pool.map(self._list_row, ids))
+                rows = list(pool.map(self._list_row if languages else self._meta, ids))
             return sorted(rows, key=lambda row: row.get("updated_at", 0), reverse=True)
 
     def _record(self, sketch_id: str) -> tuple[dict, str]:
@@ -1032,7 +1035,7 @@ class CloudSketchService:
             record, etag = self._record(sketch_id)
             if type(expected_revision) is not int or record["meta"]["revision"] != expected_revision:
                 raise CloudConflict("This cloud sketch changed. Refresh before renaming it.")
-            rows = self.list_sketches()
+            rows = self.list_sketches(languages=False)
             if any(row["id"] != sketch_id and row.get("name", "").strip().casefold() == name.casefold() for row in rows):
                 raise CloudError("A cloud sketch with this name already exists. Enter a different name.")
             if record["meta"]["name"] == name:
@@ -1059,7 +1062,7 @@ class CloudSketchService:
                        replace_id: str | None = None, expected_revision: int | None = None) -> dict:
         with self._lock:
             display_name = _sketch_name(name if name is not None else Path(root).name)
-            rows = self.list_sketches()
+            rows = self.list_sketches(languages=False)
             matches = [row for row in rows if row.get("name", "").strip().casefold() == display_name.casefold()]
             if replace_id is not None:
                 replace_id = _safe_id(replace_id)
