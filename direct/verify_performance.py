@@ -1052,10 +1052,10 @@ class PerformanceChecks(unittest.TestCase):
                 child = Mock()
                 child.wait.side_effect = subprocess.TimeoutExpired("fixture", 1)
                 scope["_spawn_main_gui"] = Mock(return_value=(child, None))
-                self.assertTrue(scope["_try_fast_normal_launch"]())
+                self.assertTrue(scope["_try_fast_normal_launch"](Mock()))
                 scope["_spawn_main_gui"].reset_mock()
                 scope["check_webview2_runtime"].return_value = False
-                self.assertFalse(scope["_try_fast_normal_launch"]())
+                self.assertFalse(scope["_try_fast_normal_launch"](Mock()))
                 scope["_spawn_main_gui"].assert_not_called()
                 scope["check_webview2_runtime"].return_value = True
                 # Setup points children at env/, then the next start is src/_python
@@ -1071,10 +1071,10 @@ class PerformanceChecks(unittest.TestCase):
                         self.assertEqual(scope["_read_startup_health_snapshot"]() is not None, warm, other)
                 for arguments in (["--repair"], ["--plan", "custom-plan.json"]):
                     with patch.object(sys, "argv", ["bootstrap.py", *arguments]):
-                        self.assertFalse(scope["_try_fast_normal_launch"]())
+                        self.assertFalse(scope["_try_fast_normal_launch"](Mock()))
                 child.wait.side_effect = None
                 child.wait.return_value = 1
-                self.assertFalse(scope["_try_fast_normal_launch"]())
+                self.assertFalse(scope["_try_fast_normal_launch"](Mock()))
                 self.assertFalse(scope["STARTUP_HEALTH_FILE"].exists())
                 self.assertTrue(scope["_write_startup_health_snapshot"]())
                 gui.write_text("# changed fixture", encoding="utf-8")

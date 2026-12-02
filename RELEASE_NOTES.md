@@ -108,7 +108,9 @@ see the [README](README.md).
   missing and verifies its registration. It finishes its package cleanup before
   opening the workspace. Any other board's compiler and uploader
   download the first time you compile for it. Windows components come from winget
-  where it offers them, and a normal start asks for no permission. A repair launch
+  where it offers them, and a normal start asks for no permission. Every Windows
+  start opens the Bootstrap window, which checks for an application update and the
+  installation's health before opening the workspace. A repair launch
   rebuilds anything missing. Windows restores a missing or damaged Qt runtime
   first, with no console window, and the workspace offers that repair when it
   finds Qt broken. A missing Arduino CLI, or one that does not run, sends the next

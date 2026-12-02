@@ -10150,16 +10150,9 @@ def _available_application_update():
     return None
 
 
-def _install_application_update(candidate) -> bool:
-    """Show a bounded Bootstrap stage while verified GitHub source is staged."""
-    global _gui
-    import threading
+def _install_application_update(candidate, gui: BootstrapGUI) -> bool:
+    """Stage verified GitHub source as a stage of this start's Bootstrap window."""
     from src.modules import app_update
-
-    gui = BootstrapGUI()
-    _gui = gui
-    outcome: dict[str, object] = {"installed": False}
-    completed = threading.Event()
 
     def post(callback):
         try:
@@ -10196,46 +10189,27 @@ def _install_application_update(candidate) -> bool:
         post(settle_progress)
         post(lambda message=message: gui.log_status(message))
 
-    def worker():
-        post(lambda: gui.log_banner())
-        post(lambda: gui.log_section("Installing application update"))
-        post(lambda: gui.log_status("Checking the GitHub source revision before changing this installation…"))
-        try:
-            try:
-                installed = app_update.apply_source_update(
-                    SCRIPT_DIR, candidate, report=report, progress=progress,
-                    cancelled=lambda: gui._closed or bool(_update_check_skip_reason(gui)))
-                outcome["installed"] = True
-                outcome["result"] = installed
-                _record_bootstrap_log(
-                    "UPDATE",
-                    f"Installed GitHub source {installed.candidate.branch}@{installed.candidate.commit[:12]} "
-                    f"with {installed.strategy}; changed {installed.changed_files} application files and "
-                    f"preserved {installed.preserved_files} protected source paths.",
-                )
-                post(lambda: gui.log_ok("Verified GitHub source update installed."))
-                post(lambda: gui.stop_spinner("Restarting…", ok=True))
-                post(lambda: gui.close_after_delay(0.25))
-            except Exception as exc:
-                outcome["error"] = str(exc)
-                post(settle_progress)
-                _record_bootstrap_log("UPDATE", f"Application update failed safely: {exc}")
-                post(lambda exc=exc: gui.log_warn(f"Application update was not installed: {exc}"))
-                post(lambda: gui.stop_spinner("Continuing with the installed application", ok=True))
-                post(lambda: gui.close_after_delay(1.25))
-        finally:
-            completed.set()
-
-    thread = threading.Thread(target=worker, name="MCUApplicationUpdate", daemon=True)
-    thread.start()
-    gui.mainloop_until_done()
-    # Do not let an unexpected view close race the GUI launch against an
-    # update worker that is still replacing application files.
-    if not completed.is_set():
-        _record_bootstrap_log("UPDATE", "Waiting for the owned source update worker to finish safely.")
-        completed.wait()
-    _gui = None
-    return bool(outcome.get("installed"))
+    post(lambda: gui.log_section("Installing application update"))
+    post(lambda: gui.log_status("Checking the GitHub source revision before changing this installation…"))
+    try:
+        installed = app_update.apply_source_update(
+            SCRIPT_DIR, candidate, report=report, progress=progress,
+            cancelled=lambda: gui._closed or bool(_update_check_skip_reason(gui)))
+    except Exception as exc:
+        post(settle_progress)
+        _record_bootstrap_log("UPDATE", f"Application update failed safely: {exc}")
+        post(lambda exc=exc: gui.log_warn(f"Application update was not installed: {exc}"))
+        post(lambda: gui.log_status("Continuing with the installed application."))
+        return False
+    _record_bootstrap_log(
+        "UPDATE",
+        f"Installed GitHub source {installed.candidate.branch}@{installed.candidate.commit[:12]} "
+        f"with {installed.strategy}; changed {installed.changed_files} application files and "
+        f"preserved {installed.preserved_files} protected source paths.",
+    )
+    post(lambda: gui.log_ok("Verified GitHub source update installed."))
+    post(lambda: gui.stop_spinner("Restarting…", ok=True))
+    return True
 
 
 def _restart_after_application_update(flag: str = "--resume-application-update",
@@ -10452,8 +10426,8 @@ def _startup_webview2_ready() -> bool:
     return False
 
 
-def _try_fast_normal_launch() -> bool:
-    """Launch a verified installation locally; fall back to repair on failure."""
+def _try_fast_normal_launch(gui: BootstrapGUI) -> bool:
+    """Open a verified installation from this start's window; False sends the start through setup."""
     if _explicit_setup_requested() or _read_startup_health_snapshot() is None:
         return False
     try:
@@ -10463,30 +10437,24 @@ def _try_fast_normal_launch() -> bool:
         from src.modules.bootstrap_micropython import offer_pending
         install_requested = "--install-esp-idf" in sys.argv
         if offer_pending(sys.argv, install_requested=install_requested):
-            if not HAS_PYSIDE6_BOOTSTRAP:
+            if gui._app is None:
                 # Never a console for optional setup: the full pipeline repairs
                 # the window's Qt first, then installs ESP-IDF in that window.
                 _record_bootstrap_log("RECOVERY", "ESP-IDF setup needs the Bootstrap window; repairing its Qt runtime first.")
                 return False
-            gui = BootstrapGUI(text_fallback=False)
             gui.TOTAL_STEPS = 1
             gui.set_status("Preparing ESP-IDF setup…")
-
-            def offer():
+            try:
+                ready = gui.offer_micropython(install_requested=install_requested)
+            except Exception as exc:
+                _record_bootstrap_exception(f"ESP-IDF setup stopped: {exc}")
                 ready = False
-                try:
-                    ready = gui.offer_micropython(install_requested=install_requested)
-                finally:
-                    text = ("ESP-IDF is ready. Opening MCU Flasher…" if ready else
-                            "Opening MCU Flasher; MicroPython stays unavailable until ESP-IDF is installed.")
-                    gui.root.after(0, gui.stop_spinner, text, ready)
-                    # A failure stays readable for a moment; the workspace opens either way.
-                    gui.root.after(0, gui.close_after_delay, BOOTSTRAP_CLOSE_DELAY_S if ready else 6.0)
-
-            threading.Thread(target=offer, name="MCUBootstrapMicroPython", daemon=True).start()
-            gui.mainloop_until_done()
             if install_requested:
                 sys.argv.remove("--install-esp-idf")
+            if not ready:
+                gui.set_status("Opening MCU Flasher; MicroPython stays unavailable until ESP-IDF is installed.")
+                time.sleep(6.0)  # The failure stays readable; the workspace opens either way.
+        gui.set_status("Opening MCU Flasher…")
         proc, _log = _spawn_main_gui()
         if proc is None:
             return False
@@ -10501,6 +10469,45 @@ def _try_fast_normal_launch() -> bool:
     except Exception as exc:
         _record_bootstrap_log("WARN", f"Warm launch unavailable: {exc}")
     return False
+
+
+def _run_start_in_thread(gui: BootstrapGUI, check_update: bool, update_settled: threading.Event):
+    """Every start runs in Bootstrap's window: the GitHub update, the health checks, then
+    the workspace, or full setup in the same window when the checks find something to repair."""
+    try:
+        try:
+            if check_update:
+                gui.set_status("Checking for updates…")
+                candidate = _available_application_update()
+                if candidate is not None and _install_application_update(candidate, gui):
+                    gui.restart_after_update = True
+                    gui.root.after(0, gui.close_after_delay, 0.25)
+                    return
+        finally:
+            update_settled.set()
+        if not _explicit_setup_requested():
+            gui.set_status("Checking the installation…")
+            if _try_fast_normal_launch(gui):
+                _record_bootstrap_log("FINISH", "Main GUI opened after Bootstrap's startup checks.")
+                gui.root.after(0, gui.close)
+                return
+    except Exception as exc:
+        _record_bootstrap_exception(f"Startup checks stopped; running setup: {exc}")
+    if gui._closed:
+        return
+    # The update and ESP-IDF stages drew their own one-step bar.
+    gui.TOTAL_STEPS, gui._step_index = BootstrapGUI.TOTAL_STEPS, 0
+    _record_bootstrap_log("START", "Executing Bootstrap verification pipeline.")
+    # Clean up the narrow class of orphaned update probes produced by older
+    # releases before checking the normal GUI instance. This is best-effort
+    # and never touches unrelated Python processes.
+    recovered_updates = _recover_stale_update_processes()
+    if recovered_updates:
+        _record_bootstrap_log(
+            "RECOVERY",
+            f"Stopped {recovered_updates} stale update probe process(es) from an older release.",
+        )
+    _run_setup_in_thread(gui)
 
 
 def _regenerate_venv_console_scripts(venv_dir: Path, venv_python: Path) -> bool:
@@ -12180,48 +12187,22 @@ def main():
         _record_bootstrap_log("FINISH", "Existing main GUI detected; spawning new window directly.")
         return
 
-    # A normal standalone launch checks the canonical GitHub source branch
-    # before the fast path. A successful refresh replaces only application
-    # source files, then execs this updated Bootstrap exactly once. A failed
-    # or offline check stays non-fatal and falls through to the installed app.
-    candidate = _available_application_update()
-    if candidate is not None and _install_application_update(candidate):
-        _restart_after_application_update()
-
-    # Fast path: on subsequent launches where the previous run was healthy,
-    # jump straight into the main GUI / Project Selector without showing Bootstrap.
-    # If the app crashed, or on the very first run, or if repair was requested,
-    # Bootstrap runs its verification and recovery pipeline.
-    if not _explicit_setup_requested():
-        if _try_fast_normal_launch():
-            _record_bootstrap_log("FINISH", "Main GUI opened via fast-path; bootstrap GUI bypassed.")
-            return
-
-    # Bootstrap setup and verification is running (first run, after crash, or repair requested).
-    _record_bootstrap_log("START", "Executing Bootstrap verification pipeline.")
-
-    # Clean up the narrow class of orphaned update probes produced by older
-    # releases before checking the normal GUI instance. This is best-effort
-    # and never touches unrelated Python processes.
-    recovered_updates = _recover_stale_update_processes()
-    if recovered_updates:
-        _record_bootstrap_log(
-            "RECOVERY",
-            f"Stopped {recovered_updates} stale update probe process(es) from an older release.",
-        )
-
-    # ── Launch Bootstrap GUI Window ─────────────────────────────────
-    # Cold/invalid/crashed installations run verification before launching the GUI.
-    import threading
-
-    gui = BootstrapGUI()
-    _gui = gui
-
-    # Run setup on a background thread while the progress window stays responsive.
-    t = threading.Thread(target=_run_setup_in_thread, args=(gui,), daemon=True)
-    t.start()
-
-    gui.mainloop_until_done()
+    # Every start shows Bootstrap's window (user, 2026-12-02). It checks GitHub for
+    # an application update, then the installation's health, and opens the
+    # workspace; full setup runs in the same window only when something needs
+    # repair. An installed update restarts Bootstrap once on the new source.
+    for attempt in range(2):
+        gui = BootstrapGUI()
+        _gui = gui
+        update_settled = threading.Event()
+        threading.Thread(target=_run_start_in_thread, args=(gui, attempt == 0, update_settled),
+                         name="MCUBootstrapStart", daemon=True).start()
+        gui.mainloop_until_done()
+        # Never exit while the source update is still replacing application files.
+        update_settled.wait()
+        if not getattr(gui, "restart_after_update", False):
+            break
+        _restart_after_application_update()  # Returns only if the updated Bootstrap failed at once.
     if getattr(gui, "restart_for_window", False):
         _restart_after_application_update("--resume-setup-window", "to open its window with the restored Qt")
         gui.show_error("MCU Flasher by Naph — Setup Error",
