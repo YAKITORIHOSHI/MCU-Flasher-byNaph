@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from main import web_bridge
-from main.core import ghost_sketch, micropython_backend, sketch_project
+from main.core import constants, ghost_sketch, micropython_backend, sketch_project
 from main.core import python_project_import as importer
 from main.core.project_scaffold import create_project_scaffold
 from src.modules import bootstrap_micropython
@@ -283,10 +283,16 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual((retained / "original.txt").read_text(), "preserve me")
 
     def test_python_ghost_and_permanent_scaffold_use_main_py(self):
-        with patch.object(ghost_sketch, "app_cache_dir", return_value=self.root):
+        # The real layout: Ghost Sketches live in the app's own src/.user-data/<os>/cache.
+        app = self.root / "application"
+        with patch.object(ghost_sketch, "app_cache_dir", return_value=app / "src/.user-data/linux/cache"), \
+                patch.object(constants, "SCRIPT_DIR", app):
             ghost = ghost_sketch.create_ghost_project_path("micropython")
             self.assertTrue(ghost_sketch.is_ghost_project(ghost))
             self.assertTrue(ghost_sketch.ghost_project_unchanged(ghost))
+            api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+            opened = api.validate_existing_project_folder(str(ghost))
+            self.assertTrue(opened["success"], opened.get("error"))
             (ghost / "driver.py").write_text("def run(): pass\n", encoding="utf-8")
             target, renames = ghost_sketch.plan_ghost_save(ghost, self.root)
             self.assertEqual(renames, {})

@@ -55,6 +55,9 @@ def is_application_codebase_dir(path: Path | str | None) -> bool:
             return True
         if (p / "main" / "web_bridge.py").exists():
             return True
+        # src/.user-data holds the user's own data (Ghost and Cloud sketches, downloads, settings), not app code.
+        if p.is_relative_to(app_root / "src" / ".user-data"):
+            return False
         # Check if p is an internal application system folder
         for internal in ("main", "src", "installers", "direct", ".agents", ".github"):
             internal_p = app_root / internal
