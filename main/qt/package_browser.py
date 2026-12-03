@@ -1148,6 +1148,14 @@ class ArduinoCliBoardDialog(GlassDialog):
 
 _EXTRA_STYLE = """
 QFrame#package-card {{ background: {glass}; border: 1px solid {rim}; border-radius: 14px; }}
+/* Glass pills on the window's scene like the workspace's tool tabs, never a solid strip. */
+QTabWidget#package-notebook QTabBar {{ background: transparent; border: none; }}
+QTabWidget#package-notebook QTabBar::tab {{ background: {glass_highlight}; color: {text}; border: 1px solid {rim};
+                                            border-radius: 11px; padding: 5px 14px; margin: 0 4px 4px 0;
+                                            font-size: 12px; font-weight: 600; }}
+QTabWidget#package-notebook QTabBar::tab:selected {{ background: {chip}; color: {chip_ink}; border: 1px solid {chip}; }}
+QTabWidget#package-notebook QTabBar::tab:hover:!selected {{ background: {button_hover}; color: {text_bright};
+                                                            border: 1px solid {border_lit}; }}
 QWidget#package-detail, QScrollArea#package-detail-scroll {{ background: transparent; }}
 QFrame#package-rule {{ background: {border}; border: none; min-height: 1px; max-height: 1px; }}
 QLabel[packageTone="title"] {{ color: {text_bright}; font-size: 15px; font-weight: 700; }}
@@ -1262,6 +1270,7 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         root.addWidget(self._sources_card)
 
         self.notebook = QTabWidget()
+        self.notebook.setObjectName("package-notebook")
         self.notebook.setDocumentMode(True)
         self.notebook.tabBar().setDrawBase(False)
         self.notebook.tabBar().setFocusPolicy(Qt.FocusPolicy.NoFocus)

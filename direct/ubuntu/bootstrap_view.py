@@ -26,6 +26,9 @@ import time
 from src.modules.platform_runtime import native_env_name
 
 ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_WINDOW"
+# Set only for a window Lite asked for. An environment flag, not an argument: an
+# older installed window script ignores it instead of refusing to start.
+LITE_ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_LITE"
 REPLY_ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_REPLY"
 REPLIES = {"shown": b"s", "install": b"i", "later": b"l", "cancel": b"c"}
 # A window gone within this time never appeared (no display, a broken Qt): that is
@@ -63,8 +66,10 @@ class BootstrapWindow:
         self._idf_cancelled = False
 
     @classmethod
-    def open(cls, root: Path, *, env: dict[str, str], subtitle: str):
-        """Start the window for a desktop launch, or return None to use another view."""
+    def open(cls, root: Path, *, env: dict[str, str], subtitle: str, lite: bool = False):
+        """Start the window for a desktop launch, or return None to use another view.
+
+        A window opened for Lite wears Lite's paper look; it works the same either way."""
         if not _has_display() or not qt_runtime_present(root):
             return None
         script = root / "direct/ubuntu/bootstrap_window.py"
@@ -81,6 +86,9 @@ class BootstrapWindow:
         environment = dict(env)
         environment.pop(ENVIRONMENT_KEY, None)
         environment.pop(REPLY_ENVIRONMENT_KEY, None)
+        environment.pop(LITE_ENVIRONMENT_KEY, None)
+        if lite:
+            environment[LITE_ENVIRONMENT_KEY] = "1"
         try:
             process = subprocess.Popen(
                 [str(root / native_env_name() / "bin/python"), "-B", str(script), "--subtitle", subtitle],

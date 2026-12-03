@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -81,7 +82,7 @@ def save_config(value: dict) -> bool:
         return False
 
 
-def build_window(subtitle: str, reply=None):
+def build_window(subtitle: str, reply=None, lite: bool = False):
     """Create the shared setup dialog inside an existing QApplication."""
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
@@ -144,7 +145,7 @@ def build_window(subtitle: str, reply=None):
     palette, mode = resolve_theme()
     context = SimpleNamespace(root=ROOT, palette=palette, resolve_theme=lambda: (palette, mode),
                               load_config=load_config, save_config=save_config,
-                              record_exception=record_exception)
+                              record_exception=record_exception, lite=lite)
     window = UbuntuBootstrapDialog(state, context)
     window.set_subtitle(subtitle)
     return window, state
@@ -206,7 +207,8 @@ def main(argv=None) -> int:
     font = QFont("Montserrat", 10)
     font.setStyleHint(QFont.StyleHint.SansSerif)
     app.setFont(font)
-    window, state = build_window(args.subtitle, write_reply)
+    from direct.ubuntu.bootstrap_view import LITE_ENVIRONMENT_KEY
+    window, state = build_window(args.subtitle, write_reply, lite=os.environ.get(LITE_ENVIRONMENT_KEY) == "1")
     window.show()
     app.processEvents()
     window.bind_dispatcher()

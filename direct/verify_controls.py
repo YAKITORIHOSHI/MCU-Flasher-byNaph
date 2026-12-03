@@ -48,7 +48,7 @@ install_no_focus_lines(APP)
 RENDER_DIR = None
 
 
-def bootstrap_fixture(mode="default", cores=4):
+def bootstrap_fixture(mode="default", cores=4, lite=False):
     """Construct only the lazy setup view; every persistence callback is a mock."""
     from src.modules.bootstrap_dispatch import BootstrapDispatcher
     from src.modules.bootstrap_qt import BootstrapDialog
@@ -67,7 +67,7 @@ def bootstrap_fixture(mode="default", cores=4):
                               resolve_theme=namespace["_resolve_bootstrap_theme"],
                               load_config=namespace["load_bootstrap_config"],
                               save_config=namespace["save_bootstrap_config"],
-                              record_exception=namespace["_record_bootstrap_exception"])
+                              record_exception=namespace["_record_bootstrap_exception"], lite=lite)
     with patch("src.modules.runtime_resources.performance_profile", return_value=performance_profile(cores, 8)):
         dialog = BootstrapDialog(gui, context)
         dialog.bind_dispatcher()
@@ -1089,6 +1089,51 @@ class ControlChecks(unittest.TestCase):
             dialog._on_stop_spinner("Ready", True)
             self.assertEqual(dialog.spin_lbl._color, dialog._theme_pal["T_GREEN"])
             self.assertEqual(dialog.spin_lbl.accessibleName(), "Check")
+
+    def test_only_lite_bootstrap_wears_lite_paper_and_it_works_the_same(self):
+        from main.qt.setup_components import GlassCard
+        from src.modules import bootstrap_paper
+        from src.modules.ui_palette import contrast_ratio
+        glass, _, _ = bootstrap_fixture("light")
+        self.own(glass)
+        self.assertEqual(len(glass.findChildren(GlassCard)), 3)
+        self.assertFalse(glass.findChildren(bootstrap_paper.PaperCard))
+        scratch = ROOT / "temp/audit"
+        scratch.mkdir(parents=True, exist_ok=True)
+        for dark, paper in ((False, "#f6f3e8"), (True, "#1c201e")):
+            with tempfile.TemporaryDirectory(dir=scratch) as state, \
+                    patch.dict(os.environ, {"MCU_LITE_STATE": state}):
+                Path(state, "window.json").write_text(json.dumps({"dark": dark}))
+                dialog, _, _ = bootstrap_fixture("light", lite=True)  # Lite's own mode, not the app theme
+            self.own(dialog)
+            pal = dialog._theme_pal
+            self.assertEqual(pal["T_BG_MID"], paper)
+            self.assertFalse(dialog.findChildren(GlassCard))
+            self.assertEqual(len(dialog.findChildren(bootstrap_paper.PaperCard)), 3)
+            self.assertEqual(dialog.title_lbl.text(), "MCU Flasher / Lite")
+            for key in ("T_TEXT", "T_TEXT_DIM", "T_GREEN", "T_RED", "T_YELLOW", "T_CYAN", "T_MAGENTA"):
+                for surface in ("T_BG_LIGHT", "T_BG_MID", "T_BG_HOVER"):
+                    self.assertGreaterEqual(contrast_ratio(pal[key], pal[surface]), 4.5, (dark, key, surface))
+            self.assertNotEqual(pal["T_CYAN"], pal["T_TEXT"])  # headings keep their own status mark
+            dialog.resize(700, 520)
+            dialog.show()
+            QApplication.processEvents()
+            image = dialog.grab().toImage()
+            self.assertEqual(image.pixelColor(3, image.height() - 3).name(), paper)  # paper, never the glass scene
+            # The same controls behave the same; only their paint differs.
+            self.assertIsInstance(dialog._micropython_install, bootstrap_paper.PaperButton)
+            dialog.details_btn.click()
+            self.assertIs(dialog.log_stack.currentWidget(), dialog.log_edit)
+            self.assertEqual(dialog.details_btn.text(), "Activity summary")
+            dialog._on_progress(40)
+            self.assertEqual(dialog.prog_bar.value(), 40)
+            self.assertEqual(dialog.overall_row.progress_bar._fill_color.name(), bootstrap_paper.YELLOW)
+            dialog._on_stop_spinner("Setup failed", False)
+            self.assertEqual(dialog.overall_row.progress_bar._fill_color.name(), bootstrap_paper.CORAL)
+            replies = []
+            dialog.show_micropython_offer("Optional tools", replies.append)
+            dialog._micropython_install.click()
+            self.assertEqual(replies, ["install"])
 
     def test_bootstrap_details_button_names_the_other_view_and_preserves_output(self):
         dialog, _, _ = bootstrap_fixture()

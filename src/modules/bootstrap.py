@@ -996,7 +996,8 @@ def _bootstrap_qt_context():
                            resolve_theme=_resolve_bootstrap_theme,
                            load_config=load_bootstrap_config,
                            save_config=save_bootstrap_config,
-                           record_exception=_record_bootstrap_exception)
+                           record_exception=_record_bootstrap_exception,
+                           lite="--lite" in sys.argv)
 
 
 _BOOTSTRAP_QT_IMPORT_ERROR = ""

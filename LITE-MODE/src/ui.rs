@@ -1296,8 +1296,18 @@ impl LiteApp {
         } else {
             Some(PathBuf::from(path))
         };
+        // Like the main app, show the sketch files themselves; the worker opens the chosen file's folder.
         let dialog = rfd::FileDialog::new()
-            .set_title("Select sketch folder")
+            .set_title("Select a sketch file")
+            .add_filter(
+                "Project Files & Sketches",
+                &["ino", "py", "cpp", "c", "h", "hpp", "txt"],
+            )
+            .add_filter("Arduino Sketches", &["ino"])
+            .add_filter("MicroPython Sources", &["py"])
+            .add_filter("C/C++ Source & Headers", &["cpp", "h", "hpp"])
+            .add_filter("Text Files", &["txt"])
+            .add_filter("All Files", &["*"])
             .set_parent(frame);
         let (tx, rx) = mpsc::channel();
         let repaint = ctx.clone();
@@ -1315,11 +1325,11 @@ impl LiteApp {
                     Some(path) => dialog.set_directory(path),
                     None => dialog,
                 };
-                let _ = tx.send(dialog.pick_folder());
+                let _ = tx.send(dialog.pick_file());
                 repaint.request_repaint();
             }) {
             Ok(_) => self.folder_picker = Some(rx),
-            Err(error) => self.error = format!("Could not open the folder chooser: {error}"),
+            Err(error) => self.error = format!("Could not open the file chooser: {error}"),
         }
     }
 
@@ -3102,7 +3112,7 @@ impl LiteApp {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.folder_picker = None;
-                    self.error = "The folder chooser closed unexpectedly.".into();
+                    self.error = "The file chooser closed unexpectedly.".into();
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -3133,7 +3143,7 @@ impl LiteApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.error = if self.folder_picker.is_some() {
-                "Close the folder chooser before closing Lite."
+                "Close the file chooser before closing Lite."
             } else if self.developer_open {
                 "Close Developer Access before closing Lite."
             } else {
@@ -3447,12 +3457,17 @@ fn configure(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "lite-body".into(),
-        egui::FontData::from_static(include_bytes!("../assets/fonts/Montserrat-Regular.ttf"))
-            .into(),
+        egui::FontData::from_static(include_bytes!(
+            "../../src/fonts/Montserrat/static/Montserrat-Regular.ttf"
+        ))
+        .into(),
     );
     fonts.font_data.insert(
         "lite-bold".into(),
-        egui::FontData::from_static(include_bytes!("../assets/fonts/Montserrat-Bold.ttf")).into(),
+        egui::FontData::from_static(include_bytes!(
+            "../../src/fonts/Montserrat/static/Montserrat-Bold.ttf"
+        ))
+        .into(),
     );
     fonts
         .families

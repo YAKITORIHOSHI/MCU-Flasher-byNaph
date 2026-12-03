@@ -1,5 +1,6 @@
 """Original Qt setup view, imported lazily after the target Qt install is ready."""
 from __future__ import annotations
+from functools import partial
 import re
 import sys
 import time
@@ -91,6 +92,8 @@ class BootstrapDialog(GlassDialog):
         super().__init__()
         self._gui = gui
         self._context = context
+        # Lite opened this window: it wears Lite's paper look; everything else is unchanged.
+        self._lite = bool(getattr(context, "lite", False))
         self._allow_close = False
         self._live_block_start: Optional[int] = None
         self._live_block_len: int = 0
@@ -150,6 +153,10 @@ class BootstrapDialog(GlassDialog):
         icon_checked, icon_checked_hover = controls["hover"], controls["setup-hover"]
         icon_checked_dim = controls["disabled"]
         pal = setup_text_palette(frosted_palette(pal, prefix="T_"), glass=True)
+        if self._lite:
+            from src.modules import bootstrap_paper as paper
+            from src.modules.lite_launch import lite_dark_mode
+            pal = paper.palette(lite_dark_mode())
         self._theme_pal = pal
         self._theme_mode = mode
 
@@ -381,19 +388,24 @@ class BootstrapDialog(GlassDialog):
             QPushButton#detailsButton:checked {{ background: {bg_mid}; border-color: {border_lit}; }}
             QPushButton#detailsButton:focus {{ border: 1px solid {cyan}; }}
         """)
+        if self._lite:
+            self.setStyleSheet(paper.style_sheet(pal))
+        card_type, chip_type, row_type, button_type = (
+            (paper.PaperCard, paper.PaperChip, paper.PaperProgressRow, partial(paper.PaperButton, shadow=pal["T_SHADOW"]))
+            if self._lite else (GlassCard, StatusChip, SetupProgressRow, QPushButton))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 10)
         layout.setSpacing(10)
 
-        header = GlassCard(self, pal, accent=True)
+        header = card_type(self, pal, accent=True)
         header.setObjectName("setupHeader")
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(16, 14, 16, 14)
         header_layout.setSpacing(12)
-        header_layout.addWidget(VectorGlyph("brand", header, cyan, 32))
+        header_layout.addWidget((self._lite and paper.logo(header)) or VectorGlyph("brand", header, cyan, 32))
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
-        self.title_lbl = QLabel("MCU Flasher by Naph", header)
+        self.title_lbl = QLabel("MCU Flasher / Lite" if self._lite else "MCU Flasher by Naph", header)
         self.title_lbl.setObjectName("titleLabel")
         self.title_lbl.setWordWrap(True)
         self.sub_lbl = QLabel("Runtime setup · Prepare your workspace", header)
@@ -402,12 +414,12 @@ class BootstrapDialog(GlassDialog):
         title_col.addWidget(self.title_lbl)
         title_col.addWidget(self.sub_lbl)
         header_layout.addLayout(title_col, 1)
-        self.timer_chip = StatusChip("00:00", header, pal, icon_name="time")
+        self.timer_chip = chip_type("00:00", header, pal, icon_name="time")
         self.timer_lbl = self.timer_chip.label
         header_layout.addWidget(self.timer_chip)
         layout.addWidget(header)
 
-        activity = GlassCard(self, pal)
+        activity = card_type(self, pal)
         activity.setObjectName("setupActivity")
         activity_layout = QVBoxLayout(activity)
         activity_layout.setContentsMargins(16, 12, 16, 12)
@@ -416,7 +428,7 @@ class BootstrapDialog(GlassDialog):
         self.activity_lbl = QLabel("Setup activity", activity)
         self.activity_lbl.setObjectName("activityLabel")
         activity_header.addWidget(self.activity_lbl, 1)
-        self.details_btn = QPushButton("Technical details", activity)
+        self.details_btn = button_type("Technical details", activity)
         self.details_btn.setObjectName("detailsButton")
         self.details_btn.setIcon(icon("details", text_dim))
         self.details_btn.setCheckable(True)
@@ -429,7 +441,7 @@ class BootstrapDialog(GlassDialog):
         packages = QVBoxLayout(self.package_panel)
         packages.setContentsMargins(0, 0, 0, 0)
         packages.setSpacing(8)
-        self.package_rows = [SetupProgressRow(self.package_panel, pal) for _ in range(3)]
+        self.package_rows = [row_type(self.package_panel, pal) for _ in range(3)]
         for row in self.package_rows:
             packages.addWidget(row)
             row.hide()
@@ -467,12 +479,12 @@ class BootstrapDialog(GlassDialog):
         self._step_failed = False
         self._summary_failed = False
 
-        footer = GlassCard(self, pal, accent=True)
+        footer = card_type(self, pal, accent=True)
         footer.setObjectName("setupFooter")
         footer_layout = QVBoxLayout(footer)
         footer_layout.setContentsMargins(16, 12, 16, 12)
         footer_layout.setSpacing(10)
-        self.overall_row = SetupProgressRow(footer, pal)
+        self.overall_row = row_type(footer, pal)
         self.status_lbl = self.overall_row.status_lbl
         self.status_lbl.setObjectName("statusLabel")
         self.spin_lbl = self.overall_row.glyph
@@ -499,9 +511,10 @@ class BootstrapDialog(GlassDialog):
         self.auto_scroll_cb.toggled.connect(self._on_autoscroll_toggled)
         options_row.addWidget(self.auto_scroll_cb)
         options_row.addStretch()
-        self._micropython_later = QPushButton("Not now", footer)
+        self._micropython_later = button_type("Not now", footer)
         self._micropython_later.clicked.connect(self._defer_micropython)
-        self._micropython_install = QPushButton("Install ESP-IDF", footer)
+        self._micropython_install = button_type("Install ESP-IDF", footer)
+        self._micropython_install.setProperty("tone", "primary")
         self._micropython_install.clicked.connect(self._install_micropython)
         for button in (self._micropython_later, self._micropython_install):
             button.setAutoDefault(False)
@@ -517,6 +530,12 @@ class BootstrapDialog(GlassDialog):
         self._clock_timer.start(1000)
         self._layout_density = None
         self._fit_density()
+
+    def paintEvent(self, event):
+        if self._lite:
+            QPainter(self).fillRect(self.rect(), QColor(self._theme_pal["T_BG_MID"]))
+        else:
+            super().paintEvent(event)
 
     def bind_dispatcher(self):
         self._gui._signals.attach(self.dispatch)

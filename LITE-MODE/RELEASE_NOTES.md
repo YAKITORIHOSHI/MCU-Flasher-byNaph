@@ -9,9 +9,10 @@ uses the same build tools, boards and libraries. To open and use it, see the
 
 ## What it does
 
-- **Sketches.** Offers a system folder chooser and recent sketches on startup, with
-  the last sketch ready to reopen. Lite validates a folder or source path before opening the sketch. Each sketch
-  has its own workspace window. Lite refreshes the open sketch as you save
+- **Sketches.** Offers a system file chooser that shows sketch files (.ino,
+  .py, C/C++, .txt or all files) and recent sketches on startup, with the last
+  sketch ready to reopen. Lite validates a folder or source path before opening
+  the sketch. Each sketch has its own workspace window. Lite refreshes the open sketch as you save
   changes in your editor.
 - **Boards.** Searches the official PlatformIO board catalog by name, ID, vendor,
   platform, MCU or framework, ranks exact matches first and suggests close
@@ -44,7 +45,8 @@ uses the same build tools, boards and libraries. To open and use it, see the
 - **Interface.** Light and Dark themes, layouts that fit small, scaled and
   portrait screens, and a narrow view that switches between Monitor and
   Sketch & Connection. Board results and recent sketches scroll while their
-  confirmation buttons stay visible.
+  confirmation buttons stay visible. The setup window (Bootstrap) Lite opens
+  wears the same paper look, in Lite's Light or Dark theme.
 - **Developer Access.** Opens the main app's private ticket portal with the same
   account sign-in, aligned filter fields and evenly inset ticket counts.
 

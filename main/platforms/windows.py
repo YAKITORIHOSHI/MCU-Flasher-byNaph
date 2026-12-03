@@ -414,6 +414,11 @@ def _short_platformio_core_alias(real_dir: Path) -> str:
     return str(real_dir)
 
 
+def _platformio_store_dir(script_dir: Path) -> Path:
+    """This copy's physical package store. Lite points it at the main app's store."""
+    return Path(script_dir) / "src" / ".platformio-mcu-gui"
+
+
 def _get_safe_platformio_core_dir(script_dir: Path) -> str:
     """Return this main project's PlatformIO core path.
 
@@ -426,7 +431,7 @@ def _get_safe_platformio_core_dir(script_dir: Path) -> str:
     this exact project-local store. Any inherited path resolving somewhere else
     is ignored; it is never adopted, migrated, or treated as related state.
     """
-    target_dir = script_dir / "src" / ".platformio-mcu-gui"
+    target_dir = _platformio_store_dir(script_dir)
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         target_resolved = target_dir.resolve()
@@ -632,7 +637,7 @@ def _refresh_platformio_core_environment(script_dir: Path = SCRIPT_DIR) -> tuple
     fallback if Windows refuses the junction operation.
     """
     _ensure_platformio_environment_for_build(script_dir)
-    target_dir = Path(script_dir) / "src" / ".platformio-mcu-gui"
+    target_dir = _platformio_store_dir(script_dir)
     configured_raw = os.environ.get("PLATFORMIO_CORE_DIR", "").strip()
     configured_valid = False
     target_resolved = None

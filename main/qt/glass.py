@@ -33,6 +33,12 @@ _SCENE_ASPECT = 640 / 400
 _RESIZE_SETTLE_MS = 120
 # How far a pane's shadow reaches past its edge, in logical pixels.
 PANE_SHADOW = 8
+# The shadow is cast from the pane's shape dropped this far down and tucked in this far at
+# each side, with this strongest alpha per layer on light and dark themes. So it falls softly
+# below a pane and leaves only a trace along its top and sides: sheets 6-8 px apart never
+# meet in a dark gap, and no sheet reads as outlined in black.
+SHADOW_DROP, SHADOW_TUCK = 3, 2
+SHADOW_LIGHT, SHADOW_DARK = 5, 9
 # White added to a dark theme's sheet at its brightest corner, of 255. main/core/theme.py's
 # GLASS_WORST depends on these, and direct/verify_glass.py checks the two against each other.
 SHEET_TINT_TOP, SHEET_REFLECTION = 16, 6
@@ -223,11 +229,16 @@ def _shadow_for(width: int, height: int, radius: float, ratio: float, name: str)
     painter.setClipPath(outside.subtracted(_pane_path(width, height, radius, ratio, margin)))
     painter.setPen(Qt.PenStyle.NoPen)
     radius = min(radius, width / 2, height / 2)
+    strength = SHADOW_LIGHT if light else SHADOW_DARK
     for spread in range(margin, 0, -1):
-        share = (1 - spread / margin) ** 2
-        # Cast in the theme's own shade, a little stronger on frost so the sheet stands off it.
-        painter.setBrush(_material_color(shade, round((9 if light else 20) * share) + 1))
-        painter.drawRoundedRect(QRectF(margin - spread, margin - spread + 2, width + 2 * spread, height + 2 * spread),
+        # Cast in the theme's own shade. Each layer is wider than the last and fainter, so
+        # the shadow thins out smoothly instead of ending in a line.
+        alpha = round(strength * (1 - spread / margin) ** 2)
+        if alpha <= 0:
+            continue
+        painter.setBrush(_material_color(shade, alpha))
+        painter.drawRoundedRect(QRectF(margin + SHADOW_TUCK - spread, margin + SHADOW_DROP - spread,
+                                       width - 2 * SHADOW_TUCK + 2 * spread, height + 2 * spread),
                                 radius + spread, radius + spread)
     painter.end()
     return image
@@ -300,13 +311,14 @@ def _sheet_for(width: int, height: int, radius: float, ratio: float, name: str) 
     painter.restore()
 
     # One device pixel wide: the caught light along the top, the glass's edge down the sides,
-    # and the theme's accent where light leaves at the bottom. Frost needs its steel edge
-    # on every side, or a white sheet's rim disappears into the white around it.
+    # and the theme's accent where light leaves at the bottom. Frost keeps a faint steel edge
+    # on every side, or a white sheet's rim disappears into the white around it, but only a
+    # hairline's worth: any stronger and the sheet reads as outlined in grey.
     rim = QLinearGradient(0, bounds.top(), 0, bounds.bottom())
     if light:
-        rim.setColorAt(0, _material_color(edge, 96))
-        rim.setColorAt(.5, _material_color(edge, 70))
-        rim.setColorAt(1, _material_color(edge, 110))
+        rim.setColorAt(0, _material_color(edge, 58))
+        rim.setColorAt(.5, _material_color(edge, 42))
+        rim.setColorAt(1, _material_color(edge, 66))
     else:
         rim.setColorAt(0, _material_color(spec, 104))
         rim.setColorAt(.5, _material_color(edge, 54))
@@ -336,20 +348,6 @@ def _sheet_for(width: int, height: int, radius: float, ratio: float, name: str) 
         painter.setPen(specular)
         painter.drawPath(path)
         painter.restore()
-    painter.end()
-    return image
-
-
-def pane_image(width: int, height: int, radius: float, ratio: float, theme) -> QImage:
-    """A sheet with its shadow for a surface that paints itself, PANE_SHADOW pixels larger each way.
-
-    ``theme`` is a theme name, or the light/dark flag older callers pass.
-    """
-    margin = PANE_SHADOW
-    image = _shadow_image(width, height, radius, ratio, theme).copy()
-    image.setDevicePixelRatio(ratio)
-    painter = QPainter(image)
-    painter.drawImage(margin, margin, _sheet_image(width, height, radius, ratio, theme))
     painter.end()
     return image
 

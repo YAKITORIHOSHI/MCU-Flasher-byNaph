@@ -132,7 +132,8 @@ see the [README](README.md).
 - **Interface.** Liquid Glass in each theme's own material: white frost held by a
   steel edge in Frosted Light (the default), smoked blue glass in Glass Dark and teal
   sea glass in Solarized Dark, with caught light along the top of every sheet and
-  button and the theme's accent along the bottom. The AI review bar and the editor
+  button and the theme's accent along the bottom. Sheets and cards cast a soft
+  shadow below them, never a dark outline. The AI review bar and the editor
   follow the same glass, as do the project selector with its Cloud sketches and
   Settings, and the assistant
   list shows each tool's own icon. Tooltips are the theme's glass too. Also an
@@ -144,7 +145,8 @@ see the [README](README.md).
   source bytes after tool preparation before reusing a build.
   Sketch and board pickers keep their confirmation actions visible on small
   windows. Choosing a board configures its platform and framework automatically.
-  Sample code opens beside its list, and Lite reopens as it was left.
+  Sample code opens beside its list, and Lite reopens as it was left. The setup
+  window Lite opens wears Lite's own paper look.
 - **Developer Access.** Private issue tickets shared across your signed-in
   devices, with aligned search and filter fields and evenly spaced count tiles.
 

@@ -77,6 +77,54 @@ class LiteLaunchChecks(unittest.TestCase):
             self.assertEqual(launch.main(["--lite"]), 1)
         self.assertIn("native Ubuntu", report.call_args.args[0])
 
+    def test_bootstrap_opened_by_lite_reads_lite_dark_mode_like_lite_does(self):
+        state = self.root / "state"
+        state.mkdir()
+        (state / "window.json").write_text('{"dark": true, "width": 900}')
+        share = self.root / "share"
+        (share / "mcu-flasher-lite").mkdir(parents=True)
+        (share / "mcu-flasher-lite/window.json").write_text('{"dark": true}')
+        self.assertTrue(lite_launch.lite_dark_mode({"MCU_LITE_STATE": str(state)}))
+        self.assertTrue(lite_launch.lite_dark_mode({"XDG_DATA_HOME": str(share)}, system="linux"))
+        self.assertTrue(lite_launch.lite_dark_mode({"LOCALAPPDATA": str(share)}, system="win32"))
+        local = self.root / "AppData/Local/mcu-flasher-lite"
+        local.mkdir(parents=True)
+        (local / "window.json").write_text('{"dark": true}')
+        self.assertTrue(lite_launch.lite_dark_mode({"USERPROFILE": str(self.root)}, system="win32"))
+        # Like Lite: a relative override, a file over 16 KiB or one it cannot read means Light.
+        self.assertFalse(lite_launch.lite_dark_mode({"MCU_LITE_STATE": "state", "XDG_DATA_HOME": str(share)}))
+        for text in ('{"dark": true, "pad": "' + "x" * 16384 + '"}', "[true]", "{", '{"dark": "yes"}'):
+            (state / "window.json").write_text(text)
+            self.assertFalse(lite_launch.lite_dark_mode({"MCU_LITE_STATE": str(state)}), text[:20])
+        self.assertFalse(lite_launch.lite_dark_mode({"XDG_DATA_HOME": str(self.root / "missing")}, system="linux"))
+
+    def test_only_a_bootstrap_lite_opens_is_marked_for_lite(self):
+        source = ROOT / "src/modules/bootstrap.py"
+        tree = ast.parse(source.read_text(encoding="utf-8-sig"))
+        function = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name == "_bootstrap_qt_context")
+        for argv, lite in ((["bootstrap", "--lite", "--project", self.project], True), (["bootstrap"], False)):
+            namespace = {name: None for name in ("SCRIPT_DIR", "_T_PALETTE", "_resolve_bootstrap_theme",
+                                                 "load_bootstrap_config", "save_bootstrap_config",
+                                                 "_record_bootstrap_exception")}
+            namespace["sys"] = SimpleNamespace(argv=argv)
+            exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), "exec"), namespace)
+            self.assertIs(namespace["_bootstrap_qt_context"]().lite, lite)
+        # Ubuntu passes the choice in the window's environment, which an older window script ignores.
+        from direct.ubuntu import bootstrap_view
+        script = self.root / "direct/ubuntu/bootstrap_window.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("raise SystemExit('never executed')\n")
+        for lite in (True, False):
+            with patch.object(bootstrap_view, "_has_display", return_value=True), \
+                    patch.object(bootstrap_view, "qt_runtime_present", return_value=True), \
+                    patch.object(bootstrap_view.subprocess, "Popen") as spawn:
+                bootstrap_view.BootstrapWindow.open(self.root, env={bootstrap_view.LITE_ENVIRONMENT_KEY: "1"},
+                                                    subtitle="Preparing shared Lite tools", lite=lite)
+            environment = spawn.call_args.kwargs["env"]
+            self.assertEqual(environment.get(bootstrap_view.LITE_ENVIRONMENT_KEY), "1" if lite else None)
+            self.assertNotIn("--lite", spawn.call_args.args[0])
+
     def test_windows_bootstrap_returns_to_visible_lite_without_starting_main_gui(self):
         source = ROOT / "src/modules/bootstrap.py"
         tree = ast.parse(source.read_text(encoding="utf-8-sig"))

@@ -43,8 +43,9 @@ def create_dialog(state, *, service_factory=None):
         service_type = owner_tickets.OwnerTicketService
         service_factory = lambda: service_type(storage_dir=storage)
     owner_ticket_dialog.OwnerTicketService = service_factory
-    for font in (LITE / "assets/fonts").glob("*.ttf"):
-        QFontDatabase.addApplicationFont(str(font))
+    # The main app's own copies: the engine snapshot carries code only, no fonts.
+    for weight in ("Regular", "Bold"):
+        QFontDatabase.addApplicationFont(str(LITE.parent / f"src/fonts/Montserrat/static/Montserrat-{weight}.ttf"))
     dialog = owner_ticket_dialog.OwnerTicketDialog()
     # Startup can finish after the user has switched applications. First show
     # stays visible without activation; Lite grants focus to the verified PID

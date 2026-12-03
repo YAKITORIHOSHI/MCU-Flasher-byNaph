@@ -13,7 +13,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QVBoxLayout, QWidget
 
 from main.core.theme import Theme
-from main.qt.glass import PANE_SHADOW, pane_image
+from main.qt.glass import _sheet_image
 from main.qt.icons import icon
 
 
@@ -87,11 +87,12 @@ class GlassCard(QFrame):
         surface.setDevicePixelRatio(ratio)
         surface.fill(Qt.GlobalColor.transparent)
         painter = QPainter(surface)
-        # A card's shadow has to stay inside the card's own widget, so the sheet sits a little in.
+        # A card paints only inside its own widget, so it casts no shadow: the few pixels of
+        # one that fit around the sheet ended at the widget's edge and read as a dark outline.
+        # The sheet keeps its small inset, so nothing inside the card moves.
         inset = min(3, self.width() // 8, self.height() // 8)
-        painter.drawImage(inset - PANE_SHADOW, inset - PANE_SHADOW,
-                          pane_image(self.width() - 2 * inset, self.height() - 2 * inset, self._radius, ratio,
-                                     self._theme_name()))
+        painter.drawImage(inset, inset, _sheet_image(self.width() - 2 * inset, self.height() - 2 * inset,
+                                                     self._radius, ratio, self._theme_name()))
         painter.end()
         return surface
 
@@ -181,6 +182,7 @@ class _ContinuousProgressBar(QProgressBar):
         self._track_color = QColor(Theme.BG_DARKEST)
         self._border_color = QColor(Theme.BORDER)
         self._fill_color = QColor(Theme.CYAN)
+        self.radius, self.border_width = 2, 1  # Lite's paper bar is square with a 2 px outline
 
     def set_colors(self, track: str, border: str, fill: str):
         self._track_color = QColor(track)
@@ -191,17 +193,19 @@ class _ContinuousProgressBar(QProgressBar):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        half = self.border_width / 2
+        bounds = QRectF(self.rect()).adjusted(half, half, -half, -half)
         if bounds.width() <= 0 or bounds.height() <= 0:
             return
-        radius = min(2, bounds.width() / 2, bounds.height() / 2)
+        radius = min(self.radius, bounds.width() / 2, bounds.height() / 2)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(self._track_color)
         painter.drawRoundedRect(bounds, radius, radius)
 
         total = self.maximum() - self.minimum()
         fraction = max(0.0, min(1.0, (self.value() - self.minimum()) / total)) if total > 0 else 0.0
-        inner = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        edge = self.border_width
+        inner = QRectF(self.rect()).adjusted(edge, edge, -edge, -edge)
         if fraction > 0 and inner.width() > 0 and inner.height() > 0:
             fill = QRectF(inner)
             if self.orientation() == Qt.Orientation.Horizontal:
@@ -217,7 +221,7 @@ class _ContinuousProgressBar(QProgressBar):
             painter.drawRoundedRect(fill, min(radius, fill.width() / 2, fill.height() / 2), min(radius, fill.width() / 2, fill.height() / 2))
 
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(self._border_color, 1))
+        painter.setPen(QPen(self._border_color, self.border_width))
         painter.drawRoundedRect(bounds, radius, radius)
 
 

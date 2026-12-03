@@ -188,6 +188,21 @@ class PlatformChecks(unittest.TestCase):
             namespace["_configure_platformio_environment"](self.root)
             assert_bound()
 
+    def test_windows_refresh_keeps_a_repointed_store(self):
+        # Lite points the store at the main app's. The refresh before every build must keep
+        # it, not fall back to the engine copy's own empty src store ("Board pack unavailable").
+        from main.platforms import windows
+        shared = self.root / "main-app/src/.platformio-mcu-gui"
+        with patch.dict(os.environ), patch.object(windows, "_platformio_store_dir", return_value=shared), \
+                patch.object(windows, "_ensure_platformio_environment_for_build"):
+            core, _ = windows._refresh_platformio_core_environment(self.root / "engine")
+            self.assertEqual(Path(core), shared)
+            self.assertEqual(Path(os.environ["PLATFORMIO_CORE_DIR"]), shared)
+        self.assertFalse((self.root / "engine/src/.platformio-mcu-gui").exists())
+        # Lite's Windows hook assigns this exact seam; a rename would leave it silently unused.
+        self.assertIn("windows._platformio_store_dir = ",
+                      (ROOT / "LITE-MODE/python/isolation.py").read_text(encoding="utf-8"))
+
     def test_ubuntu_uses_native_python_module_without_exe_or_bootstrap_fallback(self):
         runtime = SimpleNamespace(platform="linux", executable="/fixture/.venv-linux/bin/python")
         with patch.object(ubuntu, "sys", runtime), patch.object(ubuntu.importlib.util, "find_spec", return_value=object()):

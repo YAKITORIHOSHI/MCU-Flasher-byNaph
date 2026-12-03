@@ -156,15 +156,9 @@ def child_setup():
         windows._cleanup_legacy_app_aliases = lambda *args, **kwargs: None
         windows._neutralize_conflicting_global_platformio_config = lambda: None
         if shared_value:
-            def shared_core(_script_dir):
-                core.mkdir(parents=True, exist_ok=True)
-                return windows._short_platformio_core_alias(core)
-            windows._get_safe_platformio_core_dir = shared_core
-            # These stable re-exports may have loaded during config/catalog
-            # imports before this Windows-specific hook was installed.
-            from main.core import toolchain
-            toolchain._get_safe_platformio_core_dir = shared_core
-            board_catalog._get_safe_platformio_core_dir = shared_core
+            # The store lookup and the refresh before every build both read this,
+            # so builds use the main app's packages, never the engine copy's src.
+            windows._platformio_store_dir = lambda _script_dir: core
 
 
 def protect_original(original, *, writable=()):

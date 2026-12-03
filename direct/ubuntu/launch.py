@@ -390,7 +390,7 @@ owned final location, without copying venvs or launching the old main workspace.
     problem = runtime_problem(env, lite=True, runtime_root=installed)
     if repair or problem:
         if window is None and not sys.stdin.isatty():
-            window = BootstrapWindow.open(ROOT, env=env, subtitle="Preparing shared Lite tools")
+            window = BootstrapWindow.open(ROOT, env=env, subtitle="Preparing shared Lite tools", lite=True)
             if window is None:
                 if bootstrap_terminal(list(arguments), env):
                     return 0
@@ -410,7 +410,7 @@ owned final location, without copying venvs or launching the old main workspace.
     return launch_workspace(arguments, env, desktop=not sys.stdin.isatty(), window=window)
 
 
-def open_first_run_window(env: dict[str, str]) -> tuple[BootstrapWindow | None, Path]:
+def open_first_run_window(env: dict[str, str], lite: bool = False) -> tuple[BootstrapWindow | None, Path]:
     """Give a first desktop run the real Bootstrap window instead of a terminal.
 
     The window runs on the private runtime's Qt, which a first run does not have yet.
@@ -451,7 +451,7 @@ def open_first_run_window(env: dict[str, str]) -> tuple[BootstrapWindow | None, 
     finally:
         if notice is not None:
             notice.finish()
-    return BootstrapWindow.open(root, env=env, subtitle="Runtime setup · Prepare your workspace"), root
+    return BootstrapWindow.open(root, env=env, subtitle="Runtime setup · Prepare your workspace", lite=lite), root
 
 
 def bootstrap_window_runtime_present(root: Path) -> bool:
@@ -492,7 +492,7 @@ def offer_micropython_setup(arguments, env, window):
         return window
     subtitle = "Optional setup · MicroPython firmware tools"
     if window is None and (sys.stdin is None or not sys.stdin.isatty()):
-        window = BootstrapWindow.open(ROOT, env=env, subtitle=subtitle)
+        window = BootstrapWindow.open(ROOT, env=env, subtitle=subtitle, lite="--lite" in arguments)
     if window is None:
         complete_offer("install", view=TerminalSetupView())
         return None
@@ -652,7 +652,7 @@ def main(argv=None) -> int:
                     # Never replace source files under a check that is reading them.
                     runtime_check.wait()
                 if window is None and desktop and not args.bootstrap_window:
-                    window = BootstrapWindow.open(ROOT, env=env, subtitle="Updating from GitHub")
+                    window = BootstrapWindow.open(ROOT, env=env, subtitle="Updating from GitHub", lite=args.lite)
                 if install_application_update(candidate, arguments_in, env, desktop=desktop, window=window):
                     # Normally the launcher has restarted by now. If it could not, the
                     # earlier answers described the replaced source: ask again.
@@ -690,10 +690,11 @@ def main(argv=None) -> int:
                     return forward_to_installation(installed, arguments, env, repair=args.repair,
                                                    project=project, window=window)
                 if window is None:
-                    window = BootstrapWindow.open(ROOT, env=env, subtitle="Runtime setup · Prepare your workspace")
+                    window = BootstrapWindow.open(ROOT, env=env, subtitle="Runtime setup · Prepare your workspace",
+                                                  lite=args.lite)
                 if window is None:
                     # A first run: prepare the window's Qt in the final runtime, then show it.
-                    window, window_root = open_first_run_window(env)
+                    window, window_root = open_first_run_window(env, lite=args.lite)
                     if window is not None and window_root != ROOT:
                         return forward_to_installation(window_root, arguments, env, repair=args.repair,
                                                        project=project, window=window)
