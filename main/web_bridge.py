@@ -2662,18 +2662,20 @@ class MCUWebBackendAPI:
 
     def import_standalone_python(self, plan) -> Path:
         """Move the file only after the selector has confirmed its import plan."""
+        from main.core import config
         from main.core.config_store import config_lock
         from main.core.python_project_import import import_python_file
 
         if self.is_busy or getattr(self, "active_operation", None) is not None:
             raise RuntimeError("Wait for the active operation before importing a Python file.")
-        with config_lock(Path.home() / ".mcu_gui_config.json"):
+        with config_lock(config.LOCAL_GUI_CONFIG):
             if find_project_window(plan.source.parent) or find_project_window(plan.folder):
                 raise ValueError("Close the matching project window before moving its Python file.")
             return import_python_file(plan)
 
     def rename_arduino_sketch_folder(self, folder_path: str, name: str) -> Path:
         """Apply the selector's confirmed rename to the currently verified main sketch."""
+        from main.core import config
         from main.core.config_store import config_lock
         from src.modules.file_access import rename_exclusive
 
@@ -2687,7 +2689,7 @@ class MCUWebBackendAPI:
         if validation.get("rename_to") != name:
             raise ValueError("The main sketch changed. Select the folder again.")
         destination = folder.with_name(name)
-        with config_lock(Path.home() / ".mcu_gui_config.json"):
+        with config_lock(config.LOCAL_GUI_CONFIG):
             if find_project_window(folder) or find_project_window(destination):
                 raise ValueError("Close the matching sketch window before renaming its folder.")
             if destination.exists() and folder.name.casefold() == name.casefold() and folder.samefile(destination):

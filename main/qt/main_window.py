@@ -1451,9 +1451,11 @@ class MCUMainWindow(QMainWindow):
                 failed(blocker or "An operation started before restart. Wait for it to finish.")
                 return
             mode = "--install-esp-idf" if install_esp_idf else "" if repair else "--reopen"
+            # A Ghost Sketch still open here was left untouched: closing discards it, so reopen nothing.
+            project = ("" if getattr(self._backend, "is_ghost_sketch", False) is True
+                       else getattr(self._backend, "sketch_dir_path", "") or "")
             try:
-                child = start_workspace_restart(_project_root, mode=mode,
-                                                project=getattr(self._backend, "sketch_dir_path", "") or "")
+                child = start_workspace_restart(_project_root, mode=mode, project=project)
             except OSError as exc:
                 failed(f"{'Bootstrap restart' if repair else 'The restart'} could not start: {exc}")
                 return
@@ -1474,7 +1476,8 @@ class MCUMainWindow(QMainWindow):
             failed(blocker or "Wait for the current operation to finish before restarting.")
             return
         ghost = getattr(self, "_ghost_sketch", None)
-        if ghost is not None and ghost.temporary:
+        # An untouched Ghost Sketch has nothing to keep: no save question, it is discarded on close.
+        if ghost is not None and ghost.temporary and not ghost.unchanged():
             ghost.request_save(callback=saved, failure_callback=failed, leaving=True,
                                confirmed_warning=self.project_session_warning())
             return

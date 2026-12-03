@@ -33,6 +33,151 @@ struct Sample {
     name: String,
 }
 
+/// A MicroPython sample that ships inside Lite, so it reads offline.
+pub(super) struct BundledSample {
+    group: &'static str,
+    title: &'static str,
+    code: &'static str,
+}
+
+pub(super) const MICROPYTHON_SAMPLES: &[BundledSample] = &[
+    BundledSample {
+        group: "Digital I/O",
+        title: "Digital Write: blink",
+        code: include_str!("../assets/micropython/01_digital_write.py"),
+    },
+    BundledSample {
+        group: "Digital I/O",
+        title: "Digital Read: button",
+        code: include_str!("../assets/micropython/02_digital_read.py"),
+    },
+    BundledSample {
+        group: "Digital I/O",
+        title: "Button interrupt",
+        code: include_str!("../assets/micropython/03_button_interrupt.py"),
+    },
+    BundledSample {
+        group: "Analog",
+        title: "Analog Read: potentiometer",
+        code: include_str!("../assets/micropython/04_analog_read.py"),
+    },
+    BundledSample {
+        group: "Analog",
+        title: "Analog Write: PWM fade",
+        code: include_str!("../assets/micropython/05_analog_write.py"),
+    },
+    BundledSample {
+        group: "Analog",
+        title: "Servo angle",
+        code: include_str!("../assets/micropython/06_servo.py"),
+    },
+    BundledSample {
+        group: "Python on an MCU",
+        title: "Types of imports",
+        code: include_str!("../assets/micropython/07_imports.py"),
+    },
+    BundledSample {
+        group: "Python on an MCU",
+        title: "Functions",
+        code: include_str!("../assets/micropython/08_functions.py"),
+    },
+    BundledSample {
+        group: "Python on an MCU",
+        title: "Classes: LED and button",
+        code: include_str!("../assets/micropython/09_classes.py"),
+    },
+    BundledSample {
+        group: "Python on an MCU",
+        title: "Data types",
+        code: include_str!("../assets/micropython/10_data_types.py"),
+    },
+    BundledSample {
+        group: "Python on an MCU",
+        title: "Errors and cleanup",
+        code: include_str!("../assets/micropython/11_errors_and_cleanup.py"),
+    },
+    BundledSample {
+        group: "Python on an MCU",
+        title: "Board information",
+        code: include_str!("../assets/micropython/12_board_info.py"),
+    },
+    BundledSample {
+        group: "Timing",
+        title: "Ticks and the clock",
+        code: include_str!("../assets/micropython/13_ticks_and_clock.py"),
+    },
+    BundledSample {
+        group: "Timing",
+        title: "Hardware timer",
+        code: include_str!("../assets/micropython/14_hardware_timer.py"),
+    },
+    BundledSample {
+        group: "Timing",
+        title: "asyncio tasks",
+        code: include_str!("../assets/micropython/15_asyncio_tasks.py"),
+    },
+    BundledSample {
+        group: "Timing",
+        title: "Deep sleep",
+        code: include_str!("../assets/micropython/16_deep_sleep.py"),
+    },
+    BundledSample {
+        group: "Communication",
+        title: "Serial monitor commands",
+        code: include_str!("../assets/micropython/17_serial_monitor.py"),
+    },
+    BundledSample {
+        group: "Communication",
+        title: "UART",
+        code: include_str!("../assets/micropython/18_uart.py"),
+    },
+    BundledSample {
+        group: "Communication",
+        title: "I2C scan",
+        code: include_str!("../assets/micropython/19_i2c_scan.py"),
+    },
+    BundledSample {
+        group: "Communication",
+        title: "SPI",
+        code: include_str!("../assets/micropython/20_spi.py"),
+    },
+    BundledSample {
+        group: "Sensors and outputs",
+        title: "DHT11 / DHT22",
+        code: include_str!("../assets/micropython/21_dht_sensor.py"),
+    },
+    BundledSample {
+        group: "Sensors and outputs",
+        title: "HC-SR04 distance",
+        code: include_str!("../assets/micropython/22_ultrasonic.py"),
+    },
+    BundledSample {
+        group: "Sensors and outputs",
+        title: "NeoPixel rainbow",
+        code: include_str!("../assets/micropython/23_neopixel.py"),
+    },
+    BundledSample {
+        group: "Sensors and outputs",
+        title: "Capacitive touch",
+        code: include_str!("../assets/micropython/24_touch.py"),
+    },
+    BundledSample {
+        group: "Network and files",
+        title: "Wi-Fi connect and scan",
+        code: include_str!("../assets/micropython/25_wifi.py"),
+    },
+    BundledSample {
+        group: "Network and files",
+        title: "Web server",
+        code: include_str!("../assets/micropython/26_web_server.py"),
+    },
+    BundledSample {
+        group: "Network and files",
+        title: "Files and JSON settings",
+        code: include_str!("../assets/micropython/27_files_and_json.py"),
+    },
+];
+
 /// How a list fits its place: stacked above its code, or a column of this height.
 #[derive(Clone, Copy)]
 pub(super) enum Fit {
@@ -83,9 +228,84 @@ pub(super) struct ResourceBrowser {
     search_text: String,
     search_offsets: Vec<usize>,
     search_case: Option<bool>,
+    /// Lite's bundled MicroPython samples rather than installed libraries.
+    micropython: bool,
 }
 
 impl ResourceBrowser {
+    pub fn micropython() -> Self {
+        Self {
+            micropython: true,
+            ..Self::default()
+        }
+    }
+
+    /// The bundled MicroPython samples by group; the chosen one's code below or beside.
+    pub fn bundled(&mut self, ui: &mut egui::Ui, fit: Fit) {
+        let palette = Palette::from_context(ui.ctx());
+        let top = ui.cursor().top();
+        ui.add(
+            field(&mut self.sample_query)
+                .hint_text("Filter samples")
+                .desired_width(f32::INFINITY),
+        );
+        let query = self.sample_query.to_lowercase();
+        let rows: Vec<_> = MICROPYTHON_SAMPLES
+            .iter()
+            .filter(|sample| {
+                sample.title.to_lowercase().contains(&query)
+                    || sample.group.to_lowercase().contains(&query)
+            })
+            .collect();
+        let height = match fit {
+            Fit::Stacked if !self.source_id.is_empty() => 150.0,
+            _ => fit.list_height(ui.cursor().top() - top),
+        };
+        let mut selected = None;
+        egui::ScrollArea::vertical()
+            .id_salt("micropython-samples")
+            .auto_shrink([false, fit.shrinks()])
+            .min_scrolled_height(height)
+            .max_height(height)
+            .show(ui, |ui| {
+                let mut group = "";
+                for sample in &rows {
+                    if sample.group != group {
+                        group = sample.group;
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(group.to_uppercase())
+                                .font(bold(10.5))
+                                .color(palette.muted),
+                        );
+                    }
+                    if file_row(ui, sample.title, sample.title == self.source_id).clicked() {
+                        selected = Some(*sample);
+                    }
+                }
+                if rows.is_empty() {
+                    ui.label("No sample matches the filter.");
+                }
+            });
+        if let Some(sample) = selected {
+            self.show_sample(sample);
+        }
+        if matches!(fit, Fit::Stacked) && !self.source_id.is_empty() {
+            ui.separator();
+            self.code_view(ui, Fit::Stacked);
+        }
+    }
+
+    /// Read one bundled sample; also what a visual preview opens with.
+    pub fn show_sample(&mut self, sample: &BundledSample) {
+        self.source_id = sample.title.into();
+        self.source_name = sample.title.into();
+        self.source = sample.code.into();
+        self.layout = None;
+        self.search_case = None;
+        self.search();
+    }
+
     fn request(&mut self, command: &str) -> Value {
         self.token += 1;
         self.loading = true;
@@ -427,7 +647,9 @@ impl ResourceBrowser {
     pub fn code_pane(&mut self, ui: &mut egui::Ui) {
         if self.source_id.is_empty() || self.loading {
             let palette = Palette::from_context(ui.ctx());
-            let text = if !self.source_id.is_empty() {
+            let text = if self.micropython {
+                "Choose a sample to read its code here. Copy code, then paste it into your sketch's main.py."
+            } else if !self.source_id.is_empty() {
                 "Reading sample files…"
             } else if self.library.is_empty() {
                 "Choose a library, then one of its sample files, to read the code here."
@@ -576,7 +798,10 @@ impl ResourceBrowser {
             .as_ref()
             .is_none_or(|(dark, _)| *dark != palette.dark)
         {
-            self.layout = Some((palette.dark, cpp_layout(&self.source, palette)));
+            self.layout = Some((
+                palette.dark,
+                code_layout(&self.source, palette, self.micropython),
+            ));
         }
         let layout = &self.layout.as_ref().unwrap().1;
         // The frame's margins and rim and the horizontal scrollbar stay inside.
@@ -637,6 +862,12 @@ impl ResourceBrowser {
 }
 
 const FILE_ROW_HEIGHT: f32 = 32.0;
+const PYTHON_KEYWORDS: &[&str] = &[
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
+];
 /// Aa, Previous, Next and Copy code beside the find field.
 const TOOLS_WIDTH: f32 = 342.0;
 
@@ -691,7 +922,8 @@ fn file_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
         .on_hover_text(name)
 }
 
-fn cpp_layout(source: &str, palette: Palette) -> egui::text::LayoutJob {
+/// Comments, strings and keywords of C++ sketches or, with `python`, MicroPython samples.
+fn code_layout(source: &str, palette: Palette, python: bool) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let bytes = source.as_bytes();
     let mut index = 0;
@@ -708,10 +940,19 @@ fn cpp_layout(source: &str, palette: Palette) -> egui::text::LayoutJob {
     while index < bytes.len() {
         let start = index;
         let mut color = palette.ink;
-        if source[start..].starts_with("//") {
+        let rest = &source[start..];
+        if python && rest.starts_with('#') {
+            index += rest.find('\n').unwrap_or(rest.len());
+            color = palette.muted;
+        } else if python && (rest.starts_with("\"\"\"") || rest.starts_with("'''")) {
+            index = rest[3..]
+                .find(&rest[..3])
+                .map_or(source.len(), |end| start + end + 6);
+            color = string;
+        } else if !python && rest.starts_with("//") {
             index += source[start..].find('\n').unwrap_or(source.len() - start);
             color = palette.muted;
-        } else if source[start..].starts_with("/*") {
+        } else if !python && source[start..].starts_with("/*") {
             index = source[start + 2..]
                 .find("*/")
                 .map_or(source.len(), |end| start + end + 4);
@@ -737,33 +978,39 @@ fn cpp_layout(source: &str, palette: Palette) -> egui::text::LayoutJob {
             {
                 index += 1;
             }
-            if matches!(
-                &source[start..index],
-                "void"
-                    | "int"
-                    | "char"
-                    | "bool"
-                    | "float"
-                    | "double"
-                    | "const"
-                    | "static"
-                    | "return"
-                    | "if"
-                    | "else"
-                    | "for"
-                    | "while"
-                    | "class"
-                    | "struct"
-                    | "public"
-                    | "private"
-                    | "include"
-                    | "define"
-                    | "true"
-                    | "false"
-                    | "unsigned"
-                    | "long"
-                    | "auto"
-            ) {
+            let word = &source[start..index];
+            let is_keyword = if python {
+                PYTHON_KEYWORDS.contains(&word)
+            } else {
+                matches!(
+                    word,
+                    "void"
+                        | "int"
+                        | "char"
+                        | "bool"
+                        | "float"
+                        | "double"
+                        | "const"
+                        | "static"
+                        | "return"
+                        | "if"
+                        | "else"
+                        | "for"
+                        | "while"
+                        | "class"
+                        | "struct"
+                        | "public"
+                        | "private"
+                        | "include"
+                        | "define"
+                        | "true"
+                        | "false"
+                        | "unsigned"
+                        | "long"
+                        | "auto"
+                )
+            };
+            if is_keyword {
                 color = keyword;
             }
         } else {
@@ -791,6 +1038,44 @@ fn cpp_layout(source: &str, palette: Palette) -> egui::text::LayoutJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_micropython_samples_are_grouped_and_read_as_python() {
+        let mut titles = std::collections::HashSet::new();
+        let mut groups: Vec<&str> = Vec::new();
+        for sample in MICROPYTHON_SAMPLES {
+            assert!(titles.insert(sample.title), "{} twice", sample.title);
+            assert!(sample.code.contains("import"), "{}", sample.title);
+            if groups.last() != Some(&sample.group) {
+                assert!(!groups.contains(&sample.group), "{} is split", sample.group);
+                groups.push(sample.group);
+            }
+        }
+        assert!(MICROPYTHON_SAMPLES.len() >= 25 && groups.len() >= 6);
+        let palette = Palette::new(false);
+        let source = "# note\ndef f():\n    \"\"\"Doc # inside\"\"\"\n    return 'x'  # end\n";
+        let job = code_layout(source, palette, true);
+        let colour = |text: &str| {
+            let start = job.text.find(text).unwrap();
+            let section = job.sections.iter();
+            section
+                .clone()
+                .find(|section| section.byte_range.contains(&start))
+                .unwrap()
+                .format
+                .color
+        };
+        assert_eq!(job.text, source);
+        assert_eq!(colour("# note"), palette.muted);
+        assert_eq!(colour("# end"), palette.muted);
+        assert!(colour("def") != palette.ink && colour("return") == colour("def"));
+        assert!(colour("Doc") == colour("'x'") && colour("Doc") != palette.muted);
+        let cpp = code_layout("#include <Wire.h>\n// note\n", palette, false);
+        assert_eq!(
+            cpp.sections[0].format.color, palette.ink,
+            "C++ # is not a comment"
+        );
+    }
 
     #[test]
     fn native_viewer_find_keys_select_matches_without_editing_the_source() {

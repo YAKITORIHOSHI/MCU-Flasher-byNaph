@@ -41,7 +41,10 @@ has not yet been verified on physical hardware.
 
 1. Download `MCU_Flasher-v11.zip` from the
    [latest release](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest).
-2. Extract it to a folder you can write to, and keep the folder together.
+2. Extract it and keep the folder together. Program Files is recommended on
+   Windows (Applications on macOS); there, MCU Flasher asks once for permission
+   to write to its own folder. Everything it downloads and saves stays inside
+   the folder, in `src/.user-data`.
 3. Continue with [First launch](#first-launch).
 
 The ZIP includes the private Windows Python runtime, the CP210x and CH34x USB
@@ -142,14 +145,13 @@ their own folder without creating a sketch environment.
   flash data.
 
 To install or retry ESP-IDF from an open workspace, use
-**Settings → MicroPython setup → Install ESP-IDF**. MCU Flasher saves the sketch,
-installs the tools in Bootstrap, then reopens the same workspace. The installation
-uses MicroPython v1.29.0 and ESP-IDF v5.5.2. The SDK, downloads and SDK Python
-environment live in the application’s hidden `src/micropython` on Windows or
-`src/.micropython` on Linux and macOS. An application inside OneDrive keeps them
-unsynced in the hidden `.mcuflasher-app` folder at the root of its drive, because
-OneDrive locks files while ESP-IDF installs. On Windows, setup can shorten tool paths
-with a junction on the same drive and prepare private Git if it is missing.
+**Settings → MicroPython setup → Install ESP-IDF**. MCU Flasher saves a changed
+sketch, installs the tools in Bootstrap, then reopens the workspace. The installation
+downloads MicroPython v1.29.0 and ESP-IDF v5.5.2 once; later starts use them offline.
+The SDK, downloads and SDK Python environment live in the application’s hidden
+`src/micropython` on Windows or `src/.micropython` on Linux and macOS. On Windows,
+setup can shorten tool paths with a link, holding no files, at the root of the same
+drive, and prepare private Git if it is missing.
 A setup failure leaves Arduino C++ workspaces available. The SDK folder for
 your host and ESP-IDF version contains the latest `setup.log`.
 [MicroPython ESP32 build instructions](https://github.com/micropython/micropython/blob/v1.29.0/ports/esp32/README.md)

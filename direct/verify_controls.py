@@ -37,6 +37,8 @@ from PySide6.QtWidgets import (QApplication, QDialog, QVBoxLayout, QHBoxLayout, 
 from main.core.theme import Theme
 from main.qt import settings_dialog as settings_module
 from main.qt.toolbar import PrimaryToolbar, ControlsBar, CompactDropdownPopup
+from main.qt import download_dialog
+from main.qt.download_dialog import resources_window_open
 from main.qt.garbage_collection import install_gui_garbage_collector
 from main.qt.theme import install_no_focus_lines
 from src.modules.runtime_resources import performance_profile
@@ -97,6 +99,9 @@ class ControlChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(QMessageBox, "warning"))
         self.stack.enter_context(patch.object(QMessageBox, "critical"))
         self.question = self.stack.enter_context(patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes))
+        # The user's own Resources window never gates a fixture's buttons.
+        self.resources_up = self.stack.enter_context(
+            patch.object(download_dialog, "resources_window_open", return_value=False))
         self.backend = PreviewBackend()
         self.info = {"platform": "espressif32", "board": "esp32dev", "framework": "arduino", "pio_resolved": True}
         self.backend._resolve_board_info = lambda _name=None: self.info if self.backend.current_board else {}
@@ -569,8 +574,8 @@ class ControlChecks(unittest.TestCase):
                 with patch("os.replace", side_effect=OSError("Read-only filesystem")):
                     self.assertFalse(config._save_raw_config({"shared": {"theme_mode": "light"}}))
                 self.assertEqual(config._CONFIG_MEM_CACHE, before)
-                self.assertEqual(portable.read_bytes(), user.read_bytes())
-                self.assertIn("solarized_dark", user.read_text(encoding="utf-8"))
+                self.assertIn("solarized_dark", portable.read_text(encoding="utf-8"))
+                self.assertFalse(user.exists(), "settings stay only in the app folder")
                 self.assertEqual(list(root.glob("*.tmp")), [])
 
     def test_low_end_resize_defaults_and_explicit_override(self):
@@ -673,6 +678,46 @@ class ControlChecks(unittest.TestCase):
         toolbar._do_clean()
         window._editor_panel.trigger_save_all.assert_not_called()
         self.backend.clean_cache.assert_not_called()
+
+    def test_resources_and_builds_exclude_each_other(self):
+        window = self.own(QMainWindow())
+        window._editor_panel = SimpleNamespace(trigger_save_all=Mock())
+        toolbar = PrimaryToolbar(self.backend, window)
+        window.addToolBar(toolbar)
+        self.backend.current_board, self.backend.current_port = "Demo", "COM99"
+        toolbar._update_action_button_states()
+        self.assertTrue(toolbar.btn_download.isEnabled())
+        self.backend.is_busy, self.backend.active_operation = True, "compile"
+        toolbar._update_action_button_states()
+        self.assertFalse(toolbar.btn_download.isEnabled(), "Resources waits for the compile")
+        self.assertIn("compile", toolbar.btn_download.toolTip())
+        self.backend.is_busy, self.backend.active_operation = False, None
+        self.resources_up.return_value = True
+        toolbar._follow_resources_window()
+        self.assertTrue(toolbar.btn_download.isEnabled(), "Resources can still be raised")
+        for button in (toolbar.btn_compile, toolbar.btn_upload):
+            self.assertFalse(button.isEnabled())
+            self.assertIn("Resources", button.toolTip())
+        toolbar._do_compile()
+        toolbar._do_upload()
+        window._editor_panel.trigger_save_all.assert_not_called()
+        self.resources_up.return_value = False
+        toolbar._follow_resources_window()
+        self.assertTrue(toolbar.btn_compile.isEnabled() and toolbar.btn_upload.isEnabled())
+
+    def test_resources_marker_counts_only_the_live_resources_process(self):
+        parent = ROOT / "temp/audit/resources-marker"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent) as folder:
+            root = Path(folder)
+            (root / "index_json").mkdir()
+            with patch.object(download_dialog, "ROOT", root):
+                self.assertFalse(resources_window_open())
+                (root / "index_json/.dm_visible").write_text(str(os.getpid()), encoding="ascii")
+                self.assertFalse(resources_window_open(), "a reused process id is not the Resources window")
+                with patch("psutil.Process") as process:
+                    process.return_value.cmdline.return_value = ["python", str(root / "src/modules/arduino_lib_req.py")]
+                    self.assertTrue(resources_window_open())
 
     def test_compile_upload_follow_selections_including_unresolved_and_programmer_targets(self):
         window = self.own(QMainWindow())

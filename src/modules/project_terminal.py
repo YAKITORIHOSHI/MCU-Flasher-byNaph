@@ -82,7 +82,7 @@ def _resolve_terminal_theme() -> dict:
         }
 
     theme = "light"     # Frost White until a theme is chosen.
-    for cfg in (SCRIPT_DIR / "src" / "gui_config.json", Path.home() / ".mcu_gui_config.json"):
+    for cfg in (SCRIPT_DIR / "src" / "gui_config.json",):
         try:
             if cfg.exists():
                 data = json.loads(cfg.read_text(encoding="utf-8"))
@@ -710,9 +710,8 @@ def _build_terminal_env(target_dir: str) -> dict[str, str]:
         env["PLATFORMIO_CORE_DIR"] = str(local_pio_core.resolve())
 
     # Terminal capabilities & truecolor support for AI CLIs (Ink, React, Chalk, TrueColor)
-    env["TERM"] = "xterm-256color"
-    env["COLORTERM"] = "truecolor"
-    env["TERM_PROGRAM"] = "MCUFlasher"
+    from main.core.terminal_frames import terminal_environment
+    terminal_environment(env)
     # Let each CLI detect this real TTY. FORCE_COLOR=1 both limits truecolor
     # detection and conflicts with an inherited NO_COLOR preference.
     if "NO_COLOR" in env:
@@ -1076,9 +1075,12 @@ class ProjectTerminalServer:
             started = True
             probe = ""
             decoder = codecs.getincrementaldecoder("utf-8")("replace")
+            from main.core.terminal_frames import SyncFrames
+            frames = SyncFrames()
             while is_current():
                 try:
-                    data = pty.read(4096)
+                    # Everything already waiting, so one repaint reaches the page as one write.
+                    data = pty.read(65536)
                 except Exception:
                     break
                 if data:
@@ -1088,7 +1090,9 @@ class ProjectTerminalServer:
                         ready_candidate = time.monotonic()
                     text = decoder.decode(data) if isinstance(data, bytes) else str(data)
                     session.append_history(text)
-                    self.broadcast({"type": "output", "shell": sid, "data": text}, session)
+                    shown = frames.feed(text, time.monotonic())
+                    if shown:
+                        self.broadcast({"type": "output", "shell": sid, "data": shown}, session)
                     probe = (probe + text)[-8000:]
                     if not session.ready and (
                         re_prompt(kind, probe)

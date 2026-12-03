@@ -1,6 +1,7 @@
 """Verify MicroPython project admission, target compatibility and owned environments."""
 from __future__ import annotations
 
+import hashlib
 import importlib
 from contextlib import nullcontext
 import json
@@ -376,7 +377,7 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(store.parents[2], ROOT / "src")
         env = tools._idf_environment(self.root)
         for name in ("TEMP", "TMP", "TMPDIR", "PIP_CACHE_DIR", "IDF_COMPONENT_CACHE_PATH",
-                     "IDF_PATH", "IDF_TOOLS_PATH", "IDF_PYTHON_ENV_PATH"):
+                     "IDF_PATH", "IDF_TOOLS_PATH", "IDF_PYTHON_ENV_PATH", "GIT_CEILING_DIRECTORIES"):
             self.assertTrue(Path(env[name]).is_relative_to(self.root), name)
 
     def test_windows_store_uses_the_installation_and_enables_git_long_paths(self):
@@ -507,18 +508,13 @@ class SketchChecks(unittest.TestCase):
         tracker = tools.SetupProgress(events.append, clock=lambda: float(next(ticks)))
         tracker.skip("git")
         tracker.begin("esp-idf")
-        clone = ["Cloning into 'esp-idf'...", "remote: Counting objects:  50% (5/10)",
-                 "Receiving objects:  40% (4/10), 1.00 MiB | 1.00 MiB/s",
-                 "Receiving objects: 100% (10/10), 2.00 MiB | 1.00 MiB/s, done.",
-                 "Updating files:  50% (5/10)", "Updating files: 100% (10/10), done."]
-        self.assertEqual([line for line in clone if not tracker.consume(line)], [clone[0], clone[3], clone[5]])
-        tracker.begin("micropython")
-        tracker.begin("submodules", expected=2)
-        for path in ("a", "b"):
-            self.assertFalse(tracker.consume(f"Submodule '{path}' (https://example.invalid/{path}.git) "
-                                             f"registered for path 'components/{path}'"))
-        self.assertFalse(tracker.consume("Submodule path 'components/a': checked out '" + "0" * 40 + "'"))
-        self.assertEqual(events[-1].percent, 50)
+        tracker.fraction(0.5)
+        self.assertEqual((events[-1].phase, events[-1].item, events[-1].percent), ("Downloading", "ESP-IDF", 50))
+        self.assertFalse(tracker.consume("Downloading esp-idf-v5.5.2.zip (1,435 MB)…"))
+        tracker.begin("esp-idf-unpack")
+        tracker.fraction(1.0)
+        tracker.skip("micropython")
+        tracker.skip("micropython-unpack")
         tracker.begin("tools")
         for line in ("Installing tools: xtensa-esp-elf@1, cmake@2", "Installing xtensa-esp-elf@1",
                      "Downloading https://example.invalid/xtensa.tar.xz"):
@@ -540,13 +536,13 @@ class SketchChecks(unittest.TestCase):
         tracker = tools.SetupProgress(events.append, clock=lambda: now[0])
         tracker.begin("esp-idf")
         for percent in range(1, 100):
-            self.assertTrue(tracker.consume(f"Receiving objects: {percent:3d}% ({percent}/100)"))
+            tracker.fraction(percent / 100)
         self.assertEqual(len(events), 1)
         now[0] += 1
-        tracker.consume("Receiving objects:  10% (10/100)")
+        tracker.fraction(0.10)
         self.assertEqual(len(events), 1)
-        tracker.consume("Resolving deltas:  50% (1/2)")
-        self.assertEqual([event.percent for event in events], [0, 87])
+        tracker.fraction(0.995)
+        self.assertEqual([event.percent for event in events], [0, 99])
 
     def test_terminal_setup_view_prints_each_phase_once(self):
         import io
@@ -564,9 +560,8 @@ class SketchChecks(unittest.TestCase):
 
     def test_idf_setup_log_keeps_output_but_not_progress_counters(self):
         def prepare(root, report, cancelled, progress):
-            progress.begin("esp-idf")
-            for line in ("Cloning into 'esp-idf'...", "Receiving objects:  40% (4/10)",
-                         "Receiving objects: 100% (10/10), done."):
+            progress.begin("tools")
+            for line in ("Installing tools: xtensa-esp-elf@1", "Installing xtensa-esp-elf@1", "40%", "Done"):
                 report(line)
 
         report = Mock()
@@ -577,12 +572,11 @@ class SketchChecks(unittest.TestCase):
                 patch.dict(os.environ, {"MCU_FLASHER_WORKSPACE_RUNTIME": "", "MCU_FLASHER_OFFLINE_RUNTIME": ""}):
             tools.install_idf(report=report, cancelled=None, progress=statuses.append)
         log = (self.root / "setup.log").read_text(encoding="utf-8")
-        self.assertIn("Cloning into 'esp-idf'...", log)
-        self.assertIn("Receiving objects: 100% (10/10), done.", log)
+        self.assertIn("Installing xtensa-esp-elf@1", log)
         self.assertTrue(log.rstrip().endswith("ESP-IDF setup finished."))
         self.assertNotIn("40%", log)
         self.assertNotIn("40%", "".join(call.args[0] for call in report.call_args_list))
-        self.assertEqual(statuses[0].item, "ESP-IDF source")
+        self.assertEqual(statuses[0].item, "ESP32 and ESP32-S3 toolchains")
 
     def test_sdk_plan_preserves_pinned_compilers_and_omits_debug_tools(self):
         manifest = self.root / "esp-idf/tools/tools.json"
@@ -689,58 +683,157 @@ class SketchChecks(unittest.TestCase):
                 tools._rename_into_place(source, destination, attempts=60)
         rename.assert_called_once()
 
-    def test_finished_clone_is_reused_when_it_could_not_be_published(self):
-        commit = "a" * 40
-        clones = []
+    def test_release_download_resumes_and_is_never_downloaded_twice(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        payload = os.urandom(300_000)
+        ranges = []
 
-        def fake_run(command, **kwargs):
-            command = [str(part) for part in command]
-            if command[1] == "clone":
-                clones.append(command)
-                Path(command[-1]).mkdir(parents=True)
-                (Path(command[-1]) / "README").write_text("pinned", encoding="utf-8")
-                return 0
-            if command[1:3] == ["rev-parse", "HEAD"]:
-                return [commit] if Path(kwargs["cwd"]).is_dir() else ["fatal: not a git repository"]
-            raise AssertionError(command)
+        class Release(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/portal":  # A captive portal answers every request with its own page.
+                    self.send_response(200)
+                    self.send_header("Content-Length", "13")
+                    self.end_headers()
+                    self.wfile.write(b"<html></html>")
+                    return
+                ranges.append(self.headers.get("Range"))
+                # /plain ignores Range, as some proxies do; the download then starts over.
+                start = 0 if self.path == "/plain" else int((self.headers.get("Range") or "bytes=0-")[6:-1])
+                self.send_response(206 if start else 200)
+                if start:
+                    self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+                self.send_header("Content-Length", str(len(payload) - start))
+                self.end_headers()
+                self.wfile.write(payload[start:])
 
-        source = ("https://example.invalid/esp-idf.git", "v5.5.2", commit)
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Release)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        digest = hashlib.sha256(payload).hexdigest()
+        dist = self.root / "dist"
+        dist.mkdir()
         report = Mock()
-        with patch.object(tools, "run_tool", side_effect=fake_run), \
-                patch.object(tools, "_rename_into_place", side_effect=PermissionError(13, "Access is denied")):
-            with self.assertRaises(PermissionError):
-                tools._checkout(self.root, "esp-idf", source, "git", {}, report, None)
-        self.assertEqual(len(clones), 1)
-        self.assertFalse((self.root / "esp-idf").exists())
-        with patch.object(tools, "run_tool", side_effect=fake_run):
-            path = tools._checkout(self.root, "esp-idf", source, "git", {}, report, None)
-        self.assertEqual(len(clones), 1, "A finished clone must never be downloaded again.")
-        self.assertEqual((path / "README").read_text(encoding="utf-8"), "pinned")
-        self.assertFalse((self.root / ".esp-idf.download").exists())
-        self.assertFalse((self.root / ".esp-idf.download.json").exists())
-        report.assert_any_call("Reusing the finished esp-idf download.")
+        with patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"}):
+            release = tools._Release("esp-idf.zip", len(payload), digest, (f"{url}/release",))
+            (dist / "esp-idf.zip.part").write_bytes(payload[:100_000])
+            self.assertEqual(tools._download(release, dist, report=report, cancelled=None), dist / "esp-idf.zip")
+            self.assertEqual(ranges, ["bytes=100000-"])
+            self.assertTrue(report.call_args_list[0].args[0].startswith("Resuming esp-idf.zip at "))
+            tools._download(release, dist, report=report, cancelled=None)
+            self.assertEqual(len(ranges), 1, "A verified archive is never downloaded again.")
+            report.assert_called_with("Using the downloaded esp-idf.zip.")
+            self.assertEqual((dist / "esp-idf.zip").read_bytes(), payload)
 
-    def test_interrupted_clone_is_downloaded_again(self):
-        commit = "b" * 40
-        partial = self.root / ".micropython.download"
-        partial.mkdir()
-        (partial / "half").write_text("partial", encoding="utf-8")
-        clones = []
+            plain = tools._Release("plain.zip", len(payload), digest, (f"{url}/plain",))
+            (dist / "plain.zip.part").write_bytes(b"x" * 1000)
+            self.assertEqual(tools._download(plain, dist, report=Mock(), cancelled=None).read_bytes(), payload)
 
-        def fake_run(command, **kwargs):
-            command = [str(part) for part in command]
-            if command[1] == "clone":
-                self.assertFalse(Path(command[-1]).exists(), "A partial clone must be removed first.")
-                clones.append(command)
-                Path(command[-1]).mkdir()
-                return 0
-            return [commit]
+            wrong = tools._Release("wrong.zip", len(payload), "0" * 64, (f"{url}/release",))
+            with self.assertRaisesRegex(RuntimeError, "did not match its published SHA-256"):
+                tools._download(wrong, dist, report=Mock(), cancelled=None)
+            self.assertEqual(sorted(path.name for path in dist.iterdir()), ["esp-idf.zip", "plain.zip"])
+            with self.assertRaises(InterruptedError):
+                tools._download(wrong, dist, report=Mock(), cancelled=lambda: True)
 
-        with patch.object(tools, "run_tool", side_effect=fake_run):
-            tools._checkout(self.root, "micropython", ("https://example.invalid/mp.git", "v1", commit),
-                            "git", {}, Mock(), None)
-        self.assertEqual(len(clones), 1)
-        self.assertFalse((self.root / "micropython/half").exists())
+            portal = tools._Release("portal.zip", len(payload), digest, (f"{url}/portal",))
+            (dist / "portal.zip.part").write_bytes(payload[:1000])
+            with patch.object(tools.time, "sleep"), self.assertRaisesRegex(RuntimeError, "could not be downloaded"):
+                tools._download(portal, dist, report=Mock(), cancelled=None)
+            self.assertEqual((dist / "portal.zip.part").read_bytes(), payload[:1000],
+                             "a page that is not the release never replaces a partial download")
+
+    def test_release_unpack_leaves_out_git_history_links_and_other_ports(self):
+        import io
+        import tarfile
+        import zipfile
+        archive = self.root / "esp-idf-v9.zip"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            for name in ("esp-idf-v9/tools/idf.py", "esp-idf-v9/.git/HEAD", "esp-idf-v9/components/bt/.git",
+                         "esp-idf-v9/components/bt/host.c"):
+                bundle.writestr(name, name)
+        target = self.root / "esp-idf"
+        (target / "partial").mkdir(parents=True)
+        fractions = []
+        tools._unpack_release(target, archive, tools._Release(archive.name, 1, "f" * 64, ()),
+                              cancelled=None, progress=fractions.append)
+
+        def files(folder):
+            return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
+        self.assertEqual(files(target), [tools._RELEASE_MARK, "components/bt/host.c", "tools/idf.py"])
+        self.assertEqual(fractions[-1], 1.0)
+        self.assertEqual(json.loads((target / tools._RELEASE_MARK).read_bytes()), {"sha256": "f" * 64})
+
+        archive = self.root / "micropython-9.tar.xz"
+        with tarfile.open(archive, "w:xz") as bundle:
+            for name, link in (("lib/micropython-lib/README.md", None), ("lib/stm32lib/huge.c", None),
+                               ("lib/tinyusb/AGENTS.md", None), ("lib/tinyusb/CLAUDE.md", "AGENTS.md"),
+                               ("ports/esp32/CMakeLists.txt", None)):
+                info = tarfile.TarInfo(f"micropython-9/{name}")
+                if link:
+                    info.type, info.linkname = tarfile.SYMTYPE, link
+                else:
+                    info.size = len(name)
+                bundle.addfile(info, None if link else io.BytesIO(name.encode()))
+        release = tools._Release(archive.name, archive.stat().st_size, "e" * 64, (), skip=("lib/stm32lib",))
+        target = self.root / "micropython"
+        with self.assertRaises(InterruptedError):
+            tools._unpack_release(target, archive, release, cancelled=lambda: True, progress=Mock())
+        self.assertFalse((target / tools._RELEASE_MARK).exists(), "An interrupted unpack is never marked finished.")
+        tools._unpack_release(target, archive, release, cancelled=None, progress=Mock())
+        self.assertEqual(files(target), [tools._RELEASE_MARK, "lib/micropython-lib/README.md",
+                                         "lib/tinyusb/AGENTS.md", "ports/esp32/CMakeLists.txt"])
+        self.assertTrue(any(path == "lib/stm32lib" for path in tools._MP_RELEASE.skip))
+        self.assertNotIn("lib/micropython-lib", tools._MP_RELEASE.skip)
+        self.assertNotIn("lib/berkeley-db-1.xx", tools._MP_RELEASE.skip)
+
+    def test_setup_downloads_only_the_releases_it_does_not_already_hold(self):
+        class Unpacked(Exception):
+            pass
+
+        def prepare():
+            downloads, unpacked = [], []
+            with patch.object(tools, "private_python", return_value=Path(sys.executable)), \
+                    patch.object(tools, "_prepare_git"), \
+                    patch.object(tools, "run_tool", return_value=["3.14.0"]), \
+                    patch.object(tools, "_download", side_effect=lambda release, folder, **_: (
+                        downloads.append(release.name), folder / release.name)[1]), \
+                    patch.object(tools, "_unpack_release", side_effect=lambda path, *_args, **_kw: unpacked.append(path.name)), \
+                    patch.object(tools, "_idf_build_tools", side_effect=Unpacked):
+                with self.assertRaises(Unpacked):
+                    tools._prepare_idf(self.root, Mock(), None)
+            return downloads, unpacked
+
+        both = [tools._IDF_RELEASE.name, tools._MP_RELEASE.name]
+        self.assertEqual(prepare(), (both, ["esp-idf", "micropython"]))
+        for name, release in (("esp-idf", tools._IDF_RELEASE), ("micropython", tools._MP_RELEASE)):
+            tools._write_record(self.root / name / tools._RELEASE_MARK, {"sha256": release.sha256})
+        self.assertEqual(prepare(), ([], []))
+        # A store set up from Git clones keeps its ESP-IDF; an older MicroPython is replaced.
+        (self.root / "esp-idf" / tools._RELEASE_MARK).unlink()
+        (self.root / "esp-idf/.git").mkdir()
+        (self.root / "build-tools.json").write_text("{}", encoding="utf-8")
+        tools._write_record(self.root / "micropython" / tools._RELEASE_MARK, {"sha256": "0" * 64})
+        self.assertEqual(prepare(), ([tools._MP_RELEASE.name], ["micropython"]))
+
+    def test_a_firmware_build_configured_elsewhere_starts_again(self):
+        build = self.root / "builds/ESP32_GENERIC/firmware"
+        build.mkdir(parents=True)
+        self.assertFalse(tools._stale_build(build))
+        cache = build / "CMakeCache.txt"
+        cache.write_text(f"CMAKE_CACHEFILE_DIR:INTERNAL={build.as_posix()}\n", encoding="utf-8")
+        self.assertFalse(tools._stale_build(build))
+        link = self.root / "link"
+        link.symlink_to(self.root, target_is_directory=True)
+        cache.write_text(f"CMAKE_CACHEFILE_DIR:INTERNAL={(link / 'builds/ESP32_GENERIC/firmware').as_posix()}\n",
+                         encoding="utf-8")
+        self.assertFalse(tools._stale_build(build), "Another spelling of the same folder is the same build.")
+        cache.write_text("CMAKE_CACHEFILE_DIR:INTERNAL=/gone/builds/ESP32_GENERIC/firmware\n", encoding="utf-8")
+        self.assertTrue(tools._stale_build(build))
 
     def test_private_git_is_only_prepared_when_missing(self):
         with patch.object(sys, "platform", "win32"), patch.object(tools, "_git_path", return_value=None), \
@@ -764,16 +857,30 @@ class SketchChecks(unittest.TestCase):
             self.assertEqual(tools._idf_execution_paths(root, base), (short_root, short_base))
         alias.assert_not_called()
 
-    def test_cloud_synced_windows_store_moves_to_the_drive_tool_folder(self):
-        from src.modules import file_access
+    def test_windows_store_stays_in_src_and_takes_back_a_relocated_store(self):
+        from src.modules import file_access, windows_tool_paths as paths
         with patch.object(sys, "platform", "win32"), \
-                patch.object(file_access, "is_sync_managed_path", return_value=True) as synced:
-            store = tools.tool_store()
-        synced.assert_called_once_with(ROOT / "src" / "micropython")
-        self.assertEqual(store.parents[2], Path(ROOT.anchor) / ".mcuflasher-app")
-        self.assertRegex(store.parents[1].name, r"^idf-[0-9a-f]{12}$")
+                patch.object(file_access, "is_sync_managed_path", return_value=True):
+            self.assertEqual(tools.tool_store().parents[1], ROOT / "src" / "micropython")
+        store = self.root / "src/micropython"
+        old = self.root / "drive/.mcuflasher-app/idf-0123456789ab"
+        (old / "win32-amd64/v5.5.2/tools").mkdir(parents=True)
+        (old / "win32-amd64/v5.4.0").mkdir()
+        (old / "win32-amd64/v5.4.0/ready.json").write_text("{}", encoding="utf-8")
+        (store / "win32-amd64/v5.5.2/esp-idf").mkdir(parents=True)
+        (store / "win32-amd64/v5.4.0").mkdir()
+        (store / "win32-amd64/v5.4.0/ready.json").write_text('{"kept": 1}', encoding="utf-8")
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(tools, "tool_store", return_value=store / "win32-amd64/v5.5.2"), \
+                patch.object(paths, "drive_tool_folder", return_value=old) as folder:
+            tools.reclaim_relocated_store()
+        folder.assert_called_once_with(store.resolve(), "idf")
+        self.assertTrue((store / "win32-amd64/v5.5.2/tools").is_dir())
+        self.assertFalse((store / "win32-amd64/v5.5.2/esp-idf").exists(), "An unfinished in-app copy yields.")
+        self.assertEqual(json.loads((store / "win32-amd64/v5.4.0/ready.json").read_bytes()), {"kept": 1})
+        self.assertFalse(old.exists())
 
-    def test_relocated_store_aliases_only_the_private_python(self):
+    def test_a_long_windows_store_runs_through_its_own_short_link(self):
         from pathlib import PureWindowsPath
         from src.modules import windows_tool_paths as paths
 
@@ -781,24 +888,20 @@ class SketchChecks(unittest.TestCase):
             def resolve(self, strict=False):
                 return self
 
-        root = Resolved(r"C:\.mcuflasher-app\idf-0123456789ab\win32-amd64\v5.5.2")
-        base = Resolved(r"C:\Users\Owner\OneDrive - Contoso\MCU Flasher\src\_python\python.exe")
-        alias = Resolved(r"C:\.mcuflasher-app\mpy-0123456789ab")
+        # A reported store: 75 characters put the deepest toolchain file at 264, past Windows' 259.
+        root = Resolved(r"C:\Users\Owner\Documents\MCU_Flasher-v11\src\micropython\win32-amd64\v5.5.2")
+        base = Resolved(r"C:\Users\Owner\Documents\MCU_Flasher-v11\src\_python\python.exe")
+        link = Resolved(r"C:\.mcuflasher-app\esp-0123456789ab")
+        self.assertEqual(len(str(root)), 75)
         with patch.object(sys, "platform", "win32"), \
                 patch.object(paths, "windows_short_path", side_effect=lambda path: path), \
-                patch.object(paths, "esp_idf_installation_alias", return_value=alias) as make_alias:
-            self.assertEqual(tools._idf_execution_paths(root, base), (root, alias / "src/_python/python.exe"))
-        make_alias.assert_called_once_with(base.parents[2])
-
-    def test_a_drive_store_in_use_is_kept_without_onedrive_variables(self):
-        from src.modules import file_access, windows_tool_paths as paths
-        existing = Path(tempfile.mkdtemp(dir=ROOT / "temp"))
-        self.addCleanup(shutil.rmtree, existing, True)
-        for folder, expected in ((existing, existing), (existing / "absent", ROOT / "src" / "micropython")):
-            with patch.object(sys, "platform", "win32"), \
-                    patch.object(file_access, "is_sync_managed_path", return_value=False), \
-                    patch.object(paths, "drive_tool_folder", return_value=folder):
-                self.assertEqual(tools.tool_store().parents[1], expected)
+                patch.object(paths, "esp_idf_installation_alias", return_value=link) as make_link:
+            self.assertEqual(tools._idf_execution_paths(root, base), (link, base))
+            make_link.assert_called_once_with(root, "esp")
+            within = Resolved(r"C:\Users\Owner\MCU_Flasher-v11\src\micropython\win32-amd64\v5.5.2")
+            make_link.reset_mock()
+            self.assertEqual(tools._idf_execution_paths(within, base), (within, base))
+            make_link.assert_not_called()
 
     def test_short_lite_python_outside_the_app_needs_no_alias(self):
         from pathlib import PureWindowsPath

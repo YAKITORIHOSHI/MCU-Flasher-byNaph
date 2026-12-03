@@ -16,6 +16,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.modules import ubuntu_release as release
+from src.modules import platform_runtime
+# These checks run on the real account: its data never moves into this checkout.
+platform_runtime.reclaim_outside_data = lambda report=None: None
 from direct.ubuntu import launch, setup, preflight, install_desktop, system_setup, arduino_cli, opencode_setup
 from cleaner.ubuntu import maintenance
 from src.modules import offline_bootstrap, private_python_guard

@@ -26,12 +26,8 @@ def _user_state_dir() -> Path:
     override = os.environ.get("MCU_FLASHER_STATE_DIR", "").strip()
     if override:
         return Path(os.path.expandvars(os.path.expanduser(override)))
-    base = (
-        os.environ.get("LOCALAPPDATA", "").strip()
-        or os.environ.get("APPDATA", "").strip()
-        or str(Path.home() / "AppData" / "Local")
-    )
-    return Path(base) / "MCUFlasherByNaph"
+    from src.modules.platform_runtime import app_state_dir
+    return app_state_dir()
 
 
 _USER_STATE_DIR = _user_state_dir()

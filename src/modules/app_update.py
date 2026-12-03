@@ -127,6 +127,7 @@ _PROTECTED_DYNAMIC_FILES = frozenset((
 _PROTECTED_PREFIXES = frozenset((
     "src/_python",
     "src/env",
+    "src/.user-data",
 ))
 
 
@@ -322,11 +323,8 @@ def _user_state_base(*, environ: dict[str, str] | None = None) -> Path:
     override = str(env.get("MCU_FLASHER_STATE_DIR", "")).strip()
     if override:
         return Path(os.path.expandvars(os.path.expanduser(override)))
-    if os.name == "nt":
-        base = str(env.get("LOCALAPPDATA") or env.get("APPDATA") or "").strip()
-        return Path(base) / "MCUFlasherByNaph" if base else Path.home() / "AppData" / "Local" / "MCUFlasherByNaph"
-    base = str(env.get("XDG_STATE_HOME", "")).strip()
-    return (Path(base) if base else Path.home() / ".local" / "state") / "mcu-flasher"
+    from src.modules.platform_runtime import app_home
+    return app_home() / "state"
 
 
 def _installation_key(root: Path) -> str:

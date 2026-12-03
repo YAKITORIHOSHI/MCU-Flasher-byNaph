@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from isolation import child_setup, environment, protect_original, state_directory
+from isolation import adopt_legacy_state, child_setup, environment, protect_original, state_directory
 from preparation import main_core_directory
 from search import BoardSearch, rank_libraries
 from resources import Inventory, main_download_directory
@@ -387,8 +387,10 @@ class Worker:
         self.closing = False
         self.cancel = threading.Event()
         self.last_ports = []
+        # The settings lock is shared with the main app for port claims.
         self.protected = protect_original(ORIGINAL, writable=tuple(
-            path for path in (self.main_core, self.package_events, _shared_micropython_store()) if path is not None))
+            path for path in (self.main_core, self.package_events, _shared_micropython_store(),
+                              ORIGINAL / "src" / "gui_config.json.lock") if path is not None))
         if main_download is not None:
             self.protected.append(Path(main_download).resolve())
         from main.web_bridge import MCUWebBackendAPI, SUPPORTED_BOARDS
@@ -674,6 +676,10 @@ class Worker:
                            "compile_board": program_target(target), "upload_board": bool(serial_chip(target)), "firmware_board": firmware_board(target)}
         self.output.send("state", {
             "busy": self.busy(), "board": self.api.current_board,
+            # A board restored from this window or the sketch's settings sends no "target"
+            # event; without its framework the window kept Compile and Upload disabled.
+            "platform": target.get("platform", ""),
+            "framework": target.get("framework", "arduino") if target else "",
             "port": self.api.current_port, "baud": self.api.current_baud,
             "upload_speed": upload_speed_value(self.api.upload_speed),
             "fixed_upload_speed": fixed_speed,
@@ -1445,7 +1451,7 @@ def start_session(state):
 
 def main():
     host_check()
-    main_core = main_core_directory(ORIGINAL, os.environ)
+    main_core = main_core_directory(ORIGINAL)
     main_download = main_download_directory(ORIGINAL)
     os.environ["MCU_LITE_MAIN_CORE"] = str(main_core)
     os.environ["MCU_LITE_MAIN_DOWNLOAD"] = str(main_download)
@@ -1458,6 +1464,7 @@ def main():
     os.environ["MCU_LITE_MICROPYTHON_PYTHON"] = str(main_python if main_python.is_file() else Path(sys.executable).absolute())
     os.environ["MCU_LITE_MICROPYTHON_STORE"] = str(_shared_micropython_store().absolute())
     state = state_directory()
+    adopt_legacy_state(state)
     state.mkdir(parents=True, exist_ok=True)
     for folder in ("tmp", "data", "cache", "config", "windows-local", "windows-roaming"):
         (state / folder).mkdir(exist_ok=True)
@@ -1475,7 +1482,7 @@ def main():
     application = QCoreApplication.instance() or QCoreApplication([])
     from main.core import config
     # Ports are shared with the main app: read its live instances as well.
-    config._peer_instance_registries = lambda: ((Path.home() / ".mcu_gui_config.json", ORIGINAL / "src" / "gui_config.json"),)
+    config._peer_instance_registries = lambda: ((ORIGINAL / "src" / "gui_config.json",),)
     config._OWN_PRODUCT_WINDOW, config._PEER_PRODUCT_WINDOW = "another Lite window", "the MCU Flasher app"
     worker = Worker(state, output, main_core=main_core, main_download=main_download, session=session)
     if not worker.consolidate_packages():

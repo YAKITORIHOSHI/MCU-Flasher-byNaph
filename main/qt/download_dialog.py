@@ -33,6 +33,21 @@ def _find_python_executable() -> Path:
     return get_private_python_exe(prefer_pythonw=True)
 
 
+def resources_window_open() -> bool:
+    """This checkout's Resources window is on screen; it hides instead of closing."""
+    try:
+        pid = int((ROOT / "index_json/.dm_visible").read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return False
+    import psutil
+    try:
+        # A crashed window leaves its marker; only the live Resources process counts.
+        expected = os.path.normcase(str(ROOT / "src/modules/arduino_lib_req.py"))
+        return expected in {os.path.normcase(arg) for arg in psutil.Process(pid).cmdline()}
+    except psutil.Error:
+        return False
+
+
 def stop_windows_download_manager():
     """Close the shared helper when its last workspace has accepted closing."""
     from main.platforms.windows_download_manager import manager_window

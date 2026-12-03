@@ -167,7 +167,7 @@ class GhostSketchController(QObject):
             return
         parent = QApplication.activeModalWidget() or self.workspace
         warning = self._session_warning()
-        if not self.needs_recovery and self._unchanged():
+        if not self.needs_recovery and self.unchanged():
             # Nothing to keep, so no save question. Sessions end as for any sketch: unasked on
             # close, confirmed on a project switch.
             callback(closing or not warning or confirm_session_end(
@@ -190,7 +190,7 @@ class GhostSketchController(QObject):
         else:
             callback(choice == QMessageBox.StandardButton.Discard)
 
-    def _unchanged(self) -> bool:
+    def unchanged(self) -> bool:
         backend = self.workspace._backend
         from main.core.ghost_sketch import ghost_project_unchanged
         if not ghost_project_unchanged(getattr(backend, "sketch_dir_path", None)):

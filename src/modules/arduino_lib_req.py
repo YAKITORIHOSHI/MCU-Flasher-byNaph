@@ -318,9 +318,7 @@ else:
     SETTINGS_FILE = _root_settings
 
 # Default download location
-DEFAULT_DOWNLOAD_DIR = os.path.join(
-    os.path.expanduser("~"), "Documents", "_MCUFlasherByNaph_src"
-)
+DEFAULT_DOWNLOAD_DIR = os.path.join(SCRIPT_DIR, "src", ".user-data", "downloads")  # platform_runtime.default_download_dir
 
 
 def _resolve_lib_req_theme() -> str:
@@ -331,10 +329,7 @@ def _resolve_lib_req_theme() -> str:
         return get_theme_mode()
     except ImportError:
         pass
-    for cfg in (
-        os.path.join(os.path.expanduser("~"), ".mcu_gui_config.json"),
-        os.path.join(SCRIPT_DIR, "src", "gui_config.json")
-    ):
+    for cfg in (os.path.join(SCRIPT_DIR, "src", "gui_config.json"),):
         try:
             if os.path.exists(cfg):
                 with open(cfg, "r", encoding="utf-8") as f:

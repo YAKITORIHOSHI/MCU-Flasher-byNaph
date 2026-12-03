@@ -30,19 +30,49 @@ IDF_VERSION = "v5.5.2"
 MPY_CROSS = "mpy-cross==1.29.0.post2"
 PROGRAM_TOOLS = (MPY_CROSS, f"mpremote=={MICROPYTHON_VERSION}", "pyserial==3.5", "platformdirs==4.9.4")
 CHIPS = ("esp32", "esp32s3")
-_IDF_SOURCE = ("https://github.com/espressif/esp-idf.git", IDF_VERSION, "30aaf64524299d3bde422ca9a2848090d1bc5d0f")
-_MP_SOURCE = ("https://github.com/micropython/micropython.git", f"v{MICROPYTHON_VERSION}", "0fd6c573ea815774668bbb16b8e197c8822368b2")
-_OTHER_CHIP_SUBMODULES = {
-    f"components/bt/controller/lib_{chip}/{chip}-bt-lib"
-    for chip in ("esp32c2", "esp32c5", "esp32c6", "esp32h2")
-}
 _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
-_SETUP_RECEIPT = {"schema": 2, "idf": _IDF_SOURCE[2], "micropython": _MP_SOURCE[2], "chips": list(CHIPS)}
+# The release commits: stores set up from Git clones of these tags stay ready.
+_SETUP_RECEIPT = {"schema": 2, "idf": "30aaf64524299d3bde422ca9a2848090d1bc5d0f",
+                  "micropython": "0fd6c573ea815774668bbb16b8e197c8822368b2", "chips": list(CHIPS)}
 _SETUP_FINISHED = "ESP-IDF setup finished."
+
+
+@dataclass(frozen=True)
+class _Release:
+    """An official release archive that holds every submodule: (file, size, SHA-256, URLs)."""
+
+    name: str
+    size: int
+    sha256: str
+    urls: tuple[str, ...]
+    skip: tuple[str, ...] = ()  # Paths below the release folder that the store leaves out.
+
+
+# Downloaded once into the store's dist/ and kept there, so setup never downloads them again.
+_IDF_RELEASE = _Release(
+    f"esp-idf-{IDF_VERSION}.zip", 1_504_904_751,
+    "2c7b0f38185a74eac04f1a7c7e09786cac5e271f76ffc4e672c2e5735e626e1d",
+    (f"https://github.com/espressif/esp-idf/releases/download/{IDF_VERSION}/esp-idf-{IDF_VERSION}.zip",
+     f"https://dl.espressif.com/github_assets/espressif/esp-idf/releases/download/{IDF_VERSION}/esp-idf-{IDF_VERSION}.zip"))
+_MP_RELEASE = _Release(
+    f"micropython-{MICROPYTHON_VERSION}.tar.xz", 160_918_600,
+    "d925a7c664e79a2bdf3dfcb285ba5e2237041cc35a0bd4ee573b6c5711efeca0",
+    (f"https://github.com/micropython/micropython/releases/download/v{MICROPYTHON_VERSION}/"
+     f"micropython-{MICROPYTHON_VERSION}.tar.xz",),
+    # Other ports' submodules (1.4 GB): the ESP32 configurations initialize only
+    # lib/berkeley-db-1.xx and lib/micropython-lib.
+    tuple(f"lib/{name}" for name in (
+        "alif_ensemble-cmsis-dfp", "alif-security-toolkit", "arduino-lib", "asf4", "axtls", "btstack",
+        "CMSIS_5", "CMSIS_6", "cyw43-driver", "fsp", "libffi", "libhydrogen", "libmetal", "lwip", "mbedtls",
+        "mynewt-nimble", "nrfx", "nxp_driver", "open-amp", "pico-sdk", "protobuf-c", "psoc-edge",
+        "stm32lib", "tinyusb", "wiznet5k")))
+_RELEASE_MARK = ".mcu-flasher-release.json"
 # A download runs while it moves: a slow link must finish, a silent one must not hang setup.
-# A fixed limit stopped slow links mid-clone, and every retry started the clone over.
 _DOWNLOAD_LIMIT = 6 * 3600
 _DOWNLOAD_STALL = 600
+# Windows stops at 259 characters, and the deepest toolchain file (RISC-V, for the S3's ULP)
+# is 182 below <store>\tools\: tools run through a store spelling of at most 70.
+_IDF_ROOT_LIMIT = 70
 
 # Keep Espressif's versions and hashes. This app uses neither GDB nor JTAG/DFU
 # to build or flash these boards. S3 may still need the RISC-V ULP toolchain.
@@ -52,9 +82,9 @@ _BUILD_TOOLS = {
 }
 _MINGIT_RELEASE = "2.56.1"
 _MINGIT = {
-    "amd64": ("64-bit", "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd"),
-    "arm64": ("arm64", "96571e442e90523a90e5fd8661b4c4e43bc192910f3c6db938816e6955b4cc8c"),
-    "x86": ("32-bit", "e9b2c628c6d3bfc86405568d05979c605ee994172eb232cc4cbc4daf54425829"),
+    "amd64": ("64-bit", 39_849_768, "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd"),
+    "arm64": ("arm64", 37_983_254, "96571e442e90523a90e5fd8661b4c4e43bc192910f3c6db938816e6955b4cc8c"),
+    "x86": ("32-bit", 40_932_149, "e9b2c628c6d3bfc86405568d05979c605ee994172eb232cc4cbc4daf54425829"),
 }
 
 
@@ -206,12 +236,6 @@ class SetupStatus:
     overall: float
 
 
-_GIT_PHASES = (("Receiving objects", 0.0, 0.85), ("Resolving deltas", 0.85, 0.05),
-               ("Updating files", 0.90, 0.10))
-_GIT_PROGRESS = re.compile(r"^(?:remote: )?(Receiving objects|Resolving deltas|Updating files|"
-                           r"Counting objects|Compressing objects|Enumerating objects):\s+(\d{1,3})%")
-_SUBMODULE_REGISTERED = re.compile(r"^Submodule '.+' \(.+\) registered for path '.+'$")
-_SUBMODULE_DONE = re.compile(r"^Submodule path '.+': checked out '[0-9a-f]{7,64}'$")
 _TOOL_LIST = re.compile(r"^Installing tools: (.+)$")
 _TOOL_START = re.compile(r"^(Installing|Skipping) [\w.+-]+@\S+")
 _PIP_COLLECTING = re.compile(r"^Collecting \S")
@@ -221,16 +245,17 @@ class SetupProgress:
     """Turn ESP-IDF setup output into one replace-in-place progress line.
 
     Setup output stays complete in setup.log and Technical details; only the
-    live line summarizes it. Bare download percentages and Git counters are
-    progress, so they update the line instead of being repeated as log text.
+    live line summarizes it. Bare download percentages are progress, so they
+    update the line instead of being repeated as log text.
     """
 
     STAGES = {
         "git": ("Downloading", "private Git", 2),
-        "esp-idf": ("Downloading", "ESP-IDF source", 8),
-        "micropython": ("Downloading", "MicroPython source", 4),
-        "submodules": ("Downloading", "ESP-IDF components", 16),
-        "tools": ("Installing", "ESP32 and ESP32-S3 toolchains", 40),
+        "esp-idf": ("Downloading", "ESP-IDF", 24),
+        "esp-idf-unpack": ("Unpacking", "ESP-IDF", 4),
+        "micropython": ("Downloading", "MicroPython", 3),
+        "micropython-unpack": ("Unpacking", "MicroPython", 2),
+        "tools": ("Installing", "ESP32 and ESP32-S3 toolchains", 35),
         "python": ("Preparing", "ESP-IDF Python environment", 20),
         "configure": ("Preparing", "firmware configurations", 10),
     }
@@ -244,7 +269,6 @@ class SetupProgress:
         self._fraction = 0.0
         self._shown = None
         self._last_emit = float("-inf")
-        self._submodules = [0, 0, 1]  # registered, checked out, expected
         self._tools = [0, 0, None, 0.0]  # listed, finished, active tool, its fraction
         self._collected = 0
 
@@ -252,12 +276,10 @@ class SetupProgress:
     def stage(self):
         return self._stage
 
-    def begin(self, key, *, expected=None):
+    def begin(self, key):
         if self._stage is not None and self._stage != key:
             self._done.add(self._stage)
         self._stage, self._fraction = key, 0.0
-        if key == "submodules":
-            self._submodules = [0, 0, max(1, int(expected or 1))]
         self._publish(force=True)
 
     def skip(self, key):
@@ -286,24 +308,6 @@ class SetupProgress:
         if stage is None:
             return False
         text = line.strip()
-        if stage in ("git", "esp-idf", "micropython", "submodules"):
-            match = _GIT_PROGRESS.match(text)
-            if match:
-                if stage != "submodules":
-                    for name, start, span in _GIT_PHASES:
-                        if match.group(1) == name:
-                            self._advance(start + span * int(match.group(2)) / 100)
-                # Git ends every counter with ", done."; that line remains in the log.
-                return not text.endswith("done.")
-            if stage == "submodules":
-                registered, finished, expected = self._submodules
-                if _SUBMODULE_REGISTERED.match(text):
-                    registered += 1
-                elif _SUBMODULE_DONE.match(text):
-                    finished += 1
-                self._submodules = [registered, finished, expected]
-                self._advance(finished / max(registered, expected, finished, 1))
-            return False
         if stage == "tools":
             listed, finished, active, part = self._tools
             if text.endswith("%") and text[:-1].isdigit():
@@ -626,16 +630,28 @@ def tool_store() -> Path:
     src = Path(__file__).resolve().parents[2] / "src"
     name = "micropython" if sys.platform == "win32" else ".micropython"
     store = _lite_engine_path("MCU_LITE_MICROPYTHON_STORE") or src / name
-    if sys.platform == "win32":
-        from src.modules.file_access import is_sync_managed_path
-        from src.modules.windows_tool_paths import drive_tool_folder
-        unsynced = drive_tool_folder(store.resolve(), "idf")
-        # OneDrive locks and uploads ESP-IDF's files mid-setup; keep them unsynced on the same drive.
-        # Once there, every process uses it, even one started without OneDrive's variables.
-        # shortcut: a partial store older versions left in the app folder is not deleted; clean it if users ask.
-        if is_sync_managed_path(store) or unsynced.is_dir():
-            store = unsynced
     return store / f"{sys.platform}-{platform.machine().lower()}" / IDF_VERSION
+
+
+def reclaim_relocated_store() -> None:
+    """Move the store older releases kept outside the app (<drive>:\\.mcuflasher-app\\idf-<hash>) into src."""
+    if sys.platform != "win32":
+        return
+    from src.modules.windows_tool_paths import drive_tool_folder
+
+    store = tool_store().parents[1]
+    old = drive_tool_folder(store.resolve(), "idf")
+    if not old.is_dir() or _is_junction(old):
+        return
+    for host in [item for item in old.iterdir() if item.is_dir()]:
+        for version in [item for item in host.iterdir() if item.is_dir()]:
+            target = store / host.name / version.name
+            if not (target / "ready.json").is_file():
+                # The relocated copy was the one in use; an unfinished in-app copy yields to it.
+                _remove_tree(target)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.rename(version, target)  # The same drive: a rename, never a copy.
+    _remove_tree(old)
 
 
 def _idf_execution_paths(root: Path, base: Path) -> tuple[Path, Path]:
@@ -644,22 +660,23 @@ def _idf_execution_paths(root: Path, base: Path) -> tuple[Path, Path]:
         return root, base
     from src.modules.windows_tool_paths import esp_idf_installation_alias, esp_idf_path_ok, windows_short_path
 
-    def spelling(path, probe, depth):
-        if esp_idf_path_ok(probe(path)):
-            return path
-        if esp_idf_path_ok(probe(short := windows_short_path(path))):
-            return short
-        application = path.parents[depth].resolve(strict=True)
-        live = esp_idf_installation_alias(application) / path.resolve(strict=True).relative_to(application)
-        if esp_idf_path_ok(probe(live)):
+    def spelling(path, limit, link):
+        for candidate in (path, windows_short_path(path)):
+            if esp_idf_path_ok(candidate, limit):
+                return candidate
+        if esp_idf_path_ok(live := link(), limit):
             return live
         raise ValueError("The short spelling is incompatible with ESP-IDF.")
 
+    def application_python():
+        # <app>/src/_python/python.exe through a short link to <app>.
+        application = base.parents[2].resolve(strict=True)
+        return esp_idf_installation_alias(application) / base.resolve(strict=True).relative_to(application)
+
     try:
-        # <app>/src/micropython/<host>/<version> and <app>/src/_python/python.exe. A store
-        # OneDrive moved out is already short, so only an in-app store can need the alias.
-        return (spelling(root, lambda path: path / "esp-idf", 3),
-                spelling(base, lambda path: path, 2))
+        # The store's files stay in src; only a link to it, holding no files, sits at the drive root.
+        return (spelling(root, _IDF_ROOT_LIMIT, lambda: esp_idf_installation_alias(root.resolve(strict=True), "esp")),
+                spelling(base, 90, application_python))
     except (OSError, ValueError, IndexError, subprocess.SubprocessError) as error:
         raise RuntimeError("ESP-IDF needs a short Windows path without spaces or parentheses. "
                            "Use a folder such as D:\\MCUFlasher and retry.") from error
@@ -728,8 +745,6 @@ def _idf_lock(root: Path):
     from main.core.file_utils import hide_generated_directory
 
     hide_generated_directory(root.parent.parent)
-    if root.parents[2].name == ".mcuflasher-app":
-        hide_generated_directory(root.parents[2])
     with (root / "activity.lock").open("a+b") as stream:
         try:
             if os.name == "nt":
@@ -755,7 +770,10 @@ def _idf_environment(root: Path) -> dict[str, str]:
                IDF_PATH=str(root / "esp-idf"), IDF_TOOLS_PATH=str(root),
                IDF_PYTHON_ENV_PATH=str(root / "python"), GIT_TERMINAL_PROMPT="0",
                GIT_HTTP_LOW_SPEED_LIMIT="1", GIT_HTTP_LOW_SPEED_TIME="90",
-               GIT_OPTIONAL_LOCKS="0", IDF_SKIP_CHECK_SUBMODULES="1", PYTHONUNBUFFERED="1")
+               GIT_OPTIONAL_LOCKS="0", IDF_SKIP_CHECK_SUBMODULES="1", PYTHONUNBUFFERED="1",
+               # Unpacked releases have no .git: Git must not describe an enclosing checkout
+               # as MicroPython's version.
+               GIT_CEILING_DIRECTORIES=str(root))
     from src.modules.windows_tool_paths import git_child_config
     git_child_config(env, ("credential.helper", ""))
     if sys.platform == "win32":
@@ -780,7 +798,7 @@ def _prepare_git(root, env, report, cancelled, progress=None):
     git = _git_path(root)
     if git is None:
         if sys.platform != "win32":
-            raise RuntimeError("Git is required to download MicroPython and ESP-IDF. Install Git, then retry.")
+            raise RuntimeError("Git is required to download ESP-IDF's components. Install Git, then retry.")
         if progress is not None:
             progress.begin("git")
         git = str(_install_mingit(root, report, cancelled, progress))
@@ -792,44 +810,18 @@ def _prepare_git(root, env, report, cancelled, progress=None):
 
 def _install_mingit(root, report, cancelled, progress=None):
     """Publish an official, checksum-pinned Windows Git under the SDK lock."""
-    from urllib.request import Request, urlopen
     from src.modules.windows_components import _unpack
 
     machine = platform.machine().lower()
     entry = _MINGIT.get({"x86_64": "amd64", "aarch64": "arm64", "i386": "x86"}.get(machine, machine))
     if entry is None:
         raise RuntimeError(f"Git is unavailable and this Windows architecture has no bundled MinGit selection ({machine}).")
-    arch, expected = entry
+    arch, size, digest = entry
     filename = f"MinGit-{_MINGIT_RELEASE}-{arch}.zip"
-    url = f"https://github.com/git-for-windows/git/releases/download/v{_MINGIT_RELEASE}.windows.1/{filename}"
-    report(f"Downloading private Git for ESP-IDF ({filename})…")
-    deadline = time.monotonic() + 240
-    digest = hashlib.sha256()
-    received = 0
+    release = _Release(filename, size, digest, (
+        f"https://github.com/git-for-windows/git/releases/download/v{_MINGIT_RELEASE}.windows.1/{filename}",))
+    archive = _download(release, root / "dist", report=report, cancelled=cancelled, progress=progress)
     with tempfile.TemporaryDirectory(prefix=".mingit-", dir=root) as staging:
-        archive = Path(staging) / filename
-        with urlopen(Request(url, headers={"User-Agent": "MCU-Flasher"}), timeout=25) as response, archive.open("wb") as output:
-            try:
-                size = int(response.headers.get("Content-Length") or 0)
-            except ValueError:
-                size = 0
-            while True:
-                if cancelled and cancelled():
-                    raise InterruptedError("MicroPython operation cancelled.")
-                if time.monotonic() > deadline:
-                    raise TimeoutError("The private Git download exceeded its time limit.")
-                chunk = response.read(256 * 1024)
-                if not chunk:
-                    break
-                received += len(chunk)
-                if received > 64 * 1024**2:
-                    raise ValueError("The private Git download is larger than expected.")
-                digest.update(chunk)
-                output.write(chunk)
-                if progress is not None and size > 0:
-                    progress.fraction(0.9 * min(1.0, received / size))
-        if digest.hexdigest() != expected:
-            raise ValueError("The private Git archive did not match the pinned publisher checksum.")
         content = Path(staging) / "git"
         _unpack(archive, content)
         with (content / "cmd/git.exe").open("rb") as binary:
@@ -837,6 +829,128 @@ def _install_mingit(root, report, cancelled, progress=None):
                 raise ValueError("The private Git archive has no Windows Git executable.")
         _rename_into_place(content, root / "mingit", cancelled=cancelled)
     return root / "mingit/cmd/git.exe"
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _download(release: _Release, folder: Path, *, report, cancelled, progress=None) -> Path:
+    """Fetch a pinned archive once into ``folder``; an interrupted transfer resumes where it stopped."""
+    from http.client import HTTPException
+    from urllib.request import Request, urlopen
+
+    target = folder / release.name
+    if target.is_file() and target.stat().st_size == release.size and _file_sha256(target) == release.sha256:
+        report(f"Using the downloaded {release.name}.")
+        return target
+    folder.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.name + ".part")
+    sources, stalls = list(release.urls), 0
+    kept, total = (partial.stat().st_size if partial.is_file() else 0) / 1024**2, release.size / 1024**2
+    report(f"Resuming {release.name} at {kept:,.0f} of {total:,.0f} MB…" if 0 < kept < total
+           else f"Downloading {release.name} ({total:,.0f} MB)…")
+    deadline = time.monotonic() + _DOWNLOAD_LIMIT
+    while (done := partial.stat().st_size if partial.is_file() else 0) != release.size:
+        if cancelled and cancelled():
+            raise InterruptedError("MicroPython operation cancelled.")
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"{release.name} did not finish downloading in {_DOWNLOAD_LIMIT // 3600} hours. "
+                               "Retry setup to resume it.")
+        before = done
+        headers = {"User-Agent": "MCU-Flasher", "Accept-Encoding": "identity"}
+        if 0 < done < release.size:
+            headers["Range"] = f"bytes={done}-"
+        error = None
+        try:
+            with urlopen(Request(sources[0], headers=headers), timeout=60) as response:
+                if "Range" in headers and response.status == 206:
+                    if not response.headers.get("Content-Range", "").startswith(f"bytes {done}-"):
+                        raise OSError("the server resumed at another position")
+                    mode = "ab"
+                else:
+                    # A full reply restarts the file; anything else (a portal's page) must not replace it.
+                    length = response.headers.get("Content-Length")
+                    if length is not None and length.strip() != str(release.size):
+                        raise OSError(f"the server sent {length} bytes instead of the release")
+                    mode, done = "wb", 0
+                with partial.open(mode) as output:
+                    received = done
+                    while block := response.read(1 << 20):
+                        if cancelled and cancelled():
+                            raise InterruptedError("MicroPython operation cancelled.")
+                        received += len(block)
+                        if received > release.size:
+                            raise RuntimeError(f"{release.name} is larger than its release. Retry setup.")
+                        output.write(block)
+                        if progress is not None:
+                            progress.fraction(received / release.size)
+        except InterruptedError:
+            raise
+        except (OSError, HTTPException) as caught:
+            error = caught
+        # A moving transfer may drop many times; one that stops advancing moves to the next source.
+        after = partial.stat().st_size if partial.is_file() else 0
+        if error is None and after != release.size:
+            error = OSError("the transfer ended early")
+        stalls = 0 if after > before else stalls + 1
+        if stalls >= 3:
+            sources.pop(0)
+            stalls = 0
+            if not sources:
+                raise RuntimeError(f"{release.name} could not be downloaded: {error or 'the transfer stopped'}. "
+                                   "Retry setup to resume it.")
+        if error is not None:
+            report(f"{release.name}: {error}. Resuming…")
+            time.sleep(2)
+    if _file_sha256(partial) != release.sha256:
+        partial.unlink()
+        raise RuntimeError(f"{release.name} did not match its published SHA-256. Retry setup to download it again.")
+    os.replace(partial, target)
+    return target
+
+
+def _unpack_release(destination: Path, archive: Path, release: _Release, *, cancelled, progress) -> None:
+    """Unpack a release's top folder as ``destination`` without Git history; the mark comes last."""
+    def check():
+        if cancelled and cancelled():
+            raise InterruptedError("MicroPython operation cancelled.")
+
+    def wanted(name):
+        return bool(name) and ".git" not in name.split("/") and not any(
+            name == path or name.startswith(path + "/") for path in release.skip)
+
+    _remove_tree(destination)
+    destination.mkdir()
+    if archive.name.endswith(".zip"):
+        import zipfile
+        with zipfile.ZipFile(archive) as bundle:
+            members = bundle.infolist()
+            for index, member in enumerate(members, 1):
+                check()
+                member.filename = member.filename.partition("/")[2]
+                if wanted(member.filename):
+                    bundle.extract(member, destination)
+                progress(index / len(members))
+    else:
+        import tarfile
+        with archive.open("rb") as raw, tarfile.open(fileobj=raw, mode="r:xz") as bundle:
+            def members():
+                for member in bundle:
+                    check()
+                    member.name = member.name.partition("/")[2]
+                    # shortcut: links are skipped (1.29.0 has one, an agent note in lib/tinyusb); Windows
+                    # refuses them without privileges and tarfile's fallback rereads the whole archive.
+                    # Copy their targets instead if a release ever needs one to build.
+                    if wanted(member.name) and not (member.issym() or member.islnk()):
+                        yield member
+                    progress(raw.tell() / release.size)
+            bundle.extractall(destination, members=members(), filter="data")
+    _write_record(destination / _RELEASE_MARK, {"sha256": release.sha256})
 
 
 def _idf_build_tools(root: Path) -> Path:
@@ -848,15 +962,6 @@ def _idf_build_tools(root: Path) -> Path:
     manifest = root / "build-tools.json"
     _write_record(manifest, dict(source, tools=selected))
     return manifest
-
-
-def _transient_git_failure(error):
-    detail = str(error).casefold()
-    return any(message in detail for message in (
-        "early eof", "connection reset", "connection timed out", "operation timed out",
-        "could not resolve host", "remote end hung up", "unexpected disconnect",
-        "http/2 stream", "returned error: 502", "returned error: 503", "returned error: 504",
-    ))
 
 
 def _remove_tree(path: Path) -> None:
@@ -891,77 +996,6 @@ def _rename_into_place(source: Path, destination: Path, *, cancelled=None, attem
             if cancelled and cancelled():
                 raise InterruptedError("MicroPython operation cancelled.") from None
             time.sleep(delay)
-
-
-def _checkout(root, name, source, git, env, report, cancelled, progress=None):
-    """Clone into a staging folder and publish it; a finished clone is never downloaded twice."""
-    path = root / name
-    url, tag, commit = source
-    if progress is not None:
-        progress.begin(name)
-    if not path.exists():
-        clone = root / f".{name}.download"
-        finished = root / f".{name}.download.json"
-        if not (_record(finished).get("commit") == commit and clone.is_dir()
-                and _checkout_matches(git, clone, commit, env, cancelled)):
-            finished.unlink(missing_ok=True)
-            for attempt in range(2):
-                _remove_tree(clone)
-                try:
-                    run_tool([git, "clone", "--progress", "--depth", "1", "--single-branch", "--branch", tag,
-                              url, clone], cwd=root, environment=env, report=report,
-                             cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
-                except RuntimeError as error:
-                    if attempt or not _transient_git_failure(error):
-                        raise
-                    report(f"Connection dropped while downloading {name}. Retrying once…")
-                    if progress is not None:
-                        progress.begin(name)
-                    continue
-                break
-            _verify_checkout(git, clone, commit, env, cancelled)
-            _write_record(finished, {"commit": commit})
-        else:
-            report(f"Reusing the finished {name} download.")
-        _rename_into_place(clone, path, cancelled=cancelled)
-        finished.unlink(missing_ok=True)
-    _verify_checkout(git, path, commit, env, cancelled)
-    return path
-
-
-def _checkout_matches(git, path, commit, env, cancelled) -> bool:
-    result = run_tool([git, "rev-parse", "HEAD"], cwd=path, environment=env, cancelled=cancelled,
-                      capture=True, check=False)
-    return isinstance(result, list) and bool(result) and result[-1] == commit
-
-
-def _verify_checkout(git, path, commit, env, cancelled):
-    if not _checkout_matches(git, path, commit, env, cancelled):
-        raise RuntimeError(f"{path.name} does not match the pinned release. Move the changed checkout aside and retry.")
-
-
-def _prepare_idf_submodules(git, idf, env, report, cancelled, progress=None):
-    rows = run_tool([git, "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"],
-                    cwd=idf, environment=env, capture=True, cancelled=cancelled)
-    paths = [row.split(None, 1)[1] for row in rows]
-    if not _OTHER_CHIP_SUBMODULES.issubset(paths):
-        raise RuntimeError("The ESP-IDF checkout has a different submodule inventory from the pinned release.")
-    selected = [path for path in paths if path not in _OTHER_CHIP_SUBMODULES]
-    command = [git, "-c", "protocol.file.allow=never", "submodule", "update", "--init", "--recursive", "--progress",
-               "--filter=tree:0", "--jobs", "4", "--", *selected]
-    if progress is not None:
-        progress.begin("submodules", expected=len(selected))
-    try:
-        run_tool(command, cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
-    except RuntimeError as error:
-        if not _transient_git_failure(error):
-            raise
-        report("Connection dropped while downloading ESP-IDF submodules. Retrying once…")
-        run_tool(command, cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
-    status = run_tool([git, "submodule", "status", "--recursive", "--", *selected],
-                      cwd=idf, environment=env, capture=True, cancelled=cancelled)
-    if len(status) < len(selected) or any(row.startswith(("-", "+", "U")) for row in status):
-        raise RuntimeError("One or more ESP-IDF submodules are missing their pinned revision.")
 
 
 def _install_idf_tools(command, *, cwd, env, report, cancelled):
@@ -1066,21 +1100,41 @@ def _prepare_idf(root: Path, report, cancelled, progress=None):
     if root != physical_root:
         report(f"Using Windows tool path {root}. The SDK stays at {physical_root}.")
     env = _idf_environment(root)
-    for stale in physical_root.glob(".clone-*"):
-        # Earlier releases staged clones here; a locked one could outlive its cleanup.
+    for stale in (*physical_root.glob(".clone-*"), *physical_root.glob(".*.download*")):
+        # Earlier releases staged Git clones here; a locked one could outlive its cleanup.
         try:
             _remove_tree(stale)
         except OSError:
             pass
+    # ESP32-S3's USB component still arrives through Git, on its first configuration.
     git = _prepare_git(root, env, report, cancelled, progress)
     versions = run_tool([base, "-I", "-B", "-c", "import sys; print(sys.version.split()[0])"],
                         cwd=root, environment=env, cancelled=cancelled, capture=True)
     report(f"Using the application’s private Python {versions[-1]}.")
-    report(f"Downloading ESP-IDF {IDF_VERSION} and MicroPython {MICROPYTHON_VERSION} to {root}…")
-    idf = _checkout(root, "esp-idf", _IDF_SOURCE, git, env, report, cancelled, progress)
-    mp = _checkout(root, "micropython", _MP_SOURCE, git, env, report, cancelled, progress)
-    report("Preparing the pinned ESP-IDF submodules…")
-    _prepare_idf_submodules(git, idf, env, report, cancelled, progress)
+    idf, mp = root / "esp-idf", root / "micropython"
+    # Stores set up before release archives hold a Git clone, published once its submodules were complete.
+    cloned = (idf / ".git").exists() and (root / "build-tools.json").is_file()
+    for path, release, kept in ((idf, _IDF_RELEASE, cloned), (mp, _MP_RELEASE, False)):
+        if kept or _record(path / _RELEASE_MARK).get("sha256") == release.sha256:
+            progress.skip(path.name)
+            progress.skip(f"{path.name}-unpack")
+            continue
+        progress.begin(path.name)
+        archive = _download(release, root / "dist", report=report, cancelled=cancelled, progress=progress)
+        progress.begin(f"{path.name}-unpack")
+        report(f"Unpacking {release.name} to {path}…")
+        _unpack_release(path, archive, release, cancelled=cancelled, progress=progress.fraction)
+    port = mp / "ports/esp32"
+    if (mp / _RELEASE_MARK).is_file() and not (port / f".git/refs/tags/v{MICROPYTHON_VERSION}").is_file():
+        # MicroPython's build compares its component lockfiles with `git diff` and fails a strict build
+        # when that cannot run. A release has no history, so record its own lockfiles as the base.
+        _remove_tree(port / ".git")
+        quiet = dict(env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        for command in (["init", "-q"], ["add", "lockfiles"],
+                        ["-c", "user.name=MCU Flasher", "-c", "user.email=setup@mcu-flasher.invalid",
+                         "commit", "-q", "--no-verify", "-m", f"MicroPython {MICROPYTHON_VERSION} lockfiles"],
+                        ["tag", f"v{MICROPYTHON_VERSION}"]):
+            run_tool([git, *command], cwd=port, environment=quiet, cancelled=cancelled)
     report("Installing ESP-IDF tools for ESP32 and ESP32-S3…")
     progress.begin("tools")
     build_tools = _idf_build_tools(root)
@@ -1122,11 +1176,26 @@ def _prepare_idf(root: Path, report, cancelled, progress=None):
         setup = root / "builds" / board / "submodules"
         # A probe left by an earlier attempt can name another root spelling; CMake refuses that cache.
         _remove_tree(setup)
-        run_tool([*_idf_command(root, board, setup), "-D", "UPDATE_SUBMODULES=1", "reconfigure"],
+        # The release holds MicroPython's submodules; this fetches and caches the boards' components.
+        run_tool([*_idf_command(root, board, setup), "reconfigure"],
                  cwd=port, environment=activated, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
     progress.fraction(1.0)
     progress.finish()
     _write_record(root / "ready.json", dict(_SETUP_RECEIPT, base=str(private_base)))
+
+
+def _stale_build(build: Path) -> bool:
+    """Whether CMake would refuse ``build``: it was configured where the store no longer is."""
+    try:
+        with (build / "CMakeCache.txt").open(encoding="utf-8", errors="replace") as cache:
+            recorded = next((line.partition("=")[2].strip() for line in cache
+                             if line.startswith("CMAKE_CACHEFILE_DIR:INTERNAL=")), None)
+    except OSError:
+        return False
+    try:
+        return recorded is not None and not os.path.samefile(recorded, build)
+    except OSError:
+        return True
 
 
 @contextmanager
@@ -1140,6 +1209,8 @@ def idf_firmware(board: str, *, report, cancelled):
         _ensure_idf_python_version(root)
         port = root / "micropython/ports/esp32"
         build = root / "builds" / board / "firmware"
+        if _stale_build(build):
+            _remove_tree(build)
         env = _idf_environment(root)
         git = _git_path(root)
         if not git:
@@ -1151,6 +1222,9 @@ def idf_firmware(board: str, *, report, cancelled):
                             cwd=port, environment=env, cancelled=cancelled, capture=True)
         env["MICROPY_MPYCROSS"] = compiler[-1]
         env["MICROPY_MAINTAINER_BUILD"] = "1"
+        # The release's own version, whether the store came from Git or a release archive.
+        env["MICROPY_GIT_TAG"] = f"v{MICROPYTHON_VERSION}"
+        env["MICROPY_GIT_HASH"] = _SETUP_RECEIPT["micropython"][:10]
         report(f"Building MicroPython {MICROPYTHON_VERSION} for {board} with ESP-IDF {IDF_VERSION}…")
         run_tool([*command, "reconfigure"], cwd=port, environment=env, report=report,
                  cancelled=cancelled, timeout=600)

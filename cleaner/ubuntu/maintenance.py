@@ -20,7 +20,8 @@ from src.modules.ubuntu_architecture import elf_matches_host
 SOURCE_TREES = ("main", "src/modules", "src/dbs", "direct", "cleaner", "DANGER-ZONE")
 PROTECTED = frozenset((".mcu_flasher_build_cache", ".mcu_ai_edits", ".pio", ".vscode",
                        ".clangd", ".opencode", ".git", "node_modules", "env", "_python",
-                       ".venv-linux", ".ubuntu-tools", ".ai-agents", "offline-extras", ".platformio-mcu-gui"))
+                       ".venv-linux", ".ubuntu-tools", ".ai-agents", "offline-extras", ".platformio-mcu-gui",
+                       ".user-data"))
 CORE_NAMES = frozenset(("packages", "platforms", "lib", "penv", "arduino-cli", ".cache",
                         ".tmp", "appstate.json", "homestate.json", ".mcu-offline-ready.json",
                         ".mcu-offline-catalog.json", ".mcu-bootstrap-board-coverage.json",
@@ -277,20 +278,15 @@ def _bytecode_targets(root, budget):
     return targets
 
 
-def native_store(environment=None, home=None, architecture=None):
-    environment = os.environ if environment is None else environment
-    home = Path.home() if home is None else Path(home)
+def native_store(root, architecture=None):
+    """This copy's native package store (src/modules/platform_runtime.native_platformio_dir)."""
     architecture = platform.machine() if architecture is None else architecture
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", architecture) or architecture in (".", ".."):
         raise MaintenanceError("Native architecture is invalid.")
-    base = Path(environment.get("XDG_DATA_HOME") or home / ".local/share")
-    if not base.is_absolute() or base == Path(base.anchor) or base.resolve() != base.absolute():
-        raise MaintenanceError("XDG_DATA_HOME must be an absolute local namespace without links.")
-    return base / "mcu-flasher/platformio" / architecture, base
+    return Path(root) / "src/.user-data/linux/platformio" / architecture, Path(root)
 
 
-def build_plan(root=ROOT, mode="bytecode", include_native_store=False, *, environment=None,
-               home=None, architecture=None):
+def build_plan(root=ROOT, mode="bytecode", include_native_store=False, *, architecture=None):
     root = Path(root).absolute()
     if root.resolve() != root or root == Path(root.anchor):
         raise MaintenanceError("The application root must be a local directory without links.")
@@ -327,7 +323,7 @@ def build_plan(root=ROOT, mode="bytecode", include_native_store=False, *, enviro
             _validate_extras(extras, root)
             targets.append(Target(extras, root, "extras"))
         if include_native_store:
-            core, anchor = native_store(environment, home, architecture)
+            core, anchor = native_store(root, architecture)
             if _exists(core):
                 _contained(core, anchor)
                 _validate_core(core, architecture or platform.machine())
@@ -566,7 +562,7 @@ def main(argv=None):
         print(f"Ubuntu {args.mode} maintenance: {'APPLY' if args.apply else 'PREVIEW'}")
         print("Preserved: sketches, settings, logs, recovery journals, protected build caches and Windows resources.")
         if args.include_native_store:
-            print("The native package store is shared by all MCU Flasher checkouts for this account and architecture.")
+            print("The native package store holds this copy's board toolchains; Bootstrap downloads them again.")
         for target, nodes in plan:
             print(f"  {target.path} ({len(nodes)} entries)")
         if not plan:

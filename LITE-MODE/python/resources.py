@@ -16,8 +16,7 @@ SOURCE_TYPES = {".ino", ".pde", ".c", ".cpp", ".h", ".hpp", ".txt"}
 MAX_SOURCE = 512 * 1024
 
 
-def main_download_directory(original, *, home=None):
-    home = Path.home() if home is None else Path(home)
+def main_download_directory(original):
     for relative in ("index_json/arduino_browser_settings.json",
                      "src/dbs/arduino_browser_settings.json", "arduino_browser_settings.json"):
         path = Path(original) / relative
@@ -33,7 +32,7 @@ def main_download_directory(original, *, home=None):
             break
         except (OSError, ValueError, TypeError):
             continue
-    return home / "Documents/_MCUFlasherByNaph_src"
+    return Path(original) / "src/.user-data/downloads"  # The main app's platform_runtime.default_download_dir
 
 
 def bounded_json(path):

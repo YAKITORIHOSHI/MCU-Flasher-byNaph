@@ -8,8 +8,8 @@ The current native Qt workspace always uses offline Monaco with automatic
 resource settings. This historical setting does not switch its editor or
 repair its renderer; use the editor's Reload recovery control instead.
 
-This tool edits the historical config, not current src/gui_config.json:
-    ~/.mcu_gui_config.json   ->  data["shared"]["editor_mode"]
+This tool edits the historical setting in src/gui_config.json:
+    data["shared"]["editor_mode"]
 
 Usage:
     python reset_editor.py
@@ -19,7 +19,7 @@ import json
 import sys
 from pathlib import Path
 
-CONFIG_FILE = Path.home() / ".mcu_gui_config.json"
+CONFIG_FILE = Path(__file__).resolve().parents[1] / "gui_config.json"
 
 
 def load_config() -> dict:

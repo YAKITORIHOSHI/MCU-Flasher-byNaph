@@ -60,7 +60,7 @@ def main(argv=None) -> int:
         stage = "OpenCode AI Assistant"
         from direct.ubuntu.opencode_setup import ensure_opencode_cli
         ensure_opencode_cli(env=env)
-        core = native_platformio_dir()
+        core = native_platformio_dir(ROOT)
         command = [str(python), "-B", str(ROOT / "src/modules/offline_bootstrap.py"), "--core", str(core)]
         from src.modules.offline_mode import finish_bootstrap
         if args.plan:

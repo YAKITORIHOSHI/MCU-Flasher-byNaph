@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--prepare", action="store_true", help="Download this host's Uno compiler into the private qualification fixture")
     parser.add_argument("--reuse-main", action="store_true", help="Read compatible prepared main-app packages into the private fixture")
     args = parser.parse_args()
-    seed_core = main_core_directory(ORIGINAL, os.environ) if args.reuse_main else None
+    seed_core = main_core_directory(ORIGINAL) if args.reuse_main else None
     base = ROOT / "temp/compile-proof"
     state = base / "state"
     state.mkdir(parents=True, exist_ok=True)

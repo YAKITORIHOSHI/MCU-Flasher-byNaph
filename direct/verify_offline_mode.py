@@ -512,7 +512,7 @@ class RestartChecks(unittest.TestCase):
 
     def test_restart_from_ghost_waits_for_permanent_save_and_reopens_that_path(self):
         self.window.project_session_warning = lambda: "This will end Bash."
-        ghost = SimpleNamespace(temporary=True, request_save=Mock())
+        ghost = SimpleNamespace(temporary=True, unchanged=lambda: False, request_save=Mock())
         self.window._ghost_sketch = ghost
         self.request()
         self.launch.assert_not_called()
@@ -523,6 +523,17 @@ class RestartChecks(unittest.TestCase):
         self.window._backend.sketch_dir_path = self.root / "Saved Ghost"
         save["callback"]()
         self.assertEqual(self.launch.call_args.args[0][-2:], ["--project", str(self.root / "Saved Ghost")])
+
+    def test_restart_from_an_untouched_ghost_discards_it_without_asking(self):
+        ghost = SimpleNamespace(temporary=True, unchanged=lambda: True, request_save=Mock())
+        self.window._ghost_sketch = ghost
+        self.window._backend.is_ghost_sketch = True
+        self.scope["restart_for_esp_idf"](self.window)
+        ghost.request_save.assert_not_called()
+        self.acknowledge()
+        command = self.launch.call_args.args[0]
+        self.assertIn("--install-esp-idf", command)
+        self.assertEqual(command[-2:], ["--project", ""])
 
     def test_interface_size_restart_reopens_this_project_without_repair_despite_other_windows(self):
         self.blocker.return_value = "Close the other MCU Flasher project windows before changing offline mode."

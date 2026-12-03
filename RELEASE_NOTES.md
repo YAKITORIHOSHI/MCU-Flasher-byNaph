@@ -51,9 +51,10 @@ see the [README](README.md).
   Saving with live terminal or Assistant sessions asks first, waits for them to
   stop, and opens new sessions in the saved folder after the editor confirms it.
 - **MicroPython.** Ghost Sketch and New offer Arduino C++ or MicroPython.
-  MicroPython sketches need ESP-IDF (about 5 GB), which downloads only when you
-  ask, inside the Bootstrap window, and stays in the app folder (on the same
-  drive outside OneDrive when the app is in a OneDrive folder). Each sketch keeps
+  MicroPython sketches need ESP-IDF (about 5 GB), which downloads once, only
+  when you ask, inside the Bootstrap window, and stays in the app folder; later
+  starts use it offline. An unchanged Ghost Sketch closes without a save
+  question before ESP-IDF installs. Each sketch keeps
   its own `.venv` beside `main.py`. Compile checks it with `mpy-cross` for a
   supported MCU (not AVR), Upload copies it to an ESP32-family board over the
   MicroPython REPL, and ESP32 and ESP32-S3 firmware can be built and flashed.
@@ -82,7 +83,9 @@ see the [README](README.md).
   tool belongs to its own maker, not to MCU Flasher. The Assistant starts the
   selected CLI at the pane's size behind one themed card and reveals its live
   colors and animation on the first interactive frame. It shares the Project
-  Terminal's scrollback, clipboard shortcuts and links. On Linux and macOS,
+  Terminal's scrollback, clipboard shortcuts and links. Both paint each redraw
+  whole, as a desktop terminal does, so animations such as Claude Code's stay
+  smooth. On Linux and macOS,
   Hermes and the tools it brings (about 3 GB) stay inside the app's `.ai-agents`
   folder. Each assistant gets Arduino C++ or MicroPython guidance for the sketch's
   entry point, selected target, build results, and Serial Monitor. Settings sizes
@@ -102,7 +105,8 @@ see the [README](README.md).
   Arduino libraries, and read their example sketches. Each board is listed once.
   **Update All** on the Installed tab updates every package that has an update,
   one after another. Resources is hidden for MicroPython sketches, which do not
-  use it.
+  use it. Resources is unavailable while a compile or upload runs, and Compile
+  and Upload are unavailable while Resources is open.
   Offline Mode prepares every default board's tools in advance and uses local
   packages only.
 - **Board recovery.** Soft and Hard Reset reflash a board to a known state,
@@ -129,6 +133,14 @@ see the [README](README.md).
   Manager), the next start stops what it left running, returns the boards and tools
   to the last safe point and continues, resuming partial downloads; a failed board
   step is retried once the same way.
+- **Everything in one folder.** Settings, caches, downloads, board tools,
+  accounts and Lite's state stay inside the app folder, in `src/.user-data`,
+  with a separate set for each system, so one folder can serve Windows and
+  Linux. Data that earlier versions kept elsewhere moves in at the next start,
+  and its old folders are removed. An ⓘ beside the sketch name recommends
+  keeping the folder in Program Files (Applications on macOS, and on Linux the
+  copy setup installs) and disappears once it is there. In Program Files,
+  Windows asks once for permission to write to the folder.
 - **Interface.** Liquid Glass in each theme's own material: white frost held by a
   steel edge in Frosted Light (the default), smoked blue glass in Glass Dark and teal
   sea glass in Solarized Dark, with caught light along the top of every sheet and
@@ -146,7 +158,10 @@ see the [README](README.md).
   Sketch and board pickers keep their confirmation actions visible on small
   windows. Choosing a board configures its platform and framework automatically.
   Sample code opens beside its list, and Lite reopens as it was left. The setup
-  window Lite opens wears Lite's own paper look.
+  window Lite opens wears Lite's own paper look. Lite shows that it is loading
+  until its controls respond, tags the open sketch Arduino C++ or MicroPython,
+  and offers MicroPython samples, from digital and analog read and write to
+  classes, Wi-Fi and a web server.
 - **Developer Access.** Private issue tickets shared across your signed-in
   devices, with aligned search and filter fields and evenly spaced count tiles.
 
@@ -179,6 +194,8 @@ launcher permissions inside the ZIP.
 ## Known limitations
 
 - Windows on ARM is not supported.
+- Claude, Codex and Antigravity, and Hermes on Windows, install where their
+  makers' installers put them, outside the app folder.
 - USB upload on Linux Mint, Fedora and macOS has not yet been verified on
   physical hardware.
 - macOS builds are not notarized; the first open needs Control-click → Open.

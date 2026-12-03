@@ -160,13 +160,14 @@ class ConfigurationChecks(unittest.TestCase):
             worker.return_value.start.assert_called_once()
 
     def test_native_owner_storage_ignores_foreign_windows_environment(self):
-        fake_home = Path(self.folder.name) / "fixture-home"
+        from src.modules import platform_runtime
+        app = Path(self.folder.name) / "fixture-app"
         with patch.object(owner_tickets.sys, "platform", "linux"), \
                 patch.dict(owner_tickets.os.environ, {"LOCALAPPDATA": r"C:\Windows\foreign-user"}), \
-                patch.object(owner_tickets.Path, "home", return_value=fake_home), \
+                patch.object(platform_runtime, "APP_ROOT", app), \
                 patch.object(owner_tickets, "hide_hidden_attribute"):
             storage = owner_tickets.get_owner_portal_storage_dir()
-        self.assertEqual(storage, fake_home / ".mcu_flasher" / ".owner_portal")
+        self.assertEqual(storage, app / "src/.user-data/linux/data/owner-portal")
         self.assertTrue(storage.is_dir())
 
 

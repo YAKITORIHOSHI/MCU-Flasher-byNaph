@@ -45,16 +45,12 @@ enforce_private_python(prefer_pythonw=True, allow_repair=True)
 
 
 def _user_state_dir() -> Path:
-    """Resolve per-user writable state instead of sharing locks in the install folder."""
+    """This copy's locks and crash records, inside its own src folder."""
     override = os.environ.get("MCU_FLASHER_STATE_DIR", "").strip()
     if override:
         return Path(os.path.expandvars(os.path.expanduser(override)))
-    base = (
-        os.environ.get("LOCALAPPDATA", "").strip()
-        or os.environ.get("APPDATA", "").strip()
-        or str(Path.home() / "AppData" / "Local")
-    )
-    return Path(base) / "MCUFlasherByNaph"
+    from src.modules.platform_runtime import app_state_dir
+    return app_state_dir()
 
 
 _USER_STATE_DIR = _user_state_dir()
@@ -254,6 +250,18 @@ if __name__ == "__main__":
     if sys.platform != "win32":
         raise SystemExit("MCU Flasher launcher requires Windows 10 or newer.")
     if not _enforce_minimum_cpu_requirement():
+        sys.exit(1)
+    # Before its first write: a copy in Program Files keeps everything it saves inside its folder.
+    from src.modules.platform_runtime import APP_ROOT, grant_folder_access
+    if not grant_folder_access():
+        ctypes.windll.user32.MessageBoxW(
+            0,
+            "MCU Flasher keeps its settings and downloads inside its own folder, but it cannot write to\n"
+            f"{APP_ROOT}\n\nAccept the permission prompt at the next start, or move the folder "
+            "to one you can write to.",
+            "MCU Flasher by Naph",
+            0x30,  # MB_ICONWARNING
+        )
         sys.exit(1)
 
     # Fast collision check: if opening an active project, switch to that window immediately

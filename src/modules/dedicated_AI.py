@@ -809,8 +809,8 @@ class TerminalServer:
                 if npm is not None:
                     environment["PATH"] = str(npm) + os.pathsep + environment.get("PATH", "")
                 environment.update(MCU_ASSISTANT_EXE=self.command, OPENCODE_DISABLE_AUTOUPDATE="1")
-                environment.setdefault("TERM", "xterm-256color")
-                environment.setdefault("COLORTERM", "truecolor")
+                from main.core.terminal_frames import terminal_environment
+                terminal_environment(environment)
                 cmd = str(Path(environment.get("SystemRoot", "C:\\Windows")) / "System32" / "cmd.exe")
                 network_drive = CmdNetworkDrive(self.owner, target_dir) if self.owner is not None else None
                 self.directory = CmdProjectDirectory(
@@ -959,11 +959,14 @@ class TerminalServer:
                 await websocket.send(data)
 
         def pty_read_loop():
+            from main.core.terminal_frames import SyncFrames
+            frames = SyncFrames()
             edit_kw = ["Applied edit", "Applied patch", "Updating file", "Writing to", "Wrote ", "Created ", "Edited ", "[edit]", "[write]", "[create]", "File saved"]
             while self.is_running and self.pty:
                 try:
                     pty = self.pty
-                    data = pty.read(4096)
+                    # Everything already waiting, so one repaint reaches the page as one write.
+                    data = pty.read(65536)
                     if not data:
                         if not pty.isalive():
                             raise EOFError("The Windows terminal exited.")
@@ -989,8 +992,9 @@ class TerminalServer:
                                         pass
                         except Exception:
                             pass
-                        if self.loop and self.loop.is_running():
-                            delivery = asyncio.run_coroutine_threadsafe(send_output(data.replace(_CODEX_FAILED, "")), self.loop)
+                        shown = frames.feed(data.replace(_CODEX_FAILED, ""), time.monotonic())
+                        if shown and self.loop and self.loop.is_running():
+                            delivery = asyncio.run_coroutine_threadsafe(send_output(shown), self.loop)
                             delivery.result()
                 except Exception as err:
                     if self.is_running:

@@ -31,7 +31,7 @@ def lite_command(root, arguments, *, system=None, machine=None):
     return command
 
 
-def lite_dark_mode(environ=None, *, system=None):
+def lite_dark_mode(environ=None, *, system=None, root=None):
     """Lite's own Dark mode choice, read from its window.json the way LITE-MODE/src/preferences.rs does."""
     environ = os.environ if environ is None else environ
     system = sys.platform if system is None else system
@@ -43,11 +43,8 @@ def lite_dark_mode(environ=None, *, system=None):
     if "MCU_LITE_STATE" in environ:
         folder = absolute("MCU_LITE_STATE")
     else:
-        if system == "win32":
-            base = absolute("LOCALAPPDATA") or (absolute("USERPROFILE") and absolute("USERPROFILE") / "AppData/Local")
-        else:
-            base = absolute("XDG_DATA_HOME") or (absolute("HOME") and absolute("HOME") / ".local/share")
-        folder = base and base / "mcu-flasher-lite"
+        from src.modules.platform_runtime import app_home
+        folder = app_home(root, system=system) / "lite"
     if not folder:
         return False
     try:

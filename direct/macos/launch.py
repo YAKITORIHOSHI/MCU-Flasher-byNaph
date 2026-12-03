@@ -89,6 +89,10 @@ def main(argv=None) -> int:
     try:
         if not args.check and os.geteuid() == 0:
             raise RuntimeError("Run MCU Flasher as your normal macOS account, without sudo.")
+        if not args.check:
+            # Earlier versions kept data outside the app: move it into this copy's src.
+            from src.modules.platform_runtime import reclaim_outside_data
+            reclaim_outside_data()
         if args.check:
             problem = runtime_problem(env)
             if problem:

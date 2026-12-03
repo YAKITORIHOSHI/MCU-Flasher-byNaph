@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -73,17 +74,17 @@ class StorageIOChecks(unittest.TestCase):
         flags = ctypes.windll.kernel32.GetFileAttributesW(str(target))
         self.assertEqual(flags & 0x03, 0x02)
 
-    def test_repeated_settings_transactions_do_not_write_either_copy(self):
+    def test_repeated_settings_transactions_do_not_rewrite_the_one_copy(self):
         initial = {"shared": {"editor_font_size": 22}, "instances": {}}
         self.assertTrue(config._save_raw_config(initial))
         with patch.object(os, "replace", wraps=os.replace) as replace:
             for _ in range(20):
                 self.assertTrue(config._save_raw_config(config._load_raw_config()))
         replace.assert_not_called()
-        for target in (config.LOCAL_GUI_CONFIG, self.directory / ".mcu_gui_config.json"):
-            self.assertEqual(json.loads(target.read_text()), initial)
+        self.assertEqual(json.loads(config.LOCAL_GUI_CONFIG.read_text()), initial)
+        self.assertFalse((self.directory / ".mcu_gui_config.json").exists(), "nothing is written to the home folder")
 
-    def test_missing_portable_copy_is_repaired_without_rewriting_user_copy(self):
+    def test_missing_settings_file_is_written_again(self):
         initial = {"shared": {"monitor_font_size": 18}}
         self.assertTrue(config._save_raw_config(initial))
         config.LOCAL_GUI_CONFIG.unlink()
@@ -96,7 +97,7 @@ class StorageIOChecks(unittest.TestCase):
         initial = {"shared": {"editor_font_size": 22, "monitor_font_size": 18}}
         self.assertTrue(config._save_raw_config(initial))
         stale = config._load_raw_config()
-        target = self.directory / ".mcu_gui_config.json"
+        target = config.LOCAL_GUI_CONFIG
         old = target.stat()
         external = {"shared": {"editor_font_size": 24, "monitor_font_size": 18}}
         target.write_text(json.dumps(external, indent=2), encoding="utf-8")
@@ -106,9 +107,9 @@ class StorageIOChecks(unittest.TestCase):
         self.assertEqual(config._load_raw_config(fresh=True)["shared"],
                          {"editor_font_size": 24, "monitor_font_size": 20})
 
-    def test_config_load_uses_one_stat_per_location(self):
+    def test_config_load_uses_one_stat(self):
         self.assertTrue(config._save_raw_config({"shared": {"editor_font_size": 22}}))
-        targets = {config.LOCAL_GUI_CONFIG, self.directory / ".mcu_gui_config.json"}
+        targets = {config.LOCAL_GUI_CONFIG}
         original = Path.stat
         counts = {target: 0 for target in targets}
         def measured(path, *args, **kwargs):
@@ -117,7 +118,7 @@ class StorageIOChecks(unittest.TestCase):
             return original(path, *args, **kwargs)
         with patch.object(Path, "stat", measured):
             self.assertEqual(config._load_raw_config(fresh=True)["shared"]["editor_font_size"], 22)
-        self.assertEqual(list(counts.values()), [1, 1])
+        self.assertEqual(list(counts.values()), [1])
 
     def test_compatibility_and_gpio_share_one_source_read_and_directory_pass(self):
         target = self.directory / "sketch.ino"
@@ -159,6 +160,149 @@ class StorageIOChecks(unittest.TestCase):
             with patch.object(board_compat.os, "scandir", return_value=scan):
                 result = board_compat._analyze_gpio_compatibility(self.directory)
             self.assertEqual(result["excluded"], {"Fixture Uno", "Fixture ESP32"})
+
+
+class AppFolderChecks(unittest.TestCase):
+    """Everything the app keeps stays in its own src folder; older outside data moves in once."""
+
+    def setUp(self):
+        from src.modules import platform_runtime
+        self.runtime = platform_runtime
+        audit = ROOT / "temp/audit/storage-io"
+        audit.mkdir(parents=True, exist_ok=True)
+        fixture = tempfile.TemporaryDirectory(dir=audit)
+        self.addCleanup(fixture.cleanup)
+        base = Path(fixture.name)
+        self.home, self.app = base / "home", base / "app"
+        (self.app / "src").mkdir(parents=True)
+        self.home.mkdir()
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(Path, "home", return_value=self.home))
+        stack.enter_context(patch.object(platform_runtime, "APP_ROOT", self.app))
+        stack.enter_context(patch.object(platform_runtime.sys, "platform", "linux"))
+        stack.enter_context(patch.dict(os.environ, {"MCU_FLASHER_STATE_DIR": ""}))
+        for name in ("XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+            stack.enter_context(patch.dict(os.environ, {name: ""}))
+
+    def write(self, path, text="x"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_every_location_is_inside_src(self):
+        home = self.app / "src/.user-data/linux"
+        self.assertEqual(self.runtime.app_cache_dir(), home / "cache")
+        self.assertEqual(self.runtime.app_data_dir(), home / "data")
+        self.assertEqual(self.runtime.app_state_dir(), home / "state")
+        self.assertEqual(self.runtime.native_platformio_dir().parent, home / "platformio")
+        self.assertEqual(self.runtime.default_download_dir(), self.app / "src/.user-data/downloads")
+        self.assertEqual(self.runtime.app_home(self.app, system="win32"), self.app / "src/.user-data/windows")
+
+    def test_older_outside_data_moves_in_and_the_old_folders_go(self):
+        share = self.home / ".local/share"
+        self.write(share / "mcu-flasher/platformio/x86_64/packages/tool/bin", "toolchain")
+        self.write(share / "mcu-flasher/cloud/config.json", "cloud")
+        self.write(share / "mcu-flasher/application/mcu_flash_gui.py", "installed copy")
+        self.write(share / "mcu-flasher-lite/window.json", '{"dark": true}')
+        self.write(self.home / ".cache/mcu-flasher/ghost-sketches/a/a.ino", "ghost")
+        self.write(self.home / ".cache/mcu-flasher/board_catalog.json", "old catalog")
+        self.write(self.home / ".local/state/mcu-flasher/application-updates/state.json")
+        self.write(self.home / ".mcu_flasher/.owner_portal/.owner_config.json", "owner")
+        self.write(self.home / "Documents/_MCUFlasherByNaph_src/Libs/Lib/library.properties", "lib")
+        cloud = self.write(self.home / "Documents/_MCUFlasherByNaph_src/Cloud/Blink/Blink.ino").parent
+        self.write(self.home / ".mcu_gui_config.json", json.dumps(
+            {"shared": {"theme": "dark", "recent_projects": [str(cloud), "/elsewhere/Sketch"]}}))
+        self.write(self.home / ".mcu_gui_config.json.lock", "")
+        self.write(self.home / "AppData/Local/MCUFlasherByNaph/crash_marker.json")
+        # What the app already holds wins over an older copy of the same file.
+        self.write(self.app / "src/.user-data/linux/cache/board_catalog.json", "current catalog")
+        outside = self.write(self.home / "elsewhere/keep.txt", "not the app's")
+        (self.home / ".cache/mcu-flasher/link").symlink_to(outside.parent, target_is_directory=True)
+        reports = []
+        self.runtime.reclaim_outside_data(report=reports.append)
+
+        user = self.app / "src/.user-data"
+        self.assertEqual((user / "linux/platformio/x86_64/packages/tool/bin").read_text(), "toolchain")
+        self.assertEqual((user / "linux/data/cloud/config.json").read_text(), "cloud")
+        self.assertEqual((user / "linux/lite/window.json").read_text(), '{"dark": true}')
+        self.assertEqual((user / "linux/cache/ghost-sketches/a/a.ino").read_text(), "ghost")
+        self.assertEqual((user / "linux/cache/board_catalog.json").read_text(), "current catalog")
+        self.assertTrue((user / "linux/state/application-updates/state.json").is_file())
+        self.assertTrue((user / "linux/state/crash_marker.json").is_file())
+        self.assertEqual((user / "linux/data/owner-portal/.owner_config.json").read_text(), "owner")
+        self.assertEqual((user / "downloads/Libs/Lib/library.properties").read_text(), "lib")
+        self.assertEqual(json.loads((self.app / "src/gui_config.json").read_text()), {"shared": {
+            "theme": "dark", "recent_projects": [str(user / "downloads/Cloud/Blink"), "/elsewhere/Sketch"]}})
+        self.assertTrue((user / "downloads/Cloud/Blink/Blink.ino").is_file())
+        self.assertEqual(stat.S_IMODE((user / "linux").stat().st_mode), 0o700)
+        for gone in (".cache/mcu-flasher/ghost-sketches", ".local/state/mcu-flasher", ".local/share/mcu-flasher/platformio",
+                     ".local/share/mcu-flasher-lite", ".mcu_flasher", "Documents/_MCUFlasherByNaph_src",
+                     ".mcu_gui_config.json", ".mcu_gui_config.json.lock", "AppData"):
+            self.assertFalse((self.home / gone).exists(), gone)
+        # The installed Ubuntu copy and anything a link points at stay where they are.
+        self.assertTrue((share / "mcu-flasher/application/mcu_flash_gui.py").is_file())
+        self.assertTrue((self.home / ".cache/mcu-flasher/link").is_symlink())
+        self.assertEqual(outside.read_text(), "not the app's")
+        self.assertTrue(reports)
+        reports.clear()
+        self.runtime.reclaim_outside_data(report=reports.append)
+        self.assertEqual(reports, [], "a second start finds nothing left to move")
+
+    def test_a_second_start_never_moves_while_the_first_one_is(self):
+        self.write(self.home / ".cache/mcu-flasher/board_catalog.json", "catalog")
+        lock = self.app / "src/.user-data/linux/.moving.lock"
+        lock.parent.mkdir(parents=True)
+        with open(lock, "a+b") as held:
+            import fcntl
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+            self.runtime.reclaim_outside_data()
+            self.assertTrue((self.home / ".cache/mcu-flasher/board_catalog.json").is_file())
+        self.runtime.reclaim_outside_data()
+        self.assertFalse((self.home / ".cache/mcu-flasher").exists())
+
+    def test_a_move_to_another_drive_copies_then_publishes(self):
+        old = self.write(self.home / "old/tree/file.txt", "data").parent.parent
+        new = self.app / "src/.user-data/linux/data"
+        real_rename = os.rename
+
+        def cross_device(source, target):
+            if Path(source).is_relative_to(self.home):
+                raise OSError(18, "Invalid cross-device link")
+            return real_rename(source, target)
+
+        with patch.object(self.runtime.os, "rename", cross_device):
+            self.runtime._adopt(old, new)
+        self.assertEqual((new / "tree/file.txt").read_text(), "data")
+        self.assertFalse(old.exists())
+        self.assertEqual([path.name for path in new.iterdir() if path.name.endswith(".moving")], [])
+
+    def test_the_folder_advice_hides_inside_program_files(self):
+        with patch.object(self.runtime.sys, "platform", "win32"), \
+                patch.dict(os.environ, {"ProgramW6432": "/fixture/Program Files", "ProgramFiles": "/fixture/Program Files"}):
+            self.assertTrue(self.runtime.in_recommended_folder("/fixture/Program Files/MCU Flasher"))
+            self.assertFalse(self.runtime.in_recommended_folder("/fixture/Downloads/MCU Flasher"))
+            self.assertFalse(self.runtime.in_recommended_folder("/fixture/Program Files Old/MCU Flasher"))
+        with patch.object(self.runtime.sys, "platform", "linux"), patch.dict(os.environ, {"XDG_DATA_HOME": "/fixture/share"}):
+            self.assertTrue(self.runtime.in_recommended_folder("/fixture/share/mcu-flasher/application"))
+            self.assertFalse(self.runtime.in_recommended_folder("/opt/mcu-flasher"))
+            self.assertFalse(self.runtime.in_recommended_folder(self.app))
+
+    def test_program_files_asks_once_only_when_the_folder_is_not_writable(self):
+        with patch.object(self.runtime.sys, "platform", "win32"), \
+                patch.object(self.runtime, "in_recommended_folder", return_value=True), \
+                patch.dict(os.environ, {"USERDOMAIN": "DESK", "USERNAME": "Owner"}), \
+                patch("subprocess.CREATE_NO_WINDOW", 0x08000000, create=True), \
+                patch("subprocess.run") as run:
+            self.assertTrue(self.runtime.grant_folder_access())
+            run.assert_not_called()
+            with patch.object(Path, "write_bytes", side_effect=PermissionError("denied")):
+                # Declined: the launcher explains and stops instead of running unable to save.
+                self.assertFalse(self.runtime.grant_folder_access())
+            command = run.call_args.args[0][-1]
+            self.assertIn("Start-Process icacls.exe -Verb RunAs", command)
+            self.assertIn(f"'\"{self.app}\"'", command)
+            self.assertIn("'\"DESK\\Owner:(OI)(CI)M\"'", command)
 
 
 if __name__ == "__main__":

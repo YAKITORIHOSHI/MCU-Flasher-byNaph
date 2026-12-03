@@ -196,3 +196,5 @@ old-*
 
 /src/micropython/
 /src/.micropython/
+# Everything the app keeps for its user: settings, sign-ins, caches, toolchains.
+/src/.user-data/

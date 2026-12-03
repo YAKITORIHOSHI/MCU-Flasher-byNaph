@@ -13,7 +13,8 @@ uses the same build tools, boards and libraries. To open and use it, see the
   .py, C/C++, .txt or all files) and recent sketches on startup, with the last
   sketch ready to reopen. Lite validates a folder or source path before opening
   the sketch. Each sketch has its own workspace window. Lite refreshes the open sketch as you save
-  changes in your editor.
+  changes in your editor. A tag above the sketch shows whether it is Arduino C++
+  or MicroPython.
 - **Boards.** Searches the official PlatformIO board catalog by name, ID, vendor,
   platform, MCU or framework, ranks exact matches first and suggests close
   matches for typos. Each board is listed once, with its platform, MCU and ID.
@@ -35,13 +36,20 @@ uses the same build tools, boards and libraries. To open and use it, see the
 - **Resources.** Lists installed boards and libraries with their example
   sketches and source files, including those inside ZIPs, beside a read-only code
   viewer with syntax colors, copy and find. **Find more** searches and installs
-  from the PlatformIO registry.
+  from the PlatformIO registry. For MicroPython sketches it holds the ESP-IDF
+  and firmware actions and 27 MicroPython samples beside their code: digital
+  and analog read and write, buttons and interrupts, servos, imports, functions,
+  classes, data types, timers, asyncio, deep sleep, UART, I2C, SPI, sensors,
+  NeoPixels, touch, Wi-Fi, a web server, and files with JSON.
 - **Safe ports.** A serial port selected in one Lite or MCU Flasher window is
   shown as in use and cannot be selected in another.
 - **Stop.** Always visible; it cancels preparation, searches and other work you
   started that can be stopped safely, and explains when it cannot.
 - **Remembered state.** Reopens in the theme, window size, monitor view, speeds and
-  board it was left with. A port is never chosen automatically.
+  board it was left with. A port is never chosen automatically. Lite keeps its
+  state inside the MCU Flasher folder, in `src/.user-data`.
+- **Loading.** While Lite starts, a spinner says it is loading; the controls
+  unlock when it is ready.
 - **Interface.** Light and Dark themes, layouts that fit small, scaled and
   portrait screens, and a narrow view that switches between Monitor and
   Sketch & Connection. Board results and recent sketches scroll while their
@@ -58,7 +66,7 @@ uses the same build tools, boards and libraries. To open and use it, see the
 | `run.sh`, `WINDOWS.cmd` | Build-and-launch fallbacks |
 | `src/`, `Cargo.toml`, `Cargo.lock`, `build.rs` | The Rust interface source |
 | `python/` | The background worker that runs builds, uploads and searches |
-| `assets/` | Icons and interface images |
+| `assets/` | Icons, interface images and MicroPython samples |
 | `tools/` | Optional runtime setup, native build and verification scripts |
 
 ## Requirements

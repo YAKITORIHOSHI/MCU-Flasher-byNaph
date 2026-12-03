@@ -66,6 +66,9 @@ def install_no_focus_lines(app=None) -> bool:
     # in the rest differently: macOS clipped checkbox labels, and Windows 11 drew plain frame
     # lines in the text color across two rows. One base style means one result on every host.
     app.setStyle(NoFocusLineStyle("Fusion"))
+    # Qt's tooltip fade and roll effects draw an opaque copy of the tip, black where its corners are clear.
+    QApplication.setEffectEnabled(Qt.UIEffect.UI_FadeTooltip, False)
+    QApplication.setEffectEnabled(Qt.UIEffect.UI_AnimateTooltip, False)
     app.setProperty("mcuNoFocusLinesInstalled", True)
     return True
 
@@ -117,7 +120,10 @@ def theme_tooltip(tip) -> None:
     if tip.styleSheet() == sheet:
         return
     if not tip.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
-        tip.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        # Windows blends a window's alpha only when it is frameless; a plain tooltip was
+        # copied opaque, so its transparent rounded corners showed as a black box.
+        from main.qt.combo_popup import prepare_popup
+        prepare_popup(tip)
     tip.setStyleSheet(sheet)
 
 

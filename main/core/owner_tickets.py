@@ -180,21 +180,13 @@ def get_owner_portal_storage_dir() -> Path:
     """Return the private, isolated directory for owner portal settings and offline cache.
 
     Completely separated from the local notification database (src/dbs/dbs_notif.json).
-    Uses %LOCALAPPDATA%/MCUFlasher/.owner_portal or ~/.mcu_flasher/.owner_portal.
+    Kept in this copy's src/.user-data, which is never committed, published or updated.
     """
-    try:
-        local_app_data = os.environ.get("LOCALAPPDATA") if sys.platform == "win32" else None
-        if local_app_data:
-            base = Path(local_app_data) / "MCUFlasher" / ".owner_portal"
-        else:
-            base = Path.home() / ".mcu_flasher" / ".owner_portal"
-        base.mkdir(parents=True, exist_ok=True)
-        hide_hidden_attribute(base)
-        return base
-    except Exception:
-        fallback = Path.home() / ".mcu_flasher_owner"
-        fallback.mkdir(parents=True, exist_ok=True)
-        return fallback
+    from src.modules.platform_runtime import app_data_dir
+    base = app_data_dir() / "owner-portal"
+    base.mkdir(parents=True, exist_ok=True)
+    hide_hidden_attribute(base)
+    return base
 
 
 class OwnerTicketService:

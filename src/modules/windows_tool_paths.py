@@ -57,9 +57,9 @@ def python_install_path(path):
     return Path("\\\\?\\UNC\\" + value[2:] if value.startswith("\\\\") else "\\\\?\\" + value)
 
 
-def esp_idf_path_ok(path: Path) -> bool:
+def esp_idf_path_ok(path: Path, limit: int = 90) -> bool:
     value = str(path)
-    return len(value) <= 90 and value.isascii() and not any(c.isspace() or c in "();" for c in value)
+    return len(value) <= limit and value.isascii() and not any(c.isspace() or c in "();" for c in value)
 
 
 def drive_tool_folder(path: Path, prefix: str) -> Path:
@@ -68,13 +68,13 @@ def drive_tool_folder(path: Path, prefix: str) -> Path:
     return Path(path.anchor) / ".mcuflasher-app" / f"{prefix}-{identity}"
 
 
-def esp_idf_installation_alias(application: Path) -> Path:
-    """Give IDF a stable, verified short junction on the application's own drive."""
+def esp_idf_installation_alias(application: Path, prefix: str = "mpy") -> Path:
+    """Give IDF a stable, verified short junction to a folder of the application, on its own drive."""
     application = application.resolve(strict=True)
     drive = application.drive
     if not re.fullmatch(r"[A-Za-z]:", drive):
         raise OSError("The application must be on a local Windows drive to use a short ESP-IDF path.")
-    alias = drive_tool_folder(application, "mpy")
+    alias = drive_tool_folder(application, prefix)
     namespace = alias.parent
     namespace.mkdir(exist_ok=True)
     attrs = namespace.lstat().st_file_attributes

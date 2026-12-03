@@ -26,6 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from direct.ubuntu import launch, install_desktop, preflight
 from src.modules import ubuntu_architecture
+from src.modules import platform_runtime
+# These checks run on the real account: its data never moves into this checkout.
+platform_runtime.reclaim_outside_data = lambda report=None: None
 
 
 class FirstLaunchPackagingChecks(unittest.TestCase):

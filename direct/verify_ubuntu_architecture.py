@@ -62,7 +62,7 @@ class UbuntuArchitectureChecks(unittest.TestCase):
             self.assertFalse(architecture.elf_matches_host(invalid, "arm64"))
 
     def test_linux_stores_remain_disjoint_and_do_not_change_existing_names(self):
-        with patch.object(platform_runtime, "_native_xdg_base", return_value=self.root):
+        with patch.object(platform_runtime, "APP_ROOT", self.root):
             with patch.object(platform_runtime.platform, "machine", return_value="x86_64"):
                 amd64 = platform_runtime.native_platformio_dir()
             with patch.object(platform_runtime.platform, "machine", return_value="aarch64"):

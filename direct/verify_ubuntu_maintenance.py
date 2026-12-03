@@ -71,8 +71,8 @@ class UbuntuMaintenanceTests(unittest.TestCase):
         return directory
 
     def core(self, arch="x86_64"):
-        base = self.home / "data"
-        core = base / "mcu-flasher/platformio" / arch
+        base = self.root / "src/.user-data/linux/platformio"
+        core = base / arch
         core.mkdir(parents=True)
         (core / ".mcu-offline-ready.json").write_text(json.dumps(
             {"schema": 4, "host": "linux", "architecture": arch,
@@ -81,9 +81,8 @@ class UbuntuMaintenanceTests(unittest.TestCase):
         (core / "packages/fixture").write_text("native package", encoding="utf-8")
         return base, core
 
-    def native_plan(self, base):
-        return self.plan("runtime", include_native_store=True,
-                         environment={"XDG_DATA_HOME": str(base)}, architecture="x86_64")
+    def native_plan(self, _base=None):
+        return self.plan("runtime", include_native_store=True, architecture="x86_64")
 
     def fcntl_fixture(self, effect=None):
         return SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=Mock(side_effect=effect))
@@ -222,10 +221,10 @@ class UbuntuMaintenanceTests(unittest.TestCase):
 
     def test_native_store_requires_explicit_flag_and_current_architecture(self):
         base, current = self.core()
-        other = base / "mcu-flasher/platformio/aarch64"
+        other = base / "aarch64"
         other.mkdir()
         (other / "keep").write_text("other architecture", encoding="utf-8")
-        options = {"environment": {"XDG_DATA_HOME": str(base)}, "home": self.home, "architecture": "x86_64"}
+        options = {"architecture": "x86_64"}
         self.assertEqual(self.plan("runtime", **options), [])
         self.apply(self.plan("runtime", include_native_store=True, **options))
         self.assertFalse(current.exists())
@@ -238,7 +237,7 @@ class UbuntuMaintenanceTests(unittest.TestCase):
         state["host"] = "win32"
         marker.write_text(json.dumps(state), encoding="utf-8")
         with self.assertRaisesRegex(maintenance.MaintenanceError, "matching Linux"):
-            self.plan("runtime", include_native_store=True, environment={"XDG_DATA_HOME": str(base)}, architecture="x86_64")
+            self.plan("runtime", include_native_store=True, architecture="x86_64")
         self.assertTrue(core.exists())
 
     def test_native_package_library_and_directory_aliases_are_unlinked(self):
@@ -249,7 +248,7 @@ class UbuntuMaintenanceTests(unittest.TestCase):
         library.write_text("owned library", encoding="utf-8")
         self.symlink(package / "libtool.so", "libtool.so.1")
         self.symlink(core / "packages/alias", "native-tool", directory=True)
-        other = base / "mcu-flasher/platformio/aarch64"
+        other = base / "aarch64"
         other.mkdir()
         (other / "keep").write_text("other architecture", encoding="utf-8")
         self.apply(self.native_plan(base))
@@ -270,7 +269,7 @@ class UbuntuMaintenanceTests(unittest.TestCase):
 
     def test_native_package_alias_cannot_cross_architectures(self):
         base, core = self.core()
-        other = base / "mcu-flasher/platformio/aarch64"
+        other = base / "aarch64"
         other.mkdir()
         keep = other / "library.so"
         keep.write_text("other architecture", encoding="utf-8")
@@ -536,11 +535,9 @@ class UbuntuMaintenanceTests(unittest.TestCase):
         self.assertTrue(bytecode.exists())
         self.assertEqual(config.read_text(), '{"keep": true}')
 
-    def test_escaping_architecture_and_xdg_namespace_are_refused(self):
+    def test_escaping_architecture_is_refused(self):
         with self.assertRaises(maintenance.MaintenanceError):
-            maintenance.native_store({}, self.home, "../../windows")
-        with self.assertRaises(maintenance.MaintenanceError):
-            maintenance.native_store({"XDG_DATA_HOME": "relative-path"}, self.home, "x86_64")
+            maintenance.native_store(self.root, "../../windows")
 
     def test_deletion_failure_is_reported_and_keeps_remaining_files(self):
         bytecode = self.write("main/fixture.pyc")
@@ -615,13 +612,14 @@ class UbuntuMaintenanceTests(unittest.TestCase):
         self.assertFalse(venv.exists())
         self.assertEqual(interpreter.read_text(), "system interpreter fixture")
 
-    def test_linked_xdg_namespace_cannot_escape_to_other_resources(self):
+    def test_linked_user_data_cannot_escape_to_other_resources(self):
         outside = self.base / "outside"
-        outside.mkdir()
-        alias = self.home / "data"
-        self.symlink(alias, outside, directory=True)
-        with self.assertRaisesRegex(maintenance.MaintenanceError, "local namespace"):
-            maintenance.native_store({"XDG_DATA_HOME": str(alias)}, self.home, "x86_64")
+        (outside / "linux/platformio/x86_64").mkdir(parents=True)
+        (self.root / "src").mkdir(exist_ok=True)
+        self.symlink(self.root / "src/.user-data", outside, directory=True)
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "Linked"):
+            self.native_plan()
+        self.assertTrue((outside / "linux/platformio/x86_64").exists())
 
     def test_launch_wrappers_use_system_python_and_correct_mode(self):
         for relative, mode in (("cleaner/clean_fresh.sh", "fresh"),

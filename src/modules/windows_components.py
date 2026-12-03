@@ -176,9 +176,9 @@ def arduino_cli_archive(version: str, machine: str | None = None) -> str:
     return f"arduino-cli_{version}_Windows_{'ARM64' if machine in ('arm64', 'aarch64') else '64bit'}.zip"
 
 
-def arduino_cli_user_folder() -> Path | None:
-    local = os.environ.get("LOCALAPPDATA", "").strip()
-    return Path(local) / "Programs" / "Arduino CLI" if local else None
+def arduino_cli_user_folder() -> Path:
+    from src.modules.platform_runtime import app_data_dir
+    return app_data_dir() / "arduino-cli"
 
 
 def _unpack(archive: Path, staging: Path, wanted=None) -> None:
@@ -201,8 +201,6 @@ def install_arduino_cli_for_user(version: str, *, folder: Path | None = None, do
     ``download(url, path, sha256)`` must verify the checksum it is given.
     """
     folder = Path(folder) if folder is not None else arduino_cli_user_folder()
-    if folder is None:
-        raise OSError("This account has no per-user program folder (LOCALAPPDATA).")
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.]+)?", version):
         raise ValueError(f"Not an Arduino CLI version: {version!r}")
     name = arduino_cli_archive(version, machine)
@@ -254,17 +252,15 @@ def node_lts_release(fetch=_fetch_text) -> str:
     raise ValueError("Node.js publishes no LTS release")
 
 
-def node_user_folder() -> Path | None:
-    local = os.environ.get("LOCALAPPDATA", "").strip()
-    return Path(local) / "Programs" / "nodejs" if local else None
+def node_user_folder() -> Path:
+    from src.modules.platform_runtime import app_data_dir
+    return app_data_dir() / "nodejs"
 
 
 def install_node_for_user(*, folder: Path | None = None, download, fetch=_fetch_text, version: str = "",
                           machine: str | None = None) -> Path:
     """Publish the official Node.js LTS for this user; needs no administrator."""
     folder = Path(folder) if folder is not None else node_user_folder()
-    if folder is None:
-        raise OSError("This account has no per-user program folder (LOCALAPPDATA).")
     if folder.exists() and any(folder.iterdir()):
         raise OSError(f"{folder} already holds files; they were left unchanged")
     version = version or node_lts_release(fetch)

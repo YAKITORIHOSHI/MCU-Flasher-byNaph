@@ -59,7 +59,7 @@ class SocketProcess:
 
 class InlineCleanupThread:
     """Exercise the existing cleanup ordering without launching any thread."""
-    def __init__(self, *, target, args, name, daemon):
+    def __init__(self, *, target, name, daemon, args=()):
         self.target, self.args = target, args
         assert name == "MCU_ClosePtyTree" and not daemon
 
@@ -139,11 +139,16 @@ class PtyReadinessChecks(unittest.TestCase):
         self.assertTrue(session._read_notifier.isEnabled())
         self.assertFalse(session._write_notifier.isEnabled())
 
+    def read_after_gathering(self, session):
+        session._read_ready()
+        self.assertEqual(self.process.read_sizes, [], "a read waits a few milliseconds for the rest of a redraw")
+        wait_for(lambda: self.process.read_sizes, "The gathered read never ran")
+
     def test_read_frame_is_bounded_and_uses_single_shot_cooldown(self):
         session = self.start()
         self.peer.sendall(b"x" * 96_000)
-        session._read_ready()
-        self.assertLessEqual(len(self.process.read_sizes), 8)
+        self.read_after_gathering(session)
+        self.assertEqual(len(self.process.read_sizes), 8)
         self.assertTrue(all(size == 4096 for size in self.process.read_sizes))
         self.assertLessEqual(len("".join(self.output)), 8 * 4096)
         self.assertTrue(session.timer.isActive())
@@ -154,7 +159,7 @@ class PtyReadinessChecks(unittest.TestCase):
         session = self.start()
         session._performance.constrained = True
         self.peer.sendall(b"x" * 96_000)
-        session._read_ready()
+        self.read_after_gathering(session)
         self.assertEqual(len(self.process.read_sizes), 4)
         self.assertEqual(len("".join(self.output)), 4 * 4096)
         self.assertTrue(session.timer.isActive())
@@ -162,12 +167,48 @@ class PtyReadinessChecks(unittest.TestCase):
     def test_already_queued_readiness_cannot_bypass_active_frame_cooldown(self):
         session = self.start()
         self.peer.sendall(b"x" * 96_000)
-        session._read_ready()
+        self.read_after_gathering(session)
         before = list(self.process.read_sizes)
         session._read_ready()
         session._write_ready()
         self.assertEqual(self.process.read_sizes, before)
         self.assertEqual(len("".join(self.output)), 8 * 4096)
+
+    def test_a_short_burst_returns_to_readiness_without_a_cooldown(self):
+        session = self.start()
+        self.peer.sendall(b"prompt$ ")
+        wait_for(lambda: self.output, "Output was not delivered")
+        self.assertEqual(self.output, ["prompt$ "])
+        self.assertFalse(session.timer.isActive())
+        self.assertTrue(session._read_notifier.isEnabled())
+
+    def test_a_synchronized_frame_shows_whole_or_after_its_timeout(self):
+        from main.core.terminal_frames import BEGIN, END
+        session = self.start()
+        self.peer.sendall(f"before {BEGIN}\x1b[2Kfirst half".encode())
+        wait_for(lambda: self.output, "Output before the frame was not delivered")
+        events_for(30)
+        self.assertEqual(self.output, ["before "], "half a frame never shows")
+        self.peer.sendall(f" second half{END}after".encode())
+        wait_for(lambda: len(self.output) == 2, "The finished frame was not delivered")
+        self.assertEqual(self.output[1], f"{BEGIN}\x1b[2Kfirst half second half{END}after")
+        self.assertFalse(session._frame_timer.isActive())
+        self.peer.sendall(f"{BEGIN}never finished".encode())
+        wait_for(lambda: len(self.output) == 3, "A frame that never ends must still show", timeout=2)
+        self.assertEqual(self.output[2], f"{BEGIN}never finished")
+
+    def test_programs_learn_frames_are_held_and_the_session_names_this_terminal(self):
+        from main.platforms.ubuntu_pty_process import NativePtyProcess
+        with patch.dict(os.environ, {"TMUX": "/tmp/tmux-1000/default,1,0", "VTE_VERSION": "7600", "TERM": "screen"}):
+            session = self.start()
+        env = NativePtyProcess.spawn.call_args.kwargs["env"]
+        self.assertEqual((env["TERM"], env["TERM_PROGRAM"], env["CLAUDE_CODE_FORCE_SYNC_OUTPUT"]),
+                         ("xterm-256color", "MCUFlasher", "1"))
+        self.assertNotIn("TMUX", env)
+        self.assertNotIn("VTE_VERSION", env)
+        # xterm.js's own reply says mode 2026 is unknown; programs learn the session holds its frames.
+        session.write("\x1b[?2026;0$y\x1b[?1;2$y")
+        self.assertEqual(self.peer.recv(4096), b"\x1b[?2026;2$y\x1b[?1;2$y")
 
     def test_queued_writes_have_a_bounded_frame_before_cooldown(self):
         session = self.start()

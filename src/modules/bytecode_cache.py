@@ -1,7 +1,6 @@
-"""Keep compiled Python bytecode outside the installation.
+"""Keep compiled Python bytecode out of the source folders, in the app's own src/.user-data.
 
-A fresh or read-only installation otherwise recompiles every module from source
-on each launch and build. Python revalidates each entry against its source file,
+A fresh installation otherwise recompiles every module from source on each launch and build. Python revalidates each entry against its source file,
 so an updated application can never run stale code from this cache.
 """
 from __future__ import annotations
@@ -12,13 +11,8 @@ from pathlib import Path
 
 
 def cache_directory() -> Path:
-    if sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
-        root = Path(base) if base else Path.home() / "AppData" / "Local"
-        return root / ".mcuflasher-app" / "pycache"
-    value = os.environ.get("XDG_CACHE_HOME") or ""
-    root = Path(value) if value.startswith("/") else Path.home() / ".cache"
-    return root / "mcu-flasher" / "pycache"
+    from src.modules.platform_runtime import app_cache_dir
+    return app_cache_dir() / "pycache"
 
 
 def enable() -> None:

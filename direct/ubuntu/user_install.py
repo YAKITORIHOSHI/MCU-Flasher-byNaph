@@ -98,7 +98,7 @@ def _inventory(root):
         for current, directories, names in os.walk(base, followlinks=False):
             private = {"target", "bin", ".tools", ".local", ".venv", "evidence"} if folder == "LITE-MODE" else set()
             if Path(current) == root / "src":
-                private.update({"micropython", ".micropython"})
+                private.update({"micropython", ".micropython", ".user-data"})
             directories[:] = sorted(name for name in directories if name not in EXCLUDED and name not in private)
             for name in directories:
                 _plain(Path(current) / name, directory=True)

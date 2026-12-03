@@ -156,7 +156,7 @@ UI data. Clear it after cloud acknowledgement. Serialize cache reconciliation
 with mutations and require cloud-delete acknowledgement before removing the
 local row. Verify with mocked HTTP and disposable account caches only.
 
-The configured source container (normally `Documents/_MCUFlasherByNaph_src`)
+The configured source container (normally `src/.user-data/downloads`)
 contains `Boards`, `Libs` and `Cloud`. Treat `Cloud/<sketch name>` sources as
 user-owned working projects. The public Firebase provider is fixed in the app;
 never generate editable provider settings or use legacy files/vault/environment
@@ -355,8 +355,8 @@ no AI agent downloaded and no dependency prepared.
 1. Stage exactly the commit to publish with `git archive HEAD`, plus the hydrated LFS
    installers when needed, into a new folder under the scratchpad; never test the
    working tree. Confirm it holds no `.ai-agents/`, `.venv-linux/`, `.ubuntu-tools/`,
-   `env/`, `src/_python/`, `node_modules/`, `__pycache__/`, `logs/`, `temp/` or
-   settings (`src/gui_config.json`, `.mcu_gui_config.json`).
+   `env/`, `src/_python/`, `src/.user-data/`, `node_modules/`, `__pycache__/`, `logs/`,
+   `temp/` or settings (`src/gui_config.json`).
 2. Run its first launch in an isolated home: HOME and every XDG_* folder inside the
    stage, DISPLAY and WAYLAND_DISPLAY unset, under `systemd-run --user --scope -p
    MemoryMax=8G` (the scratchpad is tmpfs, so files count as memory). Run
@@ -452,7 +452,10 @@ When moving files into new subdirectories, always update all dependent imports,
 path references, and fallback logic in the same operation.
 
 Bootstrap source updates stage their clone/rollback material and commit record
-in per-user state, outside the application installation. A verified blobless
+in the copy's own state, `src/.user-data/<system>/state`, which updates never
+replace (`_PROTECTED_PREFIXES`). Everything a copy writes stays in its
+`src/.user-data/<windows|linux|macos>`; Bootstrap and the launchers move what
+earlier versions kept outside (`reclaim_outside_data`). A verified blobless
 checkout stays there as `source-cache` (beside `update-state.json`, at most 512 MB)
 so the next update downloads only the file contents it lacks; it is claimed by an
 atomic rename, every file is written again from Git's objects before use, and it is

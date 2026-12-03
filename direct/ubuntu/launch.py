@@ -622,6 +622,10 @@ def main(argv=None) -> int:
         if args.install_shortcut and not args.check:
             from direct.ubuntu.install_desktop import main as install_shortcut
             return install_shortcut(["--install"])
+        if not args.check and owned_installation_elsewhere() is None:
+            # Earlier versions kept data outside the app: the copy that runs takes it into its src.
+            from src.modules.platform_runtime import reclaim_outside_data
+            reclaim_outside_data()
         if not args.check:
             # A launcher restarted after an update keeps the window that showed it.
             window = BootstrapWindow.adopt(env)

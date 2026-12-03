@@ -777,8 +777,12 @@ class ProjectDialog(GlassDialog):
         action = "creating a MicroPython Ghost Sketch" if ghost else "opening a MicroPython sketch"
         message = "Bootstrap will download ESP-IDF. Select your MicroPython sketch again after setup."
         if callable(restart):
-            message = ("Bootstrap will download ESP-IDF and reopen your current sketch. "
-                       "Open Project to select your MicroPython sketch again after setup.")
+            current = getattr(workspace, "_ghost_sketch", None)
+            untouched = current is not None and current.temporary and current.unchanged()
+            message = (("Bootstrap will download ESP-IDF, then reopen MCU Flasher. The unchanged Ghost Sketch "
+                        "closes without saving. " if untouched else
+                        "Bootstrap will download ESP-IDF and reopen your current sketch. ")
+                       + "Open Project to select your MicroPython sketch again after setup.")
             warning = workspace.project_session_warning()
             if warning:
                 message += f"\n\n{warning}"

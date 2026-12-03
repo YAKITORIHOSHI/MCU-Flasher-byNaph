@@ -19,7 +19,7 @@ from main.core.theme import DEFAULT_THEME, Theme
 from main.core.config_store import ConfigSnapshot, config_lock, merge_changes
 
 LOCAL_GUI_CONFIG = SCRIPT_DIR / "src" / "gui_config.json"
-GUI_CONFIG_FILE = LOCAL_GUI_CONFIG if (SCRIPT_DIR / "src").exists() else (Path.home() / ".mcu_gui_config.json")
+GUI_CONFIG_FILE = LOCAL_GUI_CONFIG
 
 # Resolved at startup in main() before MCUUploadGUI is constructed. It lets
 # startup choose a safe runtime editor independently of the saved preference
@@ -148,45 +148,31 @@ _CONFIG_MEM_SIGNATURE = None
 def _load_raw_config(fresh=False) -> dict:
     global _CONFIG_MEM_CACHE, _CONFIG_MEM_MTIME, _CONFIG_MEM_SIGNATURE
     now = time.time()
-    user_config = Path.home() / ".mcu_gui_config.json"
-    signature = []
-    targets = (user_config, LOCAL_GUI_CONFIG)
-    for target in targets:
-        try:
-            stat = target.stat()
-            signature.append((str(target), stat.st_mtime_ns, stat.st_size))
-        except OSError:
-            signature.append((str(target), None, None))
+    # One copy, in this app's src folder; Bootstrap moves an older per-user copy there.
+    try:
+        stat = LOCAL_GUI_CONFIG.stat()
+        signature = (str(LOCAL_GUI_CONFIG), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        signature = (str(LOCAL_GUI_CONFIG), None, None)
     if not fresh and _CONFIG_MEM_SIGNATURE == signature:
         return ConfigSnapshot(_CONFIG_MEM_CACHE)
-    # Both locations are retained for compatibility with portable copies and
-    # older installs.  The per-user file is authoritative whenever it is
-    # valid: an app-local file can be copied from another device or rewritten
-    # by an older Bootstrap pass and otherwise hide the user's editor choice.
-    candidates = []
-    for target, (_, modified, size) in zip(targets, signature):
-        try:
-            if size is not None and size > 0:
-                data = json.loads(target.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    candidates.append((target == user_config, modified, data))
-        except Exception:
-            pass
-    if candidates:
-        _CONFIG_MEM_CACHE = max(candidates, key=lambda item: (item[0], item[1]))[2]
-        _CONFIG_MEM_MTIME = now
-        _CONFIG_MEM_SIGNATURE = signature
-        return ConfigSnapshot(_CONFIG_MEM_CACHE)
-    _CONFIG_MEM_CACHE = {}
+    data = {}
+    try:
+        if signature[2]:
+            loaded = json.loads(LOCAL_GUI_CONFIG.read_text(encoding="utf-8"))
+            data = loaded if isinstance(loaded, dict) else {}
+    except Exception:
+        pass
+    _CONFIG_MEM_CACHE = data
     _CONFIG_MEM_MTIME = now
     _CONFIG_MEM_SIGNATURE = signature
-    return ConfigSnapshot({})
+    return ConfigSnapshot(data)
 
 
 def _save_raw_config(data: dict):
     """Merge a snapshot under an OS lock so concurrent windows retain state."""
     try:
-        with config_lock(Path.home() / ".mcu_gui_config.json"):
+        with config_lock(LOCAL_GUI_CONFIG):
             current = _load_raw_config(fresh=True)
             original = getattr(data, "original", None)
             merged = merge_changes(current, original, data) if original is not None else data
@@ -206,27 +192,16 @@ def _write_raw_config(data: dict):
     import tempfile
     global _CONFIG_MEM_CACHE, _CONFIG_MEM_MTIME
     payload = json.dumps(data, indent=2)
-    saved = False
-    user_config = Path.home() / ".mcu_gui_config.json"
-    # Keep both portable and per-user copies, but do not replace equal files.
-    # This retains atomic transactions and save acknowledgements while avoiding
-    # flash writes and HDD seeks for repeated settings/window registrations.
-    existing = {}
-    for target in (LOCAL_GUI_CONFIG, user_config):
-        try:
-            existing[target] = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            existing[target] = None
-    user_authoritative = isinstance(existing.get(user_config), dict)
-    user_saved = False
-    for target in (LOCAL_GUI_CONFIG, user_config):
-        temporary = None
-        try:
-            if existing[target] == data:
-                saved = True
-                if target == user_config:
-                    user_saved = True
-                continue
+    target = LOCAL_GUI_CONFIG
+    # An equal file is not replaced: repeated settings and window registrations
+    # cause no flash writes or HDD seeks.
+    try:
+        saved = json.loads(target.read_text(encoding="utf-8")) == data
+    except (OSError, ValueError):
+        saved = False
+    temporary = None
+    try:
+        if not saved:
             target.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
                                              prefix=target.name + ".", suffix=".tmp", delete=False) as stream:
@@ -234,19 +209,14 @@ def _write_raw_config(data: dict):
                 stream.write(payload)
             os.replace(temporary, target)
             saved = True
-            if target == user_config:
-                user_saved = True
-        except Exception:
-            pass
-        finally:
-            if temporary is not None:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
-    # A failed update to an existing per-user config cannot be hidden by a
-    # successful portable write: the loader will prefer the per-user file.
-    saved = saved and (user_saved or not user_authoritative)
+    except Exception:
+        pass
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
     if saved:
         _CONFIG_MEM_CACHE = ConfigSnapshot(data).original
         _CONFIG_MEM_MTIME = time.time()
@@ -257,7 +227,7 @@ def _config_transaction(function):
     """Serialize list updates which cannot be merged as independent keys."""
     @wraps(function)
     def transaction(*args, **kwargs):
-        with config_lock(Path.home() / ".mcu_gui_config.json"):
+        with config_lock(LOCAL_GUI_CONFIG):
             _load_raw_config(fresh=True)
             return function(*args, **kwargs)
     return transaction
@@ -876,12 +846,8 @@ def _peer_instance_registries() -> "tuple[tuple[Path, ...], ...]":
     select one port at the same time. Each entry lists candidate files in the
     order that product's own loader trusts them. Lite replaces this hook with
     the main app's files."""
-    import os
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
-    else:
-        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    return ((base / "mcu-flasher-lite" / "settings.json",),)
+    from src.modules.platform_runtime import app_home
+    return ((app_home() / "lite" / "settings.json",),)
 
 
 def _peer_instances():
@@ -998,7 +964,7 @@ def claim_serial_port(port: str) -> bool:
     deadline = time.monotonic() + 3
     try:
         while True:
-            with config_lock(Path.home() / ".mcu_gui_config.json"):
+            with config_lock(LOCAL_GUI_CONFIG):
                 peers = _try_peer_registry_locks() if port else None
                 if peers is not None or not port:
                     try:
@@ -1230,7 +1196,7 @@ def set_active_sketch_dir(folder_path: str, hwnd: int = 0, *, prepare=None):
         except Exception:
             folder_path = str(folder_path)
     try:
-        with config_lock(Path.home() / ".mcu_gui_config.json"):
+        with config_lock(LOCAL_GUI_CONFIG):
             if folder_path and find_project_window(folder_path, exclude_self=True):
                 return False
             if prepare is not None:

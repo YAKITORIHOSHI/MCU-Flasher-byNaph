@@ -78,9 +78,9 @@ credential vault. Firebase web API keys identify the project and are not private
 authentication secrets.
 
 Cloud working sketches are stored with the generated board/library sources,
-under `_MCUFlasherByNaph_src/Cloud/<sketch name>/`. The configured source folder
-is shared with `Boards` and `Libs`; its default location is the current user's
-Documents folder. Names are readable and safe on Windows and Ubuntu. Opening the
+under `src/.user-data/downloads/Cloud/<sketch name>/`. The configured source folder
+is shared with `Boards` and `Libs`; its default location is inside the MCU Flasher
+folder. Names are readable and safe on Windows and Ubuntu. Opening the
 same verified provider/account/sketch reuses its linked saved working copy. If
 that project is already open, its window is focused without pulling sources or
 replacing editor buffers. This also applies to a verified open copy at an older
@@ -92,11 +92,11 @@ requires **Replace** or **Cancel**. The prompt names the exact destination;
 downloads never silently create numbered folders. A different account/provider's
 linked folder is refused. Open target workspaces remain protected.
 
-Private account state and pull recovery copies remain outside the installation:
+Private account state and pull recovery copies stay inside the installation, apart
+for each system, because Windows and Ubuntu protect credentials differently:
 
-- Windows: `%LOCALAPPDATA%/MCUFlasher/cloud/`
-- Ubuntu: `$XDG_DATA_HOME/mcu-flasher/cloud/`, normally
-  `~/.local/share/mcu-flasher/cloud/`
+- Windows: `src/.user-data/windows/data/cloud/`
+- Ubuntu: `src/.user-data/linux/data/cloud/`
 
 Account deletion requires the current password, deletes the account's cloud
 sketches while its fresh token is authorized, then deletes the Firebase identity

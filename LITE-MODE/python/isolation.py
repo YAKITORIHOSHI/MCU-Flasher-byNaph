@@ -16,11 +16,27 @@ def state_directory():
         if not path.is_absolute():
             raise ValueError("MCU_LITE_STATE must be an absolute path")
         return path.resolve()
+    # Inside the main app's src folder, like everything it keeps (platform_runtime.app_home);
+    # LITE-MODE/src/preferences.rs names the same folder.
+    system = "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else "linux"
+    return (Path(__file__).resolve().parents[2] / "src" / ".user-data" / system / "lite").resolve()
+
+
+def adopt_legacy_state(state):
+    """Earlier versions kept Lite's state in the account's data folder: rename it into the app once."""
+    if os.environ.get("MCU_LITE_STATE") or state.exists():
+        return
     if sys.platform == "win32":
         base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
     else:
         base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
-    return (base / "mcu-flasher-lite").resolve()
+    legacy = base / "mcu-flasher-lite"
+    if legacy.is_dir() and not legacy.is_symlink():
+        state.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.rename(legacy, state)
+        except OSError:
+            pass  # Another drive: the main app's Bootstrap copies it in.
 
 
 def environment(state):
@@ -170,7 +186,8 @@ def protect_original(original, *, writable=()):
     original = Path(original).resolve()
     lite = original / "LITE-MODE"
     roots = [original]
-    allowed = tuple(Path(path).resolve() for path in writable)
+    # Lite's state sits inside the app's src folder (state_directory): Lite always writes it.
+    allowed = tuple(Path(path).resolve() for path in (*writable, state_directory()))
 
     def check(path, dir_fd=None):
         if not isinstance(path, (str, bytes, os.PathLike)):

@@ -865,7 +865,7 @@ def _resolve_bootstrap_theme() -> tuple[dict, str]:
         }
     }
     mode = "light"      # Frost White until a theme is chosen.
-    for cfg in (SCRIPT_DIR / "src" / "gui_config.json", SCRIPT_DIR / "src" / "dbs" / "gui_config.json", Path.home() / ".mcu_gui_config.json"):
+    for cfg in (SCRIPT_DIR / "src" / "gui_config.json", SCRIPT_DIR / "src" / "dbs" / "gui_config.json"):
         try:
             if cfg.exists():
                 data = json.loads(cfg.read_text(encoding="utf-8"))
@@ -1650,9 +1650,8 @@ def _user_arduino_cli() -> str | None:
     if sys.platform != "win32":
         return None
     from src.modules.windows_components import arduino_cli_user_folder
-    folder = arduino_cli_user_folder()
-    path = folder / "arduino-cli.exe" if folder is not None else None
-    return str(path) if path is not None and path.is_file() else None
+    path = arduino_cli_user_folder() / "arduino-cli.exe"
+    return str(path) if path.is_file() else None
 
 
 def _verified_arduino_cli_upgrade(required: str) -> tuple[str | None, str | None]:
@@ -3691,7 +3690,8 @@ def _get_board_download_dir() -> Path:
     """Read the same download directory arduino_lib_req.py / mcu_flash_gui.py
     use, so bootstrap can see which board cores the user has downloaded via
     the Board Downloader. Mirrors mcu_flash_gui.py's _get_download_dir()."""
-    default_dir = Path(os.path.expanduser("~")) / "Documents" / "_MCUFlasherByNaph_src"
+    from src.modules.platform_runtime import default_download_dir
+    default_dir = default_download_dir()
     settings_file = SCRIPT_DIR / "index_json" / "arduino_browser_settings.json"
     if not settings_file.exists():
         settings_file = SCRIPT_DIR / "src" / "dbs" / "arduino_browser_settings.json"
@@ -8448,6 +8448,8 @@ def _windows_node_dirs() -> list[Path]:
     if local_app:
         dirs.append(Path(local_app) / "npm")
         dirs.append(Path(local_app) / "Programs" / "nodejs")
+    from src.modules.windows_components import node_user_folder
+    dirs.append(node_user_folder())
     user_prof = os.environ.get("USERPROFILE", "")
     if user_prof:
         dirs.append(Path(user_prof) / "AppData" / "Roaming" / "npm")
@@ -9329,17 +9331,9 @@ def _relaunch_visible_if_hidden():
 
 
 def _user_startup_state_dir() -> Path:
-    """Return a writable, per-user directory for Bootstrap state."""
-    override = os.environ.get("MCU_FLASHER_STATE_DIR", "").strip()
-    if override:
-        return Path(os.path.expandvars(os.path.expanduser(override)))
-
-    base = (
-        os.environ.get("LOCALAPPDATA", "").strip()
-        or os.environ.get("APPDATA", "").strip()
-        or str(Path.home() / "AppData" / "Local")
-    )
-    return Path(base) / "MCUFlasherByNaph"
+    """Bootstrap's locks and prompt records, inside this copy's src folder."""
+    from src.modules.platform_runtime import app_state_dir
+    return app_state_dir()
 
 
 _STARTUP_REQUIRED_PACKAGE_DIRS = ("serial", "psutil", "shiboken6", "PySide6", "platformio", "websockets", "clang",
@@ -9794,6 +9788,11 @@ def _run_start_in_thread(gui: BootstrapGUI, check_update: bool, update_settled: 
 
     # Reset after the queued update heading, which advances the step counter.
     gui.root.after(0, reset_setup_progress)
+    try:
+        from src.modules.platform_runtime import reclaim_outside_data
+        reclaim_outside_data(report=lambda text: gui.root.after(0, lambda: gui.log_status(text)))
+    except Exception as exc:
+        _record_bootstrap_exception(f"Moving data from earlier versions into src stopped: {exc}")
     _record_bootstrap_log("START", "Executing Bootstrap verification pipeline.")
     # Clean up the narrow class of orphaned update probes produced by older
     # releases before checking the normal GUI instance. This is best-effort
@@ -10789,6 +10788,13 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             )
             return
 
+        # Original source declarations may need Arduino's own compiler. Checked before the
+        # PlatformIO heading so PlatformIO's lines are not logged under Arduino-CLI's.
+        gui.root.after(0, lambda: gui.log_section("Checking Arduino-CLI"))
+        if not ensure_arduino_cli():
+            _fail_and_exit("Arduino-CLI", "Failed to install Arduino-CLI.")
+            return
+
         # ── PlatformIO + Board Toolchains (combined step) ───────────────
         gui.root.after(0, lambda: gui.log_section("Checking PlatformIO & Board Toolchains"))
 
@@ -10807,11 +10813,6 @@ def _run_setup_in_thread(gui: BootstrapGUI):
         with _bootstrap_tool_store_lease(gui, offline_core), package_locks():
             _heal_board_preparation(gui, offline_core, boards_dir)
             bootstrap_recovery.begin(offline_core)
-            # Original source declarations may need Arduino's own compiler.
-            gui.root.after(0, lambda: gui.log_section("Checking Arduino-CLI"))
-            if not ensure_arduino_cli():
-                _fail_and_exit("Arduino-CLI", "Failed to install Arduino-CLI.")
-                return
             # Offer configured missing packages the verified release before normal
             # package setup; complete stores skip it. Invalid existing data stops
             # this step rather than allowing a fallback to replace those files.

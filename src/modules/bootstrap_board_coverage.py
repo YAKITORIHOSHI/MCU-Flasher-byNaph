@@ -32,7 +32,8 @@ def requested_board_sources(argv=None):
 def default_board_sources():
     """Read the normal picker roots without migrating or writing settings."""
     from main.core.constants import SCRIPT_DIR
-    download = Path.home() / "Documents" / "_MCUFlasherByNaph_src"
+    from src.modules.platform_runtime import default_download_dir
+    download = default_download_dir()
     for path in (SCRIPT_DIR / "index_json/arduino_browser_settings.json",
                  SCRIPT_DIR / "src/dbs/arduino_browser_settings.json",
                  SCRIPT_DIR / "arduino_browser_settings.json"):

@@ -196,12 +196,10 @@ Build logic is reused, not independently rewritten. Lite never imports the main
 workspace GUI or starts its editor/assistant services. Backend source updates
 are picked up on the next Lite launch while no other Lite window is open.
 
-Default writable state is separate from both the main app and original sketches:
-
-| Host | Lite state |
-| --- | --- |
-| Ubuntu | `${XDG_DATA_HOME:-~/.local/share}/mcu-flasher-lite` |
-| Windows | `%LOCALAPPDATA%\mcu-flasher-lite` |
+Default writable state is separate from both the main app's settings and original
+sketches, inside the MCU Flasher folder: `src/.user-data/linux/lite` on Ubuntu and
+`src\.user-data\windows\lite` on Windows. Lite moves the state an earlier version
+kept in `~/.local/share/mcu-flasher-lite` or `%LOCALAPPDATA%\mcu-flasher-lite` there.
 
 That directory owns the backend snapshot, settings, staged sketches, caches and
 `window.json`, the small file that remembers how the window was left.
@@ -221,7 +219,7 @@ port is released only by choosing another port, choosing No port or closing.
 
 For tool reuse, Lite finds the main app's native PlatformIO store before changing
 its own environment: the main copy's `src/.platformio-mcu-gui` on Windows and
-`${XDG_DATA_HOME:-~/.local/share}/mcu-flasher/platformio/<architecture>` on Ubuntu.
+`src/.user-data/linux/platformio/<architecture>` on Ubuntu.
 Both products read compatible packages directly from that one physical store.
 Already prepared builds run concurrently. Installation and removal wait for
 active package users, with coordination owned by the physical store rather than

@@ -12,7 +12,7 @@ param(
 # No app imports, downloads, recovery cleanup, or inherited PlatformIO paths.
 $script:McuProtectedNames = @('.git', '.mcu_flasher_build_cache', '.mcu_ai_edits',
     '.pio', '.vscode', '.clangd', '.opencode', '.venv-linux', '.ubuntu-tools', '.ai-agents',
-    '_python', 'env', 'node_modules', 'offline-extras', '.platformio-mcu-gui')
+    '_python', 'env', 'node_modules', 'offline-extras', '.platformio-mcu-gui', '.user-data')
 
 function New-McuBudget([int]$Seconds) {
     return [pscustomobject]@{ Remaining = 250000; Deadline = [DateTime]::UtcNow.AddSeconds($Seconds) }

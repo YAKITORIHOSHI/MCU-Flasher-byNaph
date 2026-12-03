@@ -76,23 +76,19 @@ impl Preferences {
     }
 }
 
-/// The same private folder the Python tools use (`isolation.state_directory`).
+/// The same private folder the Python tools use (`isolation.state_directory`): inside the
+/// main application's src folder, so deleting that folder removes everything.
 pub fn directory() -> Option<PathBuf> {
-    let absolute = |name: &str| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
     if let Some(path) = std::env::var_os("MCU_LITE_STATE") {
         return Some(PathBuf::from(path)).filter(|path| path.is_absolute());
     }
-    #[cfg(windows)]
-    let base = absolute("LOCALAPPDATA")
-        .or_else(|| absolute("USERPROFILE").map(|home| home.join("AppData").join("Local")));
-    #[cfg(not(windows))]
-    let base = absolute("XDG_DATA_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".local/share")));
-    base.map(|base| base.join("mcu-flasher-lite"))
+    let system = match std::env::consts::OS {
+        "windows" => "windows",
+        "macos" => "macos",
+        _ => "linux",
+    };
+    let lite = crate::bridge::lite_root().ok()?;
+    Some(lite.parent()?.join("src").join(".user-data").join(system).join("lite"))
 }
 
 pub fn load(directory: &Path) -> Preferences {

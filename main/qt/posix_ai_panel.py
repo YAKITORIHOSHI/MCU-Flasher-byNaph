@@ -125,7 +125,7 @@ class OpenCodeSession(TerminalInteractionBridge):
 
     def _forward_output(self, child, generation, data):
         if not self._closed and child is self._child and generation == self._generation:
-            text = _ANSI_OUTPUT.sub("", data)
+            text = _ANSI_OUTPUT.sub("", data[-8000:])  # Only the tail is kept: every frame passes here.
             self._diagnostic_tail = (self._diagnostic_tail + "".join(c for c in text if c.isprintable() or c in "\r\n"))[-2000:]
             if not self._output_seen:
                 self._output_seen = True

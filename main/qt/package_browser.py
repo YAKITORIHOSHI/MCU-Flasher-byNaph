@@ -1327,10 +1327,23 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         # The workspace's own identity: one taskbar button holds both windows, and
         # pinning it from here still starts MCU Flasher.
         window_shown(self)
+        self._publish_visibility(True)
 
     def hideEvent(self, event):
         super().hideEvent(event)
         window_hidden(self, event)
+        self._publish_visibility(False)
+
+    def _publish_visibility(self, visible: bool):
+        """Workspaces keep Compile and Upload off while this window is on screen."""
+        marker = Path(engine.INDEX_CACHE_DIR) / ".dm_visible"
+        try:
+            if visible:
+                marker.write_text(str(os.getpid()), encoding="ascii")
+            elif marker.read_text(encoding="ascii").strip() == str(os.getpid()):
+                marker.unlink()
+        except OSError:
+            pass
 
     def closeEvent(self, event):
         """Retain the loaded window; only workspace shutdown ends this process."""
@@ -1412,6 +1425,7 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
 
     def _force_exit(self):
         self._exiting = True
+        self._publish_visibility(False)
         self._cancel_event.set()
         self._tasks.close()
         if self._linux_channel is not None:

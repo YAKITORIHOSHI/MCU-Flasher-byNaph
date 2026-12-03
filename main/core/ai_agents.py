@@ -236,7 +236,8 @@ def _windows_directories() -> list[Path]:
         base = os.environ.get(variable, "").strip()
         if base:
             found += [Path(base) / part for part in parts]
-    return found
+    from src.modules.windows_components import node_user_folder
+    return found + [node_user_folder()]
 
 
 def _is_this(spec: Agent, path: Path) -> bool:

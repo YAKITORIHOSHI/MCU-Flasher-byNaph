@@ -331,6 +331,12 @@ class PrimaryToolbar(QToolBar):
         self._action_state_timer.setSingleShot(True)
         self._action_state_timer.setInterval(100)
         self._action_state_timer.timeout.connect(self._update_action_button_states)
+        # The Resources window is another process: follow whether it is on screen.
+        self._resources_up = False
+        self._resources_timer = QTimer(self)
+        self._resources_timer.setInterval(750)
+        self._resources_timer.timeout.connect(self._follow_resources_window)
+        self._resources_timer.start()
         self._setup_widgets()
 
     def _workspace(self):
@@ -481,6 +487,18 @@ class PrimaryToolbar(QToolBar):
         rc_layout.setContentsMargins(0, 0, _BAR_SHEET_PADDING, 0)
         rc_layout.setSpacing(4)
 
+        # Shown until this copy lives where the system keeps applications (Program Files, …).
+        from src.modules.platform_runtime import in_recommended_folder
+        self.lbl_folder_info = QLabel()
+        self.lbl_folder_info.setPixmap(icon("info").pixmap(16, 16))
+        self.lbl_folder_info.setStyleSheet("background: transparent;")
+        self.lbl_folder_info.setToolTip("Where to keep this MCU Flasher folder")
+        self.lbl_folder_info.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lbl_folder_info.mousePressEvent = lambda e: self._show_folder_advice()
+        self._folder_advice = not in_recommended_folder()
+        self.lbl_folder_info.setVisible(self._folder_advice)
+        rc_layout.addWidget(self.lbl_folder_info)
+
         # Sketch path label
         self.lbl_sketch_icon = QLabel()
         self.lbl_sketch_icon.setPixmap(icon("project").pixmap(16, 16))
@@ -575,9 +593,18 @@ class PrimaryToolbar(QToolBar):
     def _do_upload(self) -> None:
         self._save_and_build(upload=True)
 
+    def _follow_resources_window(self) -> None:
+        from main.qt.download_dialog import resources_window_open
+        up = resources_window_open()
+        if up != self._resources_up:
+            self._resources_up = up
+            self._update_action_button_states()
+
     def _save_and_build(self, upload: bool) -> None:
         def ready():
-            return not self._is_busy() and (self._upload_ready() if upload else self._compile_ready())
+            from main.qt.download_dialog import resources_window_open
+            return (not self._is_busy() and not resources_window_open()
+                    and (self._upload_ready() if upload else self._compile_ready()))
 
         def run():
             # Saving editor models is asynchronous; selections or busy state
@@ -1009,6 +1036,12 @@ class PrimaryToolbar(QToolBar):
             self.btn_download.setVisible(not self._micropython_project())
             QTimer.singleShot(0, lambda: self.set_responsive_width(self.width()))
         reason = self._action_block_reason()
+        # Resources changes the boards and libraries a build uses: closed to builds, and
+        # no build while it is on screen.
+        self.btn_download.setEnabled(not reason)
+        self.btn_download.setToolTip(reason or "Download and manage Arduino boards and libraries")
+        if not reason and self._resources_up:
+            reason = "Close the Resources window to compile or upload."
         if reason:
             # Selection updates and a stale idle event cannot make a running
             # operation clickable. Conversely, a live thread finishing after
@@ -1078,9 +1111,26 @@ class PrimaryToolbar(QToolBar):
         if payload.get("path") == self._current_sketch_path:
             self.update_sketch_label(self._current_sketch_path)
 
+    def _show_folder_advice(self) -> None:
+        import sys
+        from src.modules.platform_runtime import APP_ROOT, recommended_folders
+        folder = recommended_folders()[0]
+        advice = {"win32": f"keep this MCU Flasher folder inside Program Files ({folder})",
+                  "darwin": f"keep this MCU Flasher folder inside Applications ({folder})"}.get(
+            sys.platform, f"start MCU Flasher from All Apps, which runs the copy its setup installed in {folder}")
+        permission = ("\n\nIn Program Files, MCU Flasher asks once for permission to write to its own folder."
+                      if sys.platform == "win32" else "")
+        QMessageBox.information(
+            self.window(), "Where to keep MCU Flasher",
+            f"It is recommended to {advice}.\n\n"
+            f"Everything MCU Flasher downloads and saves stays inside its folder:\n{APP_ROOT}\n"
+            f"so moving or deleting the folder takes all of it along.{permission}")
+
     def apply_theme(self, theme_name: str) -> None:
         for button in self.findChildren(QPushButton):
             button.refresh_icon()
+        if hasattr(self, "lbl_folder_info"):
+            self.lbl_folder_info.setPixmap(icon("info").pixmap(16, 16))
         from main.core.theme import Theme
         if hasattr(self, "logo"):
             self.logo.setStyleSheet(
@@ -1171,6 +1221,8 @@ class PrimaryToolbar(QToolBar):
                     right.append(self._button_width(self.btn_download, "Resources") if resource_text else 28)
                 if sketch:
                     right[:0] = [self.lbl_sketch_icon.sizeHint().width(), self.lbl_sketch.sizeHint().width()]
+                    if self._folder_advice:
+                        right.insert(0, self.lbl_folder_info.sizeHint().width())
                 # Both ends clear the rounded sheet the window paints under this bar.
                 sheet = 2 * (_TINY_BAR_SHEET_PADDING if tiny else _BAR_SHEET_PADDING)
                 return (self.logo.fontMetrics().horizontalAdvance(logo) + sum(actions)
@@ -1212,6 +1264,8 @@ class PrimaryToolbar(QToolBar):
                 self.right_container.layout().setContentsMargins(0, 0, sheet_padding, 0)
             self.lbl_sketch.setVisible(sketch)
             self.lbl_sketch_icon.setVisible(sketch)
+            # The folder advice yields with the caption, before any action.
+            self.lbl_folder_info.setVisible(sketch and self._folder_advice)
             for button in named:
                 text = "" if tiny else labels[button]
                 if button.text() != text:

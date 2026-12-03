@@ -70,6 +70,12 @@ class Tooltips(unittest.TestCase):
                 self.assertGreaterEqual(contrast_ratio(ink, fill.name()), 7.0, mode)
                 self.assertEqual(image.pixelColor(0, 0).alpha(), 0, "rounded, transparent corners")
                 self.assertTrue(tip.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
+                # Windows blends per-pixel alpha only for frameless windows; others show black corners.
+                self.assertTrue(tip.windowFlags() & Qt.WindowType.FramelessWindowHint)
+                self.assertTrue(tip.windowFlags() & Qt.WindowType.NoDropShadowWindowHint)
+                self.assertEqual(tip.windowType(), Qt.WindowType.ToolTip)
+                for effect in (Qt.UIEffect.UI_FadeTooltip, Qt.UIEffect.UI_AnimateTooltip):
+                    self.assertFalse(QApplication.isEffectEnabled(effect), "effects draw an opaque copy")
 
     def test_each_theme_has_its_own_tooltip(self):
         sheets = {mode: tooltip_sheet(mode) for mode in MODES}

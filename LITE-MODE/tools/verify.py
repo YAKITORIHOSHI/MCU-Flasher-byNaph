@@ -178,6 +178,20 @@ def main():
         checks.append(name)
         print("PASS", name)
 
+    with tempfile.TemporaryDirectory(dir=scratch) as folder:
+        # Lite's default state is inside the app folder; the read-only guard must still let Lite write it.
+        app = Path(folder) / "app"
+        state = app / "src/.user-data/linux/lite"
+        state.mkdir(parents=True)
+        probe = ("import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; "
+                 "from isolation import protect_original; protect_original(sys.argv[2]); "
+                 "Path(sys.argv[3], 'settings.json').write_text('{}')\n"
+                 "try:\n    Path(sys.argv[2], 'src', 'gui_config.json').write_text('{}')\n"
+                 "except PermissionError:\n    print('refused')")
+        result = subprocess.run([sys.executable, "-B", "-c", probe, str(ROOT / "python"), str(app), str(state)],
+                                env=dict(os.environ, MCU_LITE_STATE=str(state)), capture_output=True, text=True, timeout=30)
+        check(result.returncode == 0 and result.stdout.strip() == "refused" and (state / "settings.json").is_file(),
+              "the read-only guard lets Lite write its state inside the app folder and nothing else there")
     with patch("sys.platform", "linux"), patch("platform.freedesktop_os_release", return_value={"ID": "ubuntu", "VERSION_ID": "24.04"}), patch("psutil.cpu_count", return_value=4):
         host_check()
         check(True, "Ubuntu 24.04 is admitted by explicit host policy")
@@ -296,6 +310,8 @@ def main():
             sent = [data for event, data in output.events if event == "state"][-1]
             check(sent["upload_speed"] == int(worker.api.upload_speed) and sent["starting"] is False,
                   "the window receives the upload speed the backend uses")
+            check((sent["board"], sent["platform"], sent["framework"]) == (uno, "atmelavr", "arduino"),
+                  "a restored board's framework reaches the window without a target event, so Compile is offered")
             (state / "window.json").write_text(json.dumps({"dark": True, "baud": 74880, "upload_speed": 921600}))
             worker._restore_speeds()
             check(worker.api.current_baud == 74880 and worker.api.upload_speed == "921600",
@@ -503,10 +519,12 @@ def main():
                     peer_lock.close()
                     check(lite_config.claim_serial_port(""), "Lite releases its port claim")
                 main_view = base / "main-view"
-                (main_view / "mcu-flasher-lite").mkdir(parents=True)
-                (main_view / "mcu-flasher-lite" / "settings.json").write_text(json.dumps({"instances": {str(holder.pid): {
+                from src.modules import platform_runtime
+                lite_settings = platform_runtime.app_home(main_view) / "lite" / "settings.json"
+                lite_settings.parent.mkdir(parents=True)
+                lite_settings.write_text(json.dumps({"instances": {str(holder.pid): {
                     "create_time": created, "selected_port": "COM7"}}}), encoding="utf-8")
-                with patch.dict(os.environ, {"XDG_DATA_HOME": str(main_view), "LOCALAPPDATA": str(main_view)}):
+                with patch.object(platform_runtime, "APP_ROOT", main_view):
                     check(lite_config.port_occupied_owner("COM7") == str(holder.pid),
                           "the main app reads ports selected in live Lite windows")
                 data = lite_config._load_raw_config(fresh=True)

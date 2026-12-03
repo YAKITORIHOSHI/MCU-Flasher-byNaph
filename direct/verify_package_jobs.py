@@ -458,8 +458,10 @@ class PackageJobChecks(unittest.TestCase):
             calls.append('after-repair')
             return True
         for name in ('_configure_platformio_environment', '_neutralize_conflicting_global_platformio_config',
-                     'ensure_platformio', 'ensure_arduino_avr_board', 'ensure_esp32_board_folder', 'ensure_arduino_cli'):
+                     'ensure_platformio', 'ensure_arduino_avr_board', 'ensure_esp32_board_folder'):
             namespace[name] = guarded_stage(name)
+        # Arduino-CLI is not in the PlatformIO store; it is checked before that lock so its log comes first.
+        namespace['ensure_arduino_cli'] = lambda: calls.append('ensure_arduino_cli') or True
         namespace['_heal_board_preparation'] = guarded_stage('board recovery')
         namespace['_ensure_platformio_core_prebuilt'] = guarded_stage('seed', seed_error)
         # This stage returns its child's exit code, where every other stage returns success.
@@ -547,7 +549,7 @@ class PackageJobChecks(unittest.TestCase):
         self.assertIn('seed', calls)
         self.assertIn('ensure_platformio', calls)
         self.assertIn('offline-packs', calls)
-        self.assertIn('ensure_arduino_cli', calls)
+        self.assertLess(calls.index('ensure_arduino_cli'), calls.index('seed'))
         self.assertEqual(calls[-1], 'after-repair')
         namespace['ensure_webview2_runtime'].assert_called_once_with()
         namespace['_spawn_main_gui'].assert_called_once()

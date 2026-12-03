@@ -107,7 +107,7 @@ class PlatformChecks(unittest.TestCase):
     def test_host_package_and_retained_resource_directories_are_separate(self):
         from src.modules import package_jobs, platform_runtime, offline_mode
         with patch.object(package_jobs, "ROOT", self.root), \
-                patch.object(platform_runtime, "_native_xdg_base", return_value=self.root / "ubuntu-data"), \
+                patch.object(platform_runtime, "APP_ROOT", self.root), \
                 patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root / "ubuntu-data"),
                                         "PLATFORMIO_CORE_DIR": str(self.root / "foreign-store")}), \
                 patch.object(platform_runtime.platform, "machine", return_value="x86_64"):
@@ -116,34 +116,28 @@ class PlatformChecks(unittest.TestCase):
             with patch.object(sys, "platform", "linux"):
                 ubuntu_store = package_jobs.package_core_directory()
             self.assertEqual(windows_store, self.root / "src/.platformio-mcu-gui")
-            self.assertEqual(ubuntu_store, self.root / "ubuntu-data/mcu-flasher/platformio/x86_64")
+            self.assertEqual(ubuntu_store, self.root / "src/.user-data/linux/platformio/x86_64")
             self.assertNotEqual(windows_store, ubuntu_store)
             self.assertNotEqual(offline_mode.extras_directory(self.root, "win32"),
                                 offline_mode.extras_directory(self.root, "linux"))
         self.assertEqual(list(self.root.iterdir()), [])
 
-    def test_native_xdg_paths_reject_foreign_or_relative_values_without_writes(self):
+    def test_native_stores_stay_in_src_whatever_xdg_says_without_writes(self):
         from src.modules import platform_runtime
         home = self.root / "fixture-home"
-        for value in ("", "relative/cache", "C:/copied-windows/cache",
-                      "C:\\copied-windows\\cache", "\\\\server\\share\\cache",
-                      "//server/share/cache"):
+        for value in ("", "relative/cache", "C:/copied-windows/cache", "C:\\copied-windows\\cache",
+                      "\\\\server\\share\\cache", "//server/share/cache", "/native/data", "/native/cache with spaces"):
             with self.subTest(value=value), \
-                    patch.object(platform_runtime.sys, "platform", "linux"), \
-                    patch.object(platform_runtime.Path, "home", return_value=home), \
-                    patch.object(platform_runtime.platform, "machine", return_value="x86_64"), \
-                    patch.dict(os.environ, {"XDG_DATA_HOME": value, "XDG_CACHE_HOME": value}):
-                self.assertEqual(platform_runtime.native_platformio_dir(),
-                                 home / ".local/share/mcu-flasher/platformio/x86_64")
-                self.assertEqual(platform_runtime.app_cache_dir(), home / ".cache/mcu-flasher")
-        for value in ("/native/data", "/native/cache with spaces", "/mnt/removable/native"):
-            with self.subTest(value=value), \
+                    patch.object(platform_runtime, "APP_ROOT", self.root), \
                     patch.object(platform_runtime.sys, "platform", "linux"), \
                     patch.object(platform_runtime.platform, "machine", return_value="x86_64"), \
                     patch.dict(os.environ, {"XDG_DATA_HOME": value, "XDG_CACHE_HOME": value}):
-                self.assertEqual(platform_runtime.native_platformio_dir(),
-                                 Path(value) / "mcu-flasher/platformio/x86_64")
-                self.assertEqual(platform_runtime.app_cache_dir(), Path(value) / "mcu-flasher")
+                self.assertEqual(platform_runtime.native_platformio_dir(), self.root / "src/.user-data/linux/platformio/x86_64")
+                self.assertEqual(platform_runtime.app_cache_dir(), self.root / "src/.user-data/linux/cache")
+                # Older versions' folders, which Bootstrap moves in, are found only at native absolute values.
+                native = value.startswith("/") and not value.startswith("//")
+                self.assertEqual(platform_runtime._native_xdg_base("XDG_DATA_HOME", home / ".local/share"),
+                                 Path(value) if native else home / ".local/share")
         self.assertEqual(list(self.root.iterdir()), [])
 
     @unittest.skipUnless(sys.platform == "win32", "Windows resource environment")

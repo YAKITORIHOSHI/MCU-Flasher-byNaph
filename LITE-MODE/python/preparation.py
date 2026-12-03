@@ -10,7 +10,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 import shutil
 import sys
 import threading
@@ -18,16 +18,15 @@ import time
 from uuid import uuid4
 
 
-def main_core_directory(original, environ, *, system=None, machine=None, home=None):
+def main_core_directory(original, *, system=None, machine=None):
     """Match the main app's native store before Lite redirects XDG/Windows state."""
     import platform
     system = system or sys.platform
     if system == "win32":
         return Path(original) / "src/.platformio-mcu-gui"
-    home = Path(home) if home is not None else Path.home()
-    value = environ.get("XDG_DATA_HOME", "")
-    base = Path(value) if value and PurePosixPath(value).is_absolute() and not PureWindowsPath(value).drive else home / ".local/share"
-    return base / "mcu-flasher/platformio" / (machine or platform.machine())
+    # platform_runtime.native_platformio_dir: inside the main app's src folder.
+    folder = "macos" if system == "darwin" else "linux"
+    return Path(original) / "src/.user-data" / folder / "platformio" / (machine or platform.machine())
 
 
 def read_only_packages(manager):

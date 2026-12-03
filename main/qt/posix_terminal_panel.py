@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from collections import deque
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QPushButton, QLabel, QStackedWidget
 
 from main.core.log_colors import glass_terminal_colors
+from main.core.terminal_frames import SyncFrames, frame_mode_reply, terminal_environment
 from main.core.theme import get_palette
 from main.qt.glass import PageBackdrop, page_surface
 from main.qt.icons import ClosableTerminalTabs, terminal_tab_rules
@@ -27,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 _CLIPBOARD_LIMIT = 4 * 1024 * 1024
+# Like kitty's input delay: the rest of a redraw follows within milliseconds, and one write paints it whole.
+_GATHER_MS = 3
 
 
 def _web_link(url) -> str:
@@ -95,6 +99,10 @@ class PtySession(TerminalInteractionBridge):
         self.timer.setInterval(self._performance.terminal_interval_ms)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._drain)
+        self._frames = SyncFrames()
+        self._frame_timer = QTimer(self)
+        self._frame_timer.setSingleShot(True)
+        self._frame_timer.timeout.connect(lambda: self._send_output(self._frames.flush()))
         self._read_notifier = None
         self._write_notifier = None
         self._notifier_fd = None
@@ -125,7 +133,7 @@ class PtySession(TerminalInteractionBridge):
             env.pop("PIP_NO_INDEX", None)
             if "NO_COLOR" in env:
                 env.pop("FORCE_COLOR", None)
-            env.update(TERM="xterm-256color", COLORTERM="truecolor", TERM_PROGRAM="MCUFlasher")
+            terminal_environment(env)
             for key, value in self.extra_environment.items():
                 if value is None:
                     env.pop(key, None)      # The session must not inherit this one.
@@ -193,16 +201,16 @@ class PtySession(TerminalInteractionBridge):
         if self._write_notifier is not None:
             self._write_notifier.setEnabled(ready and bool(self._input_chunks))
 
-    def _schedule_frame(self):
+    def _schedule_frame(self, milliseconds=None):
         if self._read_notifier is not None and not self._closed:
             self._pause_notifiers()
-            self.timer.start()
+            self.timer.start(self._performance.terminal_interval_ms if milliseconds is None else milliseconds)
 
     def _read_ready(self, *_):
         if (self.process is not None and not self._closed and not self._draining
                 and not self.timer.isActive() and self.process.fd == self._notifier_fd
                 and self._read_notifier is not None and self._read_notifier.isEnabled()):
-            self._drain()
+            self._schedule_frame(_GATHER_MS)
 
     def _write_ready(self, *_):
         if (self.process is not None and not self._closed and not self._draining
@@ -213,6 +221,7 @@ class PtySession(TerminalInteractionBridge):
     @Slot(str)
     def write(self, data):
         if self.process and not self._closed:
+            data = frame_mode_reply(data)
             encoded = data.encode("utf-8")
             if self._input_bytes + len(encoded) > 4 * 1024 * 1024:
                 if not self._input_overflow_notified:
@@ -292,46 +301,53 @@ class PtySession(TerminalInteractionBridge):
             return
         self._draining = True
         self._pause_notifiers()
-        active = False
+        full = False
         chunks = []
         try:
-            active = self._flush_input()
+            self._flush_input()
             if not self.process or self._closed or self._pending_chars >= 128_000:
                 return
-            # Bound work per frame so verbose commands cannot starve the GUI.
+            # Bound work per pass so verbose commands cannot starve the GUI.
             for _ in range(4 if self._performance.constrained else 8):
                 raw = self.process.read(4096)
                 if raw is None:
                     break
                 if not raw:
                     raise EOFError
-                active = True
                 text = self._decoder.decode(raw)
                 if text:
                     chunks.append(text)
+            else:
+                full = True
         except (BlockingIOError, InterruptedError):
             # Nonblocking descriptors can become empty after notification.
             pass
         except (OSError, EOFError):
-            tail = self._decoder.decode(b"", final=True)
-            if tail:
-                chunks.append(tail)
-            self._send_output("".join(chunks))
+            chunks.append(self._decoder.decode(b"", final=True))
+            self._send_output(self._frames.feed("".join(chunks), time.monotonic()) + self._frames.flush())
             self._finish("Session ended. Open a new session to continue.")
             return
         finally:
             self._draining = False
             if not self._closed:
-                # One cooldown follows active work; an empty pass returns to
-                # readiness with no recurring idle wakeups. A paused renderer
+                # Only a full pass (more output waiting) or unsent input cools down; anything else
+                # returns to readiness at once, with no recurring idle wakeups. A paused renderer
                 # needs only its consumption acknowledgement, not a timer.
-                if active and (self._pending_chars < 128_000 or self._input_chunks):
+                if (full or self._input_chunks) and (self._pending_chars < 128_000 or self._input_chunks):
                     self._schedule_frame()
                 self._sync_notifiers()
-        self._send_output("".join(chunks))
+        self._show("".join(chunks))
         if self._pending_chars >= 128_000 and not self._input_chunks and not self._fallback_polling:
             self.timer.stop()
             self._sync_notifiers()
+
+    def _show(self, text):
+        now = time.monotonic()
+        self._send_output(self._frames.feed(text, now))
+        if self._frames.deadline is None:
+            self._frame_timer.stop()
+        else:
+            self._frame_timer.start(max(1, round((self._frames.deadline - now) * 1000)))
 
     def _finish(self, message):
         self.close()
@@ -343,6 +359,7 @@ class PtySession(TerminalInteractionBridge):
             return self._retirement
         self._closed = True
         self.timer.stop()
+        self._frame_timer.stop()
         self._remove_notifiers()
         self._input_chunks.clear()
         self._input_bytes = self._input_offset = 0

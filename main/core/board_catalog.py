@@ -52,7 +52,8 @@ def _get_download_dir() -> str:
         settings_file = SCRIPT_DIR / "src" / "dbs" / "arduino_browser_settings.json"
     if not settings_file.exists() and (SCRIPT_DIR / "arduino_browser_settings.json").exists():
         settings_file = SCRIPT_DIR / "arduino_browser_settings.json"
-    default_dir = Path(os.path.expanduser("~")) / "Documents" / "_MCUFlasherByNaph_src"
+    from src.modules.platform_runtime import default_download_dir
+    default_dir = default_download_dir()
     settings = {}
     if settings_file.exists():
         try:

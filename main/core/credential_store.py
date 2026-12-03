@@ -23,15 +23,8 @@ class SecureStorageError(RuntimeError):
 
 
 def user_cloud_directory() -> Path:
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-        if not base.is_absolute():
-            base = Path.home() / "AppData" / "Local"
-        return base / "MCUFlasher" / "cloud"
-    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-    if not base.is_absolute():
-        base = Path.home() / ".local" / "share"
-    return base / "mcu-flasher" / "cloud"
+    from src.modules.platform_runtime import app_data_dir
+    return app_data_dir() / "cloud"
 
 
 class CredentialStore:

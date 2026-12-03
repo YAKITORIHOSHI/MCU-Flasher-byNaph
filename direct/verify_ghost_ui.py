@@ -508,7 +508,7 @@ class GhostProjectSelectorChecks(unittest.TestCase):
         self.confirmed = []
         self.parent._ghost_sketch = SimpleNamespace(
             confirm_leave=lambda callback: self.confirmed.append(callback),
-            release_after_switch=Mock(), needs_recovery=False)
+            release_after_switch=Mock(), needs_recovery=False, temporary=True, unchanged=lambda: False)
         self.backend = SimpleNamespace(is_busy=False, active_operation=None, _current_op_phase=None,
             sketch_dir_path=Path(fixture_path('OldGhost')), is_ghost_sketch=True,
             get_default_project_parent=lambda:fixture_path(), get_recent_projects=lambda:[],
@@ -589,29 +589,33 @@ class GhostProjectSelectorChecks(unittest.TestCase):
     def test_missing_idf_from_an_open_project_uses_the_workspace_restart(self):
         from main.qt.project_dialog import _ProjectPrompt
 
-        self.parent.restart_for_esp_idf = Mock()
         self.parent.project_session_warning = lambda: 'This will end Bash.'
-        dialog = self.dialog()
-        message = []
+        for unchanged, says in ((False, 'reopen your current sketch'), (True, 'Ghost Sketch closes without saving')):
+            self.parent.restart_for_esp_idf = Mock()
+            self.parent._ghost_sketch.unchanged = lambda unchanged=unchanged: unchanged
+            dialog = self.dialog()
+            message = []
 
-        def click():
-            prompt = APP.activeModalWidget()
-            message.append(prompt.informativeText())
-            button = next((b for b in prompt.buttons() if b.text() == 'Download ESP-IDF'), None)
-            (button.click if button else prompt.reject)()
+            def click():
+                prompt = APP.activeModalWidget()
+                message.append(prompt.informativeText())
+                button = next((b for b in prompt.buttons() if b.text() == 'Download ESP-IDF'), None)
+                (button.click if button else prompt.reject)()
 
-        QTimer.singleShot(0, click)
-        with patch.object(dialog, '_choose_ghost_language', return_value='micropython'), \
-                patch('src.modules.micropython_tools.idf_ready', return_value=False), \
-                patch('main.core.runtime_recovery.start_workspace_restart') as bare_restart, \
-                patch.object(_ProjectPrompt, 'paintEvent'):
-            dialog._btn_ghost_sketch.click()
-            APP.processEvents()
-        self.assertIn('This will end Bash.', message[0])
-        self.parent.restart_for_esp_idf.assert_called_once_with()
-        bare_restart.assert_not_called()
-        self.backend.create_ghost_project.assert_not_called()
-        self.assertIsNone(dialog.selected_project)
+            QTimer.singleShot(0, click)
+            with patch.object(dialog, '_choose_ghost_language', return_value='micropython'), \
+                    patch('src.modules.micropython_tools.idf_ready', return_value=False), \
+                    patch('src.modules.micropython_tools.setup_problem', return_value=''), \
+                    patch('main.core.runtime_recovery.start_workspace_restart') as bare_restart, \
+                    patch.object(_ProjectPrompt, 'paintEvent'):
+                dialog._btn_ghost_sketch.click()
+                APP.processEvents()
+            self.assertIn('This will end Bash.', message[0])
+            self.assertIn(says, message[0])
+            self.parent.restart_for_esp_idf.assert_called_once_with()
+            bare_restart.assert_not_called()
+            self.backend.create_ghost_project.assert_not_called()
+            self.assertIsNone(dialog.selected_project)
 
     def test_new_window_ghost_creation_preserves_current_workspace(self):
         dialog = self.dialog()

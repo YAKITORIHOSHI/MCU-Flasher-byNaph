@@ -310,6 +310,8 @@ const BOARD_DIALOG: &str = "Choose your board";
 const SPEED_DIALOG: &str = "Upload speed";
 const FIRMWARE_DIALOG: &str = "Flash MicroPython firmware";
 const PROJECT_PATH: &str = "lite-project-path";
+const STARTING_TOOLS: &str = "Starting Python tools";
+const FINISHING_START: &str = "Finishing start";
 /// Open sketch and Resources share one roomy size, bounded by the workspace.
 const DIALOG_SIZE: Vec2 = egui::vec2(1040.0, 640.0);
 
@@ -497,6 +499,26 @@ fn tab(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
     );
     ui.painter()
         .text(rect.center(), Align2::CENTER_CENTER, label, font, ink);
+    response
+}
+
+/// A small filled label, such as the open sketch's language.
+fn tag(ui: &mut egui::Ui, text: &str, fill: Color32) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), bold(11.0), INK);
+    let (rect, response) =
+        ui.allocate_exact_size(galley.size() + egui::vec2(14.0, 6.0), Sense::hover());
+    ui.painter().rect(
+        rect,
+        0,
+        fill,
+        Stroke::new(1.5_f32, INK),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, INK);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     response
 }
 
@@ -803,6 +825,7 @@ pub struct LiteApp {
     line_ending: String,
     resources_open: bool,
     installed: resource_browser::ResourceBrowser,
+    micropython_samples: resource_browser::ResourceBrowser,
     resource_tab: bool,
     find_more: bool,
     micropython_tab: bool,
@@ -871,6 +894,7 @@ impl LiteApp {
         if let Some(error) = startup_error {
             app.ready = false;
             app.offline_preview = false;
+            app.phase = "Tools unavailable".into();
             app.build_log = Log::default();
             app.build_log.push(&error, "error", true);
             app.error = error;
@@ -978,7 +1002,7 @@ impl LiteApp {
             preferences_changed: None,
             compact_controls: false,
             last_monitor: None,
-            phase: "Starting Python tools".into(),
+            phase: STARTING_TOOLS.into(),
             error: String::new(),
             source: String::new(),
             micropython_project: false,
@@ -1022,6 +1046,7 @@ impl LiteApp {
             line_ending: "both".into(),
             resources_open: false,
             installed: resource_browser::ResourceBrowser::default(),
+            micropython_samples: resource_browser::ResourceBrowser::micropython(),
             resource_tab: false,
             find_more: false,
             micropython_tab: false,
@@ -1121,6 +1146,8 @@ impl LiteApp {
                 app.resources_open = true;
                 app.micropython_tab = true;
                 app.micropython.idf_version = "v5.5.2".into();
+                app.micropython_samples
+                    .show_sample(&resource_browser::MICROPYTHON_SAMPLES[0]);
                 if !app.board.is_empty() {
                     app.micropython_project = true;
                     app.files = vec!["main.py".into(), "boot.py".into()];
@@ -1201,6 +1228,40 @@ impl LiteApp {
         self.ready && !self.busy && !self.pending && !self.resource_busy
     }
 
+    /// Lite's own start, before it can open a sketch: Python tools launching, then the
+    /// worker's catalog refresh or package cleanup. A failed start is not one.
+    fn starting_up(&self) -> bool {
+        if self.ready {
+            self.starting || (self.busy && self.phase == FINISHING_START)
+        } else {
+            self.phase == STARTING_TOOLS
+        }
+    }
+
+    /// The controls wait for Lite's start; show that it is loading, not broken.
+    fn starting_banner(&self, ui: &mut egui::Ui) {
+        let palette = Palette::from_context(ui.ctx());
+        let detail = if self.ready {
+            "Preparing boards and shared tools. The controls unlock when this finishes."
+        } else {
+            "Starting Python tools. The controls unlock when Lite is ready."
+        };
+        egui::Frame::new()
+            .fill(YELLOW)
+            .stroke(Stroke::new(2.0_f32, INK))
+            .shadow(hard_shadow(palette, 3))
+            .inner_margin(8)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(18.0).color(INK));
+                    ui.label(RichText::new("Loading Lite").font(bold(14.0)).color(INK));
+                    ui.add(egui::Label::new(RichText::new(detail).color(INK)).truncate());
+                });
+            });
+        ui.add_space(6.0);
+    }
+
     /// The opening dialog offers the last sketch no other window has open.
     fn offer_last_sketch(&mut self) {
         if self.sketch_offered || !self.project_dialog || !self.source.is_empty() {
@@ -1230,6 +1291,9 @@ impl LiteApp {
             Some("Wait for Python tools to start")
         } else if !self.idle() {
             Some("Wait for the current operation to finish")
+        } else if self.resources_open {
+            // Resources changes the boards and libraries a build uses.
+            Some("Close Resources to compile or upload")
         } else if self.source.is_empty() {
             Some("Open a sketch folder first")
         } else if self.board.is_empty() {
@@ -1253,7 +1317,16 @@ impl LiteApp {
 
     fn open_project(&mut self, path: String) {
         let path = path.trim();
-        if path.is_empty() || !self.idle() || self.folder_picker.is_some() {
+        if path.is_empty() || self.folder_picker.is_some() {
+            return;
+        }
+        if !self.idle() {
+            // Chosen while Lite starts: open it as soon as Lite can, instead of dropping the click.
+            if self.starting_up() && self.source.is_empty() {
+                self.error.clear();
+                self.project_input = path.to_owned();
+                self.startup_project = Some(path.to_owned());
+            }
             return;
         }
         self.error.clear();
@@ -1397,7 +1470,9 @@ impl LiteApp {
             && top != FIRMWARE_DIALOG
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
-            if top == RESOURCES_DIALOG && self.installed.escape_find(ctx) {
+            if top == RESOURCES_DIALOG
+                && (self.installed.escape_find(ctx) || self.micropython_samples.escape_find(ctx))
+            {
                 return;
             }
             match top {
@@ -1444,7 +1519,7 @@ impl LiteApp {
                 // The worker's first state follows at once and says whether its
                 // start is still running; nothing may be sent before that.
                 self.busy = true;
-                self.phase = "Finishing start".into();
+                self.phase = FINISHING_START.into();
                 self.stop_reason = "Lite is finishing its start. This step ends by itself".into();
                 self.state_path = text("state_path");
                 self.send(json!({"cmd": "boards", "query": ""}));
@@ -1464,6 +1539,8 @@ impl LiteApp {
                     .unwrap_or("Wait for operation status")
                     .to_owned();
                 self.board = text("board");
+                self.platform = text("platform");
+                self.framework = text("framework");
                 self.port = text("port");
                 self.connected = data["monitor"].as_bool().unwrap_or(false);
                 self.developer_open = data["developer_access"].as_bool().unwrap_or(false);
@@ -1639,8 +1716,27 @@ impl LiteApp {
                 if std::mem::take(&mut self.project_focus) {
                     path.request_focus();
                 }
-                let ready = self.idle() && self.folder_picker.is_none();
+                let starting = self.starting_up();
+                let ready = (self.idle() || starting) && self.folder_picker.is_none();
                 let can_open = ready && !self.project_input.trim().is_empty();
+                if starting {
+                    let waiting = self.startup_project.as_deref().map(|path| {
+                        let name = std::path::Path::new(path)
+                            .file_name()
+                            .map_or_else(|| path.into(), |name| name.to_string_lossy());
+                        format!("Opening {name} when Lite is ready…")
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(14.0));
+                        ui.add(
+                            egui::Label::new(waiting.unwrap_or_else(|| {
+                                "Lite is still loading. Choose a sketch; it opens when Lite is ready."
+                                    .into()
+                            }))
+                            .truncate(),
+                        );
+                    });
+                }
                 let mut submit =
                     can_open && path.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let actions = action_row(ui, false, 36.0, |ui| {
@@ -1941,18 +2037,21 @@ impl LiteApp {
         // Two columns need room for a readable list and a readable source.
         let wide = content.width() >= 760.0 && content.height() >= 430.0;
         let mut open = self.resources_open;
-        let minimum = if self.micropython_tab {
-            0.0
-        } else if wide {
+        let showing_source = if self.micropython_tab {
+            self.micropython_samples.showing_source()
+        } else {
+            self.installed.showing_source()
+        };
+        let minimum = if wide {
             300.0
-        } else if self.installed.showing_source() {
+        } else if showing_source {
             (content.height() - 180.0).clamp(80.0, 620.0)
         } else {
             0.0
         };
         let window = picker_window(ctx, RESOURCES_DIALOG, DIALOG_SIZE, minimum)
             .open(&mut open)
-            .vscroll(!wide || self.micropython_tab)
+            .vscroll(!wide)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let find = if ui.available_width() < 300.0 {
@@ -1980,7 +2079,14 @@ impl LiteApp {
                 });
                 if self.micropython_tab {
                     ui.add_space(8.0);
-                    self.micropython_resources(ui);
+                    self.micropython_tools(ui);
+                    ui.add_space(4.0);
+                    if wide {
+                        self.micropython_columns(ui);
+                    } else {
+                        self.micropython_samples
+                            .bundled(ui, resource_browser::Fit::Stacked);
+                    }
                 } else if wide {
                     ui.add_space(6.0);
                     self.resource_columns(ui);
@@ -2001,7 +2107,8 @@ impl LiteApp {
         }
     }
 
-    fn micropython_resources(&mut self, ui: &mut egui::Ui) {
+    /// ESP-IDF and firmware actions, above the MicroPython samples.
+    fn micropython_tools(&mut self, ui: &mut egui::Ui) {
         if self.micropython.idf_version.is_empty() {
             ui.label("Close the other Lite windows and reopen Lite to update MicroPython support.");
             return;
@@ -2103,7 +2210,6 @@ impl LiteApp {
 
     /// Roomy windows: the list on the left, the sample code beside it.
     fn resource_columns(&mut self, ui: &mut egui::Ui) {
-        let palette = Palette::from_context(ui.ctx());
         // Whole points: a fraction would leave a scrollbar with nothing to scroll.
         let size = (ui.available_size() - egui::vec2(0.0, 2.0))
             .max(Vec2::splat(1.0))
@@ -2131,6 +2237,52 @@ impl LiteApp {
             });
             return;
         }
+        self.side_by_side(
+            ui,
+            size,
+            |app, ui| {
+                let height = (ui.available_height() - app.resource_footer_height(ui)).max(1.0);
+                let commands = app.installed.show(
+                    ui,
+                    false,
+                    app.idle(),
+                    resource_browser::Fit::Column(height),
+                );
+                for request in commands {
+                    app.send(request);
+                }
+                app.resource_footer(ui);
+            },
+            |app, ui| app.installed.code_pane(ui),
+        );
+    }
+
+    /// Roomy windows: the MicroPython samples on the left, the chosen code beside them.
+    fn micropython_columns(&mut self, ui: &mut egui::Ui) {
+        let size = (ui.available_size() - egui::vec2(0.0, 2.0))
+            .max(Vec2::splat(1.0))
+            .floor();
+        self.side_by_side(
+            ui,
+            size,
+            |app, ui| {
+                let height = ui.available_height();
+                app.micropython_samples
+                    .bundled(ui, resource_browser::Fit::Column(height));
+            },
+            |app, ui| app.micropython_samples.code_pane(ui),
+        );
+    }
+
+    /// A list column, a rule, and the code column filling `size`.
+    fn side_by_side(
+        &mut self,
+        ui: &mut egui::Ui,
+        size: Vec2,
+        draw_list: impl FnOnce(&mut Self, &mut egui::Ui),
+        draw_code: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        let palette = Palette::from_context(ui.ctx());
         let gap = 16.0;
         let left = (size.x * 0.38).clamp(260.0, 400.0).floor();
         let right = (size.x - left - gap).max(1.0);
@@ -2143,17 +2295,7 @@ impl LiteApp {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.set_width(left);
                     ui.set_min_height(size.y);
-                    let height = (ui.available_height() - self.resource_footer_height(ui)).max(1.0);
-                    let commands = self.installed.show(
-                        ui,
-                        false,
-                        self.idle(),
-                        resource_browser::Fit::Column(height),
-                    );
-                    for request in commands {
-                        self.send(request);
-                    }
-                    self.resource_footer(ui);
+                    draw_list(self, ui);
                 },
             );
             ui.add_space(gap * 0.5);
@@ -2171,7 +2313,7 @@ impl LiteApp {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.set_width(right);
                     ui.set_min_height(size.y);
-                    self.installed.code_pane(ui);
+                    draw_code(self, ui);
                 },
             );
             #[cfg(test)]
@@ -2306,17 +2448,21 @@ impl LiteApp {
                 ui.set_width(ui.available_width());
                 heading(ui, "Sketch");
                 ui.add_space(4.0);
+                if !self.source.is_empty() {
+                    if self.micropython_project {
+                        tag(ui, "MicroPython", YELLOW);
+                    } else {
+                        tag(ui, "C++", GREEN);
+                    }
+                    ui.add_space(2.0);
+                }
                 let name = std::path::Path::new(&self.source)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "No sketch open".into());
                 ui.add(egui::Label::new(RichText::new(name).font(bold(17.0))).truncate())
                     .on_hover_text(&self.source);
-                let source_count = if self.micropython_project {
-                    format!("MicroPython · {} source files", self.files.len())
-                } else {
-                    format!("{} source files", self.files.len())
-                };
+                let source_count = format!("{} source files", self.files.len());
                 ui.label(RichText::new(source_count).size(12.0).color(palette.muted));
                 ui.add_space(8.0);
                 if button(
@@ -3249,6 +3395,9 @@ impl LiteApp {
                     .inner_margin(egui::Margin::symmetric(12, 6)),
             )
             .show(ctx, |ui| {
+                if self.starting_up() {
+                    self.starting_banner(ui);
+                }
                 self.primary_actions(ui);
                 ui.add_space(8.0);
                 if !self.error.is_empty() && !self.project_dialog {
@@ -3991,6 +4140,48 @@ mod verification {
                     (list.top() - code.top()).abs() < 1.0 && code.height() > window.height() * 0.6,
                     "The code does not use its side at {size:?}/{scale}: {code:?} in {window:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn micropython_samples_sit_beside_or_below_their_list_under_the_firmware_tools() {
+        for (size, columns) in [
+            (egui::vec2(1140.0, 800.0), true),
+            (egui::vec2(1334.0, 672.0), true),
+            (egui::vec2(700.0, 800.0), false),
+            (egui::vec2(1140.0, 380.0), false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = LiteApp::with_context(&ctx, true);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            app.resources_open = true;
+            app.micropython_tab = true;
+            app.micropython.idf_version = "v5.5.2".into();
+            app.micropython.idf_ready = true;
+            app.micropython_samples
+                .show_sample(&resource_browser::MICROPYTHON_SAMPLES[0]);
+            for _ in 0..6 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| app.resources(ctx),
+                );
+            }
+            let window = app.resource_geometry.unwrap();
+            assert!(
+                screen.expand(1.0).contains_rect(window),
+                "{size:?}: {window:?}"
+            );
+            assert_eq!(app.resource_columns.is_some(), columns, "{size:?}");
+            if let Some((list, code)) = app.resource_columns {
+                assert!(
+                    list.right() + 8.0 <= code.left() && code.width() > list.width(),
+                    "{size:?}: {list:?} {code:?}"
+                );
+                assert!(code.height() > window.height() * 0.5, "{size:?}: {code:?}");
             }
         }
     }
@@ -4862,9 +5053,91 @@ mod verification {
             assert!(app.action_problem(true).is_some());
         }
         app.resource_busy = false;
+        app.resources_open = true;
+        assert_eq!(
+            app.action_problem(false),
+            Some("Close Resources to compile or upload")
+        );
+        assert!(app.action_problem(true).is_some());
+        app.resources_open = false;
         app.ports.clear();
         assert!(app.action_problem(true).is_some());
         assert_eq!(app.action_problem(false), None);
+    }
+
+    #[test]
+    fn a_restored_board_enables_compile_from_the_worker_state_alone() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.source = "/fixture/Sketch".into();
+        // No "target" event: the board came back from this window or the sketch.
+        app.event(Event {
+            event: "state".into(),
+            data: json!({"board": "ESP32 Dev Module", "platform": "espressif32",
+                         "framework": "arduino", "stop": {"enabled": false}}),
+        });
+        assert_eq!(
+            (app.platform.as_str(), app.framework.as_str()),
+            ("espressif32", "arduino")
+        );
+        assert_eq!(app.action_problem(false), None);
+        app.event(Event {
+            event: "state".into(),
+            data: json!({"board": "", "stop": {"enabled": false}}),
+        });
+        assert!(app.framework.is_empty() && app.action_problem(false).is_some());
+    }
+
+    #[test]
+    fn a_sketch_chosen_while_lite_loads_opens_when_it_is_ready() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.ready = false;
+        app.phase = STARTING_TOOLS.into();
+        app.project_dialog = true;
+        let frame = |app: &mut LiteApp| {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| app.update_ui(ctx, None));
+        };
+        frame(&mut app);
+        assert!(
+            app.starting_up(),
+            "the loading banner and picker spinner show"
+        );
+        app.open_project("/fixture/Chosen while loading".into());
+        assert_eq!(
+            app.startup_project.as_deref(),
+            Some("/fixture/Chosen while loading")
+        );
+        assert_eq!(app.next_id, 0, "nothing is sent before the worker is ready");
+        app.event(Event {
+            event: "ready".into(),
+            data: json!({"state_path": "fixture"}),
+        });
+        app.event(Event {
+            event: "state".into(),
+            data: json!({"busy": true, "starting": true, "stop": {"enabled": false}}),
+        });
+        frame(&mut app);
+        assert!(app.starting_up() && app.startup_project.is_some());
+        app.event(Event {
+            event: "state".into(),
+            data: json!({"busy": false, "starting": false, "stop": {"enabled": false}}),
+        });
+        // ready sends "boards" and "history" (ids 0, 1); then the queued sketch, once.
+        let before = app.next_id;
+        frame(&mut app);
+        assert!(!app.starting_up() && app.startup_project.is_none());
+        assert_eq!(app.next_id, before + 1);
+        frame(&mut app);
+        assert_eq!(app.next_id, before + 1);
+        // A failed start is not loading, and a click then opens nothing.
+        app.event(Event {
+            event: "fatal".into(),
+            data: json!({"message": "fixture failure"}),
+        });
+        assert!(!app.starting_up());
+        app.open_project("/fixture/Another".into());
+        assert!(app.startup_project.is_none());
     }
 
     #[test]

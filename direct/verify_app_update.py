@@ -27,6 +27,9 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 
 from src.modules import app_update
+from src.modules import platform_runtime
+# These checks run on the real account: its data never moves into this checkout.
+platform_runtime.reclaim_outside_data = lambda report=None: None
 
 
 class UpdatePolicyChecks(unittest.TestCase):

@@ -143,8 +143,8 @@ def main():
             check(copy_package(item, local_manager, log=lambda text: None), "internal native package links can be reused")
             link = core / "packages/linked-tool/inside-link"
             check(link.resolve().is_relative_to(core) and link.read_text() == "linked-tool-payload", "copied package links resolve inside Lite, never to original files")
-        check(main_core_directory(ROOT.parent, {"XDG_DATA_HOME": "/fixture/data"}, system="linux", machine="x86_64") == Path("/fixture/data/mcu-flasher/platformio/x86_64"), "main Linux store discovery uses the original XDG base before redirection")
-        check(main_core_directory(ROOT.parent, {}, system="win32") == ROOT.parent / "src/.platformio-mcu-gui", "main Windows store discovery uses the original application root")
+        check(main_core_directory(ROOT.parent, system="linux", machine="x86_64") == ROOT.parent / "src/.user-data/linux/platformio/x86_64", "main Linux store discovery stays inside the original application's src")
+        check(main_core_directory(ROOT.parent, system="win32") == ROOT.parent / "src/.platformio-mcu-gui", "main Windows store discovery uses the original application root")
 
         # Lifecycle regressions: failures/cancellation never dispatch Upload,
         # and success dispatches the requested action exactly once.
