@@ -32,7 +32,7 @@ def main_download_directory(original):
             break
         except (OSError, ValueError, TypeError):
             continue
-    return Path(original) / "src/.user-data/downloads"  # The main app's platform_runtime.default_download_dir
+    return Path.home() / "Documents/_MCUFlasherByNaph_src"  # The main app's platform_runtime.default_download_dir
 
 
 def bounded_json(path):

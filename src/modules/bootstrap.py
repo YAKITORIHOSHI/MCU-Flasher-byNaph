@@ -3730,6 +3730,10 @@ def _get_board_download_dir() -> Path:
                     temporary.unlink(missing_ok=True)
                 except Exception:
                     pass
+    try:
+        default_dir.mkdir(parents=True, exist_ok=True)  # First launch, or the chosen folder is gone.
+    except OSError:
+        pass
     return default_dir
 
 

@@ -78,9 +78,8 @@ credential vault. Firebase web API keys identify the project and are not private
 authentication secrets.
 
 Cloud working sketches are stored with the generated board/library sources,
-under `src/.user-data/downloads/Cloud/<sketch name>/`. The configured source folder
-is shared with `Boards` and `Libs`; its default location is inside the MCU Flasher
-folder. Names are readable and safe on Windows and Ubuntu. Opening the
+under `Documents/_MCUFlasherByNaph_src/Cloud/<sketch name>/`. The configured source
+folder is shared with `Boards` and `Libs`; the user can choose another location. Names are readable and safe on Windows and Ubuntu. Opening the
 same verified provider/account/sketch reuses its linked saved working copy. If
 that project is already open, its window is focused without pulling sources or
 replacing editor buffers. This also applies to a verified open copy at an older

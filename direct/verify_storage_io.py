@@ -163,7 +163,7 @@ class StorageIOChecks(unittest.TestCase):
 
 
 class AppFolderChecks(unittest.TestCase):
-    """Everything the app keeps stays in its own src folder; older outside data moves in once."""
+    """The app keeps its data in its own src folder (older outside data moves in once); downloads stay in Documents."""
 
     def setUp(self):
         from src.modules import platform_runtime
@@ -190,13 +190,13 @@ class AppFolderChecks(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
-    def test_every_location_is_inside_src(self):
+    def test_app_data_is_inside_src_and_downloads_in_documents(self):
         home = self.app / "src/.user-data/linux"
         self.assertEqual(self.runtime.app_cache_dir(), home / "cache")
         self.assertEqual(self.runtime.app_data_dir(), home / "data")
         self.assertEqual(self.runtime.app_state_dir(), home / "state")
         self.assertEqual(self.runtime.native_platformio_dir().parent, home / "platformio")
-        self.assertEqual(self.runtime.default_download_dir(), self.app / "src/.user-data/downloads")
+        self.assertEqual(self.runtime.default_download_dir(), self.home / "Documents/_MCUFlasherByNaph_src")
         self.assertEqual(self.runtime.app_home(self.app, system="win32"), self.app / "src/.user-data/windows")
 
     def test_older_outside_data_moves_in_and_the_old_folders_go(self):
@@ -231,13 +231,15 @@ class AppFolderChecks(unittest.TestCase):
         self.assertTrue((user / "linux/state/application-updates/state.json").is_file())
         self.assertTrue((user / "linux/state/crash_marker.json").is_file())
         self.assertEqual((user / "linux/data/owner-portal/.owner_config.json").read_text(), "owner")
-        self.assertEqual((user / "downloads/Libs/Lib/library.properties").read_text(), "lib")
+        # Boards, Libs and Cloud sketches stay in Documents, and Recent keeps pointing at them.
+        self.assertEqual((self.home / "Documents/_MCUFlasherByNaph_src/Libs/Lib/library.properties").read_text(), "lib")
         self.assertEqual(json.loads((self.app / "src/gui_config.json").read_text()), {"shared": {
-            "theme": "dark", "recent_projects": [str(user / "downloads/Cloud/Blink"), "/elsewhere/Sketch"]}})
-        self.assertTrue((user / "downloads/Cloud/Blink/Blink.ino").is_file())
+            "theme": "dark", "recent_projects": [str(cloud), "/elsewhere/Sketch"]}})
+        self.assertTrue((cloud / "Blink.ino").is_file())
+        self.assertFalse((user / "downloads").exists())
         self.assertEqual(stat.S_IMODE((user / "linux").stat().st_mode), 0o700)
         for gone in (".cache/mcu-flasher/ghost-sketches", ".local/state/mcu-flasher", ".local/share/mcu-flasher/platformio",
-                     ".local/share/mcu-flasher-lite", ".mcu_flasher", "Documents/_MCUFlasherByNaph_src",
+                     ".local/share/mcu-flasher-lite", ".mcu_flasher",
                      ".mcu_gui_config.json", ".mcu_gui_config.json.lock", "AppData"):
             self.assertFalse((self.home / gone).exists(), gone)
         # The installed Ubuntu copy and anything a link points at stay where they are.
@@ -248,6 +250,43 @@ class AppFolderChecks(unittest.TestCase):
         reports.clear()
         self.runtime.reclaim_outside_data(report=reports.append)
         self.assertEqual(reports, [], "a second start finds nothing left to move")
+
+    def test_downloads_an_earlier_version_moved_into_src_return_to_documents(self):
+        inside, documents = self.app / "src/.user-data/downloads", self.home / "Documents/_MCUFlasherByNaph_src"
+        documents.mkdir(parents=True)  # An empty default, as the app creates it, gives way.
+        cloud = self.write(inside / "Cloud/Blink/Blink.ino").parent
+        self.write(inside / ".private", "")
+        self.write(self.app / "src/gui_config.json", json.dumps({"shared": {"recent_projects": [str(cloud)]}}))
+        with patch.object(self.runtime.os, "rename", side_effect=PermissionError("in use")):
+            self.runtime.reclaim_outside_data()
+        self.assertTrue((cloud / "Blink.ino").is_file(), "a file in use leaves everything for the next start")
+        self.runtime.reclaim_outside_data()
+        self.assertTrue((documents / "Cloud/Blink/Blink.ino").is_file())
+        self.assertFalse((documents / ".private").exists())
+        self.assertFalse(inside.exists())
+        self.assertEqual(json.loads((self.app / "src/gui_config.json").read_text())["shared"]["recent_projects"],
+                         [str(documents / "Cloud/Blink")])
+        # When Documents already holds a copy, neither copy is touched: nothing is merged or replaced.
+        kept = self.write(inside / "Libs/Lib/library.properties", "src copy")
+        self.runtime.reclaim_outside_data()
+        self.assertEqual(kept.read_text(), "src copy")
+        self.assertFalse((documents / "Libs").exists())
+
+    def test_the_chosen_download_folder_wins_and_a_missing_one_is_recreated_in_documents(self):
+        from main.core import board_catalog
+        from src.modules import bootstrap
+        chosen, documents = self.home / "Elsewhere/_MCUFlasherByNaph_src", self.home / "Documents/_MCUFlasherByNaph_src"
+        for module, resolve in ((board_catalog, board_catalog._get_download_dir), (bootstrap, bootstrap._get_board_download_dir)):
+            with patch.object(module, "SCRIPT_DIR", self.app):
+                chosen.mkdir(parents=True)
+                self.write(self.app / "src/dbs/arduino_browser_settings.json", json.dumps({"download_dir": str(chosen)}))
+                self.assertEqual(Path(resolve()), chosen, module.__name__)
+                self.assertFalse(documents.exists(), "a chosen folder leaves Documents alone")
+                chosen.rmdir()
+                for _ in ("the chosen folder is gone", "the default was deleted"):
+                    self.assertEqual(Path(resolve()), documents, module.__name__)
+                    self.assertTrue(documents.is_dir(), module.__name__)
+                    documents.rmdir()
 
     def test_setup_keeps_the_pip_cache_inside_the_app(self):
         from src.modules.offline_bootstrap import clean_bootstrap_environment

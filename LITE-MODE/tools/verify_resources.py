@@ -39,7 +39,7 @@ def main():
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({"download_dir": str(downloads)}))
         check(main_download_directory(original) == downloads, "main's configured download location is read without rewriting settings")
-        check(main_download_directory(base / "unset") == base / "unset/src/.user-data/downloads", "main's default download location is inside its src")
+        check(main_download_directory(base / "unset") == Path.home() / "Documents/_MCUFlasherByNaph_src", "main's default download location is in Documents")
         library = downloads / "Libs/Fixture-1.2.3"
         library.mkdir(parents=True)
         (library / "library.properties").write_text("name=Fixture library\nversion=1.2.3\nsentence=Offline example library\n")

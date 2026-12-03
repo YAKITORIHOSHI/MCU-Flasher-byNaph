@@ -133,11 +133,13 @@ see the [README](README.md).
   Manager), the next start stops what it left running, returns the boards and tools
   to the last safe point and continues, resuming partial downloads; a failed board
   step is retried once the same way.
-- **Everything in one folder.** Settings, caches, downloads, board tools,
-  accounts and Lite's state stay inside the app folder, in `src/.user-data`,
-  with a separate set for each system, so one folder can serve Windows and
-  Linux. Data that earlier versions kept elsewhere moves in at the next start,
-  and its old folders are removed. An ⓘ beside the sketch name recommends
+- **Everything in one folder.** Settings, caches, board tools, accounts and
+  Lite's state stay inside the app folder, in `src/.user-data`, with a separate
+  set for each system, so one folder can serve Windows and Linux. Data that
+  earlier versions kept elsewhere moves in at the next start, and its old
+  folders are removed. Downloaded boards, libraries and Cloud sketches stay
+  yours: they live in `Documents/_MCUFlasherByNaph_src`, or the folder chosen
+  in the Download Manager, which is created again whenever it is missing. An ⓘ beside the sketch name recommends
   keeping the folder in Program Files (Applications on macOS, and on Linux the
   copy setup installs) and disappears once it is there. In Program Files,
   Windows asks once for permission to write to the folder.

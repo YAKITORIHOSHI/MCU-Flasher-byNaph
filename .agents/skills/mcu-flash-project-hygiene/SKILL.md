@@ -156,7 +156,7 @@ UI data. Clear it after cloud acknowledgement. Serialize cache reconciliation
 with mutations and require cloud-delete acknowledgement before removing the
 local row. Verify with mocked HTTP and disposable account caches only.
 
-The configured source container (normally `src/.user-data/downloads`)
+The configured source container (normally `Documents/_MCUFlasherByNaph_src`; the user may choose another)
 contains `Boards`, `Libs` and `Cloud`. Treat `Cloud/<sketch name>` sources as
 user-owned working projects. The public Firebase provider is fixed in the app;
 never generate editable provider settings or use legacy files/vault/environment
@@ -455,7 +455,10 @@ Bootstrap source updates stage their clone/rollback material and commit record
 in the copy's own state, `src/.user-data/<system>/state`, which updates never
 replace (`_PROTECTED_PREFIXES`). Everything a copy writes stays in its
 `src/.user-data/<windows|linux|macos>`; Bootstrap and the launchers move what
-earlier versions kept outside (`reclaim_outside_data`). A verified blobless
+earlier versions kept outside (`reclaim_outside_data`). The exception is the
+download folder (Boards, Libs, Cloud): it stays in `Documents/_MCUFlasherByNaph_src`
+or the user's chosen folder, is recreated there when missing, and a copy an earlier
+version moved into `src/.user-data/downloads` returns only when Documents has none. A verified blobless
 checkout stays there as `source-cache` (beside `update-state.json`, at most 512 MB)
 so the next update downloads only the file contents it lacks; it is claimed by an
 atomic rename, every file is written again from Git's objects before use, and it is

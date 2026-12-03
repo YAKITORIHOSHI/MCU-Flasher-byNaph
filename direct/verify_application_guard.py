@@ -44,7 +44,7 @@ class ApplicationGuardChecks(unittest.TestCase):
             self.assertTrue(constants.is_application_codebase_dir(self.app / internal / "nested"), internal)
         self.assertFalse(constants.is_application_codebase_dir(self.app / "temporary-sketch"))
         self.assertFalse(constants.is_application_codebase_dir(self.app / "main-sketch"))
-        # Ghost and Cloud sketches live in src/.user-data: the user's data, not app code.
+        # Ghost Sketches, and anything else in src/.user-data, are the user's data, not app code.
         for relative in ("src/.user-data", "src/.user-data/linux/cache/ghost-sketches/ghost-1/GhostSketch",
                          "src/.user-data/downloads/Cloud/Blink"):
             self.assertFalse(constants.is_application_codebase_dir(self.app / relative), relative)

@@ -43,8 +43,9 @@ has not yet been verified on physical hardware.
    [latest release](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest).
 2. Extract it and keep the folder together. Program Files is recommended on
    Windows (Applications on macOS); there, MCU Flasher asks once for permission
-   to write to its own folder. Everything it downloads and saves stays inside
-   the folder, in `src/.user-data`.
+   to write to its own folder. Settings, caches and tools stay inside the
+   folder, in `src/.user-data`; boards, libraries and Cloud sketches go to
+   `Documents/_MCUFlasherByNaph_src`, or the folder you choose in the Download Manager.
 3. Continue with [First launch](#first-launch).
 
 The ZIP includes the private Windows Python runtime, the CP210x and CH34x USB

@@ -68,6 +68,10 @@ def _get_download_dir() -> str:
             if current_dir.is_dir():
                 return str(current_dir)
 
+        try:
+            default_dir.mkdir(parents=True, exist_ok=True)  # First launch, or the chosen folder is gone.
+        except OSError:
+            pass
         # The settings file is copied with the project. Replace a stale
         # absolute path from another account/machine with this user's default.
         if settings.get("download_dir") == str(default_dir):

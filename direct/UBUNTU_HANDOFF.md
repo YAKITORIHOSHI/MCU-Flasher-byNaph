@@ -41,7 +41,7 @@ available, resize/scaling, editor dirty recovery, developer long-text wrapping,
 cloud login, upload/open/push/pull, independent cloud/developer connectivity,
 and the Ubuntu credential store. Offline Mode applies only to board/library
 download and preparation. Cloud copies belong under the generated
-src/.user-data/downloads/Cloud folder. Keep secrets out of source, logs and captures;
+Documents/_MCUFlasherByNaph_src/Cloud folder. Keep secrets out of source, logs and captures;
 never fall back to plaintext credential storage.
 
 The 2026-10-11 native audit passed 25 cloud UI, 18 developer UI and 26

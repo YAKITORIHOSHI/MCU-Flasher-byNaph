@@ -86,9 +86,9 @@ def app_state_dir() -> Path:
     return Path(os.path.expandvars(os.path.expanduser(override))) if override else app_home() / "state"
 
 
-def default_download_dir(root: Path | str | None = None) -> Path:
-    """Downloaded boards, libraries and cloud sketches: sources, so both systems of a shared copy use them."""
-    return Path(root or APP_ROOT) / "src" / ".user-data" / "downloads"
+def default_download_dir() -> Path:
+    """Boards, libraries and Cloud sketches: the user's own folder, outside the app, unless they choose another."""
+    return Path.home() / "Documents" / "_MCUFlasherByNaph_src"
 
 
 def native_platformio_dir(root: Path | str | None = None) -> Path:
@@ -215,15 +215,12 @@ def _rewrite_paths(settings: Path, moved: list) -> None:
 
 
 def reclaim_outside_data(report=None) -> None:
-    """Move what earlier versions kept outside the app (per-user folders, Documents, home) into src."""
+    """Move what earlier versions kept outside the app (per-user folders, home) into src; downloads go to Documents."""
     import subprocess
     folder = app_home()
     folder.mkdir(parents=True, exist_ok=True)
     try:
         _make_private(folder)
-        if os.name == "nt":
-            default_download_dir().mkdir(parents=True, exist_ok=True)
-            _make_private(default_download_dir())  # Cloud sketches came from the private Documents folder.
     except (OSError, subprocess.SubprocessError):
         pass
     # One start moves at a time: a second one would delete the first one's staged copy.
@@ -277,8 +274,22 @@ def _reclaim(report) -> None:
         ]
         # The per-user Ubuntu installation (mcu-flasher/application) keeps its own folder.
         empty = [share / "mcu-flasher", home / ".mcu_flasher", home / "AppData" / "Local", home / "AppData"]
-    moves.append((home / "Documents" / "_MCUFlasherByNaph_src", default_download_dir()))
     moved = []
+    # Boards, Libs and Cloud sketches belong in Documents: return the folder an earlier version moved into src,
+    # whole (a part left behind would never be retried), unless Documents already holds one; nothing is merged.
+    documents, inside = default_download_dir(), APP_ROOT / "src" / ".user-data" / "downloads"
+    try:
+        (inside / ".private").unlink(missing_ok=True)  # That version's Windows privacy marker.
+        if not _is_link(inside) and inside.is_dir() and any(inside.iterdir()):
+            if documents.is_dir() and not _is_link(documents) and not any(documents.iterdir()):
+                documents.rmdir()  # An empty default the app created gives way.
+            if not documents.exists():
+                if report is not None:
+                    report(f"Moving {inside} to {documents}…")
+                _move(inside, documents)
+                moved.append((inside, documents))
+    except OSError:
+        pass  # In use: the next start retries it.
     for old, new in moves:
         try:
             # The Windows short-path namespace always holds its links: only real content is news.
@@ -286,7 +297,7 @@ def _reclaim(report) -> None:
                     not _is_link(child) for child in old.iterdir())):
                 continue
             if report is not None:
-                report(f"Moving {old} into {app_home().parent}…")
+                report(f"Moving {old} to {new}…")
             moved.append((old, new))
             _adopt(old, new)
         except OSError:

@@ -318,7 +318,7 @@ else:
     SETTINGS_FILE = _root_settings
 
 # Default download location
-DEFAULT_DOWNLOAD_DIR = os.path.join(SCRIPT_DIR, "src", ".user-data", "downloads")  # platform_runtime.default_download_dir
+DEFAULT_DOWNLOAD_DIR = os.path.join(os.path.expanduser("~"), "Documents", "_MCUFlasherByNaph_src")  # platform_runtime.default_download_dir
 
 
 def _resolve_lib_req_theme() -> str:

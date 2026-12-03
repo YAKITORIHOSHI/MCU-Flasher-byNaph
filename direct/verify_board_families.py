@@ -88,6 +88,8 @@ class BoardFamilyChecks(unittest.TestCase):
         original_expanduser = os.path.expanduser
         self.stack.enter_context(patch.object(web_bridge.os.path, "expanduser", side_effect=lambda value:
                                  str(self.root) if value == "~" else original_expanduser(value)))
+        # That home is every module's: keep the checkout's download setting from being "repaired" to it.
+        self.stack.enter_context(patch.object(board_catalog, "_get_download_dir", return_value=str(self.root / "downloads")))
 
     def test_exact_ini_across_board_families_and_frameworks(self):
         for row in TARGETS:
