@@ -43,7 +43,7 @@ from main.core.config import (
     get_theme_settings, _detect_system_theme,
     get_monitor_font_size, get_hide_build_console_warnings,
     get_autosave_settings, get_reset_on_baud_change, get_editor_auto_pairs,
-    AI_ASSISTANT_SCALES, get_ai_assistant_scale,
+    AI_ASSISTANT_SCALES, get_ai_assistant_scale, get_ai_auto_mode,
 )
 from main.core.toolchain import _resource_safe_worker_count, _system_reserved_cpu_count
 from main.qt.signals import signals
@@ -418,6 +418,11 @@ class SettingsDialog(GlassDialog):
         scale_note.setProperty("role", "dim")
         scale_note.setWordWrap(True)
         av.addWidget(scale_note)
+        self.cb_ai_auto_mode = QCheckBox("Auto Mode (accept AI edits automatically)", assistant_box)
+        self.cb_ai_auto_mode.setChecked(get_ai_auto_mode())
+        self.cb_ai_auto_mode.setToolTip("Accepts each AI edit as soon as it arrives. AI Changes can still revert it; "
+                                        "an edit that conflicts with unsaved editor changes still waits for you.")
+        av.addWidget(self.cb_ai_auto_mode)
         layout.addWidget(assistant_box)
 
         # ── 3. File Editor ───────────────────────────────────────────────────
@@ -733,6 +738,7 @@ class SettingsDialog(GlassDialog):
         self.theme_combo.setCurrentText(self._theme_rev[DEFAULT_THEME])
         self.size_combo.setCurrentIndex(0)
         self.assistant_scale_combo.setCurrentIndex(self.assistant_scale_combo.findData(100))
+        self.cb_ai_auto_mode.setChecked(False)
 
         self.cb_autosave.setChecked(False)
         self.autosave_spin.setValue(1500)
@@ -1034,6 +1040,7 @@ class SettingsDialog(GlassDialog):
         new_scale = self.assistant_scale_combo.currentData() or 100
         self._assistant_scale_change = new_scale if new_scale != get_ai_assistant_scale() else None
         data["shared"]["ai_assistant_scale"] = new_scale
+        data["shared"]["ai_auto_mode"] = self.cb_ai_auto_mode.isChecked()
 
         # Preserve legacy editor_mode data; the Qt workspace uses offline Monaco
         # with an automatic resource profile and has no alternative engine.
@@ -1113,6 +1120,7 @@ class SettingsDialog(GlassDialog):
             f"• Continuous Panel Resize: {g_accel}\n"
             f"• Monitor & Terminal Font: {new_font_size} pt\n"
             f"• AI Assistant Text: {self.assistant_scale_combo.currentData() or 100}%\n"
+            f"• AI Auto Mode: {'ON' if self.cb_ai_auto_mode.isChecked() else 'OFF'}\n"
             f"• Console Warnings: {warn_str}\n"
             f"• Theme Mode: {theme_str}\n"
             f"• Auto-Save: {autosave_str}\n"

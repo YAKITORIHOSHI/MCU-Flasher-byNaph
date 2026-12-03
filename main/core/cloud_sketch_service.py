@@ -652,7 +652,7 @@ class CloudSketchService:
                 if not (save_login or remember_me) and secure_storage:
                     self._clear_credentials_marker(scope)
                 self._persist_session()
-            except SecureStorageError as error:
+            except SecureStorageError:
                 self._clear_session()
                 raise CloudError("Account created, but secure credential cleanup or saving failed. "
                                  "Unlock your OS keyring and sign in again.") from None

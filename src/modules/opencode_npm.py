@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -71,6 +72,78 @@ def shim_usable(shim: Path | str, heal: Optional[Callable[[Path], bool]] = None)
     """False only for an npm shim whose package executable is missing or a placeholder."""
     target = shim_target(shim)
     return target is None or target_usable(target, heal)
+
+
+def running_executable() -> Optional[str]:
+    """Return the executable of a running OpenCode process, when psutil can see one."""
+    try:
+        import psutil
+        for proc in psutil.process_iter(["name", "exe", "cmdline"]):
+            try:
+                name = (proc.info.get("name") or "").lower()
+                exe = proc.info.get("exe") or ""
+                if name in ("opencode.exe", "opencode") and exe and Path(exe).is_file():
+                    return str(Path(exe).resolve())
+                for arg in proc.info.get("cmdline") or []:
+                    if "opencode" in str(arg).lower() and str(arg).lower().endswith((".exe", ".cmd")) \
+                            and Path(arg).is_file():
+                        return str(Path(arg).resolve())
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+    except Exception:
+        pass
+    return None
+
+
+def _launchable(path: Path, heal: Optional[Callable[[Path], bool]]) -> bool:
+    try:
+        if path.suffix.lower() == ".exe":
+            return target_usable(path, heal)
+        return path.is_file() and path.stat().st_size > 0 and shim_usable(path, heal)
+    except OSError:
+        return False
+
+
+def find_cli(*, heal: Optional[Callable[[Path], bool]] = None,
+             running: Optional[Callable[[], Optional[str]]] = None) -> Optional[str]:
+    """Return the OpenCode to start: a running one, then PATH, then its usual Windows folders.
+
+    Only Bootstrap passes ``heal``, which reruns a skipped postinstall; without it nothing changes.
+    """
+    found = (running or running_executable)()
+    if found and (not found.lower().endswith(".exe") or is_valid_pe_binary(found)):
+        return found
+    for name in ("opencode.cmd", "opencode.exe", "opencode"):
+        found = shutil.which(name)
+        if found and _launchable(Path(found), heal):
+            return found
+    if sys.platform != "win32":
+        return None
+    candidates = []
+    for variable in ("APPDATA", "LOCALAPPDATA", "USERPROFILE"):
+        base = os.environ.get(variable, "")
+        if not base:
+            continue
+        base = Path(base)
+        if variable == "APPDATA":
+            candidates += [base / "npm" / "opencode.cmd",
+                           base / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe",
+                           base / "npm" / "opencode.exe", base / "npm" / "opencode"]
+        elif variable == "LOCALAPPDATA":
+            candidates += [base / "Programs" / "opencode" / "opencode.exe", base / "opencode" / "opencode.exe",
+                           base / "npm" / "opencode.cmd",
+                           base / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe"]
+        else:
+            candidates += [base / ".opencode" / "bin" / "opencode.exe",
+                           base / "AppData" / "Roaming" / "npm" / "opencode.cmd",
+                           base / "AppData" / "Roaming" / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe",
+                           base / "AppData" / "Roaming" / "npm" / "opencode.exe"]
+    candidates += [Path(r"C:\Program Files\nodejs\opencode.cmd"),
+                   Path(r"C:\Program Files\nodejs\node_modules\opencode-ai\bin\opencode.exe")]
+    for candidate in candidates:
+        if candidate.is_file() and _launchable(candidate, heal):
+            return str(candidate)
+    return None
 
 
 def find_damaged(directories: Iterable[Path],

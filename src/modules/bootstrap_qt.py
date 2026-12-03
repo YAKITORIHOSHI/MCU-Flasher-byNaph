@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Optional
 from PySide6.QtWidgets import (QApplication, QVBoxLayout, QHBoxLayout, QLabel,
-    QProgressBar, QPlainTextEdit, QCheckBox, QFrame, QSizePolicy, QPushButton, QStackedWidget, QWidget)
+    QPlainTextEdit, QCheckBox, QFrame, QPushButton, QStackedWidget, QWidget)
 from PySide6.QtCore import Qt, QTimer, Slot, QPointF
 from PySide6.QtGui import (QTextCursor, QTextCharFormat, QColor, QFont,
     QTextBlockUserData, QPainter, QPainterPath, QPen, QLinearGradient)
@@ -166,10 +166,6 @@ class BootstrapDialog(GlassDialog):
         text_dim    = pal["T_TEXT_DIM"]
         text_bright = pal["T_TEXT_BRIGHT"]
         cyan        = pal["T_CYAN"]
-        green       = pal["T_GREEN"]
-        yellow      = pal["T_YELLOW"]
-        red         = pal["T_RED"]
-        magenta     = pal["T_MAGENTA"]
 
         base_style = f"""
             QDialog#BootstrapDialog {{
@@ -860,7 +856,6 @@ class BootstrapDialog(GlassDialog):
             cursor.movePosition(QTextCursor.MoveOperation.End)
             self._live_block_start = cursor.position()
 
-        start_pos = cursor.position()
         self._insert_with_bar_styling(cursor, table_text, fmt, color)
         # Persistent cursors follow insertion and removal of old log lines.
         # Integer offsets alone become stale when maximumBlockCount trims.

@@ -244,7 +244,7 @@ def install() -> None:
                 with _registry_lock:
                     _popen_registry[proc.pid] = proc
                 return proc.pid
-        except Exception as e:
+        except Exception:
             raise
 
         return orig_spawnve(mode, path, args, env)

@@ -1,6 +1,7 @@
 """Paper surfaces, bold ink and responsive forms for Developer Access."""
 from __future__ import annotations
 
+import sys
 from math import ceil
 from pathlib import Path
 
@@ -622,6 +623,34 @@ def refresh_portal_children(root: QWidget, mode: str):
             action.setIcon(icon(vector, ink))
 
 
+def offer_native_close(window) -> None:
+    """Windows: keep a Developer Access window's title-bar X usable.
+
+    Users found it grayed as the window opened. Its flags always ask for the
+    button, so enable it natively, and lift a leftover disabled state only while
+    no modal form is open (a modal form blocks the window on purpose).
+    """
+    if sys.platform != "win32" or not window.isVisible():
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetSystemMenu.argtypes = (wintypes.HWND, wintypes.BOOL)
+        user32.GetSystemMenu.restype = wintypes.HMENU
+        user32.EnableMenuItem.argtypes = (wintypes.HMENU, wintypes.UINT, wintypes.UINT)
+        user32.IsWindowEnabled.argtypes = (wintypes.HWND,)
+        user32.EnableWindow.argtypes = (wintypes.HWND, wintypes.BOOL)
+        hwnd = int(window.winId())
+        menu = user32.GetSystemMenu(hwnd, False)
+        if menu:
+            user32.EnableMenuItem(menu, 0xF060, 0)  # SC_CLOSE, MF_BYCOMMAND | MF_ENABLED
+        if QApplication.activeModalWidget() is None and not user32.IsWindowEnabled(hwnd):
+            user32.EnableWindow(hwnd, True)
+    except (OSError, AttributeError):
+        pass
+
+
 class PortalDialog(QDialog):
     """Developer dialogs share a solid paper surface and neobrutalist controls."""
 
@@ -641,6 +670,16 @@ class PortalDialog(QDialog):
         fit_dialog(self, preferred=preferred, minimum=(360, 300))
         clamp_window(self)
         self._screen_watcher = ScreenWatcher(self)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        offer_native_close(self)
+        QTimer.singleShot(0, self, lambda: offer_native_close(self))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            offer_native_close(self)
 
     def apply_theme(self, mode: str):
         self._theme_name = mode

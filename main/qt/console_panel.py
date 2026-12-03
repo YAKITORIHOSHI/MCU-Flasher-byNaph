@@ -19,7 +19,7 @@ from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QFont, QTextBloc
 # pyrefly: ignore [missing-import]
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPlainTextEdit,
-    QPushButton, QCheckBox, QLabel, QFrame, QSizePolicy, QMenu,
+    QPushButton, QCheckBox, QLabel, QFrame, QSizePolicy,
 )
 from main.qt.icons import ActionButton as QPushButton
 from main.qt.log_follow import LogFollow, preserve_log_view
@@ -50,7 +50,7 @@ class ConsolePanelHeader(QWidget):
         layout.addWidget(title)
         layout.addStretch()
 
-        from main.core.config import load_gui_config, save_gui_config
+        from main.core.config import load_gui_config
         cfg = load_gui_config()
         init_ts = bool(cfg.get("timestamp_enabled", False))
         self._console.set_timestamp_enabled(init_ts)

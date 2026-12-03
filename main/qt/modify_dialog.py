@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QScrollArea, QFrame,
 )
 from main.qt.glass import GlassDialog
-from main.qt.icons import ActionButton as QPushButton, icon, tab_icon
+from main.qt.icons import ActionButton as QPushButton, tab_icon
 
 ALLOWED_EXTENSIONS = [".h", ".cpp", ".ino", ".hpp", ".c", ".txt"]
 
@@ -91,7 +91,6 @@ class ModifyFilesDialog(GlassDialog):
         glass = glass_tokens(theme_mode)
         accent = themed_log_colors(theme_mode)["system"]
 
-        bg_darkest = pal.get("BG_DARKEST", "#0d1117")
         bg_dark    = pal.get("BG_DARK", "#151922")
         bg_mid     = pal.get("BG_MID", "#1c2333")
         bg_hover   = pal.get("BG_HOVER", "#2a3a55")

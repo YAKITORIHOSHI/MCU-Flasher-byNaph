@@ -1,7 +1,7 @@
 """Deliver separate downloader jobs through the existing backend notification bus."""
 from __future__ import annotations
 
-from src.modules.package_jobs import JobReader
+from src.modules.package_jobs import TERMINAL, JobReader
 
 
 class PackageActivityMonitor:
@@ -25,7 +25,8 @@ class PackageActivityMonitor:
                     "details": {"job_id": snapshot["job_id"], "stage": stage,
                                 **(snapshot.get("details", {}) if stage == snapshot["stage"] else {})},
                 })
-            if snapshot["stage"] in ("ready", "unavailable"):
+            # A failed or stopped preparation may still have installed packages.
+            if snapshot["stage"] in TERMINAL:
                 self.pending_refresh = True
         if (self.pending_refresh and not self.backend.is_busy
                 and not getattr(self.backend, "_catalog_refresh_running", False)):

@@ -189,7 +189,7 @@ class ReleaseChecks(unittest.TestCase):
                 self.assertEqual(stopped.exception.code, 1)
                 for file in ("mcu_flash_gui.py", "main/mcu_flash_gui.py", "src/modules/launcher.py",
                              "src/modules/arduino_lib_req.py", "direct/setup_ubuntu.py",
-                             "src/qscintilla_viewer.py", "src/qscintilla_editor.py",
+                             "src/qscintilla_viewer.py",
                              "src/modules/project_terminal.py", "src/modules/downloader.py"):
                     with self.assertRaises(SystemExit) as stopped:
                         runpy.run_path(str(ROOT / file), run_name="__main__")

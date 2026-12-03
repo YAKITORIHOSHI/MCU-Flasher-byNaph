@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 from main.core.owner_tickets import OwnerTicketService, TicketChangeWatcher, sort_tickets
 from main.qt.owner_ticket_style import (
     CircularSpinner, FloatingCopyButton, NeoCard, PortalDialog, ResponsiveGrid, ResponsiveRow,
-    button, combo, copy_button, field, heading, label, refresh_portal_children, retone, scroll_body,
+    button, combo, field, heading, label, refresh_portal_children, retone, scroll_body,
     register_portal_aliases, check_service_connection, get_service_connection_checker,
 )
 from main.qt.icons import icon

@@ -162,7 +162,6 @@ class BoardSearchIndex:
             board_id_tokens = _extract_tokens(board_id)
 
             arduino_id = str(info.get("arduino_board_id", "") or "").lower()
-            clean_arduino_id = _normalize_text(arduino_id)
             arduino_id_tokens = _extract_tokens(arduino_id)
 
             mcu = str(info.get("mcu", "") or "").lower()
@@ -170,11 +169,9 @@ class BoardSearchIndex:
             mcu_tokens = _extract_tokens(mcu)
 
             platform = str(info.get("platform", "") or "").lower()
-            clean_platform = _normalize_text(platform)
             platform_tokens = _extract_tokens(platform)
 
             pio_name = str(info.get("pio_name", "") or "").lower()
-            clean_pio_name = _normalize_text(pio_name)
             pio_name_tokens = _extract_tokens(pio_name)
 
             pio_vendor = str(info.get("pio_vendor", "") or "").lower()
@@ -1015,21 +1012,12 @@ class BoardSearchDialog(GlassDialog):
         self._pal = pal
         self._theme_mode = theme_mode
 
-        bg_darkest = pal.get("BG_DARKEST", "#0d1117")
-        bg_dark = pal.get("BG_DARK", "#151922")
-        bg_mid = pal.get("BG_MID", "#1c2333")
-        bg_hover = pal.get("BG_HOVER", "#2a3a55")
 
         text = pal.get("TEXT", "#e0e6ed")
         text_bright = pal.get("TEXT_BRIGHT", "#ffffff")
         text_dim = pal.get("TEXT_DIM", "#8fa1b3")
         cyan = pal.get("CYAN", "#00d2ff")
-        border = pal.get("BORDER", "#2d3748")
 
-        btn_compile = pal.get("BTN_COMPILE", "#1a5c3a")
-        btn_compile_h = pal.get("BTN_COMPILE_H", "#216e46")
-        btn_stop = pal.get("BTN_STOP", "#6e2020")
-        btn_stop_h = pal.get("BTN_STOP_H", "#882828")
 
         self.setStyleSheet(f"""
             QDialog {{ color: {text}; }}

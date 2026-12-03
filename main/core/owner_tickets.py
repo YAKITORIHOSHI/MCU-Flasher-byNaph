@@ -25,7 +25,7 @@ import urllib.error
 import unicodedata
 import math
 from functools import wraps
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Optional, Any, List, Dict

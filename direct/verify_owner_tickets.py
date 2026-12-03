@@ -191,6 +191,36 @@ class PortalChecks(unittest.TestCase):
             self.assertLessEqual(widget.document().size().height(), widget.viewport().height() + 1)
             self.assertEqual(widget.verticalScrollBar().maximum(), 0)
 
+    def test_windows_portal_offers_its_close_button_unless_a_form_is_modal(self):
+        from main.qt import owner_ticket_style as style
+        calls = []
+
+        class User32:
+            def __getattr__(self, name):
+                function = Mock(side_effect=lambda *args: calls.append((name, args)) or (
+                    0 if name == "IsWindowEnabled" else 7))
+                setattr(self, name, function)
+                return function
+
+        dialog = PortalDialog()
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        dialog.show()
+        try:
+            with patch.object(style.sys, "platform", "win32"), \
+                    patch("ctypes.WinDLL", return_value=User32(), create=True):
+                style.offer_native_close(dialog)
+                hwnd = int(dialog.winId())
+                self.assertIn(("EnableMenuItem", (7, 0xF060, 0)), calls)
+                self.assertIn(("EnableWindow", (hwnd, True)), calls)
+                calls.clear()
+                with patch.object(style.QApplication, "activeModalWidget", return_value=dialog):
+                    style.offer_native_close(dialog)
+                self.assertIn(("EnableMenuItem", (7, 0xF060, 0)), calls)
+                self.assertNotIn("EnableWindow", [name for name, _ in calls])
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
     def test_unbroken_ticket_content_cannot_expand_dashboard_or_clip_card_actions(self):
         literal = '  Serial.println("' + "A" * 4096 + '");\nhttps://fixture.invalid/' + "path" * 512 + '\n<b>literal markup</b>\n  '
         ticket = dict(TICKETS[0], title="Title" * 512, description=literal,

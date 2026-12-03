@@ -445,273 +445,9 @@ def _ensure_codebase_visible(script_dir: Path = SCRIPT_DIR) -> None:
         pass
 
 
-def _hide_junction(path: Path) -> None:
-    """Hide the junction entry itself; /L prevents following its target."""
-    if sys.platform != "win32":
-        return
-    try:
-        subprocess.run(
-            ["attrib", "/L", "+h", str(path)],
-            capture_output=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-    except Exception:
-        pass
-
-def _is_windows_reparse_point(path: Path) -> bool:
-    """Return True when *path* is a Windows junction or symbolic-link reparse point."""
-    if sys.platform != "win32":
-        return False
-    try:
-        if hasattr(path, "is_junction") and path.is_junction():
-            return True
-        if path.is_symlink():
-            return True
-        import ctypes
-        attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
-        return attrs != -1 and bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
-    except Exception:
-        return False
-
-
-def _ensure_junction(link_path: Path, real_dir: Path) -> str | None:
-    """Create or repair an app-owned directory alias for ``real_dir``.
-
-    Existing junctions/symlinks are safe to repoint because deleting the
-    reparse-point entry does not delete the target directory. A normal,
-    non-empty directory is never removed, so unrelated user data is protected.
-    """
-    try:
-        real_dir = Path(real_dir)
-        real_dir.mkdir(parents=True, exist_ok=True)
-        real_dir_resolved = real_dir.resolve()
-    except Exception:
-        return None
-
-    try:
-        # ``Path.exists`` is False for some broken reparse points, so include
-        # the explicit reparse/symlink probes in the existence test.
-        link_present = (
-            link_path.exists()
-            or link_path.is_symlink()
-            or _is_windows_reparse_point(link_path)
-        )
-        if link_present:
-            try:
-                if link_path.resolve() == real_dir_resolved:
-                    return str(link_path)
-            except Exception:
-                pass
-
-            if sys.platform == "win32" and _is_windows_reparse_point(link_path):
-                # rmdir removes only the junction/symlink entry, never its target.
-                try:
-                    subprocess.run(
-                        ["cmd", "/c", "rmdir", str(link_path)],
-                        check=True,
-                        capture_output=True,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                except Exception:
-                    return None
-            elif link_path.is_symlink():
-                try:
-                    link_path.unlink()
-                except Exception:
-                    return None
-            elif link_path.is_dir():
-                try:
-                    is_empty = not any(link_path.iterdir())
-                except Exception:
-                    is_empty = False
-                if not is_empty:
-                    return None
-                try:
-                    os.rmdir(link_path)
-                except Exception:
-                    return None
-            else:
-                return None
-
-        try:
-            link_path.parent.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
-
-        if sys.platform == "win32":
-            subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(link_path), str(real_dir_resolved)],
-                check=True,
-                capture_output=True,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-        else:
-            link_path.symlink_to(real_dir_resolved, target_is_directory=True)
-
-        try:
-            if link_path.resolve() != real_dir_resolved:
-                return None
-        except Exception:
-            return None
-        return str(link_path)
-    except Exception:
-        return None
-
-
 _MCUFLASHER_APP_DIRNAME = ".mcuflasher-app"
 _PLATFORMIO_ALIAS_NAME = ".platformio-mcu-gui"
 _MODULES_ALIAS_NAME = ".mcuflasher-libs"
-
-
-def _prepare_mcuflasher_app_root(app_root: Path) -> Path | None:
-    """Create the app-owned namespace as a NORMAL hidden, writable directory.
-
-    The parent itself must never be a symlink/junction.  If an unrelated file,
-    directory reparse point, or other object already occupies the requested
-    location, leave it untouched and let the caller try its fallback location.
-    """
-    try:
-        app_root = Path(app_root)
-        if (
-            app_root.exists()
-            or app_root.is_symlink()
-            or _is_windows_reparse_point(app_root)
-        ):
-            if _is_windows_reparse_point(app_root) or app_root.is_symlink():
-                return None
-            if not app_root.is_dir():
-                return None
-        else:
-            app_root.mkdir(parents=True, exist_ok=True)
-
-        if _is_windows_reparse_point(app_root) or not app_root.is_dir():
-            return None
-
-        # Keep the namespace ordinary and writable.  Hidden is the only Windows
-        # attribute intentionally applied to the parent directory.
-        try:
-            os.chmod(app_root, 0o777)
-        except Exception:
-            pass
-        hide_hidden_attribute(app_root)
-        return app_root
-    except Exception:
-        return None
-
-
-def _mcuflasher_app_root(real_dir: Path) -> Path | None:
-    r"""Return the writable ``.mcuflasher-app`` namespace for this app.
-
-    Prefer ``<drive>:\.mcuflasher-app`` so PlatformIO/compiler paths remain
-    short.  If the drive root cannot be used without touching unrelated data,
-    fall back to ``%LOCALAPPDATA%\.mcuflasher-app``.  Both are normal folders;
-    only their children are junctions.
-    """
-    if sys.platform != "win32":
-        return None
-
-    real_dir = Path(real_dir)
-    drive = real_dir.drive or Path(SCRIPT_DIR).drive or "C:"
-    candidates = [Path(drive + "\\.mcuflasher-app")]
-
-    local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
-    if not local_appdata:
-        local_appdata = str(Path.home() / "AppData" / "Local")
-    candidates.append(Path(local_appdata) / _MCUFLASHER_APP_DIRNAME)
-
-    seen: set[str] = set()
-    for candidate in candidates:
-        key = os.path.normcase(str(candidate))
-        if key in seen:
-            continue
-        seen.add(key)
-        prepared = _prepare_mcuflasher_app_root(candidate)
-        if prepared is not None:
-            return prepared
-    return None
-
-
-def _remove_legacy_app_junction(path: Path) -> bool:
-    """Remove one exact legacy MCU Flasher junction ENTRY, never its target.
-
-    Normal files/directories are deliberately ignored.  The target is not
-    inspected, adopted, migrated, or otherwise treated as related state.
-    """
-    if sys.platform != "win32":
-        return False
-    path = Path(path)
-    try:
-        if not _is_windows_reparse_point(path):
-            return False
-        # Legacy aliases were hidden in older builds.  /L changes only the
-        # junction entry attributes, not the target directory.
-        subprocess.run(
-            ["attrib", "/L", "-h", "-s", str(path)],
-            capture_output=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        subprocess.run(
-            ["cmd", "/c", "rmdir", str(path)],
-            check=True,
-            capture_output=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        return not _is_windows_reparse_point(path)
-    except Exception:
-        return False
-
-
-def _cleanup_legacy_app_aliases(script_dir: Path) -> None:
-    r"""Remove the old top-level alias entries after the new namespace is live.
-
-    These exact app-owned legacy names are cleaned up only when they are
-    reparse points.  A real directory at any of these locations is never
-    removed.  Removing a junction with ``rmdir`` deletes the link entry only.
-    """
-    if sys.platform != "win32":
-        return
-    try:
-        drive = Path(script_dir).drive or Path(SCRIPT_DIR).drive or "C:"
-        legacy = [
-            Path(drive + "\\.mcuflasher-libs"),
-            Path(drive + "\\.platformio-mcu-gui"),
-        ]
-        local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
-        if not local_appdata:
-            local_appdata = str(Path.home() / "AppData" / "Local")
-        legacy.append(Path(local_appdata) / ".platformio-mcu-gui")
-        for old_alias in legacy:
-            _remove_legacy_app_junction(old_alias)
-    except Exception:
-        pass
-
-
-def _short_platformio_core_alias(real_dir: Path) -> str:
-    r"""Return the app-namespace alias for one physical PlatformIO store.
-
-    Preferred layout::
-
-        <drive>:\.mcuflasher-app\                 (normal hidden folder)
-            .platformio-mcu-gui -> <project>\src\.platformio-mcu-gui
-            .mcuflasher-libs    -> <project>\src\modules
-
-    Nesting adds only a small path prefix while retaining ample headroom below
-    Windows' CreateProcess command-line limit.  If the drive-root namespace is
-    unavailable, the same two-child layout is used under LOCALAPPDATA.
-    """
-    real_dir = Path(real_dir)
-    if sys.platform != "win32":
-        return str(real_dir)
-
-    app_root = _mcuflasher_app_root(real_dir)
-    if app_root is not None:
-        alias = _ensure_junction(app_root / _PLATFORMIO_ALIAS_NAME, real_dir)
-        if alias:
-            return alias
-
-    # Last-resort safety: preserve functionality rather than creating or
-    # deleting unrelated filesystem objects when no namespace is writable.
-    return str(real_dir)
 
 
 def _get_safe_platformio_core_dir(script_dir: Path) -> str:
@@ -739,78 +475,6 @@ def _get_safe_platformio_core_dir(script_dir: Path) -> str:
         return _short_platformio_core_alias(fallback)
     except Exception:
         return str(fallback)
-
-
-def _neutralize_conflicting_global_platformio_config() -> None:
-    """Stop PlatformIO's own global config from silently overriding PLATFORMIO_CORE_DIR.
-
-    PlatformIO reads ``<home>/.platformio/platformio.ini`` (its per-user core
-    config -- NOT any project's local platformio.ini) on every invocation. If
-    that file already has a ``[platformio] core_dir = ...`` line -- typically
-    left over from an install that happened before this app started managing
-    its own store -- some PlatformIO versions honor that file over the
-    PLATFORMIO_CORE_DIR environment variable, so packages silently resolve
-    from the old location no matter what we set above.
-
-    ``Path.home()`` resolves per-user on every machine (no username is ever
-    hardcoded here), so this is safe to run unconditionally for any account.
-    We only ever comment out a conflicting core_dir line -- we never delete
-    the old store itself, so nothing another tool relies on there is lost.
-    """
-    try:
-        global_ini = Path.home() / ".platformio" / "platformio.ini"
-        if not global_ini.is_file():
-            return
-
-        text = global_ini.read_text(encoding="utf-8", errors="replace")
-        our_core_dir = os.environ.get("PLATFORMIO_CORE_DIR", "").strip()
-        if not our_core_dir:
-            return
-
-        import re as _re
-        changed = False
-        out_lines = []
-        for line in text.splitlines():
-            m = _re.match(r"^(\s*)core_dir(\s*=\s*)(.+?)\s*$", line, _re.IGNORECASE)
-            if m:
-                existing_value = m.group(3).strip().strip('"').strip("'")
-                try:
-                    existing_resolved = str(Path(os.path.expandvars(os.path.expanduser(existing_value))).resolve())
-                except Exception:
-                    existing_resolved = existing_value
-                try:
-                    ours_resolved = str(Path(our_core_dir).resolve())
-                except Exception:
-                    ours_resolved = our_core_dir
-                if existing_resolved != ours_resolved:
-                    out_lines.append(f"{m.group(1)}; (disabled by Bootstrap — pointed elsewhere) core_dir{m.group(2)}{m.group(3)}")
-                    changed = True
-                    continue
-            out_lines.append(line)
-
-        if changed:
-            global_ini.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-    except Exception:
-        pass
-
-
-def _ensure_modules_junction(script_dir: Path) -> str | None:
-    r"""Create the modules junction INSIDE the shared MCU Flasher namespace.
-
-    The target is always this running project's own ``src/modules`` directory.
-    The namespace parent is a normal hidden/writable directory; this child is a
-    junction.  No external target is searched for or adopted.
-    """
-    if sys.platform != "win32":
-        return None
-    try:
-        libs_dir = (Path(script_dir) / "src" / "modules").resolve()
-        app_root = _mcuflasher_app_root(libs_dir)
-        if app_root is None:
-            return None
-        return _ensure_junction(app_root / _MODULES_ALIAS_NAME, libs_dir)
-    except Exception:
-        return None
 
 
 def _configure_platformio_environment(script_dir: Path) -> str:
@@ -1119,20 +783,6 @@ DIM = "\033[90m"
 BOLD = "\033[1m"
 RESET = "\033[0m"
 
-def _detect_system_theme() -> str:
-    try:
-        import winreg
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-        )
-        val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
-        winreg.CloseKey(key)
-        return "light" if val == 1 else "default"
-    except Exception:
-        return "default"
-
-
 # ── Theme colours matching MCU Flash GUI exactly ─────────────
 def _resolve_bootstrap_theme() -> tuple[dict, str]:
     try:
@@ -1221,6 +871,7 @@ def _resolve_bootstrap_theme() -> tuple[dict, str]:
                 data = json.loads(cfg.read_text(encoding="utf-8"))
                 shared = data.get("shared", {})
                 if shared.get("theme_follow_system", False):
+                    from main.core.config import _detect_system_theme
                     mode = _detect_system_theme()
                     break
                 m = shared.get("theme_mode") or data.get("theme_mode", "light")
@@ -2985,6 +2636,11 @@ def _check_import_mbed_python() -> bool:
         return False
 
 
+# Windows app-root aliases and PlatformIO junctions: one copy, shared with the workspace.
+from main.platforms.windows import (  # noqa: E402
+    _cleanup_legacy_app_aliases, _ensure_junction, _ensure_modules_junction, _mcuflasher_app_root,
+    _neutralize_conflicting_global_platformio_config, _short_platformio_core_alias,
+)
 from src.modules.mbed_compat import REQUIREMENTS as _MBED_PYTHON_REQUIREMENTS
 
 PIP_PACKAGES_SPEC = [
@@ -8622,28 +8278,8 @@ def _cp210x_driver_status_message(
 
 def find_running_opencode_exe() -> Optional[str]:
     """Return the executable path of any currently running OpenCode process."""
-    try:
-        import psutil
-        for proc in psutil.process_iter(['name', 'exe', 'cmdline']):
-            try:
-                name = (proc.info.get('name') or "").lower()
-                exe = proc.info.get('exe') or ""
-                if name in ("opencode.exe", "opencode") and exe:
-                    p = Path(exe)
-                    if p.is_file():
-                        return str(p.resolve())
-                cmdline = proc.info.get('cmdline') or []
-                for arg in cmdline:
-                    arg_l = str(arg).lower()
-                    if "opencode" in arg_l and (arg_l.endswith(".exe") or arg_l.endswith(".cmd")):
-                        p = Path(arg)
-                        if p.is_file():
-                            return str(p.resolve())
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                continue
-    except Exception:
-        pass
-    return None
+    from opencode_npm import running_executable
+    return running_executable()
 
 
 def _opencode_image_running() -> bool:
@@ -8716,16 +8352,7 @@ def is_any_opencode_process_running() -> bool:
     return _opencode_image_running()
 
 
-def _is_valid_pe_binary(path: Path | str) -> bool:
-    """Return True if path is a genuine Windows PE executable (starts with b'MZ' and >= 1KB)."""
-    try:
-        p = Path(path)
-        if not p.is_file() or p.stat().st_size < 1024:
-            return False
-        with p.open("rb") as f:
-            return f.read(2) == b"MZ"
-    except Exception:
-        return False
+from opencode_npm import is_valid_pe_binary as _is_valid_pe_binary  # noqa: E402
 
 
 # Postinstall reruns that failed this run; each can spend a minute downloading.
@@ -8765,79 +8392,10 @@ def _heal_opencode_postinstall(candidate_dir: Path) -> bool:
             _FAILED_OPENCODE_HEALS.add(key)
 
 
-def _opencode_shim_usable(shim: Path | str) -> bool:
-    """An npm ``opencode`` shim counts only while the executable it launches is real."""
-    try:
-        from opencode_npm import shim_usable
-    except Exception:
-        return True
-    return shim_usable(shim, heal=_heal_opencode_postinstall)
-
-
 def check_opencode_cli() -> Optional[str]:
     """Check if opencode CLI executable is installed on system or npm path."""
-    running_exe = find_running_opencode_exe()
-    if running_exe:
-        if not running_exe.lower().endswith(".exe") or _is_valid_pe_binary(running_exe):
-            return running_exe
-
-    for exe_name in ("opencode.cmd", "opencode.exe", "opencode"):
-        found = shutil.which(exe_name)
-        if found:
-            if found.lower().endswith(".exe"):
-                if _is_valid_pe_binary(found):
-                    return found
-            elif Path(found).is_file() and _opencode_shim_usable(found):
-                return found
-
-    if sys.platform == "win32":
-        candidates = []
-        for env_var in ("APPDATA", "LOCALAPPDATA", "USERPROFILE"):
-            base = os.environ.get(env_var, "")
-            if not base:
-                continue
-            p_base = Path(base)
-            if env_var == "APPDATA":
-                candidates.extend([
-                    p_base / "npm" / "opencode.cmd",
-                    p_base / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe",
-                    p_base / "npm" / "opencode.exe",
-                    p_base / "npm" / "opencode",
-                ])
-            elif env_var == "LOCALAPPDATA":
-                candidates.extend([
-                    p_base / "Programs" / "opencode" / "opencode.exe",
-                    p_base / "opencode" / "opencode.exe",
-                    p_base / "npm" / "opencode.cmd",
-                    p_base / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe",
-                ])
-            elif env_var == "USERPROFILE":
-                candidates.extend([
-                    p_base / ".opencode" / "bin" / "opencode.exe",
-                    p_base / "AppData" / "Roaming" / "npm" / "opencode.cmd",
-                    p_base / "AppData" / "Roaming" / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe",
-                    p_base / "AppData" / "Roaming" / "npm" / "opencode.exe",
-                ])
-
-        candidates.extend([
-            Path(r"C:\Program Files\nodejs\opencode.cmd"),
-            Path(r"C:\Program Files\nodejs\node_modules\opencode-ai\bin\opencode.exe"),
-        ])
-
-        for candidate in candidates:
-            if not candidate.is_file():
-                continue
-            if candidate.suffix.lower() == ".exe":
-                if _is_valid_pe_binary(candidate):
-                    return str(candidate)
-                # If it's a bash placeholder script, try auto-healing via postinstall.mjs
-                if _heal_opencode_postinstall(candidate.parent):
-                    if _is_valid_pe_binary(candidate):
-                        return str(candidate)
-            elif candidate.stat().st_size > 0 and _opencode_shim_usable(candidate):
-                return str(candidate)
-
-    return None
+    from opencode_npm import find_cli
+    return find_cli(heal=_heal_opencode_postinstall, running=find_running_opencode_exe)
 
 
 def _hidden_subprocess_flags() -> int:
@@ -11005,7 +10563,6 @@ def _run_setup_in_thread(gui: BootstrapGUI):
 
         current_python = Path(sys.executable).resolve()
         is_in_venv = False
-        venv_created_this_run = False
         try:
             is_in_venv = venv_dir.resolve() in current_python.parents
         except Exception:

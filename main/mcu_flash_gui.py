@@ -34,7 +34,7 @@ if not enforce_supported_ubuntu():
     raise SystemExit(1)
 
 from src.modules.runtime_resources import (
-    MINIMUM_LOGICAL_CORES, enforce_minimum_cpu_requirement,
+    enforce_minimum_cpu_requirement,
     configure_webengine_environment,
 )
 

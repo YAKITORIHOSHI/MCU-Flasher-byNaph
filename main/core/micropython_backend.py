@@ -10,7 +10,7 @@ import threading
 import time
 
 from main.core.config import load_gui_config, port_occupied_owner
-from main.core.constants import MICROPYTHON_REPL_BAUD
+from main.core.constants import DEFAULT_UPLOAD_SPEED, MICROPYTHON_REPL_BAUD
 from main.core.file_utils import get_project_root_source_files
 from main.core.micropython_log import MicroPythonBuildLog, MicroPythonCompileError
 from main.core.sketch_project import read_entry
@@ -156,10 +156,9 @@ def start(api, kind: str, *, erase: bool = False) -> None:
             if kind == "upload":
                 speed, protocol = str(MICROPYTHON_REPL_BAUD), "MicroPython REPL"
             elif kind == "flash":
-                from main.core.target_profile import serial_upload_speed
+                # MicroPython has no Upload speed menu: firmware always flashes at 460800.
                 info = dict(info, require_upload_port=True, upload_protocol="esptool")
-                speed = serial_upload_speed(info, str(getattr(api, "upload_speed", ""))) or "115200"
-                protocol = "esptool"
+                speed, protocol = str(DEFAULT_UPLOAD_SPEED), "esptool"
             log.target(info, port=port if protocol else "", speed=speed, protocol=protocol)
             if kind == "compile" and not program_target(info):
                 raise RuntimeError("Select a MicroPython-compatible MCU in Controls before compiling.")

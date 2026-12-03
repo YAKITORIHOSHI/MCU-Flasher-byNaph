@@ -14,7 +14,6 @@ import sys
 import os
 import time
 import json
-import ctypes
 import threading
 import traceback
 import uuid

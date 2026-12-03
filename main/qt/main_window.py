@@ -40,7 +40,7 @@ from PySide6.QtCore import Qt, QTimer, Slot, QRect, QEvent, QMargins, QSize
 # pyrefly: ignore [missing-import]
 from PySide6.QtGui import (
     QKeySequence, QShortcut, QCloseEvent,
-    QGuiApplication, QScreen, QCursor, QFont,
+    QGuiApplication, QScreen, QFont,
     QFontMetrics,
 )
 # pyrefly: ignore [missing-import]
@@ -654,7 +654,6 @@ class MCUMainWindow(QMainWindow):
 
         # ── Top Editor Area (Host for Docked Editor or Detached Placeholder) ──
         # pyrefly: ignore [missing-import]
-        from PySide6.QtWidgets import QStackedWidget
         self._editor_area = PaneStack(self)
         self._editor_area.setObjectName("editor-area-stacked")
         self._editor_area.setMinimumHeight(150)

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 from PySide6.QtCore import Qt, QTimer, QStandardPaths, QObject, QRunnable, QThreadPool, Signal, QSize, QUrl
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QDesktopServices
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QTabWidget, QTabBar,
+    QDialog, QVBoxLayout, QHBoxLayout, QTabWidget,
     QWidget, QListWidget, QListWidgetItem, QPushButton, QLabel,
     QLineEdit, QFileDialog, QComboBox, QCheckBox, QGroupBox, QFormLayout,
     QFrame, QApplication, QMessageBox, QScrollArea, QSizePolicy, QLayout,

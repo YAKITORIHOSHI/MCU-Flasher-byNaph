@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import threading
 from pathlib import Path
 from typing import Any, Callable, Optional, TYPE_CHECKING
@@ -769,6 +768,12 @@ class EditorBridgeAPI(QObject):
                 })
             return res
         return {"success": False, "error": "No backend"}
+
+    @Slot(result=bool)
+    def ai_auto_mode(self) -> bool:
+        """Settings → AI Assistant → Auto Mode: the review bar accepts each edit itself."""
+        from main.core.config import get_ai_auto_mode
+        return get_ai_auto_mode()
 
     @Slot("QVariant", result="QVariant")
     def accept_pending_ai_edit(self, path: Any) -> dict:

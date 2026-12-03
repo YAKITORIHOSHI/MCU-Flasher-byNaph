@@ -20,7 +20,7 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QWidget, QVBoxLayout, QHBoxLayout,
     QFrame, QMessageBox, QStackedLayout, QStackedWidget, QSizePolicy,
 )
 
@@ -39,7 +39,6 @@ from main.qt.agent_chooser import AgentChooser
 from main.qt.agent_picker import AgentPicker
 from main.qt.assistant_loader import (AssistantLoader, restart_controls, set_restart_visible, style_restart_controls,
                                       switch_control)
-from main.qt.theme import glass_tokens
 
 _this_file = Path(__file__).resolve()
 _project_root = _this_file.parent.parent.parent
@@ -51,7 +50,6 @@ _NATIVE_VIEW_RETRIES = 20
 
 from main.qt.icons import IconLabel as QLabel
 
-from main.qt.icons import ActionButton as QPushButton
 
 class _AIEmbedContainer(QWidget):
     """Native window embedding container with automatic geometry synchronization."""
@@ -261,11 +259,6 @@ class AIPanel(QWidget):
             from src.modules.dedicated_AI import check_internet_connection
             return check_internet_connection()
         except Exception:
-            try:
-                from src.modules.downloader import check_internet_connection as dl_check
-                return dl_check()
-            except Exception:
-                pass
             import socket
             for host, port in [("1.1.1.1", 443), ("8.8.8.8", 443), ("1.0.0.1", 443)]:
                 try:

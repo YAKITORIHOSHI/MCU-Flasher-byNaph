@@ -10,6 +10,7 @@ import errno
 import json
 import os
 import re
+import sys
 import threading
 import time
 from contextlib import contextmanager, ExitStack
@@ -87,7 +88,7 @@ def publish_event(job_id, stage, *, root=None, title=None, message=None, progres
         except (OSError, ValueError):
             previous = {}
         now = time.time()
-        event = {"schema": 1, "job_id": str(job_id), "pid": os.getpid(),
+        event = {"schema": 1, "job_id": str(job_id), "pid": os.getpid(), "started": _OWN_START,
                  "seq": int(previous.get("seq", 0)) + 1, "stage": stage,
                  "created": previous.get("created", now), "updated": now,
                  "title": str(title or previous.get("title") or "Board preparation")[:200],
@@ -114,7 +115,8 @@ def publish_event(job_id, stage, *, root=None, title=None, message=None, progres
                 try:
                     item = _read(candidate)
                     if (item.get("stage") in TERMINAL or
-                            (now - item.get("updated", now) > 3 and not process_alive(item.get("pid")))):
+                            (now - item.get("updated", now) > 3
+                             and not process_alive(item.get("pid"), item.get("started"), item.get("updated")))):
                         completed.append((item.get("updated", 0), candidate))
                 except (OSError, ValueError):
                     continue
@@ -148,10 +150,49 @@ def write_report(job_id, coverage, root=None):
     return path
 
 
-def process_alive(pid):
+def start_mark(pid):
+    """When ``pid``'s process started, in a form later clock changes cannot move; None if unknown.
+
+    Records and leases store their writer's mark. Windows soon hands a number to another
+    program, so a matching number alone does not prove the writer still runs.
+    """
+    try:
+        if sys.platform.startswith("linux"):
+            # Clock ticks since boot (field 22). psutil adds the boot time, which moves with the clock.
+            with open(f"/proc/{int(pid)}/stat", "rb") as stream:
+                data = stream.read()
+            return float(data[data.rindex(b")") + 2:].split()[19])
+        import psutil
+        return psutil.Process(int(pid)).create_time()
+    except Exception:  # psutil missing, process gone or unreadable: no evidence either way
+        return None
+
+
+_OWN_START = start_mark(os.getpid())
+
+
+def _reused(pid, started, written) -> bool:
+    """True when the process now holding ``pid`` is not the one that wrote the record."""
+    mark = start_mark(pid)
+    if mark is None:
+        return False
+    if started is not None:
+        return abs(mark - float(started)) > 1
+    if written is None or sys.platform.startswith("linux"):
+        return False
+    # A record from before start marks: its writer started before it wrote it.
+    # The margin absorbs clock adjustments.
+    return mark > float(written) + 60
+
+
+def process_alive(pid, started=None, written=None):
+    """Is the writer of a record or lease running? ``started`` is its stored start mark;
+    ``written`` (epoch seconds) dates a record that has none."""
     try:
         pid = int(pid)
         if pid <= 0:
+            return False
+        if _reused(pid, started, written):
             return False
         if pid == os.getpid():
             return True
@@ -202,7 +243,7 @@ class JobReader:
                 seq = int(item["seq"])
                 old = self.seen.get(job)
                 if (item["stage"] not in TERMINAL and time.time() - item["updated"] > 3
-                        and not process_alive(item.get("pid"))):
+                        and not process_alive(item.get("pid"), item.get("started"), item.get("updated"))):
                     item = dict(item, stage="interrupted", progress=None,
                                 message="Preparation process stopped. Open Boards & Libraries to retry.")
                     seq += 1
@@ -277,7 +318,7 @@ def _live_leases(directory):
     for path in directory.glob("*.json"):
         try:
             entry = _read(path)
-            if process_alive(entry.get("pid")):
+            if process_alive(entry.get("pid"), entry.get("started"), path.stat().st_mtime):
                 leases.append((path, entry))
             else:
                 path.unlink(missing_ok=True)
@@ -318,18 +359,18 @@ def package_store_lease(core, mode="use", *, wait=False, cancel=None, on_wait=No
                     if mode == "use" and not writers:
                         reserved = True
                         for token in tokens:
-                            _atomic(token, {"pid": os.getpid(), "mode": mode})
+                            _atomic(token, {"pid": os.getpid(), "started": _OWN_START, "mode": mode})
                         reserved = acquired = True
                     elif mode == "prepare" and not writers:
                         if not others:
                             reserved = True
                             for token in tokens:
-                                _atomic(token, {"pid": os.getpid(), "mode": mode})
+                                _atomic(token, {"pid": os.getpid(), "started": _OWN_START, "mode": mode})
                             reserved = acquired = True
                         elif wait and not reserved:
                             reserved = True
                             for token in tokens:
-                                _atomic(token, {"pid": os.getpid(), "mode": "waiting"})
+                                _atomic(token, {"pid": os.getpid(), "started": _OWN_START, "mode": "waiting"})
             except _GateBusy:
                 pass
             if acquired:

@@ -755,11 +755,6 @@ class TestTier1_FeatureCoverage(BaseE2ETestCase):
         posix_py = (ROOT / "main/qt/posix_ai_panel.py").read_text(encoding="utf-8")
         self.assertNotIn("_hide_button", posix_py)
 
-    def test_f14_03_toolbar_retains_hide_ai_button(self):
-        """F14: Toolbar retains functional 'Hide AI' / 'AI Assistant' toggle button."""
-        toolbar_py = (ROOT / "main/qt/toolbar.py").read_text(encoding="utf-8")
-        self.assertIn("Hide AI", toolbar_py)
-
     def test_f14_04_toolbar_button_toggles_ai_panel(self):
         """F14: Toolbar button toggles AI panel visibility cleanly."""
         toolbar_py = (ROOT / "main/qt/toolbar.py").read_text(encoding="utf-8")
@@ -1787,8 +1782,6 @@ class TestTier4_RealWorldScenarios(BaseE2ETestCase):
 
     def test_t4_04_workflow_ai_assistant_and_updater_stability(self):
         """T4-04: AI Assistant workflow: open AI via toolbar -> verify no redundant close button -> toggle hide/show -> verify updater environment flags prevent update loops."""
-        toolbar_py = (ROOT / "main/qt/toolbar.py").read_text(encoding="utf-8")
-        self.assertIn("Hide AI", toolbar_py)
         if not (has_m3_ai_close_btn_removed() and has_m3_opencode_autoupdate_disabled()):
             self.skipTest("Pending M3 implementation: AI Assistant and updater loop workflow")
         self.assertTrue(True)

@@ -171,6 +171,32 @@ class PackageJobChecks(unittest.TestCase):
             self.assertEqual(updates[0][1][-1]['stage'], 'interrupted')
             self.assertEqual(reader.read_updates(), [])
 
+    def test_a_reused_process_number_does_not_keep_an_old_job_or_lease_alive(self):
+        # This process stands in for whatever program later received the writer's number.
+        mine = jobs.start_mark(os.getpid())
+        self.assertIsNotNone(mine)
+        self.assertTrue(jobs.process_alive(os.getpid(), mine))
+        self.assertFalse(jobs.process_alive(os.getpid(), mine - 100))
+        jobs.publish_event('stale', 'preparing', root=self.events)
+        path = self.events / 'stale.json'
+        item = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(item['started'], mine)
+        path.write_text(json.dumps(dict(item, started=mine - 100, updated=time.time() - 30)), encoding='utf-8')
+        updates = jobs.JobReader(root=self.events, since=0).read_updates()
+        self.assertEqual([update[0]['stage'] for update in updates], ['interrupted'])
+        leases = self.folder / 'leases'
+        leases.mkdir()
+        for name, started in (('stale.json', mine - 100), ('live.json', mine)):
+            (leases / name).write_text(json.dumps({'pid': os.getpid(), 'started': started, 'mode': 'prepare'}),
+                                       encoding='utf-8')
+        self.assertEqual([path.name for path, _ in jobs._live_leases(leases)], ['live.json'])
+        self.assertFalse((leases / 'stale.json').exists())
+        # Records from before start marks: on Windows and macOS a writer started before it wrote.
+        with patch.object(jobs.sys, 'platform', 'win32'), \
+                patch.object(jobs, 'start_mark', return_value=time.time() - 5):
+            self.assertFalse(jobs.process_alive(os.getpid(), None, time.time() - 3600))
+            self.assertTrue(jobs.process_alive(os.getpid(), None, time.time()))
+
     def test_latest_job_not_hidden_by_old_abandoned_records(self):
         self.events.mkdir(parents=True)
         for value in range(140):

@@ -65,20 +65,6 @@ except Exception:
 WINDOW_TITLE = f"MCU Flash GUI - Project Terminal [{os.getpid()}]"
 
 
-def _detect_system_theme() -> str:
-    try:
-        import winreg
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-        )
-        val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
-        winreg.CloseKey(key)
-        return "light" if val == 1 else "default"
-    except Exception:
-        return "default"
-
-
 def _resolve_terminal_theme() -> dict:
     def make_theme(bg: str, fg: str, cursor: str, selection: str, palette: dict[str, str]) -> dict:
         return {
@@ -102,6 +88,7 @@ def _resolve_terminal_theme() -> dict:
                 data = json.loads(cfg.read_text(encoding="utf-8"))
                 shared = data.get("shared", {})
                 if shared.get("theme_follow_system", False):
+                    from main.core.config import _detect_system_theme
                     theme = _detect_system_theme()
                     break
                 m = shared.get("theme_mode", "light")

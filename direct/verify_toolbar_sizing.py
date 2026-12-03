@@ -154,18 +154,23 @@ class ToolbarSizingChecks(unittest.TestCase):
         self.assertFalse(self.toolbar.btn_download.isHidden())
         self.essentials()
 
-    def test_skip_compile_hides_for_micropython_sketches_and_returns_for_arduino(self):
+    def test_skip_compile_and_upload_speed_hide_for_micropython_and_return_for_arduino(self):
         compact_width = next(width for width in range(1280, 520, -10)
                              if (self.resize(width), self.controls.is_compact())[1])
         self.assertTrue(self.controls.cb_skip_compile.isVisible())
+        self.assertTrue(self.controls.upload_speed_combo.isVisible())
         self.backend.is_micropython = True
         self.controls._on_project_updated({"is_ghost": True})
         self.assertTrue(self.controls.cb_skip_compile.isHidden())
+        # Firmware flashes at a fixed 460800, so Upload speed and its caption go too.
+        self.assertTrue(self.controls.upload_speed_combo.isHidden())
+        self.assertTrue(self.controls.lbl_spd.isHidden())
         self.assertTrue(self.controls.cb_timestamp.isVisible())
         self.assertFalse(self.controls.is_compact())
 
         self.resize(480, 312)
         self.assertTrue(self.controls.cb_skip_compile.isHidden())
+        self.assertTrue(self.controls.upload_speed_combo.isHidden())
         self.controls._toggle_options_menu()
         pump()
         self.assertTrue(self.controls._opt_popup.isVisible())
@@ -179,6 +184,8 @@ class ToolbarSizingChecks(unittest.TestCase):
         self.backend.is_micropython = False
         self.controls._on_project_updated({"is_ghost": False})
         self.assertTrue(self.controls.cb_skip_compile.isVisible())
+        self.assertTrue(self.controls.upload_speed_combo.isVisible())
+        self.assertTrue(self.controls.lbl_spd.isVisible())
 
     def test_micropython_clean_asks_to_refresh_in_both_layouts_and_rechecks_after_yes(self):
         audit = ROOT / "temp/audit"

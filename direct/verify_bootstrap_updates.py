@@ -564,14 +564,25 @@ class OpenCodeDamageChecks(unittest.TestCase):
         working.parent.mkdir(parents=True)
         working.write_bytes(EXECUTABLE)
         found = {"opencode.cmd": str(self.npm / "opencode.cmd"), "opencode.exe": str(working)}
-        namespace = bootstrap_functions(
-            {"check_opencode_cli", "_opencode_shim_usable"},
-            sys=SimpleNamespace(platform="linux"), find_running_opencode_exe=lambda: None,
-            shutil=SimpleNamespace(which=found.get), _is_valid_pe_binary=opencode_npm.is_valid_pe_binary,
-            _heal_opencode_postinstall=lambda directory: False)
-        self.assertEqual(namespace["check_opencode_cli"](), str(working))
-        del found["opencode.exe"]
-        self.assertIsNone(namespace["check_opencode_cli"]())
+        with patch.object(opencode_npm, "sys", SimpleNamespace(platform="linux")), \
+                patch.object(opencode_npm.shutil, "which", found.get):
+            self.assertEqual(opencode_npm.find_cli(running=lambda: None, heal=lambda directory: False), str(working))
+            del found["opencode.exe"]
+            self.assertIsNone(opencode_npm.find_cli(running=lambda: None, heal=lambda directory: False))
+
+    def test_bootstrap_and_the_assistant_find_the_same_windows_install(self):
+        # Both used to keep their own folder lists; only Bootstrap's knew OpenCode's own installer folder.
+        installed = self.npm.parent / "profile/.opencode/bin/opencode.exe"
+        installed.parent.mkdir(parents=True)
+        installed.write_bytes(EXECUTABLE)
+        from src.modules import dedicated_AI
+        with patch.object(opencode_npm, "sys", SimpleNamespace(platform="win32")), \
+                patch.object(opencode_npm.shutil, "which", lambda name: None), \
+                patch.object(opencode_npm, "running_executable", lambda: None), \
+                patch.dict(os.environ, {"APPDATA": "", "LOCALAPPDATA": "",
+                                        "USERPROFILE": str(self.npm.parent / "profile")}):
+            self.assertEqual(opencode_npm.find_cli(), str(installed))
+            self.assertEqual(dedicated_AI.find_opencode_cli(), str(installed))
 
     def test_failed_postinstall_rerun_is_not_repeated(self):
         package = self.npm / "node_modules/opencode-ai"

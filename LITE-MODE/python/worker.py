@@ -396,7 +396,7 @@ class Worker:
         # Official PlatformIO catalog, bundled for offline board selection.
         # It is a picker catalog, never evidence that a board is attached or a
         # toolchain is installed. Native installed manifests override it later.
-        from main.core.board_catalog import _native_board_entry, board_target, merge_board_rows
+        from main.core.board_catalog import _native_board_entry, merge_board_rows
         catalog = {}
         records = json.loads((LITE / "assets/boards.json").read_text(encoding="utf-8"))
         for record in records:

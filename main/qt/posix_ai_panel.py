@@ -6,11 +6,11 @@ from pathlib import Path
 import re
 import time
 
-from PySide6.QtCore import Qt, QTimer, QUrl, QSize, Signal, Slot
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QStackedLayout, QSizePolicy
+from PySide6.QtWidgets import QWidget, QFrame, QLabel, QVBoxLayout, QHBoxLayout, QStackedLayout, QSizePolicy
 
 from main.core.ai_agents import (DEFAULT_AGENT, agent as agent_spec, agent_argv, agent_environment,
                                  codex_daemon_start_failed, find_agent, last_agent, remember_agent)
@@ -21,7 +21,6 @@ from main.qt.assistant_loader import (AssistantLoader, restart_controls, set_res
                                       switch_control)
 from main.core.log_colors import glass_inks, glass_terminal_colors
 from main.qt.glass import PageBackdrop, page_surface
-from main.qt.icons import icon
 from main.qt.posix_terminal_panel import PtySession, TerminalInteractionBridge
 from main.platforms.session_retirement import pending_retirements, start_session_worker
 from main.platforms.ubuntu_opencode import find_opencode_cli, opencode_argv, OpenCodeRestartPolicy
@@ -561,7 +560,6 @@ class PosixAIPanel(QWidget):
         return max(6, min(96, round(self._font_size * self._scale / 100)))
 
     def _apply_surfaces(self):
-        palette = get_palette(self._theme)
         self._header.setStyleSheet("QFrame#opencode-header { background: transparent; border: none; }")
         inks = glass_inks(self._theme)
         self._title.setStyleSheet(f"color: {inks['system']}; font-size: 11px; font-weight: 700;")

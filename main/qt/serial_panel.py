@@ -24,7 +24,7 @@ from PySide6.QtGui import QColor, QFont, QKeySequence, QTextCharFormat, QTextCur
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QPlainTextEdit,
     QPushButton, QCheckBox, QLabel, QLineEdit, QComboBox, QFrame,
-    QApplication, QSizePolicy, QToolButton, QMenu, QDialog,
+    QApplication, QSizePolicy, QToolButton, QDialog,
 )
 from main.qt.icons import ActionButton as QPushButton, IconLabel
 from main.qt.glass import GlassDialog

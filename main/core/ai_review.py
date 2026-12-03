@@ -19,7 +19,6 @@ from __future__ import annotations
 import math
 import os
 import re
-import sys
 import time
 import json
 import difflib
@@ -28,7 +27,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Any, Callable
+from typing import Optional, Callable
 
 # pyrefly: ignore [missing-import]
 from PySide6.QtCore import QObject, Signal, QThread, QTimer, QFileSystemWatcher, Qt

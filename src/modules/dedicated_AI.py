@@ -206,105 +206,10 @@ except ImportError:
     webview = None
 
 
-def _is_valid_pe_binary(path: Path | str) -> bool:
-    """Return True if path is a genuine Windows PE executable (starts with b'MZ' and >= 1KB)."""
-    try:
-        p = Path(path)
-        if not p.is_file() or p.stat().st_size < 1024:
-            return False
-        with p.open("rb") as f:
-            return f.read(2) == b"MZ"
-    except Exception:
-        return False
-
-
-def _opencode_shim_usable(shim: Path | str) -> bool:
-    """Skip an npm ``opencode`` shim whose executable is missing or a placeholder."""
-    try:
-        from opencode_npm import shim_usable
-    except Exception:
-        return True
-    return shim_usable(shim)
-
-
 def find_opencode_cli() -> str | None:
     """Find opencode CLI executable on system PATH, active processes, or standard npm locations."""
-    # Check active running processes first
-    try:
-        import psutil
-        for proc in psutil.process_iter(['name', 'exe', 'cmdline']):
-            try:
-                name = (proc.info.get('name') or "").lower()
-                exe = proc.info.get('exe') or ""
-                if name in ("opencode.exe", "opencode") and exe:
-                    p = Path(exe)
-                    if p.is_file() and (not exe.lower().endswith(".exe") or _is_valid_pe_binary(p)):
-                        return str(p.resolve())
-                cmdline = proc.info.get('cmdline') or []
-                for arg in cmdline:
-                    arg_l = str(arg).lower()
-                    if "opencode" in arg_l and (arg_l.endswith(".exe") or arg_l.endswith(".cmd")):
-                        p = Path(arg)
-                        if p.is_file() and (not arg_l.endswith(".exe") or _is_valid_pe_binary(p)):
-                            return str(p.resolve())
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                continue
-    except Exception:
-        pass
-
-    import shutil
-    for exe_name in ("opencode.cmd", "opencode.exe", "opencode"):
-        found = shutil.which(exe_name)
-        if found:
-            if found.lower().endswith(".exe"):
-                if _is_valid_pe_binary(found):
-                    return found
-            elif Path(found).is_file() and _opencode_shim_usable(found):
-                return found
-
-    if sys.platform == "win32":
-        candidates = []
-        for env_var in ("APPDATA", "LOCALAPPDATA", "USERPROFILE"):
-            base = os.environ.get(env_var, "")
-            if not base:
-                continue
-            p_base = Path(base)
-            if env_var == "APPDATA":
-                candidates.extend([
-                    p_base / "npm" / "opencode.cmd",
-                    p_base / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe",
-                    p_base / "npm" / "opencode.exe",
-                    p_base / "npm" / "opencode",
-                ])
-            elif env_var == "LOCALAPPDATA":
-                candidates.extend([
-                    p_base / "Programs" / "opencode" / "opencode.exe",
-                    p_base / "opencode" / "opencode.exe",
-                    p_base / "npm" / "opencode.cmd",
-                    p_base / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe",
-                ])
-            elif env_var == "USERPROFILE":
-                candidates.extend([
-                    p_base / "AppData" / "Roaming" / "npm" / "opencode.cmd",
-                    p_base / "AppData" / "Roaming" / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe",
-                    p_base / "AppData" / "Roaming" / "npm" / "opencode.exe",
-                ])
-
-        candidates.extend([
-            Path(r"C:\Program Files\nodejs\opencode.cmd"),
-            Path(r"C:\Program Files\nodejs\node_modules\opencode-ai\bin\opencode.exe"),
-        ])
-
-        for candidate in candidates:
-            if not candidate.is_file():
-                continue
-            if candidate.suffix.lower() == ".exe":
-                if _is_valid_pe_binary(candidate):
-                    return str(candidate)
-            elif candidate.stat().st_size > 0 and _opencode_shim_usable(candidate):
-                return str(candidate)
-
-    return None
+    from opencode_npm import find_cli
+    return find_cli()
 
 
 def is_opencode_installed() -> bool:

@@ -39,6 +39,10 @@ _OTHER_CHIP_SUBMODULES = {
 _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
 _SETUP_RECEIPT = {"schema": 2, "idf": _IDF_SOURCE[2], "micropython": _MP_SOURCE[2], "chips": list(CHIPS)}
 _SETUP_FINISHED = "ESP-IDF setup finished."
+# A download runs while it moves: a slow link must finish, a silent one must not hang setup.
+# A fixed limit stopped slow links mid-clone, and every retry started the clone over.
+_DOWNLOAD_LIMIT = 6 * 3600
+_DOWNLOAD_STALL = 600
 
 # Keep Espressif's versions and hashes. This app uses neither GDB nor JTAG/DFU
 # to build or flash these boards. S3 may still need the RISC-V ULP toolchain.
@@ -109,8 +113,12 @@ def _environment() -> dict[str, str]:
 
 
 def run_tool(command, *, cwd: Path, environment=None, report=None, cancelled=None,
-             timeout=120, capture=False, check=True):
-    """Stream a bounded tool invocation and retire its owned children on exit."""
+             timeout=120, stall=None, capture=False, check=True):
+    """Stream a bounded tool invocation and retire its owned children on exit.
+
+    ``timeout`` bounds the whole run; ``stall``, when given, also ends it after that many
+    seconds without output.
+    """
     from main.core.process_drain import _read_available
 
     if cancelled and cancelled():
@@ -127,6 +135,7 @@ def run_tool(command, *, cwd: Path, environment=None, report=None, cancelled=Non
         process = subprocess.Popen(command, start_new_session=True, **options)
 
     deadline = time.monotonic() + timeout
+    quiet_until = time.monotonic() + stall if stall else None
     tail = deque(maxlen=4096 if capture else 100)
     pending = bytearray()
     last_progress = None
@@ -149,10 +158,15 @@ def run_tool(command, *, cwd: Path, environment=None, report=None, cancelled=Non
         while True:
             if cancelled and cancelled():
                 raise InterruptedError("MicroPython operation cancelled.")
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 raise TimeoutError(f"{Path(command[0]).name} exceeded its {timeout}-second time limit.")
+            if quiet_until is not None and now >= quiet_until:
+                raise TimeoutError(f"{Path(command[0]).name} made no progress for {stall} seconds.")
             chunk = _read_available(process.stdout)
             if chunk:
+                if stall:
+                    quiet_until = time.monotonic() + stall
                 for line in chunk.replace(b"\r", b"\n").splitlines(keepends=True):
                     pending.extend(line)
                     if line.endswith(b"\n") or len(pending) >= 65_536:
@@ -591,7 +605,7 @@ def _pip_command(interpreter, packages):
 
 def _pip_install(interpreter, packages, *, cwd, report, cancelled, environment=None):
     run_tool(_pip_command(interpreter, packages), cwd=cwd, environment=environment,
-             report=report, cancelled=cancelled, timeout=240)
+             report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
 
 
 def _prepare_project_packages(project: Path) -> int:
@@ -896,7 +910,7 @@ def _checkout(root, name, source, git, env, report, cancelled, progress=None):
                 try:
                     run_tool([git, "clone", "--progress", "--depth", "1", "--single-branch", "--branch", tag,
                               url, clone], cwd=root, environment=env, report=report,
-                             cancelled=cancelled, timeout=600)
+                             cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
                 except RuntimeError as error:
                     if attempt or not _transient_git_failure(error):
                         raise
@@ -933,32 +947,32 @@ def _prepare_idf_submodules(git, idf, env, report, cancelled, progress=None):
     if not _OTHER_CHIP_SUBMODULES.issubset(paths):
         raise RuntimeError("The ESP-IDF checkout has a different submodule inventory from the pinned release.")
     selected = [path for path in paths if path not in _OTHER_CHIP_SUBMODULES]
-    command = [git, "-c", "protocol.file.allow=never", "submodule", "update", "--init", "--recursive",
+    command = [git, "-c", "protocol.file.allow=never", "submodule", "update", "--init", "--recursive", "--progress",
                "--filter=tree:0", "--jobs", "4", "--", *selected]
     if progress is not None:
         progress.begin("submodules", expected=len(selected))
     try:
-        run_tool(command, cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=1200)
+        run_tool(command, cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
     except RuntimeError as error:
         if not _transient_git_failure(error):
             raise
         report("Connection dropped while downloading ESP-IDF submodules. Retrying once…")
-        run_tool(command, cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=1200)
+        run_tool(command, cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
     status = run_tool([git, "submodule", "status", "--recursive", "--", *selected],
                       cwd=idf, environment=env, capture=True, cancelled=cancelled)
     if len(status) < len(selected) or any(row.startswith(("-", "+", "U")) for row in status):
         raise RuntimeError("One or more ESP-IDF submodules are missing their pinned revision.")
 
 
-def _install_idf_tools(command, *, cwd, env, report, cancelled, timeout):
+def _install_idf_tools(command, *, cwd, env, report, cancelled):
     try:
-        run_tool(command, cwd=cwd, environment=env, report=report, cancelled=cancelled, timeout=timeout)
+        run_tool(command, cwd=cwd, environment=env, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
     except RuntimeError as error:
         if "failed to download, and retry count has expired" not in str(error).casefold():
             raise
         report("The ESP-IDF tool download failed. Retrying from Espressif’s mirror…")
         mirror = dict(env, IDF_GITHUB_ASSETS="dl.espressif.com/github_assets")
-        run_tool(command, cwd=cwd, environment=mirror, report=report, cancelled=cancelled, timeout=timeout)
+        run_tool(command, cwd=cwd, environment=mirror, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
 
 
 def _idf_export(root, base, env, cancelled):
@@ -1072,10 +1086,10 @@ def _prepare_idf(root: Path, report, cancelled, progress=None):
     build_tools = _idf_build_tools(root)
     tools = [base, "-E", "-s", "-B", "-u", idf / "tools/idf_tools.py", "--tools-json", build_tools]
     _install_idf_tools([*tools, "install", "--targets", ",".join(CHIPS)], cwd=idf, env=env,
-                       report=report, cancelled=cancelled, timeout=1200)
+                       report=report, cancelled=cancelled)
     if sys.platform != "win32":
         _install_idf_tools([*tools, "install", "--targets", ",".join(CHIPS), "cmake", "ninja"], cwd=idf,
-                           env=env, report=report, cancelled=cancelled, timeout=600)
+                           env=env, report=report, cancelled=cancelled)
     report("Preparing ESP-IDF’s private Python environment…")
     progress.begin("python")
     python = venv_python(root / "python")
@@ -1092,7 +1106,7 @@ def _prepare_idf(root: Path, report, cancelled, progress=None):
                  environment=env, report=report, cancelled=cancelled, timeout=180)
     _ensure_idf_python_version(root)
     run_tool([*tools, "install-python-env", "--features=core"],
-             cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=600)
+             cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
     _pip_install(python, [MPY_CROSS], cwd=root, report=report, cancelled=cancelled, environment=env)
     activated = _idf_export(root, base, env, cancelled)
     version = run_tool([python, "-E", "-s", "-B", idf / "tools/idf.py", "--version"],
@@ -1109,7 +1123,7 @@ def _prepare_idf(root: Path, report, cancelled, progress=None):
         # A probe left by an earlier attempt can name another root spelling; CMake refuses that cache.
         _remove_tree(setup)
         run_tool([*_idf_command(root, board, setup), "-D", "UPDATE_SUBMODULES=1", "reconfigure"],
-                 cwd=port, environment=activated, report=report, cancelled=cancelled, timeout=600)
+                 cwd=port, environment=activated, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
     progress.fraction(1.0)
     progress.finish()
     _write_record(root / "ready.json", dict(_SETUP_RECEIPT, base=str(private_base)))

@@ -28,6 +28,7 @@ uses the same build tools, boards and libraries. To open and use it, see the
   is the Arduino IDE's (300 to 2000000) plus 1500000. ESP boards upload at
   115200 to 2000000, and 2000000 asks first because some adapters cannot keep
   up; other boards, such as the Arduino UNO, keep their own upload speed.
+  MicroPython sketches have no upload speed: firmware always flashes at 460800.
 - **Shared tools.** Lite and the main app use one package store, so boards and
   libraries prepared in either are available in both.
 - **Resources.** Lists installed boards and libraries with their example

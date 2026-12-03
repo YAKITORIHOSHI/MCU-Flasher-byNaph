@@ -276,7 +276,6 @@ def required_native_files(core, coverage):
         required = set(certificate.get("proof_files") or {})
         for relative, entry in (certificate.get("tool_files") or {}).items():
             path = Path(relative)
-            parts = path.parts
             package_parts = Path(relative).relative_to(Path(str(store.relative_to(core))) / "data/packages").parts
             # Header/library inventories remain byte/size checked in the
             # selected-target worker. Startup needs package entry points only.

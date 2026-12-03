@@ -57,7 +57,8 @@ see the [README](README.md).
   its own `.venv` beside `main.py`. Compile checks it with `mpy-cross` for a
   supported MCU (not AVR), Upload copies it to an ESP32-family board over the
   MicroPython REPL, and ESP32 and ESP32-S3 firmware can be built and flashed.
-  Skip Compile is hidden for these sketches. Clean refreshes the sketch: it
+  Skip Compile and Upload speed are hidden for these sketches; firmware always
+  flashes at 460800. Clean refreshes the sketch: it
   rebuilds `.venv` with fresh tools and removes Python caches, keeping every
   other file.
 - **Workbench.** AI Assistant, HTML Preview, and Schematic share the
@@ -86,7 +87,8 @@ see the [README](README.md).
   folder. Each assistant gets Arduino C++ or MicroPython guidance for the sketch's
   entry point, selected target, build results, and Serial Monitor. Settings sizes
   the assistant's text. Its file edits are
-  highlighted for you to accept or reject; AI Changes gives each assistant session
+  highlighted for you to accept or reject, or accepted as they arrive with
+  Settings → AI Assistant → Auto Mode; AI Changes gives each assistant session
   its own section, groups its edits by prompt and names the assistant that made
   them, and an edit, a prompt or a whole session can be reverted later. Beside its status, one button returns to the list and
   **Restart** opens a fresh session.

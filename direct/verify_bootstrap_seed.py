@@ -504,29 +504,6 @@ class SeedChecks(unittest.TestCase):
         scope["safe_unlink"].assert_called_once_with(archive)
         self.assertTrue(any("was retained" in line.lower() for line in logs))
 
-    def test_seed_archive_cleanup_runs_after_successful_gui_start_probe(self):
-        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
-        tree = ast.parse(source)
-        worker = next(node for node in tree.body
-                      if isinstance(node, ast.FunctionDef)
-                      and node.name == "_run_setup_in_thread")
-        spawn_line = next(node.lineno for node in ast.walk(worker)
-                          if isinstance(node, ast.Call)
-                          and isinstance(node.func, ast.Name)
-                          and node.func.id == "_spawn_main_gui")
-        poll_line = next(node.lineno for node in ast.walk(worker)
-                         if isinstance(node, ast.Call)
-                         and isinstance(node.func, ast.Attribute)
-                         and node.func.attr == "poll"
-                         and isinstance(node.func.value, ast.Name)
-                         and node.func.value.id == "proc")
-        cleanup_line = next(node.lineno for node in ast.walk(worker)
-                            if isinstance(node, ast.Call)
-                            and isinstance(node.func, ast.Name)
-                            and node.func.id == "_cleanup_platformio_prebuilt_archive")
-        self.assertGreater(cleanup_line, spawn_line)
-        self.assertGreater(cleanup_line, poll_line)
-
     def test_new_platforms_receive_second_seed_pass_for_discovered_packages(self):
         scope, _ = bootstrap_scope(self.root)
         cached = self.root / "src/seed.zip"

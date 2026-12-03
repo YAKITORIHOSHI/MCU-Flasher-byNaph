@@ -2456,54 +2456,58 @@ impl LiteApp {
                     self.send(json!({"cmd": "port", "value": self.port}));
                 }
                 ui.add_space(6.0);
-                caption(ui, "Upload speed");
-                let old = self.speed;
-                let fixed = self.fixed_speed;
-                // Only ESP boards upload at a chosen speed; every other board keeps its
-                // own bootloader's rate (Arduino UNO: 115200), shown here but not offered.
-                let shown = match fixed {
-                    Some(0) => "Auto".to_owned(),
-                    Some(speed) => speed.to_string(),
-                    None => self.speed.to_string(),
-                };
-                let hover = match fixed {
-                    Some(speed) if self.micropython_project => {
-                        format!("MicroPython REPL: {speed} baud")
+                // MicroPython firmware always flashes at 460800: no speed to choose.
+                if !self.micropython_project {
+                    caption(ui, "Upload speed");
+                    let old = self.speed;
+                    let fixed = self.fixed_speed;
+                    // Only ESP boards upload at a chosen speed; every other board keeps its
+                    // own bootloader's rate (Arduino UNO: 115200), shown here but not offered.
+                    let shown = match fixed {
+                        Some(0) => "Auto".to_owned(),
+                        Some(speed) => speed.to_string(),
+                        None => self.speed.to_string(),
+                    };
+                    let hover = match fixed {
+                        Some(0) => {
+                            "Uses this board's USB or programmer recipe; no upload speed to choose"
+                                .to_owned()
+                        }
+                        Some(speed) => format!("Fixed by this board's bootloader: {speed} baud"),
+                        None => "Serial speed used to upload firmware to this ESP board".to_owned(),
+                    };
+                    let speed = ui
+                        .add_enabled_ui(fixed.is_none(), |ui| {
+                            egui::ComboBox::from_id_salt("speed")
+                                .width(ui.available_width())
+                                .selected_text(shown)
+                                .show_ui(ui, |ui| {
+                                    for rate in preferences::UPLOAD_SPEEDS {
+                                        ui.selectable_value(
+                                            &mut self.speed,
+                                            rate,
+                                            rate.to_string(),
+                                        );
+                                    }
+                                })
+                        })
+                        .inner;
+                    #[cfg(test)]
+                    {
+                        self.speed_geometry = Some(speed.response.rect);
                     }
-                    Some(0) => {
-                        "Uses this board's USB or programmer recipe; no upload speed to choose"
-                            .to_owned()
-                    }
-                    Some(speed) => format!("Fixed by this board's bootloader: {speed} baud"),
-                    None => "Serial speed used to upload firmware to this ESP board".to_owned(),
-                };
-                let speed = ui
-                    .add_enabled_ui(fixed.is_none(), |ui| {
-                        egui::ComboBox::from_id_salt("speed")
-                            .width(ui.available_width())
-                            .selected_text(shown)
-                            .show_ui(ui, |ui| {
-                                for rate in preferences::UPLOAD_SPEEDS {
-                                    ui.selectable_value(&mut self.speed, rate, rate.to_string());
-                                }
-                            })
-                    })
-                    .inner;
-                #[cfg(test)]
-                {
-                    self.speed_geometry = Some(speed.response.rect);
-                }
-                speed
-                    .response
-                    .on_hover_text(&hover)
-                    .on_disabled_hover_text(&hover);
-                if self.speed != old {
-                    if self.speed == preferences::UNCOMMON_UPLOAD_SPEED {
-                        // Ask first; the speed in use stays until the answer is yes.
-                        self.speed_question = Some(old);
-                        self.speed = old;
-                    } else {
-                        self.send(json!({"cmd": "upload_speed", "value": self.speed}));
+                    speed
+                        .response
+                        .on_hover_text(&hover)
+                        .on_disabled_hover_text(&hover);
+                    if self.speed != old {
+                        if self.speed == preferences::UNCOMMON_UPLOAD_SPEED {
+                            // Ask first; the speed in use stays until the answer is yes.
+                            self.speed_question = Some(old);
+                            self.speed = old;
+                        } else {
+                            self.send(json!({"cmd": "upload_speed", "value": self.speed}));
+                        }
                     }
                 }
                 ui.add_space(10.0);
@@ -4049,6 +4053,14 @@ mod verification {
                     "Upload speed leaves its card at {size:?}/{scale}: {speed:?} in {card:?}"
                 );
                 assert!(speed.width() > card.width() * 0.75, "{speed:?} in {card:?}");
+                app.micropython_project = true;
+                app.speed_geometry = None;
+                frame(&mut app);
+                assert!(
+                    app.speed_geometry.is_none(),
+                    "MicroPython has no upload speed at {size:?}/{scale}"
+                );
+                app.micropython_project = false;
             }
         }
     }
@@ -4852,7 +4864,10 @@ mod verification {
         assert_eq!(app.action_problem(true), Some("Choose a board first"));
         app.micropython.idf_ready = true;
         app.board = "Arduino Uno".into();
-        assert_eq!(app.action_problem(false), Some("Choose a MicroPython-compatible MCU"));
+        assert_eq!(
+            app.action_problem(false),
+            Some("Choose a MicroPython-compatible MCU")
+        );
         assert_eq!(
             app.action_problem(true),
             Some("Choose an exact ESP32-family board for MicroPython Upload")

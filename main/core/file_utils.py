@@ -8,7 +8,6 @@ from __future__ import annotations
 import sys
 import os
 import errno
-import json
 import time
 import re
 import tempfile
@@ -21,7 +20,7 @@ from pathlib import Path
 
 from main.core.constants import (
     is_application_codebase_dir, SCRIPT_DIR,
-    PROJECT_BUILD_CACHE_DIR, PROJECT_BUILD_CACHE_MARKER, MAX_BAUD_RATE,
+    PROJECT_BUILD_CACHE_DIR, PROJECT_BUILD_CACHE_MARKER,
 )
 
 _PROJECT_CACHE_MIGRATION_LOCK = threading.RLock()

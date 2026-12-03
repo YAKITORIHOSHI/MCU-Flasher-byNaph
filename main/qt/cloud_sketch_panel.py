@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget, QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
     QScrollArea, QFrame, QLabel, QLineEdit, QCheckBox, QListWidget,
     QListWidgetItem, QFileDialog, QMessageBox, QInputDialog, QComboBox, QSizePolicy,
-    QPushButton, QMenu,
+    QPushButton,
 )
 
 from main.qt.glass import GlassDialog

@@ -29,16 +29,13 @@ from typing import Optional
 from PySide6.QtCore import Qt, QTimer, Signal, QSize
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
-    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QMenu,
     QMessageBox,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
-    QTabBar,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -1047,11 +1044,7 @@ class TerminalPanel(QWidget):
         from main.qt.theme import get_palette, glass_tokens
         pal = get_palette(theme_mode)
         glass = glass_tokens(theme_mode)
-        bg_mid = pal.get("BG_MID", "#111620")
-        bg_dark = pal.get("BG_DARK", "#0e131b")
         bg_darkest = pal.get("BG_DARKEST", "#0a0e14")
-        bg_hover = pal.get("BG_HOVER", "#1c2636")
-        border = pal.get("BORDER", "#1c2636")
         border_lit = pal.get("BORDER_LIT", "#00d2ff")
         cyan = pal.get("CYAN", "#00d2ff")
         text = pal.get("TEXT", "#e0e6ed")

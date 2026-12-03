@@ -134,6 +134,7 @@ FIXTURE = r"""
     get_recovery_buffers: () => ({}),
     recovery_complete: () => true,
     get_ai_edit_reviews: () => state.reviews,
+    ai_auto_mode: () => !!state.autoMode,
     consume_ai_edit_snapshot: path => state.reviews.find(s => window.projectPathKey(s.path) === window.projectPathKey(path)) || {},
     get_ai_history_state: () => state.history,
     mark_modified: () => true,
@@ -595,6 +596,16 @@ class EditorReviewChecks(unittest.TestCase):
         self.review('next-edit')
         self.assertEqual(self.snapshot()['banner'], 'flex')
         self.assertEqual(self.snapshot()['toggle']['expanded'], 'true')
+
+    def test_auto_mode_accepts_each_edit_without_a_click(self):
+        self.js("window.__reviewFixture.autoMode = true; true")
+        try:
+            self.review('auto-accepted')
+            until(lambda: not self.snapshot()['pending'])
+            calls = [call for call in self.snapshot()['calls'] if call['method'] == 'accept_ai_edit']
+            self.assertEqual([call['args'][1] for call in calls], ['auto-accepted'])
+        finally:
+            self.js("window.__reviewFixture.autoMode = false; true")
 
     def test_history_hide_remains_hidden_on_new_state_and_reload(self):
         self.js("(() => {const f=window.__reviewFixture; f.history={canUndo:true,canRedo:false,undoDepth:1,redoDepth:0,undo:{path:f.mainPath,fileName:'Sketch.ino',action:'accepted'}};window.resetAiReviewForProject();return true;})()")

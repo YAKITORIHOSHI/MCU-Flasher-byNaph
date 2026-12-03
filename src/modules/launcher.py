@@ -4,7 +4,6 @@ launcher.py — Entry point launcher for MCU Flasher.
 """
 import sys
 import os
-import time
 import ctypes
 from pathlib import Path
 

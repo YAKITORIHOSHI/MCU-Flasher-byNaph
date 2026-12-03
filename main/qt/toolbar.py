@@ -17,7 +17,6 @@ UI state updates (busy / idle) come from the MCUSignals bus.
 """
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -27,7 +26,7 @@ if TYPE_CHECKING:
 # pyrefly: ignore [missing-import]
 from PySide6.QtCore import Qt, Slot, Signal, QTimer, QSize, QPoint, QEvent
 # pyrefly: ignore [missing-import]
-from PySide6.QtGui import QColor, QPainter, QPen, QGuiApplication, QIcon
+from PySide6.QtGui import QColor, QPainter, QPen, QIcon
 # pyrefly: ignore [missing-import]
 from PySide6.QtWidgets import (
     QToolBar, QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QBoxLayout,
@@ -2542,6 +2541,10 @@ class ControlsBar(QWidget):
         for index, group in enumerate(groups):
             group.setDirection(QBoxLayout.Direction.LeftToRight if short else QBoxLayout.Direction.TopToBottom)
             self._group_labels[index].setVisible(not short or (index == 2 and getattr(self, "_speed_caption_inline", False)))
+        # MicroPython firmware always flashes at 460800, so it has no Upload speed control.
+        self.upload_speed_combo.setVisible(not micropython)
+        if micropython:
+            self.lbl_spd.setVisible(False)
         self.cb_timestamp.setVisible(not tiny)
         self.cb_skip_compile.setVisible(not tiny and not micropython)
         if tiny:
@@ -2677,13 +2680,13 @@ class ControlsBar(QWidget):
             # needs its own, so it is the first thing to yield there.
             one_row = tiny or self._short_window
             fields = board_width + port_width + (
-                speed_width if one_row else max(speed_width, caption))
+                0 if micropython else speed_width if one_row else max(speed_width, caption))
             compact = tiny or width < fields + workspace + _CONTROLS_CHROME
             compact_workspace = checkboxes + PrimaryToolbar._button_width(
                 self.btn_opt_dropdown, "Options", plain_icon=True) + 6
             abbreviate = compact and width < fields + compact_workspace + _CONTROLS_CHROME
             spare = max(0, width - (fields + (compact_workspace if compact else workspace) + _CONTROLS_CHROME))
-            self._speed_caption_inline = one_row and not tiny and spare >= caption + 6
+            self._speed_caption_inline = one_row and not tiny and not micropython and spare >= caption + 6
             if self._speed_caption_inline:
                 spare -= caption + 6
             if not tiny:

@@ -3551,6 +3551,7 @@
         }
         const generation = ++renderGeneration;
         let snapshot = null;
+        let reviewShown = false;
         setReviewButtonsDisabled(true);
         try {
           while (tabInteractionLocked) await pause(20);
@@ -3629,6 +3630,7 @@
             // remain fully reviewable and reversible from the banner.
             showReviewBanner(snapshot, 'File deleted');
           }
+          reviewShown = true;
         } catch (error) {
           console.error('reloadActiveFileWithDiff error:', error);
           if (currentReview) showReviewBanner(currentReview, `Review error: ${error}`);
@@ -3643,6 +3645,12 @@
           if (reviewIsCurrent(snapshot, generation) && !resolvingReview) {
             setReviewButtonsDisabled(false);
           }
+        }
+        // Settings → AI Assistant → Auto Mode presses Accept; a conflict with unsaved
+        // editor changes returned above and still waits for the user.
+        if (reviewShown && reviewIsCurrent(snapshot, generation) && !resolvingReview &&
+            api.ai_auto_mode && await api.ai_auto_mode() && reviewIsCurrent(snapshot, generation)) {
+          await resolveCurrentReview(true);
         }
       };
 

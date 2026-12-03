@@ -255,7 +255,7 @@ class DetachedActionChecks(unittest.TestCase):
         self.window._backend.is_ghost_sketch = True
         toolbar.update_sketch_label("/fixture/.random-temporary-workspace")
         self.assertEqual(toolbar.lbl_sketch.text(), "Ghost Sketch")
-        self.assertIn("Temporary", toolbar.lbl_sketch.toolTip())
+        self.assertIn("permanent project folder", toolbar.lbl_sketch.toolTip())
         self.window.detach_editor()
         self.window._ghost_save_in_progress = True
         self.assertTrue(toolbar._is_busy())

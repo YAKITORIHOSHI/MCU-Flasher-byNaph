@@ -15,7 +15,7 @@ from pathlib import Path
 
 
 from main.core.constants import is_application_codebase_dir, SCRIPT_DIR
-from main.core.theme import DEFAULT_THEME, Theme, get_theme_mode, get_theme_settings
+from main.core.theme import DEFAULT_THEME, Theme
 from main.core.config_store import ConfigSnapshot, config_lock, merge_changes
 
 LOCAL_GUI_CONFIG = SCRIPT_DIR / "src" / "gui_config.json"
@@ -416,6 +416,11 @@ def set_theme_mode(mode: str, follow_system: bool = False):
 Theme.apply_theme(get_theme_mode())
 
 
+def get_ai_auto_mode() -> bool:
+    """Auto Mode: the editor accepts each AI edit itself; off until chosen in Settings."""
+    return _load_raw_config().get("shared", {}).get("ai_auto_mode") is True
+
+
 def get_editor_auto_pairs() -> bool:
     value = _load_raw_config().get("shared", {}).get("editor_auto_pairs", True)
     return value if isinstance(value, bool) else True
@@ -671,7 +676,6 @@ def load_gui_config() -> dict:
         if "instances" not in data:
             data["instances"] = {}
         fallback_dir = ""
-        fallback_board = ""
         if "shared" in data and "last_sketch_dir" in data["shared"]:
             fallback_dir = data["shared"]["last_sketch_dir"]
         else:

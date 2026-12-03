@@ -47,8 +47,6 @@ from main.core.sketch_project import (
 )
 from src.modules.micropython_tools import ensure_project_venv
 
-SCRIPT_DIR = _project_root
-
 
 def _system_documents_directory() -> Path:
     """Return the OS Documents root used by the project picker."""
@@ -242,18 +240,18 @@ from main.core.config import (
     _load_raw_config, _save_raw_config,
     find_project_window, focus_project_window, set_active_sketch_dir,
     get_project_remembered_board, set_project_remembered_board,
-    get_reset_on_baud_change, set_reset_on_baud_change,
+    get_reset_on_baud_change,
 )
 from main.core.file_utils import (
     get_sketch_files_fast, ensure_file_writable, get_project_build_cache_root,
-    ensure_hidden_read_first_md, hide_generated_directory, hide_hidden_attribute, write_generated_text,
+    ensure_hidden_read_first_md, hide_generated_directory, write_generated_text,
     hide_internal_project_metadata,
     get_project_root_source_files, robust_rmtree,
     is_unc_or_network_path, _unc_share_root, classify_platformio_failure,
     retry_transient_file_operation, write_source_text, project_source_path, is_network_storage,
 )
 from main.core.toolchain import (
-    find_pio_executable, ensure_platformio, _refresh_platformio_core_environment,
+    find_pio_executable, _refresh_platformio_core_environment,
     get_optimal_compiler_jobs, _max_cpu_jobs,
     board_toolchain_ready, prepare_platformio_board_toolchain,
     ensure_scons_ready,
@@ -737,7 +735,7 @@ class MCUWebBackendAPI:
         def worker():
             try:
                 from main.core.board_catalog import (
-                    load_dynamic_boards, load_registry_board_catalog,
+                    load_dynamic_boards,
                     load_downloaded_board_usb_ids, DOWNLOADED_BOARD_USB_IDS,
                 )
                 seed = dict(SUPPORTED_BOARDS)
@@ -4470,7 +4468,7 @@ class MCUWebBackendAPI:
         """
         from main.core.board_catalog import (
             _load_platformio_board_catalog, resolve_board_definition,
-            load_registry_board_catalog, _save_board_catalog_cache,
+            _save_board_catalog_cache,
         )
         name = self.current_board
         info = self._resolve_board_info(name)
@@ -7887,7 +7885,6 @@ class MCUWebBackendAPI:
             platform, board_id, board_name, framework
         )
         reset_family = str(reset_capabilities.get("family") or platform).lower()
-        is_avr = reset_family in ("atmelavr", "avr")
         is_esp32 = reset_family in ("espressif32", "esp32")
         is_esp8266 = (
             reset_family in ("espressif8266", "esp8266")
@@ -9655,7 +9652,6 @@ class MCUWebBackendAPI:
                     connection_step = 0
                     erase_started = False
                     erase_completed = False
-                    erase_ticks = 0
 
                     def _handle_line(line: str):
                         nonlocal connected, erase_started, erase_completed, connection_step

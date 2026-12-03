@@ -11,9 +11,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, QTimer, QEvent
+from PySide6.QtCore import Signal, QTimer, QEvent
 from PySide6.QtGui import QIcon, QCloseEvent
-from PySide6.QtWidgets import QMainWindow, QWidget, QVBoxLayout, QLabel, QPushButton
+from PySide6.QtWidgets import QMainWindow, QWidget
 
 from main.qt.glass import bar_pane, paint_scene, pane_gutters, pane_radius
 

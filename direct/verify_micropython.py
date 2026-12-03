@@ -605,6 +605,15 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(result, ["15%", "16%", "Done."])
         self.assertEqual([event.args[0] for event in report.call_args_list], result)
 
+    def test_download_runs_while_it_moves_and_stops_when_silent(self):
+        # Output keeps a slow download alive past the stall limit; silence ends it.
+        moving = "import sys, time\nfor n in range(8):\n    print(n, flush=True); time.sleep(0.25)"
+        self.assertEqual(tools.run_tool([sys.executable, "-I", "-B", "-c", moving], cwd=self.root,
+                                        timeout=30, stall=1), 0)
+        with self.assertRaisesRegex(TimeoutError, "no progress for 1 seconds"):
+            tools.run_tool([sys.executable, "-I", "-B", "-c", "import time; time.sleep(20)"],
+                           cwd=self.root, timeout=30, stall=1)
+
     def test_sdk_archive_fallback_reuses_pinned_manifest_and_store(self):
         original = {"IDF_TOOLS_PATH": str(self.root)}
         command = ["python", "idf_tools.py", "--tools-json", "build-tools.json", "install"]
@@ -612,8 +621,7 @@ class SketchChecks(unittest.TestCase):
         with patch.object(tools, "run_tool", side_effect=[
             RuntimeError("ERROR: Failed to download, and retry count has expired"), 0,
         ]) as run:
-            tools._install_idf_tools(command, cwd=self.root, env=original, report=report,
-                                     cancelled=None, timeout=600)
+            tools._install_idf_tools(command, cwd=self.root, env=original, report=report, cancelled=None)
         self.assertEqual(run.call_args_list[0].args, run.call_args_list[1].args)
         self.assertEqual(run.call_args_list[1].kwargs["environment"],
                          dict(original, IDF_GITHUB_ASSETS="dl.espressif.com/github_assets"))
@@ -903,6 +911,13 @@ class SketchChecks(unittest.TestCase):
         self.assertIn(("Upload Speed", "115200 baud (MicroPython REPL)"), boxes[0][1])
         api.emit.assert_any_call("serial:log", {"text": "Ready", "tag": "serial", "newline": True, "stream": False})
         api.emit.assert_any_call("console:progress", {"action": "Completed"})
+
+    def test_firmware_flash_ignores_the_arduino_upload_speed(self):
+        # MicroPython has no Upload speed control; firmware always flashes at 460800.
+        with patch.object(micropython_backend, "idf_firmware", side_effect=RuntimeError("fixture stops the build")):
+            api, _console = self.micro_console_operation("flash", Mock(return_value=0))
+        rows = dict(api._print_info_box.call_args_list[0].args[1])
+        self.assertTrue(rows["Upload Speed"].startswith("460800 baud"), rows["Upload Speed"])
 
     def test_flash_recipe_uses_every_idf_image_and_retains_native_usb_reset(self):
         images = {

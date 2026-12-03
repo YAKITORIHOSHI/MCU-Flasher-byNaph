@@ -35,7 +35,7 @@ import threading
 import time
 from collections import OrderedDict
 from functools import lru_cache
-from typing import Optional, Any
+from typing import Optional
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -291,7 +291,6 @@ def _write_index_cache(cache_file: str, raw_text: str) -> None:
             fh.write(raw_text)
         os.replace(temp_file, cache_file)
         try:
-            st = os.stat(cache_file)
             # Invalidate stale RAM cache entry so next read loads new text
             with _INDEX_JSON_RAM_LOCK:
                 _INDEX_JSON_RAM_CACHE.pop(cache_file, None)
@@ -324,23 +323,6 @@ DEFAULT_DOWNLOAD_DIR = os.path.join(
 )
 
 
-def _detect_system_theme() -> str:
-    if sys.platform != "win32":
-        from main.core.config import _detect_system_theme as detect
-        return detect()
-    try:
-        import winreg
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-        )
-        val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
-        winreg.CloseKey(key)
-        return "light" if val == 1 else "default"
-    except Exception:
-        return "default"
-
-
 def _resolve_lib_req_theme() -> str:
     # Use the same per-user precedence, legacy migration and OS following as
     # the workspace. Portable standalone copies retain the fallback below.
@@ -359,6 +341,7 @@ def _resolve_lib_req_theme() -> str:
                     data = json.load(f)
                 shared = data.get("shared", data)
                 if shared.get("theme_follow_system", False):
+                    from main.core.config import _detect_system_theme
                     return _detect_system_theme()
                 m = str(shared.get("theme_mode", "light")).strip().lower()
                 if m in ("default", "light") or m in ("solarized", "solarize", "solarized-dark", "solarized_dark", "solarize_dark"):

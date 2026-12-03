@@ -326,13 +326,8 @@ def build_stylesheet(theme_mode: str = "default") -> str:
 
     cyan        = pal.get("CYAN", "#00d2ff")
     cyan_dim    = pal.get("CYAN_DIM", "#1f7872")
-    blue        = pal.get("BLUE", "#5ca4f0")
     green       = pal.get("GREEN", "#4ec994")
-    yellow      = pal.get("YELLOW", "#f1c40f")
-    orange      = pal.get("ORANGE", "#e67e22")
     red         = pal.get("RED", "#e74c3c")
-    magenta     = pal.get("MAGENTA", "#c678dd")
-    purple      = pal.get("PURPLE", "#9b59b6")
 
     border      = pal.get("BORDER", "#2d3748")
     border_lit  = pal.get("BORDER_LIT", cyan)
@@ -347,10 +342,6 @@ def build_stylesheet(theme_mode: str = "default") -> str:
     btn_clear_h   = pal.get("BTN_CLEAR_H", "#3a4a60")
     btn_full      = pal.get("BTN_FULL", "#1a5c3a")
     btn_full_h    = pal.get("BTN_FULL_H", "#216e46")
-    btn_monitor   = pal.get("BTN_MONITOR", "#1a7a70")
-    btn_monitor_h = pal.get("BTN_MONITOR_H", "#219a8d")
-    btn_dim       = pal.get("BTN_DIM", "#2a3342")
-    btn_dim_h     = pal.get("BTN_DIM_H", "#3a4555")
 
     btn_disabled_bg     = "#e2e8f0" if theme_mode == "light" else pal.get("BG_DARK", "#11161f")
     btn_disabled_fg     = "#94a3b8" if theme_mode == "light" else "#4b5563"

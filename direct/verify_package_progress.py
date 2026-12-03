@@ -125,6 +125,12 @@ class PackageDeliveryChecks(unittest.TestCase):
         self.monitor.poll()
         self.backend.emit.assert_not_called()
 
+    def test_a_failed_preparation_still_refreshes_what_it_installed(self):
+        jobs.publish_event("flow", "downloading", root=self.root, progress=60)
+        jobs.publish_event("flow", "failed", root=self.root)
+        self.monitor.poll()
+        self.backend.refresh_board_catalog.assert_called_once_with(invalidate_parsed=True)
+
     def test_catalog_refresh_waits_until_build_finishes(self):
         self.backend.is_busy = True
         jobs.publish_event("flow", "ready", root=self.root)

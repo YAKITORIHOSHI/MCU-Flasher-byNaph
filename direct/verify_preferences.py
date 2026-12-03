@@ -202,6 +202,18 @@ class PreferenceChecks(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(self.notices[-1]["title"], "Setting not saved")
 
+    def test_auto_mode_is_off_until_saved_in_ai_settings(self):
+        bridge = EditorBridgeAPI(self.backend)
+        self.addCleanup(bridge.deleteLater)
+        dialog = self.own(SettingsDialog(self.backend))
+        self.assertFalse(dialog.cb_ai_auto_mode.isChecked())
+        self.assertFalse(bridge.ai_auto_mode())
+        dialog.cb_ai_auto_mode.setChecked(True)
+        dialog._save_and_apply()
+        self.assertTrue(config.get_ai_auto_mode())
+        self.assertTrue(bridge.ai_auto_mode())
+        self.assertTrue(self.own(SettingsDialog(self.backend)).cb_ai_auto_mode.isChecked())
+
     def test_both_terminal_hosts_restore_font_without_starting_sessions(self):
         from main.qt.terminal_panel import TerminalPanel
         # This is a Qt preference check on both hosts, with no native PTY.
