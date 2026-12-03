@@ -310,6 +310,11 @@ def clean_bootstrap_environment(env=None):
     env["PLATFORMIO_DISABLE_PROMPTS"] = "1"
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    if sys.platform != "win32":
+        # pip's download cache stays inside the app, not the account (Windows Bootstrap keeps it
+        # beside PlatformIO's cache, on the short path).
+        from src.modules.platform_runtime import app_cache_dir
+        env.setdefault("PIP_CACHE_DIR", str(app_cache_dir() / "pip"))
     if sys.platform == "win32":
         # Zephyr's upstream module installer expands our short junction before
         # Git checkouts. Scope long-path support to bootstrap children only.

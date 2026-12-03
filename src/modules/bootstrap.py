@@ -509,6 +509,8 @@ def _configure_platformio_environment(script_dir: Path) -> str:
 
         os.environ["PLATFORMIO_CACHE_DIR"] = str(cache_dir)
         os.environ["PLATFORMIO_BUILD_CACHE_DIR"] = str(cache_dir / "build")
+        # pip's downloads too: inside the app, not %LOCALAPPDATA%\pip, on this short path.
+        os.environ.setdefault("PIP_CACHE_DIR", str(cache_dir / "pip"))
         os.environ["PLATFORMIO_GLOBALLIB_DIR"] = str(lib_dir)
         os.environ["PLATFORMIO_DISABLE_UPGRADE_CHECK"] = "true"
         os.environ["PLATFORMIO_DISABLE_PROMPTS"] = "1"

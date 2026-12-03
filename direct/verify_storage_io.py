@@ -249,6 +249,13 @@ class AppFolderChecks(unittest.TestCase):
         self.runtime.reclaim_outside_data(report=reports.append)
         self.assertEqual(reports, [], "a second start finds nothing left to move")
 
+    def test_setup_keeps_the_pip_cache_inside_the_app(self):
+        from src.modules.offline_bootstrap import clean_bootstrap_environment
+        with patch.dict(os.environ, {"PIP_CACHE_DIR": ""}):
+            del os.environ["PIP_CACHE_DIR"]
+            self.assertEqual(clean_bootstrap_environment()["PIP_CACHE_DIR"],
+                             str(self.app / "src/.user-data/linux/cache/pip"))
+
     def test_a_second_start_never_moves_while_the_first_one_is(self):
         self.write(self.home / ".cache/mcu-flasher/board_catalog.json", "catalog")
         lock = self.app / "src/.user-data/linux/.moving.lock"
