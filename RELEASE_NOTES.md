@@ -1,7 +1,7 @@
-# MCU Flasher by Naph v11 — Release Notes
+# MCU Flasher by Naph — Release Notes
 
-**Version:** v11 (Stable) · **Download:**
-[`MCU_Flasher-v11.zip`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher-v11.zip)
+**Download:**
+[`MCU_Flasher.zip`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher.zip)
 
 **Platforms:** Windows 10/11 (AMD64) · Ubuntu 24.04+ (amd64, ARM64) ·
 Linux Mint 22.x/23.x (amd64) · Fedora 44+ (x86_64, aarch64) · macOS 14+ (Intel, Apple Silicon)
@@ -51,13 +51,14 @@ see the [README](README.md).
   Saving with live terminal or Assistant sessions asks first, waits for them to
   stop, and opens new sessions in the saved folder after the editor confirms it.
 - **MicroPython.** Ghost Sketch and New offer Arduino C++ or MicroPython.
-  MicroPython sketches need ESP-IDF (about 5 GB), which downloads once, only
+  MicroPython sketches need ESP-IDF (about 6 GB), which downloads once, only
   when you ask, inside the Bootstrap window, and stays in the app folder; later
   starts use it offline. An unchanged Ghost Sketch closes without a save
   question before ESP-IDF installs. Each sketch keeps
   its own `.venv` beside `main.py`. Compile checks it with `mpy-cross` for a
   supported MCU (not AVR), Upload copies it to an ESP32-family board over the
-  MicroPython REPL, and ESP32 and ESP32-S3 firmware can be built and flashed.
+  MicroPython REPL. Setup builds the ESP32, ESP32-S2, ESP32-S3, ESP32-C3 and
+  ESP32-C6 firmware right after installing ESP-IDF; Settings rebuilds and flashes it.
   Skip Compile and Upload speed are hidden for these sketches; firmware always
   flashes at 460800. Clean refreshes the sketch: it
   rebuilds `.venv` with fresh tools and removes Python caches, keeping every

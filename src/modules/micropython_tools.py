@@ -29,7 +29,11 @@ MICROPYTHON_VERSION = "1.29.0"
 IDF_VERSION = "v5.5.2"
 MPY_CROSS = "mpy-cross==1.29.0.post2"
 PROGRAM_TOOLS = (MPY_CROSS, f"mpremote=={MICROPYTHON_VERSION}", "pyserial==3.5", "platformdirs==4.9.4")
-CHIPS = ("esp32", "esp32s3")
+CHIPS = ("esp32", "esp32s2", "esp32s3", "esp32c3", "esp32c6")
+# Setup builds each of these right after installing ESP-IDF.
+FIRMWARE_BOARDS = ("ESP32_GENERIC", "ESP32_GENERIC_S2", "ESP32_GENERIC_S3", "ESP32_GENERIC_C3", "ESP32_GENERIC_C6")
+# ESP-IDF stores cloned by earlier releases left out this Bluetooth controller, which only ESP32-C6 uses.
+_C6_BT_LIB = "components/bt/controller/lib_esp32c6/esp32c6-bt-lib"
 _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
 # The release commits: stores set up from Git clones of these tags stay ready.
 _SETUP_RECEIPT = {"schema": 2, "idf": "30aaf64524299d3bde422ca9a2848090d1bc5d0f",
@@ -239,6 +243,7 @@ class SetupStatus:
 _TOOL_LIST = re.compile(r"^Installing tools: (.+)$")
 _TOOL_START = re.compile(r"^(Installing|Skipping) [\w.+-]+@\S+")
 _PIP_COLLECTING = re.compile(r"^Collecting \S")
+_NINJA_STEP = re.compile(r"^\[(\d+)/(\d+)\] ")
 
 
 class SetupProgress:
@@ -255,9 +260,9 @@ class SetupProgress:
         "esp-idf-unpack": ("Unpacking", "ESP-IDF", 4),
         "micropython": ("Downloading", "MicroPython", 3),
         "micropython-unpack": ("Unpacking", "MicroPython", 2),
-        "tools": ("Installing", "ESP32 and ESP32-S3 toolchains", 35),
+        "tools": ("Installing", "ESP32-family toolchains", 35),
         "python": ("Preparing", "ESP-IDF Python environment", 20),
-        "configure": ("Preparing", "firmware configurations", 10),
+        "firmware": ("Building", "MicroPython firmware", 40),
     }
     MIN_INTERVAL = 0.12
 
@@ -271,6 +276,7 @@ class SetupProgress:
         self._last_emit = float("-inf")
         self._tools = [0, 0, None, 0.0]  # listed, finished, active tool, its fraction
         self._collected = 0
+        self._board = None  # index, count, name, largest Ninja step total
 
     @property
     def stage(self):
@@ -288,6 +294,12 @@ class SetupProgress:
     def fraction(self, value):
         """Report a stage fraction measured directly (for example a sized download)."""
         self._advance(value)
+
+    def board(self, index, count, name):
+        """Begin building the firmware of board ``index`` of ``count``; the live line names it."""
+        self._board = [index, count, name, 0]
+        self._fraction = max(self._fraction, index / count)
+        self._publish(force=True)
 
     def finish(self):
         if self._stage is not None:
@@ -338,6 +350,11 @@ class SetupProgress:
             elif text.startswith("Successfully installed "):
                 self._advance(0.95)
             return False
+        if stage == "firmware" and self._board and (match := _NINJA_STEP.match(text)):
+            # The bootloader's nested build counts fewer steps than the firmware's own.
+            if int(match[2]) >= self._board[3]:
+                self._board[3] = int(match[2])
+                self._advance((self._board[0] + int(match[1]) / int(match[2])) / self._board[1])
         return False
 
     def _advance_tools(self):
@@ -356,9 +373,12 @@ class SetupProgress:
             return
         phase, item, _weight = self.STAGES[self._stage]
         percent = int(self._fraction * 100)
+        if self._stage == "firmware" and self._board:
+            index, count, name, _total = self._board
+            item, percent = f"{name} firmware ({index + 1} of {count})", int(max(0.0, self._fraction * count - index) * 100)
         if self._stage == "python" and not self._collected and percent == 0:
             percent = None  # Creating the environment reports no measurable progress.
-        shown = (self._stage, percent)
+        shown = (self._stage, item, percent)
         now = self._clock()
         if not force and (shown == self._shown or now - self._last_emit < self.MIN_INTERVAL):
             return
@@ -1052,10 +1072,11 @@ def _ensure_idf_python_version(root: Path) -> None:
 
 
 def install_idf(*, report, cancelled, progress=None):
-    """Download the two matching releases and only the ESP32/S3 host tools.
+    """Download the two matching releases and the ESP32-family host tools, then build each board's firmware.
 
     ``report`` receives the installer's own output lines; ``progress``, when
     given, receives a ``SetupStatus`` for one replace-in-place progress line.
+    Returns the boards whose firmware did not build.
     """
     if os.environ.get("MCU_FLASHER_WORKSPACE_RUNTIME") or os.environ.get("MCU_FLASHER_OFFLINE_RUNTIME"):
         raise RuntimeError("ESP-IDF setup runs in Bootstrap. Start it from Settings to reopen this workspace afterward.")
@@ -1063,7 +1084,7 @@ def install_idf(*, report, cancelled, progress=None):
     with _idf_lock(root):
         if idf_ready():
             _ensure_idf_python_version(root)
-            return
+            return []
         log_path = root / "setup.log"
         tracker = SetupProgress(progress)
         with log_path.open("w", encoding="utf-8", errors="replace", buffering=1) as log:
@@ -1075,7 +1096,7 @@ def install_idf(*, report, cancelled, progress=None):
 
             record(f"ESP-IDF setup log: {log_path}")
             try:
-                _prepare_idf(root, record, cancelled, tracker)
+                failed = _prepare_idf(root, record, cancelled, tracker)
             except (InterruptedError, KeyboardInterrupt):
                 record("ESP-IDF setup cancelled.")
                 raise
@@ -1087,6 +1108,7 @@ def install_idf(*, report, cancelled, progress=None):
                 record("ESP-IDF setup failed: the finished SDK did not pass the readiness check.")
                 raise RuntimeError("The finished SDK did not pass the readiness check.")
             record(_SETUP_FINISHED)
+            return failed
 
 
 def _prepare_idf(root: Path, report, cancelled, progress=None):
@@ -1135,7 +1157,7 @@ def _prepare_idf(root: Path, report, cancelled, progress=None):
                          "commit", "-q", "--no-verify", "-m", f"MicroPython {MICROPYTHON_VERSION} lockfiles"],
                         ["tag", f"v{MICROPYTHON_VERSION}"]):
             run_tool([git, *command], cwd=port, environment=quiet, cancelled=cancelled)
-    report("Installing ESP-IDF tools for ESP32 and ESP32-S3…")
+    report("Installing ESP-IDF tools for ESP32, ESP32-S2, ESP32-S3, ESP32-C3 and ESP32-C6…")
     progress.begin("tools")
     build_tools = _idf_build_tools(root)
     tools = [base, "-E", "-s", "-B", "-u", idf / "tools/idf_tools.py", "--tools-json", build_tools]
@@ -1167,21 +1189,27 @@ def _prepare_idf(root: Path, report, cancelled, progress=None):
                        cwd=root, environment=activated, cancelled=cancelled, capture=True)
     if not any(IDF_VERSION in line for line in version):
         raise RuntimeError(f"ESP-IDF did not report {IDF_VERSION}.")
-    report("Checking the ESP32 and ESP32-S3 firmware configurations…")
-    progress.begin("configure")
-    port = mp / "ports/esp32"
-    boards = ("ESP32_GENERIC", "ESP32_GENERIC_S3")
-    for index, board in enumerate(boards):
-        progress.fraction(index / len(boards))
-        setup = root / "builds" / board / "submodules"
-        # A probe left by an earlier attempt can name another root spelling; CMake refuses that cache.
-        _remove_tree(setup)
-        # The release holds MicroPython's submodules; this fetches and caches the boards' components.
-        run_tool([*_idf_command(root, board, setup), "reconfigure"],
-                 cwd=port, environment=activated, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
+    report("Building MicroPython firmware for each supported board…")
+    progress.begin("firmware")
+    failed = []
+    for index, board in enumerate(FIRMWARE_BOARDS):
+        progress.board(index, len(FIRMWARE_BOARDS), board)
+        # Earlier releases configured a probe here; the firmware build fetches the same components.
+        _remove_tree(root / "builds" / board / "submodules")
+        try:
+            _build_firmware(root, board, activated, report=report, cancelled=cancelled)
+        except InterruptedError:
+            raise
+        except Exception as error:
+            # The other boards stay usable, and using this one builds it again.
+            report(f"MicroPython firmware for {board} did not build: {error}")
+            failed.append(board)
+    if len(failed) == len(FIRMWARE_BOARDS):
+        raise RuntimeError("No MicroPython firmware built; the reasons are above.")
     progress.fraction(1.0)
     progress.finish()
     _write_record(root / "ready.json", dict(_SETUP_RECEIPT, base=str(private_base)))
+    return failed
 
 
 def _stale_build(build: Path) -> bool:
@@ -1207,40 +1235,51 @@ def idf_firmware(board: str, *, report, cancelled):
             raise RuntimeError("Install ESP-IDF from Settings to build MicroPython firmware.")
         root, base = _idf_execution_paths(root, private_python())
         _ensure_idf_python_version(root)
-        port = root / "micropython/ports/esp32"
-        build = root / "builds" / board / "firmware"
-        if _stale_build(build):
-            _remove_tree(build)
         env = _idf_environment(root)
         git = _git_path(root)
         if not git:
             raise RuntimeError("Git is unavailable. Run MicroPython setup again.")
         env["PATH"] = str(Path(git).parent) + os.pathsep + env.get("PATH", "")
         env = _idf_export(root, base, env, cancelled)
-        command = _idf_command(root, board, build)
-        compiler = run_tool([command[0], "-I", "-B", "-c", "from mpy_cross import mpy_cross; print(mpy_cross)"],
-                            cwd=port, environment=env, cancelled=cancelled, capture=True)
-        env["MICROPY_MPYCROSS"] = compiler[-1]
-        env["MICROPY_MAINTAINER_BUILD"] = "1"
-        # The release's own version, whether the store came from Git or a release archive.
-        env["MICROPY_GIT_TAG"] = f"v{MICROPYTHON_VERSION}"
-        env["MICROPY_GIT_HASH"] = _SETUP_RECEIPT["micropython"][:10]
-        report(f"Building MicroPython {MICROPYTHON_VERSION} for {board} with ESP-IDF {IDF_VERSION}…")
-        run_tool([*command, "reconfigure"], cwd=port, environment=env, report=report,
-                 cancelled=cancelled, timeout=600)
-        from main.core.build_resources import get_optimal_compiler_jobs
-        cmake = shutil.which("cmake", path=env["PATH"])
-        if not cmake:
-            raise RuntimeError("CMake is missing from the ESP-IDF environment. Run the optional setup again.")
-        jobs = get_optimal_compiler_jobs(storage_paths=(root,))
-        run_tool([cmake, "--build", build, "--parallel", str(jobs)], cwd=port, environment=env,
-                 report=report, cancelled=cancelled, timeout=1800)
-        run_tool([command[0], "-E", "-s", "-B", port / "makeimg.py",
-                  build / "sdkconfig", build / "bootloader/bootloader.bin",
-                  build / "partition_table/partition-table.bin", build / "micropython.bin",
-                  build / "firmware.bin", build / "micropython.uf2"],
-                 cwd=port, environment=env, report=report, cancelled=cancelled)
-        yield command, port, env, build
+        command, build = _build_firmware(root, board, env, report=report, cancelled=cancelled)
+        yield command, root / "micropython/ports/esp32", env, build
+
+
+def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled):
+    """Build ``board`` with ESP-IDF's exported ``env``; return its idf.py command and build folder."""
+    port = root / "micropython/ports/esp32"
+    build = root / "builds" / board / "firmware"
+    if _stale_build(build):
+        _remove_tree(build)
+    if board == "ESP32_GENERIC_C6" and not (root / "esp-idf" / _C6_BT_LIB / "esp32c6").is_dir():
+        run_tool([_git_path(root) or "git", "-c", "protocol.file.allow=never", "submodule", "update", "--init",
+                  "--filter=tree:0", "--", _C6_BT_LIB], cwd=root / "esp-idf", environment=env, report=report,
+                 cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
+    command = _idf_command(root, board, build)
+    compiler = run_tool([command[0], "-I", "-B", "-c", "from mpy_cross import mpy_cross; print(mpy_cross)"],
+                        cwd=port, environment=env, cancelled=cancelled, capture=True)
+    env["MICROPY_MPYCROSS"] = compiler[-1]
+    env["MICROPY_MAINTAINER_BUILD"] = "1"
+    # The release's own version, whether the store came from Git or a release archive.
+    env["MICROPY_GIT_TAG"] = f"v{MICROPYTHON_VERSION}"
+    env["MICROPY_GIT_HASH"] = _SETUP_RECEIPT["micropython"][:10]
+    report(f"Building MicroPython {MICROPYTHON_VERSION} for {board} with ESP-IDF {IDF_VERSION}…")
+    # The first configuration of a board downloads its ESP-IDF components.
+    run_tool([*command, "reconfigure"], cwd=port, environment=env, report=report,
+             cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
+    from main.core.build_resources import get_optimal_compiler_jobs
+    cmake = shutil.which("cmake", path=env["PATH"])
+    if not cmake:
+        raise RuntimeError("CMake is missing from the ESP-IDF environment. Run the optional setup again.")
+    jobs = get_optimal_compiler_jobs(storage_paths=(root,))
+    run_tool([cmake, "--build", build, "--parallel", str(jobs)], cwd=port, environment=env,
+             report=report, cancelled=cancelled, timeout=1800)
+    run_tool([command[0], "-E", "-s", "-B", port / "makeimg.py",
+              build / "sdkconfig", build / "bootloader/bootloader.bin",
+              build / "partition_table/partition-table.bin", build / "micropython.bin",
+              build / "firmware.bin", build / "micropython.uf2"],
+             cwd=port, environment=env, report=report, cancelled=cancelled)
+    return command, build
 
 
 if __name__ == "__main__":

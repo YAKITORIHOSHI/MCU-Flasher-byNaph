@@ -341,8 +341,14 @@ def main():
             for cmd, method in [("compile", "compile_sketch"), ("upload", "upload_sketch"), ("clean", "clean_cache")]:
                 worker.api.current_board = uno
                 worker.api.current_port = "fixture-port" if cmd == "upload" else ""
-                with patch.object(worker.api, "_scan_ports", return_value=[{"device": "fixture-port"}]), patch.object(worker.api, method) as called, patch.object(worker, "prepare_board", return_value={}) as prepared:
-                    worker.dispatch({"cmd": cmd})
+                with patch.object(worker.api, "_scan_ports", return_value=[{"device": "fixture-port"}]), patch.object(worker.api, method) as called, patch.object(worker, "prepare_board", return_value={}) as prepared, \
+                        patch.object(worker.output, "send", wraps=worker.output.send) as sent:
+                    choices = (cmd != "upload", cmd == "upload")
+                    worker.dispatch({"cmd": cmd, "clear_build": choices[0], "clear_serial": choices[1]})
+                    cleared = [call.args[0] for call in sent.call_args_list].count("console:clear")
+                    # The build monitor clears before preparation, never again once the backend starts.
+                    check((cleared, worker.api.clear_console_on_action, worker.api.clear_serial_on_action) == (choices[0], False, choices[1]),
+                          f"{cmd} follows this window's Clear on action choices")
                     deadline = time.monotonic() + 5
                     while worker.catalog_thread and worker.catalog_thread.is_alive() and time.monotonic() < deadline:
                         time.sleep(.01)

@@ -30,6 +30,11 @@ MAX_SCRIPT = 2 * 1024 * 1024
 MAX_ARCHIVE = 256 * 1024 * 1024
 INSTALL_SECONDS = 1800
 _ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
+# Hermes's Windows installer starts PortableGit's 7-Zip self-extractor, whose
+# "Please, wait..." window has no quiet switch; start it with a hidden window.
+_SELF_EXTRACTOR = re.compile(rb'\[System\.Diagnostics\.Process\]::Start\(\$sfxPath, ("(?:[^"`]|`.)*")\)')
+_HIDDEN_SELF_EXTRACTOR = (rb'[System.Diagnostics.Process]::Start((New-Object System.Diagnostics.ProcessStartInfo -Property '
+                          rb'@{FileName = $sfxPath; Arguments = \1; UseShellExecute = $true; WindowStyle = "Hidden"}))')
 
 
 class AgentSetupError(RuntimeError):
@@ -323,6 +328,8 @@ def install(agent_id: str, *, on_line=lambda _line: None, cancelled=lambda: Fals
         code, tail = run(command, env=_environment(agent_id, extra), cwd=prefix, on_line=on_line, cancelled=cancelled)
     else:
         script = fetch(plan.url, cancelled=cancelled)
+        if plan.shell == "powershell":
+            script = _SELF_EXTRACTOR.sub(_HIDDEN_SELF_EXTRACTOR, script)
         with tempfile.TemporaryDirectory(prefix="mcu-agent-", dir=place.temp if place else None) as folder:
             path = Path(folder) / plan.url.rsplit("/", 1)[1]
             path.write_bytes(script)

@@ -171,6 +171,14 @@ class RuntimeChecks(unittest.TestCase):
                 self.assertIn("--num-raster-threads=1", os.environ["QTWEBENGINE_CHROMIUM_FLAGS"])
                 # Low-end mode alone rasterizes with the GPU at 4 bits per channel.
                 self.assertIn("--disable-rgba-4444-textures", os.environ["QTWEBENGINE_CHROMIUM_FLAGS"])
+                self.assertNotIn("CalculateNativeWinOcclusion", os.environ["QTWEBENGINE_CHROMIUM_FLAGS"])
+            with patch.object(resources, "performance_profile", return_value=profile), patch.object(resources.sys, "platform", "win32"), \
+                    patch.dict(os.environ, {"QTWEBENGINE_CHROMIUM_FLAGS": "--disable-renderer-backgrounding"}):
+                resources.configure_webengine_environment()
+                flags = os.environ["QTWEBENGINE_CHROMIUM_FLAGS"].split()
+                # A covered view Chromium hides on Windows shows black until clicked.
+                self.assertEqual([flag for flag in flags if "backgrounding" in flag or "Occlusion" in flag],
+                                 ["--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion"])
         self.assertFalse(resources.performance_profile(8, 8).constrained)
         self.assertTrue(resources.performance_profile(8, 8, physical_cores=4).constrained)
         self.assertTrue(resources.performance_profile(12, 8, physical_cores=6).constrained)

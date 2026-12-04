@@ -8458,9 +8458,9 @@ class MCUWebBackendAPI:
 
         if not need_compile:
             cfg = load_gui_config()
-            if cfg.get("clear_console_on_action", True):
+            if getattr(self, "clear_console_on_action", cfg.get("clear_console_on_action", True)):
                 self.emit("console:clear", None)
-            if cfg.get("clear_serial_on_action", False):
+            if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", False)):
                 self.clear_serial_output()
             if skip_reason_msg:
                 self.emit("console:log", {

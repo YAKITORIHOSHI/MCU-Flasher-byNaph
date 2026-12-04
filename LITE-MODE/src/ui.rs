@@ -821,6 +821,9 @@ pub struct LiteApp {
     build_log: Log,
     serial_log: Log,
     autoscroll: bool,
+    /// The main window's two "Clear on Action" choices, one per monitor.
+    clear_build: bool,
+    clear_serial: bool,
     send_text: String,
     line_ending: String,
     resources_open: bool,
@@ -911,6 +914,8 @@ impl LiteApp {
         self.serial_tab = left.serial_tab;
         self.compact_controls = left.compact_controls;
         self.autoscroll = left.follow;
+        self.clear_build = left.clear_build;
+        self.clear_serial = left.clear_serial;
         self.line_ending = left.line_ending.clone();
         self.baud = left.baud;
         self.speed = left.upload_speed;
@@ -931,6 +936,8 @@ impl LiteApp {
         now.serial_tab = self.serial_tab;
         now.compact_controls = self.compact_controls;
         now.follow = self.autoscroll;
+        now.clear_build = self.clear_build;
+        now.clear_serial = self.clear_serial;
         now.line_ending = self.line_ending.clone();
         now.baud = self.baud;
         now.upload_speed = self.speed;
@@ -1042,6 +1049,8 @@ impl LiteApp {
             build_log: Log::default(),
             serial_log: Log::default(),
             autoscroll: true,
+            clear_build: true,
+            clear_serial: false,
             send_text: String::new(),
             line_ending: "both".into(),
             resources_open: false,
@@ -1221,7 +1230,9 @@ impl LiteApp {
     fn action(&mut self, cmd: &str) {
         self.pending = true;
         self.error.clear();
-        self.send(json!({"cmd": cmd}));
+        self.send(
+            json!({"cmd": cmd, "clear_build": self.clear_build, "clear_serial": self.clear_serial}),
+        );
     }
 
     fn idle(&self) -> bool {
@@ -2141,7 +2152,11 @@ impl LiteApp {
         }
         let firmware_board = !self.micropython.firmware_board.is_empty();
         if !firmware_board {
-            ui.label("Select ESP32 Dev Module or ESP32-S3-DevKitC-1 to build firmware.");
+            // The boards of `main.core.micropython_backend.FIRMWARE_BOARD_NAMES`.
+            ui.label(
+                "Select ESP32 Dev Module, ESP32-S2-Saola-1, ESP32-S3-DevKitC-1, ESP32-C3-DevKitM-1 \
+                 or ESP32-C6-DevKitC-1 to build firmware.",
+            );
         }
         let width = ui.available_width().min(148.0);
         let stacked = ui.available_width() < width * 2.0 + ui.spacing().item_spacing.x;
@@ -3012,6 +3027,18 @@ impl LiteApp {
             });
         }
         ui.checkbox(&mut self.autoscroll, "Follow");
+        let (clear, what) = if self.serial_tab {
+            (
+                &mut self.clear_serial,
+                "Clear the serial monitor before each compile or upload",
+            )
+        } else {
+            (
+                &mut self.clear_build,
+                "Clear the build monitor before each compile, upload or clean",
+            )
+        };
+        ui.checkbox(clear, "Clear on action").on_hover_text(what);
     }
 
     fn monitor(&mut self, ui: &mut egui::Ui) {
@@ -3021,7 +3048,7 @@ impl LiteApp {
             self.monitor_rows.clear();
             self.monitor_text_origins.clear();
         }
-        let narrow = ui.available_width() < 570.0;
+        let narrow = ui.available_width() < 650.0;
         let short = ui.available_height() < 240.0;
         ui.horizontal(|ui| {
             let labels = if short {
@@ -3506,7 +3533,8 @@ impl LiteApp {
             self.show_build_monitor();
             self.error.clear();
             self.send(json!({"cmd": "micropython_flash", "source": target.source, "board": target.board,
-                             "port": target.port, "firmware": target.firmware, "erase": target.erase}));
+                             "port": target.port, "firmware": target.firmware, "erase": target.erase,
+                             "clear_build": self.clear_build, "clear_serial": self.clear_serial}));
         } else if open && !cancel {
             self.flash_target = Some(target);
         }
@@ -4394,6 +4422,8 @@ mod verification {
         apply_theme(&ctx, true);
         app.serial_tab = true;
         app.autoscroll = false;
+        app.clear_build = false;
+        app.clear_serial = true;
         app.line_ending = "nl".into();
         app.speed = 115200;
         app.board = "Arduino UNO".into();
@@ -4420,6 +4450,7 @@ mod verification {
             "Dark mode must be on before the first frame"
         );
         assert!(reopened.serial_tab && !reopened.autoscroll);
+        assert!(!reopened.clear_build && reopened.clear_serial);
         assert_eq!(reopened.line_ending, "nl");
         assert_eq!(reopened.speed, 115200);
         assert_eq!(reopened.startup_board.as_deref(), Some("Arduino UNO"));

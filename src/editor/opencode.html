@@ -56,7 +56,25 @@
       let bridge = null, generation = 0, lastSize = '', fitPending = false;
       let configured = false, started = false;
       let parsedGeneration = null, startupPresented = false;
-      const inline = new URLSearchParams(location.search).get('inline') === '1';
+      const query = new URLSearchParams(location.search);
+      const inline = query.get('inline') === '1';
+      const keepRows = query.get('keeprows') === '1';
+      if (keepRows) {
+        // Rows stay in place on resize, as in xterm, which the agent was told it runs in; a reflow garbles its repaint.
+        const buffer = Object.getPrototypeOf(term._core?.buffers?.normal ?? {});
+        if (Object.getOwnPropertyDescriptor(buffer, '_isReflowEnabled') && buffer.resize) {
+          Object.defineProperty(buffer, '_isReflowEnabled', {get: () => false});
+          // As in xterm, a taller view brings rows down from scrollback, whatever follows the cursor, so the prompt stays last.
+          const resize = buffer.resize;
+          buffer.resize = function (columns, rows) {
+            const lines = this.lines.length, taller = rows > this._rows;
+            resize.call(this, columns, rows);
+            const pulled = taller ? Math.min(this.lines.length - lines, this.ybase) : 0;
+            for (let row = 0; row < pulled; row++) this.lines.pop();
+            this.ybase -= pulled; this.ydisp = Math.max(0, this.ydisp - pulled); this.y += pulled;
+          };
+        }
+      }
       const readiness = AssistantReadiness.create(term, reason => {
         if (bridge) bridge.report_interface_ready(generation, reason);
       }, undefined, {inline});
@@ -97,6 +115,8 @@
           parsedGeneration = null;
           startupPresented = false;
           term.reset(); lastSize = ''; readiness.reset(); window.fitOpenCode();
+          // Start on the bottom row below blank scrollback, so a taller view brings rows down and the prompt stays last.
+          if (keepRows) term.write('\n'.repeat(term.rows - 1 + 200));
         });
         bridge.output.connect((epoch, data) => {
           if (epoch !== generation) return;
@@ -114,7 +134,13 @@
       new ResizeObserver(() => {
         if (fitPending) return;
         fitPending = true;
-        requestAnimationFrame(() => { fitPending = false; window.fitOpenCode(); });
+        // Read before the browser clamps the scroll position to the new size, which xterm takes for a scroll up.
+        const follow = keepRows && term.buffer.active.viewportY >= term.buffer.active.baseY;
+        requestAnimationFrame(() => {
+          fitPending = false;
+          window.fitOpenCode();
+          if (follow) term.scrollToBottom();
+        });
       }).observe(host);
     })();
   </script>

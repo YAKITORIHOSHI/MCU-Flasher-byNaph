@@ -344,6 +344,24 @@ class DownloadChecks(Fixture):
             with self.assertRaisesRegex(agent_setup.AgentSetupError, r"kept out of ~/.local/bin \(exit 4\)\. Error: config.yaml is locked"):
                 agent_setup.install("hermes", fetch=lambda *_a, **_k: script)
 
+    def test_hermes_windows_installer_extracts_git_without_a_window(self):
+        start = b'$sfx = [System.Diagnostics.Process]::Start($sfxPath, "-o`"$extractDir`" -y")\n'
+        seen = []
+
+        def run(command, **_options):
+            seen.append(Path(command[command.index("-File") + 1]).read_bytes())
+            return 1, ["stopped by the fixture"]
+
+        plan = ai_agents.InstallPlan("script", "fixture", "fixture", url="https://fixture.invalid/install.ps1",
+                                     shell="powershell")
+        with patch.object(ai_agents, "install_plan", return_value=plan), \
+                patch.object(ai_agents, "find_agent", return_value=None):
+            with self.assertRaises(agent_setup.AgentSetupError):
+                agent_setup.install("hermes", fetch=lambda *_a, **_k: b"# installer\n" + start, run=run)
+        self.assertEqual(seen, [b'# installer\n$sfx = [System.Diagnostics.Process]::Start((New-Object '
+                                b'System.Diagnostics.ProcessStartInfo -Property @{FileName = $sfxPath; '
+                                b'Arguments = "-o`"$extractDir`" -y"; UseShellExecute = $true; WindowStyle = "Hidden"}))\n'])
+
     @unittest.skipIf(sys.platform == "win32", "POSIX shells")
     def test_failures_say_why_and_leave_no_script_behind(self):
         before = set(Path(tempfile.gettempdir()).glob("mcu-agent-*"))

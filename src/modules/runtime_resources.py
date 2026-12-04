@@ -107,15 +107,18 @@ def configure_webengine_environment() -> None:
     flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
     # Hidden views may throttle on small PCs. Keep GPU acceleration and its
     # watchdog; disabling either can increase CPU load or hide driver failures.
-    no_throttle = ["--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
-                   "--disable-renderer-backgrounding", "--disable-features=CalculateNativeWinOcclusion"]
+    occlusion = ["--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion"]
+    no_throttle = ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", *occlusion]
     if profile.low_end_renderer:
-        flags = [flag for flag in flags if flag not in no_throttle]
+        # On Windows a view Chromium takes for covered drops its frame and shows black
+        # until clicked, so small PCs give up only the throttling flags there.
+        kept = occlusion if sys.platform == "win32" else []
+        flags = [flag for flag in flags if flag not in no_throttle or flag in kept]
         # Low-end mode reports 512 MB of RAM to Chromium, which then rasterizes with
         # the GPU at 4 bits per channel: surfaces leave the theme's colors and the tab
         # row's gradient dithers into stripes. Keep the memory policy, not that depth.
         additions = ["--enable-low-end-device-mode", "--disable-rgba-4444-textures",
-                     "--num-raster-threads=1"]
+                     "--num-raster-threads=1", *kept]
     else:
         additions = no_throttle
     for flag in additions:

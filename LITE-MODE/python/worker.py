@@ -355,6 +355,9 @@ class Output:
                 self.queue.task_done()
 
 
+# The actions "Clear on action" clears the build monitor before, as in the main window.
+_CLEARING_ACTIONS = frozenset({"compile", "upload", "clean", "micropython_firmware", "micropython_flash"})
+
 class Worker:
     def __init__(self, state, output, *, main_core=None, main_download=None, session=None):
         self.state, self.output = state, output
@@ -493,7 +496,8 @@ class Worker:
             self.api.current_board = ""
         self.api.reset_on_baud_change = False
         self._restore_speeds()
-        self.api.clear_console_on_action = False
+        # Each action brings this window's own choices; the main window's never apply here.
+        self.api.clear_console_on_action = self.api.clear_serial_on_action = False
         self.api.skip_compile = True
         self.api._package_event_root = str(self.package_events)
         # AI review/editor services are outside Lite's monitor-only scope.
@@ -848,7 +852,7 @@ class Worker:
             raise ValueError(f"{self.api.current_port} is selected in {owner}. Release it there first.")
 
     def run_micropython_firmware(self, request):
-        from main.core.micropython_backend import firmware_board
+        from main.core.micropython_backend import FIRMWARE_BOARD_NAMES, firmware_board
 
         if self.source is None or not self.api.is_micropython:
             raise ValueError("Open a MicroPython sketch first")
@@ -856,7 +860,7 @@ class Worker:
             raise ValueError("Install ESP-IDF in Resources → MicroPython")
         firmware = firmware_board(self.api._resolve_board_info())
         if not firmware:
-            raise ValueError("Select ESP32 Dev Module or ESP32-S3-DevKitC-1 for firmware")
+            raise ValueError(f"Select {FIRMWARE_BOARD_NAMES} for firmware")
         flash = request["cmd"] == "micropython_flash"
         if flash:
             if (request.get("source"), request.get("board"), request.get("port"), request.get("firmware")) != (
@@ -1082,8 +1086,11 @@ class Worker:
 
                         self.log(f"Installing ESP-IDF {tools.IDF_VERSION}. Its full output is in "
                                  f"{tools.tool_store() / 'setup.log'}")
-                        tools.install_idf(report=lambda _line: None, cancelled=self.cancel.is_set,
-                                          progress=progress)
+                        failed = tools.install_idf(report=lambda _line: None, cancelled=self.cancel.is_set,
+                                                   progress=progress)
+                        if failed:
+                            self.log(f"The {', '.join(failed)} firmware did not build; building it again from "
+                                     "Resources → MicroPython retries it. See setup.log.", "warning")
                     else:
                         tools.install_idf(report=self.log, cancelled=self.cancel.is_set)
                 else:
@@ -1227,6 +1234,12 @@ class Worker:
 
     def _dispatch(self, request):
         cmd = request.get("cmd")
+        if "clear_build" in request:
+            # This window's "Clear on action" choices. The build monitor clears here, before the
+            # action prepares its tools; the shared backend clears the serial monitor where the main window does.
+            if request["clear_build"] and cmd in _CLEARING_ACTIONS:
+                self.output.send("console:clear")
+            self.api.clear_serial_on_action = bool(request.get("clear_serial"))
         if cmd == "shutdown":
             if self.busy() and not self.starting_up():
                 raise RuntimeError("Wait for the current operation before closing Lite")

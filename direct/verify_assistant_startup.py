@@ -184,11 +184,14 @@ class PageFixture(unittest.TestCase):
     def state(self, code):
         return json.loads(self.js("JSON.stringify((() => {" + code + "})())"))
 
-    def load_html(self, html):
+    def load_html(self, html, query=""):
         loaded = []
         self.view.loadFinished.connect(loaded.append)
         html = html.replace("<script>", "<script>" + TRANSPORT + FAKE_CLOCK, 1)
-        self.view.setHtml(html, QUrl.fromLocalFile(str(ROOT / "src/editor/opencode.html")))
+        url = QUrl.fromLocalFile(str(ROOT / "src/editor/opencode.html"))
+        if query:
+            url.setQuery(query)
+        self.view.setHtml(html, url)
         wait_for(lambda: bool(loaded), "The offline fixture page did not load")
         self.assertTrue(loaded[0])
         wait_for(lambda: self.js("!!window.fixtureTerminal?.element"), "xterm did not open")
@@ -355,6 +358,36 @@ class OpenCodePageChecks(PageFixture):
         self.assertEqual(self.state("return fixtureCopied;"), ["Native"])
         self.js("fixtureTerminal.scrollLines(-5); true")
         self.assertTrue(self.js("fixtureTerminal.buffer.active.viewportY < fixtureTerminal.buffer.active.baseY"))
+
+
+class KeptRowsPageChecks(PageFixture):
+    """Hermes's page keeps rows in place on resize, as xterm does, with its prompt on the bottom rows."""
+
+    def setUp(self):
+        super().setUp()
+        self.load_html((ROOT / "src/editor/opencode.html").read_text(encoding="utf-8"), "inline=1&keeprows=1")
+        self.js("fixtureReset(1); true")
+
+    def test_a_taller_view_brings_rows_down_and_a_narrower_one_rewraps_nothing(self):
+        line = "banner " * 10
+        # Hermes's shape: banner from the top, then the prompt with the status bar below the cursor.
+        frame = "\x1b[2J\x1b[H" + line + "\r\nwelcome\r\n\r\n> prompt\r\nstatus\x1b[A\r"
+        self.js(f"fixtureOutput(1, {json.dumps(frame)}); true")
+        self.parsed()
+        geometry = "const b = fixtureTerminal.buffer.active; return [fixtureTerminal.rows, b.baseY, b.viewportY, b.cursorY];"
+        rows, base, _viewport, cursor = self.state(geometry)
+        self.assertLess(len(line), self.js("fixtureTerminal.cols"))
+        self.host.resize(800, 700)
+        wait_for(lambda: self.state(geometry)[0] > rows, "The taller view was not fitted")
+        self.linger(.2)
+        taller, new_base, viewport, new_cursor = self.state(geometry)
+        self.assertEqual(viewport, new_base, "The view must stay on the newest rows")
+        self.assertEqual((new_cursor - cursor, base - new_base), (taller - rows,) * 2,
+                         "Rows come down from scrollback, so the prompt stays last")
+        self.host.resize(300, 700)
+        wait_for(lambda: self.js("fixtureTerminal.cols") < len(line), "The narrower view was not fitted")
+        self.linger(.2)
+        self.assertEqual(self.state(geometry)[1:], [new_base, new_base, new_cursor], "Rows stay in place, never re-wrapped")
 
 
 class WindowsPageChecks(PageFixture):

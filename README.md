@@ -1,11 +1,10 @@
-# MCU Flasher by Naph v11
+# MCU Flasher by Naph
 
 A desktop workspace for writing, compiling, flashing and monitoring
 microcontroller firmware, with a code editor, serial monitor, terminals and an
 optional AI assistant in one window.
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Ubuntu%20%7C%20Mint%20%7C%20Fedora%20%7C%20macOS-blue)
-![Version](https://img.shields.io/badge/version-v11-brightgreen)
 ![Toolchain](https://img.shields.io/badge/toolchain-PlatformIO%20%2B%20Arduino%20CLI-orange)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -39,7 +38,7 @@ has not yet been verified on physical hardware.
 
 ## Download
 
-1. Download `MCU_Flasher-v11.zip` from the
+1. Download `MCU_Flasher.zip` from the
    [latest release](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest).
 2. Extract it and keep the folder together. Program Files is recommended on
    Windows (Applications on macOS); there, MCU Flasher asks once for permission
@@ -141,14 +140,16 @@ their own folder without creating a sketch environment.
   over its MicroPython serial REPL, then restarts the interpreter to run
   `main.py`. Select the exact board and serial port in **Controls**.
 - **Settings → MicroPython Firmware** builds or flashes the interpreter itself
-  for **ESP32 Dev Module** and **ESP32-S3-DevKitC-1**. Flashing replaces the
+  for **ESP32 Dev Module**, **ESP32-S2-Saola-1**, **ESP32-S3-DevKitC-1**,
+  **ESP32-C3-DevKitM-1** and **ESP32-C6-DevKitC-1**. Flashing replaces the
   board’s firmware. The confirmation offers a separate option to erase existing
   flash data.
 
 To install or retry ESP-IDF from an open workspace, use
 **Settings → MicroPython setup → Install ESP-IDF**. MCU Flasher saves a changed
 sketch, installs the tools in Bootstrap, then reopens the workspace. The installation
-downloads MicroPython v1.29.0 and ESP-IDF v5.5.2 once; later starts use them offline.
+downloads MicroPython v1.29.0 and ESP-IDF v5.5.2 once, then builds the firmware for
+each of those boards; later starts use them offline.
 The SDK, downloads and SDK Python environment live in the application’s hidden
 `src/micropython` on Windows or `src/.micropython` on Linux and macOS. On Windows,
 setup can shorten tool paths with a link, holding no files, at the root of the same

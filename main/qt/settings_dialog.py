@@ -788,7 +788,7 @@ class SettingsDialog(GlassDialog):
         return name, port, dict(info), caps
 
     def _refresh_micropython_cards(self):
-        from main.core.micropython_backend import firmware_board
+        from main.core.micropython_backend import FIRMWARE_BOARD_NAMES, firmware_board
         from src.modules.micropython_tools import idf_ready, setup_problem, tool_store
 
         ready = idf_ready()
@@ -805,7 +805,7 @@ class SettingsDialog(GlassDialog):
             self._build_firmware.setEnabled(valid and not busy)
             self._flash_firmware.setEnabled(valid and not busy and bool(self._backend.current_port))
             if not valid:
-                hint = "Select ESP32 Dev Module or ESP32-S3-DevKitC-1 in Controls."
+                hint = f"Select {FIRMWARE_BOARD_NAMES} in Controls."
                 self._build_firmware.setToolTip(hint)
                 self._flash_firmware.setToolTip(hint)
 

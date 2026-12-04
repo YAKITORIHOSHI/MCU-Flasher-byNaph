@@ -484,6 +484,15 @@ class SketchChecks(unittest.TestCase):
         self.assertIn("Settings → MicroPython setup", retry[0])
         self.assertIn(str(self.root / "v5.5.2" / "setup.log"), retry[0])
 
+    def test_bootstrap_setup_names_firmware_that_did_not_build(self):
+        view = Mock()
+        with patch.object(tools, "tool_store", return_value=self.root), \
+                patch.object(tools, "install_idf", return_value=["ESP32_GENERIC_C6"]):
+            self.assertTrue(bootstrap_micropython.complete_offer("install", view=view))
+        (_ready, tag), (warning, warning_tag) = (call.args for call in view.result.call_args_list)
+        self.assertEqual((tag, warning_tag), ("ok", "warn"))
+        self.assertIn("ESP32_GENERIC_C6", warning)
+
     def test_bootstrap_setup_view_gets_one_live_row_and_one_result(self):
         view = Mock()
         status = tools.SetupStatus("Downloading", "ESP-IDF source", 40, 3.2)
@@ -530,11 +539,18 @@ class SketchChecks(unittest.TestCase):
         tracker.begin("python")
         self.assertIsNone(events[-1].percent)
         self.assertFalse(tracker.consume("Collecting click"))
-        tracker.begin("configure")
+        tracker.begin("firmware")
+        tracker.board(0, 2, "ESP32_GENERIC")
+        self.assertFalse(tracker.consume("[50/100] Building C object esp-idf/main/CMakeFiles/main.c.obj"))
+        self.assertEqual((events[-1].item, events[-1].percent), ("ESP32_GENERIC firmware (1 of 2)", 50))
+        tracker.consume("[90/96] Linking bootloader.elf")  # The bootloader's nested build is not the firmware's.
+        self.assertEqual(events[-1].percent, 50)
+        tracker.board(1, 2, "ESP32_GENERIC_C6")
+        self.assertEqual((events[-1].item, events[-1].percent), ("ESP32_GENERIC_C6 firmware (2 of 2)", 0))
         tracker.fraction(1.0)
         overall = [event.overall for event in events]
         self.assertEqual(overall, sorted(overall))
-        self.assertEqual((events[-1].item, events[-1].percent, overall[-1]), ("firmware configurations", 100, 100.0))
+        self.assertEqual((events[-1].item, events[-1].percent, overall[-1]), ("ESP32_GENERIC_C6 firmware (2 of 2)", 100, 100.0))
 
     def test_esp_idf_progress_is_paced_and_never_moves_back(self):
         now = [0.0]
@@ -557,11 +573,11 @@ class SketchChecks(unittest.TestCase):
         for percent in (0, 10, 20):
             view.progress(tools.SetupStatus("Downloading", "ESP-IDF source", percent, percent / 10))
         view.detail("Cloning into 'esp-idf'...")
-        view.progress(tools.SetupStatus("Installing", "ESP32 and ESP32-S3 toolchains", 5, 31.0))
+        view.progress(tools.SetupStatus("Installing", "ESP32-family toolchains", 5, 31.0))
         view.result("MicroPython firmware tools are ready.", "ok")
         self.assertEqual(stream.getvalue().splitlines(), [
             f"ESP-IDF {tools.IDF_VERSION} · Downloading ESP-IDF source · 0%",
-            f"ESP-IDF {tools.IDF_VERSION} · Installing ESP32 and ESP32-S3 toolchains · 5%",
+            f"ESP-IDF {tools.IDF_VERSION} · Installing ESP32-family toolchains · 5%",
             "MicroPython firmware tools are ready."])
 
     def test_idf_setup_log_keeps_output_but_not_progress_counters(self):
@@ -582,7 +598,7 @@ class SketchChecks(unittest.TestCase):
         self.assertTrue(log.rstrip().endswith("ESP-IDF setup finished."))
         self.assertNotIn("40%", log)
         self.assertNotIn("40%", "".join(call.args[0] for call in report.call_args_list))
-        self.assertEqual(statuses[0].item, "ESP32 and ESP32-S3 toolchains")
+        self.assertEqual(statuses[0].item, "ESP32-family toolchains")
 
     def test_sdk_plan_preserves_pinned_compilers_and_omits_debug_tools(self):
         manifest = self.root / "esp-idf/tools/tools.json"
@@ -826,6 +842,67 @@ class SketchChecks(unittest.TestCase):
         tools._write_record(self.root / "micropython" / tools._RELEASE_MARK, {"sha256": "0" * 64})
         self.assertEqual(prepare(), ([tools._MP_RELEASE.name], ["micropython"]))
 
+    def test_only_an_esp32c6_build_without_its_bluetooth_library_fetches_it(self):
+        class Stop(Exception):
+            pass
+
+        commands = []
+
+        def run(command, **_options):
+            commands.append(command)
+            raise Stop  # What follows is the build itself.
+
+        with patch.object(tools, "_git_path", return_value="git"), patch.object(tools, "_idf_command", return_value=["python"]), \
+                patch.object(tools, "run_tool", side_effect=run):
+            for board in ("ESP32_GENERIC_C6", "ESP32_GENERIC"):
+                with self.assertRaises(Stop):
+                    tools._build_firmware(self.root, board, {}, report=Mock(), cancelled=None)
+            (self.root / "esp-idf" / tools._C6_BT_LIB / "esp32c6").mkdir(parents=True)
+            with self.assertRaises(Stop):
+                tools._build_firmware(self.root, "ESP32_GENERIC_C6", {}, report=Mock(), cancelled=None)
+        self.assertEqual([command[-1] for command in commands if "submodule" in command], [tools._C6_BT_LIB],
+                         "A Git clone from an earlier release fetches it once; a release archive already holds it.")
+
+    def test_setup_builds_every_board_and_keeps_going_past_a_failed_one(self):
+        for name, release in (("esp-idf", tools._IDF_RELEASE), ("micropython", tools._MP_RELEASE)):
+            tools._write_record(self.root / name / tools._RELEASE_MARK, {"sha256": release.sha256})
+        tag = self.root / f"micropython/ports/esp32/.git/refs/tags/v{tools.MICROPYTHON_VERSION}"
+        tag.parent.mkdir(parents=True)
+        tag.touch()
+        probe = self.root / "builds/ESP32_GENERIC/submodules"
+        probe.mkdir(parents=True)
+        built, statuses = [], []
+
+        def build(_root, board, _env, **_options):
+            built.append(board)
+            if board == "ESP32_GENERIC_S2":
+                raise RuntimeError("cmake exited with code 1.")
+
+        with patch.object(tools, "private_python", return_value=Path(sys.executable)), \
+                patch.object(tools, "_prepare_git"), \
+                patch.object(tools, "run_tool", return_value=[f"ESP-IDF {tools.IDF_VERSION}"]), \
+                patch.object(tools, "_idf_build_tools"), patch.object(tools, "_install_idf_tools"), \
+                patch.object(tools, "_ensure_idf_python_version"), patch.object(tools, "_pip_install"), \
+                patch.object(tools, "_idf_export", return_value={}), \
+                patch.object(tools, "_build_firmware", side_effect=build):
+            failed = tools._prepare_idf(self.root, Mock(), None, tools.SetupProgress(statuses.append))
+        self.assertEqual(built, list(tools.FIRMWARE_BOARDS))
+        self.assertEqual(failed, ["ESP32_GENERIC_S2"])
+        self.assertFalse(probe.exists())
+        self.assertEqual(tools._record(self.root / "ready.json")["chips"], list(tools.CHIPS))
+        self.assertEqual(statuses[-1].item, "ESP32_GENERIC_C6 firmware (5 of 5)")
+        # A store where no firmware builds is not ready: setup fails and is offered again.
+        with patch.object(tools, "private_python", return_value=Path(sys.executable)), \
+                patch.object(tools, "_prepare_git"), \
+                patch.object(tools, "run_tool", return_value=[f"ESP-IDF {tools.IDF_VERSION}"]), \
+                patch.object(tools, "_idf_build_tools"), patch.object(tools, "_install_idf_tools"), \
+                patch.object(tools, "_ensure_idf_python_version"), patch.object(tools, "_pip_install"), \
+                patch.object(tools, "_idf_export", return_value={}), \
+                patch.object(tools, "_build_firmware", side_effect=RuntimeError("cmake exited with code 1.")), \
+                self.assertRaisesRegex(RuntimeError, "No MicroPython firmware built"):
+            tools._prepare_idf(self.root, Mock(), None)
+        self.assertFalse((self.root / "ready.json").exists())
+
     def test_a_firmware_build_configured_elsewhere_starts_again(self):
         build = self.root / "builds/ESP32_GENERIC/firmware"
         build.mkdir(parents=True)
@@ -950,6 +1027,10 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(micropython_backend.firmware_board(info), "ESP32_GENERIC")
         self.assertFalse(micropython_backend.firmware_board(dict(info, pio_resolved=False)))
         self.assertFalse(micropython_backend.firmware_board(dict(info, board="different_layout")))
+        # Setup builds exactly the boards Settings can flash.
+        self.assertEqual(sorted(micropython_backend._FIRMWARE_BOARDS.values()), sorted(tools.FIRMWARE_BOARDS))
+        c6 = {"platform": "espressif32", "board": "esp32-c6-devkitc-1", "mcu": "esp32c6"}
+        self.assertEqual(micropython_backend.firmware_board(c6), "ESP32_GENERIC_C6")
 
     def micro_console_operation(self, operation, run_tool, *, target=None):
         api = Mock(is_busy=False, active_operation=None, current_board="ESP32 Dev Module", current_port="COM10",

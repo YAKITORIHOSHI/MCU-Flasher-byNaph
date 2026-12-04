@@ -1139,17 +1139,15 @@
       align-items: center;
       justify-content: flex-start;
       flex-wrap: nowrap;
-      gap: 6px;
-      /* One floating sheet: lit rim, specular top, lensed floor, blurred source behind it. */
-      background:
-        linear-gradient(180deg, var(--sheet-light), transparent 42%),
-        radial-gradient(120% 90% at 50% 130%, var(--btn-floor), transparent 70%),
-        var(--ai-bar);
+      gap: 10px;
+      /* One smoked-glass strip: what is under review is printed on the glass in the
+         theme's inks, and only the decision is solid, in the selected tab's colors. */
+      background: linear-gradient(180deg, var(--sheet-light), transparent 40%), var(--ai-bar);
       border: 1px solid var(--ai-bar-rim);
       border-top-color: var(--btn-top);
-      border-radius: 20px;
-      padding: 6px 8px;
-      box-shadow: 0 14px 34px var(--ai-bar-shadow), inset 0 1px 0 var(--btn-lit), inset 0 -1px 0 var(--btn-floor);
+      border-radius: 14px;
+      padding: 5px 5px 5px 12px;
+      box-shadow: 0 12px 30px var(--ai-bar-shadow), inset 0 1px 0 var(--btn-lit);
       -webkit-backdrop-filter: blur(26px) saturate(1.5);
       backdrop-filter: blur(26px) saturate(1.5);
       font-family: 'Montserrat', 'Segoe UI', sans-serif;
@@ -1179,27 +1177,26 @@
       display: inline-flex;
       flex: 0 0 auto;
       align-items: center;
-      gap: 4px;
-      color: var(--accent);
+      gap: 6px;
+      color: var(--text);
       font-weight: 700;
       white-space: nowrap;
     }
+    #ai-diff-banner .review-title-icon { color: var(--accent); }
 
+    /* Where the edit came from is a quiet caption, not another chip. */
     #ai-diff-banner .review-source {
       flex: 0 0 auto;
-      padding: 2px 7px;
-      border: 1px solid var(--tab-rim);
-      border-radius: 9px;
-      background: var(--tab-fill);
-      color: var(--accent);
+      color: var(--text-dim);
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 500;
       white-space: nowrap;
     }
     #ai-diff-banner .review-source-short {
       display: none;
     }
 
+    /* Hairline rules split the strip into what is reviewed and the decision. */
     #ai-diff-banner .review-file {
       flex: 0 1 190px;
       min-width: 0;
@@ -1209,18 +1206,23 @@
       white-space: nowrap;
       color: var(--text);
       font-weight: 600;
-      padding: 3px 0;
+      padding: 3px 0 3px 10px;
+      border-left: 1px solid var(--ai-bar-rim);
     }
 
     #ai-diff-banner .review-position {
       flex: 0 0 auto;
       color: var(--text-dim);
       font-size: 11px;
+      font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
     #ai-diff-banner .review-position-short {
       display: none;
     }
+    /* Previous, the position and Next read as one stepper. */
+    #ai-diff-banner #ai-review-previous { margin-right: -5px; }
+    #ai-diff-banner #ai-review-next { margin-left: -5px; }
 
     #ai-diff-banner .review-message {
       flex: 0 1 260px;
@@ -1249,72 +1251,56 @@
       align-items: center;
       gap: 6px;
       margin-left: auto;
+      padding-left: 10px;
+      border-left: 1px solid var(--ai-bar-rim);
     }
 
+    /* A diffstat: the counts in the theme's diff inks, figures aligned. */
     #ai-diff-banner .diff-badge-add,
     #ai-diff-banner .diff-badge-remove,
     #ai-diff-banner .diff-badge-modify {
-      padding: 4px 8px;
-      border-radius: 11px;
-      font-weight: 600;
-      font-size: 11px;
       flex: 0 1 auto;
-      box-shadow: inset 0 1px 0 var(--btn-floor);
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      font-size: 11px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
     }
-    #ai-diff-banner .diff-badge-add {
-      background: rgba(var(--diff-add-rgb), 0.14);
-      color: var(--diff-add-text);
-      border: 1px solid rgba(var(--diff-add-rgb), 0.4);
-    }
-    #ai-diff-banner .diff-badge-remove {
-      background: rgba(var(--diff-remove-rgb), 0.14);
-      color: var(--diff-remove-text);
-      border: 1px solid rgba(var(--diff-remove-rgb), 0.4);
-    }
-    #ai-diff-banner .diff-badge-modify {
-      background: rgba(var(--diff-modify-rgb), 0.14);
-      color: var(--diff-modify-text);
-      border: 1px solid rgba(var(--diff-modify-rgb), 0.4);
-    }
+    #ai-diff-banner .diff-badge-add { color: var(--diff-add-text); }
+    #ai-diff-banner .diff-badge-remove { color: var(--diff-remove-text); }
+    #ai-diff-banner .diff-badge-modify { color: var(--diff-modify-text); }
+    #ai-diff-banner .diff-badge-label { color: var(--text-dim); font-weight: 500; }
 
     #ai-diff-banner .review-btn {
       display: inline-flex;
       flex: 0 0 auto;
       align-items: center;
       justify-content: center;
-      gap: 3px;
+      gap: 4px;
       min-width: 28px;
       min-height: 28px;
-      --btn-body: var(--tab-fill);
-      --btn-rim: var(--tab-rim);
-      --btn-glow: var(--btn-drop);
-      /* Liquid Glass, as on the window's own actions: specular top, clear body, lensed floor. */
-      background:
-        linear-gradient(180deg, var(--btn-spec), transparent 44%),
-        radial-gradient(130% 80% at 50% 125%, var(--btn-floor), transparent 72%),
-        var(--btn-body);
+      box-sizing: border-box;
+      background: transparent;
       color: var(--text);
-      border: 1px solid var(--btn-rim);
-      border-top-color: var(--btn-top);
-      border-radius: 14px;
-      padding: 4px 10px;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      padding: 4px 9px;
       cursor: pointer;
       font: 600 11px 'Montserrat', 'Segoe UI', sans-serif;
       white-space: nowrap;
-      box-shadow: inset 0 1px 0 var(--btn-lit), inset 0 -1px 1px var(--btn-floor), 0 3px 10px var(--btn-glow);
-      transition: border-color .14s ease, box-shadow .14s ease, transform .1s ease;
+      transition: background-color .14s ease, border-color .14s ease, transform .1s ease;
     }
-    #ai-diff-banner .review-btn:hover:not(:disabled),
+    #ai-diff-banner .review-btn:hover:not(:disabled) {
+      background: var(--tab-fill-hover);
+      border-color: var(--tab-rim);
+    }
     #ai-diff-banner .review-btn:focus-visible {
-      --btn-body: var(--tab-fill-hover);
-      --btn-rim: var(--accent);
-      outline: none;
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
     }
-    #ai-diff-banner .review-btn:active:not(:disabled) { transform: scale(.97); box-shadow: inset 0 2px 5px var(--btn-drop); }
+    #ai-diff-banner .review-btn:active:not(:disabled) { transform: scale(.97); }
     #ai-diff-banner .review-icon {
       width: 14px;
       height: 14px;
@@ -1331,42 +1317,55 @@
     #ai-diff-banner .review-btn:disabled {
       color: var(--text-dim);
       cursor: default;
-      box-shadow: inset 0 1px 0 var(--btn-floor);
+      opacity: .6;
     }
-    #ai-diff-banner .review-btn.reject,
-    #ai-diff-banner .review-btn.reject:hover:not(:disabled),
-    #ai-diff-banner .review-btn.reject:focus-visible {
-      color: var(--diff-remove-text);
-      --btn-body: linear-gradient(180deg, rgba(var(--diff-remove-rgb), .28), rgba(var(--diff-remove-rgb), .13) 55%, rgba(var(--diff-remove-rgb), .24));
-      --btn-rim: rgba(var(--diff-remove-rgb), .62);
-      --btn-glow: rgba(var(--diff-remove-rgb), .2);
+    #ai-diff-banner .review-btn.reject:not(:disabled) { color: var(--diff-remove-text); }
+    #ai-diff-banner .review-btn.reject:hover:not(:disabled) {
+      background: rgba(var(--diff-remove-rgb), .16);
+      border-color: rgba(var(--diff-remove-rgb), .55);
     }
+    /* Accept is the strip's one solid chip, in the selected tab's own colors. */
     #ai-diff-banner .review-btn.accept,
-    #ai-diff-banner .review-btn.accept:hover:not(:disabled),
-    #ai-diff-banner .review-btn.accept:focus-visible {
-      color: var(--diff-add-text);
-      --btn-body: linear-gradient(180deg, rgba(var(--diff-add-rgb), .28), rgba(var(--diff-add-rgb), .13) 55%, rgba(var(--diff-add-rgb), .24));
-      --btn-rim: rgba(var(--diff-add-rgb), .62);
-      --btn-glow: rgba(var(--diff-add-rgb), .2);
+    #ai-diff-banner .review-btn.accept:disabled {
+      background: linear-gradient(180deg, rgba(255, 255, 255, .22), transparent 55%), var(--chip);
+      color: var(--chip-ink);
+      border-color: var(--chip);
+      padding: 4px 12px 4px 9px;
+      box-shadow: 0 2px 8px var(--btn-drop);
     }
-    #ai-diff-banner .review-btn.reject:hover:not(:disabled),
-    #ai-diff-banner .review-btn.reject:focus-visible { --btn-rim: var(--diff-remove-solid); --btn-glow: rgba(var(--diff-remove-rgb), .38); }
-    #ai-diff-banner .review-btn.accept:hover:not(:disabled),
-    #ai-diff-banner .review-btn.accept:focus-visible { --btn-rim: var(--diff-add-solid); --btn-glow: rgba(var(--diff-add-rgb), .38); }
-
-    @media (min-width: 901px) and (min-height: 421px) {
-      #ai-diff-banner .review-btn.accept,
-      #ai-diff-banner .review-btn.reject { padding: 4px 13px; }
+    #ai-diff-banner .review-btn.accept:hover:not(:disabled) {
+      background: linear-gradient(180deg, rgba(255, 255, 255, .34), transparent 60%), var(--chip);
+      border-color: var(--accent);
     }
+    #ai-diff-banner .review-btn.accept::before,
+    #ai-diff-banner .review-btn.undo::before,
+    #ai-diff-banner .review-btn.redo::before {
+      content: '';
+      width: 14px;
+      height: 14px;
+      flex: 0 0 auto;
+      background: currentColor;
+      -webkit-mask: var(--mark) center / contain no-repeat;
+      mask: var(--mark) center / contain no-repeat;
+    }
+    #ai-diff-banner .review-btn.accept { --mark: url('../assets/icons/actions/check.svg'); }
+    #ai-diff-banner .review-btn.undo { --mark: url('../assets/icons/actions/undo.svg'); }
+    #ai-diff-banner .review-btn.redo { --mark: url('../assets/icons/actions/redo.svg'); }
 
     /* Compact the chrome for short panes as well as narrow/scaled windows.
        Keep decisions in one row; source text and review state never change. */
     @media (max-width: 900px), (max-height: 420px) {
       #ai-diff-banner {
         bottom: 6px;
-        gap: 5px;
-        padding: 4px 6px;
+        gap: 6px;
+        padding: 4px 4px 4px 9px;
       }
+      #ai-diff-banner .review-file,
+      #ai-diff-banner .review-actions {
+        padding-left: 6px;
+      }
+      #ai-diff-banner #ai-review-previous { margin-right: -2px; }
+      #ai-diff-banner #ai-review-next { margin-left: -2px; }
       #ai-diff-banner .review-nav-label,
       #ai-diff-banner .diff-badge-label,
       #ai-diff-banner .review-ai-label {
@@ -1380,11 +1379,6 @@
       }
       #ai-diff-banner .review-message {
         max-width: 170px;
-      }
-      #ai-diff-banner .diff-badge-add,
-      #ai-diff-banner .diff-badge-remove,
-      #ai-diff-banner .diff-badge-modify {
-        padding: 3px 5px;
       }
       #ai-diff-banner .review-actions {
         gap: 4px;
@@ -1441,8 +1435,12 @@
       #ai-history-close .review-icon {
         display: block;
       }
-      #ai-diff-banner .review-btn {
+      #ai-diff-banner .review-btn,
+      #ai-diff-banner .review-btn.accept {
         padding: 4px 6px;
+      }
+      #ai-diff-banner .review-btn.accept::before {
+        display: none;
       }
     }
 
@@ -1539,8 +1537,8 @@
         <span id="ai-review-title" class="review-title" title="AI Review"><span class="review-title-icon" aria-hidden="true"></span><span class="review-title-label">AI Review</span></span>
         <span id="ai-review-source" class="review-source" aria-label="Unknown source" title="Unknown source"><span class="review-source-label">Unknown</span><span class="review-source-short" aria-hidden="true">?</span></span>
         <span id="ai-review-file" class="review-file"></span>
-        <span id="ai-review-position" class="review-position"></span>
         <button id="ai-review-previous" class="review-btn" type="button" aria-label="Previous file review" title="Previous file review"><svg class="review-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5"/></svg><span class="review-nav-label">Previous</span></button>
+        <span id="ai-review-position" class="review-position"></span>
         <button id="ai-review-next" class="review-btn" type="button" aria-label="Next file review" title="Next file review"><span class="review-nav-label">Next</span><svg class="review-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button>
         <span id="ai-diff-add-count" class="diff-badge-add">+0<span class="diff-badge-label"> added</span></span>
         <span id="ai-diff-modify-count" class="diff-badge-modify">~0<span class="diff-badge-label"> changed</span></span>

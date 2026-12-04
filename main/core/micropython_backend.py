@@ -19,8 +19,12 @@ from src.modules.micropython_tools import idf_firmware, idf_ready, install_proje
 _ESP32_CHIPS = frozenset({"esp32", "esp32c2", "esp32c3", "esp32c5", "esp32c6", "esp32h2", "esp32p4", "esp32s2", "esp32s3"})
 _FIRMWARE_BOARDS = {
     ("esp32", "esp32dev"): "ESP32_GENERIC",
+    ("esp32s2", "esp32-s2-saola-1"): "ESP32_GENERIC_S2",
     ("esp32s3", "esp32-s3-devkitc-1"): "ESP32_GENERIC_S3",
+    ("esp32c3", "esp32-c3-devkitm-1"): "ESP32_GENERIC_C3",
+    ("esp32c6", "esp32-c6-devkitc-1"): "ESP32_GENERIC_C6",
 }
+FIRMWARE_BOARD_NAMES = "ESP32 Dev Module, ESP32-S2-Saola-1, ESP32-S3-DevKitC-1, ESP32-C3-DevKitM-1 or ESP32-C6-DevKitC-1"
 
 
 # MCU families in the upstream MicroPython firmware catalog. mpy-cross checks
@@ -174,7 +178,7 @@ def start(api, kind: str, *, erase: bool = False) -> None:
             if firmware:
                 board = firmware_board(info)
                 if not board:
-                    raise RuntimeError("Firmware builds support ESP32 Dev Module and ESP32-S3-DevKitC-1.")
+                    raise RuntimeError(f"Firmware builds need {FIRMWARE_BOARD_NAMES}.")
                 with idf_firmware(board, report=log.report, cancelled=cancelled) as (command, directory, env, build):
                     if cancelled():
                         raise InterruptedError("MicroPython operation cancelled.")

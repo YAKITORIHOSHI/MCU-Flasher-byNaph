@@ -251,6 +251,22 @@ class DedicatedAssistantChecks(unittest.TestCase):
         self.wait_for(lambda: panel._session is not None and panel._session is not session)
         self.assertEqual(panel._session.agent.id, "claude", "Another project keeps the chosen assistant")
 
+    def test_hermes_runs_as_in_xterm_and_never_wraps_its_logo(self):
+        panel = self.panel()
+        panel.resize(420, 500)
+        panel.show()
+        panel.start_agent("hermes")
+        self.wait_for(lambda: panel._session is not None)
+        session = panel._session
+        self.assertIn("keeprows=1", panel._view.setUrl.call_args.args[0].toString())
+        self.assertTrue(session.start())
+        child = session._child
+        self.assertEqual(child.extra_environment["XTERM_VERSION"], "MCUFlasher", "Hermes repaints in place only in xterm")
+        session.resize(48, 97)
+        child.resize.assert_called_with(48, 94)
+        session.resize(48, 101)
+        child.resize.assert_called_with(48, 101)
+
     def test_switching_ends_the_session_and_offers_the_list(self):
         panel = self.started_panel()
         panel.resize(420, 500)

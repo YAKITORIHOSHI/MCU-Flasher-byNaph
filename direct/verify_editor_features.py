@@ -307,6 +307,9 @@ class EditorFeatures(unittest.TestCase):
         # Decorative motion elsewhere still stops in that mode.
         self.assertEqual(style['other'], '0s')
 
+    def test_sticky_scroll_never_covers_source_lines(self):
+        self.assertFalse(self.js('editorInstance.getOption(monaco.editor.EditorOption.stickyScroll).enabled'))
+
     def test_monaco_hover_lookups_have_no_side_effects(self):
         self.js("window.editorBridge={navigation_ready:{connect:fn=>fixture.reply=fn},"
                 "request_definition:()=>{fixture.asked=true;}}; fixture.asked=false; fixture.located='pending';"

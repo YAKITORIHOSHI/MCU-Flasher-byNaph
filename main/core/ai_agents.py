@@ -51,6 +51,8 @@ class Agent:
     # Kept whole inside this app's folder (see isolation()); a copy elsewhere never counts.
     isolated: bool = False
     launcher: str = ""              # An isolated agent's program, relative to its own home
+    # Its resize repaint assumes a terminal that keeps rows in place (as xterm does) and starts at the bottom.
+    keeps_rows: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,7 +72,7 @@ AGENTS = (
     Agent("claude", "Claude", "Anthropic", "Signs in with Claude or an API key", executables=("claude",)),
     # Hermes brings its own Python, Node.js, ffmpeg and caches, about 3 GB in all.
     Agent("hermes", "Hermes", "Nous Research", "Works with the model provider you choose",
-          isolated=True, launcher="hermes-agent/.hermes/bin/hermes",
+          isolated=True, launcher="hermes-agent/.hermes/bin/hermes", keeps_rows=True,
           executables=("hermes",), markers=("hermes-agent", "hermes_cli", "hermes_agent", ".hermes", "hermes\\bin", "hermes/bin")),
     Agent("opencode", "OpenCode", "Open source", "Comes with MCU Flasher", builtin=True, inline=False,
           takes_project=True, executables=("opencode",)),

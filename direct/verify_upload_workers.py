@@ -303,6 +303,17 @@ class UploadWorkerChecks(unittest.TestCase):
         self.api._trigger_actual_board_reset.assert_not_called()
         self.api._release_port_lines.assert_not_called()
 
+    def test_an_upload_clears_only_what_this_window_chose(self):
+        # Lite turns both off for its own window while the main window's saved setting stays on.
+        self.prepare_upload_caller(fast=True)
+        self.ns["load_gui_config"] = lambda: {"clear_console_on_action": True, "clear_serial_on_action": True}
+        self.api.clear_console_on_action = self.api.clear_serial_on_action = False
+        self.api.clear_serial_output = Mock()
+        self.outputs = [(0, "Hash of data verified.\n")]
+        self.api._upload_worker(can_skip=True)
+        self.assertNotIn("console:clear", [call.args[0] for call in self.api.emit.call_args_list])
+        self.api.clear_serial_output.assert_not_called()
+
     def test_platformio_upload_caller_wrong_chip_omits_manual_boot_guide(self):
         self.prepare_upload_caller(fast=False)
         diagnostic = "This chip is ESP32, not ESP32-S3. Wrong chip argument?"

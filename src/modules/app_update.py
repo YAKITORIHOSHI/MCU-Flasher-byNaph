@@ -444,7 +444,7 @@ def _read_remote_commit(*, branch: str, timeout: float,
     deadline = _network_deadline(timeout, operation)
     request = Request(
         COMMIT_API_URL.format(branch=quote(branch, safe="")),
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "MCU-Flasher-Bootstrap/11"},
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "MCU-Flasher-Bootstrap"},
     )
     try:
         with opener(request, timeout=_remaining_network_timeout(deadline, operation)) as response:
@@ -535,7 +535,7 @@ def _branch_offers_newer_source(installed: str, candidate: SourceCandidate, *, t
     operation = "GitHub source comparison"
     deadline = _network_deadline(timeout, operation)
     request = Request(COMPARE_API_URL.format(base=installed, head=candidate.commit),
-                      headers={"Accept": "application/vnd.github+json", "User-Agent": "MCU-Flasher-Bootstrap/11"})
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "MCU-Flasher-Bootstrap"})
     try:
         with opener(request, timeout=_remaining_network_timeout(deadline, operation)) as response:
             if not _api_response_is_allowed(response.geturl()):
@@ -1579,7 +1579,7 @@ def _download_source_archive(candidate: SourceCandidate, archive: Path, *, repor
             pass
     request = Request(
         SOURCE_ARCHIVE_URL.format(commit=candidate.commit),
-        headers={"Accept": "application/zip", "User-Agent": "MCU-Flasher-Bootstrap/11"},
+        headers={"Accept": "application/zip", "User-Agent": "MCU-Flasher-Bootstrap"},
     )
     received = 0
     try:

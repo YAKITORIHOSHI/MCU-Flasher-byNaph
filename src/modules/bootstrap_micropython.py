@@ -51,7 +51,7 @@ def complete_offer(choice, *, view, cancelled=None) -> bool:
     view.section(TITLE)
     started = time.monotonic()
     try:
-        micropython_tools.install_idf(report=view.detail, cancelled=cancelled, progress=view.progress)
+        failed = micropython_tools.install_idf(report=view.detail, cancelled=cancelled, progress=view.progress)
     except (InterruptedError, KeyboardInterrupt):
         view.end_progress()
         view.result("ESP-IDF setup cancelled. Install it later from Settings → MicroPython setup.", "warn")
@@ -64,6 +64,9 @@ def complete_offer(choice, *, view, cancelled=None) -> bool:
         return False
     view.end_progress()
     view.result(f"MicroPython firmware tools are ready ({LABEL}, {_duration(time.monotonic() - started)}).", "ok")
+    if failed:
+        view.result(f"The {', '.join(failed)} firmware did not build; Settings → MicroPython Firmware builds it again. "
+                    f"The full output is in {micropython_tools.tool_store() / 'setup.log'}.", "warn")
     return True
 
 

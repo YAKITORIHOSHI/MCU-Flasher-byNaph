@@ -100,6 +100,8 @@ class OpenCodeSession(TerminalInteractionBridge):
             argv.append("--no-daemon")
         child = PtySession(self.cwd, argv, self)
         child.extra_environment = agent_environment(self.agent.id)
+        if self.agent.keeps_rows:
+            child.extra_environment["XTERM_VERSION"] = "MCUFlasher"  # Its "rows stay in place" signal
         child.assistant_active = True
         child.prompt_source = "assistant"
         child.prompt_agent = self.agent.id
@@ -184,6 +186,9 @@ class OpenCodeSession(TerminalInteractionBridge):
 
     @Slot(int, int)
     def resize(self, rows, columns):
+        if self.agent.id == "hermes" and 95 <= columns <= 100:
+            # shortcut: Hermes prints its 101-column logo from 95 columns, where it wraps; drop once Hermes fixes it.
+            columns = 94
         self._dimensions = (max(2, min(rows, 500)), max(10, min(columns, 1000)))
         if self._child:
             self._child.resize(*self._dimensions)
@@ -406,7 +411,7 @@ class PosixAIPanel(QWidget):
         self._stack.setCurrentWidget(self._loader)
         url = QUrl.fromLocalFile(str(ROOT / "src/editor/opencode.html"))
         if self._agent.inline:
-            url.setQuery("inline=1")
+            url.setQuery("inline=1&keeprows=1" if self._agent.keeps_rows else "inline=1")
         view.setUrl(url)
 
     def _loaded(self, view, ok):
