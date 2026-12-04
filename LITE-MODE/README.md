@@ -117,8 +117,8 @@ copy of the project.
 If setup is required, choose **Resources → MicroPython → Install ESP-IDF**.
 Lite shares the main application’s codebase-local SDK. With an ESP32 Dev Module,
 ESP32-S2-Saola-1, ESP32-S3-DevKitC-1, ESP32-C3-DevKitM-1 or ESP32-C6-DevKitC-1
-selected, open that same page to build firmware or confirm flashing it to the
-selected port.
+selected, open that same page to flash the firmware setup built to the selected
+port.
 
 The board picker follows the main app with equal-height, left-aligned rows, a
 Recent boards group without duplicate entries, and a separate **Select Board**

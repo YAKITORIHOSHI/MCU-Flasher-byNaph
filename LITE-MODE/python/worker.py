@@ -356,7 +356,7 @@ class Output:
 
 
 # The actions "Clear on action" clears the build monitor before, as in the main window.
-_CLEARING_ACTIONS = frozenset({"compile", "upload", "clean", "micropython_firmware", "micropython_flash"})
+_CLEARING_ACTIONS = frozenset({"compile", "upload", "clean", "micropython_flash"})
 
 class Worker:
     def __init__(self, state, output, *, main_core=None, main_download=None, session=None):
@@ -861,13 +861,12 @@ class Worker:
         firmware = firmware_board(self.api._resolve_board_info())
         if not firmware:
             raise ValueError(f"Select {FIRMWARE_BOARD_NAMES} for firmware")
-        flash = request["cmd"] == "micropython_flash"
-        if flash:
-            if (request.get("source"), request.get("board"), request.get("port"), request.get("firmware")) != (
-                    str(self.source), self.api.current_board, self.api.current_port, firmware):
-                raise ValueError("The sketch, board or port changed. Confirm the firmware target again.")
-            self.require_connected_port("Flash Firmware")
-        self.api.build_micropython_firmware(flash=flash, erase=flash and request.get("erase") is True)
+        if (request.get("source"), request.get("board"), request.get("port"), request.get("firmware")) != (
+                str(self.source), self.api.current_board, self.api.current_port, firmware):
+            raise ValueError("The sketch, board or port changed. Confirm the firmware target again.")
+        self.require_connected_port("Flash Firmware")
+        # Setup built the firmware; this brings the build up to date before flashing it.
+        self.api.build_micropython_firmware(flash=True, erase=request.get("erase") is True)
 
     def pio_environment(self):
         core = self.inventory.core
@@ -1089,8 +1088,8 @@ class Worker:
                         failed = tools.install_idf(report=lambda _line: None, cancelled=self.cancel.is_set,
                                                    progress=progress)
                         if failed:
-                            self.log(f"The {', '.join(failed)} firmware did not build; building it again from "
-                                     "Resources → MicroPython retries it. See setup.log.", "warning")
+                            self.log(f"The {', '.join(failed)} firmware did not build; flashing it from "
+                                     "Resources → MicroPython builds it again. See setup.log.", "warning")
                     else:
                         tools.install_idf(report=self.log, cancelled=self.cancel.is_set)
                 else:
@@ -1338,7 +1337,7 @@ class Worker:
                 if is_python:
                     raise ValueError("MicroPython compile output is temporary")
                 self.api.clean_cache()
-        elif cmd in {"micropython_firmware", "micropython_flash"}:
+        elif cmd == "micropython_flash":
             if self.micropython_tools is None:
                 raise ValueError(MICROPYTHON_UPDATE_REQUIRED)
             self.run_micropython_firmware(request)

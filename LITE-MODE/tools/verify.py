@@ -152,12 +152,11 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
 
         with (patch.object(worker.api, "build_micropython_firmware") as firmware,
               patch.object(worker.api, "_scan_ports", return_value=[{"device": "fixture-port"}])):
-            worker.dispatch({"cmd": "micropython_firmware"})
-            check(firmware.call_args.kwargs == {"flash": False, "erase": False},
-                  "firmware build delegates to Main for the supported exact board")
+            check("Unknown Lite command" in refusal({"cmd": "micropython_firmware"}) and not firmware.called,
+                  "Lite only flashes firmware: ESP-IDF setup already built it")
             flash = {"cmd": "micropython_flash", "source": str(project), "board": esp,
                      "port": "fixture-port", "firmware": "ESP32_GENERIC"}
-            check("changed" in refusal(dict(flash, port="other-port")) and firmware.call_count == 1,
+            check("changed" in refusal(dict(flash, port="other-port")) and not firmware.called,
                   "Lite rejects a confirmation for a different port")
             worker.dispatch(flash)
             check(firmware.call_args.kwargs == {"flash": True, "erase": False},

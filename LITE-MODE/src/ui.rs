@@ -2147,7 +2147,7 @@ impl LiteApp {
             self.micropython.idf_version
         ));
         if !self.micropython_project {
-            ui.label("Open a MicroPython sketch to build or flash firmware.");
+            ui.label("Open a MicroPython sketch to flash firmware.");
             return;
         }
         let firmware_board = !self.micropython.firmware_board.is_empty();
@@ -2155,26 +2155,12 @@ impl LiteApp {
             // The boards of `main.core.micropython_backend.FIRMWARE_BOARD_NAMES`.
             ui.label(
                 "Select ESP32 Dev Module, ESP32-S2-Saola-1, ESP32-S3-DevKitC-1, ESP32-C3-DevKitM-1 \
-                 or ESP32-C6-DevKitC-1 to build firmware.",
+                 or ESP32-C6-DevKitC-1 to flash firmware.",
             );
         }
+        // ESP-IDF setup builds every board's firmware; flashing brings it up to date first.
         let width = ui.available_width().min(148.0);
-        let stacked = ui.available_width() < width * 2.0 + ui.spacing().item_spacing.x;
-        action_row(ui, stacked, 36.0, |ui| {
-            ui.add_enabled_ui(firmware_board && self.idle(), |ui| {
-                if button(
-                    ui,
-                    "Build firmware",
-                    "",
-                    Tone::Secondary,
-                    egui::vec2(width, 36.0),
-                )
-                .clicked()
-                {
-                    self.show_build_monitor();
-                    self.action("micropython_firmware");
-                }
-            });
+        action_row(ui, false, 36.0, |ui| {
             let problem = self.action_problem(true);
             ui.add_enabled_ui(firmware_board && problem.is_none(), |ui| {
                 if button(
