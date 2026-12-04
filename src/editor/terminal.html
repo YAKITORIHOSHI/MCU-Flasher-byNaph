@@ -22,13 +22,15 @@
     }
     #terminal { box-sizing: border-box; background: var(--reading); border: 1px solid var(--reading-rim); border-radius: 10px; }
     #terminal .xterm { height: 100%; padding: 8px; box-sizing: border-box; }
-    /* Hide output chrome while retaining xterm's scrollable history. */
+    /* xterm's own scrollbar is off in its options; its empty legacy viewport shows no native one. */
     #terminal .xterm-viewport { scrollbar-width: none; }
     #terminal .xterm-viewport::-webkit-scrollbar { display: none; width: 0; height: 0; }
     #error { padding: 12px; color: var(--terminal-fg); font: 14px sans-serif; }
   </style>
   <script src="../assets/xterm/xterm.js"></script>
   <script src="../assets/xterm/xterm-addon-fit.js"></script>
+  <script src="../assets/xterm/xterm-addon-webgl.js"></script>
+  <script src="../assets/xterm/xterm-addon-unicode11.js"></script>
   <script src="qwebchannel.js"></script>
   <script src="glass_page.js"></script>
   <script src="terminal_links.js"></script>
@@ -42,18 +44,12 @@
         return;
       }
       const term = new Terminal({scrollback: 5000, fontFamily: 'Ubuntu Mono, DejaVu Sans Mono, monospace', fontSize: 14,
-        minimumContrastRatio: 4.5, allowTransparency: true,
+        minimumContrastRatio: 4.5, allowTransparency: true, allowProposedApi: true, scrollbar: {showScrollbar: false},
         theme: {background: 'rgba(35, 51, 69, 0)', foreground: '#e3edf6', cursor: '#80d9ce'}});
       const fit = new FitAddon.FitAddon();
       term.loadAddon(fit);
       term.open(document.getElementById('terminal'));
-      // xterm's bundled viewport defaults to a 15px scrollbar when its measured
-      // width is zero. This page deliberately hides that scrollbar: keep the
-      // fit addon's cached width aligned with the real CSS viewport instead.
-      const viewport = term.element.querySelector('.xterm-viewport');
-      if (term._core?.viewport && viewport) {
-        term._core.viewport.scrollBarWidth = Math.max(0, viewport.offsetWidth - viewport.clientWidth);
-      }
+      window.mcuTerminalEngine?.(term);
       let bridge = null;
       window.writeOutput = data => term.write(data, () => { if (bridge) bridge.consumed(data.length); });
       window.sessionEnded = message => term.write('\r\n\r\n' + message + '\r\n');

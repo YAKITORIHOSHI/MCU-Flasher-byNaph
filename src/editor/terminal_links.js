@@ -1,5 +1,5 @@
 /*
- * Links, clipboard and pointer conveniences for the application's xterm pages.
+ * Renderer, links, clipboard and pointer conveniences for the application's xterm pages.
  *
  * Shared by the native Linux terminal page (Qt WebChannel bridge) and the
  * Windows project terminal page (WebSocket bridge). The host supplies how a
@@ -235,4 +235,26 @@
     window.terminalOpenLink = (url) => open(url);
   };
   window.mcuCopyTerminalText = copyToBrowserClipboard;
+
+  /*
+   * VS Code's terminal engine: Unicode 11 cell widths, drawn with WebGL while the
+   * GPU allows it. Without WebGL2, or once its context is lost, xterm keeps its DOM
+   * renderer, as VS Code does. Call after term.open(); needs allowProposedApi.
+   */
+  window.mcuTerminalEngine = function (term) {
+    term.options.rescaleOverlappingGlyphs = true; // VS Code's default
+    if (window.Unicode11Addon) {
+      term.loadAddon(new window.Unicode11Addon.Unicode11Addon());
+      term.unicode.activeVersion = "11";
+    }
+    if (!window.WebglAddon) return;
+    let webgl = null;
+    try {
+      webgl = new window.WebglAddon.WebglAddon();
+      term.loadAddon(webgl);
+      webgl.onContextLoss(() => webgl.dispose());
+    } catch (error) {
+      webgl?.dispose();
+    }
+  };
 })();

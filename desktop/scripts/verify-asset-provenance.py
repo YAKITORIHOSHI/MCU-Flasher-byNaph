@@ -27,7 +27,8 @@ def main():
     evidence = json.loads((ROOT / "audit/migration/xterm-provenance.json").read_text())
     assert evidence["schemaVersion"] == 1
     assert [(p["package"], p["version"]) for p in evidence["packages"]] == [
-        ("xterm", "5.3.0"), ("xterm-addon-fit", "0.8.0")]
+        ("@xterm/xterm", "6.1.0-beta.337"), ("@xterm/addon-fit", "0.12.0-beta.333"),
+        ("@xterm/addon-webgl", "0.20.0-beta.330"), ("@xterm/addon-unicode11", "0.10.0-beta.331")]
     notices = set()
     checks = []
     for package in evidence["packages"]:
@@ -36,16 +37,9 @@ def main():
         notices.add(notice["path"])
         checks.append(f"{package['package']}-matching-archive-license")
         for entry in package["files"]:
-            assert digest(checked_file(entry["local"])) == entry["localSha256"]
-            if entry["byteIdentical"]:
-                assert entry["archiveSha256"] == entry["localSha256"]
-                checks.append(f"{entry['local']}-matches-pinned-archive")
-            else:
-                assert entry["local"] == "src/assets/xterm/xterm.css"
-                original_notice = entry["derivation"]
-                assert digest(checked_file(original_notice["upstreamNotice"])) == original_notice["upstreamNoticeSha256"]
-                notices.add(original_notice["upstreamNotice"])
-                checks.append("existing-css-and-recovered-original-copyright-block")
+            assert digest(checked_file(entry["local"])) == entry["localSha256"] == entry["archiveSha256"]
+            assert entry["byteIdentical"]
+            checks.append(f"{entry['local']}-matches-pinned-archive")
     manifest = json.loads((ROOT / "desktop/ui/public/vendor/manifest.json").read_text())
     seen = set()
     staged_notices = set()
@@ -59,8 +53,8 @@ def main():
         if entry.get("role") == "matching-upstream-notice":
             assert entry["source"] in notices, entry
             staged_notices.add(entry["source"])
-    assert staged_notices == notices and len(notices) == 3
-    checks.append("all-three-matching-notices-present-in-staged-web-assets")
+    assert staged_notices == notices and len(notices) == 4
+    checks.append("all-four-matching-notices-present-in-staged-web-assets")
     checks.append("every-staged-artifact-matches-source-size-and-sha256")
     print(json.dumps(dict(schemaVersion=1, passed=True, checks=checks,
                           checksPassed=len(checks), stagedArtifacts=len(seen),

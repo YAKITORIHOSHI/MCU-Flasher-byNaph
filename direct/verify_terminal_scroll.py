@@ -101,14 +101,16 @@ class TerminalScrollChecks(unittest.TestCase):
         return json.loads(self.js(r'''JSON.stringify((() => {
           const term = window.auditTerm, viewport = term.element.querySelector('.xterm-viewport');
           const style = getComputedStyle(viewport), scrollbar = getComputedStyle(viewport, '::-webkit-scrollbar');
+          // xterm scrolls with its own element; the legacy viewport only keeps a native track.
+          const bar = term.element.querySelector('.xterm-scrollable-element > .xterm-scrollbar.xterm-vertical');
           return {y: term.buffer.active.viewportY, base: term.buffer.active.baseY,
             lines: term.buffer.active.length, first: term.buffer.active.getLine(0).translateToString(true),
             width: viewport.offsetWidth - viewport.clientWidth,
-            overflow: style.overflowY, scrollbarWidth: style.scrollbarWidth,
+            scrollbarWidth: style.scrollbarWidth,
             standardScrollbar: CSS.supports('scrollbar-width', 'none'),
             display: scrollbar.display, cssWidth: scrollbar.width,
-            height: viewport.scrollHeight, clientHeight: viewport.clientHeight,
-            top: viewport.scrollTop, input: window.auditInput.length};
+            bar: bar ? {width: bar.getBoundingClientRect().width, shown: bar.classList.contains('xterm-visible')} : null,
+            input: window.auditInput.length};
         })())'''))
 
     def load_renderer(self, variant):
@@ -121,7 +123,8 @@ class TerminalScrollChecks(unittest.TestCase):
             substitutions = {'__SCROLLBACK__': '2000', '__CURSOR_BLINK__': 'false',
                              '__THEME_BG__': '#10151c', '__THEME_FG__': '#e0e6ed',
                              '__THEME_CURSOR__': '#00d2ff', '__THEME_SELECTION__': '#243040',
-                             '__THEME_XTERM__': '{"background":"#10151c","foreground":"#e0e6ed"}'}
+                             '__THEME_XTERM__': '{"background":"#10151c","foreground":"#e0e6ed"}',
+                             '__WINDOWS_PTY__': '{"backend":"conpty","buildNumber":26100}'}
             for name, value in substitutions.items():
                 html = html.replace(name, value)
             html = html.replace('/assets/xterm/', '../assets/xterm/')
@@ -144,7 +147,7 @@ class TerminalScrollChecks(unittest.TestCase):
         self.assertTrue(self.js('window.auditWritten=false; auditTerm.write(' + json.dumps(output)
                                + ',()=>{window.auditWritten=true}); true'))
         self.wait_for(lambda: self.js('window.auditWritten'), 'Fixture output did not parse')
-        self.wait_for(lambda: self.state()['height'] > self.state()['clientHeight'], 'Fixture must overflow')
+        self.wait_for(lambda: self.state()['base'] > 0, 'Fixture must overflow')
         # Prove the fake input transport is live: xterm must still answer PTY
         # device/cursor queries before history gestures produce zero input.
         self.js(r'auditTerm.write("\x1b[c\x1b[6n"); true')
@@ -172,13 +175,13 @@ class TerminalScrollChecks(unittest.TestCase):
                     before = self.state()
                     self.assertGreater(before['base'], 100)
                     self.assertEqual(before['input'], 0)
-                    self.assertIn(before['overflow'], ('auto', 'scroll'))
                     if before['standardScrollbar']:
                         self.assertEqual(before['scrollbarWidth'], 'none')
                     self.assertEqual(before['display'], 'none')
                     self.assertEqual(before['cssWidth'], '0px')
                     self.assertEqual(before['width'], 0, 'Hidden scrollbar must reserve no output width')
-                    self.assertGreater(before['height'], before['clientHeight'])
+                    self.assertIsNotNone(before['bar'], "xterm's scroll element is missing")
+                    self.assertEqual(before['bar'], {'width': 0, 'shown': False}, "xterm's own scrollbar stays hidden")
                     target = self.view.focusProxy()
                     self.assertIsNotNone(target)
                     point = QPointF(target.rect().center())
@@ -187,8 +190,6 @@ class TerminalScrollChecks(unittest.TestCase):
                                         Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
                     APP.sendEvent(target, wheel)
                     self.wait_for(lambda: self.state()['y'] < before['y'], 'Wheel must still reveal scrollback')
-                    wheel_state = self.state()
-                    self.assertLess(wheel_state['top'], before['top'])
                     self.js('auditTerm.scrollToBottom(); auditTerm.focus(); true')
                     self.wait_for(lambda: self.state()['y'] == self.state()['base'], 'Scroll reset failed')
                     QTest.keyClick(target, Qt.Key.Key_PageUp, Qt.KeyboardModifier.ShiftModifier)

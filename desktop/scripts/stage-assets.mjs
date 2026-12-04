@@ -38,9 +38,9 @@ for (const source of sources) {
       sha256: createHash('sha256').update(bytes).digest('hex'), role: 'original-webpack-url' });
   }
 }
-// Notices recovered from integrity-checked npm archives matching the retained
-// xterm JavaScript bytes. Preserve originals, including the CSS attribution.
-for (const filename of ['xterm-5.3.0.LICENSE.txt', 'xterm-addon-fit-0.8.0.LICENSE.txt', 'xterm-css-5.3.0.NOTICE.txt']) {
+// Licenses from the integrity-checked npm archives matching the bundled xterm bytes.
+for (const filename of ['xterm-6.1.0-beta.337.LICENSE.txt', 'addon-fit-0.12.0-beta.333.LICENSE.txt',
+  'addon-webgl-0.20.0-beta.330.LICENSE.txt', 'addon-unicode11-0.10.0-beta.331.LICENSE.txt']) {
   const source = `desktop/ui/notices/${filename}`;
   const destination = `vendor/notices/${filename}`;
   const bytes = await readFile(resolve(repo, source));

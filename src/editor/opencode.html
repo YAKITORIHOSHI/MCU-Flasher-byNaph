@@ -23,12 +23,15 @@
     #assistant { box-sizing: border-box; background: var(--reading); border: 1px solid var(--reading-rim); border-radius: 10px; }
     /* FitAddon subtracts xterm padding; padding on its parent is grid space. */
     #assistant .xterm { height: 100%; padding: 8px; box-sizing: border-box; }
+    /* xterm's own scrollbar is off in its options; its empty legacy viewport shows no native one. */
     #assistant .xterm-viewport { scrollbar-width: none; }
     #assistant .xterm-viewport::-webkit-scrollbar { display: none; width: 0; height: 0; }
     #error { padding: 16px; color: var(--terminal-fg); font: 14px sans-serif; }
   </style>
   <script src="../assets/xterm/xterm.js"></script>
   <script src="../assets/xterm/xterm-addon-fit.js"></script>
+  <script src="../assets/xterm/xterm-addon-webgl.js"></script>
+  <script src="../assets/xterm/xterm-addon-unicode11.js"></script>
   <script src="qwebchannel.js"></script>
   <script src="glass_page.js"></script>
   <script src="assistant_readiness.js"></script>
@@ -43,16 +46,13 @@
         return;
       }
       const term = new Terminal({scrollback: 5000, fontFamily: 'Ubuntu Mono, DejaVu Sans Mono, monospace', fontSize: 14,
-        minimumContrastRatio: 4.5, allowTransparency: true,
+        minimumContrastRatio: 4.5, allowTransparency: true, allowProposedApi: true, scrollbar: {showScrollbar: false},
         theme: {background: 'rgba(35, 51, 69, 0)', foreground: '#e3edf6', cursor: '#80d9ce'}});
       const fit = new FitAddon.FitAddon();
       term.loadAddon(fit);
       const host = document.getElementById('assistant');
       term.open(host);
-      const viewport = term.element.querySelector('.xterm-viewport');
-      if (term._core?.viewport && viewport) {
-        term._core.viewport.scrollBarWidth = Math.max(0, viewport.offsetWidth - viewport.clientWidth);
-      }
+      window.mcuTerminalEngine?.(term);
       let bridge = null, generation = 0, lastSize = '', fitPending = false;
       let configured = false, started = false;
       let parsedGeneration = null, startupPresented = false;

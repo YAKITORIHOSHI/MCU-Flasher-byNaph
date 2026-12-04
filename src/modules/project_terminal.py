@@ -183,6 +183,8 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
     <link rel="stylesheet" href="/assets/xterm/xterm.css" />
     <script src="/assets/xterm/xterm.js" onerror="window.xtermErr=true"></script>
     <script src="/assets/xterm/xterm-addon-fit.js" onerror="window.xtermErr=true"></script>
+    <script src="/assets/xterm/xterm-addon-webgl.js"></script>
+    <script src="/assets/xterm/xterm-addon-unicode11.js"></script>
     <script src="/assets/editor/terminal_links.js"></script>
 </head>
 <body>
@@ -311,12 +313,17 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                     fontFamily: 'Consolas, "Courier New", monospace',
                     scrollback: __SCROLLBACK__,
                     minimumContrastRatio: 4.5,
-                    overviewRulerWidth: 0,
+                    allowProposedApi: true,
+                    scrollbar: { showScrollbar: false },
+                    // pywinpty runs the bundled ConPTY (conpty.dll): VS Code's settings for it.
+                    windowsPty: __WINDOWS_PTY__,
+                    reflowCursorLine: true,
                     theme: Object.assign({}, currentTheme)
                 });
                 const fit = new FitAddon.FitAddon();
                 term.loadAddon(fit);
                 term.open(host);
+                window.mcuTerminalEngine?.(term);
                 if (window.mcuEnhanceTerminal) {
                     // Clickable links, Ctrl+C/Ctrl+V/Ctrl+Shift+C/V and Shift+Insert.
                     window.mcuEnhanceTerminal(term, {
@@ -327,12 +334,6 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                             }
                         },
                     });
-                }
-                // The hidden output scrollbar measures zero. xterm's fallback
-                // otherwise reserves 15px in FitAddon and leaves an empty strip.
-                const viewport = term.element.querySelector('.xterm-viewport');
-                if (term._core?.viewport && viewport) {
-                    term._core.viewport.scrollBarWidth = Math.max(0, viewport.offsetWidth - viewport.clientWidth);
                 }
                 terminals[kind] = term;
                 fitAddons[kind] = fit;
@@ -535,6 +536,8 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
 
 
 def get_terminal_html() -> str:
+    from main.core.terminal_frames import xterm_windows_pty
+
     t = _resolve_terminal_theme()
     profile = performance_profile()
     return (
@@ -546,6 +549,7 @@ def get_terminal_html() -> str:
         .replace("__THEME_CURSOR__", t["cursor"])
         .replace("__THEME_SELECTION__", t["selection"])
         .replace("__THEME_XTERM__", json.dumps(t["xterm"], separators=(",", ":")))
+        .replace("__WINDOWS_PTY__", xterm_windows_pty())
     )
 
 
@@ -1075,8 +1079,6 @@ class ProjectTerminalServer:
             started = True
             probe = ""
             decoder = codecs.getincrementaldecoder("utf-8")("replace")
-            from main.core.terminal_frames import SyncFrames
-            frames = SyncFrames()
             while is_current():
                 try:
                     # Everything already waiting, so one repaint reaches the page as one write.
@@ -1090,9 +1092,9 @@ class ProjectTerminalServer:
                         ready_candidate = time.monotonic()
                     text = decoder.decode(data) if isinstance(data, bytes) else str(data)
                     session.append_history(text)
-                    shown = frames.feed(text, time.monotonic())
-                    if shown:
-                        self.broadcast({"type": "output", "shell": sid, "data": shown}, session)
+                    if text:
+                        # xterm holds a synchronized redraw (mode 2026) until it ends.
+                        self.broadcast({"type": "output", "shell": sid, "data": text}, session)
                     probe = (probe + text)[-8000:]
                     if not session.ready and (
                         re_prompt(kind, probe)
@@ -1361,6 +1363,8 @@ class ProjectTerminalServer:
                     "/assets/xterm/xterm.css": (XTERM_ASSET_DIR / "xterm.css", "text/css; charset=utf-8"),
                     "/assets/xterm/xterm.js": (XTERM_ASSET_DIR / "xterm.js", "application/javascript; charset=utf-8"),
                     "/assets/xterm/xterm-addon-fit.js": (XTERM_ASSET_DIR / "xterm-addon-fit.js", "application/javascript; charset=utf-8"),
+                    "/assets/xterm/xterm-addon-webgl.js": (XTERM_ASSET_DIR / "xterm-addon-webgl.js", "application/javascript; charset=utf-8"),
+                    "/assets/xterm/xterm-addon-unicode11.js": (XTERM_ASSET_DIR / "xterm-addon-unicode11.js", "application/javascript; charset=utf-8"),
                     "/assets/editor/terminal_links.js": (TERMINAL_LINKS_SCRIPT, "application/javascript; charset=utf-8"),
                 }
                 asset = assets.get(path)

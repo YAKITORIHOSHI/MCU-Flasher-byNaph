@@ -365,6 +365,8 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
     <link rel="stylesheet" href="/xterm/xterm.css" />
     <script src="/xterm/xterm.js" onerror="window.xtermErr=true"></script>
     <script src="/xterm/xterm-addon-fit.js" onerror="window.xtermErr=true"></script>
+    <script src="/xterm/xterm-addon-webgl.js"></script>
+    <script src="/xterm/xterm-addon-unicode11.js"></script>
     <script src="/assistant_readiness.js"></script>
     <script src="/terminal_links.js"></script>
 </head>
@@ -418,7 +420,11 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                     fontFamily: 'Consolas, "Courier New", monospace',
                     scrollback: __SCROLLBACK__,
                     minimumContrastRatio: 4.5,
-                    overviewRulerWidth: 0,
+                    allowProposedApi: true,
+                    scrollbar: { showScrollbar: false },
+                    // pywinpty runs the bundled ConPTY (conpty.dll): VS Code's settings for it.
+                    windowsPty: __WINDOWS_PTY__,
+                    reflowCursorLine: true,
                     theme: {
                         background: '__THEME_BG__',
                         foreground: '__THEME_FG__',
@@ -429,12 +435,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                 fitAddon = new FitAddon.FitAddon();
                 term.loadAddon(fitAddon);
                 term.open(container);
-                // A hidden scrollbar measures zero; xterm otherwise reserves
-                // its 15px fallback, leaving an unused strip beside the CLI.
-                const viewport = term.element.querySelector('.xterm-viewport');
-                if (term._core?.viewport && viewport) {
-                    term._core.viewport.scrollBarWidth = Math.max(0, viewport.offsetWidth - viewport.clientWidth);
-                }
+                window.mcuTerminalEngine?.(term);
             } catch (e) {
                 console.warn('xterm.js failed to initialize, enabling fallback:', e);
                 term = null;
@@ -638,6 +639,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
 
 
 def get_ai_html(agent_name: str = "OpenCode", inline: bool = False, *, embedded: bool = False) -> str:
+    from main.core.terminal_frames import xterm_windows_pty
     from main.core.theme import get_palette
     from main.qt.theme import css_color, glass_tokens
     from src.modules.runtime_resources import performance_profile
@@ -656,6 +658,7 @@ def get_ai_html(agent_name: str = "OpenCode", inline: bool = False, *, embedded:
         "__THEME_SELECTION__": theme["selection"],
         "__SCROLLBACK__": str(performance_profile().terminal_scrollback),
         "__FONT_SIZE__": str(_assistant_font_size()),
+        "__WINDOWS_PTY__": xterm_windows_pty(),
         "__LOADER_MODE__": mode,
         "__LOADER_BASE__": palette["BG_DARKEST"],
         "__LOADER_TEXT__": palette["TEXT"],
@@ -959,8 +962,6 @@ class TerminalServer:
                 await websocket.send(data)
 
         def pty_read_loop():
-            from main.core.terminal_frames import SyncFrames
-            frames = SyncFrames()
             edit_kw = ["Applied edit", "Applied patch", "Updating file", "Writing to", "Wrote ", "Created ", "Edited ", "[edit]", "[write]", "[create]", "File saved"]
             while self.is_running and self.pty:
                 try:
@@ -992,7 +993,8 @@ class TerminalServer:
                                         pass
                         except Exception:
                             pass
-                        shown = frames.feed(data.replace(_CODEX_FAILED, ""), time.monotonic())
+                        # xterm holds a synchronized redraw (mode 2026) until it ends.
+                        shown = data.replace(_CODEX_FAILED, "")
                         if shown and self.loop and self.loop.is_running():
                             delivery = asyncio.run_coroutine_threadsafe(send_output(shown), self.loop)
                             delivery.result()
@@ -1121,6 +1123,8 @@ class TerminalServer:
             "/xterm/xterm.css": ("src/assets/xterm/xterm.css", "text/css"),
             "/xterm/xterm.js": ("src/assets/xterm/xterm.js", "application/javascript"),
             "/xterm/xterm-addon-fit.js": ("src/assets/xterm/xterm-addon-fit.js", "application/javascript"),
+            "/xterm/xterm-addon-webgl.js": ("src/assets/xterm/xterm-addon-webgl.js", "application/javascript"),
+            "/xterm/xterm-addon-unicode11.js": ("src/assets/xterm/xterm-addon-unicode11.js", "application/javascript"),
             "/assistant_readiness.js": ("src/editor/assistant_readiness.js", "application/javascript"),
             "/terminal_links.js": ("src/editor/terminal_links.js", "application/javascript"),
             "/assistant-loader-font.ttf": ("src/fonts/Montserrat/Montserrat-VariableFont_wght.ttf", "font/ttf"),

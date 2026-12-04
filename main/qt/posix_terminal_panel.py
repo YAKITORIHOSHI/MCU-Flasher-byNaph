@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import sys
-import time
 from collections import deque
 from pathlib import Path
 
@@ -17,7 +16,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QPushButton, QLabel, QStackedWidget
 
 from main.core.log_colors import glass_terminal_colors
-from main.core.terminal_frames import SyncFrames, frame_mode_reply, terminal_environment
+from main.core.terminal_frames import terminal_environment
 from main.core.theme import get_palette
 from main.qt.glass import PageBackdrop, page_surface
 from main.qt.icons import ClosableTerminalTabs, terminal_tab_rules
@@ -99,10 +98,6 @@ class PtySession(TerminalInteractionBridge):
         self.timer.setInterval(self._performance.terminal_interval_ms)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._drain)
-        self._frames = SyncFrames()
-        self._frame_timer = QTimer(self)
-        self._frame_timer.setSingleShot(True)
-        self._frame_timer.timeout.connect(lambda: self._send_output(self._frames.flush()))
         self._read_notifier = None
         self._write_notifier = None
         self._notifier_fd = None
@@ -221,7 +216,6 @@ class PtySession(TerminalInteractionBridge):
     @Slot(str)
     def write(self, data):
         if self.process and not self._closed:
-            data = frame_mode_reply(data)
             encoded = data.encode("utf-8")
             if self._input_bytes + len(encoded) > 4 * 1024 * 1024:
                 if not self._input_overflow_notified:
@@ -324,7 +318,7 @@ class PtySession(TerminalInteractionBridge):
             pass
         except (OSError, EOFError):
             chunks.append(self._decoder.decode(b"", final=True))
-            self._send_output(self._frames.feed("".join(chunks), time.monotonic()) + self._frames.flush())
+            self._send_output("".join(chunks))
             self._finish("Session ended. Open a new session to continue.")
             return
         finally:
@@ -336,18 +330,11 @@ class PtySession(TerminalInteractionBridge):
                 if (full or self._input_chunks) and (self._pending_chars < 128_000 or self._input_chunks):
                     self._schedule_frame()
                 self._sync_notifiers()
-        self._show("".join(chunks))
+        # xterm holds a synchronized redraw (mode 2026) until it ends.
+        self._send_output("".join(chunks))
         if self._pending_chars >= 128_000 and not self._input_chunks and not self._fallback_polling:
             self.timer.stop()
             self._sync_notifiers()
-
-    def _show(self, text):
-        now = time.monotonic()
-        self._send_output(self._frames.feed(text, now))
-        if self._frames.deadline is None:
-            self._frame_timer.stop()
-        else:
-            self._frame_timer.start(max(1, round((self._frames.deadline - now) * 1000)))
 
     def _finish(self, message):
         self.close()
@@ -359,7 +346,6 @@ class PtySession(TerminalInteractionBridge):
             return self._retirement
         self._closed = True
         self.timer.stop()
-        self._frame_timer.stop()
         self._remove_notifiers()
         self._input_chunks.clear()
         self._input_bytes = self._input_offset = 0

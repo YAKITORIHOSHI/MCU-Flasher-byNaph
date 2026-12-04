@@ -182,22 +182,14 @@ class PtyReadinessChecks(unittest.TestCase):
         self.assertFalse(session.timer.isActive())
         self.assertTrue(session._read_notifier.isEnabled())
 
-    def test_a_synchronized_frame_shows_whole_or_after_its_timeout(self):
-        from main.core.terminal_frames import BEGIN, END
-        session = self.start()
-        self.peer.sendall(f"before {BEGIN}\x1b[2Kfirst half".encode())
-        wait_for(lambda: self.output, "Output before the frame was not delivered")
-        events_for(30)
-        self.assertEqual(self.output, ["before "], "half a frame never shows")
-        self.peer.sendall(f" second half{END}after".encode())
-        wait_for(lambda: len(self.output) == 2, "The finished frame was not delivered")
-        self.assertEqual(self.output[1], f"{BEGIN}\x1b[2Kfirst half second half{END}after")
-        self.assertFalse(session._frame_timer.isActive())
-        self.peer.sendall(f"{BEGIN}never finished".encode())
-        wait_for(lambda: len(self.output) == 3, "A frame that never ends must still show", timeout=2)
-        self.assertEqual(self.output[2], f"{BEGIN}never finished")
+    def test_a_synchronized_frame_reaches_xterm_as_it_arrives(self):
+        # xterm holds the frame until it ends; the session adds no delay of its own.
+        self.start()
+        self.peer.sendall(b"before \x1b[?2026h\x1b[2Kfirst half")
+        wait_for(lambda: "".join(self.output) == "before \x1b[?2026h\x1b[2Kfirst half",
+                 "Half a frame must reach xterm at once")
 
-    def test_programs_learn_frames_are_held_and_the_session_names_this_terminal(self):
+    def test_mode_replies_pass_through_and_the_session_names_this_terminal(self):
         from main.platforms.ubuntu_pty_process import NativePtyProcess
         with patch.dict(os.environ, {"TMUX": "/tmp/tmux-1000/default,1,0", "VTE_VERSION": "7600", "TERM": "screen"}):
             session = self.start()
@@ -206,8 +198,8 @@ class PtyReadinessChecks(unittest.TestCase):
                          ("xterm-256color", "MCUFlasher", "1"))
         self.assertNotIn("TMUX", env)
         self.assertNotIn("VTE_VERSION", env)
-        # xterm.js's own reply says mode 2026 is unknown; programs learn the session holds its frames.
-        session.write("\x1b[?2026;0$y\x1b[?1;2$y")
+        # xterm answers a query for mode 2026 itself; its reply reaches the program unchanged.
+        session.write("\x1b[?2026;2$y\x1b[?1;2$y")
         self.assertEqual(self.peer.recv(4096), b"\x1b[?2026;2$y\x1b[?1;2$y")
 
     def test_queued_writes_have_a_bounded_frame_before_cooldown(self):

@@ -134,7 +134,8 @@ class EmbeddedViewportChecks(unittest.TestCase):
                 replacements = {"__SCROLLBACK__":"2000", "__CURSOR_BLINK__":"false",
                     "__THEME_BG__":"#101b2a", "__THEME_FG__":"#e3edf6",
                     "__THEME_CURSOR__":"#80d9ce", "__THEME_SELECTION__":"#29475a",
-                    "__THEME_XTERM__":json.dumps(themed_terminal_colors("default"))}
+                    "__THEME_XTERM__":json.dumps(themed_terminal_colors("default")),
+                    "__WINDOWS_PTY__":'{"backend":"conpty","buildNumber":26100}'}
                 for key, value in replacements.items():
                     html = html.replace(key,value)
                 html = html.replace("/assets/xterm/", "../assets/xterm/")
@@ -183,6 +184,7 @@ class EmbeddedViewportChecks(unittest.TestCase):
             theme = themed_terminal_colors(mode) if native else glass_terminal_colors(mode)
             for width, height, hidden in ((960, 540, False), (420, 260, False), (760, 420, True)):
                 with self.subTest(page=name, mode=mode, size=(width, height), hidden=hidden):
+                    rows = self.js("fixtureTerminal.select(0,3,12); fixtureTerminal.rows")
                     if hidden:
                         self.host.hide()
                     self.host.resize(width, height)
@@ -219,7 +221,9 @@ class EmbeddedViewportChecks(unittest.TestCase):
                     self.assertEqual(data["starts"], baseline["starts"], "Display changes must not restart a session")
                     self.assertEqual(data["input"], 0, "Display changes must not type or replay commands")
                     self.assertEqual(data["first"], baseline["first"], "Retained output history must survive display changes")
-                    self.assertEqual(data["selection"], baseline["selection"], "The selected output must survive display changes")
+                    # As in VS Code, xterm drops a selection when the row count changes (xterm.js #5300).
+                    self.assertEqual(data["selection"], baseline["selection"] if data["rows"] == rows else "",
+                                     "The selected output must survive display changes that keep the rows")
                     self.assertAlmostEqual(data["dpr"], self.view.devicePixelRatioF(), delta=.01)
                     if native:
                         # A native child window has nothing behind it to show.
@@ -239,6 +243,14 @@ class EmbeddedViewportChecks(unittest.TestCase):
                     self.assertLessEqual(screen["bottom"], host["bottom"] + 1)
                     if width == 420:
                         self.capture(f"{Path(name).stem}-{mode}.png")
+                    self.js("fixtureTerminal.select(0,3,12); true")
+                    other = "light" if mode != "light" else "default"
+                    other_theme = themed_terminal_colors(other) if native else glass_terminal_colors(other)
+                    self.js(f"applyTheme({json.dumps(other_theme)}); true" if native
+                            else f"{configure}({json.dumps(other_theme)},14,2000); true")
+                    self.js(f"{fit}(); true")
+                    self.assertEqual(self.js("fixtureTerminal.getSelection()"), baseline["selection"],
+                                     "A theme change at the same size keeps the selection")
 
     def test_project_terminal_retains_geometry_history_and_theme(self):
         self.terminal_checks("terminal.html", "terminal", "configureTerminal", "fitTerminal")

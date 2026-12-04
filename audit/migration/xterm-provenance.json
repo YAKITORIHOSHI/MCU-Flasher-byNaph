@@ -1,71 +1,118 @@
 {
   "schemaVersion": 1,
-  "recordedAtUtc": "2026-10-19T12:22:05.436035+00:00",
-  "scope": "Exact matching existing xterm JavaScript artifacts and recovered corresponding notices; no Monaco/codicon or complete release license approval",
+  "recordedAtUtc": "2026-12-04T19:01:05.111645+00:00",
+  "scope": "Bundled xterm JavaScript and CSS, byte-identical to the integrity-checked npm packages VS Code 1.149.0 pins, with their licenses; no Monaco/codicon or complete release license approval",
   "packages": [
     {
-      "package": "xterm",
-      "version": "5.3.0",
-      "metadataUrl": "https://registry.npmjs.org/xterm/5.3.0",
-      "tarballUrl": "https://registry.npmjs.org/xterm/-/xterm-5.3.0.tgz",
-      "integrity": "sha512-8QqjlekLUFTrU6x7xck1MsPzPA571K5zNqWm0M0oroYEWVOptZ0+ubQSkQ3uxIEhcIHRujJy6emDWX4A7qyFzg==",
+      "package": "@xterm/xterm",
+      "version": "6.1.0-beta.337",
+      "metadataUrl": "https://registry.npmjs.org/@xterm/xterm/6.1.0-beta.337",
+      "tarballUrl": "https://registry.npmjs.org/@xterm/xterm/-/xterm-6.1.0-beta.337.tgz",
+      "integrity": "sha512-zstczNBAT/FaaWzCCoLx3DavRcAW0ndK7g/Y0893nPvZwWmjMU8WeuqJYqMRVommGwv1KRoxdlOOt0KukxHadA==",
       "license": "MIT",
-      "gitHead": "009add2b4a3753c9aa16849c184e7d54c9c9b59f",
+      "gitHead": "f70764dd3da05ebda0390605c6f9adbbea3f0e90",
       "files": [
         {
           "local": "src/assets/xterm/xterm.js",
           "archivePath": "package/lib/xterm.js",
-          "archiveBytes": 283404,
-          "localBytes": 283404,
-          "archiveSha256": "f0aea0f75f48559013ae6643c2479dd737d26da42d5524e6d2b70915ae6523c7",
-          "localSha256": "f0aea0f75f48559013ae6643c2479dd737d26da42d5524e6d2b70915ae6523c7",
+          "archiveBytes": 391461,
+          "localBytes": 391461,
+          "archiveSha256": "60ec0541736e8ed12c5fd8f6f37e3d34961674f5156624551347a60a42c7bf42",
+          "localSha256": "60ec0541736e8ed12c5fd8f6f37e3d34961674f5156624551347a60a42c7bf42",
           "byteIdentical": true
         },
         {
           "local": "src/assets/xterm/xterm.css",
           "archivePath": "package/css/xterm.css",
-          "archiveBytes": 5383,
-          "localBytes": 5353,
-          "archiveSha256": "832f3f2c603b43ad4351ff04970150cc7a873014276db126a6065c6dd81e4872",
-          "localSha256": "9f201c4bce0fcd1dcb8ad4a9a467ebb1dd67fa01cbdecfdb8b58278eb2d1d51d",
-          "byteIdentical": false,
-          "derivation": {
-            "change": "Existing CSS replaces the two-line jslinux description/URL with one sentence; all other bytes match npm 5.3.0. Original files retained unchanged.",
-            "upstreamNotice": "desktop/ui/notices/xterm-css-5.3.0.NOTICE.txt",
-            "upstreamNoticeSha256": "f18c60ef467344d9886e3c0782be05af9216902c9a8206e0cfca2c389d3c63cf"
-          }
+          "archiveBytes": 7862,
+          "localBytes": 7862,
+          "archiveSha256": "4d9a1d50808997f097ccc6040a5da6f6cb06b14e5ee2402df5196a218bba838f",
+          "localSha256": "4d9a1d50808997f097ccc6040a5da6f6cb06b14e5ee2402df5196a218bba838f",
+          "byteIdentical": true
         }
       ],
       "licenseArchivePath": "package/LICENSE",
       "licenseSha256": "b569f629d00f2626a8100df2a1798210535621e42164dfd426a6fe5aac7b0ccd",
       "notice": {
-        "path": "desktop/ui/notices/xterm-5.3.0.LICENSE.txt",
+        "path": "desktop/ui/notices/xterm-6.1.0-beta.337.LICENSE.txt",
         "sha256": "b569f629d00f2626a8100df2a1798210535621e42164dfd426a6fe5aac7b0ccd"
       }
     },
     {
-      "package": "xterm-addon-fit",
-      "version": "0.8.0",
-      "metadataUrl": "https://registry.npmjs.org/xterm-addon-fit/0.8.0",
-      "tarballUrl": "https://registry.npmjs.org/xterm-addon-fit/-/xterm-addon-fit-0.8.0.tgz",
-      "integrity": "sha512-yj3Np7XlvxxhYF/EJ7p3KHaMt6OdwQ+HDu573Vx1lRXsVxOcnVJs51RgjZOouIZOczTsskaS+CpXspK81/DLqw==",
+      "package": "@xterm/addon-fit",
+      "version": "0.12.0-beta.333",
+      "metadataUrl": "https://registry.npmjs.org/@xterm/addon-fit/0.12.0-beta.333",
+      "tarballUrl": "https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.12.0-beta.333.tgz",
+      "integrity": "sha512-klXLc84a/fU3ct9SViM0V9FP1BcrWukm3UsGtppVbi3nuXNid/Oe7ThzHdDjrqKuxISl0ENQ2pkIha6CAnU9kw==",
       "license": "MIT",
-      "gitHead": "009add2b4a3753c9aa16849c184e7d54c9c9b59f",
+      "gitHead": "f70764dd3da05ebda0390605c6f9adbbea3f0e90",
       "files": [
         {
           "local": "src/assets/xterm/xterm-addon-fit.js",
-          "archivePath": "package/lib/xterm-addon-fit.js",
-          "archiveBytes": 1503,
-          "localBytes": 1503,
-          "archiveSha256": "10f3194c5f17c1786fb7d5db865c1ec8539b6736a318063fd38bdaaf7c46848f",
-          "localSha256": "10f3194c5f17c1786fb7d5db865c1ec8539b6736a318063fd38bdaaf7c46848f",
+          "archivePath": "package/lib/addon-fit.js",
+          "archiveBytes": 1564,
+          "localBytes": 1564,
+          "archiveSha256": "acc70dbdb41ff8e6cb8b37ad888dabd2285267e97f79f2e72ab864fd6337df1c",
+          "localSha256": "acc70dbdb41ff8e6cb8b37ad888dabd2285267e97f79f2e72ab864fd6337df1c",
           "byteIdentical": true
         }
       ],
       "licenseArchivePath": "package/LICENSE",
       "licenseSha256": "e256f01188af527e4d06d21d06fbf785ae9c50d4b328bf03cbe0ba7f0aa4228f",
       "notice": {
-        "path": "desktop/ui/notices/xterm-addon-fit-0.8.0.LICENSE.txt",
+        "path": "desktop/ui/notices/addon-fit-0.12.0-beta.333.LICENSE.txt",
+        "sha256": "e256f01188af527e4d06d21d06fbf785ae9c50d4b328bf03cbe0ba7f0aa4228f"
+      }
+    },
+    {
+      "package": "@xterm/addon-webgl",
+      "version": "0.20.0-beta.330",
+      "metadataUrl": "https://registry.npmjs.org/@xterm/addon-webgl/0.20.0-beta.330",
+      "tarballUrl": "https://registry.npmjs.org/@xterm/addon-webgl/-/addon-webgl-0.20.0-beta.330.tgz",
+      "integrity": "sha512-gcxemutOlpGCEnxZckSwR8oZ/twZXrcQw6N3aRcDVrPguIMr9YvrzegfllCo4WxRnOc4gWkHhjD1toX3emug3A==",
+      "license": "MIT",
+      "gitHead": "f70764dd3da05ebda0390605c6f9adbbea3f0e90",
+      "files": [
+        {
+          "local": "src/assets/xterm/xterm-addon-webgl.js",
+          "archivePath": "package/lib/addon-webgl.js",
+          "archiveBytes": 266272,
+          "localBytes": 266272,
+          "archiveSha256": "c5de821d6cb5531220a90fb8b3315622bd107339f23d4cb4cd69fd7d8d3dfe15",
+          "localSha256": "c5de821d6cb5531220a90fb8b3315622bd107339f23d4cb4cd69fd7d8d3dfe15",
+          "byteIdentical": true
+        }
+      ],
+      "licenseArchivePath": "package/LICENSE",
+      "licenseSha256": "21b975c39532001d431dc3b2c29fbff691d83f370833a66b54698bda290fde0e",
+      "notice": {
+        "path": "desktop/ui/notices/addon-webgl-0.20.0-beta.330.LICENSE.txt",
+        "sha256": "21b975c39532001d431dc3b2c29fbff691d83f370833a66b54698bda290fde0e"
+      }
+    },
+    {
+      "package": "@xterm/addon-unicode11",
+      "version": "0.10.0-beta.331",
+      "metadataUrl": "https://registry.npmjs.org/@xterm/addon-unicode11/0.10.0-beta.331",
+      "tarballUrl": "https://registry.npmjs.org/@xterm/addon-unicode11/-/addon-unicode11-0.10.0-beta.331.tgz",
+      "integrity": "sha512-GW2EOP+4+ZXQS/KfTgriP2QxDOSMe9ffnEkq7tgIwAfiTUcE3X/oxn6wBNdyxuM/5mLyK7wzi1O8ycV83yAYPw==",
+      "license": "MIT",
+      "gitHead": "f70764dd3da05ebda0390605c6f9adbbea3f0e90",
+      "files": [
+        {
+          "local": "src/assets/xterm/xterm-addon-unicode11.js",
+          "archivePath": "package/lib/addon-unicode11.js",
+          "archiveBytes": 11188,
+          "localBytes": 11188,
+          "archiveSha256": "a8de2ab38b140e56206d08176753872ed44ad7068c286fbea2a2b116c0253771",
+          "localSha256": "a8de2ab38b140e56206d08176753872ed44ad7068c286fbea2a2b116c0253771",
+          "byteIdentical": true
+        }
+      ],
+      "licenseArchivePath": "package/LICENSE",
+      "licenseSha256": "e256f01188af527e4d06d21d06fbf785ae9c50d4b328bf03cbe0ba7f0aa4228f",
+      "notice": {
+        "path": "desktop/ui/notices/addon-unicode11-0.10.0-beta.331.LICENSE.txt",
         "sha256": "e256f01188af527e4d06d21d06fbf785ae9c50d4b328bf03cbe0ba7f0aa4228f"
       }
     }

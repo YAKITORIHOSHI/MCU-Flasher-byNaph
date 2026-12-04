@@ -84,9 +84,10 @@ see the [README](README.md).
   tool belongs to its own maker, not to MCU Flasher. The Assistant starts the
   selected CLI at the pane's size behind one themed card and reveals its live
   colors and animation on the first interactive frame. It shares the Project
-  Terminal's scrollback, clipboard shortcuts and links. Both paint each redraw
-  whole, as a desktop terminal does, so animations such as Claude Code's stay
-  smooth. On Linux and macOS,
+  Terminal's scrollback, clipboard shortcuts and links. Both run VS Code's
+  terminal engine (xterm.js 6.1, drawn with WebGL where the graphics allow) and
+  paint each redraw whole, so animations such as Claude Code's stay smooth. On
+  Linux and macOS,
   Hermes and the tools it brings (about 3 GB) stay inside the app's `.ai-agents`
   folder. Each assistant gets Arduino C++ or MicroPython guidance for the sketch's
   entry point, selected target, build results, and Serial Monitor. Settings sizes
