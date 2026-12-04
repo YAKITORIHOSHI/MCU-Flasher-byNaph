@@ -33,8 +33,8 @@ STATE_NAMES = {'.mcu_gui_config.json', 'gui_config.json', 'dbs_notif.json',
                'arduino_browser_settings.json', 'arduino_cli_path.txt',
                '.owner_config.json', '.owner_tickets.json', '.mcu_cloud_link.json'}
 # The current Python application is the shipping product. The Rust prototype
-# and its audit evidence remain available in the repository, outside its ZIP.
-DEVELOPER_ROOTS = frozenset({'desktop', 'audit'})
+# and its audit evidence, like the Android companion, remain in the repository, outside its ZIP.
+DEVELOPER_ROOTS = frozenset({'desktop', 'audit', 'MCU_Flasher_APK'})
 REQUIRED_RUNTIME = ('python.exe', 'pythonw.exe', 'python3.dll', 'python314.dll',
                     'vcruntime140.dll', 'vcruntime140_1.dll', 'Lib/os.py',
                     'Lib/encodings/__init__.py', 'Lib/site.py',
