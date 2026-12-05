@@ -132,6 +132,27 @@ class CursorChecks(unittest.TestCase):
         MCUMainWindow._finish_upload_ui(fake, 2, target)
         backend.pulse_dtr_reset.assert_not_called()
 
+    def test_only_a_reported_upload_success_switches_to_serial_when_chosen(self):
+        from main.qt.main_window import MCUMainWindow
+
+        def switches(payload, *, chosen=True):
+            fake = SimpleNamespace(
+                _controls_bar=None, _project_shortcut=Mock(), _apply_pending_catalog=Mock(),
+                _set_status_text=Mock(), _progress_bar=Mock(), _serial_panel=Mock(),
+                _bottom_tabs=Mock(indexOf=Mock(return_value=1)), _operation_generation=1,
+                _active_operation="upload", _post_upload_target=lambda: None,
+                _console_container=SimpleNamespace(header=SimpleNamespace(
+                    cb_serial_on_success=SimpleNamespace(isChecked=lambda: chosen))))
+            with patch("main.qt.main_window.QTimer") as timer:
+                MCUMainWindow._on_operation_phase(fake, {"phase": "idle", "is_busy": False, **payload})
+            return timer.singleShot.called
+
+        # A build that fails inside Upload ends with no success report at all.
+        self.assertFalse(switches({}))
+        self.assertFalse(switches({"op": "upload", "success": False}))
+        self.assertFalse(switches({"op": "upload", "success": True}, chosen=False))
+        self.assertTrue(switches({"op": "upload", "success": True}))
+
     def test_catalog_partial_does_not_touch_controls_and_pending_is_latest_only(self):
         from main.qt.main_window import MCUMainWindow
         fake = SimpleNamespace(_pending_catalog=None, _apply_pending_catalog=Mock(),

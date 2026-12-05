@@ -1179,11 +1179,13 @@ class MCUMainWindow(QMainWindow):
 
             # If an upload, flash, or hard/soft reset just finished, switch focused tab to Serial Monitor after a 500ms delay
             prev_op = getattr(self, "_active_operation", None) or payload.get("op")
-            is_success = payload.get("success", True)
+            # Only a reported success counts: a build that fails inside Upload ends without one.
+            is_success = payload.get("success") is True
             self._active_operation = None
             generation = self._operation_generation
             target = self._post_upload_target()
-            if prev_op in ("upload", "flash", "hard_reset", "soft_reset", "reset") and is_success:
+            if (prev_op in ("upload", "flash", "hard_reset", "soft_reset", "reset") and is_success
+                    and self._console_container.header.cb_serial_on_success.isChecked()):
                 QTimer.singleShot(500, self, lambda: self._finish_upload_ui(generation, target))
 
     def _post_upload_target(self):

@@ -4342,10 +4342,11 @@ class MCUWebBackendAPI:
                                       "tag": "error", "newline": True})
             self._release_requested_operation()
 
-    def _release_requested_operation(self):
+    def _release_requested_operation(self, **outcome):
+        """outcome: the finished operation's "op" and "success"; without them it did not succeed."""
         self.is_busy = False
         self.active_operation = self._current_op_phase = None
-        self.emit("operation:phase", {"phase": "idle", "is_busy": False})
+        self.emit("operation:phase", {"phase": "idle", "is_busy": False, **outcome})
         self.emit("window:closable", {"closable": True})
 
     def _compile_requested_entry(self):

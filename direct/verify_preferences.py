@@ -87,7 +87,7 @@ class PreferenceChecks(unittest.TestCase):
         cfg = config.load_gui_config()
         for key, value in {
             "timestamp_enabled": True, "clear_console_on_action": False,
-            "clear_serial_on_action": True, "build_autoscroll": False,
+            "clear_serial_on_action": True, "build_autoscroll": False, "serial_on_success": False,
             "serial_autoscroll": False, "serial_ansi_clear": False, "skip_compile": False,
             "selected_board": "Fixture board", "selected_port": "COM999",
         }.items():
@@ -158,14 +158,16 @@ class PreferenceChecks(unittest.TestCase):
         with patch.object(config, "save_gui_config", return_value=False):
             panel.header.cb_auto_clear.setChecked(False)
             panel.header.cb_autoscroll.setChecked(False)
+            panel.header.cb_serial_on_success.setChecked(False)
             serial.cb_ansi_clear.setChecked(False)
             serial.cb_autoscroll.setChecked(False)
         self.assertTrue(panel.header.cb_auto_clear.isChecked())
+        self.assertTrue(panel.header.cb_serial_on_success.isChecked())
         self.assertTrue(self.backend.clear_console_on_action)
         self.assertTrue(panel.console._autoscroll)
         self.assertTrue(serial._output._ansi_clear_enabled)
         self.assertTrue(serial._output._autoscroll)
-        self.assertEqual(len(self.notices), 4)
+        self.assertEqual(len(self.notices), 5)
         self.assertTrue(all(item["type"] == "warning" for item in self.notices))
 
     def test_skip_choice_survives_availability_and_restart(self):

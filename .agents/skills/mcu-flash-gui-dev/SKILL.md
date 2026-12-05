@@ -603,7 +603,16 @@ one. The toolbar then offers Restart now → `MCUMainWindow.restart_to_apply_int
 → `_restart_through_bootstrap(repair=False)` → `restart_workspace.py --reopen`
 (normal launcher, `--desktop` on Ubuntu, macOS run.sh; other windows never block).
 Verify with ai_changes, notification_writes, projects, controls, interface_size
-and offline_mode.
+and offline_mode. Restart now lives in `ControlsBar`, which has no `_is_busy`: leave
+the busy refusal to the window's restart, which says why it cancelled.
+
+After an operation the window switches to the Serial Monitor only for an idle phase
+with `success: True` from upload, flash or a reset, and only while the Build
+Console's **Serial on Success** (`serial_on_success`) is checked. A missing
+`success` is a failure: a compile that fails inside Upload reports none. Arduino CLI
+passes `op`/`success` to `_release_requested_operation`. Lite follows the same
+payload with its own checkbox on the Build monitor. Verify with cursor, controls,
+preferences, build_console, responsive and arduino_fallback.
 
 ## November 11 fixes: uploads, restarts, monitor, tickets, tiling and terminals
 

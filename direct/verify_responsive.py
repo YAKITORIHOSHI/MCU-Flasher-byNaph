@@ -941,7 +941,7 @@ class QtResponsiveChecks(ControlChecks):
             self.assertNotIn('Activity', header._title_lbl.text())
             for control in (header._btn_copy, header._btn_clear,
                             header.cb_autoscroll, header._btn_options,
-                            header.cb_auto_clear, header.cb_auto_clear_serial):
+                            header.cb_auto_clear, header.cb_auto_clear_serial, header.cb_serial_on_success):
                 if control.isVisible():
                     self.contained(control, header)
                     self.assertTrue(control.visibleRegion().contains(control.rect().center()),
@@ -954,11 +954,13 @@ class QtResponsiveChecks(ControlChecks):
             self.assertEqual(header._btn_options.isVisible(), compact)
             self.assertEqual(header.cb_auto_clear.isVisible(), not compact)
             self.assertEqual(header.cb_auto_clear_serial.isVisible(), not compact)
+            self.assertEqual(header.cb_serial_on_success.isVisible(), not compact)
             if compact:
                 options = header._btn_options.menu().actions()
-                self.assertEqual(len(options), 2)
+                self.assertEqual(len(options), 3)
                 self.assertEqual(options[0].isChecked(), header.cb_auto_clear.isChecked())
                 self.assertEqual(options[1].isChecked(), header.cb_auto_clear_serial.isChecked())
+                self.assertEqual(options[2].isChecked(), header.cb_serial_on_success.isChecked())
 
         def check_frame_metrics(console, point_size):
             widths = []

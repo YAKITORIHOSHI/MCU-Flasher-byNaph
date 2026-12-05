@@ -2297,7 +2297,8 @@ class ControlsBar(QWidget):
         box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(restart)
         box.exec()
-        if box.clickedButton() is restart and not self._is_busy():
+        if box.clickedButton() is restart:
+            # The window's restart refuses, with a message, while an operation runs.
             window.restart_to_apply_interface_size()
 
     def _toggle_ai_panel(self, checked: bool) -> None:

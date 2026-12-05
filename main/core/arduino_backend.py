@@ -170,6 +170,7 @@ def run_arduino_operation(api, *, upload=False):
     upload_started = False
     upload_log = None
     upload_time = None
+    succeeded = False
     try:
         info = api._resolve_board_info(board)
         command, environment, fqbn = runtime_command(info)
@@ -242,6 +243,7 @@ def run_arduino_operation(api, *, upload=False):
         if not upload:
             api.emit("notification", {"title": "Build completed", "message": "Arduino CLI compiled the exact selected board.", "type": "success"})
             api.emit("console:progress", {"action": "Completed", "percent": 100})
+            succeeded = True
             return True
         if api._stop_requested:
             raise InterruptedError("Upload cancelled before writing")
@@ -278,6 +280,7 @@ def run_arduino_operation(api, *, upload=False):
         upload_log.finish(True, time.monotonic() - upload_time)
         api.emit("notification", {"title": "Upload completed", "message": "Arduino CLI reported a successful upload.", "type": "success"})
         api.emit("console:progress", {"action": "Completed", "percent": 100})
+        succeeded = True
         return True
     except InterruptedError as exc:
         if upload_log is not None:
@@ -296,6 +299,6 @@ def run_arduino_operation(api, *, upload=False):
         return False
     finally:
         api._active_process = None
-        api._release_requested_operation()
+        api._release_requested_operation(op="upload" if upload else "compile", success=succeeded)
         if monitor_paused and api.current_port == port and not getattr(api, "_operation_connection_loss", ""):
             api._start_serial_monitor()

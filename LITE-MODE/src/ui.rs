@@ -824,6 +824,8 @@ pub struct LiteApp {
     /// The main window's two "Clear on Action" choices, one per monitor.
     clear_build: bool,
     clear_serial: bool,
+    /// The main window's "Serial on Success": show the serial monitor after a successful upload.
+    serial_on_success: bool,
     send_text: String,
     line_ending: String,
     resources_open: bool,
@@ -873,6 +875,10 @@ pub struct LiteApp {
     #[cfg(test)]
     monitor_frame: Option<egui::Rect>,
     #[cfg(test)]
+    tab_geometry: egui::Rect,
+    #[cfg(test)]
+    tool_geometry: Option<egui::Rect>,
+    #[cfg(test)]
     baud_geometry: Option<egui::Rect>,
     #[cfg(test)]
     speed_geometry: Option<egui::Rect>,
@@ -916,6 +922,7 @@ impl LiteApp {
         self.autoscroll = left.follow;
         self.clear_build = left.clear_build;
         self.clear_serial = left.clear_serial;
+        self.serial_on_success = left.serial_on_success;
         self.line_ending = left.line_ending.clone();
         self.baud = left.baud;
         self.speed = left.upload_speed;
@@ -938,6 +945,7 @@ impl LiteApp {
         now.follow = self.autoscroll;
         now.clear_build = self.clear_build;
         now.clear_serial = self.clear_serial;
+        now.serial_on_success = self.serial_on_success;
         now.line_ending = self.line_ending.clone();
         now.baud = self.baud;
         now.upload_speed = self.speed;
@@ -1051,6 +1059,7 @@ impl LiteApp {
             autoscroll: true,
             clear_build: true,
             clear_serial: false,
+            serial_on_success: true,
             send_text: String::new(),
             line_ending: "both".into(),
             resources_open: false,
@@ -1103,6 +1112,10 @@ impl LiteApp {
             picker_actions: None,
             #[cfg(test)]
             monitor_frame: None,
+            #[cfg(test)]
+            tab_geometry: egui::Rect::NOTHING,
+            #[cfg(test)]
+            tool_geometry: None,
             #[cfg(test)]
             baud_geometry: None,
             #[cfg(test)]
@@ -1631,6 +1644,14 @@ impl LiteApp {
             "operation:phase" => {
                 self.busy = data["is_busy"].as_bool().unwrap_or(false);
                 self.phase = text("phase");
+                // Only a reported success counts: a build that fails inside Upload reports none.
+                if !self.busy
+                    && self.serial_on_success
+                    && data["success"].as_bool() == Some(true)
+                    && matches!(data["op"].as_str(), Some("upload" | "flash"))
+                {
+                    self.serial_tab = true;
+                }
                 if !self.busy
                     || matches!(
                         self.phase.as_str(),
@@ -3025,6 +3046,13 @@ impl LiteApp {
             )
         };
         ui.checkbox(clear, "Clear on action").on_hover_text(what);
+        if !self.serial_tab {
+            ui.checkbox(&mut self.serial_on_success, "Serial on success")
+                .on_hover_text(
+                    "Switch to the serial monitor after a successful upload or firmware flash. \
+                     A failed build or upload stays here.",
+                );
+        }
     }
 
     fn monitor(&mut self, ui: &mut egui::Ui) {
@@ -3033,8 +3061,11 @@ impl LiteApp {
         {
             self.monitor_rows.clear();
             self.monitor_text_origins.clear();
+            self.tab_geometry = egui::Rect::NOTHING;
+            self.tool_geometry = None;
         }
-        let narrow = ui.available_width() < 650.0;
+        // The build monitor's five tools need about 770 points beside the two tabs.
+        let narrow = ui.available_width() < 780.0;
         let short = ui.available_height() < 240.0;
         ui.horizontal(|ui| {
             let labels = if short {
@@ -3043,18 +3074,29 @@ impl LiteApp {
                 [(false, "Build monitor"), (true, "Serial monitor")]
             };
             for (serial, label) in labels {
-                if tab(ui, self.serial_tab == serial, label).clicked() {
+                let response = tab(ui, self.serial_tab == serial, label);
+                #[cfg(test)]
+                {
+                    self.tab_geometry = self.tab_geometry.union(response.rect);
+                }
+                if response.clicked() {
                     self.serial_tab = serial;
                 }
             }
             if short {
                 menu_button(ui, "Options", egui::vec2(88.0, 32.0), |ui| {
-                    ui.horizontal(|ui| self.monitor_tools(ui));
+                    ui.horizontal_wrapped(|ui| self.monitor_tools(ui));
                 });
             } else if !narrow {
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let tools = ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     self.monitor_tools(ui)
                 });
+                #[cfg(test)]
+                {
+                    self.tool_geometry = Some(tools.response.rect);
+                }
+                #[cfg(not(test))]
+                let _ = tools;
             }
         });
         ui.add_space(4.0);
@@ -3090,9 +3132,16 @@ impl LiteApp {
         });
         if narrow && !short {
             ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    self.monitor_tools(ui)
-                });
+                let tools = ui.with_layout(
+                    egui::Layout::right_to_left(Align::Center).with_main_wrap(true),
+                    |ui| self.monitor_tools(ui),
+                );
+                #[cfg(test)]
+                {
+                    self.tool_geometry = Some(tools.response.rect);
+                }
+                #[cfg(not(test))]
+                let _ = tools;
             });
         }
         ui.add_space(4.0);
@@ -5342,6 +5391,84 @@ mod verification {
                             "Virtual rows overlap or change spacing"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_reported_upload_success_opens_the_serial_monitor_when_chosen() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        let finish = |app: &mut LiteApp, data: serde_json::Value| {
+            app.serial_tab = false;
+            app.event(Event {
+                event: "operation:phase".into(),
+                data,
+            });
+            app.serial_tab
+        };
+        // A build that fails inside Upload ends with no success report at all.
+        assert!(!finish(
+            &mut app,
+            json!({"is_busy": false, "phase": "idle"})
+        ));
+        assert!(!finish(
+            &mut app,
+            json!({"is_busy": false, "phase": "idle", "op": "upload", "success": false})
+        ));
+        assert!(!finish(
+            &mut app,
+            json!({"is_busy": false, "phase": "idle", "op": "clean", "success": true})
+        ));
+        assert!(finish(
+            &mut app,
+            json!({"is_busy": false, "phase": "idle", "op": "upload", "success": true})
+        ));
+        assert!(finish(
+            &mut app,
+            json!({"is_busy": false, "phase": "idle", "op": "flash", "success": true})
+        ));
+        app.serial_on_success = false;
+        assert!(!finish(
+            &mut app,
+            json!({"is_busy": false, "phase": "idle", "op": "upload", "success": true})
+        ));
+    }
+
+    #[test]
+    fn monitor_tools_stay_in_the_monitor_and_never_cover_its_tabs() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for width in [
+                360.0, 500.0, 649.0, 700.0, 850.0, 1000.0, 1040.0, 1080.0, 1092.0, 1140.0, 1400.0,
+            ] {
+                for serial in [false, true] {
+                    let ctx = egui::Context::default();
+                    let mut app = LiteApp::with_context(&ctx, true);
+                    ctx.set_pixels_per_point(scale);
+                    app.ready = true;
+                    app.serial_tab = serial;
+                    let screen =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0));
+                    for _ in 0..3 {
+                        let _ = ctx.run(
+                            egui::RawInput {
+                                screen_rect: Some(screen),
+                                ..Default::default()
+                            },
+                            |ctx| app.update_ui(ctx, None),
+                        );
+                    }
+                    let tabs = app.tab_geometry;
+                    let tools = app.tool_geometry.expect("The monitor shows its tools");
+                    assert!(
+                        tools.left() >= tabs.left() - 0.5 && tools.right() <= screen.right(),
+                        "Tools leave the monitor at {width}/{scale}/{serial}: {tools:?} by {tabs:?}"
+                    );
+                    assert!(
+                        tools.left() > tabs.right() || tools.top() > tabs.bottom(),
+                        "Tools cover the tabs at {width}/{scale}/{serial}: {tools:?} over {tabs:?}"
+                    );
                 }
             }
         }

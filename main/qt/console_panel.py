@@ -75,6 +75,13 @@ class ConsolePanelHeader(QWidget):
         if self._backend is not None:
             self._backend.clear_serial_on_action = init_clear_serial
 
+        self.cb_serial_on_success = QCheckBox("Serial on Success", self)
+        self.cb_serial_on_success.setChecked(bool(cfg.get("serial_on_success", True)))
+        self.cb_serial_on_success.setToolTip("Switch to the Serial Monitor after a successful upload, flash or reset. "
+                                             "A failed build or upload stays on the Build Console.")
+        self.cb_serial_on_success.stateChanged.connect(self._on_serial_on_success_changed)
+        layout.addWidget(self.cb_serial_on_success)
+
         # Autoscroll
         self.cb_autoscroll = QCheckBox("Auto-scroll", self)
         self.cb_autoscroll.setChecked(bool(cfg.get("build_autoscroll", True)))
@@ -85,11 +92,12 @@ class ConsolePanelHeader(QWidget):
 
         self._btn_options = QPushButton("Options", self)
         self._btn_options.setFixedHeight(26)
-        self._btn_options.setToolTip("Build and serial clear-on-action preferences")
+        self._btn_options.setToolTip("Clear-on-action and Serial on Success preferences")
         menu = GlassMenu(self._btn_options)
         self._clear_actions = []
         for checkbox, label in ((self.cb_auto_clear, "Clear build console on action"),
-                                (self.cb_auto_clear_serial, "Clear serial monitor on action")):
+                                (self.cb_auto_clear_serial, "Clear serial monitor on action"),
+                                (self.cb_serial_on_success, "Switch to Serial Monitor on success")):
             action = menu.addAction(label)
             action.setCheckable(True)
             action.setChecked(checkbox.isChecked())
@@ -133,6 +141,7 @@ class ConsolePanelHeader(QWidget):
         compact_options = width < 850
         self.cb_auto_clear.setVisible(not compact_options)
         self.cb_auto_clear_serial.setVisible(not compact_options)
+        self.cb_serial_on_success.setVisible(not compact_options)
         self._btn_options.setVisible(compact_options)
         self._title_lbl.setVisible(width >= 280)
         if width >= 1100:
@@ -218,6 +227,12 @@ class ConsolePanelHeader(QWidget):
         from main.qt.signals import signals
         if hasattr(signals, "clear_serial_on_action_changed"):
             signals.clear_serial_on_action_changed.emit(is_checked)
+
+    def _on_serial_on_success_changed(self, state: int) -> None:
+        is_checked = self.cb_serial_on_success.isChecked()
+        from main.qt.preferences import save_display_preference, restore_checkbox
+        if not save_display_preference("serial_on_success", is_checked, "Serial on Success"):
+            restore_checkbox(self.cb_serial_on_success, not is_checked)
 
     def _on_autoscroll_changed(self, state: int) -> None:
         enabled = bool(state)

@@ -44,6 +44,7 @@ _INSTANCE_PREFERENCE_DEFAULTS = {
     "clear_console_on_action": True,
     "clear_serial_on_action": False,
     "build_autoscroll": True,
+    "serial_on_success": True,
     "serial_autoscroll": True,
     "serial_ansi_clear": True,
     "serial_line_wrap": True,

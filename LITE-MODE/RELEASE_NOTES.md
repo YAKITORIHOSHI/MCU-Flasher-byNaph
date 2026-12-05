@@ -25,6 +25,8 @@ uses the same build tools, boards and libraries. To open and use it, see the
   preparation, Lite reads the latest saved source bytes. Upload reuses firmware
   when the saved build for that board still verifies against those bytes.
 - **Monitors.** Separate Build and Serial monitors with Follow, Copy and Clear.
+  With Serial on success checked, a successful upload or firmware flash opens the
+  Serial monitor; a failed build stays on the Build monitor.
   Connecting never resets the board. The Serial monitor holds its baud rate; the
   Connection panel holds the port, upload speed and send controls. The baud menu
   is the Arduino IDE's (300 to 2000000) plus 1500000. ESP boards upload at

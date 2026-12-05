@@ -473,6 +473,16 @@ class ControlChecks(unittest.TestCase):
             dialog._save_and_apply()
             self.assertFalse(dialog.interface_restart_requested)
 
+    def test_restart_now_after_a_new_interface_size_restarts_the_window(self):
+        window = self.own(QMainWindow())
+        window.restart_to_apply_interface_size = Mock()
+        controls = ControlsBar(self.backend, window)
+        window.setCentralWidget(controls)
+        # Answer the question with its default button, "Restart now".
+        with patch.object(QMessageBox, "exec", lambda box: box.defaultButton().click()):
+            controls._offer_interface_restart()
+        window.restart_to_apply_interface_size.assert_called_once_with()
+
     def test_settings_history_failure_keeps_saved_preferences_and_reports_warning(self):
         dialog = self.settings()
         notice = Mock()

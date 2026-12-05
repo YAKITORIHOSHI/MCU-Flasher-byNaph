@@ -442,7 +442,7 @@ class FallbackChecks(unittest.TestCase):
         self.assertEqual(command[command.index("--libraries") + 1], str(libraries))
         self.assertTrue(any("PlatformIO does not support" in str(call) for call in api.emit.call_args_list))
         api._compile_worker.assert_not_called()
-        api._release_requested_operation.assert_called_once()
+        api._release_requested_operation.assert_called_once_with(op="compile", success=True)
 
     def test_transient_staging_changes_cannot_certify_different_source_bytes(self):
         api = self.api()
@@ -451,7 +451,7 @@ class FallbackChecks(unittest.TestCase):
         api._stage_root_source_file = wrong_stage
         self.assertFalse(arduino_backend.run_arduino_operation(api))
         self.assertEqual(self.operations, [])
-        api._release_requested_operation.assert_called_once()
+        api._release_requested_operation.assert_called_once_with(op="compile", success=False)
 
     def test_source_change_then_reversion_during_staging_never_compiles_other_bytes(self):
         api = self.api()
@@ -496,6 +496,8 @@ class FallbackChecks(unittest.TestCase):
         self.assertIn("--input-dir", self.operations[0][0])
         api._stop_serial_monitor.assert_called_once()
         api._start_serial_monitor.assert_called_once()
+        # The window switches to the Serial Monitor only on this reported success.
+        api._release_requested_operation.assert_called_with(op="upload", success=True)
 
     def test_cached_status_does_not_create_unbuilt_workspace(self):
         api = self.api()
@@ -594,6 +596,7 @@ class FallbackChecks(unittest.TestCase):
         self.assertEqual(sum(upload for _, upload in self.operations), 1)
         self.assertTrue(any("firmware may be incomplete" in str(call) for call in api.emit.call_args_list))
         api._compile_worker.assert_not_called()
+        api._release_requested_operation.assert_called_once_with(op="upload", success=False)
 
     def test_source_or_port_change_during_compile_never_uploads(self):
         api = self.api()

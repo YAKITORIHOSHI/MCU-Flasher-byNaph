@@ -34,6 +34,8 @@ see the [README](README.md).
   copy and send. Firmware can color its output with the full 16-color ANSI
   palette, text and backgrounds, normal and bright. After an upload the boot log
   appears from its first line, and runs of unreadable bytes are summarized.
+  With **Serial on Success** checked in the Build Console, a successful upload
+  switches to the Serial Monitor; a failed build stays on the Build Console.
   Public web links open in the default browser. MCU links open HTML Preview
   when the current sketch contains HTML.
 - **Editor.** An offline Monaco editor with source tabs, bracket pairing,
