@@ -9406,6 +9406,8 @@ def _startup_required_paths() -> list[Path]:
         "src/editor/editor_pairing.js", "src/editor/editor_saves.js", "src/editor/source_navigation.js",
         "src/modules/source_navigation.py", "src/modules/sample_symbols.py",
         "src/editor/terminal.html", "src/assets/xterm/xterm.js", "src/assets/xterm/xterm.css",
+        "src/assets/xterm/xterm-addon-fit.js", "src/assets/xterm/xterm-addon-webgl.js",
+        "src/assets/xterm/xterm-addon-unicode11.js", "src/editor/terminal_links.js",
     ))
     if site is not None:
         paths.extend(site / name for name in _STARTUP_REQUIRED_PACKAGE_DIRS)

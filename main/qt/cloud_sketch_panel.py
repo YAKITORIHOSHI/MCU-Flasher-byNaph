@@ -224,6 +224,70 @@ class _CloudSketchActionDialog(GlassDialog):
         self.accept() if choice else self.reject()
 
 
+class _CloudPasswordDialog(GlassDialog):
+    """Change the signed-in account's password: the current one, then the new one twice."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Change password")
+        card = GlassCard(self, radius=10)
+        card.set_palette(parent._palette)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.addWidget(card)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(14, 12, 14, 12)
+        self._body_scroll, body, content = _prompt_body(card, layout)
+        note = QLabel("Enter your current password, then the new one twice. It needs at least six characters.", body)
+        note.setWordWrap(True)
+        note.setMinimumWidth(0)
+        note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        content.addWidget(note)
+        self.fields = []
+        for placeholder, name in (("Current password", "Current cloud account password"),
+                                  ("New password", "New cloud account password"),
+                                  ("New password again", "Confirm new cloud account password")):
+            field = QLineEdit(body)
+            field.setEchoMode(QLineEdit.EchoMode.Password)
+            field.setPlaceholderText(placeholder)
+            field.setAccessibleName(name)
+            field.setMinimumWidth(0)
+            content.addWidget(field)
+            self.fields.append(field)
+        self.current, self.new, self.confirm = self.fields
+        self.problem = QLabel(body)
+        self.problem.setObjectName("cloud-secondary")
+        self.problem.setWordWrap(True)
+        content.addWidget(self.problem)
+        content.addStretch(1)
+        actions = QHBoxLayout()
+        cancel = QPushButton("Cancel", card)
+        cancel.clicked.connect(self.reject)
+        self.confirm_button = QPushButton("Change password", card)
+        self.confirm_button.setProperty("cloudPrimary", True)
+        self.confirm_button.setDefault(True)
+        self.confirm_button.clicked.connect(self.accept)
+        actions.addWidget(cancel)
+        actions.addWidget(self.confirm_button)
+        layout.addLayout(actions)
+        for field in self.fields:
+            field.textChanged.connect(self._check)
+        self._check()
+        self.setStyleSheet(parent.styleSheet())
+        _fit_prompt_fields(self.fields)
+        from main.qt.responsive import fit_dialog, ScreenWatcher
+        fit_dialog(self, (440, 300), (320, 260))
+        self._screen_watcher = ScreenWatcher(self, lambda _screen: _fit_prompt_fields(self.fields))
+        self.current.setFocus()
+
+    def _check(self):
+        new, confirm = self.new.text(), self.confirm.text()
+        problem = ("" if not new else "Use at least six characters." if len(new) < 6 else
+                   "The new passwords do not match." if confirm and confirm != new else "")
+        self.problem.setText(problem)
+        self.confirm_button.setEnabled(bool(self.current.text()) and len(new) >= 6 and confirm == new)
+
+
 class _CloudLocalReplaceDialog(GlassDialog):
     """Explain exactly which local sources an explicitly approved pull replaces."""
 
@@ -437,6 +501,13 @@ class CloudSketchPanel(QWidget):
         form.addRow("Email", self._email)
         form.addRow("Password", self._password)
         login.addLayout(form)
+        forgot_row = QHBoxLayout()
+        forgot_row.setContentsMargins(0, 0, 0, 0)
+        forgot_row.addStretch(1)
+        self._forgot_btn = self._button("Forgot password?", self._forgot_password, self._login_fields)
+        self._forgot_btn.setToolTip("Email a link that sets a new password for the address above")
+        forgot_row.addWidget(self._forgot_btn)
+        login.addLayout(forgot_row)
         self._save_login = QCheckBox("Save credentials", self._account_card)
         self._save_login.setToolTip("Store your login encrypted in your operating system's credential vault")
         self._remember = QCheckBox("Remember me", self._account_card)
@@ -518,6 +589,7 @@ class CloudSketchPanel(QWidget):
         self._sign_out_action = self._account_menu.addAction("Sign out", self._sign_out)
         self._forget_action = self._account_menu.addAction("Sign out and forget saved login", self._forget_login)
         self._account_menu.addSeparator()
+        self._change_password_action = self._account_menu.addAction("Change password…", self._change_password)
         self._delete_account_action = self._account_menu.addAction("Delete account…", self._delete_account)
         self._account_button.setMenu(self._account_menu)
         account_actions.addWidget(self._account_button)
@@ -884,6 +956,11 @@ class CloudSketchPanel(QWidget):
             self._register_password.clear()
             self._register_confirm.clear()
             self._status.setText("Signed in. Cloud sketches are ready.")
+        elif kind == "reset_password":
+            self._status.setText("If an account uses this address, a password reset email is on its way. "
+                                 "Follow its link, then sign in with the new password.")
+        elif kind == "change_password":
+            self._status.setText("Password changed. Use the new password the next time you sign in.")
         elif kind in {"sign_out", "forget", "delete"}:
             self._password.clear()
             self._history_box.hide()
@@ -1141,6 +1218,7 @@ class CloudSketchPanel(QWidget):
             field.setEnabled(idle)
         self._sign_in_btn.setEnabled(idle and self._state.get("configured", False))
         self._create_btn.setEnabled(self._sign_in_btn.isEnabled())
+        self._forgot_btn.setEnabled(self._sign_in_btn.isEnabled())
         self._register_btn.setEnabled(idle and self._state.get("configured", False))
         self._back_to_sign_in.setEnabled(idle)
         self._open_btn.setEnabled(idle and authenticated and bool(self._selected_sketch()) and not self._backend_busy())
@@ -1183,6 +1261,7 @@ class CloudSketchPanel(QWidget):
         self._forget_action.setVisible(secure and self._saved_login_exists)
         self._forget_action.setEnabled(idle and authenticated and secure)
         self._delete_account_action.setEnabled(idle and authenticated)
+        self._change_password_action.setEnabled(idle and authenticated)
         self._refresh_btn.setText("Retry reload" if self._reload_pending else "Refresh")
         if self._reload_pending:
             self._refresh_btn.setEnabled(not self._reload_running)
@@ -1237,6 +1316,30 @@ class CloudSketchPanel(QWidget):
 
     def _forget_login(self):
         self._request("forget", "Removing saved login…", lambda: self._service.sign_out(forget_saved=True), include_saved=True)
+
+    def _forgot_password(self):
+        email = self._email.text().strip()
+        if not email:
+            self._status.setText("Enter your email address, then choose Forgot password.")
+            self._email.setFocus()
+            return
+        self._request("reset_password", "Sending a password reset email…",
+                      lambda: self._service.send_password_reset(email))
+
+    def _change_password(self):
+        if not self._state.get("authenticated"):
+            self._status.setText("Sign in before changing your password.")
+            return
+        dialog = _CloudPasswordDialog(self)
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            current, new = dialog.current.text(), dialog.new.text()
+        finally:
+            dialog.deleteLater()
+        if accepted and not self._closed:
+            self._request("change_password", "Changing your password…",
+                          lambda: self._service.change_password(current, new), include_saved=True,
+                          redactions=(current, new))
 
     def _delete_account(self):
         if not self._state.get("authenticated"):

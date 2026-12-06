@@ -1,31 +1,69 @@
 ---
 name: sketch-workflow
-description: "Root-sketch workflow in MCU Flasher: live board and port state, which files to edit, where compile and upload results are, and what never to touch. Use for any firmware or hardware task in this sketch."
+description: "Edit a root MCU Flasher sketch and use its live target, build logs and AI Changes history; start here for any firmware task or a failed Compile or Upload."
 ---
 
 # Sketch workflow in MCU Flasher
 
-MCU Flasher compiles, uploads and monitors this sketch. You edit its source files; the user presses Compile or Upload. Do not run compilers, PlatformIO or upload tools yourself.
+Open the current project's `AGENTS.md` and work from its sketch root. Preserve unrelated source and existing
+user instructions. MCU Flasher handles Compile, Upload and Reset when the user invokes those actions.
 
-## 1. Live hardware state
-Board, port and speeds change while the app runs. Read `.mcu_flasher_build_cache/project_state.json` (read-only) and its `hardware` object. If `hardware.mcu_connected` is false or `hardware.port` is null, say no microcontroller is connected. If `hardware.board_selected` is false or `hardware.board_name` is null, say no board is selected. Report only values present there; never infer a board or port from `platformio.ini`, package folders or older generated text.
+## Source files and verification
 
-## 2. Edit only the sketch's root files
-- `*.ino`: the main Arduino sketch, and other tabs of it
-- `*.h`, `*.hpp`: headers
-- `*.cpp`, `*.c`: C/C++ sources
-- `NOTE.txt` and other root text notes the user asks for
+These skills are shared by multiple projects. Read the current sketch's root `AGENTS.md` and
+`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Arduino C++ or MicroPython section below.
+If the language is unclear, use the opened root entry point or ask. The language is independent of the board.
 
-Never read parent or sibling folders, and never create nested source folders unless the user asks.
+### Arduino C++
 
-## 3. Compile and upload results
-The Build Console shows every compiler error and warning with its file and line, and the upload log. When the user reports a failed build, ask for those lines or read the recent results in `.mcu_flasher_build_cache/dbs_notif.json` (read-only): compiler errors, missing libraries, upload status and device connect or disconnect events. Fix the reported file and line in the root sources; the app checks syntax only by compiling.
+- The main sketch is `<folder name>.ino` with one top-level `setup()` and one `loop()`. In a temporary
+  Ghost Sketch, keep the existing `.ino` entry point. MCU Flasher aligns its name with the folder on Save.
+- Edit related root `.ino`, `.cpp`, `.c`, `.h` and `.hpp` files when needed. Preserve the main entry point
+  and keep Arduino libraries compatible with the selected board and framework.
 
-## 4. Never touch
-`.mcu_flasher_build_cache/`, `.pio/`, `.vscode/`, `.clangd/`, `.opencode/`, `.claude/` and `.agents/` hold build inputs, caches, backups and these instructions. Never edit, rename or delete anything inside them.
+Select the exact board and framework in **Controls** for **Compile**. **Upload** uses the selected
+target's transport and needs the corresponding connection. Use **Build Console** for file and line diagnostics
+and upload results. Use **Serial Monitor** for behavior after a successful upload.
 
-## 5. AI edit backups
-Every AI edit is backed up in `.mcu_flasher_build_cache/.mcu_ai_edits`, laid out as `M-D-YY/sessionN/editN.txt` with the exact before, after, applied and undo copies. Treat it as read-only and never read `.mcu_flasher_build_cache/.mcu_ai_edits/.state`. When the user asks to recover or compare an earlier AI edit, find the matching file entry and restore only the requested part. The user can also revert an edit or a whole session from the app's AI Changes tab.
+### MicroPython
+
+- `main.py` is the boot entry point. If it launches an imported sketch script, follow the referenced root
+  file for the sketch's behavior and preserve the launcher. An existing `boot.py` runs during startup.
+- Use MicroPython built-ins and board APIs such as `machine`. Put supporting `.py` modules at the root
+  so Upload sends them alongside `main.py`. Choose dependencies that run on the board's MicroPython port.
+  The sketch's `.venv` holds host tools such as `mpy-cross` and `mpremote`. Packages there are host-only.
+
+**Compile** checks the saved root `.py` files with `mpy-cross`. Select a board with a MicroPython-compatible MCU in **Controls**.
+**Upload** copies those Python files over the serial REPL to an exact ESP32-family target already running
+MicroPython, then restarts the interpreter. For runtime exceptions or missing device imports, read the traceback
+in **Serial Monitor**. Install ESP-IDF through Bootstrap before creating or opening a MicroPython sketch. The
+**MicroPython Firmware** actions build or replace the board interpreter for ESP32 Dev Module or
+ESP32-S3-DevKitC-1. Keep firmware flashing separate from uploading a sketch.
+
+## Current hardware and recent results
+
+Use the current MCU Flasher GUI when it is available. Otherwise read `.mcu_flasher_build_cache/project_state.json` once,
+read-only, for the active project. Report saved values as saved state. If the file or a requested value is
+missing, say it is unavailable. If `hardware.board_selected` is false or `hardware.board_name` is null,
+say no board is selected. If `hardware.mcu_connected` is false or `hardware.port` is null, say no MCU is
+connected. Never infer a target from `platformio.ini`, installed packages, a filename or an older reply.
+
+For a reported Compile, Upload or Reset issue, use the latest **Build Console** output or
+`.mcu_flasher_build_cache/dbs_notif.json` (read-only). Check that the log is from the current attempt before changing source.
+Use `.mcu_flasher_build_cache/.mcu_ai_edits/M-D-YY/sessionN/editN.txt` only when asked to recover or compare an AI edit. Read the
+requested copy and leave the backup intact. Never read `.mcu_flasher_build_cache/.mcu_ai_edits/.state`. The user can revert from **AI Changes**.
+
+Keep edits at the sketch root. Use project-relative paths. Leave parent and sibling projects alone.
+Keep `.mcu_flasher_build_cache/`, `.pio/`, `.venv/`, `.venv-previous-*/`, `.vscode/`, `.clangd/`, `.opencode/`,
+`.claude/` and `.agents/` under application or tool ownership. Use only the documented read-only state,
+notifications and recovery files when the task needs them.
+
+## Related skills
+
+- `mcu-sketch-target` before choosing pins, libraries or wiring for the selected board.
+- `sketch-schematic` whenever code adds or changes hardware: give each pin declaration a wiring comment.
+- `html-preview` for a web page the board serves, so **HTML Preview** shows it before upload.
+- `serial-monitor-output` for diagnostic output, baud and colors.
 
 ---
-*Generated automatically by MCU Flash GUI for this sketch's coding assistants; it is rewritten when the sketch opens.*
+*Generated automatically by MCU Flash GUI for MCU Flasher sketch assistants.*

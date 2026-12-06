@@ -368,6 +368,43 @@ class CloudChecks(unittest.TestCase):
         child.sign_out(forget_saved=True)
         self.assertFalse(self.store.values)
 
+    def test_password_reset_mail_never_reveals_whether_an_account_exists(self):
+        self.service.send_password_reset(" user@example.com ")
+        request = self.http.calls[-1]
+        self.assertTrue(urllib.parse.urlsplit(request.full_url).path.endswith("accounts:sendOobCode"))
+        self.assertEqual(json.loads(request.data), {"requestType": "PASSWORD_RESET", "email": "user@example.com"})
+        self.service._transport = lambda request, **_: self.http.fail(request, 400, "EMAIL_NOT_FOUND")
+        self.service.send_password_reset("nobody@example.com")
+        self.service._transport = lambda request, **_: self.http.fail(request, 400, "TOO_MANY_ATTEMPTS_TRY_LATER")
+        with self.assertRaisesRegex(cloud.CloudError, "Try again later"):
+            self.service.send_password_reset("user@example.com")
+        with self.assertRaisesRegex(cloud.CloudError, "Enter your email"):
+            self.service.send_password_reset("  ")
+
+    def test_password_change_rechecks_the_old_one_and_keeps_session_and_saved_login(self):
+        self.login(save_login=True, remember_me=True)
+        with self.assertRaisesRegex(cloud.CloudError, "six characters"):
+            self.service.change_password(" literal password ", "short")
+        transport = self.service._transport
+        self.service._transport = lambda request, **_: self.http.fail(request)
+        with self.assertRaisesRegex(cloud.CloudError, "incorrect"):
+            self.service.change_password("wrong password", "new secret")
+        self.assertTrue(self.service.is_authenticated, "A wrong current password keeps the session")
+        self.assertEqual(self.service.saved_login()["password"], " literal password ")
+        self.service._transport = transport
+        before = len(self.http.calls)
+        self.service.change_password(" literal password ", "new secret")
+        check, update = self.http.calls[before:]
+        self.assertEqual(json.loads(check.data)["password"], " literal password ")
+        self.assertTrue(urllib.parse.urlsplit(update.full_url).path.endswith("accounts:update"))
+        self.assertEqual(json.loads(update.data),
+                         {"idToken": "fixture-id-token", "password": "new secret", "returnSecureToken": True})
+        self.assertTrue(self.service.is_authenticated)
+        self.assertEqual(self.service.saved_login()["password"], "new secret")
+        session = next(value for key, value in self.store.values.items() if key.startswith("session:"))
+        self.assertNotIn("password", session)
+        self.assertEqual(session["refresh_token"], "fixture-refresh-token")
+
     def test_cloud_auth_and_probe_work_independently_of_offline_mode(self):
         original = self.service._transport
         def offline_aware_transport(request, **kwargs):

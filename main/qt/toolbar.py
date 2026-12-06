@@ -438,6 +438,7 @@ class PrimaryToolbar(QToolBar):
         self.btn_save_all.clicked.connect(self._do_save_all)
         ac_layout.addWidget(self.btn_save_all)
         self._autosave_on = None
+        self._saves_hidden = False
         try:
             from main.qt.signals import signals as _save_signals
             # A bound slot: Qt disconnects it when this toolbar is destroyed.
@@ -841,7 +842,7 @@ class PrimaryToolbar(QToolBar):
         """Save and Save All follow the sketch's storage and Auto-Save.
 
         - Ghost Sketch (no folder yet, no Auto-Save): only Save, which chooses its folder.
-        - A sketch on disk with Auto-Save on: neither; edits save themselves.
+        - A sketch on disk with Auto-Save on: neither, and both are hidden; edits save themselves.
         - A sketch on disk with Auto-Save off: both.
         """
         if autosave is None:
@@ -869,6 +870,14 @@ class PrimaryToolbar(QToolBar):
             button.setEnabled(enabled)
             button.setToolTip(tip)
             button.setCursor(Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor)
+        hidden = not ghost and self._autosave_on
+        if hidden != self._saves_hidden:
+            self._saves_hidden = hidden
+            for button in (self.btn_save, self.btn_save_all):
+                button.setVisible(not hidden and not getattr(self, "_is_compact", False))
+            last = getattr(self, "_responsive_signature", None)
+            if last is not None:
+                self.set_responsive_width(last[0])  # Lay the row out again without (or with) them.
 
     def update_sketch_label(self, path: str) -> None:
         self.refresh_save_actions()
@@ -1190,8 +1199,8 @@ class PrimaryToolbar(QToolBar):
                 self.layout().setContentsMargins(*desired_margins)
             width = min(max(1, int(width)), self.width()) if self.isVisible() else max(1, int(width))
             build = (self.btn_compile, self.btn_upload)
-            secondary = (self.btn_stop, self.btn_clean, self.btn_save, self.btn_save_all,
-                         self.btn_reload)
+            saves = () if self._saves_hidden else (self.btn_save, self.btn_save_all)
+            secondary = (self.btn_stop, self.btn_clean, *saves, self.btn_reload)
             named = (*build, self.btn_project, self.btn_cloud)
             # Busy captions come from the operation state machine. A tiny layout
             # may hide them, but restoring width must restore that same caption.
@@ -1244,7 +1253,7 @@ class PrimaryToolbar(QToolBar):
             requirements = tuple(required(*candidate) for candidate in candidates)
             state = next((candidate for candidate, needed in zip(candidates, requirements)
                           if needed <= width), candidates[-1])
-            signature = (width, desired_margins, requirements, state, tuple(labels.values()))
+            signature = (width, desired_margins, requirements, state, tuple(labels.values()), self._saves_hidden)
             if signature == getattr(self, "_responsive_signature", None):
                 return
             self._responsive_signature = signature
@@ -1252,6 +1261,9 @@ class PrimaryToolbar(QToolBar):
             self._is_compact = compact
             for button in secondary:
                 button.setVisible(not compact)
+            if self._saves_hidden:  # Auto-Save saves every edit: Save and Save All have nothing to do.
+                self.btn_save.hide()
+                self.btn_save_all.hide()
             self._action_sep.setVisible(not compact)
             self.btn_actions_dropdown.setVisible(compact)
             if not compact and self._actions_popup is not None:
@@ -1331,22 +1343,23 @@ class PrimaryToolbar(QToolBar):
             Theme.BTN_CLEAR_H,
             enabled=self.btn_clean.isEnabled(),
         )
-        # Save (Green)
-        popup.add_button(
-            "Save",
-            self.btn_save.click,
-            Theme.BTN_COMPILE,
-            Theme.BTN_COMPILE_H,
-            enabled=self.btn_save.isEnabled(),
-        )
-        # Save All (Blue)
-        popup.add_button(
-            "Save All",
-            self.btn_save_all.click,
-            Theme.BTN_UPLOAD,
-            Theme.BTN_UPLOAD_H,
-            enabled=self.btn_save_all.isEnabled(),
-        )
+        if not self._saves_hidden:
+            # Save (Green)
+            popup.add_button(
+                "Save",
+                self.btn_save.click,
+                Theme.BTN_COMPILE,
+                Theme.BTN_COMPILE_H,
+                enabled=self.btn_save.isEnabled(),
+            )
+            # Save All (Blue)
+            popup.add_button(
+                "Save All",
+                self.btn_save_all.click,
+                Theme.BTN_UPLOAD,
+                Theme.BTN_UPLOAD_H,
+                enabled=self.btn_save_all.isEnabled(),
+            )
         # Reload (Dark Gray)
         popup.add_button(
             "Reload",

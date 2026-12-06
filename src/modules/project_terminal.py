@@ -202,9 +202,16 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         let socket = null;
         let fallback = false;
         let currentFontSize = 14;
+        let configuredFontSize = 14;
         let currentTheme = __THEME_XTERM__;
         const root = document.getElementById("terminal-root");
         const emptyState = document.getElementById("empty-state");
+
+        function setFontSize(size) {
+            currentFontSize = Math.max(6, Math.min(48, size));
+            Object.values(terminals).forEach(term => { term.options.fontSize = currentFontSize; });
+            scheduleFit();
+        }
 
         function applyTheme(nextTheme) {
             if (!nextTheme || typeof nextTheme !== "object") return;
@@ -328,6 +335,8 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                     // Clickable links, Ctrl+C/Ctrl+V/Ctrl+Shift+C/V and Shift+Insert.
                     window.mcuEnhanceTerminal(term, {
                         ctrlVPastes: true,
+                        // Ctrl+= / Ctrl+- zoom every shell; Ctrl+0 returns to the app's size.
+                        zoom: step => setFontSize(step ? currentFontSize + step : configuredFontSize),
                         openLink: url => {
                             if (socket && socket.readyState === WebSocket.OPEN) {
                                 socket.send(JSON.stringify({ type: "open_link", url }));
@@ -438,9 +447,8 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                     return;
                 }
                 if (message.type === "font") {
-                    currentFontSize = message.size;
-                    Object.values(terminals).forEach(term => { term.options.fontSize = currentFontSize; });
-                    scheduleFit();
+                    configuredFontSize = message.size;
+                    setFontSize(message.size);
                     return;
                 }
                 if (message.type === "fit") {

@@ -47,6 +47,7 @@ class FakePty(QObject):
     output = Signal(str)
     ended = Signal(str)
     exited = Signal()
+    zoomed = Signal(int)
     instances = []
 
     def __init__(self, cwd, argv, parent=None):

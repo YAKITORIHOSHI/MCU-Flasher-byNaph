@@ -44,6 +44,46 @@ before setup. Early child exit runs real slot cleanup; recovery creates an absen
 slot exclusively and never overwrites an unrelated owner. Verify the real child
 path on real Windows with Python 3.11/3.14 (its workflow is gone), with app_update fixtures locally.
 
+## December 6: terminal zoom, Codex without its daemon, Auto-Save, Cloud passwords, sketch skills
+
+**Terminal zoom.** `terminal_links.js` maps Ctrl+= / Ctrl++ and Ctrl+- to `host.zoom(±1)`, and Ctrl+0 to
+`host.zoom(0)`; none of them reaches the shell. On POSIX, `PtySession.zoom` emits `zoomed` and
+`PosixTerminalPanel._zoom` resizes every session. Ctrl+0 returns to `get_monitor_font_size()`. On Windows, the
+project-terminal page zooms all its shells itself (`setFontSize`); Ctrl+0 returns to the last `font` message.
+Zoom is kept in memory only. Verify with `verify_terminal_scroll.py` and `verify_posix_terminal_state.py`.
+
+**Codex `--no-daemon`.**
+- A sketch on network storage (`is_network_storage`: UNC paths, mapped drives, Linux SMB/NFS/GVfs/SSHFS; not
+  macOS) starts Codex with `--no-daemon`.
+- An unexpected Codex exit relaunches once with it when either Codex never showed its interface, or its output
+  names a background-server failure (`codex_daemon_start_failed`, which knows Codex 0.174's own phrases).
+  This is `OpenCodeSession._ended` on POSIX, and `codex_launch_failed` → `codex-daemon-failed` on Windows.
+- Both headers show the `--no-daemon` capsule (`assistant_loader.no_daemon_badge`) from 440 px.
+- Verify with `verify_assistant_startup.py`.
+
+**Auto-Save hides Save and Save All** on a sketch on disk (`PrimaryToolbar._saves_hidden`). They leave the width
+budget, the responsive signature and the compact Actions popup. A Ghost Sketch keeps Save. Verify with
+`verify_controls.py`.
+
+**Cloud passwords.**
+- "Forgot password?" sits under the sign-in fields. `CloudSketchService.send_password_reset` sends
+  `sendOobCode` PASSWORD_RESET and never tells whether the address has an account.
+- Account › "Change password…" (`_CloudPasswordDialog`) runs `change_password`. It checks the current password
+  with `signInWithPassword`, runs `accounts:update`, keeps the new tokens and updates a saved login for that
+  address. Passwords are redacted from errors.
+- Verify with `verify_cloud_sketch_service.py` and `verify_cloud_sketch_ui.py`.
+
+**Sketch skills** (`main/core/sketch_guidance.py`) are now five: `sketch-workflow`, `mcu-sketch-target`,
+`serial-monitor-output`, `html-preview` and `sketch-schematic`. `html-preview` teaches self-contained pages in
+root string literals that the sandboxed Preview renders, with data through `fetch`. `sketch-schematic` teaches
+the `<start-%TYPE%MODE%…%-end>` pin comments the Schematic reads. Their examples are checked against
+`extract_pages` and `analyze_project_gpio` (`verify_ai_agents.py`). Refresh the tracked `.agents/skills` copies
+from `sketch_skills(micropython=None)` after any change.
+
+**Bootstrap and the terminal engine.** `offline_bootstrap.ASSETS`, `_startup_required_paths` and
+`ASSISTANT_ASSETS` list `xterm-addon-webgl.js`, `xterm-addon-unicode11.js` and `terminal_links.js`. Without them a
+damaged copy would silently lose WebGL rendering, Unicode 11 widths, keys and links.
+
 ## November 26: unplugging, boards, assistants, reverts and quiet Windows setup
 
 **Serial ports.** `main/core/port_inventory.py` compares cheap hotplug evidence and the

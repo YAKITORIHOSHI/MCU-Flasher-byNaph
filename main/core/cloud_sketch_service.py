@@ -749,6 +749,41 @@ class CloudSketchService:
                 raise CloudError("Account deleted. The OS keyring could not forget saved credentials; "
                                  "remove MCU Flasher cloud entries from the keyring.") from None
 
+    def send_password_reset(self, email: str) -> None:
+        """Email a password-reset link; the answer never tells whether an account uses the address."""
+        with self._lock:
+            clean_email = (email or "").strip()
+            if not clean_email:
+                raise CloudError("Enter your email address.")
+            try:
+                self._auth_request("sendOobCode", {"requestType": "PASSWORD_RESET", "email": clean_email})
+            except CloudError as error:
+                if str(error) != "The email or password is incorrect.":  # EMAIL_NOT_FOUND stays private
+                    raise
+
+    def change_password(self, current: str, new: str) -> None:
+        """Confirm the current password, set the new one and keep this sign-in (and a saved login) working."""
+        with self._lock:
+            if not self.is_authenticated or not current:
+                raise CloudError("Enter your current password.")
+            if not isinstance(new, str) or len(new) < 6:
+                raise CloudError("Use a new password with at least six characters.")
+            uid, email = self._uid, self._email
+            value = self._auth_request("signInWithPassword", {"email": email, "password": current, "returnSecureToken": True})
+            self._session(value, expected_uid=uid)
+            # The change revokes older refresh tokens; the answer carries this session's new ones.
+            value = self._auth_request("update", {"idToken": self._id_token, "password": new, "returnSecureToken": True})
+            self._session(value, expected_uid=uid)
+            try:
+                scope = self._session_scope or self._scope()
+                saved = self._store.get("login:" + scope) or {}
+                if str(saved.get("email", "")).casefold() == email.casefold():
+                    self._store.set("login:" + scope, {"email": saved["email"], "password": new})
+                self._persist_session()
+            except SecureStorageError:
+                raise CloudError("Password changed. The OS keyring could not update your saved login; "
+                                 "sign in with the new password.") from None
+
     def _meta(self, sketch_id: str) -> dict:
         value, _ = self._database("GET", "cloud_sketches/" + _safe_id(sketch_id) + "/meta")
         if not isinstance(value, dict) or value.get("id") != sketch_id or value.get("owner_uid") != self._uid:

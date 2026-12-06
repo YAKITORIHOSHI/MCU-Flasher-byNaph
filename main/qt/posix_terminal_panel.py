@@ -81,6 +81,7 @@ class PtySession(TerminalInteractionBridge):
     ended = Signal(str)
     # The shell (or its program) ended after a successful start.
     exited = Signal()
+    zoomed = Signal(int)
 
     def __init__(self, cwd, argv, parent=None):
         super().__init__(parent)
@@ -280,6 +281,10 @@ class PtySession(TerminalInteractionBridge):
                 self._finish("Terminal session ended.")
 
     @Slot(int)
+    def zoom(self, step):
+        self.zoomed.emit(step)
+
+    @Slot(int)
     def consumed(self, chars):
         self._pending_chars = max(0, self._pending_chars - max(0, chars))
         self._sync_notifiers()
@@ -447,6 +452,7 @@ class PosixTerminalPanel(QWidget):
         session.ended.connect(lambda data: view.page().runJavaScript(f"window.sessionEnded?.({json.dumps(data)})"))
         # `exit`, Ctrl+D or a finished program closes its own tab.
         session.exited.connect(lambda: QTimer.singleShot(0, self, lambda: self._session_exited(view)))
+        session.zoomed.connect(self._zoom)
         view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         view.customContextMenuRequested.connect(lambda pos: self._terminal_menu(view, pos))
         view.loadFinished.connect(lambda ok: self._loaded(view, ok))
@@ -574,6 +580,11 @@ class PosixTerminalPanel(QWidget):
         self._font_size = max(6, min(48, int(size)))
         for view in self._sessions:
             self._configure(view)
+
+    def _zoom(self, step):
+        # Ctrl+= / Ctrl+- in any session zooms them all; Ctrl+0 returns to the app's size.
+        from main.core.config import get_monitor_font_size
+        self.set_font_size(self._font_size + step if step else get_monitor_font_size())
 
     def apply_theme(self, mode):
         self._theme = mode

@@ -75,6 +75,7 @@
             copyText: text => bridge.copyText(text),
             setPrimary: text => bridge.setPrimarySelection(text),
             pastePrimary: () => bridge.primarySelection(text => { if (text) term.paste(text); }),
+            zoom: step => bridge.zoom(step),
           });
         }
         term.onData(data => bridge.write(data));

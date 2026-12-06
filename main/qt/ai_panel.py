@@ -37,7 +37,8 @@ from main.core.theme import Theme, get_palette
 from main.platforms.session_retirement import pending_retirements, start_session_worker
 from main.qt.agent_chooser import AgentChooser
 from main.qt.agent_picker import AgentPicker
-from main.qt.assistant_loader import (AssistantLoader, restart_controls, set_restart_visible, style_restart_controls,
+from main.qt.assistant_loader import (AssistantLoader, no_daemon_badge, style_no_daemon_badge,
+                                      restart_controls, set_restart_visible, style_restart_controls,
                                       switch_control)
 
 _this_file = Path(__file__).resolve()
@@ -118,6 +119,8 @@ class AIPanel(QWidget):
         lbl = QLabel("AI ASSISTANT", icon_name="ai")
         self._title_lbl = lbl
         hl.addWidget(lbl)
+        self._no_daemon_badge = no_daemon_badge(header)
+        hl.addWidget(self._no_daemon_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._status_badge = QLabel("Ready", icon_name="info")
         hl.addWidget(self._status_badge)
@@ -180,6 +183,7 @@ class AIPanel(QWidget):
         self._loader_card.apply_theme(mode)
         self._chooser.apply_theme(mode)
         style_restart_controls(self._restart_divider, self._btn_restart, mode, self._btn_switch)
+        style_no_daemon_badge(self._no_daemon_badge, mode)
         self._set_badge(*self._badge)
 
     def _set_badge(self, icon_name: str, text: str, ink: str) -> None:
@@ -196,6 +200,7 @@ class AIPanel(QWidget):
         if hasattr(self, "_btn_restart"):
             set_restart_visible(self._restart_divider, self._btn_restart, bool(self._is_active), self.width(),
                                 self._btn_switch)
+            self._no_daemon_badge.setVisible(bool(self._is_active and self._codex_no_daemon) and self.width() >= 440)
 
     def _restart_session(self) -> None:
         """Start a fresh session in the current project; nothing typed earlier is replayed."""
@@ -227,9 +232,10 @@ class AIPanel(QWidget):
         if hasattr(self, "_title_lbl") and self._title_lbl:
             name = self._agent.name.upper() if self._is_active else ""
             self._title_lbl.set_icon("ai")
-            if width >= 400:
+            room = width - (0 if self._no_daemon_badge.isHidden() else self._no_daemon_badge.sizeHint().width() + 8)
+            if room >= 400:
                 self._title_lbl.setText(f"{name} AI ASSISTANT".strip())
-            elif width >= 290:
+            elif room >= 290:
                 self._title_lbl.setText(f"{self._agent.name} AI" if name else "AI Assistant")
             else:
                 self._title_lbl.setText("AI")
@@ -338,7 +344,9 @@ class AIPanel(QWidget):
 
         target_dir = str(Path(project_dir or self._get_sketch_dir()).resolve())
         self._session_project = target_dir
-        self._codex_no_daemon = self._agent.id == "codex" and codex_no_daemon
+        # A sketch on network storage starts Codex without its shared background server.
+        from main.core.file_utils import is_network_storage
+        self._codex_no_daemon = self._agent.id == "codex" and (codex_no_daemon or is_network_storage(target_dir))
 
         self._sync_project_hardware_state(target_dir)
 
@@ -372,7 +380,7 @@ class AIPanel(QWidget):
             self.set_responsive_width(self.width())
             self._update_restart()
             self._poll_attempts = 0
-            message = "Retrying Codex without its daemon…" if self._codex_no_daemon else "Starting a session…"
+            message = "Retrying Codex with --no-daemon…" if codex_no_daemon else "Starting a session…"
             self._loader_card.show_progress(message, 1)
             self._embed_poll_timer.start()
         except Exception as e:

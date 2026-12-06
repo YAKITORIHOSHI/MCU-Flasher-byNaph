@@ -199,6 +199,13 @@
         event.preventDefault();
         return false;
       }
+      // Ctrl+= (or +) and Ctrl+- zoom the text where the host can, Ctrl+0 resets it.
+      const zoom = key === "=" || key === "+" ? 1 : key === "-" || key === "_" ? -1 : key === "0" ? 0 : null;
+      if (ctrl && !event.altKey && zoom !== null && typeof host.zoom === "function") {
+        host.zoom(zoom);
+        event.preventDefault();
+        return false;
+      }
       return true;
     });
 

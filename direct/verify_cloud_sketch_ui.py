@@ -107,6 +107,12 @@ class FakeService:
         if kwargs.get("forget_saved"):
             self.saved = {}
 
+    def send_password_reset(self, email):
+        self.record("reset", email)
+
+    def change_password(self, current, new):
+        self.record("change_password", current, new)
+
     def delete_account(self, password):
         self.record("delete", password)
         self.authenticated = False
@@ -859,6 +865,52 @@ class CloudUIChecks(unittest.TestCase):
         self.assertEqual(next(row for row in self.service.calls if row[0] == "delete")[1], (" fixture password ",))
         self.assertFalse(panel._state["authenticated"])
         self.assertEqual(panel._sketches.count(), 0)
+
+    def test_forgot_password_mails_the_typed_address_only(self):
+        self.service.authenticated = False
+        panel = self.panel()
+        self.assertTrue(panel._forgot_btn.isVisible())
+        self.assertTrue(panel._forgot_btn.isEnabled())
+        before = len(self.service.calls)
+        panel._email.clear()
+        panel._forgot_password()
+        self.assertEqual(len(self.service.calls), before, "Without an address nothing is sent")
+        self.assertIn("Enter your email address", panel._status.text())
+        panel._email.setText(" fixture@example.invalid ")
+        panel._forgot_password()
+        self.wait(lambda: not panel._busy)
+        self.assertEqual(next(row for row in self.service.calls if row[0] == "reset")[1], ("fixture@example.invalid",))
+        self.assertIn("password reset email", panel._status.text())
+        panel._show_create_account()
+        self.assertFalse(panel._forgot_btn.isVisible(), "Forgot password belongs to the sign-in screen")
+
+    def test_change_password_asks_current_and_matching_new_passwords(self):
+        import main.qt.cloud_sketch_panel as module
+        panel = self.panel()
+        self.assertTrue(panel._change_password_action.isEnabled())
+        answers = []
+
+        def answer(dialog):
+            dialog.current.setText(" old secret ")
+            dialog.new.setText("new secret")
+            dialog.confirm.setText("new secrex")
+            answers.append((dialog.confirm_button.isEnabled(), dialog.problem.text()))
+            dialog.confirm.setText("new secret")
+            answers.append((dialog.confirm_button.isEnabled(), dialog.problem.text()))
+            self.assertEqual(dialog.new.echoMode(), QLineEdit.EchoMode.Password)
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(module._CloudPasswordDialog, "exec", new=answer):
+            panel._change_password()
+        self.wait(lambda: not panel._busy)
+        self.assertEqual(answers, [(False, "The new passwords do not match."), (True, "")])
+        self.assertEqual(next(row for row in self.service.calls if row[0] == "change_password")[1],
+                         (" old secret ", "new secret"))
+        self.assertIn("Password changed", panel._status.text())
+        self.assertTrue(panel._state["authenticated"])
+        with patch.object(module._CloudPasswordDialog, "exec", new=lambda dialog: QDialog.DialogCode.Rejected):
+            panel._change_password()
+        self.assertEqual(sum(row[0] == "change_password" for row in self.service.calls), 1, "Cancel changes nothing")
 
     def test_successful_pull_survives_failed_list_refresh_and_waits_for_reload(self):
         self.service.pull_project("fixture", destination=self.local)

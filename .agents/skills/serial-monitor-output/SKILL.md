@@ -1,46 +1,56 @@
 ---
 name: serial-monitor-output
-description: "How MCU Flasher's Serial Monitor shows a sketch's Serial output: the baud it follows, line endings, clearing, and the ANSI color palette (30-37/90-97 text, 40-47/100-107 backgrounds). Use when writing Serial diagnostics or colored output."
+description: "Write and troubleshoot sketch output in MCU Flasher Serial Monitor, including baud, line endings and ANSI colors."
 ---
 
 # Serial Monitor output
 
-- **Baud**: after an upload the monitor follows the sketch's `Serial.begin(rate)`. Keep one literal rate in a root source (for example `Serial.begin(115200);`). The monitor offers the Arduino IDE's rates and 1500000: 300, 600, 750, 1200, 2400, 4800, 9600, 19200, 31250, 38400, 57600, 74880, 115200, 230400, 250000, 460800, 500000, 921600, 1000000, 1500000 and 2000000; use one of them.
-- **Input**: the Send bar adds the line ending the user picked (none, newline, carriage return or both). Read with `Serial.readStringUntil('\n')` and `trim()` the result.
-- **Timestamps** are added by the monitor when the user turns them on; do not print your own unless asked.
-- **Clearing**: `\033[2J` clears the monitor's view when that option is on.
+## Port, rate and program output
 
-## ANSI colors
-The monitor paints ANSI SGR sequences (`ESC [ codes m`) with a real 16-color palette. Normal and bright colors stay distinct, a black or white background is black or white, and text is kept readable on the user's theme.
+These skills are shared by multiple projects. Read the current sketch's root `AGENTS.md` and
+`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Arduino C++ or MicroPython section below.
+If the language is unclear, use the opened root entry point or ask. The language is independent of the board.
 
-| Codes | Meaning |
-|---|---|
-| 0 | reset everything |
-| 1, 2, 3, 4, 7, 9 | bold, dim, italic, underline, inverse, strikethrough (22-29 undo them) |
-| 30-37 | text: black, red, green, yellow, blue, magenta, cyan, white |
-| 90-97 | bright text in the same order |
-| 40-47, 100-107 | normal and bright backgrounds |
-| 39, 49 | default text, default background |
-| 38;5;n / 48;5;n, 38;2;r;g;b / 48;2;r;g;b | 256-color and truecolor text / background |
+### Arduino C++
 
-Helpers for any `Print` (Serial, Serial1, ...):
+- Use `Serial.begin(rate)` and `Serial.print()` or `Serial.println()` in Arduino C++. After a successful
+  upload, MCU Flasher follows the sketch's detected baud. Keep the rate explicit. The monitor supports
+  300, 600, 750, 1200, 2400, 4800, 9600, 19200, 31250, 38400, 57600, 74880, 115200, 230400, 250000, 460800, 500000, 921600, 1000000, 2000000.
+- On AVR, use `F("message")` for fixed diagnostic text when SRAM is limited.
 
 ```cpp
-constexpr uint8_t C_RST = 0;
-constexpr uint8_t C_RED = 31,  C_GREEN = 32,  C_YELLOW = 33,  C_BLUE = 34;   // +60: bright (91-94)
-constexpr uint8_t BG_BLUE = 44, BG_RED = 41;                                 // +60: bright (101, 104)
-
-inline void ansiSet(Print &out, uint8_t code) { out.print("\033["); out.print(code); out.print('m'); }
 inline void ansiSet(Print &out, uint8_t fg, uint8_t bg) {
   out.print("\033["); out.print(fg); out.print(';'); out.print(bg); out.print('m');
 }
-inline void ansiReset(Print &out) { ansiSet(out, C_RST); }
-
-// ansiSet(Serial, 92); Serial.println(F("OK")); ansiReset(Serial);
-// ansiSet(Serial, 97, 44) -> ESC[97;44m
+// ansiSet(Serial, 97, 44); Serial.print(F("Ready")); Serial.println("\033[0m");
 ```
 
-End every colored line with a reset (`ESC[0m`) so later output, and the next boot log, start plain. On AVR boards wrap literal text in `F()` to keep it out of RAM.
+### MicroPython
+
+- Use `print()` for the board console. MCU Flasher opens the ESP32 MicroPython REPL for sketch upload at
+  115200 baud and sets the monitor to that rate after a successful upload. A `machine.UART` used for a
+  peripheral can have its own rate and pins.
+- A traceback in **Serial Monitor** reports program execution on the board. Check the referenced source file
+  and on-device module availability if a sketch compiled but fails to run.
+
+```python
+print("\x1b[32mReady\x1b[0m")
+```
+
+## Monitor behavior
+
+- Check the current monitor rate in the GUI or read `.mcu_flasher_build_cache/project_state.json` for `hardware.baud_rate`. The Send control
+  adds the selected line ending. Handle that ending in the sketch and keep the main loop responsive.
+- The monitor adds timestamps when enabled. `ESC[2J` clears the display when its ANSI clear option is enabled.
+- Use ANSI SGR for color when requested. End colored output with `ESC[0m` so the next line starts plain.
+
+| SGR codes | Meaning |
+|---|---|
+| 0 | Reset formatting |
+| 30-37, 90-97 | Normal and bright text |
+| 40-47, 100-107 | Normal and bright backgrounds |
+| 39, 49 | Default text or background |
+| 38;5;n / 48;5;n, 38;2;r;g;b / 48;2;r;g;b | 256-color and truecolor text or background |
 
 ---
-*Generated automatically by MCU Flash GUI for this sketch's coding assistants; it is rewritten when the sketch opens.*
+*Generated automatically by MCU Flash GUI for MCU Flasher sketch assistants.*

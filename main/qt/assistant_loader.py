@@ -276,6 +276,26 @@ def restart_controls(parent: QWidget, on_restart) -> tuple[QFrame, QPushButton]:
     return divider, button
 
 
+def no_daemon_badge(parent: QWidget) -> QLabel:
+    """A round capsule in an assistant header: Codex runs without its shared background server."""
+    badge = QLabel("--no-daemon", parent)
+    badge.setObjectName("assistant-no-daemon")
+    badge.setFixedHeight(18)
+    badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    badge.setToolTip("Codex runs with --no-daemon, without its shared background server: the sketch is on "
+                     "network storage, or Codex could not start with the server. Restart tries the server again.")
+    badge.setAccessibleName("Codex runs with --no-daemon")
+    badge.hide()
+    return badge
+
+
+def style_no_daemon_badge(badge: QLabel, mode: str) -> None:
+    from main.core.log_colors import glass_inks
+    ink = glass_inks(mode)["warning"]
+    badge.setStyleSheet(f"QLabel#assistant-no-daemon {{ color: {ink}; border: 1px solid {ink}; border-radius: 9px; "
+                        "background: transparent; padding: 0 8px; font-size: 10px; font-weight: 700; }")
+
+
 def switch_control(parent: QWidget, on_switch) -> QPushButton:
     """Back to the list of assistants; icon-only, beside Restart, hidden until one was started."""
     from main.qt.icons import ActionButton

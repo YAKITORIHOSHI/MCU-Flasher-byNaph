@@ -444,13 +444,15 @@ class TestTier1_R4_HardwareState_AgentSkills(BaseE2ETestCase):
         self.assertIn("project_state.json", content, "Must reference project_state.json")
 
     def test_r4_sketch_workflow_skill_covers_five_step_workflow(self):
-        """sketch-workflow/SKILL.md provides the 5-step firmware workflow and excludes GUI dev guidance."""
+        """sketch-workflow/SKILL.md is the generated firmware workflow and excludes GUI dev guidance."""
         skill_path = ROOT / ".agents" / "skills" / "sketch-workflow" / "SKILL.md"
         self.assertTrue(skill_path.exists(), "Workflow skill must exist")
         content = skill_path.read_text("utf-8")
 
-        self.assertIn("Live hardware state", content, "Must include Step 1 Hardware Query")
-        self.assertIn("Edit only the sketch's root files", content, "Must include Step 2 Root Sketch boundary")
+        self.assertIn("Current hardware and recent results", content, "Must include the hardware query")
+        self.assertIn("Keep edits at the sketch root", content, "Must include the root sketch boundary")
+        for skill in ("sketch-schematic", "html-preview"):
+            self.assertIn(f"`{skill}`", content, "Points to the Schematic and HTML Preview skills")
         self.assertIn("Build Console", content, "Compile results come from the Build Console")
         self.assertNotIn("Monaco", content, "Must not contain out-of-place Monaco editor guidance")
         self.assertNotIn("PageBackdrop", content, "Must not contain glass backdrop GUI guidance")
@@ -783,11 +785,12 @@ class TestTier2_R4_HardwareState_Boundaries(BaseE2ETestCase):
     def test_r4_boundary_skill_templates_in_file_utils_match(self):
         """ensure_hidden_read_first_md() in file_utils contains synchronized skill templates."""
         from main.core import file_utils
+        from main.core.sketch_guidance import SKILL_NAMES
         # Codex installed beside the built-in OpenCode: both folders get the skills.
         with patch.object(file_utils, "_installed_agent_ids", return_value=frozenset({"opencode", "codex"})):
             file_utils.ensure_hidden_read_first_md(self.temp_path)
         for folder in (".opencode", ".agents"):
-            for name in ("mcu-sketch-target", "sketch-workflow", "serial-monitor-output"):
+            for name in SKILL_NAMES:
                 skill = self.temp_path / folder / "skills" / name / "SKILL.md"
                 self.assertTrue(skill.exists(), f"{folder} skill {name} must be generated in sketch dir")
 

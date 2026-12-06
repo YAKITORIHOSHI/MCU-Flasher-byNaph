@@ -710,6 +710,17 @@ class WindowsServerChecks(unittest.TestCase):
         self.assertEqual(json.loads((self.root / "view.json").read_text())["phase"], "codex-daemon-failed")
         self.assertFalse((self.root / "error.txt").exists())
 
+    def test_any_failed_codex_start_publishes_the_retry(self):
+        from main.core.ai_agents import agent
+        self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-codex",
+                                                   agent=agent("codex"), owner=self.root)
+        (self.root / "embedded").write_text("[600, 360]", encoding="utf-8")
+        marker = self.scope["_CODEX_FAILED"]
+        self.pty.read.side_effect = [f"Error: the configuration could not load\r\n{marker}\r\n"]
+        self.run_socket(dict(type="page_ready"), dict(type="client_ready", readiness=True), read_output=True)
+        self.assertEqual(json.loads((self.root / "view.json").read_text())["phase"], "codex-daemon-failed")
+        self.assertFalse((self.root / "error.txt").exists())
+
     def test_codex_retry_uses_no_daemon_and_surfaces_its_failure(self):
         from main.core.ai_agents import agent
         self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-codex",
@@ -888,6 +899,24 @@ class WindowsPanelChecks(unittest.TestCase):
             panel._poll_tool_view(self.root)
             start.assert_called_once_with(str(self.root), check_network=False, codex_no_daemon=True)
         wait_for(lambda: retire.called, "The old Windows assistant was not retired")
+
+    def test_network_sketch_starts_codex_with_no_daemon_and_shows_it(self):
+        panel = self.panel
+        panel._agent = self.module.agent_spec("codex")
+        panel.resize(520, 500)
+        panel.show()
+        self.addCleanup(panel.hide)
+        with patch("main.core.file_utils.is_network_storage", return_value=True), \
+                patch.object(panel, "_launch_command", return_value=["fixture-codex"]), \
+                patch.object(panel, "_sync_project_hardware_state"), \
+                patch.object(self.module.subprocess, "Popen") as popen:
+            panel._start_ai(str(self.root), check_network=False)
+        panel._embed_poll_timer.stop()
+        self.assertEqual(popen.call_args.args[0], ["fixture-codex", "--codex-no-daemon"])
+        self.assertFalse(panel._no_daemon_badge.isHidden(), "The header must say Codex runs with --no-daemon")
+        panel.resize(400, 500)
+        APP.processEvents()
+        self.assertTrue(panel._no_daemon_badge.isHidden(), "A narrow header keeps its title and status")
 
     def test_owned_page_attaches_while_the_badge_stays_loading(self):
         panel = self.panel
@@ -1267,8 +1296,8 @@ if "--daemon-failure" in sys.argv:
     no_daemon = "--no-daemon" in sys.argv
     with open("codex-launches", "a", encoding="utf-8") as log:
         log.write("no-daemon\n" if no_daemon else "normal\n")
-    if not no_daemon:
-        out(DAEMON_ERROR)
+    if not no_daemon and "--lose-server" not in sys.argv:
+        out("Error: the configuration could not load\r\n" if "--plain-failure" in sys.argv else DAEMON_ERROR)
         sys.exit(1)
     if "--fail-again" in sys.argv:
         out("Error: the retry was rejected\r\n")
@@ -1280,6 +1309,10 @@ out(BLANK)
 time.sleep(float(os.environ["FIXTURE_BLANK_SECONDS"]))
 out(BLANK)
 out(INTERFACE)
+if "--lose-server" in sys.argv and "--no-daemon" not in sys.argv:
+    time.sleep(2.5)
+    out("\r\nNot connected to the local background server.\r\n")
+    sys.exit(1)
 while True:
     if not os.read(0, 4096):
         break
@@ -1373,11 +1406,39 @@ while True:
             wait_for(lambda: panel._state == "active", "The live assistant never became Active")
             self.assertIn("Ready for a prompt", self.terminal_screen(panel))
 
+    def launches(self):
+        return (self.project / "codex-launches").read_text().splitlines()
+
     def test_codex_daemon_failure_retries_with_a_fresh_pty(self):
         with self.open_panel("--daemon-failure", agent_id="codex", blank_seconds=.05) as panel:
             wait_for(lambda: panel._state == "active", "Codex never started after its daemon failed")
             self.assertIn("Ask anything", self.terminal_screen(panel))
-            self.assertEqual((self.project / "codex-launches").read_text().splitlines(), ["normal", "no-daemon"])
+            self.assertEqual(self.launches(), ["normal", "no-daemon"])
+            self.assertFalse(panel._no_daemon_badge.isHidden(), "The header must say Codex runs with --no-daemon")
+            self.assertEqual(panel._no_daemon_badge.text(), "--no-daemon")
+            panel.set_responsive_width(400)
+            self.assertTrue(panel._no_daemon_badge.isHidden(), "A narrow header keeps its title and status")
+
+    def test_any_failed_codex_start_retries_with_no_daemon(self):
+        with self.open_panel("--daemon-failure", "--plain-failure", agent_id="codex", blank_seconds=.05) as panel:
+            wait_for(lambda: panel._state == "active", "Codex never started after a failed start")
+            self.assertEqual(self.launches(), ["normal", "no-daemon"])
+
+    def test_codex_that_loses_its_background_server_runs_again_with_no_daemon(self):
+        with self.open_panel("--daemon-failure", "--lose-server", agent_id="codex", blank_seconds=.05) as panel:
+            wait_for(lambda: panel._state == "active", "Codex never started")
+            self.assertEqual(self.launches(), ["normal"])
+            self.assertTrue(panel._no_daemon_badge.isHidden())
+            wait_for(lambda: self.launches() == ["normal", "no-daemon"], "Codex was not relaunched with --no-daemon")
+            wait_for(lambda: panel._state == "active", "Codex never came back with --no-daemon")
+            self.assertFalse(panel._no_daemon_badge.isHidden())
+
+    def test_codex_on_network_storage_starts_with_no_daemon(self):
+        with patch("main.core.file_utils.is_network_storage", return_value=True), \
+                self.open_panel("--daemon-failure", agent_id="codex", blank_seconds=.05) as panel:
+            wait_for(lambda: panel._state == "active", "Codex never started on network storage")
+            self.assertEqual(self.launches(), ["no-daemon"])
+            self.assertFalse(panel._no_daemon_badge.isHidden())
 
     def test_codex_failed_retry_gives_control_back_to_the_user(self):
         with self.open_panel("--daemon-failure", "--fail-again", agent_id="codex") as panel:
@@ -1395,6 +1456,14 @@ class DiagnosticFilterChecks(unittest.TestCase):
         self.assertFalse(codex_daemon_start_failed("Export AWS credentials, then run codex --no-daemon"))
         self.assertFalse(codex_daemon_start_failed("Error: --no-daemon cannot be used with --remote."))
         self.assertFalse(codex_daemon_start_failed("Error: connection refused by API endpoint"))
+        # Codex's own fallback is not a failure; its lost or refused server is.
+        self.assertFalse(codex_daemon_start_failed("Running without the shared background server: "
+                                                   "remote control requires embedded mode."))
+        for message in ("Cannot use the shared background server: path is not native",
+                        "Could not connect to the verified local background server: timed out",
+                        "\x1b[31mNot connected to the local background server.\x1b[0m",
+                        "Cannot use the background server"):
+            self.assertTrue(codex_daemon_start_failed(message), message)
 
     def test_graphics_probe_payload_is_control_data_not_text(self):
         from main.qt.posix_ai_panel import _ANSI_OUTPUT

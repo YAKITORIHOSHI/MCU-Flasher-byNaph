@@ -43,10 +43,12 @@ see the [README](README.md).
   search. Code is checked by compiling: the Build Console shows each error with
   its file and line. Save and Auto-Save support writable SMB/network
   folders whose permissions are managed by the share. With Auto-Save on, edits
-  save themselves; a Ghost Sketch offers only Save, which chooses its folder.
+  save themselves and Save and Save All are hidden; a Ghost Sketch keeps Save,
+  which chooses its folder.
 - **Projects.** Local sketches, new-project templates, temporary Ghost Sketches
   and Cloud sketches with conflict-safe Push and Pull; Recent and Cloud lists tag
-  each sketch Arduino C++ or MicroPython. Each project can open in
+  each sketch Arduino C++ or MicroPython. Cloud sign-in offers Forgot password,
+  and the account menu changes the password. Each project can open in
   its own window. A Ghost Sketch asks to be saved on close only when its text
   changed. Ghost Sketch saves support new and empty network folders,
   preserving the temporary original and refusing occupied destinations.
@@ -86,13 +88,16 @@ see the [README](README.md).
   tool belongs to its own maker, not to MCU Flasher. The Assistant starts the
   selected CLI at the pane's size behind one themed card and reveals its live
   colors and animation on the first interactive frame. It shares the Project
-  Terminal's scrollback, clipboard shortcuts and links. Both run VS Code's
+  Terminal's scrollback, clipboard shortcuts, links and Ctrl+= / Ctrl+- zoom
+  (Ctrl+0 resets). Codex runs with `--no-daemon` for a sketch on a network share,
+  or after a failed start, and shows a `--no-daemon` badge. Both run VS Code's
   terminal engine (xterm.js 6.1, drawn with WebGL where the graphics allow) and
   paint each redraw whole, so animations such as Claude Code's stay smooth. On
   Linux and macOS,
   Hermes and the tools it brings (about 3 GB) stay inside the app's `.ai-agents`
   folder. Each assistant gets Arduino C++ or MicroPython guidance for the sketch's
-  entry point, selected target, build results, and Serial Monitor. Settings sizes
+  entry point, selected target, build results, Serial Monitor, web pages for HTML
+  Preview and the wiring comments Schematic draws. Settings sizes
   the assistant's text. Its file edits are
   highlighted for you to accept or reject, or accepted as they arrive with
   Settings → AI Assistant → Auto Mode; AI Changes gives each assistant session

@@ -6,7 +6,7 @@ from main.core.constants import (
 )
 
 
-SKILL_NAMES = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output")
+SKILL_NAMES = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output", "html-preview", "sketch-schematic")
 SKILL_MARKER = "Generated automatically by MCU Flash GUI"
 _STATE = f"{PROJECT_BUILD_CACHE_DIR}/project_state.json"
 _NOTIFICATIONS = f"{PROJECT_BUILD_CACHE_DIR}/dbs_notif.json"
@@ -81,8 +81,9 @@ The user runs Compile, Upload and Reset in MCU Flasher. Keep assistant work on s
 
 {_PROTECTED}
 
-Use `sketch-workflow` for editing and troubleshooting, `mcu-sketch-target` for board and wiring decisions,
-and `serial-monitor-output` for diagnostic output and monitor input.
+Use `sketch-workflow` for editing and troubleshooting, `mcu-sketch-target` for board and pin decisions,
+`serial-monitor-output` for diagnostic output and monitor input, `html-preview` for web pages the board serves,
+and `sketch-schematic` for the wiring comments that draw the **Schematic**.
 
 """
 
@@ -115,7 +116,14 @@ user instructions. MCU Flasher handles Compile, Upload and Reset when the user i
 
 {_RECOVERY}
 
-{_PROTECTED}"""
+{_PROTECTED}
+
+## Related skills
+
+- `mcu-sketch-target` before choosing pins, libraries or wiring for the selected board.
+- `sketch-schematic` whenever code adds or changes hardware: give each pin declaration a wiring comment.
+- `html-preview` for a web page the board serves, so **HTML Preview** shows it before upload.
+- `serial-monitor-output` for diagnostic output, baud and colors."""
 
     target = f"""# Board, framework and wiring in MCU Flasher
 
@@ -132,7 +140,102 @@ user instructions. MCU Flasher handles Compile, Upload and Reset when the user i
 
 ## Use the selected target
 
-{_language_sections(micropython, _ARDUINO_TARGET, _MICROPYTHON_TARGET)}"""
+{_language_sections(micropython, _ARDUINO_TARGET, _MICROPYTHON_TARGET)}
+
+Record the chosen wiring as wiring comments (`sketch-schematic`), so the **Schematic** tab draws it."""
+
+    html = f"""# Web pages for ESP boards and HTML Preview
+
+MCU Flasher's **HTML Preview** tab has two modes. **Preview** renders HTML found in this sketch's source, offline
+and before any upload. **View** opens the running board's page by its IP address. Use a board with Wi-Fi (ESP32
+family, ESP8266, Arduino UNO R4 WiFi, Raspberry Pi Pico W) and check it with `mcu-sketch-target`.
+
+## Where Preview finds a page
+
+- It reads the sketch's root `.ino`, `.h`, `.hpp`, `.c`, `.cc`, `.cpp`, `.cxx`, `.py` and `.txt` files (up to 64
+  files, 512 KiB each), including unsaved editor text. Subfolders, `.html` files and a `data/` filesystem folder
+  are not read: keep each page in a root source file.
+- A page is a string literal that contains HTML tags. Preview lists it by the variable it is assigned to, with
+  its line. A root `.txt` file that starts with HTML is one page named after the file.
+
+## Make one page that works in Preview and on the board
+
+- Write one self-contained document: `<!doctype html>`, `<meta name="viewport" content="width=device-width,
+  initial-scale=1">`, inline `<style>` and inline `<script>`. Preview loads no external scripts, stylesheets,
+  fonts or images, so CDN links never load. A board in access-point mode has no internet either. Use inline SVG or
+  `data:` images.
+- Preview also blocks `fetch`, XHR, WebSocket, EventSource, form submission, iframes and workers. Draw the
+  complete layout with placeholder values first. Then load live values with `fetch` from relative URLs such as
+  `/api/state`, send actions with `fetch(..., {{method: "POST"}})`, and catch failures, so Preview shows the whole
+  page and the board fills it in.
+- Keep the page small (tens of KiB) and usable on a phone.
+
+{_language_sections(micropython, _ARDUINO_HTML, _MICROPYTHON_HTML)}
+
+## Open the running page
+
+- Never invent Wi-Fi credentials. Use clearly named placeholders the user fills in, such as `WIFI_SSID` and
+  `WIFI_PASSWORD`, and keep them out of the page.
+- Print the page address once Wi-Fi is up (see the example above; in access-point mode it is usually
+  `http://192.168.4.1`). Clicking a private-network address in **Serial Monitor** opens it in **HTML Preview** ›
+  **View**. The user can also type the IP address there.
+- Check the page in **Preview** after each edit. The user then runs **Compile** and **Upload**."""
+
+    schematic = f"""# Schematic from wiring comments
+
+MCU Flasher's **Schematic** tab draws this sketch's circuit for the board selected in **Controls**. It lists every
+GPIO the code uses (`pinMode`, `digitalWrite`, `analogRead`, `ledcAttach`, `attachInterrupt`, `gpio_*` calls and
+pins given to objects such as `Servo`, `DHT`, `Adafruit_NeoPixel`, `OneWire` or `Wire.begin`). Parts and their
+terminals come only from **wiring comments**: when you write or change hardware code, give every pin a part uses
+a wiring comment, and keep it in step with the code.
+
+## Wiring comment format
+
+{_language_sections(micropython, _ARDUINO_WIRING, _MICROPYTHON_WIRING)}
+
+The tag is `<start-%TYPE%MODE%OPTION#value%-end>`, with any number of options:
+
+- `TYPE` names the part (see the list below). Spaces and hyphens become `_`. An unknown type is drawn as a module.
+- `MODE` matches the code: `INPUT`, `INPUT_PULLUP`, `INPUT_PULLDOWN`, `ANALOG` (or `ANALOG_INPUT`), `OUTPUT`,
+  `OUTPUT_OPEN_DRAIN`, `PWM`, or `INOUT` (or `BIDIRECTIONAL`) for data lines.
+- Each option at most once:
+  - `ID#name` joins several pins into one part (default: the pin's name). Give every pin of one module the same ID.
+  - `PIN#label` names the part's terminal on this wire, such as `SDA`, `SCL`, `DATA`, `SS`, `D/C` or `IN1`.
+    Defaults: LED `A`, buzzer `+`, button `NO`, switch `COM`, servo `PWM`, potentiometer `WIPER`, else from the mode.
+  - `GND#label` names its ground terminal, or `GND#NONE` when it has none. Defaults: LED `K`, buzzer `-`,
+    button `COM`, otherwise `GND`. Passive parts have none.
+  - `GROUP#name` overrides the type's group: `MODULE`, `SENSOR`, `CONTROL`, `OUTPUT`, `DISPLAY`, `DRIVER`, `BUS`
+    or `PASSIVE`.
+  - `RESISTOR#ohms` draws a series resistor: `220`, `1k`, `4.7k` or `1M`.
+- The declaration stands alone on its line, and its value is a GPIO number or a pin name such as `A0`. Use that
+  constant in the code, so the drawing and the code agree.
+
+## Part types
+
+- Output: `LED`, `RGB_LED`, `IR_LED`, `LED_STRIP`, `NEOPIXEL`, `BUZZER`, `ACTIVE_BUZZER`, `PASSIVE_BUZZER`, `SPEAKER`
+- Sensor: `DHT11`, `DHT22`, `BMP280`, `BME280`, `AHT20`, `DS18B20`, `MPU6050`, `LDR`, `PIR`, `HC_SR04`,
+  `THERMISTOR`, `HALL`, `SOIL_MOISTURE`, `WATER_LEVEL_SENSOR`, `RAIN_SENSOR`, `SOUND_SENSOR`, `MICROPHONE`, `HX711`,
+  `GPS`, `IR_RECEIVER`, `GAS_SENSOR`, `SENSOR`
+- Control: `BUTTON`, `SWITCH`, `DIP_SWITCH`, `TWO_WAY_SWITCH`, `ROTARY_ENCODER`, `POTENTIOMETER`, `JOYSTICK`, `KEYPAD`
+- Display: `LCD`, `LCD_I2C`, `LCD1602`, `OLED`, `SSD1306`, `TFT`, `ILI9341`, `TM1637`, `7SEGMENT`
+- Driver: `SERVO`, `RELAY`, `RELAY_MODULE`, `MOTOR_DRIVER`, `L298N`, `STEPPER_DRIVER`, `A4988`, `DRV8825`,
+  `TRANSISTOR`, `NPN`, `PNP`, `MOSFET`
+- Module: `MFRC522`, `NFC`, `SD_CARD`, `RTC`, `DS3231`, `NRF24L01`, `LORA`, `PCF8574`, `MCP23017`, `MODULE`
+- Bus: `I2C`, `SPI`, `UART`, `ONEWIRE`, `CAN`, `RS485`
+- Passive: `RESISTOR`, `CAPACITOR`, `DIODE`, `ZENER_DIODE`, `SCHOTTKY_DIODE`, `PHOTODIODE`, `INDUCTOR`, `FUSE`
+
+## Check the drawing and the circuit
+
+- The Schematic lists a malformed comment with its file, line and fix, for example "End the wiring comment with
+  %-end>". Fix those before answering.
+- Documented headers exist for Arduino Uno R3, Uno R4 Minima, Uno R4 WiFi, DOIT ESP32 DEVKIT V1,
+  ESP32-DevKitC V4, ESP32-S3-DevKitC-1, ESP32-C3-DevKitM-1 and ESP32-C6-DevKitC-1. Other boards are drawn as
+  logical GPIO pads, so tell the user to check physical positions on the board's pinout. **Ground sockets**
+  chooses the board GND each part uses, and **Save diagram** writes a PNG to `Pictures/MCU Flasher Snapshots`.
+- Wiring comments carry signal and ground only. In your reply, state each part's supply (3V3 or 5V). Flag LEDs
+  without a series resistor, 5 V signals into 3.3 V GPIO (use a level shifter or divider), and motors, servos or
+  relays powered from a GPIO or the board's regulator (use a driver and a separate supply with a common ground).
+  Also flag missing I2C pull-ups and any pin `mcu-sketch-target` rules out."""
 
     serial = f"""# Serial Monitor output
 
@@ -155,9 +258,11 @@ user instructions. MCU Flasher handles Compile, Upload and Reset when the user i
 | 39, 49 | Default text or background |
 | 38;5;n / 48;5;n, 38;2;r;g;b / 48;2;r;g;b | 256-color and truecolor text or background |"""
     return {
-        "sketch-workflow": _skill("sketch-workflow", "Edit a root MCU Flasher sketch and use its live target, build logs and AI Changes history.", workflow),
-        "mcu-sketch-target": _skill("mcu-sketch-target", "Resolve the selected MCU, framework and serial transport before choosing GPIO, libraries or wiring.", target),
+        "sketch-workflow": _skill("sketch-workflow", "Edit a root MCU Flasher sketch and use its live target, build logs and AI Changes history; start here for any firmware task or a failed Compile or Upload.", workflow),
+        "mcu-sketch-target": _skill("mcu-sketch-target", "Resolve the selected MCU, framework and serial transport before choosing GPIO, libraries or wiring for this sketch.", target),
         "serial-monitor-output": _skill("serial-monitor-output", "Write and troubleshoot sketch output in MCU Flasher Serial Monitor, including baud, line endings and ANSI colors.", serial),
+        "html-preview": _skill("html-preview", "Write an ESP web page (web server, dashboard, Wi-Fi control page) that MCU Flasher's HTML Preview shows before upload and the board serves; open the running page in View.", html),
+        "sketch-schematic": _skill("sketch-schematic", "Add wiring comments to pin declarations so MCU Flasher's Schematic tab draws the circuit; use whenever a sketch adds or changes LEDs, buttons, sensors, displays, motors or other wiring.", schematic),
     }
 
 
@@ -170,6 +275,72 @@ _MICROPYTHON_TARGET = """- For sketch upload, select the exact ESP32-family boar
   board is already running MicroPython and has the on-device modules the sketch imports.
 - Choose device APIs for the chip and MicroPython port. Preserve the REPL and the console UART for upload
   and troubleshooting when adding a peripheral UART."""
+
+_ARDUINO_HTML = """### Arduino C++ page and server
+
+Keep the page in a root header as one raw string literal. The board serves it and **Preview** lists it as
+`INDEX_HTML`:
+
+```cpp
+// web_page.h
+#pragma once
+const char INDEX_HTML[] PROGMEM = R"rawliteral(<!doctype html>
+<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sensor</title>
+<style>body{font-family:system-ui,sans-serif;margin:1rem}.value{font-size:2rem}</style></head>
+<body><h1>Sensor</h1><p>Temperature <span id="temp" class="value">--</span> &deg;C</p>
+<script>
+fetch("/api/state").then(r => r.json()).then(s => { temp.textContent = s.temperature.toFixed(1); })
+  .catch(() => { temp.title = "Live values appear when the board serves this page"; });
+</script></body></html>)rawliteral";
+```
+
+- On ESP32, `#include <WiFi.h>` and `<WebServer.h>`, create `WebServer server(80);`, then
+  `server.on("/", [] { server.send(200, "text/html", INDEX_HTML); });` and a JSON route such as `/api/state`.
+  Call `server.begin()` in `setup()` and `server.handleClient()` in `loop()`, without long `delay()` calls.
+  Keep a web server library the sketch already uses.
+- Print the address: `Serial.print("http://"); Serial.println(WiFi.localIP());`.
+- The closing `)rawliteral"` must not appear inside the page. Prefer `fetch` to ESPAsyncWebServer `%NAME%`
+  templates: Preview shows placeholders as written, and a template needs every literal `%` doubled. Keep templates
+  working if the sketch already uses them."""
+
+_MICROPYTHON_HTML = """### MicroPython page and server
+
+Keep the page in a root `.py` module as one string assigned to a name. Upload sends it with `main.py`, and
+**Preview** lists it as `INDEX_HTML`:
+
+```python
+# web_page.py
+INDEX_HTML = '''<!doctype html>
+<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sensor</title></head>
+<body><h1>Sensor</h1><p>Temperature <span id="temp">--</span> &deg;C</p>
+<script>
+fetch("/api/state").then(r => r.json()).then(s => { temp.textContent = s.temperature; }).catch(() => {});
+</script></body></html>'''
+```
+
+- Serve it with `socket` (or a web framework already on the board), answer `/` with the page and `/api/state`
+  with `json.dumps(...)`, and close each client socket.
+- Print the address after `network.WLAN(network.STA_IF)` connects: `print("http://" + wlan.ifconfig()[0])`."""
+
+_ARDUINO_WIRING = """Put the tag in a `//` comment after a `#define` or `const` pin declaration:
+
+```cpp
+#define LED_PIN 21        // <start-%LED%OUTPUT%RESISTOR#220%-end>
+#define BUTTON_PIN 18     // <start-%BUTTON%INPUT_PULLUP%-end>
+#define DHT_PIN 4         // <start-%DHT22%INOUT%PIN#DATA%-end>
+const int SERVO_PIN = 19; // <start-%SERVO%PWM%-end>
+#define OLED_SDA 16       // <start-%OLED%INOUT%ID#screen%PIN#SDA%-end>
+#define OLED_SCL 17       // <start-%OLED%OUTPUT%ID#screen%PIN#SCL%-end>
+```"""
+
+_MICROPYTHON_WIRING = """Put the tag in a `#` comment after a pin assignment:
+
+```python
+LED_PIN = 21     # <start-%LED%OUTPUT%RESISTOR#220%-end>
+BUTTON_PIN = 18  # <start-%BUTTON%INPUT_PULLUP%-end>
+OLED_SDA = 16    # <start-%OLED%INOUT%ID#screen%PIN#SDA%-end>
+OLED_SCL = 17    # <start-%OLED%OUTPUT%ID#screen%PIN#SCL%-end>
+```"""
 
 _ARDUINO_SERIAL = f"""- Use `Serial.begin(rate)` and `Serial.print()` or `Serial.println()` in Arduino C++. After a successful
   upload, MCU Flasher follows the sketch's detected baud. Keep the rate explicit. The monitor supports

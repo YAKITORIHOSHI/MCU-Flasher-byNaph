@@ -17,7 +17,8 @@ from main.core.ai_agents import (DEFAULT_AGENT, agent as agent_spec, agent_argv,
 from main.core.theme import Theme, get_palette
 from main.qt.agent_chooser import AgentChooser
 from main.qt.agent_picker import AgentPicker
-from main.qt.assistant_loader import (AssistantLoader, restart_controls, set_restart_visible, style_restart_controls,
+from main.qt.assistant_loader import (AssistantLoader, no_daemon_badge, style_no_daemon_badge,
+                                      restart_controls, set_restart_visible, style_restart_controls,
                                       switch_control)
 from main.core.log_colors import glass_inks, glass_terminal_colors
 from main.qt.glass import PageBackdrop, page_surface
@@ -32,7 +33,8 @@ ROOT = Path(__file__).resolve().parents[2]
 ASSISTANT_ASSETS = (
     "src/editor/opencode.html", "src/editor/qwebchannel.js", "src/editor/assistant_readiness.js", "src/editor/glass_page.js",
     "src/editor/terminal_links.js", "src/assets/xterm/xterm.js", "src/assets/xterm/xterm.css",
-    "src/assets/xterm/xterm-addon-fit.js",
+    "src/assets/xterm/xterm-addon-fit.js", "src/assets/xterm/xterm-addon-webgl.js",
+    "src/assets/xterm/xterm-addon-unicode11.js",
 )
 # String sequences come first: a graphics probe's APC payload is control data, not text.
 _ANSI_OUTPUT = re.compile(r"\x1b[P_^X].*?(?:\x1b\\|\x07|\Z)|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|\Z)"
@@ -61,7 +63,10 @@ class OpenCodeSession(TerminalInteractionBridge):
         self._starting = False
         self._start_error = ""
         self._diagnostic_tail = ""
-        self._codex_no_daemon = False
+        # A sketch on network storage starts Codex without its shared background server.
+        from main.core.file_utils import is_network_storage
+        self._network_codex = self.agent.id == "codex" and is_network_storage(cwd)
+        self._codex_no_daemon = self._network_codex
         self._interface_seen = False
         self._output_seen = False
         self._dimensions = (24, 80)
@@ -145,10 +150,11 @@ class OpenCodeSession(TerminalInteractionBridge):
         intentional = self._intentional_exit and time.monotonic() - self._exit_requested_at <= 10.0
         self._intentional_exit = False
         codex_startup = self.agent.id == "codex" and not self._interface_seen
-        if (codex_startup and not intentional and not self._codex_no_daemon
-                and codex_daemon_start_failed(self._diagnostic_tail)):
+        # Codex that never started, or lost its background server, runs again with --no-daemon.
+        if (self.agent.id == "codex" and not intentional and not self._codex_no_daemon
+                and (codex_startup or codex_daemon_start_failed(self._diagnostic_tail))):
             self._codex_no_daemon = True
-            self.status.emit("loading", "Retrying Codex without its daemon…")
+            self.status.emit("loading", "Retrying Codex with --no-daemon…")
             self._restart_timer.start()
             return
         failed_retry = codex_startup and self._codex_no_daemon
@@ -156,7 +162,7 @@ class OpenCodeSession(TerminalInteractionBridge):
             self.status.emit("loading", f"Starting a fresh {self.agent.name} session…")
             self._restart_timer.start()
         else:
-            text = ("Codex could not start without its daemon." if failed_retry else
+            text = ("Codex could not start, even with --no-daemon." if failed_retry else
                     f"{self.agent.name} stopped repeatedly. Check its configuration and retry.")
             if self._diagnostic_tail.strip():
                 text += "\n\n" + self._diagnostic_tail.strip()
@@ -216,7 +222,7 @@ class OpenCodeSession(TerminalInteractionBridge):
     def retry(self):
         if not self._closed and not self._child and not self._restart_timer.isActive():
             self._policy.reset()
-            self._codex_no_daemon = False
+            self._codex_no_daemon = self._network_codex
             return self._spawn()
         return False
 
@@ -286,6 +292,8 @@ class PosixAIPanel(QWidget):
         self._title = QLabel("AI Assistant", self._header)
         self._title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row.addWidget(self._title, 1)
+        self._no_daemon_badge = no_daemon_badge(self._header)
+        row.addWidget(self._no_daemon_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self._status_badge = QLabel("Ready", self._header)
         row.addWidget(self._status_badge)
         # Restart sits beside the status, set apart by a divider.
@@ -533,7 +541,12 @@ class PosixAIPanel(QWidget):
         status = {"idle": "Ready", "choose": "Ready", "loading": "Loading…", "active": "Active", "error": "Unavailable"}[self._state]
         row = self._header.layout()
         margins = row.contentsMargins()
+        no_daemon = (self._state in ("loading", "active") and width >= 440
+                     and bool(self._session and self._session._codex_no_daemon))
+        self._no_daemon_badge.setVisible(no_daemon)
         reserved = margins.left() + margins.right() + row.spacing()
+        if no_daemon:
+            reserved += self._no_daemon_badge.sizeHint().width() + row.spacing()
         status_width = self._status_badge.fontMetrics().horizontalAdvance(status)
         if width < max(340, reserved + status_width + self._title.fontMetrics().horizontalAdvance(title) + 2):
             title = "AI" if choosing else f"{self._agent.name} AI"
@@ -571,6 +584,7 @@ class PosixAIPanel(QWidget):
         ink = inks['success' if self._state == "active" else 'error' if self._state == "error" else 'normal']
         self._status_badge.setStyleSheet(f"color: {ink}; font-size: 10px; font-weight: 600;")
         style_restart_controls(self._restart_divider, self._btn_restart, self._theme, self._btn_switch)
+        style_no_daemon_badge(self._no_daemon_badge, self._theme)
 
     def apply_theme(self, mode):
         self._theme = mode

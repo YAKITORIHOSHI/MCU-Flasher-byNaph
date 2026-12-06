@@ -110,8 +110,8 @@ class UbuntuPtyLifecycleChecks(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(dir=audit)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        for name in ("AGENTS.md", ".opencodeignore", ".opencode/skills/sketch-workflow/SKILL.md",
-                     ".opencode/skills/mcu-sketch-target/SKILL.md", ".opencode/skills/serial-monitor-output/SKILL.md"):
+        from main.core.sketch_guidance import SKILL_NAMES
+        for name in ("AGENTS.md", ".opencodeignore", *(f".opencode/skills/{skill}/SKILL.md" for skill in SKILL_NAMES)):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("Fixture guidance", encoding="utf-8")

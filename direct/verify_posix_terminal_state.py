@@ -39,6 +39,7 @@ class FakeSession(QObject):
     output = Signal(str)
     ended = Signal(str)
     exited = Signal()
+    zoomed = Signal(int)
 
     def __init__(self, cwd, argv, parent=None):
         super().__init__(parent)
@@ -117,6 +118,22 @@ class PosixTerminalStateChecks(unittest.TestCase):
             panel._on_tab_revealed()
             create.assert_not_called()
         self.assert_empty(panel)
+
+    def test_zoom_keys_in_any_session_size_every_session(self):
+        panel = self.panel()
+        panel.add_session()
+        panel.add_session()
+        first, second = (panel._tabs.widget(index) for index in range(2))
+        panel._sessions[first][0].zoomed.emit(1)   # Ctrl+= twice in the first shell.
+        panel._sessions[first][0].zoomed.emit(1)
+        self.assertEqual(panel._font_size, 14)
+        configured = [call.args[0] for call in second.page().runJavaScript.call_args_list
+                      if call.args[0].startswith("window.configureTerminal")]
+        self.assertIn(", 14, ", configured[-1], "The other session follows the zoom")
+        panel._sessions[second][0].zoomed.emit(-1)
+        self.assertEqual(panel._font_size, 13)
+        panel._sessions[second][0].zoomed.emit(0)  # Ctrl+0: the app's terminal size again.
+        self.assertEqual(panel._font_size, 12)
 
     def test_exit_disposes_only_that_session_tab(self):
         panel = self.panel()

@@ -36,6 +36,7 @@ window.auditInput = [];
 window.auditConsumed = 0;
 window.auditLinks = [];
 window.auditCopied = [];
+window.auditZoom = [];
 const RealTerminal = window.Terminal;
 window.Terminal = class extends RealTerminal {
   constructor(options) { super(options); window.auditTerm = this; }
@@ -58,7 +59,8 @@ window.QWebChannel = class {
       openLink: url => { window.auditLinks.push(url); },
       copyText: text => { window.auditCopied.push(text); },
       setPrimarySelection: () => {},
-      primarySelection: done => done('primary fixture')
+      primarySelection: done => done('primary fixture'),
+      zoom: step => { window.auditZoom.push(step); }
     }}});
   }
 };
@@ -278,6 +280,19 @@ class TerminalScrollChecks(unittest.TestCase):
             self.assertNotIn('\x16', self.js('auditInput.join("")'), 'Ctrl+V must paste on Windows')
         else:
             self.assertIn('\x16', self.js('auditInput.join("")'), 'Ctrl+V must stay ^V for vim and nano')
+        # Ctrl+= and Ctrl+- zoom the text, Ctrl+0 resets it, and none of them reaches the shell.
+        self.js('auditInput = []; auditTerm.focus(); true')
+        sizes = []
+        for key in (Qt.Key.Key_Equal, Qt.Key.Key_Minus, Qt.Key.Key_Minus, Qt.Key.Key_0):
+            QTest.keyClick(target, key, Qt.KeyboardModifier.ControlModifier)
+            QTest.qWait(30)
+            sizes.append(self.js('auditTerm.options.fontSize'))
+        if variant == 'windows':
+            self.assertEqual(sizes, [15, 14, 13, 14], 'The page zooms every shell itself')
+        else:
+            self.wait_for(lambda: self.js('auditZoom.length') == 4, 'Zoom keys did not reach the panel')
+            self.assertEqual(json.loads(self.js('JSON.stringify(auditZoom)')), [1, -1, -1, 0])
+        self.assertEqual(self.js('auditInput.join("")'), '', 'Zoom keys must not reach the shell')
 
     def test_ubuntu_links_clicks_and_clipboard_keys(self):
         self.check_links_and_keys('ubuntu')

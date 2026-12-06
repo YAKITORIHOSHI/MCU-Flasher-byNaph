@@ -1075,7 +1075,7 @@ class SessionEnvironmentChecks(unittest.TestCase):
 
 
 class SketchSkillChecks(Fixture):
-    NAMES = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output")
+    NAMES = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output", "html-preview", "sketch-schematic")
 
     def generate(self, sketch, installed):
         from main.core import file_utils
@@ -1162,6 +1162,28 @@ class SketchSkillChecks(Fixture):
         self.generate(sketch, {"opencode", "hermes"})
         self.assertEqual(found, {path.parent.name: path.read_text(encoding="utf-8") for path in hub.glob("*/SKILL.md")})
         self.assertFalse((sketch / ".hermes").exists() or (sketch / ".agents").exists())
+
+    def test_preview_and_schematic_examples_work_with_the_app_readers(self):
+        import re
+        from main.core.sketch_guidance import sketch_skills
+        from main.qt.sketch_tools.source import extract_pages
+        from main.qt.sketch_tools.wiring_model import analyze_project_gpio
+        for micropython, page_file, sketch_file in ((False, "web_page.h", "Sketch.ino"), (True, "web_page.py", "main.py")):
+            with self.subTest(micropython=micropython):
+                skills = sketch_skills(micropython=micropython)
+                page = re.findall(r"```(?:cpp|python)\n(.*?)```", skills["html-preview"], re.DOTALL)[0]
+                pages = extract_pages(page, page_file)
+                self.assertEqual([found.title for found in pages], ["INDEX_HTML"], "Preview lists the page by name")
+                self.assertIn('fetch("/api/state")', pages[0].markup)
+                self.assertNotIn("http", pages[0].markup.replace("http-equiv", ""), "The page loads nothing external")
+                wiring = re.findall(r"```(?:cpp|python)\n(.*?)```", skills["sketch-schematic"], re.DOTALL)[0]
+                analysis = analyze_project_gpio({self.root / sketch_file: wiring})
+                self.assertEqual(analysis.issues, ())
+                parts = {(ref.part.instance, ref.part.terminal) for ref in analysis.references if ref.part}
+                self.assertIn(("screen", "SDA"), parts, "Pins with one ID form one part")
+                self.assertIn(("screen", "SCL"), parts)
+                led = next(ref.part for ref in analysis.references if ref.part and ref.part.kind == "LED")
+                self.assertEqual((led.terminal, led.ground, led.resistance), ("A", "K", 220.0))
 
     def test_the_application_codebase_is_never_given_sketch_skills(self):
         from main.core import file_utils

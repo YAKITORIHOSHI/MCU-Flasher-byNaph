@@ -24,6 +24,9 @@ ASSETS = (
     "src/editor/editor.worker.js", "src/editor/8f3abbcbc983396e1f13.ttf",
     "src/editor/qwebchannel.js", "src/editor/terminal.html",
     "src/assets/xterm/xterm.css", "src/assets/xterm/xterm.js", "src/assets/xterm/xterm-addon-fit.js",
+    # VS Code's terminal engine: WebGL rendering and Unicode 11 widths, plus every page's keys and links.
+    "src/assets/xterm/xterm-addon-webgl.js", "src/assets/xterm/xterm-addon-unicode11.js",
+    "src/editor/terminal_links.js",
 )
 _AVR_ARDUINO_SCRIPT = "builder/frameworks/arduino.py"
 # These reviewed builders choose host packages by core, not MCU. Unknown

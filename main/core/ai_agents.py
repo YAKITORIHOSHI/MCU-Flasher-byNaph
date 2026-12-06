@@ -413,6 +413,14 @@ def codex_daemon_start_failed(output: str) -> bool:
         return False
     if "rerun the same command with --no-daemon" in text and "background server" in text:
         return True
+    # Codex's own words when it cannot reach or use the shared background server.
+    if any(phrase in text for phrase in (
+            "cannot use the shared background server", "cannot use the background server",
+            "could not connect to the verified local background server",
+            "not connected to the local background server", "could not restart the background server",
+            "background server socket is stale or unreachable",
+            "background server socket path could not be resolved")):
+        return True
     return bool(re.search(
         r"\berror:\s+.{0,140}\b(?:daemon|shared (?:background server|app-server|server))\b"
         r".{0,140}\b(?:network (?:filesystem|share)|operation not supported|"

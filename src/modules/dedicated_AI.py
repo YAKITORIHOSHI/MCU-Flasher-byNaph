@@ -829,7 +829,7 @@ class TerminalServer:
         # Thread: PTY -> WebSocket
         ready_marker_written = [False]
         ready_marker_lock = threading.Lock()
-        codex_starting = self.owner is not None and agent_id == "codex"
+        codex_watched = codex_starting = self.owner is not None and agent_id == "codex"
         codex_retry_requested = False
         startup_tail = ""
         spawn_ts = [time.time()]
@@ -931,10 +931,10 @@ class TerminalServer:
                     pass
 
         def codex_launch_failed(data):
-            """Wait for a failed CLI exit as well as the daemon diagnostic."""
+            """Watch Codex's failed exits: one that never started, or lost its background server, retries with --no-daemon."""
             nonlocal startup_tail, codex_retry_requested
             with ready_marker_lock:
-                if not codex_starting:
+                if self.codex_no_daemon and not codex_starting:
                     return False
                 startup_tail = (startup_tail + data)[-8192:]
                 plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", startup_tail).replace("\r", "\n")
@@ -943,9 +943,9 @@ class TerminalServer:
                     return False
                 startup_tail = ""
                 if self.codex_no_daemon:
-                    self.publish_error("Codex could not start without its daemon.\n\n" + diagnostic.strip()[-2000:])
+                    self.publish_error("Codex could not start, even with --no-daemon.\n\n" + diagnostic.strip()[-2000:])
                     return True
-                if codex_daemon_start_failed(diagnostic):
+                if codex_starting or codex_daemon_start_failed(diagnostic):
                     self._write_view_state("codex-daemon-failed")
                     codex_retry_requested = True
                     return True
@@ -973,7 +973,7 @@ class TerminalServer:
                             raise EOFError("The Windows terminal exited.")
                         time.sleep(.025)
                     else:
-                        if codex_starting and codex_launch_failed(data):
+                        if codex_watched and codex_launch_failed(data):
                             return
                         output_seen[0] = True
                         output_chunks[0] += 1

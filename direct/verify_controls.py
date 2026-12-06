@@ -1026,11 +1026,21 @@ class ControlChecks(unittest.TestCase):
                     patch.object(type(self.backend), "is_ghost_sketch", new=ghost, create=True):
                 toolbar.refresh_save_actions(autosave=autosave)
                 self.assertEqual((toolbar.btn_save.isEnabled(), toolbar.btn_save_all.isEnabled()), (save, save_all))
+                # Auto-Save hides both on a sketch on disk; a Ghost Sketch keeps its Save.
+                hidden = autosave and not ghost
+                self.assertEqual((toolbar.btn_save.isHidden(), toolbar.btn_save_all.isHidden()), (hidden, hidden))
+                toolbar._toggle_actions_menu()
+                labels = [button.text() for button in toolbar._actions_popup.findChildren(QPushButton)]
+                toolbar._actions_popup.close()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                self.assertEqual("Save" in labels, not hidden, labels)
+                self.assertEqual("Save All" in labels, not hidden, labels)
         # Settings broadcasts Auto-Save changes; the toolbar follows without a project switch.
         from main.qt.signals import signals
         with patch.object(type(self.backend), "is_ghost_sketch", new=False, create=True):
             signals.autosave_settings_changed.emit(True, 1500)
             self.assertFalse(toolbar.btn_save.isEnabled() or toolbar.btn_save_all.isEnabled())
+            self.assertTrue(toolbar.btn_save.isHidden() and toolbar.btn_save_all.isHidden())
             signals.autosave_settings_changed.emit(False, 1500)
             self.assertTrue(toolbar.btn_save.isEnabled() and toolbar.btn_save_all.isEnabled())
 
