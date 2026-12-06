@@ -89,7 +89,7 @@ fetch("/api/state").then(r => r.json()).then(s => { temp.textContent = s.tempera
   `WIFI_PASSWORD`, and keep them out of the page.
 - Print the page address once Wi-Fi is up (see the example above; in access-point mode it is usually
   `http://192.168.4.1`). Clicking a private-network address in **Serial Monitor** opens it in **HTML Preview** ›
-  **View**. The user can also type the IP address there.
+  **View**. The user can also type the IP address there; selecting a Wi-Fi (OTA) board's port fills it in.
 - Check the page in **Preview** after each edit. The user then runs **Compile** and **Upload**.
 
 ---

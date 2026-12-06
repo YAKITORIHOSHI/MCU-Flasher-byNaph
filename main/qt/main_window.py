@@ -716,11 +716,15 @@ class MCUMainWindow(QMainWindow):
         self._bottom_tabs.addTab(self._ai_changes_panel, "AI Changes")
 
         # Set helpful hover tooltips across all bottom tabs
-        self._bottom_tabs.setTabToolTip(0, "Build Console (Ctrl+R to compile, Ctrl+U to upload)")
+        from main.qt.theme import shortcut_tip
+        self._bottom_tabs.setTabToolTip(0, "<br>".join(("Build Console", shortcut_tip("Compile", "Ctrl+R"),
+                                                        shortcut_tip("Upload", "Ctrl+U"))))
         self._bottom_tabs.setTabToolTip(1, "Serial Monitor & Real-time MCU Communication")
         self._bottom_tabs.setTabToolTip(2, "Compatible Microcontroller Devices")
         self._bottom_tabs.setTabToolTip(3, "Notifications & Event Log")
-        self._bottom_tabs.setTabToolTip(4, "Integrated Bash terminal" if sys.platform != "win32" else "Integrated PowerShell / CMD terminal")
+        self._bottom_tabs.setTabToolTip(4, "<br>".join((
+            "Integrated Bash terminal" if sys.platform != "win32" else "Integrated PowerShell / CMD terminal",
+            shortcut_tip("Zoom in", "Ctrl+="), shortcut_tip("Zoom out", "Ctrl+-"), shortcut_tip("Reset zoom", "Ctrl+0"))))
         self._bottom_tabs.setTabToolTip(5, "AI file changes grouped by prompt, with timestamps and before/after previews")
 
         # Ensure Build Console is always the default active bottom tab on startup
@@ -771,6 +775,8 @@ class MCUMainWindow(QMainWindow):
         from main.qt.signals import signals
         if hasattr(signals, "compat_confirm_requested"):
             signals.compat_confirm_requested.connect(self._on_compat_confirm_requested)
+        if hasattr(signals, "ota_password_requested"):
+            signals.ota_password_requested.connect(self._on_ota_password_requested)
 
     def _show_package_details(self):
         self._bottom_tabs.setCurrentWidget(self._notif_panel)
@@ -792,6 +798,18 @@ class MCUMainWindow(QMainWindow):
         )
         if callable(callback):
             callback(ret == QMessageBox.StandardButton.Yes)
+
+    def _on_ota_password_requested(self, payload: dict) -> None:
+        from PySide6.QtWidgets import QInputDialog, QLineEdit
+        address = payload.get("address", "")
+        name = payload.get("hostname") or address
+        prompt = ("That password was not accepted. " if payload.get("failed") else "") + (
+            f"The board {name} ({address}) asks for its OTA password, the one its sketch sets with "
+            "ArduinoOTA.setPassword(). MCU Flasher keeps it in this computer's credential store.")
+        password, accepted = QInputDialog.getText(self, "OTA password", prompt, QLineEdit.EchoMode.Password)
+        callback = payload.get("callback")
+        if callable(callback):
+            callback(password if accepted and password else None)
 
     def _on_bottom_tab_changed(self, index: int) -> None:
         widget = self._bottom_tabs.widget(index)
@@ -1006,6 +1024,7 @@ class MCUMainWindow(QMainWindow):
         self._controls_bar.connect_signals(sig_bus, connect_theme=False)
         sig_bus.project_updated.connect(self._workspace_tools.project_changed)
         sig_bus.board_selected.connect(self._workspace_tools.refresh_board)
+        sig_bus.port_selected.connect(self._workspace_tools.port_changed)
         sig_bus.project_files_updated.connect(self._workspace_tools.invalidate_source)
         sig_bus.ai_review_requested.connect(self._workspace_tools.invalidate_source)
         sig_bus.ai_edits_reverted.connect(self._workspace_tools.invalidate_source)

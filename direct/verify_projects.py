@@ -840,11 +840,20 @@ class ProjectChecks(unittest.TestCase):
         api.open_project_window = Mock(return_value={"success": True})
         api.open_project = Mock()
         config.set_active_sketch_dir(str(self.folder / "sketch"))
+        (self.folder / "sketch/sketch.ino").write_text(
+            "#include <ArduinoOTA.h>\nvoid setup() { ArduinoOTA.begin(); }\nvoid loop() { ArduinoOTA.handle(); }\n")
         parent = QWidget()
         dialog = ProjectDialog(api, initial_dir=str(self.folder / "sketch"), parent=parent, open_in_new_window=True)
         try:
             self.assertFalse(dialog._is_busy())
             self.assertEqual(dialog._open_projects_list.count(), 1)
+            running = dialog._open_projects_list.item(0)
+            deadline = time.monotonic() + 3
+            while not running.data(_RECENT_LANGUAGE_ROLE) and time.monotonic() < deadline:
+                APP.processEvents()
+                time.sleep(0.01)
+            self.assertEqual(running.data(_RECENT_LANGUAGE_ROLE), ["Arduino C++", "OTA"],
+                             "Open windows (saved or Ghost) carry the language and OTA tags")
             dialog._tabs.setCurrentIndex(3)
             for theme in ("default", "light", "solarized_dark"):
                 APP.setStyleSheet(build_stylesheet(theme))
@@ -1008,7 +1017,7 @@ class ProjectChecks(unittest.TestCase):
                 APP.processEvents()
                 time.sleep(0.01)
             self.assertEqual([recent.item(row).data(_RECENT_LANGUAGE_ROLE) for row in range(2)],
-                             ["Arduino C++", "MicroPython"])
+                             [["Arduino C++"], ["MicroPython"]])
             self.assertEqual(recent.item(1).data(Qt.ItemDataRole.UserRole), str(python))
             self.assertTrue(dialog._btn_open_recent.isEnabled())
             dialog._prepare_current_window_switch = lambda target, done, on_wait=None: done(True, "", False)

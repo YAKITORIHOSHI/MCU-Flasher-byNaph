@@ -23,7 +23,8 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, QS
 from PySide6.QtGui import QDesktopServices, QImage, QPainter, QTextCursor, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QPushButton, QTabWidget, QTreeWidget,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QMessageBox, QPushButton, QTabWidget,
+    QTreeWidget,
 )
 from shiboken6 import isValid
 
@@ -883,6 +884,47 @@ class WorkspaceChecks(OwnedSketch):
                     self.assertIsNone(viewport.scene)
                     notice.close()
                     self.assertEqual(source.read_text(encoding="utf-8"), original)
+
+    def test_wifi_port_fills_view_and_self_signed_https_asks_first(self):
+        from main.qt.signals import signals
+        from main.qt.sketch_tools.browser import BrowserSurface
+        address = self.panel.viewer.address
+        for port, expected in (("192.168.1.50", "http://192.168.1.50/"), ("192.168.1.51", "http://192.168.1.51/"),
+                               ("/dev/ttyUSB0", "http://192.168.1.51/")):
+            signals.port_selected.emit({"port": port})
+            self.assertEqual(address.text(), expected, "View follows the selected Wi-Fi (OTA) board")
+        address.setText("http://192.168.1.60/status")
+        signals.port_selected.emit({"port": "192.168.1.52"})
+        self.assertEqual(address.text(), "http://192.168.1.60/status", "A typed address is never replaced")
+
+        surface = BrowserSurface(self.window, origin=parse_address("https://192.168.4.1/").origin)
+        self.addCleanup(surface.deleteLater)
+
+        def certificate(url, *, overridable=True, click=QMessageBox.StandardButton.Cancel):
+            error, shown = Mock(), []
+            error.url.return_value = QUrl(url)
+            error.isOverridable.return_value = overridable
+            error.description.return_value = "The certificate is self-signed"
+
+            def show(box):
+                shown.append(box.text())
+                box.button(click).click()
+
+            with patch.object(QMessageBox, "open", show):
+                surface._certificate_error(error)
+            return error, shown
+
+        error, shown = certificate("https://192.168.4.1/", click=QMessageBox.StandardButton.Open)
+        error.acceptCertificate.assert_called_once()
+        error.rejectCertificate.assert_not_called()
+        self.assertIn("192.168.4.1", shown[0])
+        error, _ = certificate("https://192.168.4.1/")
+        error.rejectCertificate.assert_called_once()
+        error.acceptCertificate.assert_not_called()
+        for url, overridable in (("https://192.168.4.2/", True), ("https://192.168.4.1/", False)):
+            error, shown = certificate(url, overridable=overridable)
+            error.rejectCertificate.assert_called_once()
+            self.assertEqual(shown, [], "Other hosts and fatal errors are refused without asking")
 
     def test_device_link_opens_view_without_sketch_html(self):
         self.main_source.write_text(PINS, encoding="utf-8")

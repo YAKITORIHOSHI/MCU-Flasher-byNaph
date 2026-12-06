@@ -131,9 +131,17 @@ class WorkspaceTools(PaneTabs):
             self._reload_preview = False
             self.viewer.reset_for_project()
             self.wiring.set_source(root, ())
+            self.port_changed({"port": getattr(self._backend, "current_port", "")})
         self._project = root
         self.refresh_board()
         self.invalidate_source()
+
+    def port_changed(self, payload=None):
+        """A Wi-Fi (OTA) board's address becomes View's device page, ready to open."""
+        from main.core.ota import is_network_port
+        port = str((payload or {}).get("port") or "")
+        if is_network_port(port):
+            self.viewer.suggest_device(port)
 
     def refresh_board(self, *_):
         name = getattr(self._backend, "current_board", "")

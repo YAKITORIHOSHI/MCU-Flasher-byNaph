@@ -38,6 +38,7 @@ from src.modules.platformio_build_env import (
     RUN_OPTIONS as PLATFORMIO_RUN_OPTIONS, build_environment, clear_object_cache, prune_object_cache,
 )
 from main.core.project_scaffold import create_project_scaffold
+from main.core.ota import is_network_port
 from main.core.ghost_sketch import (
     create_ghost_project_path, discard_ghost_project_path, ghost_project_language,
     has_ghost_recovery_history, is_ghost_project, promote_ghost_project, sketch_name_problem,
@@ -236,7 +237,8 @@ from main.core.config import (
     load_gui_config, save_gui_config, load_recent_projects, add_recent_project,
     load_recent_boards, add_recent_board, get_theme_mode,
     _try_acquire_reset_cache_lock, _release_reset_cache_lock, port_occupied_owner,
-    claim_serial_port, port_owner_window, annotate_port_owners, get_occupied_ports,
+    claim_serial_port, port_owner_window, annotate_port_owners, get_occupied_ports, remember_port_board,
+    get_remembered_board_for_port,
     _load_raw_config, _save_raw_config,
     find_project_window, focus_project_window, set_active_sketch_dir,
     get_project_remembered_board, set_project_remembered_board,
@@ -581,6 +583,9 @@ class MCUWebBackendAPI:
         self._stop_port_monitor = threading.Event()
         self._port_monitor_thread: Optional[threading.Thread] = None
         self._last_known_ports: list[dict[str, str]] = []
+        # Wi-Fi (OTA) boards found over mDNS: IP -> port entry, kept briefly after the last answer.
+        self._network_ports: dict[str, dict] = {}
+        self._network_scan = threading.Event()
         self._services_started = False
         self._services_lock = threading.Lock()
         self._catalog_lock = threading.Lock()
@@ -705,6 +710,7 @@ class MCUWebBackendAPI:
                     target=self._port_monitor_loop, name="MCU_PortMonitor", daemon=True
                 )
                 self._port_monitor_thread.start()
+                threading.Thread(target=self._network_monitor_loop, name="MCU_NetworkPorts", daemon=True).start()
             # Port enumeration belongs to the monitor worker. Catalog discovery
             # waits for first paint/editor startup to settle on slower CPUs.
             def discover():
@@ -930,6 +936,7 @@ class MCUWebBackendAPI:
                     "window:closable": getattr(bus, "window_closable", None),
                     "compat_devices:updated": getattr(bus, "compat_devices_updated", None),
                     "compat_confirm:requested": getattr(bus, "compat_confirm_requested", None),
+                    "ota_password:requested": getattr(bus, "ota_password_requested", None),
                 }
                 sig = _EVENT_TO_SIGNAL.get(event_name)
                 if sig is not None:
@@ -1066,6 +1073,8 @@ class MCUWebBackendAPI:
                     if added_devs:
                         for dev in sorted(added_devs):
                             p_info = next((p for p in ports if p["device"] == dev), None)
+                            if p_info and p_info.get("network"):
+                                continue  # Wi-Fi boards come and go with their sketch, not a cable.
                             desc = f" ({p_info['description']})" if p_info and p_info.get("description") else ""
                             self.emit("notification", {
                                 "title": "Hardware Connected",
@@ -1075,12 +1084,13 @@ class MCUWebBackendAPI:
                             })
                     if removed_devs:
                         for dev in sorted(removed_devs):
-                            self.emit("notification", {
-                                "title": "Hardware Disconnected",
-                                "message": f"USB device disconnected: {dev}",
-                                "category": "usb",
-                                "type": "warning",
-                            })
+                            if not (previous.get(dev) or {}).get("network"):
+                                self.emit("notification", {
+                                    "title": "Hardware Disconnected",
+                                    "message": f"USB device disconnected: {dev}",
+                                    "category": "usb",
+                                    "type": "warning",
+                                })
                             if self.current_port == dev and not self._serial_handoff_pending(dev):
                                 self._returning_identity = port_inventory.usb_identity(previous.get(dev))
                                 self._clear_disconnected_port(dev)
@@ -1115,6 +1125,38 @@ class MCUWebBackendAPI:
     def request_port_scan(self) -> None:
         """Ask the port monitor for a fresh scan; safe and instant on the GUI thread."""
         self._port_scan_requested = True
+        self._network_scan.set()
+
+    def _network_monitor_loop(self) -> None:
+        """Look for Wi-Fi (OTA) boards every few seconds; the port monitor lists them with the serial ports.
+
+        A board stays listed for a while after its last answer, so a restart after an
+        upload, or a missed mDNS reply, does not drop it from the list or the selection.
+        """
+        from main.core.ota import port_entry
+        from main.core.ota_network import discover
+        passes = 0
+        while not self._stop_port_monitor.is_set():
+            # Linux's avahi fallback runs on request (port list opened) and every fifth pass, not every few seconds.
+            thorough = self._network_scan.is_set() or passes % 5 == 0
+            self._network_scan.clear()
+            passes += 1
+            try:
+                found = discover(thorough=thorough)
+            except Exception:
+                found = []
+            now = time.monotonic()
+            current = self._network_ports
+            fresh = {address: entry for address, entry in current.items() if now - entry.get("seen", 0) < 75}
+            for board in found:
+                fresh[board["device"]] = port_entry(board, now)
+            self._network_ports = fresh
+            if [{**entry, "seen": 0} for entry in fresh.values()] != [{**entry, "seen": 0} for entry in current.values()]:
+                self._port_scan_requested = True
+            deadline = time.monotonic() + 6.0
+            while (not self._stop_port_monitor.is_set() and not self._network_scan.is_set()
+                   and time.monotonic() < deadline):
+                self._network_scan.wait(0.5)
 
     def _restore_if_returned(self, ports, added) -> None:
         """Reselect this window's port once its board is back and nothing is running."""
@@ -3363,7 +3405,8 @@ class MCUWebBackendAPI:
             return int(nums[0]) if nums else 9999
 
         ports.sort(key=_sort_key)
-        return ports
+        from main.core.ota import ordered_network_ports
+        return ports + ordered_network_ports(self._network_ports)
 
     def _annotated_ports(self, ports):
         """Mark ports another MCU Flasher or Lite window holds. Every published
@@ -3412,12 +3455,16 @@ class MCUWebBackendAPI:
             board_selected = bool(board_name)
 
             port_number = None
-            if mcu_connected and port_device:
+            network = is_network_port(port_device)
+            if mcu_connected and port_device and not network:
                 match = re.search(r"\d+", port_device)
                 if match:
                     port_number = int(match.group(0))
 
-            if board_selected and mcu_connected:
+            if network:
+                status_summary = (f"{board_name or 'No board'} selected; uploads go over Wi-Fi (ArduinoOTA) to {port_device}. "
+                                  "Keep ArduinoOTA and the Wi-Fi settings in the sketch, or the board needs USB again.")
+            elif board_selected and mcu_connected:
                 status_summary = f"Ready: {board_name} on {port_device}."
             elif board_selected and not mcu_connected:
                 status_summary = f"{board_name} selected in GUI (No microcontroller connected on COM port)."
@@ -3452,6 +3499,7 @@ class MCUWebBackendAPI:
                 "port_name": port_device or None,
                 "port_number": port_number,
                 "port_label": port_label if mcu_connected else None,
+                "transport": "wifi_ota" if network else ("serial" if mcu_connected else None),
                 "baud_rate": int(baud_val) if str(baud_val).isdigit() else 115200,
                 "upload_speed": int(upload_speed) if upload_speed else None,
                 "flash_mb": board_info.get("flash_mb"),
@@ -3560,6 +3608,9 @@ class MCUWebBackendAPI:
         self._returning_port = ""
         self.current_port = port
         self.emit("port:selected", {"port": port})
+        if is_network_port(port) and not self.current_board and not self.is_micropython:
+            if remembered := get_remembered_board_for_port(port):
+                self.select_board(remembered)  # The board last used at this address; any other can be chosen.
         self._sync_project_hardware_state()
 
         if not self.is_busy:
@@ -3572,11 +3623,12 @@ class MCUWebBackendAPI:
                     time.sleep(0.2)
                 if self._serial_reconnect_token != token:
                     return
-                if not port:
+                if not port or is_network_port(port):
                     self._stop_serial_monitor()
                     self.emit("serial:log", {
                         "stream": False,
-                        "text": "--- Serial Monitor disconnected ---",
+                        "text": (f"--- {port} is a Wi-Fi (OTA) upload port. The Serial Monitor needs the board's USB port. ---"
+                                 if port else "--- Serial Monitor disconnected ---"),
                         "tag": "info",
                         "newline": True,
                     })
@@ -3600,6 +3652,9 @@ class MCUWebBackendAPI:
         board_name = SUPPORTED_BOARDS.canonical(board_name) or board_name
         self.current_board = board_name
         self.emit("board:selected", {"board_name": board_name})
+        if board_name and is_network_port(getattr(self, "current_port", "")) and not getattr(self, "is_micropython", False):
+            remember_port_board(self.current_port, board_name)  # Its port row names this board; the IP stays.
+            self.request_port_scan()
         cfg = load_gui_config()
         cfg["selected_board"] = board_name
         save_gui_config(cfg)
@@ -3724,6 +3779,8 @@ class MCUWebBackendAPI:
         from main.core.monitor_connection import retire_connection, track_reader
         from main.core.serial_stream import SerialTextDecoder
 
+        if is_network_port(getattr(self, "current_port", "")):
+            return  # A Wi-Fi (OTA) port has no serial stream.
         with self._serial_lock:
             if _expected_generation is not None and _expected_generation != self._serial_generation:
                 return
@@ -5780,12 +5837,14 @@ class MCUWebBackendAPI:
         self.emit("board:selected", {"board_name": current})
         return True
 
-    def _check_target(self, action: str, *, sketch: bool = False,
+    def _check_target(self, action: str, *, sketch: bool = False, usb: bool = False,
                       log_event: str = "console:log") -> bool:
         from main.core.target_profile import target_problem
         no_board = not getattr(self, "current_board", "")
         if no_board:
             problem = "Select a board in Controls first."
+        elif usb and is_network_port(port := getattr(self, "current_port", "")):
+            problem = f"{port} is a Wi-Fi (OTA) port. Select the board's USB port to reset it."
         else:
             has_ino = bool(sketch and self.sketch_dir_path and next(self.sketch_dir_path.glob("*.ino"), None))
             problem = target_problem(self._resolve_board_info(), arduino_sketch=has_ino)
@@ -6294,7 +6353,10 @@ class MCUWebBackendAPI:
 
     def _is_port_present(self, port: str | None = None) -> bool:
         """Check if the given COM port is currently enumerated by the operating system."""
-        target = str(port or getattr(self, "current_port", "") or "").strip().upper()
+        target = str(port or getattr(self, "current_port", "") or "").strip()
+        if is_network_port(target):
+            return target in self._network_ports
+        target = target.upper()
         if not target:
             return False
         match = re.match(r"(COM\d+|/dev/\S+)", target)
@@ -7369,6 +7431,10 @@ class MCUWebBackendAPI:
     # ──────────────────────────────────────────────────────────
     def upload_sketch(self):
         """Compile and upload firmware to the target microcontroller."""
+        if self.is_micropython and is_network_port(getattr(self, "current_port", "")):
+            self.emit("notification", {"title": "Upload unavailable", "type": "warning",
+                                       "message": "MicroPython uploads use the board's USB port. Select it in Controls."})
+            return
         if self.is_micropython:
             from main.core.micropython_backend import start
             return start(self, "upload")
@@ -7448,7 +7514,14 @@ class MCUWebBackendAPI:
         self._active_reset_kind = None
         self._mcu_detached_during_compile = None
 
-        if selected_board_info.get("backend") == "arduino-cli":
+        if is_network_port(self._active_port_label):
+            from main.core.ota_upload import wifi_upload_problem
+            if problem := wifi_upload_problem(selected_board_info):
+                self.emit("console:log", {"text": f"Upload unavailable: {problem}", "tag": "error", "newline": True})
+                self.emit("notification", {"title": "Upload unavailable", "message": problem, "type": "warning"})
+                self._release_requested_operation()
+                return
+        elif selected_board_info.get("backend") == "arduino-cli":
             from main.core.arduino_backend import run_arduino_operation
             return run_arduino_operation(self, upload=True)
 
@@ -7468,6 +7541,9 @@ class MCUWebBackendAPI:
             self.emit("operation:phase", {"phase": "compile", "is_busy": True, "can_stop": True, "op": "upload"})
             self.emit("window:closable", {"closable": True})
 
+        if is_network_port(self._active_port_label):
+            from main.core.ota_upload import run as wifi_upload
+            return wifi_upload(self, can_skip)
         native = _HOST_RUNTIME.use_native_upload(selected_board_info)
         worker = self._native_upload_worker if native else self._upload_worker
         worker(can_skip)
@@ -9280,7 +9356,7 @@ class MCUWebBackendAPI:
         if self.is_busy and self.active_operation != "compile":
             self.emit("serial:log", {"text": "--- Cannot reset MCU: Operation currently in progress. ---", "tag": "warning", "newline": True})
             return
-        if not self._check_target("Reset", log_event="serial:log"):
+        if not self._check_target("Reset", usb=True, log_event="serial:log"):
             return
         if str(self._resolve_board_info().get("platform", "")).lower() not in {
             "atmelavr", "espressif32", "espressif8266", "ststm32", "raspberrypi", "ch32v", "samd",
@@ -9405,7 +9481,7 @@ class MCUWebBackendAPI:
         if self.is_busy or self.active_operation:
             self.emit("console:log", {"text": "Busy — wait for the current operation before resetting.", "tag": "warning", "newline": True})
             return
-        if not self._check_target("Hard reset"):
+        if not self._check_target("Hard reset", usb=True):
             return
 
         cfg = load_gui_config()
@@ -9768,7 +9844,7 @@ class MCUWebBackendAPI:
         if self.is_busy or self.active_operation:
             self.emit("console:log", {"text": "Busy — wait for the current operation before resetting.", "tag": "warning", "newline": True})
             return
-        if not self._check_target("Soft reset"):
+        if not self._check_target("Soft reset", usb=True):
             return
 
         cfg = load_gui_config()

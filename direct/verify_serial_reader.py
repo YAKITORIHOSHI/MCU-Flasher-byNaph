@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from main.core.ota import is_network_port
 from main.core.serial_stream import SerialTextDecoder
 
 
@@ -47,6 +48,7 @@ def reader_fixture():
         "save_gui_config": Mock(),
         "port_occupied_owner": Mock(return_value=None),
         "port_owner_window": Mock(return_value=None),
+        "is_network_port": is_network_port,
     }
     exec(compile(module, str(source), "exec"), namespace)
     return namespace["ReaderBackend"], namespace["serial"]

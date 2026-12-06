@@ -352,7 +352,7 @@ class ConnectionLossChecks(unittest.TestCase):
         exec(compile(ast.Module(body=[method], type_ignores=[]), "isolated_controls", "exec"), namespace)
         combo = Combo()
         self.api.current_port = ""
-        controls = SimpleNamespace(port_combo=combo, _backend=self.api,
+        controls = SimpleNamespace(port_combo=combo, _backend=self.api, _set_port_icon=Mock(),
                                    _update_action_button_states_on_controls=Mock())
         ports = [{"device": "COM5", "description": "Held by Lite", "occupied": True},
                  {"device": "COM6", "description": "Free adapter", "occupied": False}]
@@ -427,7 +427,7 @@ class ConnectionLossChecks(unittest.TestCase):
         method.decorator_list = []
         namespace = {}
         exec(compile(ast.Module(body=[method], type_ignores=[]), "isolated_controls", "exec"), namespace)
-        controls = SimpleNamespace(port_combo=Combo(), _backend=self.api,
+        controls = SimpleNamespace(port_combo=Combo(), _backend=self.api, _set_port_icon=Mock(),
                                    _update_action_button_states_on_controls=Mock())
         guard = self.guard(expected_handoff=True)
         namespace["on_ports_updated"](controls, [])

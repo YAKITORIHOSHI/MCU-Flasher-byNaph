@@ -36,7 +36,7 @@ from main.qt.glass import GlassDialog, GlassWorkspace
 from main.qt.icons import ActionButton, IconLabel, icon
 from main.qt.responsive import ScreenWatcher, fit_dialog
 from main.qt.taskbar import window_hidden, window_shown
-from main.qt.theme import build_stylesheet, glass_tokens, install_no_focus_lines, register_fonts
+from main.qt.theme import build_stylesheet, glass_tokens, install_no_focus_lines, register_fonts, shortcut_tip
 from main.core.config import get_monitor_font_size
 from src.modules import app_identity
 from src.modules import arduino_lib_req as engine
@@ -281,6 +281,7 @@ class BrowseTab(QWidget):
         search_row.addWidget(QLabel("Search"))
         self.search_entry = QLineEdit()
         self.search_entry.setPlaceholderText("Find a board package" if self.is_board else "Find a library")
+        self.search_entry.setToolTip(shortcut_tip(self.search_entry.placeholderText(), "Ctrl+F"))
         self.search_entry.setClearButtonEnabled(True)
         self.search_entry.textChanged.connect(lambda _text: self._search_timer.start())
         self.search_entry.returnPressed.connect(self.execute_search)
@@ -550,6 +551,7 @@ class InstalledTab(QWidget):
         row.addWidget(QLabel("Search"))
         self.search_entry = QLineEdit()
         self.search_entry.setPlaceholderText("Filter installed packages (Ctrl+F)")
+        self.search_entry.setToolTip(shortcut_tip("Filter installed packages", "Ctrl+F"))
         self.search_entry.setClearButtonEnabled(True)
         self.search_entry.textChanged.connect(lambda _text: self._search_timer.start())
         row.addWidget(self.search_entry, 1)

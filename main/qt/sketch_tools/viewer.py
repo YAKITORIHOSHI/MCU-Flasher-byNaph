@@ -37,6 +37,7 @@ class ViewerPane(QWidget):
         self._pages: Sequence[tuple[Path, HtmlPage]] = ()
         self._picked_page = None
         self._source_notice = ""
+        self._suggested = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 8)
@@ -195,6 +196,14 @@ class ViewerPane(QWidget):
             self._retire_preview()
             self._show_empty("Preview could not load", "Choose Reload to try again.")
 
+    def suggest_device(self, host: str):
+        """Fill in the selected Wi-Fi board's page; never replace an address someone typed."""
+        current = self.address.text().strip()
+        if current and current != self._suggested:
+            return
+        self._suggested = f"http://[{host}]/" if ":" in host else f"http://{host}/"
+        self.address.setText(self._suggested)
+
     def select_device(self, address: Address):
         self._retire_live()
         self.address.setText(address.url)
@@ -294,6 +303,7 @@ class ViewerPane(QWidget):
 
     def reset_for_project(self):
         self.address.clear()
+        self._suggested = ""
         self._picked_page = None
         self._preview_ready = False
         self._retire_preview()

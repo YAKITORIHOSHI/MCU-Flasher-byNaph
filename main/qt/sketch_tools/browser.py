@@ -12,6 +12,7 @@ from PySide6.QtWebEngineCore import (
     QWebEngineUrlSchemeHandler,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QMessageBox
 
 from main.core.theme import Theme, get_palette
 from .serial_links import DEFAULT_PORT, Origin
@@ -135,6 +136,8 @@ class BrowserSurface(QWebEngineView):
         self.browser_page = _Page(self.profile, self.gate, self)
         self.setPage(self.browser_page)
         self.apply_theme(Theme.active_theme)
+        if origin is not None:
+            self.browser_page.certificateError.connect(self._certificate_error)
         if hasattr(self.browser_page, "permissionRequested"):
             self.browser_page.permissionRequested.connect(self._deny_permission)
         else:
@@ -162,6 +165,30 @@ class BrowserSurface(QWebEngineView):
             }
         """)
         self.browser_page.scripts().insert(disable_peer_connections)
+
+    def _certificate_error(self, error):
+        """A board serving HTTPS usually has a self-signed certificate: ask before opening its page."""
+        url = error.url()
+        if not error.isOverridable() or not self.gate.permits(url, navigation=True, main=True):
+            error.rejectCertificate()
+            return
+        error.defer()
+        self._pending_certificate = error
+        box = QMessageBox(QMessageBox.Icon.Warning, "Untrusted device certificate",
+                          f"{url.host()} uses a certificate this computer does not trust "
+                          f"({error.description()}). Boards serving HTTPS usually use a self-signed one.\n\n"
+                          "Open this device page anyway?",
+                          QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Cancel, self)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+
+        def decide(_result):
+            pending, self._pending_certificate = self._pending_certificate, None
+            if pending is not None:
+                trusted = box.clickedButton() == box.button(QMessageBox.StandardButton.Open)
+                (pending.acceptCertificate if trusted else pending.rejectCertificate)()
+
+        box.finished.connect(decide)
+        box.open()
 
     def _deny_permission(self, permission):
         permission.deny()

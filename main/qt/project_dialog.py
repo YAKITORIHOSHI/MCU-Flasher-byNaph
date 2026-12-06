@@ -38,6 +38,7 @@ from main.core.file_utils import get_project_root_source_files
 from main.core.ghost_sketch import ghost_sketch_title
 from main.core.python_project_import import inspect_python_import, is_shared_folder
 from main.core.sketch_project import ARDUINO, MICROPYTHON, PROJECT_SOURCES, inspect_sketch_root
+from main.core.ota import ota_tags
 from src.modules.micropython_tools import project_environment_record
 
 # The project selector opens at this share of the usable screen height.
@@ -79,7 +80,8 @@ def _scan_existing_project_preview(raw_path: str) -> dict:
         return {"error": f"Could not preview this project. {exc}"}
 
 
-def _scan_recent_languages(paths: list[str]) -> dict[str, str]:
+def _scan_recent_languages(paths: list[str]) -> dict[str, list[str]]:
+    """Each sketch's tags: its language, plus OTA when it updates over Wi-Fi (saved or Ghost)."""
     languages = {}
     for path in paths:
         folder = Path(path)
@@ -88,11 +90,23 @@ def _scan_recent_languages(paths: list[str]) -> dict[str, str]:
             language = result.get("language")
             if language == MICROPYTHON and not result["success"] and not project_environment_record(folder):
                 continue
-            if language in _LANGUAGE_LABELS:
-                languages[path] = _LANGUAGE_LABELS[language]
+            tags = [_LANGUAGE_LABELS[language]] if language in _LANGUAGE_LABELS else []
+            if language != MICROPYTHON:
+                tags += ota_tags(folder)
+            if tags:
+                languages[path] = tags
         except (OSError, ValueError, RecursionError):
             continue
     return languages
+
+
+def _apply_tags(widget: QListWidget, tags: dict[str, list[str]], path_of) -> None:
+    for row in range(widget.count()):
+        item = widget.item(row)
+        path = path_of(item)
+        if found := tags.get(path):
+            item.setData(_RECENT_LANGUAGE_ROLE, found)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{Path(path).name} ({', '.join(found)}), {path}")
 
 
 class _ProjectPreviewWorker(QRunnable):
@@ -627,8 +641,9 @@ class ProjectDialog(GlassDialog):
                 ink = primary_ink if widget.property("projectAction") == "primary" else pal["TEXT_BRIGHT"]
                 widget.setIcon(icon(widget._icon_name, ink))
         self._style_existing_file_items()
-        self._recent_list.itemDelegate().set_colors(pal)
-        self._recent_list.viewport().update()
+        for listing in (self._recent_list, self._open_projects_list):
+            listing.itemDelegate().set_colors(pal)
+            listing.viewport().update()
         self._cloud_panel.apply_theme(theme_mode)
         self._tabs.tabBar().update()
         for field in (self._open_path_edit, self._new_name_edit, self._new_parent_edit, self._template_combo):
@@ -1320,15 +1335,15 @@ class ProjectDialog(GlassDialog):
         except Exception:
             pass
 
-    def _apply_recent_languages(self, revision: int, languages: dict[str, str]) -> None:
+    def _apply_recent_languages(self, revision: int, languages: dict[str, list[str]]) -> None:
         if revision != self._recent_languages_revision:
             return
-        for row in range(self._recent_list.count()):
-            item = self._recent_list.item(row)
-            path = item.data(Qt.ItemDataRole.UserRole)
-            if tag := languages.get(path):
-                item.setData(_RECENT_LANGUAGE_ROLE, tag)
-                item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{Path(path).name} ({tag}), {path}")
+        _apply_tags(self._recent_list, languages, lambda item: item.data(Qt.ItemDataRole.UserRole))
+
+    def _apply_open_project_tags(self, revision: int, tags: dict[str, list[str]]) -> None:
+        if revision == self._open_tags_revision:
+            _apply_tags(self._open_projects_list, tags,
+                        lambda item: str((item.data(Qt.ItemDataRole.UserRole) or {}).get("folder", "")))
 
     def _on_recent_clicked(self, item: QListWidgetItem | None) -> None:
         if not item:
@@ -1671,6 +1686,8 @@ class ProjectDialog(GlassDialog):
         folder_row.addWidget(self._open_folder_btn)
         layout.addLayout(folder_row)
         self._open_projects_list = QListWidget(tab)
+        self._open_projects_list.setItemDelegate(SketchRowDelegate(self._open_projects_list))
+        self._open_tags_revision = 0
         self._open_projects_list.setMinimumHeight(90)
         self._open_projects_list.itemDoubleClicked.connect(self._open_project_folder)
         layout.addWidget(self._open_projects_list, 1)
@@ -1689,6 +1706,8 @@ class ProjectDialog(GlassDialog):
     def _load_open_projects(self) -> None:
         from main.core.config import get_open_projects
         self._open_projects_list.clear()
+        self._open_tags_revision += 1
+        folders = []
         for project in get_open_projects():
             folder = Path(project["folder"])
             label = folder.name + (" (this window)" if project["current"] else "")
@@ -1696,6 +1715,12 @@ class ProjectDialog(GlassDialog):
             item.setToolTip(str(folder))
             item.setData(Qt.ItemDataRole.UserRole, project)
             self._open_projects_list.addItem(item)
+            folders.append(str(folder))
+        if folders:
+            # Saved and Ghost sketches alike: the tags come from each window's sketch folder.
+            worker = _ProjectPreviewWorker(self._open_tags_revision, lambda: _scan_recent_languages(folders))
+            worker.signals.finished.connect(self._apply_open_project_tags, Qt.ConnectionType.QueuedConnection)
+            QThreadPool.globalInstance().start(worker)
         has_projects = self._open_projects_list.count() > 0
         self._focus_project_btn.setEnabled(has_projects)
         self._open_folder_btn.setEnabled(has_projects)
@@ -1734,6 +1759,7 @@ class ProjectDialog(GlassDialog):
         if panel:
             panel.dispose()
         self._recent_languages_revision += 1
+        self._open_tags_revision += 1
         self._existing_preview_timer.stop()
         self._existing_preview_revision += 1
         self._existing_preview_pending = None

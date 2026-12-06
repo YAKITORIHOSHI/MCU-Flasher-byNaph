@@ -27,6 +27,14 @@ see the [README](README.md).
   its bridge or USB chip and serial number, with the board's clock and memory.
   ESP boards upload at 115200 to 2000000 (2000000 asks first, since some USB
   adapters cannot keep up); other boards, such as the Uno, keep their own speed.
+- **Wi-Fi (OTA) uploads.** ESP32 and ESP8266 boards running ArduinoOTA appear in
+  the port list by IP address, with a Wi-Fi icon, found over mDNS on Windows,
+  Linux and macOS. Upload sends the build over Wi-Fi with the OTA password from
+  the system credential store, the sketch or a prompt, and first warns when the
+  sketch changes the Wi-Fi network, its password or the OTA password, or drops
+  ArduinoOTA. The project selector tags OTA sketches, saved or Ghost; any board
+  can be chosen for an address, and HTML Preview's View opens its page (HTTP or
+  HTTPS, asking before a self-signed certificate).
 - **Serial Monitor.** Opening, reconnecting and closing never reset the board, and
   a board that is unplugged and plugged back in is picked up again.
   The baud menu is the Arduino IDE's (300 to 2000000) plus 1500000, and the rate follows the
@@ -159,7 +167,10 @@ see the [README](README.md).
   shadow below them, never a dark outline. The AI review bar and the editor
   follow the same glass, as do the project selector with its Cloud sketches and
   Settings, and the assistant
-  list shows each tool's own icon. Tooltips are the theme's glass too. Also an
+  list shows each tool's own icon. Tooltips are the theme's glass too, and hovering
+  an action shows its shortcut as key caps, whatever its state: Compile Ctrl+R,
+  Upload Ctrl+U, Save Ctrl+S, Save All Ctrl+Shift+S, Project Ctrl+O, the search's
+  F3 / Shift+F3, and the Terminal tab's zoom keys. Also an
   automatic interface size, and layouts that fit monitors from 800×600 to 8K,
   including half-screen tiling.
 - **MCU Flasher Lite.** A separate lightweight workbench for Ubuntu and Windows
@@ -209,6 +220,9 @@ launcher permissions inside the ZIP.
   makers' installers put them, outside the app folder.
 - USB upload on Linux Mint, Fedora and macOS has not yet been verified on
   physical hardware.
+- Wi-Fi (OTA) upload has been verified against a simulated ArduinoOTA board,
+  not yet a physical one. The board connects back to the computer, so the
+  firewall must allow MCU Flasher's Python on private networks.
 - macOS builds are not notarized; the first open needs Control-click → Open.
 - Keyboard handoff on native Windows 11 has so far been verified only on hosted
   Windows test runners, not yet on a Windows 11 PC.

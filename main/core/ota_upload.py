@@ -1,0 +1,164 @@
+"""Upload over Wi-Fi: compile, make sure the sketch keeps the board reachable, then send it (ArduinoOTA)."""
+from __future__ import annotations
+
+import threading
+import time
+
+from main.core import ota
+from main.core.ota_network import DEFAULT_OTA_PORT, OtaCancelled, OtaError, send
+
+PROMPT_SECONDS = 300
+
+
+def wifi_upload_problem(info: dict) -> str:
+    """Why this target cannot take a Wi-Fi (ArduinoOTA) upload, or ''."""
+    if (str(info.get("platform") or "").lower() not in {"espressif32", "espressif8266"}
+            or str(info.get("framework") or "arduino").lower() != "arduino" or info.get("backend") == "arduino-cli"):
+        return ("Wi-Fi (OTA) uploads work with ESP32 and ESP8266 Arduino sketches. "
+                "Select the board's USB port for this target.")
+    return ""
+
+
+def _ask(api, event: str, payload: dict):
+    """Show a question on the GUI thread and wait for the answer (None when stopped or unanswered)."""
+    answer, done = [], threading.Event()
+    api.emit(event, dict(payload, callback=lambda value: (answer.append(value), done.set())))
+    deadline = time.monotonic() + PROMPT_SECONDS
+    while not done.wait(0.25):
+        if getattr(api, "_stop_requested", False) or time.monotonic() > deadline:
+            return None
+    return answer[0] if answer else None
+
+
+def _vault_name(device: dict) -> str:
+    return "ota:" + (ota.device_keys(device) or [device["device"]])[0]
+
+
+def _saved_password(device: dict) -> str | None:
+    try:
+        from main.core.credential_store import CredentialStore
+        record = CredentialStore().get(_vault_name(device)) or {}
+        return record.get("password") or None
+    except Exception:
+        return None
+
+
+def _keep_password(device: dict, profile: dict, worked: str | None) -> None:
+    """Remember the password the board asks for after this upload: the new sketch's, else the one that worked."""
+    if not worked and not profile.get("ota_password"):
+        return  # No password before or after this upload: leave the credential store alone.
+    try:
+        from main.core.credential_store import CredentialStore
+        store = CredentialStore()
+        if not store.status[0]:
+            return
+        password = profile.get("ota_password_literal") or (worked if profile.get("ota_password") else None)
+        if password:
+            store.set(_vault_name(device), {"password": password})
+        else:
+            store.delete(_vault_name(device))
+    except Exception:
+        pass  # Without the vault the board's password is asked again next time.
+
+
+def _password_source(api, device: dict, profile: dict):
+    """Passwords to try, in order: the one saved for this board, this sketch's, then the user's."""
+    state = {"queue": None, "last": None}
+
+    def next_password(retry: bool):
+        if state["queue"] is None:  # The credential store is opened only when the board asks.
+            candidates = (_saved_password(device), profile.get("ota_password_literal"))
+            state["queue"] = [value for value in dict.fromkeys(candidates) if value]
+        if state["queue"]:
+            state["last"] = state["queue"].pop(0)
+        else:
+            state["last"] = _ask(api, "ota_password:requested", {
+                "address": device["device"], "hostname": device.get("hostname") or "", "failed": retry})
+        return state["last"] or None
+
+    next_password.last = lambda: state["last"]
+    return next_password
+
+
+def _console(api, text: str, tag: str = "info", **extra) -> None:
+    api.emit("console:log", {"text": text, "tag": tag, "newline": True, **extra})
+
+
+def run(api, can_skip: bool = False) -> None:
+    """Compile (unless the saved build is current), check the sketch, then send it over Wi-Fi."""
+    address = str(getattr(api, "_active_port_label", "") or "")
+    board_name = str(getattr(api, "current_board", "") or "")
+    success = written = False
+    try:
+        if not can_skip and not api._compile_worker(is_upload=True):
+            return
+        if api._stop_requested:
+            return
+        if api.current_board != board_name or api.current_port != address:
+            raise OtaError("The selected board or Wi-Fi port changed during compilation. Upload again.")
+        needs_build, reason = api._needs_recompile(board_name)
+        if needs_build:
+            raise OtaError(f"Saved build is unavailable for upload: {reason}. Compile again.")
+        firmware = api._board_build_dir(board_name) / "firmware.bin"
+        if not firmware.is_file():
+            raise OtaError("This build has no firmware.bin to send over Wi-Fi. Compile again.")
+        device = dict(api._network_ports.get(address) or {"device": address})
+        profile = ota.network_profile(api.sketch_dir_path)
+        notes = ota.upload_warnings(ota.last_upload(device, api.sketch_dir_path), profile, address)
+        if notes:
+            _console(api, "  Waiting for you to check the sketch before the Wi-Fi upload…", "warning")
+            for note in notes:
+                _console(api, f"  • {note}", "warning")
+            message = (f"Check your sketch before sending it to {address} over Wi-Fi:\n\n"
+                       + "\n\n".join(f"• {note}" for note in notes) + "\n\nUpload anyway?")
+            if not _ask(api, "compat_confirm:requested", {"title": "Check your sketch — Wi-Fi upload", "message": message}):
+                _console(api, "  ℹ Wi-Fi upload cancelled. The board keeps the sketch it is running.")
+                return
+        api.active_operation = "upload"
+        api._current_op_phase = "uploading"
+        api.emit("operation:phase", {"phase": "upload", "is_busy": True, "can_stop": True, "op": "upload"})
+        api.emit("window:closable", {"closable": False})
+        port = int(device.get("ota_port") or DEFAULT_OTA_PORT)
+        api._print_info_box("Wi-Fi Upload", [
+            ("Board", board_name), ("Address", f"{address}:{port}"),
+            ("Network name", device.get("hostname") or "—"),
+            ("Password", "required" if device.get("auth") else "not required"),
+            ("Firmware", f"{firmware.stat().st_size:,} bytes")])
+        shown = [-1]
+
+        def progress(sent, total):
+            percent = sent * 100 // max(total, 1)
+            if percent != shown[0]:
+                shown[0] = percent
+                _console(api, f"  Wi-Fi upload: {percent}% ({sent:,} of {total:,} bytes)", "dim",
+                         replace_pattern=r"Wi-Fi upload: \d+%")
+
+        started = time.monotonic()
+        passwords = _password_source(api, device, profile)
+        result = send(address, firmware, port=port, password=passwords, progress=progress,
+                      stopped=lambda: bool(api._stop_requested), log=lambda text: _console(api, f"  {text}", "dim"))
+        written = success = True
+        _console(api, f"  {result}", "success")
+        _console(api, f"  Wi-Fi upload finished in {time.monotonic() - started:.1f}s", "success")
+        api.emit("notification", {"title": "Upload completed", "type": "success",
+                                  "message": f"Sent over Wi-Fi to {board_name} at {address}."})
+        api.emit("console:progress", {"action": "Completed", "percent": 100})
+        ota.remember_upload(api.sketch_dir_path, profile, device, board_name)
+        _keep_password(device, profile, passwords.last())
+        from main.core.config import remember_port_board
+        remember_port_board(address, board_name)
+        api.request_port_scan()
+    except OtaCancelled as exc:
+        _console(api, f"  ■ {exc}", "warning")
+        api.emit("notification", {"title": "Upload cancelled", "message": str(exc), "type": "warning"})
+        api.emit("console:progress", {"action": "Cancelled"})
+    except (OtaError, OSError) as exc:
+        _console(api, f"Upload failed: {exc}", "error")
+        api.emit("notification", {"title": "Upload failed", "message": str(exc), "type": "error"})
+    finally:
+        api.is_busy = False
+        api.active_operation = None
+        api._current_op_phase = None
+        api.emit("operation:phase", {"phase": "idle", "is_busy": False, "op": "upload",
+                                     "success": success, "firmware_written": written})
+        api.emit("window:closable", {"closable": True})

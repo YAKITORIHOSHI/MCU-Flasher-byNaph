@@ -79,6 +79,7 @@ class UbuntuPortChecks(unittest.TestCase):
         api.current_port = ""
         api.current_baud = 115200
         api._last_known_ports = []
+        api._network_ports, api._network_scan = {}, threading.Event()  # Wi-Fi (OTA) boards, as __init__ sets them.
         return api, comports, claim, scope
 
     def test_pyserial_default_placeholders_are_hidden(self):

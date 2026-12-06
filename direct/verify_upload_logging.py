@@ -14,6 +14,8 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "windows" if sys.platform == "win32" and "--render" in sys.argv else "offscreen")
+from main.core.ota import is_network_port
+from main.core.sketch_project import ARDUINO, MICROPYTHON
 from main.core.target_profile import serial_upload_speed, upload_configuration
 from main.core.upload_log import UploadLog
 from direct.verify_ubuntu_logging import Collector
@@ -228,9 +230,11 @@ class UploadPresentationChecks(unittest.TestCase):
                       and node.name == "_sync_project_hardware_state")
         from datetime import datetime
         namespace = dict(Path=Path, datetime=datetime, json=json, re=re, sys=type("Host", (), {"platform": "win32"}),
-                         DEFAULT_UPLOAD_SPEED="460800", Optional=__import__("typing").Optional)
+                         DEFAULT_UPLOAD_SPEED="460800", Optional=__import__("typing").Optional,
+                         is_network_port=is_network_port, ARDUINO=ARDUINO, MICROPYTHON=MICROPYTHON)
         exec(compile(ast.Module(body=[method], type_ignores=[]), "isolated_hardware_report", "exec"), namespace)
         api = Mock()
+        api.is_micropython = False
         api.current_board, api.current_port, api.upload_speed = "UNO", "COM99", "460800"
         api.current_baud, api._active_upload_speed = 9600, "921600"
         api._project_files_revision = 0

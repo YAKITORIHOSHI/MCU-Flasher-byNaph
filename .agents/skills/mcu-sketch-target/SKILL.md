@@ -32,6 +32,10 @@ If the language is unclear, use the opened root entry point or ask. The language
   library supports the selected architecture and the API used in the source.
 - Choose serial, native USB or a programmer according to the board and the available connection. Let MCU
   Flasher handle upload and reset signaling. An unplugged board can still be compiled for a selected target.
+- `hardware.transport` is `wifi_ota` when `hardware.port` is an ESP32 or ESP8266 board's IP address: Upload then
+  goes over Wi-Fi (ArduinoOTA). Keep `ArduinoOTA.begin()` in `setup()`, call `ArduinoOTA.handle()` often in
+  `loop()` without long blocking delays, and keep the Wi-Fi network, its password and any OTA password, or the
+  board needs its USB cable for the next upload. Serial Monitor and Reset use the board's USB port.
 
 ### MicroPython
 

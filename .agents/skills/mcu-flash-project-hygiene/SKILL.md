@@ -11,6 +11,11 @@ saved file. A revert reads that history and writes only sketch sources, through 
 ordinary review journal and atomic saves. Agents the app downloads live in its own
 per-user data folder and are never put into a sketch or a release.
 
+**`upload_by_me/` is the owner's folder.** It holds the owner's own network-scan scripts
+(`scan.ps1`, `find_esp32.py`). AI agents may read it, and never edit, move, rename, delete,
+format or commit it. The app neither ships nor depends on it: Wi-Fi (OTA) boards are found
+by `main/core/ota_network.py` over mDNS on every OS.
+
 Windows permission prompts are remembered per component and installer bytes
 (`PromptLedger`, per user). Component archives are checked against their publisher's
 checksum, unpacked inside their own staging folder and replaced file by file.

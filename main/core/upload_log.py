@@ -1,6 +1,7 @@
 """Shared upload presentation; host runtimes and programmer commands stay separate."""
 from __future__ import annotations
 
+import os
 import re
 from main.core.target_profile import serial_upload_speed, requires_upload_port
 
@@ -380,6 +381,11 @@ class UploadLog:
             return
         self._emit("", "normal")
         self._emit("  Upload successful!", "success")
+        project = getattr(self.api, "sketch_dir_path", None)
+        if self.is_esp and isinstance(project, (str, os.PathLike)) and str(project):
+            # A later Wi-Fi upload compares its sketch with this one (network name, password, OTA).
+            from main.core.ota import remember_upload
+            remember_upload(project, board=self.board_name)
         # Board, target, port and speed are in the Upload Target box; the
         # summary reports only what the upload itself established.
         fields: list[tuple[str, str]] = [

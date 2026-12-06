@@ -5,6 +5,11 @@ description: "Maintain unplug-safe serial ports, one row per board, the AI Assis
 
 # MCU Flash GUI Development & Maintenance Skill
 
+**`upload_by_me/` is the owner's folder.** It holds the owner's own network-scan scripts
+(`scan.ps1`, `find_esp32.py`). AI agents may read it, and never edit, move, rename, delete,
+format or commit it. The app neither ships nor depends on it: Wi-Fi (OTA) boards are found
+by `main/core/ota_network.py` over mDNS on every OS.
+
 **No CI.** The owner removed the GitHub Actions workflows for good on 2026-11-27: nothing
 runs on push or pull request, so verify locally, one verifier at a time, and never add a
 workflow back. Mentions of CI runs, runners or `.yml` files below are history. What only

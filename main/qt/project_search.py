@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 from main.qt.glass import GlassDialog
+from main.qt.theme import shortcut_tip
 
 SKETCH_EXTENSIONS = frozenset({".ino", ".h", ".hpp", ".cpp", ".c", ".py", ".txt"})
 MAX_FILES = 512
@@ -203,7 +204,7 @@ class ProjectSearchDialog(GlassDialog):
         root.addWidget(self.status)
         close_row = QHBoxLayout()
         self.previous_button = QPushButton("Previous", self)
-        self.previous_button.setToolTip("Previous match (Shift+F3)")
+        self.previous_button.setToolTip(shortcut_tip("Previous match", "Shift+F3"))
         self.previous_button.clicked.connect(lambda: self._step_result(-1))
         close_row.addWidget(self.previous_button)
         self.position = QLabel("0 of 0", self)
@@ -211,7 +212,7 @@ class ProjectSearchDialog(GlassDialog):
         self.position.setAccessibleName("Current search result")
         close_row.addWidget(self.position)
         self.next_button = QPushButton("Next", self)
-        self.next_button.setToolTip("Next match (F3 or Enter in the search box)")
+        self.next_button.setToolTip(shortcut_tip("Next match", "F3", "Enter in the search box also goes to the next match."))
         self.next_button.clicked.connect(lambda: self._step_result(1))
         close_row.addWidget(self.next_button)
         close_row.addStretch()

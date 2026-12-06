@@ -178,7 +178,7 @@ family, ESP8266, Arduino UNO R4 WiFi, Raspberry Pi Pico W) and check it with `mc
   `WIFI_PASSWORD`, and keep them out of the page.
 - Print the page address once Wi-Fi is up (see the example above; in access-point mode it is usually
   `http://192.168.4.1`). Clicking a private-network address in **Serial Monitor** opens it in **HTML Preview** ›
-  **View**. The user can also type the IP address there.
+  **View**. The user can also type the IP address there; selecting a Wi-Fi (OTA) board's port fills it in.
 - Check the page in **Preview** after each edit. The user then runs **Compile** and **Upload**."""
 
     schematic = f"""# Schematic from wiring comments
@@ -269,7 +269,11 @@ The tag is `<start-%TYPE%MODE%OPTION#value%-end>`, with any number of options:
 _ARDUINO_TARGET = """- Match the selected exact target and its declared `hardware.framework`. Check that each Arduino
   library supports the selected architecture and the API used in the source.
 - Choose serial, native USB or a programmer according to the board and the available connection. Let MCU
-  Flasher handle upload and reset signaling. An unplugged board can still be compiled for a selected target."""
+  Flasher handle upload and reset signaling. An unplugged board can still be compiled for a selected target.
+- `hardware.transport` is `wifi_ota` when `hardware.port` is an ESP32 or ESP8266 board's IP address: Upload then
+  goes over Wi-Fi (ArduinoOTA). Keep `ArduinoOTA.begin()` in `setup()`, call `ArduinoOTA.handle()` often in
+  `loop()` without long blocking delays, and keep the Wi-Fi network, its password and any OTA password, or the
+  board needs its USB cable for the next upload. Serial Monitor and Reset use the board's USB port."""
 
 _MICROPYTHON_TARGET = """- For sketch upload, select the exact ESP32-family board and the REPL port in **Controls**. Confirm the
   board is already running MicroPython and has the on-device modules the sketch imports.

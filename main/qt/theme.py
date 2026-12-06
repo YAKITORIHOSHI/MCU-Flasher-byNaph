@@ -127,6 +127,22 @@ def theme_tooltip(tip) -> None:
     tip.setStyleSheet(sheet)
 
 
+def shortcut_tip(action: str, keys: str, detail: str = "") -> str:
+    """Hover text naming an action with its shortcut as key caps, and any detail below it.
+
+    The caps are a neutral translucent fill over the tooltip's own glass, so they read on
+    every theme and stay right after a theme switch (a tip set once is not rebuilt). Keys
+    are Qt shortcut text, shown in the platform's form (Cmd on macOS).
+    """
+    from html import escape
+    from PySide6.QtGui import QKeySequence
+    native = QKeySequence(keys).toString(QKeySequence.SequenceFormat.NativeText)
+    caps = "+".join(f"<span style='background-color: rgba(128, 128, 128, 72); font-weight: 600;'>"
+                    f"&nbsp;{escape(key)}&nbsp;</span>" for key in native.split("+") if key)
+    tip = f"<b>{escape(action)}</b>&nbsp;&nbsp;{caps}"
+    return f"{tip}<br>{escape(detail, quote=False).replace(chr(10), '<br>')}" if detail else tip
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Font registration
 # ─────────────────────────────────────────────────────────────────────────────

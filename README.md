@@ -92,6 +92,7 @@ latest version.
 | --- | --- |
 | Compile | **Compile** or Ctrl+R |
 | Compile and upload | **Upload** or Ctrl+U (needs a board, and a port for serial uploads) |
+| Upload over Wi-Fi (ESP32, ESP8266) | Upload once by USB with a sketch that starts ArduinoOTA, then pick the board's IP address in the port list |
 | Save / Save All | Ctrl+S / Ctrl+Shift+S |
 | Open or create a project | **Project** or Ctrl+O |
 | Start a temporary sketch | **Ghost Sketch** in the project window; choose a folder when saving |

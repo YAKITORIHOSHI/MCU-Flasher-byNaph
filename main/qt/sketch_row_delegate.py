@@ -1,4 +1,4 @@
-"""Shared language pills for the Recent and Cloud sketch lists."""
+"""Shared tag pills (language, OTA) for the project selector's sketch lists."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -30,8 +30,9 @@ class SketchRowDelegate(QStyledItemDelegate):
         return super().sizeHint(option, index)
 
     def paint(self, painter, option, index):
-        tag = index.data(SKETCH_LANGUAGE_ROLE)
-        if not self._recent and not tag:
+        tags = index.data(SKETCH_LANGUAGE_ROLE)
+        tags = [tags] if isinstance(tags, str) else [tag for tag in tags or () if tag]
+        if not self._recent and not tags:
             super().paint(painter, option, index)
             return
 
@@ -56,8 +57,9 @@ class SketchRowDelegate(QStyledItemDelegate):
         text_rect.setHeight(title_height)
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, row, painter, row.widget)
 
-        tag_width = metrics.horizontalAdvance(tag) + 16 if tag else 0
-        name_width = text_rect.width() - (tag_width + 7 if tag else 0)
+        widths = [metrics.horizontalAdvance(tag) + 16 for tag in tags]
+        pills_width = sum(widths) + 5 * max(0, len(widths) - 1)
+        name_width = text_rect.width() - (pills_width + 7 if tags else 0)
         name = metrics.elidedText(name, Qt.TextElideMode.ElideRight, max(0, name_width))
         painter.save()
         painter.setClipRect(row.rect, Qt.ClipOperation.IntersectClip)
@@ -67,15 +69,16 @@ class SketchRowDelegate(QStyledItemDelegate):
         painter.setPen(name_ink)
         align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         painter.drawText(text_rect, align, name)
-        if tag:
-            x = text_rect.x() + metrics.horizontalAdvance(name) + (7 if name else 0)
-            pill = QRectF(x + 0.5, text_rect.y() + 0.5, tag_width - 1, text_rect.height() - 1)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        x = text_rect.x() + metrics.horizontalAdvance(name) + (7 if name else 0)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for tag, width in zip(tags, widths):
+            pill = QRectF(x + 0.5, text_rect.y() + 0.5, width - 1, text_rect.height() - 1)
             painter.setPen(self._tag_outline)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(pill, pill.height() / 2, pill.height() / 2)
             painter.setPen(name_ink)
             painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+            x += width + 5
 
         if self._recent:
             text_rect.translate(0, text_rect.height() + 2)

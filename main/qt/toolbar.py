@@ -42,6 +42,7 @@ from main.core.constants import ESP_UPLOAD_SPEEDS, MONITOR_BAUD_RATES
 from main.core.ghost_sketch import ghost_sketch_title
 from main.core.theme import Theme
 from main.qt.icons import ActionButton as QPushButton, icon
+from main.qt.theme import shortcut_tip
 
 DEFAULT_BAUD          = 115200
 DEFAULT_UPLOAD_SPEED  = 460800
@@ -109,10 +110,29 @@ class _DeveloperLogoLabel(QLabel):
         super().mouseReleaseEvent(event)
 
 
+# The window shortcuts (MainWindow._setup_shortcuts) of these buttons, named on hover.
+_SHORTCUTS = {"btn-compile": ("Compile", "Ctrl+R"), "btn-upload": ("Upload", "Ctrl+U"),
+              "btn-save": ("Save", "Ctrl+S"), "btn-save-all": ("Save All", "Ctrl+Shift+S"),
+              "btn-project": ("Project", "Ctrl+O")}
+
+
+class _ShortcutButton(QPushButton):
+    """An action button whose hover card shows its shortcut beside whatever its state says."""
+
+    def setToolTip(self, text):
+        shortcut = _SHORTCUTS.get(self.objectName())
+        if not shortcut:
+            super().setToolTip(text)
+            return
+        super().setToolTip(shortcut_tip(*shortcut, text))
+        # Assistive tools read the description as plain text, not the card's markup.
+        self.setAccessibleDescription(f"{text} Shortcut: {shortcut[1]}." if text else f"Shortcut: {shortcut[1]}.")
+
+
 def _make_action_btn(text: str, tooltip: str, object_name: str,
                      color: str = "", hover_color: str = "") -> QPushButton:
     """Create an action button for the primary toolbar."""
-    btn = QPushButton(text)
+    btn = _ShortcutButton(text)
     btn.setObjectName(object_name)
     btn.setToolTip(tooltip)
     btn.setFixedHeight(30)
@@ -395,13 +415,13 @@ class PrimaryToolbar(QToolBar):
 
 
         # Compile (Green)
-        self.btn_compile = _make_action_btn("Compile", "Compile sketch (Ctrl+R)", "btn-compile",
+        self.btn_compile = _make_action_btn("Compile", "Compile sketch", "btn-compile",
                                             "#1a5c3a", "#216e46")
         self.btn_compile.clicked.connect(self._do_compile)
         ac_layout.addWidget(self.btn_compile)
 
         # Upload (Blue/Purple)
-        self.btn_upload = _make_action_btn("Upload", "Compile & Upload (Ctrl+U)", "btn-upload",
+        self.btn_upload = _make_action_btn("Upload", "Compile & upload", "btn-upload",
                                            "#1a4a6e", "#1f5a88")
         self.btn_upload.clicked.connect(self._do_upload)
         ac_layout.addWidget(self.btn_upload)
@@ -427,13 +447,13 @@ class PrimaryToolbar(QToolBar):
         self._action_sep = sep
 
         # Save (Green)
-        self.btn_save = _make_action_btn("Save", "Save current file (Ctrl+S)", "btn-save",
+        self.btn_save = _make_action_btn("Save", "Save current file", "btn-save",
                                          "#1a5c3a", "#216e46")
         self.btn_save.clicked.connect(self._do_save)
         ac_layout.addWidget(self.btn_save)
 
         # Save All (Blue)
-        self.btn_save_all = _make_action_btn("Save All", "Save all open files (Ctrl+Shift+S)", "btn-save-all",
+        self.btn_save_all = _make_action_btn("Save All", "Save all open files", "btn-save-all",
                                              "#1a4a6e", "#1f5a88")
         self.btn_save_all.clicked.connect(self._do_save_all)
         ac_layout.addWidget(self.btn_save_all)
@@ -504,7 +524,7 @@ class PrimaryToolbar(QToolBar):
         self.lbl_sketch_icon = QLabel()
         self.lbl_sketch_icon.setPixmap(icon("project").pixmap(16, 16))
         self.lbl_sketch_icon.setStyleSheet("color: #56cfbf; font-size: 13px; font-family: 'Segoe UI Emoji', sans-serif; background: transparent;")
-        self.lbl_sketch_icon.setToolTip("Open a project in this window or a new window")
+        self.lbl_sketch_icon.setToolTip(shortcut_tip("Project", "Ctrl+O", "Open a project in this window or a new window"))
         self.lbl_sketch_icon.setCursor(Qt.CursorShape.PointingHandCursor)
         self.lbl_sketch_icon.mousePressEvent = lambda e: self._on_new_project()
         rc_layout.addWidget(self.lbl_sketch_icon)
@@ -858,14 +878,14 @@ class PrimaryToolbar(QToolBar):
         if ghost:
             save, save_all = True, False
             title = ghost_sketch_title(micropython=self._micropython_project())
-            save_tip = f"Save this {title} to a folder (Ctrl+S)"
+            save_tip = f"Save this {title} to a folder"
             all_tip = f"Use Save to choose a folder for this {title}"
         elif self._autosave_on:
             save = save_all = False
             save_tip = all_tip = "Auto-Save is on: changes are saved automatically"
         else:
             save = save_all = True
-            save_tip, all_tip = "Save current file (Ctrl+S)", "Save all open files (Ctrl+Shift+S)"
+            save_tip, all_tip = "Save current file", "Save all open files"
         for button, enabled, tip in ((self.btn_save, save, save_tip), (self.btn_save_all, save_all, all_tip)):
             button.setEnabled(enabled)
             button.setToolTip(tip)
@@ -931,7 +951,7 @@ class PrimaryToolbar(QToolBar):
             self.btn_project.setToolTip("Project switching is unavailable while an action is running")
             self.lbl_sketch_icon.setEnabled(False)
             self.lbl_sketch_icon.setCursor(Qt.CursorShape.ArrowCursor)
-            self.lbl_sketch_icon.setToolTip("Project switching is unavailable while an action is running")
+            self.lbl_sketch_icon.setToolTip(shortcut_tip("Project", "Ctrl+O", "Project switching is unavailable while an action is running"))
             self.lbl_sketch.setEnabled(False)
             if hasattr(self, "lbl_sketch"):
                 self.lbl_sketch.setToolTip("Project switching is unavailable while an action is running")
@@ -1001,10 +1021,10 @@ class PrimaryToolbar(QToolBar):
             self.btn_clean.setCursor(Qt.CursorShape.PointingHandCursor)
             self.btn_project.setEnabled(True)
             self.btn_project.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.btn_project.setToolTip("Choose where to open a project (Ctrl+O)")
+            self.btn_project.setToolTip("Choose where to open a project")
             self.lbl_sketch_icon.setEnabled(True)
             self.lbl_sketch_icon.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.lbl_sketch_icon.setToolTip("Open a project in this window or a new window")
+            self.lbl_sketch_icon.setToolTip(shortcut_tip("Project", "Ctrl+O", "Open a project in this window or a new window"))
             self.lbl_sketch.setEnabled(True)
             if hasattr(self, "lbl_sketch"):
                 cur_path = getattr(self, "_current_sketch_path", "")
@@ -1078,15 +1098,15 @@ class PrimaryToolbar(QToolBar):
         compile_ready = self._compile_ready()
 
         if python:
-            self.btn_compile.setToolTip("Compile MicroPython source files (Ctrl+R)." if compile_ready else
+            self.btn_compile.setToolTip("Compile MicroPython source files." if compile_ready else
                                         "Select a MicroPython-compatible MCU in Controls.")
-            self.btn_upload.setToolTip("Upload sketch files to a board already running MicroPython (Ctrl+U)."
+            self.btn_upload.setToolTip("Upload sketch files to a board already running MicroPython."
                                        if upload_ready else "Select an exact ESP32-family board and a serial port.")
         else:
-            self.btn_compile.setToolTip("Compile sketch (Ctrl+R)" if board_selected else "Select a board to compile.")
+            self.btn_compile.setToolTip("Compile sketch" if board_selected else "Select a board to compile.")
             self.btn_upload.setToolTip("Select a board to upload." if not board_selected else (
-                "Compile & upload through this board's native USB/programmer interface (Ctrl+U)." if native_upload else (
-                    "Compile & upload (Ctrl+U)" if upload_ready else "Select a serial port to upload.")
+                "Compile & upload through this board's native USB/programmer interface." if native_upload else (
+                    "Compile & upload" if upload_ready else "Select a serial port to upload.")
             ))
 
         self.btn_clean.setEnabled(True)
@@ -1351,7 +1371,7 @@ class PrimaryToolbar(QToolBar):
                 Theme.BTN_COMPILE,
                 Theme.BTN_COMPILE_H,
                 enabled=self.btn_save.isEnabled(),
-            )
+            ).setToolTip(self.btn_save.toolTip())
             # Save All (Blue)
             popup.add_button(
                 "Save All",
@@ -1359,7 +1379,7 @@ class PrimaryToolbar(QToolBar):
                 Theme.BTN_UPLOAD,
                 Theme.BTN_UPLOAD_H,
                 enabled=self.btn_save_all.isEnabled(),
-            )
+            ).setToolTip(self.btn_save_all.toolTip())
         # Reload (Dark Gray)
         popup.add_button(
             "Reload",
@@ -2150,6 +2170,8 @@ class ControlsBar(QWidget):
     def _refresh_ports_and_show(self) -> None:
         if getattr(self, "_upload_phase_locked", False) or not self.port_combo.isEnabled():
             return
+        if self._backend:
+            self._backend.request_port_scan()  # Wi-Fi boards answer within a couple of seconds.
         self._refresh_ports()
         MarqueeComboBox.showPopup(self.port_combo)
 
@@ -2411,7 +2433,14 @@ class ControlsBar(QWidget):
         restore_idx = -1
         if ports:
             for i, p in enumerate(ports):
+                # USB and Wi-Fi (OTA) rows, as the Arduino IDE marks them.
                 self.port_combo.addItem(port_label(p), userData=p["device"])
+                self._set_port_icon(i)
+                if p.get("network"):
+                    where = f"{p['device']}:{p.get('ota_port') or 3232}" + (f" · {p['hostname']}" if p.get("hostname") else "")
+                    self.port_combo.setItemData(i, f"{p['description']}\n{where}\n" + (
+                        "Wi-Fi upload asks for the board's OTA password" if p.get("auth") else "Wi-Fi upload, no password"),
+                        Qt.ItemDataRole.ToolTipRole)
                 owned = getattr(self._backend, "current_port", "") if self._backend else ""
                 if p.get("occupied") and p["device"] != owned:
                     # Held by another MCU Flasher or Lite window: listed, not selectable.
@@ -2568,9 +2597,18 @@ class ControlsBar(QWidget):
         if hasattr(self, "board_selector"):
             self.board_selector.update()
         if hasattr(self, "port_combo"):
+            for index in range(self.port_combo.count()):
+                self._set_port_icon(index)
             self.port_combo.update()
         self._controls_reflow_timer.start(0)
         self.update()
+
+    def _set_port_icon(self, index: int) -> None:
+        """USB and Wi-Fi (OTA) rows, marked as the Arduino IDE marks them, in the current theme's ink."""
+        from main.core.ota import is_network_port
+        device = self.port_combo.itemData(index)
+        if device:
+            self.port_combo.setItemIcon(index, icon("wifi" if is_network_port(device) else "usb", size=16))
 
     def _get_adaptive_upload_speed_width(self, width: int | None = None) -> int:
         """Reserve text and arrow space in Qt logical pixels."""

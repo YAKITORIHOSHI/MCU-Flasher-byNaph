@@ -52,6 +52,7 @@ class ActionChecks(unittest.TestCase):
         self.ns["_HOST_RUNTIME"] = SimpleNamespace(use_native_upload=lambda _: False, process_options=lambda **_: {},
                                                    compiler_working_directory=lambda workspace: workspace)
         self.ns["DEFAULT_UPLOAD_SPEED"] = 460800
+        self.ns["is_network_port"] = lambda port: False  # Serial targets only; Wi-Fi uploads: verify_ota.py.
         exec(compile(ast.Module(body=[cls], type_ignores=[]), "isolated_backend", "exec"), self.ns)
         self.api = self.ns["MCUWebBackendAPI"]()
         b = self.api
@@ -66,7 +67,7 @@ class ActionChecks(unittest.TestCase):
         b.emit = Mock()
         self.info = dict(platform="espressif32", board="esp32dev", framework="arduino")
         b._resolve_board_info = lambda *a: self.info
-        b._check_target = lambda *a: True
+        b._check_target = lambda *a, **k: True
         b._stop_serial_monitor = Mock()
         b._start_serial_monitor = Mock()
         b._remote_workspace_root = lambda _: None

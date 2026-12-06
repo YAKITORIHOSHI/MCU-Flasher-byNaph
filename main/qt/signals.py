@@ -187,6 +187,8 @@ class MCUSignals(QObject):
     compat_devices_updated = Signal(dict)
     # Payload: {"title": str, "message": str, "severe": bool, "callback": Callable[[bool], None]}
     compat_confirm_requested = Signal(dict)
+    # Payload: {"address": str, "hostname": str, "failed": bool, "callback": Callable[[str | None], None]}
+    ota_password_requested = Signal(dict)
 
     # ── Project ──────────────────────────────────────────────────────────────
     # Payload: {"path": str, "name": str, "files": list, "active_file": str}
