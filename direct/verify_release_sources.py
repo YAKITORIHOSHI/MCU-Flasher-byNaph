@@ -146,7 +146,7 @@ class ReleaseSourceChecks(unittest.TestCase):
         self.assertIn('src/modules/arduinoq_link_paths.py', included)
         self.assertIn('desktop/crates/core/tests/project_service.rs', omitted)
         self.assertIn('audit/migration/source-inventory.json', omitted)
-        self.assertIn('MCU_Flasher_APK/app/src/test/java/com/platformio/mcuflasher/ExampleUnitTest.kt', omitted)
+        self.assertIn('MCU_Flasher_APK/app/src/test/java/com/platformio/mcuflasher/FirmwareArchiveTest.kt', omitted)
         print(f'Committed source selection: {len(included)} included, {len(omitted)} developer files omitted.')
 
     def test_committed_archive_retains_usb_drivers_and_webview2_only(self):

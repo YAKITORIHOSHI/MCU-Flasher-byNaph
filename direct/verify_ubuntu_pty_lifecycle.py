@@ -243,8 +243,8 @@ class UbuntuPtyLifecycleChecks(unittest.TestCase):
             self.assertEqual(json.loads((storage / "project_state.json").read_text())["hardware"]["baud_rate"], 57600)
             api.project_language = "micropython"
             api.current_board = "Fixture ESP32"
-            api._resolve_board_info = Mock(return_value={"board": "esp32dev", "mcu": "esp32",
-                                                         "platform": "espressif32", "framework": "arduino"})
+            api._resolve_board_info = Mock(return_value={"board": "esp32dev", "mcu": "esp32", "micropython_board": "ESP32_GENERIC",
+                                                         "platform": "espressif32", "framework": "micropython"})
             self.assertTrue(prepare_context(api, self.root, timeout=2))
             value = json.loads((storage / "project_state.json").read_text())
             self.assertEqual(value["project_language"], "micropython")
