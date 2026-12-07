@@ -57,6 +57,38 @@ def _record_flash_images():
     _write_if_changed(path, json.dumps({"schema": 1, "images": images}, indent=0))
 
 
+def _record_android_plan():
+    """Resolve the upload recipe without running any uploader or opening a port."""
+    token = os.environ.get("MCU_FLASHER_ANDROID_PLAN_TOKEN")
+    if not token or "nobuild" in COMMAND_LINE_TARGETS:
+        return
+    platform = env.PioPlatform()  # noqa: F821
+    if (platform.name != "espressif32" or env.get("BOARD") != "esp32dev"  # noqa: F821
+            or env.get("PIOFRAMEWORK") != ["arduino"]):  # noqa: F821
+        return
+    from platformio import __version__
+
+    flags = [env.subst(str(arg)) for arg in env.get("UPLOADERFLAGS", [])]  # noqa: F821
+    path = os.path.join(env.subst("$BUILD_DIR"), "mcu-android-flash-plan.json")  # noqa: F821
+    framework = "framework-arduinoespressif32"
+    value = {
+        "token": token,
+        "command": str(env.get("UPLOADCMD", "")),  # noqa: F821
+        "protocol": env.subst("$UPLOAD_PROTOCOL"),  # noqa: F821
+        "flags": flags,
+        "app_offset": env.subst("$ESP32_APP_OFFSET"),  # noqa: F821
+        "app_path": os.path.abspath(env.subst("$BUILD_DIR/${PROGNAME}.bin")),  # noqa: F821
+        "framework_path": platform.get_package_dir(framework),
+        "builder": f"PlatformIO {__version__} espressif32 {platform.version}",
+        "framework": str(platform.get_package_version(framework) or ""),
+        "secure_images": any(env.get(name, False) for name in (  # noqa: F821
+            "PIO_ESP32_SINGLE_BOOTLOADER_TARGET", "PIO_ESP32_SIGNATURE_REQUIRED",
+            "PIO_ESP32_SECURE_BOOT_BUILD_SIGNED_BINARIES", "PIO_ESP32_ENCRYPTION_REQUIRED",
+        )),
+    }
+    _write_if_changed(path, json.dumps(value, indent=0))
+
+
 def _restore_flash_images():
     """Give a nobuild upload the image list its successful build declared."""
     if "nobuild" not in COMMAND_LINE_TARGETS or env.get("FLASH_EXTRA_IMAGES"):  # noqa: F821
@@ -160,7 +192,7 @@ def _record_used_libraries():
 
 
 if env.get("MCU_FLASHER_HOOK_PRE_DONE"):  # noqa: F821
-    for _step in (_record_used_libraries, _record_navigation_context, _record_flash_images):
+    for _step in (_record_used_libraries, _record_navigation_context, _record_flash_images, _record_android_plan):
         try:
             _step()
         except Exception:  # pylint: disable=broad-except

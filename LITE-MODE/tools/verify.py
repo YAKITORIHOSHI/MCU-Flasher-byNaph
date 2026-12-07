@@ -39,7 +39,7 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
     (project / "main.py").write_bytes(code)
     (project / "boot.py").write_text("# boot configuration\n", encoding="utf-8")
     (project / "notes.txt").write_text("Fixture", encoding="utf-8")
-    worker.api.current_board = worker.api.current_port = ""
+    worker.api.current_board, worker.api.current_port = esp, ""
     with patch.object(tools, "idf_ready", return_value=True):
         worker.dispatch({"cmd": "project", "path": str(project / "main.py")})
     staged = worker.api.sketch_dir_path
@@ -47,6 +47,15 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
           and (staged / "main.py").read_bytes() == code and (staged / "boot.py").is_file()
           and (staged / "notes.txt").is_file() and not (project / ".venv").exists(),
           "Lite recognizes a MicroPython main.py and stages only root sources")
+    # MicroPython's own boards replace PlatformIO's while the sketch is open.
+    esp = "ESP32 / WROOM"
+    check(worker.api.current_board == esp, "the PlatformIO ESP32 target becomes MicroPython's ESP32 / WROOM")
+    before = len(worker.output.events)
+    worker.dispatch({"cmd": "boards", "query": "c3"})
+    found = [data for event, data in worker.output.events[before:] if event == "boards"][-1]["items"]
+    check(found and found[0]["name"] == "ESP32-C3" and found[0]["tag"] == "ESP32_GENERIC_C3",
+          "Lite's picker lists MicroPython's boards with their firmware IDs")
+    check("exact board" in refusal({"cmd": "board", "name": uno}), "a MicroPython sketch refuses PlatformIO boards")
 
     commands = []
     base_python = Path(sys.executable).absolute()
@@ -67,9 +76,10 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
           patch.object(worker.api, "_stop_serial_monitor"),
           patch.object(worker.api, "_start_serial_monitor"),
           patch.object(worker.api, "_scan_ports", return_value=[{"device": "fixture-port"}])):
+        worker.api.current_board = ""
         check("Select a board" in refusal({"cmd": "compile"}), "MicroPython Compile requires a board")
         worker.api.current_board = uno
-        check("MicroPython-compatible MCU" in refusal({"cmd": "compile"}), "MicroPython Compile refuses AVR")
+        check("MicroPython board" in refusal({"cmd": "compile"}), "MicroPython Compile refuses AVR")
         worker.api.current_board = esp
         worker.dispatch({"cmd": "compile"})
         worker.catalog_thread.join(timeout=5)
@@ -79,7 +89,7 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
         check(prepare.call_args.args == (staged,), "MicroPython project tools stay in Lite's private copy")
         check("temporary" in refusal({"cmd": "clean"}), "MicroPython Clean explains the temporary build")
         worker.api.current_board, worker.api.current_port = uno, "fixture-port"
-        check("ESP32-family" in refusal({"cmd": "upload"}), "MicroPython Upload refuses an Arduino-only target")
+        check("MicroPython board" in refusal({"cmd": "upload"}), "MicroPython Upload refuses an Arduino-only target")
         worker.api.current_board = esp
         worker.api.current_port = ""
         check("serial port" in refusal({"cmd": "upload"}), "MicroPython Upload requires a port")
@@ -105,10 +115,16 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
             str(worker.state / "engine")], capture_output=True, text=True, check=True, timeout=10)
         check(Path(probe.stdout.strip()) == base_python, "isolated project-tool children use the same private Python")
 
-        def install(*, report, cancelled, progress=None):
+        def install(*, report, cancelled, progress=None, firmware=None):
             report("Installing a fixture receipt")
             for percent in (10, 60):
                 progress(tools.SetupStatus("Downloading", "ESP-IDF source", percent, percent / 10))
+            for index, board in enumerate(tools.BOARDS[:2]):
+                firmware(board, index, 2, None)
+                progress(tools.SetupStatus("Building", f"{board.id} firmware", 50, 90))
+                report(f"[1/2] Building {board.id}")
+                report("FAILED: fixture" if index else "Project build complete.")
+                firmware(board, index, 2, not index)
             for path in (store / "esp-idf/tools/idf.py", store / "micropython/ports/esp32/CMakeLists.txt",
                          tools.venv_python(store / "python")):
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -149,6 +165,18 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
                   and rows[0]["progress_key"] == rows[1]["progress_key"] and "60%" in rows[1]["text"]
                   and not any("fixture receipt" in str(data) for _event, data in worker.output.events[before:]),
                   "Lite shows ESP-IDF setup as one replace-in-place line; setup.log keeps the output")
+            events = worker.output.events[before:]
+            headers = [data for event, data in events if event == "firmware"]
+            logged = [(data["text"], data["tag"]) for event, data in events if event == "console:log"]
+            first, second = tools.BOARDS[:2]
+            check([event for event, _ in events].count("console:clear") == 2
+                  and headers[0] == {"name": first.name, "tag": first.id, "step": "Board 1 of 2",
+                                     "detail": headers[0]["detail"], "percent": 0}
+                  and headers[1]["percent"] == 50 and headers[-1] is None
+                  and (f"[1/2] Building {second.id}", "dim") in logged and ("FAILED: fixture", "error") in logged
+                  and (f"{first.name} · {first.id} firmware ready", "success") in logged
+                  and (f"{second.name} · {second.id} firmware did not build", "warning") in logged,
+                  "each board's firmware gets a cleared log under its own header, with every output line")
 
         with (patch.object(worker.api, "build_micropython_firmware") as firmware,
               patch.object(worker.api, "_scan_ports", return_value=[{"device": "fixture-port"}])):

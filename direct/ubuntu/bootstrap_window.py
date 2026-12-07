@@ -28,7 +28,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 DISPLAY_EVENTS = frozenset(("log", "status", "progress", "stop_spinner", "update_block",
-                            "commit_block", "clear_block"))
+                            "commit_block", "clear_block", "firmware"))
 # A finished window stays this long so "Opening MCU Flasher…" can be read.
 SUCCESS_CLOSE_DELAY_MS = 700
 _PALETTE_KEYS = {

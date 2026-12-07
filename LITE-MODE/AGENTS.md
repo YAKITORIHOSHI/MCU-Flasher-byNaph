@@ -86,8 +86,9 @@ Board selection uses the main catalog's default platform/framework automatically
 do not expose a framework dropdown or apply old Lite framework overrides.
 
 Recognize MicroPython through Main's sketch validator and stage its root sources
-with the same read-only original and byte checks. Compile needs no board. REPL
-Upload needs a resolved ESP32-family target and a claimed, connected port. Reuse
+with the same read-only original and byte checks. Its board picker lists only
+Main's MicroPython boards (`micropython_backend.boards()`, tagged with firmware IDs);
+Compile and REPL Upload need one, and Upload a claimed, connected port. Reuse
 Main's source compiler and uploader. Resources offers ESP-IDF only on request and
 reuses Main's prepared SDK and receipt when its private runtime is available.
 Require explicit confirmation of the sketch, board and port for firmware flashing.

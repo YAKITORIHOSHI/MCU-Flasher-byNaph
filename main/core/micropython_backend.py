@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections import deque
 from pathlib import Path
 import tempfile
@@ -14,66 +13,53 @@ from main.core.constants import DEFAULT_UPLOAD_SPEED, MICROPYTHON_REPL_BAUD
 from main.core.file_utils import get_project_root_source_files
 from main.core.micropython_log import MicroPythonBuildLog, MicroPythonCompileError
 from main.core.sketch_project import read_entry
-from src.modules.micropython_tools import idf_firmware, idf_ready, install_project_tools, run_tool, tool_store
+from src.modules.micropython_tools import BOARDS, idf_firmware, idf_ready, install_project_tools, run_tool, tool_store
 
-_ESP32_CHIPS = frozenset({"esp32", "esp32c2", "esp32c3", "esp32c5", "esp32c6", "esp32h2", "esp32p4", "esp32s2", "esp32s3"})
-_FIRMWARE_BOARDS = {
-    ("esp32", "esp32dev"): "ESP32_GENERIC",
-    ("esp32s2", "esp32-s2-saola-1"): "ESP32_GENERIC_S2",
-    ("esp32s3", "esp32-s3-devkitc-1"): "ESP32_GENERIC_S3",
-    ("esp32c3", "esp32-c3-devkitm-1"): "ESP32_GENERIC_C3",
-    ("esp32c6", "esp32-c6-devkitc-1"): "ESP32_GENERIC_C6",
-}
-FIRMWARE_BOARD_NAMES = "ESP32 Dev Module, ESP32-S2-Saola-1, ESP32-S3-DevKitC-1, ESP32-C3-DevKitM-1 or ESP32-C6-DevKitC-1"
+# The Espressif devkits earlier releases paired with these firmwares, so the Schematic keeps their pinouts.
+_DEVKITS = {"ESP32_GENERIC": "esp32dev", "ESP32_GENERIC_S2": "esp32-s2-saola-1", "ESP32_GENERIC_S3": "esp32-s3-devkitc-1",
+            "ESP32_GENERIC_C3": "esp32-c3-devkitm-1", "ESP32_GENERIC_C6": "esp32-c6-devkitc-1"}
 
 
-# MCU families in the upstream MicroPython firmware catalog. mpy-cross checks
-# Python source at the family level; firmware and REPL upload have separate gates.
-_OTHER_PROGRAM_CHIPS = re.compile(
-    r"esp8266|rp2040|rp2350[ab]?|(?:at)?samd(?:21|51)[a-z0-9]+|"
-    r"stm32(?:f0|f4|f7|g0|g4|h5|h7|l0|l1|l4|n6|u5|wb|wl)[a-z0-9]+|"
-    r"m?imxrt(?:101[015]|102[01]|105[02]|106[0124]|117[06])[a-z0-9]*|"
-    r"nrf(?:51(?:422|822)|528(?:32|40)|9160)|ra(?:4m1|4w1|6m1|6m2|6m5)|"
-    r"cc3200|ae722f80f55d5xx|pse846gps2dbzc4"
-)
+def board_info(name: str) -> dict:
+    """The target of a MicroPython board picker row, or {} for any other name."""
+    board = next((entry for entry in BOARDS if entry.name == name), None)
+    if board is None:
+        return {}
+    return {"platform": "espressif8266" if board.chip == "esp8266" else "espressif32",
+            "board": _DEVKITS.get(board.id, board.id), "mcu": board.chip, "micropython_board": board.id,
+            "fqbn": board.id, "framework": "micropython", "upload_protocol": "esptool", "require_upload_port": True}
 
 
-def _chip_name(info: dict) -> str:
-    return str(info.get("mcu") or info.get("build_mcu") or "").strip().lower().replace("-", "")
+def boards() -> dict:
+    """The MicroPython board picker's rows, by name."""
+    return {board.name: board_info(board.name) for board in BOARDS}
 
 
-def _exact_platformio_board(info: dict) -> bool:
-    return bool(info.get("board") and info.get("pio_resolved") is not False
-                and info.get("pio_resolution_status") != "ambiguous")
+def _board(info: dict):
+    return next((entry for entry in BOARDS if entry.id == info.get("micropython_board")), None)
 
 
 def serial_chip(info: dict) -> str:
-    chip = _chip_name(info)
-    if _exact_platformio_board(info) and info.get("platform") == "espressif32" and chip in _ESP32_CHIPS:
-        return chip
-    return ""
+    board = _board(info)
+    return board.chip if board else ""
 
 
 def program_target(info: dict) -> bool:
-    chip = _chip_name(info)
-    if serial_chip(info):
-        return True
-    if not _OTHER_PROGRAM_CHIPS.fullmatch(chip):
-        return False
-    if _exact_platformio_board(info):
-        return True
-    if info.get("backend") == "arduino-cli":
-        from src.modules.arduino_cli_support import source_target_proof
-        return source_target_proof(info)
-    return False
+    """Compile checks the sketch for one of the MicroPython boards."""
+    return _board(info) is not None
 
 
 def firmware_board(info: dict) -> str:
-    return _FIRMWARE_BOARDS.get((serial_chip(info), info.get("board")), "")
+    board = _board(info)
+    return board.id if board else ""
 
 
 def _flash_recipe(build: Path, chip: str, *, external_bridge: bool):
     """Read ESP-IDF's generated offsets and verify the complete image set."""
+    if chip == "esp8266":
+        # MicroPython's one ESP8266 image starts at 0x0; esptool reads the flash size from the chip.
+        return (["--before", "default_reset", "--after", "no_reset" if external_bridge else "hard_reset"],
+                ["write_flash", "--flash_size", "detect", "0x0", str(build)])
     recipe = json.loads((build / "flasher_args.json").read_text(encoding="utf-8"))
     options = recipe["extra_esptool_args"]
     if options["chip"] != chip:
@@ -165,24 +151,24 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                 speed, protocol = str(DEFAULT_UPLOAD_SPEED), "esptool"
             log.target(info, port=port if protocol else "", speed=speed, protocol=protocol)
             if kind == "compile" and not program_target(info):
-                raise RuntimeError("Select a MicroPython-compatible MCU in Controls before compiling.")
+                raise RuntimeError("Select a MicroPython board in Controls before compiling.")
             if not idf_ready():
                 raise RuntimeError("Install ESP-IDF from MicroPython settings before using this sketch.")
             if kind in ("upload", "flash"):
                 log.stage = "Upload"
                 if not chip:
-                    raise RuntimeError("Select an exact ESP32-family board in Controls.")
+                    raise RuntimeError("Select a MicroPython board in Controls.")
                 verify_port(info)
             log.stage = compile_stage
             compile_started = time.monotonic()
             if firmware:
                 board = firmware_board(info)
                 if not board:
-                    raise RuntimeError(f"Firmware builds need {FIRMWARE_BOARD_NAMES}.")
+                    raise RuntimeError("Select a MicroPython board in Controls.")
                 with idf_firmware(board, report=log.report, cancelled=cancelled) as (command, directory, env, build):
                     if cancelled():
                         raise InterruptedError("MicroPython operation cancelled.")
-                    log.report(f"Firmware build saved to {build}.")
+                    log.report(f"Firmware saved to {build}.")
                     if kind == "flash":
                         log.heading("UPLOADING", "esptool", stage="Upload", activity="Uploading")
                         upload_started = time.monotonic()

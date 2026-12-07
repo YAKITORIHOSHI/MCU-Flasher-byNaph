@@ -8,6 +8,7 @@ target runs. It skips when this host has no prepared AVR packages.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -38,7 +39,8 @@ SKETCH = "#include <Arduino.h>\n#define LED {pin}\nvoid setup() {{ pinMode(LED, 
 
 
 def prepared_store() -> Path | None:
-    store = native_platformio_dir()
+    override = os.environ.get("MCU_FLASHER_VERIFY_PLATFORMIO_STORE")
+    store = Path(override).expanduser().resolve() if override else native_platformio_dir()
     needed = [store / "platforms/atmelavr/platform.json", *(store / "packages" / name / "package.json" for name in PACKAGES)]
     return store if sys.platform.startswith("linux") and all(path.is_file() for path in needed) else None
 
@@ -254,7 +256,8 @@ ESP32_BOARD = {"platform": "espressif32", "board": "esp32dev", "framework": "ard
 
 
 def prepared_esp32_store() -> Path | None:
-    store = native_platformio_dir()
+    override = os.environ.get("MCU_FLASHER_VERIFY_PLATFORMIO_STORE")
+    store = Path(override).expanduser().resolve() if override else native_platformio_dir()
     needed = [store / "platforms/espressif32/platform.json", store / "packages/framework-arduinoespressif32/package.json",
               store / "packages/tool-scons/package.json"]
     return store if sys.platform.startswith("linux") and all(path.is_file() for path in needed) else None
@@ -296,6 +299,35 @@ class RealEsp32Builds(RealIncrementalBuilds):
         located, error = self.api._locate_hard_reset_recovery_images(ESP32, ESP32_BOARD)
         self.assertIsNotNone(located, error)
         self.assertEqual(located["bootloader"], images["bootloader"])
+
+    def test_main_exports_verified_build_with_port_unplugged(self):
+        from src.modules import package_jobs
+        from zipfile import ZipFile
+
+        self.compile()
+        api = self.api
+        self.assertFalse(api.current_port)
+        self.assertTrue(api.android_export_available())
+        receipt = compiled_cache.read_receipt(api._board_workspace_dir())
+        self.assertIn("android_export", receipt["metadata"], receipt["metadata"])
+        api._package_event_root = self.root / "package-events"
+        destination = self.root / "verified.mcu-firmware.zip"
+        with patch.object(package_jobs, "package_core_directory", return_value=self.core):
+            api.export_for_android(destination)
+            api._operation_worker.join(30)
+            self.assertFalse(api._operation_worker.is_alive())
+            self.assertFalse(api.is_busy)
+            self.assertTrue(destination.is_file(), api.emit.call_args_list[-10:])
+            with ZipFile(destination) as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+                self.assertEqual(manifest["provenance"]["source_revision"], receipt["source_hash"])
+            self.edit_pin(4)
+            rejected = self.root / "edited.mcu-firmware.zip"
+            api.export_for_android(rejected)
+            api._operation_worker.join(30)
+            self.assertFalse(api._operation_worker.is_alive())
+            self.assertFalse(rejected.exists())
+            self.assertTrue(any("sources changed" in str(call) for call in api.emit.call_args_list[-7:]))
 
 
 # Only the ESP32-specific checks above need repeating; the rest is covered on AVR.

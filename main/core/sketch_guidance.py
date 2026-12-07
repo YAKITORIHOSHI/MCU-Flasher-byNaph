@@ -4,6 +4,7 @@ from __future__ import annotations
 from main.core.constants import (
     AI_PROJECT_STORAGE_DIR, ARDUINO_IDE_BAUD_RATES, MICROPYTHON_REPL_BAUD, PROJECT_BUILD_CACHE_DIR,
 )
+from src.modules.micropython_tools import BOARDS
 
 
 SKILL_NAMES = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output", "html-preview", "sketch-schematic")
@@ -38,12 +39,15 @@ _ARDUINO_RUN = """Select the exact board and framework in **Controls** for **Com
 target's transport and needs the corresponding connection. Use **Build Console** for file and line diagnostics
 and upload results. Use **Serial Monitor** for behavior after a successful upload."""
 
-_MICROPYTHON_RUN = """**Compile** checks the saved root `.py` files with `mpy-cross`. Select a board with a MicroPython-compatible MCU in **Controls**.
-**Upload** copies those Python files over the serial REPL to an exact ESP32-family target already running
-MicroPython, then restarts the interpreter. For runtime exceptions or missing device imports, read the traceback
-in **Serial Monitor**. Install ESP-IDF through Bootstrap before creating or opening a MicroPython sketch. The
-**MicroPython Firmware** actions build or replace the board interpreter for ESP32 Dev Module or
-ESP32-S3-DevKitC-1. Keep firmware flashing separate from uploading a sketch."""
+_MICROPYTHON_BOARDS = ", ".join(f"{board.name} (`{board.id}`)" for board in BOARDS)
+
+_MICROPYTHON_RUN = f"""**Compile** checks the saved root `.py` files with `mpy-cross`. In **Controls**, a MicroPython sketch uses
+MicroPython's own boards, each named with its firmware ID: {_MICROPYTHON_BOARDS}.
+**Upload** copies those Python files over the serial REPL to that board, already running MicroPython, then
+restarts the interpreter. For runtime exceptions or missing device imports, read the traceback in **Serial Monitor**.
+Install ESP-IDF through Bootstrap before creating or opening a MicroPython sketch; that setup also prepares every
+board's firmware. The **MicroPython Firmware** actions flash it to the selected board. Keep firmware flashing
+separate from uploading a sketch."""
 
 _RECOVERY = f"""For a reported Compile, Upload or Reset issue, use the latest **Build Console** output or
 `{_NOTIFICATIONS}` (read-only). Check that the log is from the current attempt before changing source.
@@ -275,8 +279,9 @@ _ARDUINO_TARGET = """- Match the selected exact target and its declared `hardwar
   `loop()` without long blocking delays, and keep the Wi-Fi network, its password and any OTA password, or the
   board needs its USB cable for the next upload. Serial Monitor and Reset use the board's USB port."""
 
-_MICROPYTHON_TARGET = """- For sketch upload, select the exact ESP32-family board and the REPL port in **Controls**. Confirm the
-  board is already running MicroPython and has the on-device modules the sketch imports.
+_MICROPYTHON_TARGET = """- For sketch upload, select the MicroPython board and the REPL port in **Controls**. The state's `fqbn` is
+  the board's firmware ID (such as `ESP32_GENERIC_S3`). Confirm the board is already running MicroPython and
+  has the on-device modules the sketch imports.
 - Choose device APIs for the chip and MicroPython port. Preserve the REPL and the console UART for upload
   and troubleshooting when adding a peripheral UART."""
 

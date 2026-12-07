@@ -5,6 +5,12 @@ description: "Maintain unplug-safe serial ports, one row per board, the AI Assis
 
 # MCU Flash GUI Development & Maintenance Skill
 
+Main exposes Export for Android through its toolbar and compact Actions popup.
+Wait for the editor save acknowledgement, take the existing operation slot and
+package reader lease, and export only the certified Arduino `espressif32:esp32dev`
+build. Treat port selection as independent. Follow `mcu-flasher-apk` for the
+receipt and package contract.
+
 **`upload_by_me/` is the owner's folder.** It holds the owner's own network-scan scripts
 (`scan.ps1`, `find_esp32.py`). AI agents may read it, and never edit, move, rename, delete,
 format or commit it. The app neither ships nor depends on it: Wi-Fi (OTA) boards are found

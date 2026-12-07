@@ -35,6 +35,11 @@ see the [README](README.md).
   ArduinoOTA. The project selector tags OTA sketches, saved or Ghost; any board
   can be chosen for an address, and HTML Preview's View opens its page (HTTP or
   HTTPS, asking before a self-signed certificate).
+- **Android firmware export.** Main exports the verified Arduino ESP32 Dev
+  Module build as a `.mcu-firmware.zip` containing four addressed images and
+  their SHA-256 hashes. The Android companion prototype expects a 4 MiB ESP32,
+  a CP210x bridge, and an arm64 phone with USB host (OTG) support. See the
+  [Android companion project](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/tree/main/MCU_Flasher_APK) for build and bench status.
 - **Serial Monitor.** Opening, reconnecting and closing never reset the board, and
   a board that is unplugged and plugged back in is picked up again.
   The baud menu is the Arduino IDE's (300 to 2000000) plus 1500000, and the rate follows the
@@ -67,10 +72,13 @@ see the [README](README.md).
   when you ask, inside the Bootstrap window, and stays in the app folder; later
   starts use it offline. An unchanged Ghost Sketch closes without a save
   question before ESP-IDF installs. Each sketch keeps
-  its own `.venv` beside `main.py`. Compile checks it with `mpy-cross` for a
-  supported MCU (not AVR), Upload copies it to an ESP32-family board over the
-  MicroPython REPL. Setup builds the ESP32, ESP32-S2, ESP32-S3, ESP32-C3 and
-  ESP32-C6 firmware right after installing ESP-IDF; Settings rebuilds and flashes it.
+  its own `.venv` beside `main.py`. The board picker lists MicroPython’s boards
+  with their firmware IDs: ESP32 / WROOM (`ESP32_GENERIC`), ESP32-S2, S3, C2, C3,
+  C5, C6, H2, P4 and ESP8266. Compile checks the sketch with `mpy-cross` for that
+  board, Upload copies it over the MicroPython REPL. Right after installing
+  ESP-IDF, setup prepares each board’s firmware in turn under its own header and
+  full build log (ESP8266 uses MicroPython’s official image); Settings rebuilds
+  and flashes it.
   Skip Compile and Upload speed are hidden for these sketches; firmware always
   flashes at 460800. Clean refreshes the sketch: it
   rebuilds `.venv` with fresh tools and removes Python caches, keeping every
@@ -203,6 +211,7 @@ see the [README](README.md).
 
 The archive holds project files at its root, without a wrapper folder. It
 contains no sketches, settings, accounts or build caches.
+Android builds are produced separately from the desktop archive.
 Release archives can be built from network checkouts while retaining native
 launcher permissions inside the ZIP.
 

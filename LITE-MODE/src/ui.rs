@@ -234,7 +234,14 @@ fn logo_button(ui: &mut egui::Ui, gesture: &mut LogoGesture, now: Instant) -> eg
 
 const PICKER_ROW_HEIGHT: f32 = 48.0;
 
-fn picker_row(ui: &mut egui::Ui, name: &str, detail: &str, selected: bool) -> egui::Response {
+/// `tag`, when not empty, is shown beside the name: a MicroPython board's firmware ID.
+fn picker_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    detail: &str,
+    tag: &str,
+    selected: bool,
+) -> egui::Response {
     let palette = Palette::from_context(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), PICKER_ROW_HEIGHT),
@@ -256,9 +263,30 @@ fn picker_row(ui: &mut egui::Ui, name: &str, detail: &str, selected: bool) -> eg
             egui::StrokeKind::Inside,
         );
         let width = (rect.width() - 20.0).max(1.0);
-        for (text, font, color, top) in [
-            (name, bold(14.0), palette.ink, 6.0),
-            (detail, FontId::proportional(11.0), palette.muted, 28.0),
+        let mut name_width = width;
+        if !tag.is_empty() {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(tag.to_owned(), bold(11.0), INK);
+            let size = galley.size() + egui::vec2(14.0, 6.0);
+            let pill = egui::Rect::from_min_size(
+                egui::pos2(rect.right() - 10.0 - size.x, rect.top() + 5.0),
+                size,
+            );
+            let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+            painter.rect(
+                pill,
+                0,
+                YELLOW,
+                Stroke::new(1.5_f32, INK),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(pill.center() - galley.size() / 2.0, galley, INK);
+            name_width = (pill.left() - rect.left() - 18.0).max(1.0);
+        }
+        for (text, font, color, top, width) in [
+            (name, bold(14.0), palette.ink, 6.0, name_width),
+            (detail, FontId::proportional(11.0), palette.muted, 28.0, width),
         ] {
             let galley = egui::WidgetText::from(RichText::new(text).font(font).color(color))
                 .into_galley(
@@ -280,9 +308,14 @@ fn picker_row(ui: &mut egui::Ui, name: &str, detail: &str, selected: bool) -> eg
             name,
         )
     });
+    let named = if tag.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name} ({tag})")
+    };
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("{name}\n{detail}"))
+        .on_hover_text(format!("{named}\n{detail}"))
 }
 
 pub fn app_icon() -> egui::IconData {
@@ -339,7 +372,7 @@ fn recent_sketch(ui: &mut egui::Ui, path: &str, open_elsewhere: &[String]) -> bo
     } else {
         path.to_owned()
     };
-    ui.add_enabled_ui(!elsewhere, |ui| picker_row(ui, &name, &detail, false))
+    ui.add_enabled_ui(!elsewhere, |ui| picker_row(ui, &name, &detail, "", false))
         .inner
         .on_disabled_hover_text(&detail)
         .clicked()
@@ -594,6 +627,53 @@ fn status_box(ui: &mut egui::Ui, label: &str, value: &str, width: f32) -> egui::
         .response
 }
 
+/// Board, firmware ID and step, its firmware's source and percent, and a bar.
+fn firmware_header(ui: &mut egui::Ui, board: &FirmwareBoard) {
+    let palette = Palette::from_context(ui.ctx());
+    egui::Frame::new()
+        .fill(palette.surface)
+        .stroke(Stroke::new(2.0_f32, palette.border))
+        .inner_margin(8)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // Rows stay one line high: a layout placed directly in the frame would fill the monitor.
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&board.name).font(bold(15.0)));
+                tag(ui, &board.tag, YELLOW);
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    caption(ui, &board.step)
+                });
+            });
+            ui.add(
+                egui::Label::new(RichText::new(&board.detail).size(12.0).color(palette.muted))
+                    .truncate(),
+            )
+            .on_hover_text(&board.detail);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let percent = board.percent.map(|value| format!("{value}%"));
+                    ui.label(RichText::new(percent.unwrap_or_default()).font(bold(12.0)));
+                    let (bar, _) = ui
+                        .allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
+                    let done = f32::from(board.percent.unwrap_or(0).min(100)) / 100.0;
+                    ui.painter().rect_filled(bar, 0, palette.track);
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * done, bar.height())),
+                        0,
+                        YELLOW,
+                    );
+                    ui.painter().rect_stroke(
+                        bar,
+                        0,
+                        Stroke::new(1.0_f32, palette.border),
+                        egui::StrokeKind::Inside,
+                    );
+                });
+            });
+        });
+}
+
 #[derive(Clone, Default, Deserialize)]
 struct Board {
     name: String,
@@ -604,6 +684,20 @@ struct Board {
     /// The exact target, which tells two boards of one name apart.
     #[serde(default)]
     id: String,
+    /// A MicroPython board's firmware ID, shown beside its name.
+    #[serde(default)]
+    tag: String,
+}
+
+/// The board whose MicroPython firmware ESP-IDF setup is preparing; its build log is below.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct FirmwareBoard {
+    name: String,
+    tag: String,
+    step: String,
+    detail: String,
+    percent: Option<u8>,
 }
 
 impl Board {
@@ -781,6 +875,7 @@ pub struct LiteApp {
     source: String,
     micropython_project: bool,
     micropython: MicroPythonTools,
+    firmware: Option<FirmwareBoard>,
     flash_target: Option<FlashTarget>,
     recent_projects: Vec<String>,
     recent_boards: Vec<String>,
@@ -1022,6 +1117,7 @@ impl LiteApp {
             source: String::new(),
             micropython_project: false,
             micropython: MicroPythonTools::default(),
+            firmware: None,
             flash_target: None,
             recent_projects: vec![],
             recent_boards: vec![],
@@ -1180,9 +1276,37 @@ impl LiteApp {
                     app.micropython.firmware_board = "ESP32_GENERIC".into();
                 }
             }
+            if std::env::args().any(|arg| arg == "--preview-firmware") {
+                // ESP-IDF setup preparing one board's MicroPython firmware.
+                app.micropython_project = true;
+                app.files = vec!["main.py".into(), "boot.py".into()];
+                app.firmware = Some(FirmwareBoard {
+                    name: "ESP32-S3".into(),
+                    tag: "ESP32_GENERIC_S3".into(),
+                    step: "Board 3 of 10".into(),
+                    detail: "MicroPython 1.29.0 · building with ESP-IDF v5.5.2".into(),
+                    percent: Some(42),
+                });
+                for step in 430..=454 {
+                    let line = format!("[{step}/1047] Building C object esp-idf/main/CMakeFiles/__idf_main.dir/main.c.obj");
+                    app.build_log.push(&line, "dim", true);
+                }
+            }
             app.project_dialog = std::env::args().any(|arg| arg == "--preview-projects");
             app.board_dialog = std::env::args().any(|arg| arg == "--preview-boards");
-            if app.board_dialog {
+            if app.board_dialog && app.micropython_project {
+                app.boards = [
+                    ("ESP32 / WROOM", "espressif32", "esp32", "ESP32_GENERIC"),
+                    ("ESP32-S3", "espressif32", "esp32s3", "ESP32_GENERIC_S3"),
+                    ("ESP32-C3", "espressif32", "esp32c3", "ESP32_GENERIC_C3"),
+                    ("ESP8266", "espressif8266", "esp8266", "ESP8266_GENERIC"),
+                ].map(|(name, platform, mcu, tag)| Board {
+                    name: name.into(), platform: platform.into(), mcu: mcu.into(), tag: tag.into(),
+                    ..Default::default()
+                }).to_vec();
+                app.board_total = app.boards.len();
+                app.open_board_picker();
+            } else if app.board_dialog {
                 app.boards = [
                     ("Arduino Uno [atmelavr:uno]", "atmelavr", "ATmega328P"),
                     ("Arduino Nano ATmega328 [atmelavr:nanoatmega328]", "atmelavr", "ATmega328P"),
@@ -1191,6 +1315,7 @@ impl LiteApp {
                 ].map(|(name, platform, mcu)| Board {
                     name: name.into(), platform: platform.into(), mcu: mcu.into(),
                     id: name.rsplit_once(':').map(|(_, id)| id.trim_end_matches(']').to_owned()).unwrap_or_default(),
+                    ..Default::default()
                 }).to_vec();
                 app.board_total = app.boards.len();
                 app.open_board_picker();
@@ -1324,10 +1449,14 @@ impl LiteApp {
             Some("Choose a board first")
         } else if self.micropython_project && !self.micropython.idf_ready {
             Some("Install ESP-IDF in Resources → MicroPython")
-        } else if self.micropython_project && !upload && !self.micropython.compile_board {
-            Some("Choose a MicroPython-compatible MCU")
-        } else if self.micropython_project && upload && !self.micropython.upload_board {
-            Some("Choose an exact ESP32-family board for MicroPython Upload")
+        } else if self.micropython_project
+            && !(if upload {
+                self.micropython.upload_board
+            } else {
+                self.micropython.compile_board
+            })
+        {
+            Some("Choose a MicroPython board")
         } else if !self.micropython_project && self.framework.is_empty() {
             Some("Choose a supported board first")
         } else if upload
@@ -1605,7 +1734,12 @@ impl LiteApp {
             }
             "project" => {
                 self.source = text("path");
-                self.micropython_project = data["language"].as_str() == Some("micropython");
+                let micropython = data["language"].as_str() == Some("micropython");
+                if micropython != self.micropython_project {
+                    // MicroPython sketches pick from MicroPython's own boards.
+                    self.reset_board_search();
+                }
+                self.micropython_project = micropython;
                 self.project_input = self.source.clone();
                 self.files = serde_json::from_value(data["files"].clone()).unwrap_or_default();
                 self.project_dialog = false;
@@ -1634,6 +1768,7 @@ impl LiteApp {
                 data["newline"].as_bool().unwrap_or(false),
             ),
             "console:clear" => self.build_log = Log::default(),
+            "firmware" => self.firmware = serde_json::from_value(data).ok(),
             "serial:clear" => self.serial_log = Log::default(),
             "serial:status" => {
                 self.connected = data["connected"].as_bool().unwrap_or(false);
@@ -1935,7 +2070,7 @@ impl LiteApp {
                                 .map(Board::detail)
                                 .unwrap_or_else(|| "Recently selected target".into());
                             let response =
-                                picker_row(ui, name, &detail, self.board_candidate == *name);
+                                picker_row(ui, name, &detail, "", self.board_candidate == *name);
                             #[cfg(test)]
                             self.board_rows.push((name.clone(), response.rect));
                             if response.clicked() {
@@ -1959,6 +2094,7 @@ impl LiteApp {
                             ui,
                             &board.name,
                             &detail,
+                            &board.tag,
                             self.board_candidate == board.name,
                         );
                         #[cfg(test)]
@@ -2068,6 +2204,7 @@ impl LiteApp {
         let content = ctx.content_rect();
         // Two columns need room for a readable list and a readable source.
         let wide = content.width() >= 760.0 && content.height() >= 430.0;
+        self.micropython_tab |= self.micropython_project;
         let mut open = self.resources_open;
         let showing_source = if self.micropython_tab {
             self.micropython_samples.showing_source()
@@ -2091,11 +2228,17 @@ impl LiteApp {
                     } else {
                         "Find more"
                     };
-                    for (boards, more, label) in [
-                        (false, false, "Libraries"),
-                        (false, true, find),
-                        (true, false, "Boards"),
-                    ] {
+                    // Libraries and PlatformIO boards are not a MicroPython sketch's.
+                    let tabs: &[(bool, bool, &str)] = if self.micropython_project {
+                        &[]
+                    } else {
+                        &[
+                            (false, false, "Libraries"),
+                            (false, true, find),
+                            (true, false, "Boards"),
+                        ]
+                    };
+                    for &(boards, more, label) in tabs {
                         let selected = !self.micropython_tab
                             && self.resource_tab == boards
                             && (boards || self.find_more == more);
@@ -2173,11 +2316,7 @@ impl LiteApp {
         }
         let firmware_board = !self.micropython.firmware_board.is_empty();
         if !firmware_board {
-            // The boards of `main.core.micropython_backend.FIRMWARE_BOARD_NAMES`.
-            ui.label(
-                "Select ESP32 Dev Module, ESP32-S2-Saola-1, ESP32-S3-DevKitC-1, ESP32-C3-DevKitM-1 \
-                 or ESP32-C6-DevKitC-1 to flash firmware.",
-            );
+            ui.label("Choose a MicroPython board to flash firmware.");
         }
         // ESP-IDF setup builds every board's firmware; flashing brings it up to date first.
         let width = ui.available_width().min(148.0);
@@ -3143,6 +3282,12 @@ impl LiteApp {
                 #[cfg(not(test))]
                 let _ = tools;
             });
+        }
+        if !self.serial_tab
+            && let Some(board) = &self.firmware
+        {
+            ui.add_space(4.0);
+            firmware_header(ui, board);
         }
         ui.add_space(4.0);
         // min_scrolled_height describes the reading area, excluding the
@@ -4711,7 +4856,7 @@ mod verification {
             ("Arduino Uno [atmelavr:uno]", "atmelavr", "ATmega328P"),
             ("ESP32 Development Board with a deliberately long vendor and product name [espressif32:esp32dev]", "espressif32", "ESP32"),
             ("STM32 Nucleo [ststm32:nucleo_f401re]", "ststm32", "STM32F401RE"),
-        ].map(|(name, platform, mcu)| Board { name: name.into(), platform: platform.into(), mcu: mcu.into(), id: String::new() }).to_vec();
+        ].map(|(name, platform, mcu)| Board { name: name.into(), platform: platform.into(), mcu: mcu.into(), ..Default::default() }).to_vec();
         app.board_total = app.boards.len();
         app.recent_boards = vec![app.boards[0].name.clone()];
     }
@@ -5207,6 +5352,52 @@ mod verification {
     }
 
     #[test]
+    fn micropython_rows_carry_their_firmware_id_and_setup_heads_each_board_log() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.event(Event {
+            event: "boards".into(),
+            data: json!({"query": "", "total": 1, "items": [
+                {"name": "ESP32-S3", "platform": "espressif32", "mcu": "esp32s3", "tag": "ESP32_GENERIC_S3"}]}),
+        });
+        assert_eq!(app.boards[0].tag, "ESP32_GENERIC_S3");
+        // Opening a MicroPython sketch drops the PlatformIO results the picker held.
+        app.event(Event {
+            event: "project".into(),
+            data: json!({"path": "/fixture/PythonSketch", "language": "micropython", "files": ["main.py"]}),
+        });
+        assert!(app.boards.is_empty() && app.board_loading);
+        app.event(Event {
+            event: "firmware".into(),
+            data: json!({"name": "ESP32-S3", "tag": "ESP32_GENERIC_S3", "step": "Board 3 of 10",
+                         "detail": "MicroPython 1.29.0", "percent": 42}),
+        });
+        assert_eq!(app.firmware.as_ref().and_then(|board| board.percent), Some(42));
+        for step in 0..40 {
+            app.build_log.push(&format!("[{step}/40] Building C object"), "dim", true);
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(778.0, 500.0));
+        for _ in 0..3 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.monitor(ui));
+                },
+            );
+        }
+        // The header stays a few lines high, so the board's log remains readable below it.
+        assert!(app.monitor_rows.len() >= 8, "{} log rows visible", app.monitor_rows.len());
+        app.event(Event {
+            event: "firmware".into(),
+            data: Value::Null,
+        });
+        assert!(app.firmware.is_none());
+    }
+
+    #[test]
     fn micropython_requires_a_compatible_worker_target() {
         let ctx = egui::Context::default();
         let mut app = LiteApp::with_context(&ctx, true);
@@ -5218,17 +5409,11 @@ mod verification {
         assert_eq!(app.action_problem(true), Some("Choose a board first"));
         app.micropython.idf_ready = true;
         app.board = "Arduino Uno".into();
-        assert_eq!(
-            app.action_problem(false),
-            Some("Choose a MicroPython-compatible MCU")
-        );
-        assert_eq!(
-            app.action_problem(true),
-            Some("Choose an exact ESP32-family board for MicroPython Upload")
-        );
+        assert_eq!(app.action_problem(false), Some("Choose a MicroPython board"));
+        assert_eq!(app.action_problem(true), Some("Choose a MicroPython board"));
         app.event(Event {
             event: "state".into(),
-            data: json!({"board": "ESP32 Dev Module", "fixed_upload_speed": 115200,
+            data: json!({"board": "ESP32 / WROOM", "fixed_upload_speed": 115200,
                          "micropython": {"idf_version": "v5.5.2", "idf_ready": true,
                                          "compile_board": true, "upload_board": true, "firmware_board": "ESP32_GENERIC"}}),
         });

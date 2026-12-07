@@ -5,6 +5,13 @@ description: "Verify serial unplug and replug, one row per board, the assistant 
 
 # Verify MCU Flasher changes
 
+For Android export, check save acknowledgement with the owned file-picker
+recorder in `verify_controls`. Use `verify_incremental_builds` for the shipping
+compile/export worker and `verify_upload_images` for final images from both
+desktop recipes. Check the same ZIP in Android's unit tests. Withhold USB,
+restart, interruption, API 24, and 16 KiB device claims until they pass on
+real hardware. See `mcu-flasher-apk` for the exact evidence.
+
 **No CI.** The owner removed the GitHub Actions workflows for good on 2026-11-27: nothing
 runs on push or pull request, so verify locally, one verifier at a time, and never add a
 workflow back. Mentions of CI runs, runners or `.yml` files below are history. What only

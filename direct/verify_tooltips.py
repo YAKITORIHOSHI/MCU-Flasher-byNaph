@@ -169,8 +169,9 @@ class ShortcutCards(unittest.TestCase):
         expect(toolbar.lbl_sketch_icon, "Project", "Ctrl+O", "Open a project in this window or a new window")
         backend.is_micropython = True
         toolbar._update_action_button_states()
-        expect(compile_, "Compile", "Ctrl+R", "Select a MicroPython-compatible MCU in Controls.")
-        expect(upload, "Upload", "Ctrl+U", "Select an exact ESP32-family board and a serial port.")
+        for button, action, keys in ((compile_, "Compile", "Ctrl+R"), (upload, "Upload", "Ctrl+U")):
+            self.assertTrue(card(button.toolTip()).startswith(f"{action} {caps(keys)} "), button.toolTip())
+            self.assertIn("MicroPython", button.toolTip())
         backend.is_micropython = False
 
         toolbar.refresh_save_actions(autosave=False)

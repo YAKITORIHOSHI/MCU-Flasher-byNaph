@@ -1262,6 +1262,10 @@ class BootstrapGUI:
         if self._signals:
             self._signals.sig_clear_block.emit()
 
+    def show_firmware_board(self, index: int, count: int, name: str, board_id: str, detail: str):
+        if self._signals:
+            self._signals.sig_firmware.emit(index, count, name, board_id, detail)
+
     def stop_spinner(self, done_text: str = "Done", ok: bool = True):
         self._spinning = False
         if self._signals:
@@ -1458,6 +1462,14 @@ class _BootstrapSetupView:
         self._post(self._gui._append, f"  {text}", tag)
         if tag == "ok":
             self._post(self._gui.set_progress_percent, 100)
+
+    def firmware(self, board, index, count, ok):
+        from src.modules.bootstrap_micropython import firmware_detail, firmware_result
+        if ok is None:
+            self._post(self._gui.show_firmware_board, index, count, board.name, board.id, firmware_detail(board))
+        else:
+            text, tag = firmware_result(board, ok)
+            self._post(self._gui._append, f"  {text}", tag)
 
 
 # ─────────────────────────────────────────────────────────────

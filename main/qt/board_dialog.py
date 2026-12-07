@@ -252,10 +252,11 @@ class BoardSearchIndex:
 
             is_flagship = name in flagships
 
+            micropython_board = str(info.get("micropython_board") or "")
             all_searchable_tokens = set(
                 name_tokens + board_id_tokens + arduino_id_tokens +
                 mcu_tokens + platform_tokens + pio_name_tokens +
-                vendor_tokens + list(aliases)
+                vendor_tokens + _extract_tokens(micropython_board) + list(aliases)
             )
 
             # Build readable secondary metadata line
@@ -277,6 +278,11 @@ class BoardSearchIndex:
             display_family = family
             if family == "ESP32" and sub_family in ("S3", "C3", "S2", "C6", "CAM"):
                 display_family = f"ESP32-{sub_family}"
+            if micropython_board:
+                # A MicroPython row's tag is its firmware's board ID.
+                from src.modules.micropython_tools import MICROPYTHON_VERSION
+                display_family = micropython_board
+                sub_info = f"MCU: {mcu}  •  MicroPython {MICROPYTHON_VERSION}"
 
             from main.core.target_profile import target_problem
             problem = target_problem(info)
@@ -696,6 +702,10 @@ _FAM_COLORS: dict[str, tuple[int, int, int]] = {
     "ESP32-C3": (52, 152, 219),   # blue
     "ESP32-S2": (155, 89, 182),   # purple
     "ESP32-C6": (46, 204, 113),   # emerald
+    "ESP32-C2": (93, 173, 226),   # sky
+    "ESP32-C5": (72, 201, 176),   # aqua
+    "ESP32-H2": (241, 196, 15),   # gold
+    "ESP32-P4": (236, 112, 99),   # salmon
     "ESP32-CAM": (230, 126, 34),  # orange
     "ESP8266": (165, 105, 189),   # purple
     "AVR": (243, 156, 18),        # amber/orange
@@ -758,16 +768,19 @@ class BoardListItemDelegate(QStyledItemDelegate):
                      if colors["BG_DARKEST"] == self._c_bg_darkest.name()), "default")
         ink = themed_log_colors(mode)["warning"]
         self._recent_inks = {False: ink, True: ink}
+        self._light = mode == "light"
         self._badge_cache.clear()
 
     def _get_badge_styling(self, family: str, is_selected: bool) -> tuple[QBrush, QPen, QColor]:
         key = (family, is_selected)
         cached = self._badge_cache.get(key)
         if cached is None:
-            rgb = _FAM_COLORS.get(family, _DEFAULT_FAM_RGB)
+            # MicroPython tags (ESP32_GENERIC_S3) take their family's colour (ESP32-S3).
+            rgb = _FAM_COLORS.get(family.replace("_GENERIC_", "-").replace("_GENERIC", ""), _DEFAULT_FAM_RGB)
             badge_bg = QBrush(QColor(rgb[0], rgb[1], rgb[2], 70 if is_selected else 40))
             badge_border = QPen(QColor(rgb[0], rgb[1], rgb[2], 220 if is_selected else 120), 1)
-            badge_fg = QColor(rgb[0], rgb[1], rgb[2])
+            # Family colours are bright for glass; on Frost White their text needs more ink.
+            badge_fg = QColor(rgb[0], rgb[1], rgb[2]).darker(175 if self._light else 100)
             cached = (badge_bg, badge_border, badge_fg)
             self._badge_cache[key] = cached
         return cached
@@ -918,9 +931,12 @@ class BoardSearchDialog(GlassDialog):
         board_list: Optional[Sequence[str]] = None,
         on_select_callback: Optional[Callable[[str], None]] = None,
         backend: Optional[Any] = None,
+        catalog: Optional[dict] = None,
     ):
         super().__init__(parent)
-        self.setWindowTitle("Select MCU board")
+        # A fixed catalog (MicroPython's boards) replaces the PlatformIO boards: no refresh, chips or recents.
+        self._fixed_catalog = catalog
+        self.setWindowTitle("Select MicroPython board" if catalog is not None else "Select MCU board")
         self.setModal(True)
         from main.qt.responsive import fit_dialog, ScreenWatcher
         fit_dialog(self, (800, 600), (360, 280))
@@ -988,7 +1004,9 @@ class BoardSearchDialog(GlassDialog):
             QTimer.singleShot(0, self._auto_refresh_boards)
 
     def _set_catalog_snapshot(self, boards=None):
-        if boards is not None:
+        if self._fixed_catalog is not None:
+            snapshot = dict(self._fixed_catalog)
+        elif boards is not None:
             snapshot = dict(boards)
         elif hasattr(SUPPORTED_BOARDS, "snapshot"):
             _revision, snapshot = SUPPORTED_BOARDS.snapshot()
@@ -998,8 +1016,9 @@ class BoardSearchDialog(GlassDialog):
             snapshot = {name: snapshot.get(name, {}) for name in self._board_subset}
         self._boards_snapshot = snapshot
         self.all_boards = sorted(snapshot)
-        # Recents keep working under names saved before copies were merged.
-        current = (resolve_label(name, snapshot) for name in self._saved_recents)
+        # Recents keep working under names saved before copies were merged. They are PlatformIO's boards.
+        saved = () if self._fixed_catalog is not None else self._saved_recents
+        current = (resolve_label(name, snapshot) for name in saved)
         self.recent_boards = list(dict.fromkeys(name for name in current if name))[:5]
         revision = tuple((name, id(info)) for name, info in snapshot.items())
         self._index_key = (id(SUPPORTED_BOARDS), revision, self._board_subset, tuple(self.recent_boards))
@@ -1082,12 +1101,13 @@ class BoardSearchDialog(GlassDialog):
         hdr_layout = QHBoxLayout(self.hdr_frame)
         hdr_layout.setContentsMargins(14, 8, 14, 8)
 
-        self.lbl_hdr = QLabel("Choose your board")
+        fixed = self._fixed_catalog is not None
+        self.lbl_hdr = QLabel("Choose your MicroPython board" if fixed else "Choose your board")
         hdr_layout.addWidget(self.lbl_hdr)
 
         hdr_layout.addStretch()
 
-        self.lbl_hdr_sub = QLabel(f"{len(self.all_boards)} definitions")
+        self.lbl_hdr_sub = QLabel(f"{len(self.all_boards)} {'boards' if fixed else 'definitions'}")
         hdr_layout.addWidget(self.lbl_hdr_sub)
 
         root.addWidget(self.hdr_frame)
@@ -1115,7 +1135,8 @@ class BoardSearchDialog(GlassDialog):
         self.listbox.setItemDelegate(self._delegate)
 
         self.search_ent = _SearchLineEdit(self.listbox)
-        self.search_ent.setPlaceholderText("Search board, MCU, chip, or architecture (e.g. ESP32-S3, Uno R3, Nano 328, C3)...")
+        self.search_ent.setPlaceholderText("Search board or firmware (e.g. ESP32-S3, C3, ESP8266_GENERIC)..." if fixed else
+                                           "Search board, MCU, chip, or architecture (e.g. ESP32-S3, Uno R3, Nano 328, C3)...")
         self.search_ent.setClearButtonEnabled(True)
         self.search_ent.textChanged.connect(self._on_search_text_changed)
         self.search_ent.returnPressed.connect(self._confirm_selection)
@@ -1124,6 +1145,7 @@ class BoardSearchDialog(GlassDialog):
         self.btn_refresh.setToolTip("Refresh locally prepared board definitions; add or update packs in Boards & Libraries Manager")
         self.btn_refresh.clicked.connect(self._request_catalog_refresh)
         search_layout.addWidget(self.btn_refresh)
+        self.btn_refresh.setVisible(not fixed)
         root.addWidget(self.search_frame)
 
         # ── Category Quick Filter Chips ───────────────────────────────────────
@@ -1158,6 +1180,7 @@ class BoardSearchDialog(GlassDialog):
             chips_layout.addWidget(btn, 0, len(self._chip_buttons) - 1)
 
         root.addWidget(self.chips_frame)
+        self.chips_frame.setVisible(not fixed)
 
         # ── Listbox Container ─────────────────────────────────────────────────
         list_container = QWidget()
@@ -1329,7 +1352,7 @@ class BoardSearchDialog(GlassDialog):
         self._catalog_updated(data)
 
     def _catalog_updated(self, data):
-        if self._closed:
+        if self._closed or self._fixed_catalog is not None:
             return
         refresh_id = data.get("refresh_id")
         if isinstance(refresh_id, int):

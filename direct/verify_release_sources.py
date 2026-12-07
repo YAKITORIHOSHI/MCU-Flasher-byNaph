@@ -102,6 +102,7 @@ class ReleaseSourceChecks(unittest.TestCase):
 
     def test_production_sources_and_tool_hook_are_included(self):
         for name in ('LAUNCHER/UBUNTU', 'main/web_bridge.py',
+                     'main/core/android_export.py',
                      'src/modules/arduinoq_link_paths.py', 'src/dbs/bootstrap_config.json',
                      'installers/CH34x/CH341SER.exe', '.agents/skills/mcu-flash-gui-dev/SKILL.md'):
             with self.subTest(name=name):
@@ -116,7 +117,7 @@ class ReleaseSourceChecks(unittest.TestCase):
 
     def test_only_top_level_developer_trees_are_omitted(self):
         for name in ('desktop/', 'desktop/crates/core/tests/project_service.rs',
-                     'audit/migration/source-inventory.json'):
+                     'audit/migration/source-inventory.json', 'MCU_Flasher_APK/app/build.gradle.kts'):
             with self.subTest(name=name):
                 self.assertFalse(include_committed_source(name))
         self.assertTrue(include_committed_source('src/desktop/widget.py'))

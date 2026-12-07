@@ -254,6 +254,10 @@ class BootstrapWindow:
     def clear_block(self) -> None:
         self._send("clear_block")
 
+    def firmware(self, index: int, count: int, name: str, board_id: str, detail: str) -> None:
+        """Start one MicroPython board's header; the window then shows only that board's output."""
+        self._send("firmware", int(index), int(count), str(name)[:200], str(board_id)[:200], str(detail)[:400])
+
     def subtitle(self, text: str) -> None:
         self._send("subtitle", str(text))
 

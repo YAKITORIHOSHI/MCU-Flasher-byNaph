@@ -8,13 +8,14 @@ runs and restores it for nobuild uploads; it can also leave the chip in its
 bootloader when the application restarts the board through the Serial Monitor.
 
 The unit checks run the real hook against a simulated SCons environment. The
-optional check runs real PlatformIO on the installed espressif32 platform, linked
-into an owned core, with the "envdump" target: PlatformIO prints the assembled
-uploader command and exits before any build or upload step. No port is opened.
+optional checks use an owned core with an installed espressif32 platform. One
+compiles a bench sketch and verifies the Android package against both desktop
+recipes. The envdump target assembles an upload command without running it.
 """
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import subprocess
@@ -25,11 +26,14 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.modules.platformio_build_env import HOOK, RUN_OPTIONS, build_environment  # noqa: E402
+from main.core import android_export, compiled_cache  # noqa: E402
+from src.modules.platformio_build_env import ANDROID_PLAN, ANDROID_PLAN_TOKEN, HOOK, RUN_OPTIONS, build_environment  # noqa: E402
 from src.modules.platform_runtime import native_platformio_dir  # noqa: E402
 
 AUDIT = ROOT / "temp/audit/upload-images"
@@ -149,7 +153,8 @@ ESP32_PLATFORM = "espressif32"
 
 
 def prepared_esp32_store() -> Path | None:
-    store = native_platformio_dir()
+    override = os.environ.get("MCU_FLASHER_VERIFY_PLATFORMIO_STORE")
+    store = Path(override).expanduser().resolve() if override else native_platformio_dir()
     needed = [store / "platforms" / ESP32_PLATFORM / "platform.json",
               store / "packages/framework-arduinoespressif32/package.json",
               store / "packages/tool-scons/package.json"]
@@ -201,6 +206,111 @@ class RealPlatformIO(unittest.TestCase):
                    "run", *RUN_OPTIONS, "-e", "mcu_env", *arguments]
         return subprocess.run(command, cwd=self.project, env=environment, capture_output=True,
                               text=True, timeout=600)
+
+    def test_android_package_agrees_with_both_uploaders_for_real_build(self):
+        marker = f"MCU_FLASHER_ANDROID_ESP32DEV_BENCH_{uuid4().hex}"
+        source = self.project / "src/main.cpp"
+        source.write_text("#include <Arduino.h>\nvoid setup() { Serial.begin(115200); }\n"
+                          f'void loop() {{ Serial.println("{marker}"); delay(1000); }}\n', encoding="utf-8")
+        token = "verified-android-build"
+        result = self.pio(extra={ANDROID_PLAN_TOKEN: token})
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-5000:])
+        build = self.project / ".pio/build/mcu_env"
+        plan = json.loads((build / ANDROID_PLAN).read_text(encoding="utf-8"))
+        framework = Path(plan["framework_path"])
+        stock_selection = framework / "tools/partitions/boot_app0.bin"
+        self.assertIn(marker.encode(), (build / "firmware.bin").read_bytes())
+        fast = {"platform": "espressif32", "bootloader_addr": "0x1000", "bootloader": build / "bootloader.bin",
+                "partitions": build / "partitions.bin", "boot_app0": stock_selection, "firmware": build / "firmware.bin"}
+        snapshot = android_export.capture_plan(build, self.core, token, fast)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            android_export.capture_plan(build, self.core, "previous-compile", fast)
+        dump = self.pio("-t", "nobuild", "-t", "upload", "-t", "envdump", "--upload-port", "/dev/null")
+        self.assertEqual(dump.returncode, 0, (dump.stdout + dump.stderr)[-5000:])
+        flags = dumped_list(dump.stdout, "UPLOADERFLAGS")
+        self.assertTrue(flags, dump.stdout[-4000:])
+        app_offset = re.search(r"'ESP32_APP_OFFSET':\s*'([^']+)'", dump.stdout)
+        self.assertIsNotNone(app_offset, dump.stdout[-4000:])
+        command = self.core / "packages/tool-esptool/esptool"
+        if not command.is_file():
+            command = Path(sys.executable)
+            prefix = [str(command), "-m", "esptool"]
+        else:
+            prefix = [str(command)]
+
+        self.assertEqual(flags[12:18:2], plan["flags"][12:18:2])
+        self.assertEqual(flags[17], plan["flags"][17])
+        # envdump prints the raw board helper expressions, while the post-build
+        # record contains their SCons substitutions from this exact environment.
+        pio_flags = plan["flags"][12:18] + flags[18:] + [app_offset.group(1), str(build / "firmware.bin")]
+        fast_flags = android_export.fast_flash_arguments(fast)
+        # Match the mobile gate's exact detected size without connecting esptool.
+        fast_flags[5] = "4MB"
+        final_images = []
+        for name, uploader, upload in (("platformio", prefix, pio_flags),
+                                      ("fast", [sys.executable, "-m", "esptool"], fast_flags)):
+            target = self.root / f"{name}.hex"
+            merged = subprocess.run([*uploader, "--chip", "esp32", "merge-bin", "--format", "hex",
+                                     "-o", str(target), *upload], capture_output=True, text=True, timeout=30)
+            self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+            from intelhex import IntelHex
+            image = IntelHex(str(target))
+            final_images.append(image)
+        revision = hashlib.sha256(source.read_bytes()).hexdigest()
+        compiled_cache.write_receipt(self.project, board_key="fixture-esp32dev", board_name="ESP32 Dev Module",
+                                     source_hash=revision, metadata={"android_export": snapshot})
+
+        def verify_current(board="fixture-esp32dev"):
+            valid, reason = compiled_cache.validate_receipt(
+                self.project, board_key=board, source_hash=hashlib.sha256(source.read_bytes()).hexdigest())
+            if not valid:
+                raise ValueError(reason)
+
+        destination = self.root / "bench.mcu-firmware.zip"
+        build_id = android_export.export_package(destination, "USB bench", revision, snapshot, build, fast, verify_current)
+        with ZipFile(destination) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual(manifest["provenance"]["build_id"], build_id)
+            self.assertNotIn(str(self.root), json.dumps(manifest))
+            self.assertEqual([item["offset"] for item in manifest["flash_plan"]["images"]], list(android_export.OFFSETS))
+            for item in manifest["flash_plan"]["images"]:
+                data = archive.read(item["name"])
+                self.assertEqual(hashlib.sha256(data).hexdigest(), item["sha256"])
+                for image in final_images:
+                    self.assertEqual(bytes(image.tobinarray(start=item["offset"], size=len(data))), data)
+            for image in final_images:
+                self.assertEqual(sum(end - start for start, end in image.segments()),
+                                 sum(item["bytes"] for item in manifest["flash_plan"]["images"]))
+        archived = destination.read_bytes()
+        with self.assertRaises(FileExistsError):
+            android_export.export_package(destination, "USB bench", revision, snapshot, build, fast, verify_current)
+        self.assertEqual(destination.read_bytes(), archived)
+
+        rejected = self.root / "stale.mcu-firmware.zip"
+        with self.assertRaisesRegex(ValueError, "another board"):
+            android_export.export_package(rejected, "USB bench", revision, snapshot, build, fast,
+                                          lambda: verify_current("other-target"))
+        source.write_text("changed source", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "sources changed"):
+            android_export.export_package(rejected, "USB bench", revision, snapshot, build, fast, verify_current)
+        self.assertFalse(rejected.exists())
+        self.assertFalse(list(self.root.glob(".mcu-android-*.tmp")))
+
+        # Copy the external image into the owned fixture before simulating damage.
+        owned_selection = self.root / "boot_app0.bin"
+        modified = {**fast, "boot_app0": owned_selection}
+        local_snapshot = {**snapshot, "paths": [str(path.resolve()) for path in
+                          (fast["bootloader"], fast["partitions"], owned_selection, fast["firmware"])]}
+        with self.assertRaises(FileNotFoundError):
+            android_export.export_package(rejected, "USB bench", revision, local_snapshot, build, modified, lambda: None)
+        data = stock_selection.read_bytes()
+        owned_selection.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        with self.assertRaisesRegex(ValueError, "bytes changed"):
+            android_export.export_package(rejected, "USB bench", revision, local_snapshot, build, modified, lambda: None)
+        self.assertFalse(rejected.exists())
+        if os.environ.get("MCU_FLASHER_VERIFY_KEEP_ANDROID_PACKAGE") == "1":
+            (AUDIT / destination.name).write_bytes(archived)
+            print(f"\nAndroid bench package {AUDIT / destination.name}\nBuild {build_id}\nBoot marker {marker}")
 
     def test_nobuild_upload_command_carries_all_four_images_and_monitor_restart(self):
         reading = self.pio("-t", "envdump")

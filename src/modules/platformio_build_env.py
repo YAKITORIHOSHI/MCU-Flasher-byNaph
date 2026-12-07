@@ -14,6 +14,8 @@ from pathlib import Path
 HOOK = Path(__file__).with_name("platformio_build_hook.py")
 RUN_OPTIONS = ("--disable-auto-clean",)
 USED_LIBRARIES = "mcu-used-libraries.json"
+ANDROID_PLAN = "mcu-android-flash-plan.json"
+ANDROID_PLAN_TOKEN = "MCU_FLASHER_ANDROID_PLAN_TOKEN"
 OBJECT_CACHE_ENV = "MCU_FLASHER_OBJECT_CACHE"
 OBJECT_CACHE_LIMIT = 2 * 1024 * 1024 * 1024
 _PRUNE_TARGET = OBJECT_CACHE_LIMIT * 3 // 4

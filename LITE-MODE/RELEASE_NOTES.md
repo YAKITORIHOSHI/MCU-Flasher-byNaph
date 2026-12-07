@@ -20,6 +20,8 @@ uses the same build tools, boards and libraries. To open and use it, see the
   matches for typos. Each board is listed once, with its platform, MCU and ID.
   Selecting a board sets its platform and default framework
   using the main app's catalog, without a separate framework dropdown.
+  A MicroPython sketch lists MicroPython's own boards instead, each with its
+  firmware ID, such as ESP32 / WROOM with ESP32_GENERIC.
 - **Compile, Upload and Clean.** Runs the main app's build and upload actions.
   Missing tools are prepared automatically before the first build. After tool
   preparation, Lite reads the latest saved source bytes. Upload reuses firmware
@@ -38,7 +40,7 @@ uses the same build tools, boards and libraries. To open and use it, see the
 - **Resources.** Lists installed boards and libraries with their example
   sketches and source files, including those inside ZIPs, beside a read-only code
   viewer with syntax colors, copy and find. **Find more** searches and installs
-  from the PlatformIO registry. For MicroPython sketches it holds the ESP-IDF
+  from the PlatformIO registry. For MicroPython sketches it holds only the ESP-IDF
   and firmware actions and 27 MicroPython samples beside their code: digital
   and analog read and write, buttons and interrupts, servos, imports, functions,
   classes, data types, timers, asyncio, deep sleep, UART, I2C, SPI, sensors,

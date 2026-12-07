@@ -191,6 +191,26 @@ class WindowChecks(unittest.TestCase):
         self.assertFalse(card.isVisible())
         self.assertEqual(self.window.prog_bar.value(), 100)
 
+    def test_each_board_firmware_gets_its_own_header_and_its_whole_log(self):
+        self.window.resize(760, 620)
+        detail = "MicroPython 1.29.0 · building with ESP-IDF v5.5.2"
+        self.feed(("firmware", 0, 10, "ESP32 / WROOM", "ESP32_GENERIC", detail),
+                  ("log", "    [1/2] Building C object esp32_first.c.obj", "detail"), end=False)
+        self.assertIn("esp32_first", self.window.firmware_log.toPlainText())
+        self.feed(("firmware", 1, 10, "ESP32-S2", "ESP32_GENERIC_S2", detail),
+                  *(("log", f"    [{step}/900] Building C object s2.c.obj", "detail") for step in range(1, 901)),
+                  end=False)
+        log = self.window.firmware_log.toPlainText()
+        # The next board starts clean, and nothing of a long build is dropped.
+        self.assertNotIn("esp32_first", log)
+        self.assertEqual(log.count("s2.c.obj"), 900)
+        self.assertEqual((self.window.firmware_name.text(), self.window.firmware_tag.text(),
+                          self.window.firmware_count.text()), ("ESP32-S2", "ESP32_GENERIC_S2", "2 of 10"))
+        self.assertIs(self.window.log_stack.currentWidget(), self.window._firmware_page)
+        self.render("micropython-firmware-board")
+        self.feed(("clear_block",), end=False)
+        self.assertIs(self.window.log_stack.currentWidget(), self.window.summary_edit)
+
     def test_close_defers_esp_idf_and_keeps_the_bootstrap_window(self):
         from src.modules.bootstrap_micropython import DESCRIPTION
 

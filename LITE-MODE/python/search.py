@@ -50,15 +50,17 @@ class BoardSearch:
                 frameworks = info.get("frameworks") or [info.get("framework") or "arduino"]
                 if isinstance(frameworks, str):
                     frameworks = [frameworks]
+                tag = str(info.get("micropython_board") or "")  # A MicroPython board's firmware ID.
                 plain = normalize(info.get("label") or name.split(" [", 1)[0])
-                identity = normalize(info.get("board") or "")
+                identity = normalize(tag or info.get("board") or "")
                 # One row answers to every name its board is known by.
                 doc = normalize(" ".join(str(info.get(key, "")) for key in
-                    ("board", "arduino_board_id", "platform", "mcu", "pio_name", "pio_vendor", "framework", "frameworks")) + " " + name)
+                    ("board", "arduino_board_id", "platform", "mcu", "pio_name", "pio_vendor", "framework", "frameworks",
+                     "micropython_board")) + " " + name)
                 self.rows.append((name, plain, identity, doc, {
                     "name": name, "platform": str(info.get("platform") or ""),
-                    "id": str(info.get("board") or ""), "mcu": str(info.get("mcu") or ""),
-                    "frameworks": sorted(str(value) for value in frameworks),
+                    "id": "" if tag else str(info.get("board") or ""), "mcu": str(info.get("mcu") or ""),
+                    "frameworks": sorted(str(value) for value in frameworks), "tag": tag,
                 }))
             self.revision = revision
         words = query_words(query)

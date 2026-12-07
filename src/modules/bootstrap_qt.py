@@ -17,6 +17,7 @@ from main.qt.glass import GlassDialog
 from main.qt.icons import icon
 from main.qt.setup_components import GlassCard, VectorGlyph, StatusChip, SetupProgressRow
 from main.qt.taskbar import window_hidden, window_shown
+from src.modules.bootstrap_micropython import firmware_line_tone
 from src.modules.bootstrap_presentation import BootstrapPresentation, concise_status
 from src.modules.ui_palette import setup_text_palette, frosted_palette
 
@@ -100,6 +101,9 @@ class BootstrapDialog(GlassDialog):
         self._live_block_type: Optional[str] = None
         self._presentation = BootstrapPresentation()
         self.details_expanded = False
+        # MicroPython setup's per-board page (header card and that board's output), built on first use.
+        self._firmware_page = None
+        self._firmware_active = False
         self.setWindowTitle("MCU Flasher by Naph — Setup")
         self.setObjectName("BootstrapDialog")
         try:
@@ -478,6 +482,7 @@ class BootstrapDialog(GlassDialog):
         self._summary_step_start.setKeepPositionOnInsert(True)
         self._step_failed = False
         self._summary_failed = False
+        self._setup_widgets = (card_type, chip_type, row_type)
 
         footer = card_type(self, pal, accent=True)
         footer.setObjectName("setupFooter")
@@ -553,7 +558,7 @@ class BootstrapDialog(GlassDialog):
             "Show the concise setup activity summary." if self.details_expanded else
             "Show retained installer output. The detailed run log contains the full output.")
         with self._follow.update(), self._summary_follow.update():
-            self.log_stack.setCurrentWidget(self.log_edit if self.details_expanded else self.summary_edit)
+            self.log_stack.setCurrentWidget(self.log_edit if self.details_expanded else self._activity_page())
             self.log_stack.layout().activate()
         self.activity_lbl.setText("Installer output" if self.details_expanded else "Setup activity")
         self._render_packages()
@@ -593,7 +598,9 @@ class BootstrapDialog(GlassDialog):
             note = ""
         self.package_note.setText(note)
         self.package_note.setVisible(bool(note))
-        self.package_panel.setVisible(bool(rows) and not self.details_expanded)
+        if self._firmware_active and active:
+            self.firmware_row.set_progress(active[0].percent)  # The board header carries its live row.
+        self.package_panel.setVisible(bool(rows) and not self.details_expanded and not self._firmware_active)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -735,6 +742,8 @@ class BootstrapDialog(GlassDialog):
     def _on_autoscroll_toggled(self, checked: bool):
         self._follow.set_enabled(checked)
         self._summary_follow.set_enabled(checked)
+        if self._firmware_page is not None:
+            self._firmware_follow.set_enabled(checked)
 
     def _insert_with_bar_styling(self, cursor: QTextCursor, text: str, default_fmt: QTextCharFormat, color: Optional[str] = None):
         """Insert text with enlarged, bold glyph formatting for any progress bar characters."""
@@ -755,9 +764,94 @@ class BootstrapDialog(GlassDialog):
             else:
                 cursor.insertText(part, default_fmt)
 
+    def _activity_page(self):
+        return self._firmware_page if self._firmware_active else self.summary_edit
+
+    def _build_firmware_page(self):
+        card_type, chip_type, row_type = self._setup_widgets
+        pal = self._theme_pal
+        page = QWidget(self.log_stack)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        card = card_type(page, pal, accent=True)
+        rows = QVBoxLayout(card)
+        rows.setContentsMargins(14, 10, 14, 10)
+        rows.setSpacing(8)
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        top.addWidget(VectorGlyph("memory", card, pal["T_CYAN"], 24))
+        self.firmware_name = QLabel(card)
+        self.firmware_name.setStyleSheet(f"color: {pal['T_TEXT_BRIGHT']}; font-size: 15px; font-weight: bold;")
+        top.addWidget(self.firmware_name)
+        self.firmware_tag = QLabel(card)
+        self.firmware_tag.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        ink = QColor(pal["T_CYAN"])
+        pill = (f"border: 2px solid {pal['T_BORDER']}; border-radius: 0px; background: {pal['T_BG_HOVER']};" if self._lite
+                else f"border: 1px solid {pal['T_CYAN']}; border-radius: 9px; "
+                     f"background: rgba({ink.red()}, {ink.green()}, {ink.blue()}, 34);")
+        self.firmware_tag.setStyleSheet(f"{pill} color: {pal['T_CYAN']}; padding: 2px 9px; font-family: 'Consolas', "
+                                        "'Cascadia Code', monospace; font-size: 11px; font-weight: bold;")
+        top.addWidget(self.firmware_tag)
+        top.addStretch(1)
+        self.firmware_count = chip_type("", card, pal, tone="active", icon_name="setup")
+        top.addWidget(self.firmware_count)
+        rows.addLayout(top)
+        self.firmware_row = row_type(card, pal)
+        rows.addWidget(self.firmware_row)
+        layout.addWidget(card)
+        self.firmware_log = QPlainTextEdit(page)
+        self.firmware_log.setReadOnly(True)
+        self.firmware_log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.firmware_log.setStyleSheet(
+            f"QPlainTextEdit {{ background: transparent; border: none; padding: 2px 0px; color: {pal['T_TEXT']}; "
+            f"selection-background-color: {pal['T_BG_HOVER']}; font-family: 'Consolas', 'Cascadia Code', monospace; "
+            "font-size: 12px; }")
+        layout.addWidget(self.firmware_log, 1)
+        self.log_stack.addWidget(page)
+        self._firmware_follow = LogFollow(self.firmware_log, resume_on_release=True)
+        self._firmware_follow.set_enabled(self.auto_scroll_cb.isChecked())
+        self._firmware_page = page
+
+    @Slot(int, int, str, str, str)
+    def _on_firmware(self, index: int, count: int, name: str, board_id: str, detail: str):
+        """Start one board's page: its header, and only its own output below it."""
+        if self._firmware_page is None:
+            self._build_firmware_page()
+        self.firmware_name.setText(name)
+        self.firmware_tag.setText(board_id)
+        self.firmware_count.setText(f"{index + 1} of {count}")
+        self.firmware_row.set_status(detail, "active")
+        self.firmware_row.set_progress(0)
+        self.firmware_log.clear()
+        self._firmware_active = True
+        if not self.details_expanded:
+            self.log_stack.setCurrentWidget(self._firmware_page)
+        self._render_packages()
+
+    def _end_firmware(self):
+        if self._firmware_active:
+            self._firmware_active = False
+            if not self.details_expanded:
+                self.log_stack.setCurrentWidget(self.summary_edit)
+            self._render_packages()
+
+    def _append_firmware_line(self, text):
+        pal = self._theme_pal
+        line = text[4:] if text.startswith("    ") else text
+        key = {"error": "T_RED", "warning": "T_YELLOW", "dim": "T_TEXT_DIM"}.get(firmware_line_tone(line), "T_TEXT")
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(pal[key]))
+        with self._firmware_follow.update():
+            cursor = QTextCursor(self.firmware_log.document())
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            cursor.insertText(line + "\n", fmt)
+
     @Slot(str, str)
     @preserve_log_view()
     def _on_log(self, text: str, tag: str):
+        if self._firmware_active and tag == "detail":
+            self._append_firmware_line(text)
         self._append_summaries(self._presentation.summaries(text, tag))
         if tag == "section":
             self._presentation.clear_block()
@@ -922,6 +1016,7 @@ class BootstrapDialog(GlassDialog):
     @Slot()
     @preserve_log_view()
     def _on_clear_block(self):
+        self._end_firmware()  # The live row ends with setup's last board.
         self._presentation.clear_block()
         self._render_packages()
         self._sync_live_block()

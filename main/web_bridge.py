@@ -35,7 +35,8 @@ for _p in (_project_root, _modules_path, _main_path):
 
 from src.modules.package_jobs import PackageStoreBusy, guarded_package_operation, package_store_lease, package_core_directory
 from src.modules.platformio_build_env import (
-    RUN_OPTIONS as PLATFORMIO_RUN_OPTIONS, build_environment, clear_object_cache, prune_object_cache,
+    ANDROID_PLAN_TOKEN, RUN_OPTIONS as PLATFORMIO_RUN_OPTIONS, build_environment,
+    clear_object_cache, prune_object_cache,
 )
 from main.core.project_scaffold import create_project_scaffold
 from main.core.ota import is_network_port
@@ -513,6 +514,7 @@ class MCUWebBackendAPI:
 
         # Hardware & Toolchain state — board and port always start empty on launch (stable reference)
         self.current_board = ""
+        self._language_boards = {}  # This window's last board for each sketch language.
         frameworks_config = config.get("board_frameworks")
         self._board_frameworks = dict(frameworks_config) if isinstance(frameworks_config, dict) else {}
         self.current_port = ""
@@ -2828,6 +2830,7 @@ class MCUWebBackendAPI:
 
         self.sketch_dir_path = p
         self.project_language = language
+        self._match_board_to_language()
         self._cloud_project_link = None
         self.refresh_cloud_project_link()
         ghost = is_ghost_project(p)
@@ -3649,28 +3652,53 @@ class MCUWebBackendAPI:
                 "type": "warning",
             })
             return False
-        board_name = SUPPORTED_BOARDS.canonical(board_name) or board_name
+        micropython = self.is_micropython
+        if not micropython:
+            board_name = SUPPORTED_BOARDS.canonical(board_name) or board_name
+        elif board_name and not self._resolve_board_info(board_name):
+            return False  # MicroPython sketches use only the MicroPython boards.
         self.current_board = board_name
-        self.emit("board:selected", {"board_name": board_name})
-        if board_name and is_network_port(getattr(self, "current_port", "")) and not getattr(self, "is_micropython", False):
+        if board_name and not micropython and is_network_port(getattr(self, "current_port", "")):
             remember_port_board(self.current_port, board_name)  # Its port row names this board; the IP stays.
             self.request_port_scan()
-        cfg = load_gui_config()
-        cfg["selected_board"] = board_name
-        save_gui_config(cfg)
-        if self.sketch_dir_path and board_name:
-            try:
-                set_project_remembered_board(str(self.sketch_dir_path), board_name)
-            except Exception:
-                pass
-        if board_name:
-            try:
-                add_recent_board(board_name)
-            except Exception:
-                pass
+        boards = getattr(self, "_language_boards", {})
+        boards[self.project_language] = board_name
+        self._language_boards = boards
+        self.emit("board:selected", {"board_name": board_name})
+        if not micropython:
+            # Shared and recent boards are PlatformIO's: other sketches and Lite restore them.
+            cfg = load_gui_config()
+            cfg["selected_board"] = board_name
+            save_gui_config(cfg)
+            if self.sketch_dir_path and board_name:
+                try:
+                    set_project_remembered_board(str(self.sketch_dir_path), board_name)
+                except Exception:
+                    pass
+            if board_name:
+                try:
+                    add_recent_board(board_name)
+                except Exception:
+                    pass
         self._load_compile_cache(board_name)
         self.update_skip_compile_availability()
         self._sync_project_hardware_state()
+
+    def _match_board_to_language(self) -> None:
+        """Keep a board the sketch's language can use; else this window's last one for it, else the same chip's."""
+        board = self.current_board
+        if board and self._resolve_board_info(board):
+            return
+        choice = getattr(self, "_language_boards", {}).get(self.project_language, "")
+        if not self.is_micropython and not self._resolve_board_info(choice) and self.sketch_dir_path:
+            choice = get_project_remembered_board(str(self.sketch_dir_path))  # This sketch's, else the app's last.
+        if self.is_micropython and not self._resolve_board_info(choice):
+            from src.modules.micropython_tools import BOARDS
+            chip = str((SUPPORTED_BOARDS.get(board) or {}).get("mcu") or "").lower().replace("-", "")
+            choice = next((entry.name for entry in BOARDS if entry.chip == chip), "")
+        choice = choice if self._resolve_board_info(choice) else ""
+        if choice != board:
+            self.select_board(choice)
 
     def get_recent_boards(self) -> list[str]:
         """Return recently selected MCU boards (max 5)."""
@@ -4406,6 +4434,79 @@ class MCUWebBackendAPI:
         self.emit("operation:phase", {"phase": "idle", "is_busy": False, **outcome})
         self.emit("window:closable", {"closable": True})
 
+    def android_export_available(self) -> bool:
+        from main.core.android_export import supports_target
+        return bool(self.current_board and self.sketch_dir_path and not self.is_micropython
+                    and supports_target(self._resolve_board_info()))
+
+    def export_for_android(self, destination: Path) -> None:
+        """Reserve the same background operation slot used by Compile and Upload."""
+        if self.is_busy or self.active_operation or self._operation_worker_alive():
+            return
+        if not self.android_export_available():
+            return
+        self.is_busy = True
+        self._begin_operation_session()
+        self.active_operation = "android_export"
+        self._current_op_phase = "exporting"
+        self.emit("operation:phase", {"phase": "exporting", "is_busy": True, "can_stop": False,
+                                      "op": "android_export"})
+        try:
+            self._operation_worker = threading.Thread(
+                target=self._export_android_worker, name="MCU_AndroidExport", daemon=True,
+                args=(destination, self.sketch_dir_path, self.current_board),
+            )
+            self._operation_worker.start()
+        except RuntimeError as exc:
+            self._operation_worker = None
+            self.emit("notification", {"title": "Android export failed", "message": str(exc), "type": "error"})
+            self._release_requested_operation()
+
+    @guarded_package_operation
+    def _export_android_worker(self, destination: Path, project: Path, board: str) -> bool:
+        from main.core import android_export, compiled_cache
+
+        try:
+            if self.sketch_dir_path != project or self.current_board != board or not self.android_export_available():
+                raise ValueError("The sketch or target changed. Select the compiled board and try again.")
+            key = self._board_cache_key(board)
+            source_hash = self._hash_sources(board)
+            workspace = self._board_workspace_dir(board, project)
+            build = self._board_build_dir(board)
+            receipt = compiled_cache.read_receipt(workspace)
+
+            def verify_current():
+                if (self.sketch_dir_path != project or self.current_board != board
+                        or self._board_cache_key(board) != key or self._hash_sources(board) != source_hash
+                        or any(self.modified_files.values()) or compiled_cache.read_receipt(workspace) != receipt):
+                    raise ValueError("The sketch, target or build changed during export. Compile again.")
+                valid, reason = compiled_cache.validate_receipt(workspace, board_key=key, source_hash=source_hash)
+                if not valid:
+                    raise ValueError(f"{reason}. Compile the sketch again before exporting.")
+
+            verify_current()
+            metadata = receipt["metadata"] if receipt and isinstance(receipt.get("metadata"), dict) else {}
+            snapshot = metadata.get("android_export")
+            if not isinstance(snapshot, dict):
+                detail = metadata.get("android_export_error") or "This build has no certified Android flash plan."
+                raise ValueError(f"{detail} Compile again with the supported ESP32 Dev Module profile.")
+            binaries = self._locate_soft_reset_fast_binaries(project, board, "espressif32", build_dir=build,
+                                                            skip_mtime_check=True)
+            if not binaries:
+                raise ValueError("The desktop upload images are incomplete. Compile again before exporting.")
+            label = "Ghost Sketch" if self.is_ghost_sketch else project.name
+            android_export.export_package(destination, label, source_hash, snapshot, build, binaries, verify_current)
+            self.emit("console:log", {"text": f"Android firmware package exported to {destination}",
+                                      "tag": "success", "newline": True})
+            self.emit("notification", {"title": "Android firmware exported", "message": str(destination), "type": "success"})
+            return True
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            self.emit("console:log", {"text": f"Android export failed: {exc}", "tag": "error", "newline": True})
+            self.emit("notification", {"title": "Android export failed", "message": str(exc), "type": "error"})
+            return False
+        finally:
+            self._release_requested_operation()
+
     def _compile_requested_entry(self):
         """Prepare a board's tools on its first compile, then build under the package lease."""
         try:
@@ -4911,6 +5012,11 @@ class MCUWebBackendAPI:
             cmd = pio_cmd + ["run", *PLATFORMIO_RUN_OPTIONS, "-j", str(jobs)]
 
             core_dir, launch_env = self._platformio_build_environment(jobs)
+            from main.core import android_export
+            android_token = None
+            launch_env.pop(ANDROID_PLAN_TOKEN, None)
+            if android_export.supports_target(self._resolve_board_info(build_board)):
+                android_token = launch_env[ANDROID_PLAN_TOKEN] = uuid4().hex
             # Pre-verify SCons build engine so PlatformIO doesn't
             # re-download it mid-compile (avoids scary console noise).
             if not ensure_scons_ready(core_dir):
@@ -5514,6 +5620,19 @@ class MCUWebBackendAPI:
                     except OSError:
                         pass
 
+                if android_token:
+                    try:
+                        build = self._board_build_dir(build_board)
+                        binaries = self._locate_soft_reset_fast_binaries(
+                            self.sketch_dir_path, build_board, "espressif32", build_dir=build, skip_mtime_check=True,
+                        )
+                        if not binaries:
+                            raise ValueError("The desktop upload images are incomplete.")
+                        captured_meta["android_export"] = android_export.capture_plan(build, core_dir, android_token, binaries)
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        # Android may reject an otherwise valid desktop build.
+                        captured_meta["android_export_error"] = str(exc) if isinstance(exc, ValueError) else (
+                            "The prepared builder did not record a complete Android flash plan.")
                 if not self._save_compile_cache(build_board, build_source_hash, build_metadata=captured_meta or None,
                                                 build_inputs=build_inputs):
                     raise RuntimeError("The compiled build could not be verified and saved for this board.")
@@ -5807,6 +5926,9 @@ class MCUWebBackendAPI:
             board_name = getattr(self, "current_board", "") or ""
         if not board_name:
             return {}
+        if self.is_micropython:
+            from main.core.micropython_backend import board_info
+            return board_info(board_name)
         info = SUPPORTED_BOARDS.get(board_name)
         if info is None:
             # A name saved before this board's copies were merged or renamed.
@@ -5828,7 +5950,7 @@ class MCUWebBackendAPI:
             if current:
                 frameworks.setdefault(current, frameworks[name])
         selected = getattr(self, "current_board", "")
-        if not selected or selected in SUPPORTED_BOARDS:
+        if not selected or selected in SUPPORTED_BOARDS or self.is_micropython:
             return False
         current = SUPPORTED_BOARDS.canonical(selected)
         if not current or getattr(self, "is_busy", False):
@@ -6586,10 +6708,9 @@ class MCUWebBackendAPI:
             "--after", "no-reset",
             "--connect-attempts", "1",
             "write-flash",
-            "--flash-mode", "keep",
-            "--flash-freq", "keep",
-            "--flash-size", "detect",
         ]
+        from main.core.android_export import fast_flash_arguments
+        write_cmd += fast_flash_arguments(fast_bins)
         launch_env = os.environ.copy()
         reset_mode = str(fast_bins.get("before") or "default-reset")
         if self._is_native_usb_port(port):
@@ -6603,17 +6724,6 @@ class MCUWebBackendAPI:
         # each of its ten pre-write attempts into another ten attempts.
         launch_env["ESPTOOL_CONNECT_ATTEMPTS"] = "1"
         launch_env["PYTHONUNBUFFERED"] = "1"
-
-        if fast_bins.get("platform") == "espressif32":
-            write_cmd += [
-                str(fast_bins["bootloader_addr"]), str(fast_bins["bootloader"]),
-                "0x8000", str(fast_bins["partitions"]),
-                "0xe000", str(fast_bins["boot_app0"]),
-            ]
-            if not fast_bins.get("recovery_only"):
-                write_cmd += ["0x10000", str(fast_bins["firmware"])]
-        else:
-            write_cmd += ["0x0", str(fast_bins["firmware"])]
 
         _WATCHDOG_SECS = 90
         _MAX_CONNECT_RETRIES = 10

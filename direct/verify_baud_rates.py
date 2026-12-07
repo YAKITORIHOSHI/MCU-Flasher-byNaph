@@ -58,6 +58,11 @@ class BaudMenus(unittest.TestCase):
         uploads = re.search(r"UPLOAD_RATES = frozenset\(\{(.*?)\}\)", worker, re.S)
         self.assertEqual(set(_numbers(uploads.group(1))), set(UPLOAD))
 
+    def test_android_offers_the_same_rates(self):
+        kotlin = (ROOT / "MCU_Flasher_APK/app/src/main/java/com/platformio/mcuflasher/FlashController.kt").read_text(encoding="utf-8")
+        block = re.search(r"val MONITOR_BAUDS = listOf\((.*?)\)", kotlin, re.S)
+        self.assertEqual(tuple(_numbers(block.group(1))), MONITOR)
+
 
 class UploadSpeeds(unittest.TestCase):
     def test_the_esp_list_its_cap_and_its_uncommon_speed(self):

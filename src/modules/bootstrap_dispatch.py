@@ -15,7 +15,7 @@ class _Signal:
 
 class BootstrapDispatcher:
     NAMES = ("log", "status", "progress", "stop_spinner", "update_block",
-             "commit_block", "clear_block", "close", "hide", "call")
+             "commit_block", "clear_block", "firmware", "close", "hide", "call")
     MAX_EVENTS = 512
     MAX_CHARS = 256000
 

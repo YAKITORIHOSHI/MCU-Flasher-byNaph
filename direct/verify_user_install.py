@@ -28,11 +28,16 @@ class UserInstallChecks(unittest.TestCase):
         private = self.source / 'UserSketch/Private.ino'
         private.parent.mkdir()
         private.write_text('private source')
+        apk = self.source / 'MCU_Flasher_APK/app/build.gradle.kts'
+        apk.parent.mkdir(parents=True)
+        apk.write_text('Android source')
         subprocess.run(['git', 'init', '-q', str(self.source)], check=True, capture_output=True)
-        subprocess.run(['git', '-C', str(self.source), 'add', '--', *install.REQUIRED, 'FutureAddon/module.py'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(self.source), 'add', '--', *install.REQUIRED, 'FutureAddon/module.py',
+                        apk.relative_to(self.source).as_posix()], check=True, capture_output=True)
         names = {path.as_posix() for path in install._inventory(self.source)[0]}
         self.assertIn('FutureAddon/module.py', names)
         self.assertNotIn('UserSketch/Private.ino', names)
+        self.assertNotIn(apk.relative_to(self.source).as_posix(), names)
 
     def test_release_inventory_copies_lite_and_future_public_folders_without_user_data(self):
         from src.modules.application_sources import MANIFEST, manifest_bytes

@@ -108,17 +108,18 @@ native executables.
 
 ### MicroPython
 
-Open a saved MicroPython sketch with a root `main.py`. **Compile** checks its
-Python files with mpy-cross for a selected board with a supported MCU. **Upload** sends the files
-over the 115200-baud REPL to a selected ESP32-family board already running
-MicroPython. Lite prepares the sketch tools on the first action in its private
-copy of the project.
+Open a saved MicroPython sketch with a root `main.py`. The board picker then lists
+MicroPython’s own boards, each with its firmware ID (ESP32 / WROOM is
+`ESP32_GENERIC`), and Resources shows only MicroPython. **Compile** checks the
+Python files with mpy-cross for the selected board. **Upload** sends them over the
+115200-baud REPL to that board, already running MicroPython. Lite prepares the
+sketch tools on the first action in its private copy of the project.
 
 If setup is required, choose **Resources → MicroPython → Install ESP-IDF**.
-Lite shares the main application’s codebase-local SDK. With an ESP32 Dev Module,
-ESP32-S2-Saola-1, ESP32-S3-DevKitC-1, ESP32-C3-DevKitM-1 or ESP32-C6-DevKitC-1
-selected, open that same page to flash the firmware setup built to the selected
-port.
+Lite shares the main application’s codebase-local SDK. Setup prepares each board’s
+firmware in turn: the Build monitor shows the board, its firmware ID and progress
+above that board’s full log. With a board selected, open that same page to flash
+its firmware to the selected port.
 
 The board picker follows the main app with equal-height, left-aligned rows, a
 Recent boards group without duplicate entries, and a separate **Select Board**

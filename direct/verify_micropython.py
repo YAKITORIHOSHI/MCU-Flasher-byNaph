@@ -476,7 +476,8 @@ class SketchChecks(unittest.TestCase):
         with patch.object(tools, "tool_store", return_value=self.root / "v5.5.2"), \
                 patch.object(tools, "install_idf", side_effect=OSError("Network unavailable")) as install:
             self.assertFalse(bootstrap_micropython.complete_offer("install", view=view))
-        install.assert_called_once_with(report=view.detail, cancelled=None, progress=view.progress)
+        install.assert_called_once_with(report=view.detail, cancelled=None, progress=view.progress,
+                                        firmware=view.firmware)
         view.end_progress.assert_called_once_with()
         failed, retry = (call.args for call in view.result.call_args_list)
         self.assertEqual(failed, ("ESP-IDF setup failed: Network unavailable", "warn"))
@@ -497,12 +498,20 @@ class SketchChecks(unittest.TestCase):
         view = Mock()
         status = tools.SetupStatus("Downloading", "ESP-IDF source", 40, 3.2)
 
-        def install(*, report, cancelled, progress):
+        headers = []
+
+        def install(*, report, cancelled, progress, firmware):
             report("Cloning into 'esp-idf'...")
             progress(status)
+            headers.append(firmware)
 
         with patch.object(tools, "install_idf", side_effect=install):
             self.assertTrue(bootstrap_micropython.complete_offer("install", view=view))
+        self.assertEqual(headers, [view.firmware], "each board's firmware is headed in the setup view")
+        lines = ("[3/9] Building C object esp-idf/mbedtls/library/error.c.obj", "FAILED: main.c.obj",
+                 "main.c:4: error: fixture", "warning: fixture", "Project build complete.")
+        self.assertEqual([bootstrap_micropython.firmware_line_tone(line) for line in lines],
+                         ["dim", "error", "error", "warning", "info"])
         self.assertEqual([call[0] for call in view.method_calls],
                          ["section", "detail", "progress", "end_progress", "result"])
         self.assertEqual(view.result.call_args.args[1], "ok")
@@ -581,7 +590,7 @@ class SketchChecks(unittest.TestCase):
             "MicroPython firmware tools are ready."])
 
     def test_idf_setup_log_keeps_output_but_not_progress_counters(self):
-        def prepare(root, report, cancelled, progress):
+        def prepare(root, report, cancelled, progress, _firmware):
             progress.begin("tools")
             for line in ("Installing tools: xtensa-esp-elf@1", "Installing xtensa-esp-elf@1", "40%", "Done"):
                 report(line)
@@ -857,11 +866,22 @@ class SketchChecks(unittest.TestCase):
             for board in ("ESP32_GENERIC_C6", "ESP32_GENERIC"):
                 with self.assertRaises(Stop):
                     tools._build_firmware(self.root, board, {}, report=Mock(), cancelled=None)
-            (self.root / "esp-idf" / tools._C6_BT_LIB / "esp32c6").mkdir(parents=True)
+            (self.root / "esp-idf" / tools._BT_LIBS["esp32c6"] / "esp32c6").mkdir(parents=True)
             with self.assertRaises(Stop):
                 tools._build_firmware(self.root, "ESP32_GENERIC_C6", {}, report=Mock(), cancelled=None)
-        self.assertEqual([command[-1] for command in commands if "submodule" in command], [tools._C6_BT_LIB],
+        self.assertEqual([command[-1] for command in commands if "submodule" in command], [tools._BT_LIBS["esp32c6"]],
                          "A Git clone from an earlier release fetches it once; a release archive already holds it.")
+
+    def test_esp8266_flashes_micropythons_official_image_without_an_idf_build(self):
+        image = self.root / "dist/ESP8266_GENERIC.bin"
+        with patch.object(tools, "_download", return_value=image) as download, \
+                patch.object(tools, "run_tool", side_effect=AssertionError("ESP8266 built with ESP-IDF")):
+            command, build = tools._build_firmware(self.root, "ESP8266_GENERIC", {}, report=Mock(), cancelled=None)
+        self.assertEqual((command, build), ([tools.venv_python(self.root / "python")], image))
+        self.assertIs(download.call_args.args[0], tools._ESP8266_RELEASE)
+        reset, write = micropython_backend._flash_recipe(image, "esp8266", external_bridge=False)
+        self.assertIn("hard_reset", reset)
+        self.assertEqual(write, ["write_flash", "--flash_size", "detect", "0x0", str(image)])
 
     def test_setup_builds_every_board_and_keeps_going_past_a_failed_one(self):
         for name, release in (("esp-idf", tools._IDF_RELEASE), ("micropython", tools._MP_RELEASE)):
@@ -871,7 +891,7 @@ class SketchChecks(unittest.TestCase):
         tag.touch()
         probe = self.root / "builds/ESP32_GENERIC/submodules"
         probe.mkdir(parents=True)
-        built, statuses = [], []
+        built, statuses, firmware = [], [], Mock()
 
         def build(_root, board, _env, **_options):
             built.append(board)
@@ -885,12 +905,17 @@ class SketchChecks(unittest.TestCase):
                 patch.object(tools, "_ensure_idf_python_version"), patch.object(tools, "_pip_install"), \
                 patch.object(tools, "_idf_export", return_value={}), \
                 patch.object(tools, "_build_firmware", side_effect=build):
-            failed = tools._prepare_idf(self.root, Mock(), None, tools.SetupProgress(statuses.append))
+            failed = tools._prepare_idf(self.root, Mock(), None, tools.SetupProgress(statuses.append), firmware)
         self.assertEqual(built, list(tools.FIRMWARE_BOARDS))
         self.assertEqual(failed, ["ESP32_GENERIC_S2"])
         self.assertFalse(probe.exists())
         self.assertEqual(tools._record(self.root / "ready.json")["chips"], list(tools.CHIPS))
-        self.assertEqual(statuses[-1].item, "ESP32_GENERIC_C6 firmware (5 of 5)")
+        count = len(tools.BOARDS)
+        self.assertEqual(statuses[-1].item, f"{tools.BOARDS[-1].id} firmware ({count} of {count})")
+        # Each board's header first, then its result: the S2 is the one that did not build.
+        self.assertEqual([call.args for call in firmware.call_args_list],
+                         [(board, index, count, result) for index, board in enumerate(tools.BOARDS)
+                          for result in (None, board.id != "ESP32_GENERIC_S2")])
         # A store where no firmware builds is not ready: setup fails and is offered again.
         with patch.object(tools, "private_python", return_value=Path(sys.executable)), \
                 patch.object(tools, "_prepare_git"), \
@@ -1015,7 +1040,7 @@ class SketchChecks(unittest.TestCase):
         device.fs_writefile.assert_not_called()
         device.close.assert_called_once()
 
-    def test_compile_routes_around_platformio_and_firmware_requires_exact_mapping(self):
+    def test_compile_routes_around_platformio_and_only_micropython_boards_are_targets(self):
         backend = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
         backend.project_language = "micropython"
         with patch.object(micropython_backend, "start") as start:
@@ -1023,22 +1048,61 @@ class SketchChecks(unittest.TestCase):
             backend.upload_sketch()
             backend.build_micropython_firmware(flash=True)
         self.assertEqual([call.args[1] for call in start.call_args_list], ["compile", "upload", "flash"])
-        info = {"platform": "espressif32", "board": "esp32dev", "mcu": "esp32"}
-        self.assertEqual(micropython_backend.firmware_board(info), "ESP32_GENERIC")
-        self.assertFalse(micropython_backend.firmware_board(dict(info, pio_resolved=False)))
-        self.assertFalse(micropython_backend.firmware_board(dict(info, board="different_layout")))
-        # Setup builds exactly the boards Settings can flash.
-        self.assertEqual(sorted(micropython_backend._FIRMWARE_BOARDS.values()), sorted(tools.FIRMWARE_BOARDS))
-        c6 = {"platform": "espressif32", "board": "esp32-c6-devkitc-1", "mcu": "esp32c6"}
-        self.assertEqual(micropython_backend.firmware_board(c6), "ESP32_GENERIC_C6")
+        info = micropython_backend.board_info("ESP32 / WROOM")
+        self.assertEqual((micropython_backend.firmware_board(info), micropython_backend.serial_chip(info)),
+                         ("ESP32_GENERIC", "esp32"))
+        # PlatformIO's targets, even the same devkit, are not MicroPython boards.
+        self.assertEqual(micropython_backend.board_info("ESP32 Dev Module"), {})
+        self.assertFalse(micropython_backend.firmware_board({"platform": "espressif32", "board": "esp32dev", "mcu": "esp32"}))
+        # Setup prepares exactly the boards the picker lists, and each one compiles and uploads.
+        boards = micropython_backend.boards()
+        self.assertEqual([micropython_backend.firmware_board(entry) for entry in boards.values()],
+                         list(tools.FIRMWARE_BOARDS))
+        self.assertTrue(all(micropython_backend.program_target(entry) and micropython_backend.serial_chip(entry)
+                            for entry in boards.values()))
+        self.assertEqual(boards["ESP8266"]["platform"], "espressif8266")
+
+    def test_switching_sketch_language_keeps_a_board_that_language_can_use(self):
+        from main.core.board_catalog import BoardCatalog
+        catalog = BoardCatalog({"ESP32 Dev Module": {"platform": "espressif32", "board": "esp32dev", "mcu": "ESP32",
+                                                     "framework": "arduino"}})
+        backend = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        backend.current_board, backend.sketch_dir_path, backend._language_boards = "", self.root, {}
+        backend.project_language = "arduino"
+        quiet = {name: Mock() for name in ("emit", "_load_compile_cache", "update_skip_compile_availability",
+                                           "_sync_project_hardware_state")}
+        with patch.multiple(backend, create=True, is_compile_or_upload_active=Mock(return_value=False), **quiet), \
+                patch.object(web_bridge, "SUPPORTED_BOARDS", catalog), \
+                patch.object(web_bridge, "load_gui_config", return_value={}), \
+                patch.object(web_bridge, "save_gui_config"), patch.object(web_bridge, "set_project_remembered_board"), \
+                patch.object(web_bridge, "add_recent_board") as recent, \
+                patch.object(web_bridge, "get_project_remembered_board", return_value="ESP32 Dev Module"):
+            backend.select_board("ESP32 Dev Module")
+            backend.project_language = "micropython"
+            backend._match_board_to_language()
+            self.assertEqual(backend.current_board, "ESP32 / WROOM", "the same chip's MicroPython board")
+            self.assertIs(backend.select_board("ESP32 Dev Module"), False)
+            backend.select_board("ESP32-S3")
+            backend.project_language = "arduino"
+            backend._match_board_to_language()
+            self.assertEqual(backend.current_board, "ESP32 Dev Module", "this window's last Arduino board")
+            backend.project_language = "micropython"
+            backend._match_board_to_language()
+            self.assertEqual(backend.current_board, "ESP32-S3", "this window's last MicroPython board")
+            backend._language_boards.clear()
+            backend.project_language = "arduino"
+            backend._match_board_to_language()
+            self.assertEqual(backend.current_board, "ESP32 Dev Module", "the sketch's remembered board")
+        # Recent and remembered boards stay PlatformIO's.
+        self.assertEqual([call.args[0] for call in recent.call_args_list], ["ESP32 Dev Module"] * 3)
 
     def micro_console_operation(self, operation, run_tool, *, target=None):
-        api = Mock(is_busy=False, active_operation=None, current_board="ESP32 Dev Module", current_port="COM10",
+        api = Mock(is_busy=False, active_operation=None, current_board="ESP32 / WROOM", current_port="COM10",
                    sketch_dir_path=self.root, _stop_requested=False, _op_session_id=1, serial_running=False)
         api._operation_worker_alive.return_value = False
         api._block_if_pending_ai_edits.return_value = False
         api._lock = threading.Lock()
-        api._resolve_board_info.return_value = target or {"platform": "espressif32", "board": "esp32dev", "mcu": "esp32"}
+        api._resolve_board_info.return_value = target or micropython_backend.board_info("ESP32 / WROOM")
         (self.root / "main.py").write_text("from machine import Pin\n", encoding="utf-8")
         with patch.object(micropython_backend, "tool_store", return_value=self.root), \
                 patch.object(micropython_backend, "idf_ready", return_value=True), \
@@ -1058,14 +1122,7 @@ class SketchChecks(unittest.TestCase):
             "platform": "atmelavr", "board": "uno", "mcu": "atmega328p",
         })
         compiler.assert_not_called()
-        self.assertTrue(any("MicroPython-compatible MCU" in row["text"] for row in console))
-
-    def test_compile_accepts_upstream_supported_mcu_families(self):
-        for chip in ("RP2350A", "SAMD21G18A", "STM32U585", "MIMXRT1062DVL6A",
-                     "NRF52840", "RA6M5", "ESP8266"):
-            self.assertTrue(micropython_backend.program_target({"board": "fixture", "mcu": chip}), chip)
-        self.assertFalse(micropython_backend.program_target({"board": "fixture", "mcu": "RP2040",
-                                                            "pio_resolution_status": "ambiguous"}))
+        self.assertTrue(any("Select a MicroPython board" in row["text"] for row in console))
 
     def test_compile_console_uses_arduino_style_file_diagnostics(self):
         def compile_error(_command, *, report, **_options):

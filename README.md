@@ -93,6 +93,7 @@ latest version.
 | Compile | **Compile** or Ctrl+R |
 | Compile and upload | **Upload** or Ctrl+U (needs a board, and a port for serial uploads) |
 | Upload over Wi-Fi (ESP32, ESP8266) | Upload once by USB with a sketch that starts ArduinoOTA, then pick the board's IP address in the port list |
+| Export ESP32 firmware for Android | Select **ESP32 Dev Module** with **Arduino**, compile, then choose **Export for Android** from the toolbar or **Actions** |
 | Save / Save All | Ctrl+S / Ctrl+Shift+S |
 | Open or create a project | **Project** or Ctrl+O |
 | Start a temporary sketch | **Ghost Sketch** in the project window; choose a folder when saving |
@@ -112,6 +113,14 @@ An Arduino project needs a root `<folder name>.ino` that defines both
 `setup()` and `loop()`. If the project has one clear main `.ino` under a
 different name, the project selector offers to rename its folder before opening it.
 
+### Android firmware companion
+
+Main can export the four verified flash images for the Arduino ESP32 Dev Module
+profile without a serial port. The Android companion source is in
+`MCU_Flasher_APK/`. Its first profile requires a 4 MiB ESP32 through a CP210x
+bridge and an arm64 Android 7.0 or later device with USB host (OTG) support.
+See the [Android companion project](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/tree/main/MCU_Flasher_APK) for APK build and physical qualification status.
+
 ### MicroPython
 
 Choose **MicroPython** in **Ghost Sketch** or **New**. When ESP-IDF is missing,
@@ -130,27 +139,29 @@ such as `machine`, MCU Flasher creates the sketch’s `.venv` there and adds
 `main.py` to start the imported file. Other Python files can be moved into
 their own folder without creating a sketch environment.
 
-- **Compile** checks saved Python files with `mpy-cross` for a selected board
-  with a supported MCU. The compatibility check follows upstream MicroPython
-  families, including ESP32, ESP8266, RP2040/RP2350, STM32, SAMD, i.MX RT,
-  Nordic nRF, Renesas RA, TI CC3200, Alif Ensemble and PSoC Edge.
+- **Board** lists MicroPython’s own boards, each beside its firmware ID:
+  ESP32 / WROOM (`ESP32_GENERIC`), ESP32-S2, ESP32-S3, ESP32-C2, ESP32-C3,
+  ESP32-C5, ESP32-C6, ESP32-H2 and ESP32-P4 (`ESP32_GENERIC_S2` and so on), and
+  ESP8266 (`ESP8266_GENERIC`). Arduino boards, libraries and Resources belong
+  to Arduino C++ sketches.
+- **Compile** checks saved Python files with `mpy-cross` for the selected board.
   The Build Console shows file diagnostics and timings. Device-specific modules
   and peripherals still depend on the firmware running on the board.
   [Upstream MicroPython firmware catalog](https://micropython.org/download/)
-- **Upload** copies the saved Python files to the selected ESP32-family board
-  over its MicroPython serial REPL, then restarts the interpreter to run
-  `main.py`. Select the exact board and serial port in **Controls**.
+- **Upload** copies the saved Python files to the selected board over its
+  MicroPython serial REPL, then restarts the interpreter to run `main.py`.
+  Select the board and serial port in **Controls**.
 - **Settings → MicroPython Firmware** builds or flashes the interpreter itself
-  for **ESP32 Dev Module**, **ESP32-S2-Saola-1**, **ESP32-S3-DevKitC-1**,
-  **ESP32-C3-DevKitM-1** and **ESP32-C6-DevKitC-1**. Flashing replaces the
-  board’s firmware. The confirmation offers a separate option to erase existing
-  flash data.
+  for the selected board. Flashing replaces the board’s firmware. The
+  confirmation offers a separate option to erase existing flash data.
 
 To install or retry ESP-IDF from an open workspace, use
 **Settings → MicroPython setup → Install ESP-IDF**. MCU Flasher saves a changed
 sketch, installs the tools in Bootstrap, then reopens the workspace. The installation
-downloads MicroPython v1.29.0 and ESP-IDF v5.5.2 once, then builds the firmware for
-each of those boards; later starts use them offline.
+downloads MicroPython v1.29.0 and ESP-IDF v5.5.2 once, then prepares every board’s
+firmware in turn, each under a header naming the board and its firmware ID, above
+that board’s full build log. ESP-IDF builds the ESP32 family; ESP8266 uses
+MicroPython’s official image. Later starts use them offline.
 The SDK, downloads and SDK Python environment live in the application’s hidden
 `src/micropython` on Windows or `src/.micropython` on Linux and macOS. On Windows,
 setup can shorten tool paths with a link, holding no files, at the root of the same
@@ -244,6 +255,7 @@ src/         Runtime modules, offline editor assets, fonts and icons
 direct/      Platform launchers, setup scripts and hardware-free verifiers
 LAUNCHER/    Native launcher entries
 LITE-MODE/   Lite mode launcher entries
+MCU_Flasher_APK/  Android firmware companion source
 ```
 
 - From a clone, run the app with its private runtime:

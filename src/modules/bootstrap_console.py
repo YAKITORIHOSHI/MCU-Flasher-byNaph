@@ -87,6 +87,9 @@ class ConsoleBootstrapView:
     def _on_clear_block(self):
         """Nothing to clear: live tables are not printed."""
 
+    def _on_firmware(self, *_board):
+        """Board headers appear in the Qt window; status lines name the board here."""
+
     def snapshot(self):
         """Lines this view already received; queued ones will reach the Qt window once."""
         return list(self._shown)

@@ -59,6 +59,9 @@ class MicroPythonBuildLog:
                                      upload=bool(protocol), port=port, upload_speed=speed)
         if protocol == "MicroPython REPL" and speed:
             fields[-1] = ("Upload Speed", f"{speed} baud (MicroPython REPL)")
+        # The firmware's board ID, not the devkit kept for the Schematic's pinout.
+        fields = [("Target", info["micropython_board"]) if key == "Target" and info.get("micropython_board")
+                  else (key, value) for key, value in fields]
         show_target_board(self.api, fields)
 
     def report(self, line):
@@ -71,7 +74,7 @@ class MicroPythonBuildLog:
             model = line[len("Connected to "):-len(suffix)]
             self.api._print_info_box("Actual Board", [("Model", model), ("Port", self.port)])
             return
-        if line.startswith(("Uploaded ", "Firmware build saved to ")):
+        if line.startswith(("Uploaded ", "Firmware saved to ")):
             tag = "success"
         elif re.match(r"(?:warning\b|cmake warning\b)", line, re.IGNORECASE):
             tag = "warning"

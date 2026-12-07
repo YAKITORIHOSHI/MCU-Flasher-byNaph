@@ -1,0 +1,58 @@
+# MCU Flasher for Android
+
+MCU Flasher for Android edits Arduino C++ sketches, compiles them on the phone, uploads them over USB, and shows serial output.
+
+## Sketch workspace
+
+Sign in or create an account with email and password. The Firebase project for `app/google-services.json` needs the Email/Password provider enabled in [Firebase Authentication](https://firebase.google.com/docs/auth/android/password-auth#before_you_begin).
+
+**Recent** shows the most recently opened sketches. **Sketches** lists every saved sketch for the signed-in account on this device. Tap **+**, enter a name, and create the sketch. For example, `Blink LED` creates `Blink_LED/Blink_LED.ino` with `void setup()` and `void loop()`. Use **Save** to keep edits and the curved arrows to undo or redo them.
+
+**Cloud** lists sketches from the same Firebase account as desktop MCU Flasher. Tap a single-file Arduino sketch to open a local copy. In the editor, choose **Sketch actions → Save to Cloud** to publish the current buffer as a new snapshot. Cloud snapshots and local copies can be edited independently.
+
+The editor indents like an IDE. **Enter** keeps the line's indent and adds a level after `{`, and a `}` typed on a blank line moves back a level. **Tab** inserts four spaces, or indents every selected line.
+
+The editor is [Sora Editor](https://github.com/Rosemoe/sora-editor), with line numbers, pinch zoom and undo history. [Prism4j's C++ grammar](https://github.com/noties/Prism4j) colors code locally while the sketch stays plain UTF-8 on disk.
+
+## Compile and upload
+
+1. Open a sketch and choose the board above the editor.
+2. For third-party Arduino libraries, choose **Sketch actions → Add library**. Search the Arduino Library Manager index and install a library for the selected board's architecture. Installation includes its required dependencies. Add the library's `#include` to your sketch and compile. Installed libraries can be used offline.
+3. Tap **Compile**. The first ESP32 build downloads the Arduino-ESP32 4.0.0 core and libraries (about 110 MB). Later builds work offline. The Build Console shows compiler diagnostics, selected libraries, flash usage, and elapsed time. The same sketch and board reuse the compiled firmware until the source or library setup changes.
+4. Connect the board through an OTG adapter or a USB data cable and tap **Upload**. Select the device, grant USB access, allow upload notifications, and tap **Upload**. After changing the sketch or the board, compile again. The operation dialog stays open until Compile or Upload finishes or fails.
+   - **ESP32 Dev Module** needs a CP210x bridge (`10C4:EA60`). Hold **BOOT**, press and release **EN**, then release **BOOT** before uploading. Uploads run at 460800 baud.
+   - **Arduino Uno**, **UNO Mini**, and **Nano with the new bootloader** use 115200 baud with the Arduino bootloader.
+   - **Nano with the old bootloader**, **Duemilanove (ATmega328P)**, and **Pro / Pro Mini (ATmega328P, 5 V at 16 MHz or 3.3 V at 8 MHz)** use 57600 baud. For Pro / Pro Mini, use a USB-serial adapter matching the board's voltage with DTR connected for reset.
+5. After the upload verifies, the same USB connection starts the serial monitor. On an ESP32, press **EN** to run the sketch. Match the monitor baud to the sketch's `Serial.begin()`.
+
+The APK declares USB host support as required. Android also checks for that feature at runtime, and the app lists a board only when the phone enumerates it in host mode. A cable that only charges the device cannot carry this session.
+
+If the ESP32 log shows download mode, release BOOT before pressing EN again. If you see no output, check the monitor baud and reset the board. After an interrupted upload, reconnect the board, grant USB access again, and upload again.
+
+## Build and maintain
+
+Use JDK 25 for the Gradle daemon and install Android SDK platforms `android-37.2`, Build Tools `37.0.0`, NDK `30.0.16248370`, and SDK CMake `4.1.2`. Current versions live in the wrapper, Gradle version catalog, `app/build.gradle.kts`, and `app/src/main/cpp/CMakeLists.txt`. The first native build fetches and verifies Espressif's pinned source archive. Licenses for MCU Flasher, Sora Editor, USB Serial for Android, ESP Serial Flasher, and the bundled stub are included in the APK.
+
+From this directory, run
+
+```sh
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :app:bundleRelease --warning-mode=all
+```
+
+Before cutting a release, check the latest compatible **stable** versions of Gradle, AGP, Kotlin, AndroidX, Android SDK tools, Sora Editor, USB Serial for Android, and ESP Serial Flasher. Update the pins together, retain the wrapper and native download checksums, and rerun the host and device checks. The CMake patch records the successfully detected v2.1.0 flash capacity in the loader context so later writes use that result. Review whether the patch is still needed when updating Espressif's source.
+
+Builds currently package `arm64-v8a` and set minSdk 24. For direct distribution, sign `app-release-unsigned.apk` with the release keystore using Android SDK `apksigner`. Keep signing keys, passwords, APKs, bundles, SDK paths, and build outputs outside Git. For Play, upload a signed Android App Bundle through Play App Signing.
+
+```sh
+zipalign -c -P 16 -v 4 app-release.apk
+apksigner verify --print-certs app-release.apk
+apkanalyzer manifest min-sdk app-release.apk
+```
+
+Confirm each native ELF LOAD segment is at least 16 KiB aligned with the NDK's `llvm-readelf -lW`. Install and repeat the physical acceptance flow with the signed release artifact. Desktop Bootstrap and the public desktop ZIP omit this Android project.
+
+## Qualification
+
+Run the physical flow on the exact board, bridge, and USB-host phone before advertising any compatibility. Include Android API 24 and a 16 KiB page-size arm64 device in the corresponding qualification. Wireless ADB leaves the phone's USB port available to the board. Verify denial, wrong chip or flash size, detach before and during writes, activity recreation, force-stop, fresh permission and explicit retry.
+
+Record the APK SHA-256 and signing certificate, source revision and tool versions, Android version and ABI, phone model, USB host result, board revision and chip, bridge VID/PID, cable and power setup, sketch and board, per-image verification, boot output, and interrupted-upload recovery result. The host checks cover the build, unit tests and lint. Physical USB qualification remains pending for the board and phone combinations above.

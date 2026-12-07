@@ -82,6 +82,7 @@ class ControlChecks(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.original_theme = Theme.active_theme
         self.addCleanup(Theme.apply_theme, self.original_theme)
+        Theme.apply_theme()
         self.config = {"shared": {"theme_mode": "solarized_dark", "theme_follow_system": False,
                                   "editor_mode": "legacy", "cpu_multithreading": "HIGH"},
                        "instances": {"other": {"last_sketch_dir": "kept"}}}
@@ -714,6 +715,44 @@ class ControlChecks(unittest.TestCase):
         self.resources_up.return_value = False
         toolbar._follow_resources_window()
         self.assertTrue(toolbar.btn_compile.isEnabled() and toolbar.btn_upload.isEnabled())
+
+    def test_android_export_uses_owned_picker_and_acknowledged_save_without_port(self):
+        from PySide6.QtWidgets import QFileDialog
+
+        window = self.own(QMainWindow())
+        window._editor_panel = SimpleNamespace(trigger_save_all=Mock())
+        self.backend.current_board, self.backend.current_port = "Demo", ""
+        self.backend.is_ghost_sketch = False
+        self.backend.android_export_available = Mock(return_value=True)
+        self.backend.export_for_android = Mock()
+        self.backend.emit = Mock()
+        toolbar = PrimaryToolbar(self.backend, window)
+        window.addToolBar(toolbar)
+        toolbar._update_action_button_states()
+        self.assertTrue(toolbar.btn_export_android.isEnabled())
+        self.assertFalse(toolbar.btn_upload.isEnabled())
+        target = ROOT / "temp/audit/fixture-android"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "")) as picker:
+            toolbar._toggle_actions_menu()
+            popup = toolbar._actions_popup
+            action = next(button for button in popup.findChildren(QPushButton) if button.text() == "Export for Android")
+            action.click()
+            picker.assert_not_called()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            APP.processEvents()
+            self.assertIsNone(toolbar._actions_popup)
+            self.assertIs(picker.call_args.args[0], window)
+            self.backend.export_for_android.assert_not_called()
+            window._editor_panel.trigger_save_all.call_args.kwargs["callback"]()
+            self.backend.export_for_android.assert_called_once_with(Path(str(target) + ".mcu-firmware.zip"))
+
+            self.backend.export_for_android.reset_mock()
+            toolbar._do_export_android()
+            self.backend.current_board = "New selection"
+            window._editor_panel.trigger_save_all.call_args.kwargs["callback"]()
+            self.backend.export_for_android.assert_not_called()
+            self.backend.emit.assert_called_once()
+            self.assertEqual(self.backend.emit.call_args.args[1]["title"], "Android export cancelled")
 
     def test_resources_marker_counts_only_the_live_resources_process(self):
         parent = ROOT / "temp/audit/resources-marker"

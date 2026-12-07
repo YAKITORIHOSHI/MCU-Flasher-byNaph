@@ -37,7 +37,7 @@ def upload(port: str, chip: str, files: list[Path]) -> None:
         device.enter_raw_repl(soft_reset=False)
         machine = device.eval("(__import__('sys').platform, __import__('os').uname().machine)")
         actual = re.sub(r"[^a-z0-9]", "", machine[1].rsplit(" with ", 1)[-1].casefold())
-        if machine[0] != "esp32" or actual != chip:
+        if machine[0] != ("esp8266" if chip == "esp8266" else "esp32") or actual != chip:
             raise RuntimeError(f"The selected board uses {chip}, but the MicroPython device reports {machine[1]}.")
         print(f"Connected to {machine[1]} on {port}.")
         token = uuid4().hex

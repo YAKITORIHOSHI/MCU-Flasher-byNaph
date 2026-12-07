@@ -1123,7 +1123,7 @@ class SketchSkillChecks(Fixture):
             self.assertEqual(self.skills(agent), sorted(self.NAMES))
             target = (agent / "skills/mcu-sketch-target/SKILL.md").read_text(encoding="utf-8")
             self.assertIn("project_language", target)
-            self.assertIn("ESP32-family", target)
+            self.assertIn("firmware ID", target)
             serial = (agent / "skills/serial-monitor-output/SKILL.md").read_text(encoding="utf-8")
             self.assertIn("print()", serial)
             self.assertNotIn("Serial.begin", serial)

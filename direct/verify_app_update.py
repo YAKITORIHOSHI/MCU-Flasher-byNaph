@@ -138,8 +138,12 @@ class SourceUpdateChecks(unittest.TestCase):
         self.assertFalse((self.install / app_update.BUNDLED_REVISION_FILE).exists())
 
     def test_staged_source_replaces_application_files_and_preserves_local_state(self):
+        android = "MCU_Flasher_APK/app/build.gradle.kts"
+        sdk_path = "MCU_Flasher_APK/local.properties"
+        self._file(self.source, android, b"tracked Android source\n")
+        self._file(self.install, sdk_path, b"sdk.dir=local-sdk\n")
         result = app_update.install_staged_source(
-            self.install, self.source, self._source_names(), self.candidate,
+            self.install, self.source, self._source_names(extra=(android,)), self.candidate,
             strategy="fixture", state_base=self.state,
         )
         self.assertEqual(result.strategy, "fixture")
@@ -150,6 +154,8 @@ class SourceUpdateChecks(unittest.TestCase):
         self.assertEqual((self.install / "index_json/package_index.json").read_bytes(), b'{"cached": true}\n')
         self.assertEqual((self.install / "installers/example.exe").read_bytes(), b"local-installer")
         self.assertEqual((self.install / "AGENTS.md").read_bytes(), b"user-owned instructions\n")
+        self.assertEqual((self.install / android).read_bytes(), b"tracked Android source\n")
+        self.assertEqual((self.install / sdk_path).read_bytes(), b"sdk.dir=local-sdk\n")
         self.assertEqual((self.install / "LAUNCHER/WINDOWS.exe").read_bytes(), b"active-launcher")
         state = json.loads(app_update.update_state_path(self.install, state_base=self.state).read_text(encoding="utf-8"))
         self.assertEqual(state["applied_commit"], self.candidate.commit)

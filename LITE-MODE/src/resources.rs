@@ -511,7 +511,7 @@ impl ResourceBrowser {
                             item.frameworks.join(", ")
                         );
                         let response = ui
-                            .add_enabled_ui(idle, |ui| picker_row(ui, &item.name, &detail, false))
+                            .add_enabled_ui(idle, |ui| picker_row(ui, &item.name, &detail, "", false))
                             .inner;
                         if response.on_hover_text(&item.name).clicked() {
                             commands.push(json!({"cmd": "board", "name": item.name}));
@@ -540,7 +540,7 @@ impl ResourceBrowser {
                     for index in range {
                         let item = rows[index];
                         let detail = format!("{} · {}", item.version, item.origin);
-                        if picker_row(ui, &item.name, &detail, false)
+                        if picker_row(ui, &item.name, &detail, "", false)
                             .on_hover_text(format!("{}\n{}", item.name, item.description))
                             .clicked()
                         {

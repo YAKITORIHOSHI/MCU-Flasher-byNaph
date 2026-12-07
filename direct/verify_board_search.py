@@ -119,6 +119,22 @@ class BoardPickerChecks(unittest.TestCase):
         self.assertEqual(dialog.listbox.currentIndex().data(Qt.ItemDataRole.UserRole), "Arduino Nano")
         self.parent._backend.refresh_board_catalog.assert_not_called()
 
+    def test_micropython_picker_lists_only_its_boards_by_firmware_id(self):
+        from main.core.micropython_backend import boards
+        catalog = boards()
+        self.parent._backend._resolve_board_info = lambda name: catalog.get(name, {})
+        selected = Mock()
+        dialog = self.picker(catalog=catalog, on_select_callback=selected)
+        self.assertEqual(dialog.windowTitle(), "Select MicroPython board")
+        self.assertFalse(dialog.btn_refresh.isVisible() or dialog.chips_frame.isVisible())
+        self.assertEqual(dialog.recent_boards, [])
+        self.assertEqual(sorted(dialog._search_index.boards), sorted(catalog))
+        dialog.search_ent.setText("ESP32_GENERIC_C3")
+        QTest.keyClick(dialog.search_ent, Qt.Key.Key_Return)
+        wait_for(lambda: dialog._closed)
+        selected.assert_called_once_with("ESP32-C3")
+        self.parent._backend.refresh_board_catalog.assert_not_called()
+
     def test_enter_during_search_selects_new_query_once(self):
         selected = Mock()
         dialog = self.picker(on_select_callback=selected)

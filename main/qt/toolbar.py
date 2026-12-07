@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from main.web_bridge import MCUWebBackendAPI
 
 # pyrefly: ignore [missing-import]
-from PySide6.QtCore import Qt, Slot, Signal, QTimer, QSize, QPoint, QEvent
+from PySide6.QtCore import Qt, Slot, Signal, QTimer, QSize, QPoint, QEvent, QStandardPaths
 # pyrefly: ignore [missing-import]
 from PySide6.QtGui import QColor, QPainter, QPen, QIcon
 # pyrefly: ignore [missing-import]
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QToolBar, QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QBoxLayout,
     QPushButton, QLabel, QComboBox, QCheckBox,
     QSizePolicy, QFrame, QStyleOptionComboBox, QStyleOptionButton, QStylePainter, QStyle,
-    QMessageBox, QApplication, QScrollArea,
+    QMessageBox, QApplication, QScrollArea, QFileDialog,
 )
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -472,13 +472,21 @@ class PrimaryToolbar(QToolBar):
         self.btn_reload.clicked.connect(self._do_reload)
         ac_layout.addWidget(self.btn_reload)
 
+        self.btn_export_android = _make_action_btn(
+            "Export for Android", "Export a verified ESP32 build", "btn-export-android", "#2d3748", "#3a4a60",
+        )
+        self.btn_export_android.set_icon("save")
+        self.btn_export_android.clicked.connect(self._do_export_android)
+        self.btn_export_android.setEnabled(False)
+        ac_layout.addWidget(self.btn_export_android)
+
         # Files are added with the source tabs' + chip and renamed or deleted from a
         # tab's context menu, so the Actions row has no separate Modify button.
 
         # Secondary actions collapse only when their measured content cannot fit.
         self.btn_actions_dropdown = _make_action_btn(
             "Actions ",
-            "More actions (Stop, Clean, Save, Reload)",
+            "More actions (Stop, Clean, Save, Reload, Export for Android)",
             "btn-actions-dropdown",
             "#2d3748", "#3a4a60"
         )
@@ -537,7 +545,7 @@ class PrimaryToolbar(QToolBar):
         rc_layout.addWidget(self.lbl_sketch)
 
         # Project
-        self.btn_project = _make_action_btn("Project", "Choose where to open a project (Ctrl+O)", "btn-project",
+        self.btn_project = _make_action_btn("Project", "Choose where to open a project", "btn-project",
                                             "#2d3748", "#3a4a60")
         self.btn_project.clicked.connect(self._on_new_project)
         rc_layout.addWidget(self.btn_project)
@@ -613,6 +621,54 @@ class PrimaryToolbar(QToolBar):
 
     def _do_upload(self) -> None:
         self._save_and_build(upload=True)
+
+    def _android_export_ready(self) -> bool:
+        ready = getattr(self._backend, "android_export_available", None)
+        return bool(callable(ready) and ready())
+
+    def _do_export_android(self) -> None:
+        from main.core.android_export import SUFFIX
+        from main.qt.download_dialog import resources_window_open
+
+        if self._is_busy() or resources_window_open() or not self._android_export_ready():
+            return
+        backend = self._backend
+        project, board = backend.sketch_dir_path, backend.current_board
+        editor = getattr(self._workspace(), "_editor_panel", None)
+        if editor is None:
+            return
+        ghost = backend.is_ghost_sketch
+        directory = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)) if ghost else project
+        filename = ("Ghost Sketch" if ghost else project.name) + SUFFIX
+        destination, _ = QFileDialog.getSaveFileName(
+            self.window(), "Export for Android", str(directory / filename), f"MCU Flasher firmware (*{SUFFIX})",
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not destination:
+            return
+        if not destination.lower().endswith(SUFFIX):
+            destination += SUFFIX
+
+        def ready():
+            return (self._backend is backend and backend.sketch_dir_path == project and backend.current_board == board
+                    and not self._is_busy() and not resources_window_open() and self._android_export_ready())
+
+        def cancelled(message):
+            backend.emit("notification", {"title": "Android export cancelled", "message": message, "type": "warning"})
+
+        def export():
+            if ready():
+                backend.export_for_android(Path(destination))
+            else:
+                cancelled("The sketch, target or workspace state changed while saving. Try exporting again.")
+
+        if ready():
+            editor.trigger_save_all(
+                callback=export,
+                failure_callback=lambda: cancelled("The editor could not confirm the save. Save the sketch and try again."),
+            )
+        else:
+            cancelled("The sketch, target or workspace state changed while choosing the destination. Try exporting again.")
 
     def _follow_resources_window(self) -> None:
         from main.qt.download_dialog import resources_window_open
@@ -944,6 +1000,7 @@ class PrimaryToolbar(QToolBar):
             self.btn_compile.setCursor(Qt.CursorShape.ArrowCursor)
             self.btn_upload.setEnabled(False)
             self.btn_upload.setCursor(Qt.CursorShape.ArrowCursor)
+            self.btn_export_android.setEnabled(False)
             self.btn_clean.setEnabled(False)
             self.btn_clean.setCursor(Qt.CursorShape.ArrowCursor)
             self.btn_project.setEnabled(False)
@@ -1079,7 +1136,7 @@ class PrimaryToolbar(QToolBar):
                 self._backend.is_busy
                 or getattr(self._backend, "active_operation", None) is not None
                 or getattr(self._backend, "_current_op_phase", None) is not None))
-            for button in (self.btn_compile, self.btn_upload):
+            for button in (self.btn_compile, self.btn_upload, self.btn_export_android):
                 button.setEnabled(False)
                 button.setCursor(Qt.CursorShape.ArrowCursor)
                 button.setToolTip(reason)
@@ -1099,9 +1156,9 @@ class PrimaryToolbar(QToolBar):
 
         if python:
             self.btn_compile.setToolTip("Compile MicroPython source files." if compile_ready else
-                                        "Select a MicroPython-compatible MCU in Controls.")
+                                        "Select a MicroPython board in Controls.")
             self.btn_upload.setToolTip("Upload sketch files to a board already running MicroPython."
-                                       if upload_ready else "Select an exact ESP32-family board and a serial port.")
+                                       if upload_ready else "Select a MicroPython board and a serial port.")
         else:
             self.btn_compile.setToolTip("Compile sketch" if board_selected else "Select a board to compile.")
             self.btn_upload.setToolTip("Select a board to upload." if not board_selected else (
@@ -1116,6 +1173,13 @@ class PrimaryToolbar(QToolBar):
         self.btn_compile.setCursor(Qt.CursorShape.PointingHandCursor if compile_ready else Qt.CursorShape.ArrowCursor)
         self.btn_upload.setEnabled(upload_ready)
         self.btn_upload.setCursor(Qt.CursorShape.PointingHandCursor if upload_ready else Qt.CursorShape.ArrowCursor)
+        export_ready = self._android_export_ready()
+        self.btn_export_android.setEnabled(export_ready)
+        self.btn_export_android.setCursor(Qt.CursorShape.PointingHandCursor if export_ready else Qt.CursorShape.ArrowCursor)
+        self.btn_export_android.setToolTip(
+            "Export a verified build without connecting the board." if export_ready else
+            "Select ESP32 Dev Module with Arduino in Controls to export for Android."
+        )
         self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor if self.btn_stop.isEnabled() else Qt.CursorShape.ArrowCursor)
 
     def connect_signals(self, sig_bus, *, connect_theme: bool = True) -> None:
@@ -1220,7 +1284,7 @@ class PrimaryToolbar(QToolBar):
             width = min(max(1, int(width)), self.width()) if self.isVisible() else max(1, int(width))
             build = (self.btn_compile, self.btn_upload)
             saves = () if self._saves_hidden else (self.btn_save, self.btn_save_all)
-            secondary = (self.btn_stop, self.btn_clean, *saves, self.btn_reload)
+            secondary = (self.btn_stop, self.btn_clean, *saves, self.btn_reload, self.btn_export_android)
             named = (*build, self.btn_project, self.btn_cloud)
             # Busy captions come from the operation state machine. A tiny layout
             # may hide them, but restoring width must restore that same caption.
@@ -1387,6 +1451,13 @@ class PrimaryToolbar(QToolBar):
             Theme.BTN_CLEAR,
             Theme.BTN_CLEAR_H,
             enabled=self.btn_reload.isEnabled(),
+        )
+        popup.add_button(
+            "Export for Android",
+            self.btn_export_android.click,
+            Theme.BTN_CLEAR,
+            Theme.BTN_CLEAR_H,
+            enabled=self.btn_export_android.isEnabled(),
         )
 
         popup.show_below(self.btn_actions_dropdown, min_width=max(100, self.btn_actions_dropdown.width()), alignment="center")
@@ -2061,12 +2132,17 @@ class ControlsBar(QWidget):
         from main.qt.board_dialog import BoardSearchDialog
 
         current = self.board_selector.text() or (self._backend.current_board if self._backend else "")
+        catalog = None
+        if getattr(self._backend, "is_micropython", False) is True:
+            from main.core.micropython_backend import boards
+            catalog = boards()  # MicroPython sketches choose from MicroPython's own boards.
         dlg = BoardSearchDialog(
             parent=self.window(),
             current_board=current,
             board_list=None,
             on_select_callback=self._select_board_from_dialog,
             backend=self._backend,
+            catalog=catalog,
         )
         dlg.exec()
         dlg.deleteLater()

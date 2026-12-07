@@ -33,12 +33,13 @@ and upload results. Use **Serial Monitor** for behavior after a successful uploa
   so Upload sends them alongside `main.py`. Choose dependencies that run on the board's MicroPython port.
   The sketch's `.venv` holds host tools such as `mpy-cross` and `mpremote`. Packages there are host-only.
 
-**Compile** checks the saved root `.py` files with `mpy-cross`. Select a board with a MicroPython-compatible MCU in **Controls**.
-**Upload** copies those Python files over the serial REPL to an exact ESP32-family target already running
-MicroPython, then restarts the interpreter. For runtime exceptions or missing device imports, read the traceback
-in **Serial Monitor**. Install ESP-IDF through Bootstrap before creating or opening a MicroPython sketch. The
-**MicroPython Firmware** actions build or replace the board interpreter for ESP32 Dev Module or
-ESP32-S3-DevKitC-1. Keep firmware flashing separate from uploading a sketch.
+**Compile** checks the saved root `.py` files with `mpy-cross`. In **Controls**, a MicroPython sketch uses
+MicroPython's own boards, each named with its firmware ID: ESP32 / WROOM (`ESP32_GENERIC`), ESP32-S2 (`ESP32_GENERIC_S2`), ESP32-S3 (`ESP32_GENERIC_S3`), ESP32-C2 (`ESP32_GENERIC_C2`), ESP32-C3 (`ESP32_GENERIC_C3`), ESP32-C5 (`ESP32_GENERIC_C5`), ESP32-C6 (`ESP32_GENERIC_C6`), ESP32-H2 (`ESP32_GENERIC_H2`), ESP32-P4 (`ESP32_GENERIC_P4`), ESP8266 (`ESP8266_GENERIC`).
+**Upload** copies those Python files over the serial REPL to that board, already running MicroPython, then
+restarts the interpreter. For runtime exceptions or missing device imports, read the traceback in **Serial Monitor**.
+Install ESP-IDF through Bootstrap before creating or opening a MicroPython sketch; that setup also prepares every
+board's firmware. The **MicroPython Firmware** actions flash it to the selected board. Keep firmware flashing
+separate from uploading a sketch.
 
 ## Current hardware and recent results
 

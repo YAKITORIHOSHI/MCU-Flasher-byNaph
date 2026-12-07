@@ -39,8 +39,9 @@ If the language is unclear, use the opened root entry point or ask. The language
 
 ### MicroPython
 
-- For sketch upload, select the exact ESP32-family board and the REPL port in **Controls**. Confirm the
-  board is already running MicroPython and has the on-device modules the sketch imports.
+- For sketch upload, select the MicroPython board and the REPL port in **Controls**. The state's `fqbn` is
+  the board's firmware ID (such as `ESP32_GENERIC_S3`). Confirm the board is already running MicroPython and
+  has the on-device modules the sketch imports.
 - Choose device APIs for the chip and MicroPython port. Preserve the REPL and the console UART for upload
   and troubleshooting when adding a peripheral UART.
 

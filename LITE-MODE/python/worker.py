@@ -371,6 +371,7 @@ class Worker:
         self.package_events = Path(os.environ.get("MCU_LITE_MAIN_EVENTS") or state / "package-events")
         self._action_lock = threading.RLock()
         self.board_search = BoardSearch()
+        self.micropython_search = BoardSearch()
         self.inventory = Inventory(state, self.main_core, main_download)
         self._reader_guard = threading.Lock()
         self._reader_pending = None
@@ -742,6 +743,9 @@ class Worker:
         self._source_inventory = inventory
         self.api.sketch_dir_path = staged
         self.api.project_language = language
+        match_board = getattr(self.api, "_match_board_to_language", None)  # Absent from an older engine.
+        if match_board is not None:
+            match_board()
         self.api.active_file_path = str(staged / ("main.py" if language == "micropython" else files[0]))
         self.api.modified_files.clear()
         self.api._restore_project_compile_state()
@@ -807,29 +811,42 @@ class Worker:
             self.output.send("project:files", {"path": str(source), "files": files})
             self.log(f"Refreshed {source.name} from disk ({len(files)} source files).")
 
+    def micropython_boards(self):
+        """MicroPython's own boards for a MicroPython sketch; None otherwise or with an older engine."""
+        if not self.api.is_micropython:
+            return None
+        try:
+            from main.core.micropython_backend import boards
+        except ImportError:
+            return None
+        from main.core.board_catalog import BoardCatalog
+        return BoardCatalog(boards())  # Searchable like PlatformIO's catalog.
+
     def history(self, *, expected_project=None, expected_board=None):
         from main.core.config import load_recent_projects, load_recent_boards
         projects = load_recent_projects()[:10]
-        current = (self.boards.canonical(name) for name in load_recent_boards())
+        # Recent boards are PlatformIO's; a MicroPython sketch picks from MicroPython's own boards.
+        micropython = self.micropython_boards() is not None
+        current = () if micropython else (self.boards.canonical(name) for name in load_recent_boards())
         boards = list(dict.fromkeys(name for name in current if name))[:5]
         self.output.send("history", {"projects": projects, "boards": boards})
         if ((expected_project and expected_project not in projects)
-                or (expected_board and expected_board not in boards)):
+                or (expected_board and not micropython and expected_board not in boards)):
             self.log("The selection is active, but recent history could not be saved. Check Lite's settings permissions.", "warning")
 
     def require_action_ready(self, action):
         if self.source is None:
             raise ValueError("Open a sketch folder first")
         is_python = self.api.project_language == "micropython"
-        if not self.api.current_board or self.api.current_board not in self.boards:
+        if not self.api.current_board or (not is_python and self.api.current_board not in self.boards):
             raise ValueError("Select a board first")
         if is_python:
             from main.core.micropython_backend import program_target, serial_chip
             info = self.api._resolve_board_info()
             if action == "compile" and not program_target(info):
-                raise ValueError("Select a MicroPython-compatible MCU in the board picker")
+                raise ValueError("Select a MicroPython board in the board picker")
             if action == "upload" and not serial_chip(info):
-                raise ValueError("Select an exact ESP32-family board for MicroPython Upload")
+                raise ValueError("Select a MicroPython board in the board picker")
         else:
             from main.core.target_profile import target_problem
             problem = target_problem(self.api._resolve_board_info(), arduino_sketch=False)
@@ -852,7 +869,7 @@ class Worker:
             raise ValueError(f"{self.api.current_port} is selected in {owner}. Release it there first.")
 
     def run_micropython_firmware(self, request):
-        from main.core.micropython_backend import FIRMWARE_BOARD_NAMES, firmware_board
+        from main.core.micropython_backend import firmware_board
 
         if self.source is None or not self.api.is_micropython:
             raise ValueError("Open a MicroPython sketch first")
@@ -860,7 +877,7 @@ class Worker:
             raise ValueError("Install ESP-IDF in Resources → MicroPython")
         firmware = firmware_board(self.api._resolve_board_info())
         if not firmware:
-            raise ValueError(f"Select {FIRMWARE_BOARD_NAMES} for firmware")
+            raise ValueError("Select a MicroPython board for firmware")
         if (request.get("source"), request.get("board"), request.get("port"), request.get("firmware")) != (
                 str(self.source), self.api.current_board, self.api.current_port, firmware):
             raise ValueError("The sketch, board or port changed. Confirm the firmware target again.")
@@ -1078,15 +1095,44 @@ class Worker:
                     if hasattr(tools, "SetupProgress"):
                         # One replace-in-place line; setup.log keeps the installer's output.
                         key = f"esp-idf-setup:{os.getpid()}"
+                        # While a board's firmware is prepared: its header above the build log, and its whole output.
+                        header, results, options = {}, [], {}
 
                         def progress(status, version=tools.IDF_VERSION):
+                            if header:
+                                header["percent"] = status.percent
+                                self.output.send("firmware", dict(header))
+                                return
                             shown = f" · {status.percent}%" if status.percent is not None else "…"
                             self.log(f"ESP-IDF {version} · {status.phase} {status.item}{shown}", progress_key=key)
 
+                        def report(line):
+                            if header:
+                                from src.modules.bootstrap_micropython import firmware_line_tone
+                                self.log(line, firmware_line_tone(line))
+
+                        def firmware(entry, index, count, ok):
+                            from src.modules.bootstrap_micropython import firmware_detail, firmware_result
+                            if ok is None:
+                                header.update(name=entry.name, tag=entry.id, step=f"Board {index + 1} of {count}",
+                                              detail=firmware_detail(entry), percent=0)
+                                self.output.send("console:clear", None)  # Each board's log starts clean.
+                                self.output.send("firmware", dict(header))
+                            else:
+                                results.append(firmware_result(entry, ok))
+
+                        if hasattr(tools, "BOARDS"):  # An older engine has no per-board callback.
+                            options["firmware"] = firmware
                         self.log(f"Installing ESP-IDF {tools.IDF_VERSION}. Its full output is in "
                                  f"{tools.tool_store() / 'setup.log'}")
-                        failed = tools.install_idf(report=lambda _line: None, cancelled=self.cancel.is_set,
-                                                   progress=progress)
+                        try:
+                            failed = tools.install_idf(report=report, cancelled=self.cancel.is_set,
+                                                       progress=progress, **options)
+                        finally:
+                            header.clear()
+                            self.output.send("firmware", None)
+                        for text, tag in results:
+                            self.log(text, "success" if tag == "ok" else "warning")
                         if failed:
                             self.log(f"The {', '.join(failed)} firmware did not build; flashing it from "
                                      "Resources → MicroPython builds it again. See setup.log.", "warning")
@@ -1269,7 +1315,9 @@ class Worker:
             return True
         if cmd == "boards":
             query = str(request.get("query", ""))[:200]
-            self.output.send("boards", self.board_search.find(self.boards, query))
+            micropython = self.micropython_boards()
+            self.output.send("boards", self.board_search.find(self.boards, query) if micropython is None
+                             else self.micropython_search.find(micropython, query))
             return True
         if cmd in {"resources", "samples", "sample_source"}:
             self.read_resource(request)
@@ -1281,15 +1329,16 @@ class Worker:
                                 open_in_new_window=request.get("open_in_new_window") is True)
         elif cmd == "board":
             name = str(request.get("name", ""))
+            micropython = self.micropython_boards()
             if request.get("restore") is True:
                 # The board this window was left with. One the catalog no longer
                 # knows as an exact target simply stays unselected.
                 from main.core.target_profile import target_problem
-                name = self.boards.canonical(name)
+                name = name if micropython is not None else self.boards.canonical(name)
                 if not name or self.api.current_board or target_problem(self.api._resolve_board_info(name)):
                     self.status()
                     return True
-            if name not in self.boards:
+            if name not in (self.boards if micropython is None else micropython):
                 raise ValueError("Select an exact board from search results")
             self.api.select_board(name)
             info = self.api._resolve_board_info(name)

@@ -4,6 +4,8 @@ Every launcher shows this setup in its own Bootstrap view: the Windows Qt window
 the Linux and macOS Bootstrap window, or a terminal when no window can open. The
 view gets one section title, one replace-in-place progress line and one result.
 The installer's full output goes to Technical details and the SDK's setup.log.
+While firmware is prepared, ``firmware`` starts each board's header (a window
+then shows only that board's output) and reports how the board finished.
 """
 from __future__ import annotations
 
@@ -39,6 +41,28 @@ def status_text(status) -> str:
     return text + (f" · {status.percent}%" if status.percent is not None else "…")
 
 
+def firmware_detail(board) -> str:
+    """The board header's second line: where its firmware comes from."""
+    source = ("official firmware from micropython.org" if board.chip == "esp8266"
+              else f"building with ESP-IDF {micropython_tools.IDF_VERSION}")
+    return f"MicroPython {micropython_tools.MICROPYTHON_VERSION} · {source}"
+
+
+def firmware_line_tone(line: str) -> str:
+    """error, warning, dim (ninja's [n/m] steps, whose paths may say "error") or info."""
+    if line.startswith("FAILED"):
+        return "error"
+    if line.startswith("["):
+        return "dim"
+    folded = line.casefold()
+    return "error" if "error" in folded else "warning" if "warning" in folded else "info"
+
+
+def firmware_result(board, ok) -> tuple[str, str]:
+    return (f"{board.name} · {board.id} firmware ready", "ok") if ok else (
+        f"{board.name} · {board.id} firmware did not build", "warn")
+
+
 def _duration(seconds: float) -> str:
     seconds = max(0, int(round(seconds)))
     return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
@@ -51,7 +75,8 @@ def complete_offer(choice, *, view, cancelled=None) -> bool:
     view.section(TITLE)
     started = time.monotonic()
     try:
-        failed = micropython_tools.install_idf(report=view.detail, cancelled=cancelled, progress=view.progress)
+        failed = micropython_tools.install_idf(report=view.detail, cancelled=cancelled, progress=view.progress,
+                                               firmware=view.firmware)
     except (InterruptedError, KeyboardInterrupt):
         view.end_progress()
         view.result("ESP-IDF setup cancelled. Install it later from Settings → MicroPython setup.", "warn")
@@ -114,6 +139,13 @@ class TerminalSetupView:
         self.end_progress()
         self._write(text + "\n")
 
+    def firmware(self, board, index, count, ok):
+        if ok is None:
+            self.end_progress()
+            self._write(f"\n▌ {board.name}  [{board.id}]  {index + 1} of {count} · {firmware_detail(board)}\n")
+        else:
+            self.result(firmware_result(board, ok)[0])
+
 
 class WindowSetupView:
     """The Linux and macOS Bootstrap window, fed through its launcher pipe."""
@@ -145,6 +177,13 @@ class WindowSetupView:
         if tag == "ok":
             self._window.set_progress(100.0)
 
+    def firmware(self, board, index, count, ok):
+        if ok is None:
+            self._window.firmware(index, count, board.name, board.id, firmware_detail(board))
+        else:
+            text, tag = firmware_result(board, ok)
+            self._window.log(f"  {text}", tag)
+
 
 __all__ = ["DESCRIPTION", "LABEL", "TITLE", "TerminalSetupView", "WindowSetupView", "complete_offer",
-           "offer_pending", "progress_row", "status_text"]
+           "firmware_detail", "firmware_line_tone", "firmware_result", "offer_pending", "progress_row", "status_text"]
