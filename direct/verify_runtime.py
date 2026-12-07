@@ -240,9 +240,34 @@ class RuntimeChecks(unittest.TestCase):
             session.running, session.pty = True, Mock()
             server.sessions[sid] = session
         asyncio.run(server.websocket_handler(Socket()))
+        # Resizes run on a worker thread, off the websocket loop.
+        deadline = time.monotonic() + 5
+        while not server.sessions["a"].pty.setwinsize.called and time.monotonic() < deadline:
+            time.sleep(0.01)
         server.sessions["a"].pty.setwinsize.assert_called_once_with(45, 140)
         server.sessions["a"].pty.write.assert_called_once_with("\x1b[?1;2c")
         server.sessions["b"].pty.setwinsize.assert_not_called()
+
+    def test_pty_resizes_coalesce_to_the_newest_size(self):
+        from src.modules.project_terminal import PtyResizer
+        started, release, sizes = threading.Event(), threading.Event(), []
+
+        class Pty:
+            def setwinsize(self, rows, cols):
+                sizes.append((rows, cols))
+                started.set()
+                release.wait(5)
+
+        resizer, pty = PtyResizer(), Pty()
+        resizer.request(pty, 10, 20)
+        self.assertTrue(started.wait(5))
+        resizer.request(pty, 11, 21)
+        resizer.request(pty, 12, 22)
+        release.set()
+        deadline = time.monotonic() + 5
+        while resizer._busy and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(sizes, [(10, 20), (12, 22)])
 
     def test_terminal_close_during_spawn_cannot_orphan_pty(self):
         from src.modules import project_terminal as terminal

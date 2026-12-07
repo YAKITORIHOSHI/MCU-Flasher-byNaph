@@ -30,6 +30,7 @@
               "created_at": {".validate": "newData.isNumber() && (!data.exists() || newData.val() == data.val())"},
               "updated_at": {".validate": "newData.isNumber() && newData.val() >= newData.parent().child('created_at').val() && newData.val() <= now + 300000"},
               "file_count": {".validate": "newData.isNumber() && newData.val() % 1 == 0 && newData.val() >= 1 && newData.val() <= 128"},
+              "edited_at": {".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= now + 300000"},
               "$other": {".validate": false}
             },
             "versions": {

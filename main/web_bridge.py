@@ -713,6 +713,8 @@ class MCUWebBackendAPI:
                 )
                 self._port_monitor_thread.start()
                 threading.Thread(target=self._network_monitor_loop, name="MCU_NetworkPorts", daemon=True).start()
+                from main.core.cloud_autosave import CloudAutoSave
+                self._cloud_autosave = CloudAutoSave(self, self._stop_port_monitor)
             # Port enumeration belongs to the monitor worker. Catalog discovery
             # waits for first paint/editor startup to settle on slower CPUs.
             def discover():
@@ -1147,14 +1149,17 @@ class MCUWebBackendAPI:
                 found = discover(thorough=thorough)
             except Exception:
                 found = []
-            now = time.monotonic()
-            current = self._network_ports
-            fresh = {address: entry for address, entry in current.items() if now - entry.get("seen", 0) < 75}
-            for board in found:
-                fresh[board["device"]] = port_entry(board, now)
-            self._network_ports = fresh
-            if [{**entry, "seen": 0} for entry in fresh.values()] != [{**entry, "seen": 0} for entry in current.values()]:
-                self._port_scan_requested = True
+            try:
+                now = time.monotonic()
+                current = self._network_ports
+                fresh = {address: entry for address, entry in current.items() if now - entry.get("seen", 0) < 75}
+                for board in found:
+                    fresh[board["device"]] = port_entry(board, now)
+                self._network_ports = fresh
+                if [{**entry, "seen": 0} for entry in fresh.values()] != [{**entry, "seen": 0} for entry in current.values()]:
+                    self._port_scan_requested = True
+            except Exception:
+                pass  # A malformed reply costs this pass, never the monitor thread.
             deadline = time.monotonic() + 6.0
             while (not self._stop_port_monitor.is_set() and not self._network_scan.is_set()
                    and time.monotonic() < deadline):
@@ -3408,8 +3413,11 @@ class MCUWebBackendAPI:
             return int(nums[0]) if nums else 9999
 
         ports.sort(key=_sort_key)
-        from main.core.ota import ordered_network_ports
-        return ports + ordered_network_ports(self._network_ports)
+        try:
+            from main.core.ota import ordered_network_ports
+            return ports + ordered_network_ports(self._network_ports)
+        except Exception:
+            return ports  # A bad Wi-Fi entry must never hide the serial ports.
 
     def _annotated_ports(self, ports):
         """Mark ports another MCU Flasher or Lite window holds. Every published
@@ -5846,6 +5854,24 @@ class MCUWebBackendAPI:
                     self.emit("console:log", {"text": "  ────────────────────────────────────────────────────────────────────────────", "tag": "warning", "newline": True})
                     self.emit("console:log", {"text": "", "newline": True})
 
+                # ── A standard header this board's core leaves out (SoftwareSerial.h on ESP32) ──
+                try:
+                    from main.core.board_compat import missing_core_header_notices
+                    header_notices = missing_core_header_notices(
+                        output_lines, self._resolve_board_info(selected_board).get("platform", ""),
+                        _get_safe_platformio_core_dir(SCRIPT_DIR))
+                except Exception:
+                    header_notices = []
+                for header, shipped, advice in header_notices:
+                    self.emit("console:log", {"text": "", "newline": True})
+                    self.emit("console:log", {"text": f"  {header} is not available out of the box for {selected_board}.",
+                                              "tag": "warning", "newline": True})
+                    if shipped:
+                        cores = "cores" if " and " in shipped else "core"
+                        self.emit("console:log", {"text": f"     It comes with the {shipped} {cores}, not with this board's.",
+                                                  "tag": "info", "newline": True})
+                    self.emit("console:log", {"text": f"     {advice}", "tag": "info", "newline": True})
+
                 if is_board_mismatch:
                     # ── Board mismatch: show a single, clear message ──
                     _platforms = {
@@ -5898,6 +5924,8 @@ class MCUWebBackendAPI:
                     self.emit("console:log", {"text": "─" * 50, "tag": header_tag, "newline": True})
 
                 notif_msg = f"Global F() macro error outside functions (exit code {rc}). See Console Hint." if f_macro_error else f"Compilation failed with exit code {rc}"
+                if header_notices and not f_macro_error:
+                    notif_msg = f"{header_notices[0][0]} is not available out of the box for this board. See the Build Console."
                 self.emit("notification", {
                     "title": "Build Failed",
                     "message": notif_msg,
@@ -7401,6 +7429,22 @@ class MCUWebBackendAPI:
             Path.home() / "Documents/Arduino/libraries", _project_root / "Libs",
         ) if path.is_dir()))
 
+    def _report_library_plan(self, plan: dict, bundled, core: str) -> None:
+        """Build Console notes for duplicate libraries and libraries turned off in Resources."""
+        def log(text, tag="info"):
+            self.emit("console:log", {"text": text, "tag": tag, "newline": True})
+
+        for header, used, others in plan["duplicates"]:
+            log(f"  Duplicate library: {header} is in {len(others) + 1} folders.", "warning")
+            own = bundled is not None and Path(used).parent == Path(bundled)
+            log(f"     Using:   {used}" + (f" (built into the {core} core)" if own else ""))
+            for other in others:
+                log(f"     Skipped: {other}")
+            log("     Turn off or delete the copy you do not want in Resources > Installed.", "dim")
+        for header in plan["off"]:
+            log(f"  {header}: its library is turned off in Resources > Installed, so the build leaves it out.",
+                "warning")
+
     def _generate_platformio_ini(self, cache_root: Path):
         """Generate platformio.ini dynamically for the active board in cache."""
         binfo = self._resolve_board_info(self.current_board)
@@ -7421,39 +7465,20 @@ class MCUWebBackendAPI:
         extra_dirs = [path.as_posix() for path in self._library_search_directories(platformio_core)]
         lib_extra = f"lib_extra_dirs = {', '.join(extra_dirs)}\n" if extra_dirs else ""
 
-        # Check sketch includes for matching libraries in extra_dirs
-        headers = self._scan_includes_for_libs()
-        detected_symlinks = []
-        seen_lib_names = set()
-        matched_headers = set()
-        for ed in extra_dirs:
-            p_ed = Path(ed)
-            if not p_ed.is_dir():
-                continue
-            for item in p_ed.iterdir():
-                if not item.is_dir():
-                    continue
-                # Normalize folder name to avoid duplicate versions (e.g. "ESP32Servo-3.2.1" and "ESP32Servo")
-                norm_name = re.sub(r"[-_]v?\d+.*$", "", item.name).strip().lower()
-                if norm_name in seen_lib_names:
-                    continue
-                for h in headers:
-                    if h in matched_headers:
-                        continue
-                    if (item / h).is_file() or (item / "src" / h).is_file():
-                        seen_lib_names.add(norm_name)
-                        matched_headers.add(h)
-                        # A symlink dependency requires a manifest. A plain folder
-                        # is still found through lib_extra_dirs by the same header.
-                        if any((item / manifest).is_file() for manifest in
-                               ("library.json", "library.properties", "module.json")):
-                            detected_symlinks.append(f"symlink://{item.as_posix()}")
-                        break
-
-        detected_symlinks.sort()
+        # One folder serves each included library: the core's own copy first, then the
+        # collections in search order; copies turned off in Resources never build.
+        from main.core.board_compat import _CORE_PACKAGES, bundled_libraries, plan_libraries
+        from main.core.config import get_disabled_libraries
+        bundled = bundled_libraries(platform, platformio_core)
+        plan = plan_libraries(self._scan_includes_for_libs(), self._library_search_directories(platformio_core),
+                              bundled, get_disabled_libraries())
+        self._report_library_plan(plan, bundled, _CORE_PACKAGES.get(platform, ("", "board"))[1])
+        detected_symlinks = sorted(f"symlink://{folder.as_posix()}" for folder in plan["deps"])
         lib_deps_str = ""
         if detected_symlinks:
             lib_deps_str = "lib_deps =\n" + "\n".join(f"    {s}" for s in detected_symlinks) + "\n"
+        if plan["ignore"]:
+            lib_deps_str += "lib_ignore =\n" + "".join(f"    {name}\n" for name in plan["ignore"])
 
         safe_monitor_baud = min(self.current_baud, MAX_BAUD_RATE)
         ini_content = (

@@ -29,8 +29,8 @@ def requested_board_sources(argv=None):
     return sources
 
 
-def default_board_sources():
-    """Read the normal picker roots without migrating or writing settings."""
+def board_download_dir():
+    """The Resources download folder (Boards, Libs), read without migrating or writing settings."""
     from main.core.constants import SCRIPT_DIR
     from src.modules.platform_runtime import default_download_dir
     download = default_download_dir()
@@ -50,7 +50,12 @@ def default_board_sources():
         except (OSError, ValueError, TypeError):
             pass
         break
-    sources = [download / "Boards"]
+    return download
+
+
+def default_board_sources():
+    """Read the normal picker roots without migrating or writing settings."""
+    sources = [board_download_dir() / "Boards"]
     for name in ("LOCALAPPDATA", "APPDATA", "USERPROFILE"):
         value = os.environ.get(name)
         if value:

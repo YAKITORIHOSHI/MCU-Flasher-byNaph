@@ -507,7 +507,8 @@ class TerminalPanel(QWidget):
         from src.modules.windows_tool_session import owned_tool_window
         hwnd = owned_tool_window(self._proc, "MCU Flash GUI - Project Terminal")
         if not hwnd:
-            if self._poll_attempts > 240:  # ~15 seconds timeout
+            # 60 s: a cold first start (WebView2 creating its profile) can pass 15 s; an exit fails at once.
+            if self._poll_attempts * self._embed_poll_timer.interval() > 60_000:
                 self._terminal_start_failed("Could not attach to the Project Terminal window.")
             return
 
@@ -572,6 +573,7 @@ class TerminalPanel(QWidget):
             win32gui.SetParent(hwnd, container_hwnd)
             self._term_hwnd = hwnd
             self._is_embedded = True
+            self._native_size = None
 
             if not self._is_ready:
                 win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
@@ -971,25 +973,26 @@ class TerminalPanel(QWidget):
             # last tab. Explicit show requests must obey the current state too.
             should_show = self.isVisible() and self._is_ready and has_sessions and show is not False
             hwnd = int(self._term_hwnd)
+            applied = getattr(self, "_native_size", None)
+            visible = bool(win32gui.IsWindowVisible(hwnd))
+            if applied == (w, h) and visible == should_show:
+                return  # One drag repeats this call many times; leave the terminal's process alone.
 
-            flags = (
-                win32con.SWP_FRAMECHANGED
-                | win32con.SWP_NOZORDER
-                | win32con.SWP_NOACTIVATE
-                | 0x4000  # SWP_ASYNCWINDOWPOS
-            )
-            if should_show:
-                flags |= win32con.SWP_SHOWWINDOW
-                win32gui.ShowWindow(hwnd, win32con.SW_SHOWNA)
-            else:
-                flags |= win32con.SWP_HIDEWINDOW
-                win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
+            # Posted, never waited on: a busy terminal process must not stall the workspace.
+            flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE | 0x4000  # SWP_ASYNCWINDOWPOS
+            if applied is None:
+                flags |= win32con.SWP_FRAMECHANGED  # Once after embedding, for the new window styles.
+            flags |= win32con.SWP_SHOWWINDOW if should_show else win32con.SWP_HIDEWINDOW
+            if visible != should_show:
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOWNA if should_show else win32con.SW_HIDE)
 
             win32gui.SetWindowPos(hwnd, 0, 0, 0, w, h, flags)
+            self._native_size = (w, h)
 
             def _enum_child(c_hwnd, _):
                 try:
-                    win32gui.SetWindowPos(c_hwnd, 0, 0, 0, w, h, win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE)
+                    win32gui.SetWindowPos(c_hwnd, 0, 0, 0, w, h,
+                                          win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE | 0x4000)
                 except Exception:
                     pass
                 return True

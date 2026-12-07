@@ -35,5 +35,65 @@ class DefaultBoardFolderChecks(unittest.TestCase):
         esp32.assert_called_once()
 
 
+class StartCheckChecks(unittest.TestCase):
+    def setUp(self):
+        import json
+        import tempfile
+        from src.modules import offline_bootstrap, target_packages
+        scratch = ROOT / "temp/audit/default-boards"
+        scratch.mkdir(parents=True, exist_ok=True)
+        folder = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.core, self.download = self.root / "core", self.root / "download"
+        for name in ("avr-1.8.6", "arduino-esp32-3.0.7"):
+            (self.download / "Boards" / name).mkdir(parents=True)
+            (self.download / "Boards" / name / "boards.txt").write_text("", encoding="utf-8")
+        for platform, board in offline_bootstrap.DEFAULT_TARGETS.items():
+            (self.core / "platforms" / platform).mkdir(parents=True)
+            tool = self.core / "packages" / f"tool-{board}" / "package.json"
+            tool.parent.mkdir(parents=True)
+            tool.write_text("{}", encoding="utf-8")
+            stamp = target_packages.stamp_path(self.core, platform, board, "arduino", "esptool")
+            stamp.parent.mkdir(parents=True, exist_ok=True)
+            stamp.write_text(json.dumps({"target": [platform, board, "arduino", "esptool"],
+                                         "files": [f"packages/tool-{board}/package.json"]}), encoding="utf-8")
+        self.ota = self.core / "packages/framework-arduinoespressif32/libraries/ArduinoOTA"
+        self.ota.mkdir(parents=True)
+        patcher = patch("src.modules.bootstrap_board_coverage.board_download_dir", return_value=self.download)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_deleted_default_board_its_tools_or_arduino_ota_is_reported(self):
+        import shutil
+        self.assertEqual(folders.missing_defaults(self.core), [])
+        (self.core / "packages/tool-nodemcuv2/package.json").unlink()
+        (self.core / "platforms/espressif8266").rmdir()
+        self.assertEqual(folders.missing_defaults(self.core), [], "A platform outside the plan has nothing to restore")
+        shutil.rmtree(self.download / "Boards" / "arduino-esp32-3.0.7")
+        (self.core / "packages/tool-uno/package.json").unlink()
+        self.ota.rmdir()
+        self.assertEqual(folders.missing_defaults(self.core), [
+            "The ESP32 board folder is missing from Resources.", "Board tools for uno are missing.",
+            "ArduinoOTA is missing from the framework-arduinoespressif32 core."])
+
+    def test_each_start_restores_missing_defaults_and_still_opens(self):
+        from direct.ubuntu import launch
+        with patch.object(folders, "missing_defaults", return_value=[]), patch.object(subprocess, "call") as call:
+            self.assertIsNone(launch.restore_default_boards([], {}, None))
+        call.assert_not_called()
+        with patch.object(folders, "missing_defaults", return_value=["The ESP32 board folder is missing."]), \
+                patch.object(subprocess, "call", return_value=1) as call, patch("sys.stdin") as stdin, \
+                patch("builtins.print"):
+            stdin.isatty.return_value = True
+            self.assertIsNone(launch.restore_default_boards([], {}, None))
+        from src.modules.platform_runtime import native_platformio_dir
+        self.assertEqual(call.call_args.args[0][-2:], ["--core", str(native_platformio_dir(launch.ROOT))])
+        with patch.object(folders, "missing_defaults", side_effect=OSError("unreadable")), \
+                patch.object(subprocess, "call") as call:
+            self.assertIsNone(launch.restore_default_boards([], {}, None), "A failed check never blocks the start")
+        call.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

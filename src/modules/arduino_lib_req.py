@@ -561,6 +561,37 @@ _PACKAGE_CONNECT_TIMEOUT = 5
 _PACKAGE_READ_TIMEOUT = 5
 
 
+
+def _library_fields(folder) -> dict:
+    """name and version from a library.properties."""
+    fields = {}
+    try:
+        for line in (Path(folder) / "library.properties").read_text(encoding="utf-8", errors="replace").splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() in ("name", "version") and value.strip():
+                fields.setdefault(key.strip(), value.strip())
+    except OSError:
+        pass
+    return fields
+
+
+def _bundled_library_folders():
+    """(folder, core) for each library the installed board cores bring with them."""
+    try:
+        from main.core.board_compat import _CORE_PACKAGES
+        from main.core.constants import SCRIPT_DIR
+        from main.core.toolchain import _get_safe_platformio_core_dir
+        packages = Path(_get_safe_platformio_core_dir(SCRIPT_DIR)) / "packages"
+    except Exception:
+        return
+    for package, core in _CORE_PACKAGES.values():
+        try:
+            folders = sorted(item for item in (packages / package / "libraries").iterdir() if item.is_dir())
+        except OSError:
+            continue
+        for folder in folders:
+            yield folder, core
+
 class _DownloadInterrupted(OSError):
     """A stopped network transfer whose owned checkpoint can be retried."""
 
@@ -1590,6 +1621,17 @@ class BrowserEngine:
                         "path": entry_path,
                         "archive": archive_name,
                     })
+
+        # Libraries each board core brings (ArduinoOTA, WiFi, Servo…): listed so nobody downloads
+        # a second copy, and never deleted here; Bootstrap restores them with their core.
+        for folder, core in _bundled_library_folders():
+            if cancel.is_set():
+                return None
+            fields = _library_fields(folder)
+            version = fields.get("version") or "Built-in"
+            items.append({"type": "Built-in Library", "name": fields.get("name") or folder.name,
+                          "installed_version": version, "latest_version": version, "update_available": False,
+                          "path": str(folder), "archive": "", "builtin": core})
 
         # Sort alphabetically
         items.sort(key=lambda x: x["name"].lower())

@@ -45,6 +45,9 @@ _this_file = Path(__file__).resolve()
 _project_root = _this_file.parent.parent.parent
 # The standalone compatibility path can fall back to the page's own cover.
 _READY_POLLS_BEFORE_PAGE = 120
+# 60 s at the 60 ms poll. A cold first start (Python from a network share, WebView2
+# creating its profile) can pass 15 s; a process that exits still fails at once.
+_WINDOW_POLLS = 1000
 _READY_POLLS_AFTER_PAGE = 300
 _NATIVE_VIEW_RETRIES = 20
 
@@ -404,14 +407,14 @@ class AIPanel(QWidget):
             # pywebview briefly shows the form with zero opacity and then hides
             # it during startup. Let that finish before changing its Win32 styles.
             if phase != "page":
-                if self._poll_attempts > 240:
+                if self._poll_attempts > _WINDOW_POLLS:
                     self._assistant_start_failed("The assistant's terminal page did not load in time.")
                 return
 
         from src.modules.windows_tool_session import owned_tool_window
         hwnd = owned_tool_window(self._proc, "MCU Flash GUI - OpenCode AI Assistant")
         if not hwnd:
-            if self._poll_attempts > 240:  # ~15 seconds timeout
+            if self._poll_attempts > _WINDOW_POLLS:
                 self._assistant_start_failed("The assistant's window did not appear in time.")
             return
 
@@ -471,6 +474,7 @@ class AIPanel(QWidget):
                 return
             self._ai_hwnd = hwnd
             self._is_embedded = True
+            self._native_size = None
             self._show_page(self._loader_card)
         except Exception as e:
             print(f"[MCU Flasher] Error embedding AI window: {e}")
@@ -614,15 +618,23 @@ class AIPanel(QWidget):
             w, h = native_client_size(self._embed_container, win32gui)
 
             should_show = self._embed_container.isVisible() and show is not False
-            flags = win32con.SWP_FRAMECHANGED | win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
+            hwnd = int(self._ai_hwnd)
+            applied = getattr(self, "_native_size", None)
+            visible = bool(win32gui.IsWindowVisible(hwnd))
+            if applied == (w, h) and visible == should_show:
+                return w, h  # One drag repeats this call many times; leave the Assistant's process alone.
+            # Posted, never waited on: a busy Assistant process must not stall the workspace.
+            flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE | 0x4000  # SWP_ASYNCWINDOWPOS
+            if applied is None:
+                flags |= win32con.SWP_FRAMECHANGED  # Once after embedding, for the new window styles.
             if not should_show:
                 flags |= win32con.SWP_HIDEWINDOW
 
-            hwnd = int(self._ai_hwnd)
             # WinForms lays out its docked WebView2 control after the form is
             # resized. Chromium owns the sizes of its descendant windows.
             win32gui.SetWindowPos(hwnd, 0, 0, 0, w, h, flags)
-            if should_show and not win32gui.IsWindowVisible(hwnd):
+            self._native_size = (w, h)
+            if should_show and not visible:
                 win32gui.ShowWindow(hwnd, win32con.SW_SHOWNA)
             return w, h
         except Exception:

@@ -83,7 +83,8 @@ def main(argv=None) -> int:
     parser.add_argument("--resume-application-update", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(arguments_in)
     from direct.ubuntu.launch import (available_application_update, clean_environment,
-                                      install_application_update, offer_micropython_setup)
+                                      install_application_update, offer_micropython_setup,
+                                      restore_default_boards)
     env = clean_environment()
     window = None
     try:
@@ -120,8 +121,9 @@ def main(argv=None) -> int:
             problem = runtime_problem(env)
             if problem:
                 raise RuntimeError(problem)
+        window = restore_default_boards(arguments, env, None, python=ROOT / ".venv-macos/bin/python")
         if args.install_esp_idf:
-            window = offer_micropython_setup(["--install-esp-idf", *arguments], env, None)
+            window = offer_micropython_setup(["--install-esp-idf", *arguments], env, window)
         return launch_workspace(arguments, env, window=window)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(str(exc), file=sys.stderr)

@@ -277,7 +277,10 @@ _ARDUINO_TARGET = """- Match the selected exact target and its declared `hardwar
 - `hardware.transport` is `wifi_ota` when `hardware.port` is an ESP32 or ESP8266 board's IP address: Upload then
   goes over Wi-Fi (ArduinoOTA). Keep `ArduinoOTA.begin()` in `setup()`, call `ArduinoOTA.handle()` often in
   `loop()` without long blocking delays, and keep the Wi-Fi network, its password and any OTA password, or the
-  board needs its USB cable for the next upload. Serial Monitor and Reset use the board's USB port."""
+  board needs its USB cable for the next upload. Serial Monitor and Reset use the board's USB port.
+- One copy of each library builds: the board core's own (ArduinoOTA, WiFi, Servo...) before a downloaded one.
+  The Build Console names duplicate copies, libraries the user turned off in **Resources > Installed** (builds
+  leave them out), and headers only another core ships, such as `SoftwareSerial.h` on ESP32, with what to use."""
 
 _MICROPYTHON_TARGET = """- For sketch upload, select the MicroPython board and the REPL port in **Controls**. The state's `fqbn` is
   the board's firmware ID (such as `ESP32_GENERIC_S3`). Confirm the board is already running MicroPython and

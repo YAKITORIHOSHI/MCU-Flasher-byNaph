@@ -106,6 +106,7 @@ latest version.
 | Draw sketch wiring | Select a board in **Controls**, add a wiring comment to a pin, then open **Workbench → Schematic** |
 | Take an AI edit back | **AI Changes** → **Revert edit** or **Revert session** |
 | Boards, libraries and examples | **Resources** |
+| Leave a library out of builds | **Resources → Installed**, select it, clear **Use in builds** |
 | Recover a stuck board | **Settings** → **Soft Reset** or **Hard Reset** for the selected board |
 | Show hidden toolbars | **View → Show All Toolbars** |
 
@@ -214,7 +215,8 @@ clickable links.
 
 **Settings** covers the theme, interface size, editor behaviour, compiler
 parallelism and serial options. To auto-save, enable **Auto-Save** and type a
-delay from 500 to 10,000 ms. **Offline Mode** prepares every default board's
+delay from 500 to 10,000 ms. **Cloud Auto-Save** pushes an open cloud sketch's saved
+changes in the background while the app is idle. **Offline Mode** prepares every default board's
 tools in advance and then uses local packages only.
 
 **MCU Flasher Lite** is a lightweight workbench for Ubuntu and Windows. Open

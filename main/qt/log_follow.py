@@ -34,6 +34,7 @@ class LogFollow(QObject):
         # Set from a viewport resize until the view is back at the end: see _keep_end_through_resize.
         self._keeping_end = False
         self._content_revision = 0
+        self._hold_revision = 0
         self._plain = isinstance(view, QPlainTextEdit)
         self._pending_scroll = None
         self._resize_state = None
@@ -142,6 +143,8 @@ class LogFollow(QObject):
     def _press(self):
         self._cancel_settle()
         self._resume_timer.stop()
+        if not self.scrollbar_held:
+            self._hold_revision = self._content_revision
         self.scrollbar_held = True
         # Do not traverse native widget trees inside an input event filter.
         self._release_scan_timer.start(0)
@@ -212,7 +215,10 @@ class LogFollow(QObject):
             # reader there; only a click made while following resumes following.
             self._sync_scroll()
             return
-        if self.resume_on_release and self.enabled:
+        # A live log catches up only on output the hold held back: once a build has
+        # finished, letting go of the thumb leaves the reader where they dropped it.
+        if self.resume_on_release and self.enabled and (
+                not self.hold_to_pause or self._content_revision != self._hold_revision):
             self._resume_scroll()
         else:
             self._sync_scroll()

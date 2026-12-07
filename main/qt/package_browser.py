@@ -25,7 +25,7 @@ if str(ROOT) not in sys.path:
 from PySide6.QtCore import (QAbstractListModel, QFileSystemWatcher, QModelIndex, QObject, QSize, QSocketNotifier,
                             QStringListModel, Qt, QTimer, QUrl, Signal)
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
                                QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
                                QProgressBar, QScrollArea, QSizePolicy, QSplitter,
@@ -541,7 +541,21 @@ class InstalledTab(QWidget):
         self._select_id = 0
         self._loaded_id = None
         self._detail_worker = LatestScan(app._tasks, scan_package_details)
+        from main.core.config import get_disabled_libraries
+        self._disabled = get_disabled_libraries()
         self._build()
+
+    @staticmethod
+    def _key(item):
+        return os.path.normcase(os.path.normpath(str(item["path"])))
+
+    def _label(self, item):
+        detail = item["installed_version"]
+        if item.get("builtin"):
+            detail += f", built into {item['builtin']}"
+        if self._key(item) in self._disabled:
+            detail += ", off"
+        return f"{item['name']} ({detail})"
 
     def _build(self):
         layout = QVBoxLayout(self)
@@ -573,9 +587,9 @@ class InstalledTab(QWidget):
         left, left_layout = _card()
         left_layout.addWidget(_reading("Installed packages", bold=True))
         self.model = PackageListModel(
-            lambda item: f"{item['name']} ({item['installed_version']})",
+            self._label,
             lambda item: "upload" if item.get("update_available") else
-            "book" if str(item.get("type", "")).casefold() == "library" else "usb", self)
+            "book" if str(item.get("type", "")).endswith("Library") else "usb", self)
         self.listbox = _package_list(self.model)
         self.listbox.selectionModel().currentChanged.connect(self._on_current_changed)
         left_layout.addWidget(self.listbox, 1)
@@ -618,6 +632,10 @@ class InstalledTab(QWidget):
         actions.addWidget(self.update_btn)
         self.delete_btn = _action("Delete", self._delete_item, danger=True)
         actions.addWidget(self.delete_btn)
+        self.use_toggle = QCheckBox("Use in builds")
+        self.use_toggle.setToolTip("Turned off, Compile and Upload leave this library out.")
+        self.use_toggle.toggled.connect(self._toggle_use)
+        actions.addWidget(self.use_toggle)
         actions.addStretch(1)
         form.addLayout(actions)
         self.lbl_examples_header = _reading("Sample Codes (Examples):", bold=True)
@@ -702,8 +720,15 @@ class InstalledTab(QWidget):
         self._select_id += 1
         request = self._select_id
         self._stack.setCurrentIndex(1)
-        library = item["type"] == "Library"
+        library = item["type"].endswith("Library")
         self.lbl_name.set_icon("book" if library else "usb")
+        builtin = bool(item.get("builtin"))
+        self.delete_btn.setEnabled(not builtin)
+        self.delete_btn.setToolTip(f"Comes with the {item['builtin']} core: turn it off instead." if builtin else "")
+        self.use_toggle.setVisible(library)
+        blocker = self.use_toggle.blockSignals(True)
+        self.use_toggle.setChecked(self._key(item) not in self._disabled)
+        self.use_toggle.blockSignals(blocker)
         self.lbl_name.setText(item["name"])
         self.lbl_type.setText(f"Type: {item['type']}")
         self.lbl_installed_ver.setText(f"Installed version: {item['installed_version']}")
@@ -749,7 +774,7 @@ class InstalledTab(QWidget):
         query = self.examples_search.text().strip().casefold()
         item = self.selected_item()
         self._current_examples = []
-        if item and item["type"] == "Library":
+        if item and item["type"].endswith("Library"):
             labels = []
             for path in self._all_examples:
                 label = f"{os.path.basename(os.path.dirname(path))} / {os.path.basename(path)}"
@@ -799,9 +824,20 @@ class InstalledTab(QWidget):
             return
         self.app._download_update(item["name"], item["type"] == "Board Platform", item.get("path", ""), item.get("archive", ""))
 
+    def _toggle_use(self, used):
+        item = self.selected_item()
+        if not item:
+            return
+        from main.core.config import set_library_enabled
+        set_library_enabled(item["path"], used)
+        (self._disabled.discard if used else self._disabled.add)(self._key(item))
+        index = self.listbox.currentIndex()
+        self.model.dataChanged.emit(index, index, [Qt.ItemDataRole.DisplayRole])
+        self.app._set_status(f"{item['name']} is {'used in' if used else 'left out of'} the next Compile and Upload.")
+
     def _delete_item(self):
         item = self.selected_item()
-        if not item or self.app._busy:
+        if not item or self.app._busy or item.get("builtin"):
             return
         answer = QMessageBox.warning(
             self, "Confirm Delete",

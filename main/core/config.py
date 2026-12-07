@@ -5,6 +5,7 @@ MCU Flasher by Naph — Modularized Architecture
 """
 from __future__ import annotations
 
+import os
 import sys
 import time
 import json
@@ -579,6 +580,38 @@ def set_clear_build_console_on_action(enabled: bool):
     try:
         data = _load_raw_config()
         data.setdefault("shared", {})["clear_build_console_on_action"] = bool(enabled)
+        _save_raw_config(data)
+    except Exception:
+        pass
+
+
+def get_cloud_autosave() -> bool:
+    """Whether a linked cloud sketch's saved changes are pushed in the background (off by default)."""
+    try:
+        return bool(_load_raw_config().get("shared", {}).get("cloud_autosave", False))
+    except Exception:
+        return False
+
+
+def get_disabled_libraries() -> set[str]:
+    """Library folders turned off in Resources: builds leave them out."""
+    try:
+        values = _load_raw_config().get("shared", {}).get("disabled_libraries", [])
+        return {os.path.normcase(os.path.normpath(str(value))) for value in values if value} \
+            if isinstance(values, list) else set()
+    except Exception:
+        return set()
+
+
+def set_library_enabled(path: str, enabled: bool) -> None:
+    key = os.path.normcase(os.path.normpath(str(path)))
+    try:
+        data = _load_raw_config()
+        shared = data.setdefault("shared", {})
+        values = {os.path.normcase(os.path.normpath(str(value)))
+                  for value in shared.get("disabled_libraries", []) or [] if value}
+        values.discard(key) if enabled else values.add(key)
+        shared["disabled_libraries"] = sorted(values)
         _save_raw_config(data)
     except Exception:
         pass
@@ -1277,6 +1310,9 @@ __all__ = [
     "get_auto_clear_serial_monitor",
     "get_autosave_settings",
     "get_editor_auto_pairs",
+    "set_library_enabled",
+    "get_disabled_libraries",
+    "get_cloud_autosave",
     "get_clear_build_console_on_action",
     "get_clear_serial_on_upload",
     "get_hide_build_console_warnings",

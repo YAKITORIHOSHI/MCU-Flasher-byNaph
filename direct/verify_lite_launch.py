@@ -31,6 +31,7 @@ class LiteLaunchChecks(unittest.TestCase):
         for name in ("UBUNTU", "WINDOWS.exe"):
             (self.root / "LITE-MODE" / name).write_bytes(b"never executed")
         self.project = str(self.root / 'Sketch Ω & $cash [literal]')
+        self.stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
 
     def test_both_hosts_return_to_lite_once_with_one_literal_project_argument(self):
         for system, machine, name in (("linux", "x86_64", "UBUNTU"), ("win32", "AMD64", "WINDOWS.exe")):

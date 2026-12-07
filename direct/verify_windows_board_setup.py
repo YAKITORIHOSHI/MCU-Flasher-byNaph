@@ -122,6 +122,7 @@ class WindowsBoardSetupChecks(unittest.TestCase):
         original_config = copy.deepcopy(config)
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, {"PLATFORMIO_CORE_DIR": str(self.core)}))
+            stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
             stack.enter_context(patch.object(platformio_locks, "package_locks", package_lock))
             stack.enter_context(patch.object(setup, "requested_plan", return_value=(self.plan, plan_path)))
             ready = stack.enter_context(patch.object(setup, "ready", side_effect=[initial_ready, final_ready]))

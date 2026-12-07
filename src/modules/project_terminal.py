@@ -414,11 +414,12 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             sendResize(activeShell);
         }
 
-        let fitPending = false;
+        let fitTimer = 0;
         function scheduleFit() {
-            if (fitPending) return;
-            fitPending = true;
-            window.requestAnimationFrame(() => { fitPending = false; fitAll(); });
+            // A drag resizes the page every frame. Refitting (and resizing the shell) each time makes
+            // full-screen programs repaint per frame, which blinks and lags: fit once the size rests.
+            clearTimeout(fitTimer);
+            fitTimer = setTimeout(fitAll, 100);
         }
         window.addEventListener("resize", scheduleFit);
 
@@ -760,6 +761,40 @@ def sanitize_terminal_input(data: str) -> str:
     return data if isinstance(data, str) else ""
 
 
+class PtyResizer:
+    """Apply the newest PTY size on a worker thread, never on the websocket loop.
+
+    A native resize can wait on the session's backed-up output, and only the loop
+    moves that output to the page. A drag sends many sizes; only the newest applies.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._wanted = None
+        self._busy = False
+
+    def request(self, pty, rows, cols) -> None:
+        with self._lock:
+            self._wanted = (pty, rows, cols)
+            if self._busy:
+                return
+            self._busy = True
+        threading.Thread(target=self._apply, name="MCU_PtyResize", daemon=True).start()
+
+    def _apply(self) -> None:
+        while True:
+            with self._lock:
+                wanted, self._wanted = self._wanted, None
+                if wanted is None:
+                    self._busy = False
+                    return
+            pty, rows, cols = wanted
+            try:
+                pty.setwinsize(rows, cols)
+            except Exception:
+                pass
+
+
 def _find_free_pair(start_port: int = 8765) -> int:
     for port in range(start_port, start_port + 200, 2):
         try:
@@ -857,6 +892,7 @@ class ShellSession:
         self.history_chars = 0
         self.history_limit = performance_profile().terminal_history_chars
         self.dimensions = (30, 120)
+        self.resizer = PtyResizer()
         self._prompt_tracker = None
         self._assistant_input_active = False
 
@@ -1331,10 +1367,7 @@ class ProjectTerminalServer:
                             session.dimensions = (rows, cols)
                             pty = session.pty if session.running else None
                         if pty:
-                            try:
-                                pty.setwinsize(rows, cols)
-                            except Exception:
-                                pass
+                            session.resizer.request(pty, rows, cols)
         except Exception:
             pass
         finally:

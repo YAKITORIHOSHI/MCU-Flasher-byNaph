@@ -54,7 +54,7 @@
       window.writeOutput = data => term.write(data, () => { if (bridge) bridge.consumed(data.length); });
       window.sessionEnded = message => term.write('\r\n\r\n' + message + '\r\n');
       window.clearTerminal = () => term.clear();
-      let lastSize = '', fitPending = false;
+      let lastSize = '', fitTimer = 0;
       window.fitTerminal = () => {
         const host = document.getElementById('terminal');
         if (host.offsetWidth < 50 || host.offsetHeight < 50) return;
@@ -81,11 +81,10 @@
         term.onData(data => bridge.write(data));
         bridge.start(() => { window.fitTerminal(); if (document.hasFocus()) term.focus(); });
       });
-      new ResizeObserver(() => {
-        if (fitPending) return;
-        fitPending = true;
-        requestAnimationFrame(() => { fitPending = false; window.fitTerminal(); });
-      }).observe(document.getElementById('terminal'));
+      // A drag resizes the view every frame. Refitting (and resizing the PTY) each time makes
+      // full-screen programs repaint per frame, which blinks and lags: fit once the size rests.
+      window.scheduleFit = () => { clearTimeout(fitTimer); fitTimer = setTimeout(window.fitTerminal, 100); };
+      new ResizeObserver(window.scheduleFit).observe(document.getElementById('terminal'));
     })();
   </script>
 </body>

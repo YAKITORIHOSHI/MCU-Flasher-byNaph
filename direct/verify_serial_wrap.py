@@ -280,8 +280,25 @@ class SerialWrapChecks(unittest.TestCase):
         self.settle()
         self.assertTrue(view._follow.scrollbar_held)
         self.assert_anchor_retained(view, anchor, y)
+        self.feed(view, "new output during the second hold", newline=True)
+        self.assert_anchor_retained(view, anchor, y)
         self.release_thumb(view, point)
         self.assertEqual(view.verticalScrollBar().value(), view.verticalScrollBar().maximum())
+
+    def test_idle_thumb_release_after_output_ended_stays_where_dropped(self):
+        # A finished build must not pull the reader back to the end on release.
+        for wrapped in (True, False):
+            with self.subTest(wrapped=wrapped):
+                view = self.view()
+                view.set_line_wrap_enabled(wrapped)
+                self.feed(view, "\n".join(f"Row {number:03d} " + "abcdefgh" * 6 for number in range(140)), newline=True)
+                point = self.hold_and_drag_up(view)
+                anchor, y = self.row_at_top(view)
+                self.release_thumb(view, point)
+                self.assert_anchor_retained(view, anchor, y)
+                self.assertLess(view.verticalScrollBar().value(), view.verticalScrollBar().maximum())
+                self.feed(view, "the next build starts", newline=True)
+                self.assertEqual(view.verticalScrollBar().value(), view.verticalScrollBar().maximum())
 
     def test_auto_off_on_release_preserves_reading_position(self):
         view = self.view()
@@ -403,6 +420,9 @@ class SerialWrapChecks(unittest.TestCase):
         self.assertLess(view.cursorRect(anchor).top(), view.fontMetrics().lineSpacing())
         self.assertLess(view.verticalScrollBar().value(), view.verticalScrollBar().maximum())
         self.release_thumb(view, point)
+        # Nothing arrived during the hold: the reader stays until new output.
+        self.assertLess(view.verticalScrollBar().value(), view.verticalScrollBar().maximum())
+        self.feed(view, "output after the resize", newline=True)
         self.assertEqual(view.verticalScrollBar().value(), view.verticalScrollBar().maximum())
 
     def test_clear_screen_while_thumb_is_held_does_not_resume_until_release(self):
@@ -436,6 +456,7 @@ class SerialWrapChecks(unittest.TestCase):
         view = self.view()
         self.feed(view, "\n".join(f"Row {number:03d}" for number in range(140)), newline=True)
         self.hold_and_drag_up(view)
+        self.feed(view, "output during the hold", newline=True)
         bar = view.verticalScrollBar()
         point = QPoint(-10, bar.height() + 10)
         self.assertFalse(bar.rect().contains(point))

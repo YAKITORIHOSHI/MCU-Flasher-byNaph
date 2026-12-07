@@ -52,6 +52,10 @@ class CloudConflict(CloudError):
     """The cloud version changed after this local copy was downloaded."""
 
 
+class CloudDenied(CloudError):
+    """The account or the published database rules refused the request."""
+
+
 class CloudNameConflict(CloudError):
     """An upload needs an explicit replace or numbered-copy decision."""
 
@@ -264,6 +268,28 @@ def _validate_snapshot(value: Any) -> dict[str, bytes]:
                for name, raw in result.items()):
         raise CloudError("The cloud snapshot has no primary sketch source. No local files were changed.")
     return result
+
+
+def _source_hashes(files: dict) -> dict[str, str]:
+    """name -> sha256 of a snapshot: what Auto-Save compares with the saved sources."""
+    return {entry.get("name"): entry.get("sha256") for entry in files.values() if isinstance(entry, dict)}
+
+
+def _edited_at(root: Path | str, files: dict, previous: dict | None) -> int | None:
+    """When the newest changed source was saved (ms), or None when no source changed."""
+    before = _source_hashes(previous or {})
+    changed = [entry["name"] for entry in files.values() if before.get(entry["name"]) != entry["sha256"]]
+    if not changed and len(before) == len(files):
+        return None
+    now = int(time.time() * 1000)
+    saved = []
+    for name in changed:
+        try:
+            saved.append(_io_path(Path(root) / name).stat().st_mtime_ns // 1_000_000)
+        except OSError:
+            saved.append(now)
+    # A removed file has no save time of its own: the change is dated now.
+    return max(0, min(max(saved, default=now), now))
 
 
 def _local_pull_state(root: Path) -> tuple[str, dict[str, bytes]]:
@@ -496,7 +522,7 @@ class CloudSketchService:
             if code in messages:
                 raise CloudError(messages[code]) from None
             if status in (401, 403):
-                raise CloudError("Cloud service denied access. Please check your account.") from None
+                raise CloudDenied("Cloud service denied access. Please check your account.") from None
             if status == 400:
                 raise CloudError("Cloud service rejected this request. Please check your account details and try again.") from None
             raise CloudError("The cloud service is unavailable. Try again later.") from None
@@ -1042,20 +1068,35 @@ class CloudSketchService:
         # limits even under a long user profile; full identities stay in the link.
         return hashlib.sha256(_safe_id(self._uid).encode("utf-8")).hexdigest()[:16]
 
-    def _link_value(self, meta: dict, files: list[str], *, source_revision=None) -> dict:
-        return {"schema": 1, "uid": self._uid, "provider": self._scope(),
-                "sketch_id": meta["id"], "revision": meta["revision"],
-                "source_revision": source_revision or meta["revision"], "files": files, "name": meta["name"]}
+    def _link_value(self, meta: dict, files: list[str], *, source_revision=None, hashes=None) -> dict:
+        value = {"schema": 1, "uid": self._uid, "provider": self._scope(),
+                 "sketch_id": meta["id"], "revision": meta["revision"],
+                 "source_revision": source_revision or meta["revision"], "files": files, "name": meta["name"]}
+        if hashes is not None:
+            value["sha256"] = hashes  # The cloud revision's sources, for Auto-Save's local comparison.
+        return value
 
-    def _link(self, root: Path, meta: dict, files: list[str], *, source_revision=None) -> None:
-        _atomic_json(root / LINK_NAME, self._link_value(meta, files, source_revision=source_revision))
+    def _link(self, root: Path, meta: dict, files: list[str], *, source_revision=None, hashes=None) -> None:
+        _atomic_json(root / LINK_NAME, self._link_value(meta, files, source_revision=source_revision, hashes=hashes))
 
-    def _append_revision(self, record: dict, files: dict) -> None:
+    def _put_record(self, sketch_id: str, record: dict, etag: str) -> None:
+        try:
+            self._database("PUT", "cloud_sketches/" + sketch_id, record, headers={"If-Match": etag})
+        except CloudDenied:
+            if "edited_at" not in record["meta"]:
+                raise
+            # Rules published before edit times existed refuse the field: keep saving without it.
+            del record["meta"]["edited_at"]
+            self._database("PUT", "cloud_sketches/" + sketch_id, record, headers={"If-Match": etag})
+
+    def _append_revision(self, record: dict, files: dict, *, edited_at: int | None = None) -> None:
         revision = record["meta"]["revision"] + 1
         if revision > 1000000000:
             raise CloudError("This cloud sketch has reached its revision limit.")
         now = max(int(time.time() * 1000), record["meta"]["created_at"])
         record["meta"].update(revision=revision, updated_at=now, file_count=len(files))
+        if edited_at is not None:
+            record["meta"]["edited_at"] = edited_at
         versions = record["versions"]
         versions["r" + str(revision)] = {"revision": revision, "created_at": now, "files": files}
         ordered = sorted(versions, key=lambda key: int(key[1:]))
@@ -1081,7 +1122,7 @@ class CloudSketchService:
             # Published rules require each mutation to advance the revision and
             # retain a matching immutable source snapshot, including a rename.
             self._append_revision(record, files)
-            self._database("PUT", "cloud_sketches/" + sketch_id, record, headers={"If-Match": etag})
+            self._put_record(sketch_id, record, etag)
             return dict(record["meta"])
 
     def delete_sketch(self, sketch_id: str, expected_revision: int) -> None:
@@ -1107,8 +1148,10 @@ class CloudSketchService:
                 if (type(expected_revision) is not int or record["meta"]["revision"] != expected_revision
                         or record["meta"]["name"].strip().casefold() != display_name.casefold()):
                     raise CloudConflict("This cloud sketch changed. Refresh before replacing it.")
-                self._append_revision(record, _root_snapshot(root))
-                self._database("PUT", "cloud_sketches/" + replace_id, record, headers={"If-Match": etag})
+                snapshot = _root_snapshot(root)
+                latest = record["versions"].get("r" + str(expected_revision), {}).get("files")
+                self._append_revision(record, snapshot, edited_at=_edited_at(root, snapshot, latest))
+                self._put_record(replace_id, record, etag)
                 return dict(record["meta"])
             if matches and not duplicate:
                 raise CloudNameConflict(root, display_name, matches)
@@ -1129,9 +1172,10 @@ class CloudSketchService:
             sketch_id = uuid.uuid4().hex
             now = int(time.time() * 1000)
             meta = {"id": sketch_id, "name": display_name, "owner_uid": self._uid, "revision": 1,
-                    "created_at": now, "updated_at": now, "file_count": len(sources)}
+                    "created_at": now, "updated_at": now, "file_count": len(sources),
+                    "edited_at": _edited_at(root, sources, None)}
             value = {"schema": 1, "meta": meta, "versions": {"r1": {"revision": 1, "created_at": now, "files": sources}}}
-            self._database("PUT", "cloud_sketches/" + sketch_id, value, headers={"If-Match": "null_etag"})
+            self._put_record(sketch_id, value, "null_etag")
             # Upload creates a remote sketch. The original local project retains
             # its identity; the selector explicitly pulls into a separate window.
             return dict(meta)
@@ -1149,10 +1193,14 @@ class CloudSketchService:
             record, etag = self._record(sketch_id)
             if record["meta"]["revision"] != expected_revision:
                 raise CloudConflict("This cloud sketch changed. Pull the latest version before pushing again.")
-            self._append_revision(record, sources)
-            self._database("PUT", "cloud_sketches/" + sketch_id, record, headers={"If-Match": etag})
+            latest = record["versions"].get("r" + str(expected_revision), {}).get("files") or {}
+            # Sources the cloud already holds add no revision: the 20-version history keeps real edits.
+            if _source_hashes(latest) != _source_hashes(sources):
+                self._append_revision(record, sources, edited_at=_edited_at(root, sources, latest))
+                self._put_record(sketch_id, record, etag)
             try:
-                self._link(Path(root), record["meta"], [entry["name"] for entry in sources.values()])
+                self._link(Path(root), record["meta"], [entry["name"] for entry in sources.values()],
+                           hashes=_source_hashes(sources))
             except OSError:
                 raise CloudError("Cloud push completed, but its local link could not be saved. "
                                  "Pull the sketch before pushing again.") from None
@@ -1244,7 +1292,9 @@ class CloudSketchService:
             published: dict[str, tuple[int, int]] = {}
             changed: list[str] = []
             link_change_attempted = False
-            new_link_bytes = json.dumps(self._link_value(record["meta"], list(sources), source_revision=wanted),
+            latest = record["versions"].get("r" + str(record["meta"]["revision"]), {}).get("files") or {}
+            new_link_bytes = json.dumps(self._link_value(record["meta"], list(sources), source_revision=wanted,
+                                                         hashes=_source_hashes(latest)),
                                         ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
             def check_root():

@@ -127,7 +127,8 @@ class OnehorseChecks(unittest.TestCase):
         api = SimpleNamespace(current_board="Onehorse", current_baud=115200, upload_speed="460800",
                               _resolve_board_info=lambda *args: dict(self.info),
                               _library_search_directories=lambda core: [],
-                              _scan_includes_for_libs=lambda: [], emit=lambda *args: None)
+                              _scan_includes_for_libs=lambda: [], emit=lambda *args: None,
+                              _report_library_plan=lambda *args: None)
         target = self.root / "generated"
         target.mkdir()
         with mock.patch.dict(os.environ, {"HOME": str(self.root / "home")}), mock.patch.object(os.path, "expanduser", lambda value: str(self.root / "home") if value == "~" else value):
@@ -281,7 +282,8 @@ finally:
         exec(compile(ast.Module(body=[method],type_ignores=[]),"actual-app-unoq-generator","exec"),namespace)
         api=SimpleNamespace(current_board="UNO Q",current_baud=115200,upload_speed="460800",
                             _resolve_board_info=lambda *args:dict(info),_library_search_directories=lambda core:[],
-                            _scan_includes_for_libs=lambda:[],emit=lambda *args:None)
+                            _scan_includes_for_libs=lambda:[],emit=lambda *args:None,
+                            _report_library_plan=lambda *args:None)
         workspace=self.root/"project with spaces";workspace.mkdir()
         with mock.patch.object(os.path,"expanduser",lambda value:str(self.root/"home") if value=="~" else value):
             namespace["_generate_platformio_ini"](api,workspace)
@@ -336,6 +338,69 @@ finally:
         namespace["_repair"](env)
         self.assertEqual(link["LINKFLAGS"][2].get_abspath(),str(expected))
         self.assertFalse(expected.exists())
+
+class MissingCoreHeaderChecks(unittest.TestCase):
+    def test_a_header_another_core_ships_is_named_with_what_to_use(self):
+        from main.core.board_compat import missing_core_header_notices
+        with tempfile.TemporaryDirectory() as folder:
+            core = Path(folder)
+            for package, library, header in (("framework-arduino-avr", "SoftwareSerial", "SoftwareSerial.h"),
+                                             ("framework-arduinoespressif8266", "SoftwareSerial", "SoftwareSerial.h"),
+                                             ("framework-arduinoespressif32", "Wire", "Wire.h")):
+                source = core / "packages" / package / "libraries" / library / "src"
+                source.mkdir(parents=True)
+                (source / header).write_text("", encoding="utf-8")
+            lines = ["src/main.cpp:2:10: fatal error: SoftwareSerial.h: No such file or directory",
+                     "src/main.cpp:3:10: fatal error: Wire.h: No such file or directory",
+                     "src/main.cpp:4:10: fatal error: MyOwnThing.h: No such file or directory"]
+            notices = missing_core_header_notices(lines, "espressif32", core)
+            self.assertEqual([(header, cores) for header, cores, _ in notices],
+                             [("SoftwareSerial.h", "Arduino AVR and ESP8266")])
+            self.assertIn("Serial1.begin", notices[0][2])
+            self.assertEqual(missing_core_header_notices(lines[:1], "atmelavr", core), [])
+            self.assertEqual(missing_core_header_notices(lines, "ststm32", core), [])
+
+
+
+class LibraryPlanChecks(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.core, self.libs = self.root / "core", self.root / "Libs"
+        self.own = self.library(self.core, "ArduinoOTA", "ArduinoOTA", "ArduinoOTA.h")
+        self.downloaded = self.library(self.libs, "ArduinoOTA-1.1.0", "ArduinoOTA", "ArduinoOTA.h")
+        self.servo = self.library(self.libs, "ESP32Servo-3.2.1", "ESP32Servo", "ESP32Servo.h")
+
+    @staticmethod
+    def library(parent, folder, name, header):
+        (parent / folder / "src").mkdir(parents=True)
+        (parent / folder / "src" / header).write_text("", encoding="utf-8")
+        (parent / folder / "library.properties").write_text(f"name={name}\nversion=1.0\n", encoding="utf-8")
+        return parent / folder
+
+    def plan(self, headers, *off):
+        from main.core.board_compat import plan_libraries
+        return plan_libraries(headers, [self.libs], self.core,
+                              {os.path.normcase(os.path.normpath(str(path))) for path in off})
+
+    def test_the_cores_own_copy_wins_and_the_duplicate_is_reported(self):
+        plan = self.plan(["ArduinoOTA.h", "ESP32Servo.h"])
+        self.assertEqual(plan["deps"], sorted([self.own, self.servo]))
+        self.assertEqual(plan["duplicates"], [("ArduinoOTA.h", self.own, [self.downloaded])])
+        self.assertEqual((plan["ignore"], plan["off"]), ([], []))
+        self.assertEqual(self.plan(["Unknown.h"])["deps"], [], "A header no library provides changes nothing")
+
+    def test_a_library_turned_off_never_builds(self):
+        plan = self.plan(["ArduinoOTA.h"], self.own)
+        self.assertEqual((plan["deps"], plan["ignore"]), ([self.downloaded], []),
+                         "The other copy serves the header; its shared name stays out of lib_ignore")
+        plan = self.plan(["ArduinoOTA.h"], self.own, self.downloaded)
+        self.assertEqual((plan["deps"], plan["ignore"], plan["off"]), ([], ["ArduinoOTA"], ["ArduinoOTA.h"]))
+        plan = self.plan(["ArduinoOTA.h"], self.servo)
+        self.assertEqual((plan["deps"], plan["ignore"]), ([self.own], ["ESP32Servo"]),
+                         "A library off is kept out even when only a dependency would include it")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

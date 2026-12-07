@@ -453,6 +453,33 @@ class TargetResolutionChecks(unittest.TestCase):
         self.assertIn("board = esp32dev\n", ini)
         self.assertIn("framework = arduino\n", ini)
 
+    def test_generated_ini_pins_the_cores_copy_reports_duplicates_and_drops_libraries_off(self):
+        self.assertTrue(self.api._resolve_requested_target("Compile"))
+        self.api._scan_includes_for_libs = lambda: ["ArduinoOTA.h"]
+        own, downloaded = self.sandbox / "core-libraries/ArduinoOTA", self.sandbox / "Libs/ArduinoOTA-1.1.0"
+        for folder in (own, downloaded):
+            folder.mkdir(parents=True)
+            (folder / "ArduinoOTA.h").write_text("", encoding="utf-8")
+            (folder / "library.properties").write_text("name=ArduinoOTA\nversion=1.0\n", encoding="utf-8")
+        logs = []
+        self.api.emit = lambda _kind, payload=None: logs.append((payload or {}).get("text", ""))
+
+        def generate(*off):
+            with patch.object(self.api, "_library_search_directories", return_value=[downloaded.parent]), \
+                    patch("main.core.board_compat.bundled_libraries", return_value=own.parent), \
+                    patch("main.core.config.get_disabled_libraries",
+                          return_value={os.path.normcase(os.path.normpath(str(path))) for path in off}):
+                self.api._generate_platformio_ini(self.sandbox)
+            return (self.sandbox / "platformio.ini").read_text(encoding="utf-8")
+
+        ini = generate()
+        self.assertIn(f"lib_deps =\n    symlink://{own.as_posix()}\n", ini)
+        self.assertIn("  Duplicate library: ArduinoOTA.h is in 2 folders.", logs)
+        ini = generate(own, downloaded)
+        self.assertIn("lib_ignore =\n    ArduinoOTA\n", ini)
+        self.assertNotIn("lib_deps", ini)
+        self.assertTrue(any("turned off in Resources" in line for line in logs))
+
     def test_manifest_discovery_uses_the_build_store_despite_foreign_environment(self):
         core = self.sandbox / "our-core"
         board_dir = core / "platforms/espressif32/boards"

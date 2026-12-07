@@ -23,6 +23,7 @@ def prepare_context(backend, project, *, cancelled=lambda: False, timeout=30.0):
     if not hasattr(lock, "__enter__"):
         return True
     deadline = time.monotonic() + timeout
+    saves = 1
     while not cancelled():
         with lock:
             running = backend._hardware_state_running
@@ -30,7 +31,13 @@ def prepare_context(backend, project, *, cancelled=lambda: False, timeout=30.0):
         if not running:
             if requested and durable == requested:
                 return True
-            raise RuntimeError("The current project connection state could not be saved. Retry after checking the project folder.")
+            if not requested or saves >= 3:
+                raise RuntimeError("The current project connection state could not be saved. Retry after checking the project folder.")
+            # A newer port or board choice (a first start makes several) can replace this state
+            # before it is checked: save the current state and wait for that one instead.
+            saves += 1
+            requested = sync(project)
+            continue
         if time.monotonic() >= deadline:
             raise RuntimeError("Project context is still being saved. Retry after the storage operation completes.")
         time.sleep(.025)

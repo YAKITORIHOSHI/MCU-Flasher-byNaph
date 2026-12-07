@@ -29,8 +29,20 @@ SCHEMA = 1
 STAMPS = ".mcu-targets"
 
 
+# Libraries a core package must still hold: one that lost them is downloaded again.
+# shortcut: only ArduinoOTA (Wi-Fi uploads) is checked; add others here if they go missing too.
+REQUIRED_LIBRARIES = {"framework-arduinoespressif32": ("ArduinoOTA",),
+                      "framework-arduinoespressif8266": ("ArduinoOTA",)}
+
+
 class MissingPackage(RuntimeError):
     pass
+
+
+def missing_libraries(package_dir) -> list[str]:
+    package_dir = Path(package_dir)
+    return [name for name in REQUIRED_LIBRARIES.get(package_dir.name.split("@")[0], ())
+            if not (package_dir / "libraries" / name).is_dir()]
 
 
 def _key(platform, board, framework, protocol=""):
@@ -61,6 +73,9 @@ def target_ready(core, platform, board, framework, protocol="") -> bool:
         for item in files:
             relative = Path(str(item))
             if relative.is_absolute() or ".." in relative.parts or not (core / relative).is_file():
+                return False
+            if relative.parts[0] == "packages" and len(relative.parts) > 2 and missing_libraries(
+                    core / "packages" / relative.parts[1]):
                 return False
         manifest = core / str(data.get("platform_manifest") or "")
         return json.loads(manifest.read_text(encoding="utf-8")).get("version") == data.get("platform_version")
@@ -119,6 +134,14 @@ def prepare(config_path, core, *, env_name="mcu_env", protocol="", log=print, in
                                                requirements=get_core_dependencies()["tool-scons"]))]
     requirements += [(name, platform.get_package_spec(name))
                      for name, options in platform.packages.items() if not options.get("optional")]
+    damaged = [(name, tools.get_package(spec)) for name, spec in requirements]
+    damaged = [(name, item) for name, item in damaged if item is not None and missing_libraries(item.path)]
+    if damaged and not install:
+        raise MissingPackage("Damaged " + ", ".join(name for name, _ in damaged))
+    for name, item in damaged:
+        log(f"{name} is missing {', '.join(missing_libraries(item.path))}; downloading it again...")
+        tools.uninstall(item, skip_dependencies=True)
+        changed = True
     missing = [(name, spec) for name, spec in requirements if tools.get_package(spec) is None]
     if missing and not install:
         raise MissingPackage("Missing " + ", ".join(name for name, _ in missing))

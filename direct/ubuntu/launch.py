@@ -484,6 +484,35 @@ def bootstrap_terminal(arguments: list[str], env: dict[str, str]) -> bool:
     return False
 
 
+def restore_default_boards(arguments, env, window, python=None):
+    """Every start: a deleted default board, its tools or its ArduinoOTA download again."""
+    from src.modules.default_board_folders import missing_defaults, restore_command
+    from src.modules.platform_runtime import native_platformio_dir
+    core = native_platformio_dir(ROOT)
+    try:
+        missing = missing_defaults(core)
+    except Exception:  # The check must never keep the workspace from opening.
+        return window
+    if not missing:
+        return window
+    if window is None and (sys.stdin is None or not sys.stdin.isatty()):
+        window = BootstrapWindow.open(ROOT, env=env, subtitle="Restoring default boards", lite="--lite" in arguments)
+    command = restore_command(python or ROOT / ".venv-linux/bin/python", core)
+    if window is None:
+        print("Restoring default boards: " + " ".join(missing), flush=True)
+        result = subprocess.call(command, cwd=ROOT, env=env)
+    else:
+        window.section("Restoring default boards")
+        for problem in missing:
+            window.log(problem, "dim")
+        log_path = ROOT / "logs" / f"ubuntu-boards-{time.strftime('%Y%m%d-%H%M%S')}.log"
+        result = run_logged(command, cwd=ROOT, env=env, window=window, log_path=log_path)
+        window.log("Default boards are ready." if result == 0 else
+                   "Some default boards could not be restored; the next start tries again.",
+                   "ok" if result == 0 else "warn")
+    return window
+
+
 def offer_micropython_setup(arguments, env, window):
     from src.modules.bootstrap_micropython import (DESCRIPTION, TerminalSetupView, WindowSetupView,
                                                    complete_offer, offer_pending)
@@ -763,6 +792,7 @@ def main(argv=None) -> int:
                 window.log("The private runtime is ready.", "ok")
         from direct.ubuntu.user_install import refresh_registered_lite
         refresh_registered_lite(ROOT)
+        window = restore_default_boards(arguments, env, window)
         window = offer_micropython_setup(arguments, env, window)
         if args.install_esp_idf:
             arguments.remove("--install-esp-idf")

@@ -12,6 +12,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -146,6 +147,7 @@ class MemoryHTTP:
         self.calls = []
         self.uid = "fixture-user"
         self.force_conflict = False
+        self.reject_edit_times = False  # Rules published before edit times existed.
 
     def response(self):
         return {"localId": self.uid, "idToken": "fixture-id-token", "refreshToken": "fixture-refresh-token",
@@ -183,6 +185,8 @@ class MemoryHTTP:
         if method == "PUT":
             if self.force_conflict or request.get_header("If-match") != etag:
                 self.fail(request, 412, "Fixture conflict")
+            if self.reject_edit_times and "edited_at" in json.loads(request.data).get("meta", {}):
+                self.fail(request, 401, "Permission denied")
             parent[key] = json.loads(request.data)
             return copy.deepcopy(parent[key]), {}
         if method == "DELETE":
@@ -568,6 +572,59 @@ class CloudChecks(unittest.TestCase):
         self.assertNotEqual(folder, self.local)
         self.assertEqual(self.service.working_directory(meta["id"]),
                          self.folder / "_MCUFlasherByNaph_src" / "Cloud" / meta["name"])
+
+    def test_edit_time_follows_changed_sources_only(self):
+        saved = 1_700_000_000
+        os.utime(self.local / "Sketch.ino", (saved, saved))
+        os.utime(self.local / "Header.h", (saved - 60, saved - 60))
+        meta = self.upload()
+        self.assertEqual(meta["edited_at"], saved * 1000)
+        same = self.service.push_project(self.local, meta["id"], 1)
+        self.assertEqual((same["revision"], same["edited_at"]), (1, saved * 1000), "Unchanged sources add no version")
+        (self.local / "Sketch.ino").write_bytes(b"// edited\n")
+        os.utime(self.local / "Sketch.ino", (saved + 30, saved + 30))
+        pushed = self.service.push_project(self.local, meta["id"], 1)
+        self.assertEqual((pushed["revision"], pushed["edited_at"]), (2, (saved + 30) * 1000))
+        self.assertEqual(self.service.rename_sketch(meta["id"], "Renamed", 2)["edited_at"], (saved + 30) * 1000)
+        self.assertEqual(cloud.read_project_link(self.local)["sha256"]["Sketch.ino"],
+                         hashlib.sha256(b"// edited\n").hexdigest())
+
+    def test_rules_published_before_edit_times_still_save_sketches(self):
+        self.http.reject_edit_times = True
+        meta = self.upload()
+        self.assertNotIn("edited_at", meta)
+        (self.local / "Sketch.ino").write_bytes(b"// edited\n")
+        self.assertEqual(self.service.push_project(self.local, meta["id"], 1)["revision"], 2)
+        self.assertNotIn("edited_at", self.service.list_sketches(languages=False)[0])
+
+    def test_auto_save_pushes_saved_edits_when_idle_and_pauses_on_conflict(self):
+        from main.core import cloud_autosave
+        meta = self.upload()
+        events = []
+        backend = SimpleNamespace(sketch_dir_path=self.local, is_busy=False, active_operation=None,
+                                  _current_op_phase=None, cloud_sketch_service=self.service,
+                                  emit=lambda kind, payload: events.append(kind))
+        stopped = threading.Event()
+        stopped.set()  # No background polls: the test drives each one.
+        with patch.object(cloud_autosave, "_cpu_ready", return_value=True), \
+                patch("main.core.config.get_cloud_autosave", return_value=True):
+            saver = cloud_autosave.CloudAutoSave(backend, stopped)
+            self.assertEqual(saver.tick(now=1000.0), "saved")
+            (self.local / "Sketch.ino").write_bytes(b"// autosaved\n")
+            backend.is_busy = True
+            self.assertEqual(saver.tick(now=1000.0), "busy")
+            backend.is_busy = False
+            self.assertEqual(saver.tick(now=1000.0), "pushed")
+            self.assertEqual(cloud.read_project_link(self.local)["revision"], 2)
+            (self.local / "Sketch.ino").write_bytes(b"// typed again\n")
+            self.assertEqual(saver.tick(now=1100.0), "waiting")
+            elsewhere = self.service.pull_project(meta["id"], self.folder / "elsewhere")
+            (elsewhere / "Sketch.ino").write_bytes(b"// another computer\n")
+            self.service.push_project(elsewhere, meta["id"], 2)
+            self.assertEqual(saver.tick(now=2000.0), "conflict")
+            self.assertEqual(saver.tick(now=3000.0), "paused")
+        self.assertEqual(events, ["notification"])
+        self.assertEqual(cloud.read_project_link(self.local)["revision"], 2, "A conflict never overwrites")
 
     def test_readable_cloud_folder_reopens_saved_edits_without_a_pull(self):
         self.login()
@@ -1000,12 +1057,14 @@ class CloudChecks(unittest.TestCase):
     def test_stale_base_or_racing_etag_never_overwrites(self):
         meta = self.upload()
         folder = self.service.pull_project(meta["id"], self.folder / "stale-copy")
+        (self.local / "Sketch.ino").write_bytes(b"// revision two\n")
         self.service.push_project(self.local, meta["id"], 1)
         before = copy.deepcopy(self.http.data)
         with self.assertRaises(cloud.CloudConflict):
             self.service.push_project(folder, meta["id"], 1)
         self.assertEqual(self.http.data, before)
         self.http.force_conflict = True
+        (self.local / "Sketch.ino").write_bytes(b"// revision three\n")
         with self.assertRaises(cloud.CloudConflict):
             self.service.push_project(self.local, meta["id"], 2)
         self.assertEqual(self.http.data, before)

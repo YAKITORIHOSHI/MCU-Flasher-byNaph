@@ -258,6 +258,8 @@ class UbuntuEventFilterChecks(unittest.TestCase):
         dialog.ensurePolished()
         self.process()
         bar.setValue(10)
+        with follow.update():
+            view.appendPlainText("more output during hold")
         QCoreApplication.sendEvent(edit, mouse_event(QEvent.Type.MouseButtonRelease))
         self.process()
         self.assertFalse(follow.scrollbar_held)
@@ -288,6 +290,8 @@ class UbuntuEventFilterChecks(unittest.TestCase):
                 follow._press()
                 self.process()
                 bar.setValue(10)
+                with follow.update():
+                    view.appendPlainText("output during hold")
                 QCoreApplication.sendEvent(owner, QEvent(kind))
                 self.process()
                 self.assertFalse(follow.scrollbar_held)

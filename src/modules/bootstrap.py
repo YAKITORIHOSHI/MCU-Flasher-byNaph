@@ -10867,6 +10867,32 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 )
                 return
 
+            # Default board tools removed since the last start, or a core that lost
+            # ArduinoOTA, are prepared again here every start, like the folders above.
+            from src.modules.default_board_folders import missing_defaults, restore_command
+            try:
+                restore = [problem for problem in missing_defaults(offline_core) if "board folder" not in problem]
+            except Exception:
+                restore = []
+            if restore:
+                gui.root.after(0, lambda: gui.log_section("Restoring default board tools"))
+                for problem in restore:
+                    gui.root.after(0, lambda problem=problem: gui.log_warn(problem))
+                from src.modules.offline_bootstrap import clean_bootstrap_environment
+                restore_env = clean_bootstrap_environment()
+                restore_env["PYTHONUNBUFFERED"] = "1"
+                try:
+                    process = subprocess.Popen(
+                        restore_command(sys.executable, offline_core), env=restore_env, stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+                    restored = _stream_offline_setup_output(gui, process) == 0
+                except Exception:
+                    restored = False
+                if not restored:
+                    gui.root.after(0, lambda: gui.log_warn(
+                        "Some default board tools could not be restored; the next start tries again."))
+
             # All downloads belong to bootstrap. Prepare every declared package
             # variant in the configured board packs before launching the workspace.
             from src.modules.offline_bootstrap import clean_bootstrap_environment, ready, requested_plan

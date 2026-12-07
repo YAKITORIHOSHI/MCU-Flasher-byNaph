@@ -213,7 +213,7 @@ def scan_package_details(item, cancel):
     if os.path.isfile(path):
         return os.path.getsize(path), [], []
     size, examples, boards = 0, [], set()
-    library = item.get('type') == 'Library'
+    library = str(item.get('type', '')).endswith('Library')
     for root, _dirs, files in os.walk(path):
         if cancel.is_set():
             return None

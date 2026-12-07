@@ -465,6 +465,25 @@ class InstalledUpdateChecks(QtBrowserFixture):
         app._prompt_download_option.assert_not_called()
 
 
+    def test_core_libraries_are_listed_kept_and_can_be_turned_off(self):
+        folder = self.folder / 'core' / 'ArduinoOTA'
+        folder.mkdir(parents=True)
+        (folder / 'library.properties').write_text('name=ArduinoOTA\nversion=3.3.2\n', encoding='utf-8')
+        with patch.object(browser, '_bundled_library_folders', lambda: iter([(folder, 'ESP32')])):
+            items = self.app._compute_installed_items()
+        self.assertEqual([(item['type'], item['name'], item['installed_version'], item['builtin']) for item in items],
+                         [('Built-in Library', 'ArduinoOTA', '3.3.2', 'ESP32')])
+        tab = self.app.installed_tab
+        tab._disabled = set()
+        tab.populate(items)
+        tab.listbox.setCurrentIndex(tab.model.index(0))
+        self.assertFalse(tab.delete_btn.isEnabled(), 'A core library is turned off, never deleted')
+        with patch('main.core.config.set_library_enabled') as remember:
+            tab.use_toggle.setChecked(False)
+        remember.assert_called_once_with(str(folder), False)
+        self.assertEqual(tab.model.data(tab.model.index(0)), 'ArduinoOTA (3.3.2, built into ESP32, off)')
+
+
 class BrowserSleepChecks(QtBrowserFixture):
     """A retained browser sleeps without cancelling user work or reading disk."""
 

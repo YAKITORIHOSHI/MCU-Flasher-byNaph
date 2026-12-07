@@ -42,7 +42,7 @@ from main.core.config import (
     _load_raw_config, _save_raw_config,
     get_theme_settings, _detect_system_theme,
     get_monitor_font_size, get_hide_build_console_warnings,
-    get_autosave_settings, get_reset_on_baud_change, get_editor_auto_pairs,
+    get_autosave_settings, get_cloud_autosave, get_reset_on_baud_change, get_editor_auto_pairs,
     AI_ASSISTANT_SCALES, get_ai_assistant_scale, get_ai_auto_mode,
 )
 from main.core.toolchain import _resource_safe_worker_count, _system_reserved_cpu_count
@@ -504,6 +504,15 @@ class SettingsDialog(GlassDialog):
         as_note.setWordWrap(True)
         av.addWidget(as_note)
 
+        self.cb_cloud_autosave = QCheckBox("Cloud Auto-Save")
+        self.cb_cloud_autosave.setChecked(get_cloud_autosave())
+        av.addWidget(self.cb_cloud_autosave)
+        cloud_note = QLabel("Pushes an open cloud sketch's saved changes in the background while the app is idle, "
+                            "at most every five minutes.")
+        cloud_note.setProperty("role", "dim")
+        cloud_note.setWordWrap(True)
+        av.addWidget(cloud_note)
+
         layout.addWidget(autosave_box)
 
         # ── 5. Serial Monitor ────────────────────────────────────────────────
@@ -742,6 +751,7 @@ class SettingsDialog(GlassDialog):
 
         self.cb_autosave.setChecked(False)
         self.autosave_spin.setValue(1500)
+        self.cb_cloud_autosave.setChecked(False)
         self.cb_auto_pairs.setChecked(True)
         self.cb_reset_on_baud.setChecked(False)
         self.cb_offline.setChecked(False)
@@ -1052,6 +1062,7 @@ class SettingsDialog(GlassDialog):
             as_enabled, as_delay = get_autosave_settings()
         data["shared"]["autosave_enabled"] = as_enabled
         data["shared"]["autosave_delay_ms"] = as_delay
+        data["shared"]["cloud_autosave"] = self.cb_cloud_autosave.isChecked()
         data["shared"]["editor_auto_pairs"] = self.cb_auto_pairs.isChecked()
 
         # 8. Serial Monitor (Reset on Baud Change)

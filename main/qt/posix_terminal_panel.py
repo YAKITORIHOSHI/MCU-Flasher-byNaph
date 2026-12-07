@@ -566,7 +566,7 @@ class PosixTerminalPanel(QWidget):
     def _resize_embedded_terminal(self):
         view = self._tabs.currentWidget()
         if view:
-            view.page().runJavaScript("window.fitTerminal?.()")
+            view.page().runJavaScript("window.scheduleFit?.()")
 
     def set_responsive_width(self, width):
         self._resize_embedded_terminal()

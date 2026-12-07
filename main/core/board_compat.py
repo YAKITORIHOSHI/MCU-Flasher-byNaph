@@ -7,6 +7,7 @@ from __future__ import annotations
 
 
 
+import json
 import os
 import re
 from pathlib import Path
@@ -718,18 +719,134 @@ def _analyze_gpio_compatibility(sketch_dir: Path, *, source_code: str | None = N
     return {"excluded": excluded, "warnings": warnings, "pin_hits": pin_hits}
 
 
+# The Arduino cores whose framework packages ship their own libraries (SoftwareSerial, Servo, WiFi…).
+_CORE_PACKAGES = {
+    "atmelavr": ("framework-arduino-avr", "Arduino AVR"),
+    "espressif8266": ("framework-arduinoespressif8266", "ESP8266"),
+    "espressif32": ("framework-arduinoespressif32", "ESP32"),
+}
+_CORE_HEADER_ALTERNATIVES = {
+    ("softwareserial.h", "espressif32"): "Use a spare hardware port instead, e.g. Serial1.begin(9600, SERIAL_8N1, RX_PIN, "
+                                         "TX_PIN), or install the EspSoftwareSerial library from Resources.",
+    ("servo.h", "espressif32"): "Install the ESP32Servo library from Resources and include <ESP32Servo.h>.",
+}
+
+
+def missing_core_header_notices(output_lines, platform: str, core_dir) -> list[tuple[str, str, str]]:
+    """(header, cores that ship it, what to do) for each missing header another Arduino core includes.
+
+    SoftwareSerial.h comes with the AVR and ESP8266 cores but not with ESP32's, so on an
+    ESP32-S3 the compiler only says "No such file or directory".
+    """
+    if platform not in _CORE_PACKAGES:
+        return []
+    notices, seen = [], set()
+    for line in output_lines:
+        match = re.search(r"fatal error:\s*([\w.+-]+\.h(?:pp)?):\s*No such file or directory", str(line))
+        if not match or match.group(1).lower() in seen:
+            continue
+        header = match.group(1)
+        seen.add(header.lower())
+        shipped = []
+        for key, (package, _) in _CORE_PACKAGES.items():
+            libraries = Path(core_dir) / "packages" / package / "libraries" if core_dir else None
+            if libraries is not None and libraries.is_dir() and any(
+                    (folder / header).is_file() or (folder / "src" / header).is_file()
+                    for folder in libraries.iterdir()):
+                shipped.append(key)
+        if platform in shipped:
+            continue  # This board's own core has it: something else is wrong.
+        shipped = [_CORE_PACKAGES[key][1] for key in shipped]
+        advice = _CORE_HEADER_ALTERNATIVES.get((header.lower(), platform), "")
+        if shipped or advice:
+            notices.append((header, " and ".join(shipped), advice or
+                            "Choose a board with one of those cores, or install a library that provides it from Resources."))
+    return notices
+
+
+def bundled_libraries(platform: str, core_dir) -> Path | None:
+    """The selected core's own libraries folder in the package store (ArduinoOTA, WiFi, Servo…)."""
+    # shortcut: AVR boards on another core (MiniCore…) use that core's folder; add those if they duplicate.
+    package = _CORE_PACKAGES.get(platform)
+    return Path(core_dir) / "packages" / package[0] / "libraries" if package and core_dir else None
+
+
+def library_name(folder: Path) -> str:
+    """PlatformIO's name for a library folder, which lib_ignore matches: its manifest name, else the folder's."""
+    try:
+        if (folder / "library.json").is_file():
+            name = json.loads((folder / "library.json").read_text(encoding="utf-8", errors="replace")).get("name")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+        if (folder / "library.properties").is_file():
+            for line in (folder / "library.properties").read_text(encoding="utf-8", errors="replace").splitlines():
+                key, _, value = line.partition("=")
+                if key.strip() == "name" and value.strip():
+                    return value.strip()
+    except (OSError, ValueError, AttributeError):
+        pass
+    return folder.name
+
+
+def plan_libraries(headers, collections, bundled, disabled) -> dict:
+    """Which library folder serves each included header.
+
+    The selected core's own copy wins, so a downloaded ArduinoOTA never replaces the ESP32
+    core's; then the collections in search order. A copy turned off in Resources never
+    builds: another copy serves its header, or lib_ignore drops it by name.
+    Returns {"deps": folders to pin with symlink://, "ignore": lib_ignore names,
+    "duplicates": [(header, folder used, other folders)], "off": headers whose every copy is off}.
+    """
+    def turned_off(folder):
+        return os.path.normcase(os.path.normpath(str(folder))) in disabled
+
+    folders = []
+    for collection, own in [(bundled, True), *((path, False) for path in collections)]:
+        try:
+            if collection:
+                folders += [(item, own) for item in sorted(Path(collection).iterdir()) if item.is_dir()]
+        except OSError:
+            continue
+    deps, used, duplicates, off = set(), set(), [], []
+    for header in headers:
+        copies = [(folder, own) for folder, own in folders
+                  if (folder / header).is_file() or (folder / "src" / header).is_file()]
+        usable = [(folder, own) for folder, own in copies if not turned_off(folder)]
+        if copies and not usable:
+            off.append(header)
+        if not usable:
+            continue
+        folder, own = usable[0]
+        used.add(folder)
+        # LDF searches lib_extra_dirs before the core: pin the core's copy when another exists.
+        # A plain folder without a manifest cannot be pinned; lib_extra_dirs still finds it.
+        if (not own or len(copies) > 1) and any(
+                (folder / name).is_file() for name in ("library.json", "library.properties", "module.json")):
+            deps.add(folder)
+        if len(copies) > 1:
+            duplicates.append((header, folder, [other for other, _ in copies if other != folder]))
+    # A copy in use keeps its name out of lib_ignore, which would drop every copy so named.
+    ignore = {library_name(folder) for folder, _ in folders if turned_off(folder)}
+    ignore -= {library_name(folder) for folder in used}
+    return {"deps": sorted(deps), "ignore": sorted(ignore), "duplicates": duplicates, "off": off}
+
+
 __all__ = [
     "_analyze_gpio_compatibility",
     "_board_family",
     "_fmt_hits",
     "_format_compat_label",
     "boards_by_platform",
+    "bundled_libraries",
     "detect_board_compatibility",
     "detect_chip_on_port",
     "find_arduino_uno_board",
     "find_board_for_platform",
     "is_s3_board",
+    "library_name",
+    "missing_core_header_notices",
     "normalized_board_flash_mode",
     "normalized_board_memory_options",
-    "normalized_board_memory_type"
+    "normalized_board_memory_type",
+    "plan_libraries"
 ]

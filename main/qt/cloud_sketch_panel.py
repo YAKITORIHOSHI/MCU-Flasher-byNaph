@@ -387,8 +387,16 @@ class CloudSketchPanel(QWidget):
         self._setup_ui()
         self._finished.connect(self._finish_job, Qt.ConnectionType.QueuedConnection)
         self._job_phase.connect(self._on_job_phase, Qt.ConnectionType.QueuedConnection)
+        from main.qt.signals import signals
+        signals.cloud_project_updated.connect(self._on_link_changed)
         self.apply_theme()
         self._update_controls()
+
+    def _on_link_changed(self, payload):
+        # Cloud Auto-Save moved the link on: later pushes and pulls use its new version.
+        root = self._active_root()
+        if not self._busy and not self._closed and payload.get("path") == root == self._state.get("root"):
+            self._apply_state({"link": payload.get("link")})
 
     def _label(self, text, parent=None, *, elide=False):
         label = _ElidedLabel(parent or self) if elide else QLabel(parent or self)
@@ -1130,13 +1138,18 @@ class CloudSketchPanel(QWidget):
             for row in state["sketches"][:100]:
                 name = row.get("name", "Cloud sketch")
                 detail = f"Version {row.get('revision', '')} · {row.get('file_count', 0)} files"
+                # Sketches saved before edit times were recorded show none until their next edit.
+                edited = self._display_time(row.get("edited_at")) if row.get("edited_at") else ""
+                if edited:
+                    detail += f" · Edited {edited}"
                 item = QListWidgetItem(f"{name}\n{detail}")
                 item.setData(Qt.ItemDataRole.UserRole, row)
                 if tag := row.get("language"):
                     item.setData(SKETCH_LANGUAGE_ROLE, tag)
                     item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{name} ({tag}), {detail}")
                 item.setIcon(icon("cloud", self._palette["CYAN"]))
-                item.setToolTip(f"{name}\nUpdated {self._display_time(row.get('updated_at'))}")
+                item.setToolTip(f"{name}\nUpdated {self._display_time(row.get('updated_at'))}"
+                                + (f"\nEdited {edited}" if edited else ""))
                 self._sketches.addItem(item)
                 if row.get("id") == selected:
                     target = item

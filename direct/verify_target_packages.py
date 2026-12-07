@@ -70,6 +70,67 @@ class TargetStampChecks(unittest.TestCase):
         (self.core / "platforms/atmelavr/platform.json").write_text(json.dumps({"version": "5.4.0"}))
         self.assertFalse(target_packages.target_ready(self.core, "atmelavr", "uno", "arduino"))
 
+    def test_a_core_that_lost_arduino_ota_prepares_again(self):
+        self.publish()
+        stamp = target_packages.stamp_path(self.core, "atmelavr", "uno", "arduino")
+        data = json.loads(stamp.read_text())
+        framework = self.core / "packages/framework-arduinoespressif32"
+        (framework / "libraries/ArduinoOTA").mkdir(parents=True)
+        (framework / "package.json").write_text("{}")
+        data["files"].append("packages/framework-arduinoespressif32/package.json")
+        stamp.write_text(json.dumps(data))
+        self.assertTrue(target_packages.target_ready(self.core, "atmelavr", "uno", "arduino"))
+        (framework / "libraries/ArduinoOTA").rmdir()
+        self.assertFalse(target_packages.target_ready(self.core, "atmelavr", "uno", "arduino"))
+
+    def test_preparation_downloads_a_core_that_lost_arduino_ota_again(self):
+        core, removed = self.core, []
+        platform_dir = core / "platforms/espressif32"
+        (platform_dir / "boards").mkdir(parents=True)
+        (platform_dir / "platform.json").write_text(json.dumps({"version": "6.0.0"}))
+        (platform_dir / "boards/esp32dev.json").write_text("{}")
+        for name in ("tool-scons", "framework-arduinoespressif32"):
+            (core / "packages" / name / "libraries").mkdir(parents=True)
+            (core / "packages" / name / "package.json").write_text("{}")
+
+        class Tools:
+            def __init__(self, _path):
+                pass
+
+            def get_package(self, spec):
+                path = core / "packages" / spec.name
+                return SimpleNamespace(path=str(path)) if (path / "package.json").is_file() else None
+
+            def uninstall(self, package, skip_dependencies=False):
+                removed.append(Path(package.path).name)
+                (Path(package.path) / "package.json").unlink()
+
+            def install(self, spec):
+                (core / "packages" / spec.name / "libraries/ArduinoOTA").mkdir(parents=True)
+                (core / "packages" / spec.name / "package.json").write_text("{}")
+                return self.get_package(spec)
+
+            def memcache_reset(self):
+                pass
+
+        platform = SimpleNamespace(ensure_engine_compatible=lambda: None, board_config=lambda _board: {},
+                                   configure_project_packages=lambda *_: None,
+                                   packages={"framework-arduinoespressif32": {}},
+                                   get_package_spec=lambda name: SimpleNamespace(name=name, humanize=lambda: name))
+        installed = SimpleNamespace(path=str(platform_dir), metadata=SimpleNamespace(version="6.0.0"))
+        config = core / "esp32.ini"
+        config.write_text(target_packages.configuration_text("espressif32", "esp32dev", "arduino"))
+        with patch("platformio.package.manager.platform.PlatformPackageManager",
+                   return_value=SimpleNamespace(get_package=lambda _spec: installed)), \
+                patch("platformio.package.manager.tool.ToolPackageManager", Tools), \
+                patch("platformio.platform.factory.PlatformFactory.new", return_value=platform), \
+                patch("platformio.dependencies.get_core_dependencies", return_value={"tool-scons": "~4"}), \
+                patch.object(offline_bootstrap, "prefetch_package_archives"):
+            report = target_packages.prepare(config, core, log=lambda _text: None)
+        self.assertEqual(removed, ["framework-arduinoespressif32"])
+        self.assertTrue(report["changed"])
+        self.assertTrue(target_packages.target_ready(core, "espressif32", "esp32dev", "arduino"))
+
     def test_stamp_cannot_point_outside_the_store(self):
         self.publish()
         stamp = target_packages.stamp_path(self.core, "atmelavr", "uno", "arduino")

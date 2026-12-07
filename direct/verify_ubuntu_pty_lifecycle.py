@@ -192,6 +192,15 @@ class UbuntuPtyLifecycleChecks(unittest.TestCase):
             with patch("main.core.file_utils.ensure_hidden_read_first_md"), self.assertRaisesRegex(RuntimeError, "could not be saved"):
                 prepare_context(self.backend(durable), self.root)
 
+    def test_a_newer_saved_state_does_not_fail_the_start(self):
+        # A first start selects a port and a board while the assistant starts.
+        latest, newer = (self.root.name, str(self.root), "latest target"), (self.root.name, str(self.root), "newer target")
+        api = self.backend(durable=newer)
+        api._sync_project_hardware_state.side_effect = [latest, newer]
+        with patch("main.core.file_utils.ensure_hidden_read_first_md"):
+            self.assertTrue(prepare_context(api, self.root, timeout=1))
+        self.assertEqual(api._sync_project_hardware_state.call_count, 2)
+
     def test_swallowed_instruction_write_failure_cannot_start_the_assistant(self):
         (self.root / "AGENTS.md").unlink()
         with patch("main.core.file_utils.ensure_hidden_read_first_md"), self.assertRaisesRegex(RuntimeError, "instructions could not be prepared"):

@@ -62,6 +62,12 @@ async function req(method, node, value, token) {
   assert.notEqual((await req('PUT',node,traverse,one.idToken))[0],200,'Filename traversal must fail');
   const unknown=clone(next); unknown.meta.revision=3; unknown.versions.r3={revision:3,created_at:Date.now(),files:clone(files)}; unknown.private='extra';
   assert.notEqual((await req('PUT',node,unknown,one.idToken))[0],200,'Unknown cloud field must fail');
+  const editedNode='users/'+one.localId+'/cloud_sketches/edited';
+  const editedRec=clone(rec); editedRec.meta.id='edited'; editedRec.meta.edited_at='today';
+  assert.notEqual((await req('PUT',editedNode,editedRec,one.idToken))[0],200,'A non-numeric edit time must fail');
+  editedRec.meta.edited_at=now-86400000;
+  assert.equal((await req('PUT',editedNode,editedRec,one.idToken))[0],200,'The saved sources\' edit time must pass');
+  assert.equal((await req('DELETE',editedNode,undefined,one.idToken))[0],200,'Own edited sketch delete must pass');
   for(let version=3;version<=22;version++){
     next.meta.revision=version; next.meta.updated_at=Date.now(); next.versions['r'+version]={revision:version,created_at:Date.now(),files:clone(files)};
     if(version>20) delete next.versions['r'+(version-20)];
@@ -75,5 +81,5 @@ async function req(method, node, value, token) {
   assert.equal(history[1].versions.r1,undefined);
   assert.equal((await req('DELETE',node,undefined,one.idToken))[0],200,'Own cloud delete must pass');
   assert.equal((await req('GET',ticket,undefined,one.idToken))[0],200,'Legacy tickets survive cloud delete');
-  console.log('Cloud rules compiled; anonymous/cross-user denial, owner writes, legacy tickets, prefixed revision REST reads, 20-version retention, immutable leaves, traversal and schema checks passed.');
+  console.log('Cloud rules compiled; anonymous/cross-user denial, owner writes, legacy tickets, prefixed revision REST reads, 20-version retention, immutable leaves, edit times, traversal and schema checks passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

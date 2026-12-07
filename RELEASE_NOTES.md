@@ -27,6 +27,9 @@ see the [README](README.md).
   its bridge or USB chip and serial number, with the board's clock and memory.
   ESP boards upload at 115200 to 2000000 (2000000 asks first, since some USB
   adapters cannot keep up); other boards, such as the Uno, keep their own speed.
+  A header that comes only with another board's core, such as `SoftwareSerial.h`
+  on an ESP32, is named in the Build Console with what to use instead. Letting
+  go of a log's scrollbar after a build leaves the view where you dropped it.
 - **Wi-Fi (OTA) uploads.** ESP32 and ESP8266 boards running ArduinoOTA appear in
   the port list by IP address, with a Wi-Fi icon, found over mDNS on Windows,
   Linux and macOS. Upload sends the build over Wi-Fi with the OTA password from
@@ -60,7 +63,11 @@ see the [README](README.md).
   which chooses its folder.
 - **Projects.** Local sketches, new-project templates, temporary Ghost Sketches
   and Cloud sketches with conflict-safe Push and Pull; Recent and Cloud lists tag
-  each sketch Arduino C++ or MicroPython. Cloud sign-in offers Forgot password,
+  each sketch Arduino C++ or MicroPython. The Cloud list shows when each sketch's
+  code was last edited (sketches saved before this was recorded show it after
+  their next edit), and **Cloud Auto-Save** in Settings pushes an open cloud
+  sketch's saved changes in the background while the app is idle, at most every
+  five minutes. Cloud sign-in offers Forgot password,
   and the account menu changes the password. Each project can open in
   its own window. A Ghost Sketch asks to be saved on close only when its text
   changed. Ghost Sketch saves support new and empty network folders,
@@ -105,7 +112,8 @@ see the [README](README.md).
   selected CLI at the pane's size behind one themed card and reveals its live
   colors and animation on the first interactive frame. It shares the Project
   Terminal's scrollback, clipboard shortcuts, links and Ctrl+= / Ctrl+- zoom
-  (Ctrl+0 resets). Codex runs with `--no-daemon` for a sketch on a network share,
+  (Ctrl+0 resets). Resizing a terminal or the Assistant refits it once the size
+  settles, without flicker. Codex runs with `--no-daemon` for a sketch on a network share,
   or after a failed start, and shows a `--no-daemon` badge. Both run VS Code's
   terminal engine (xterm.js 6.1, drawn with WebGL where the graphics allow) and
   paint each redraw whole, so animations such as Claude Code's stay smooth. On
@@ -129,7 +137,11 @@ see the [README](README.md).
 - **Boards and libraries.** Browse, download and prepare board packages and
   Arduino libraries, and read their example sketches. Each board is listed once.
   **Update All** on the Installed tab updates every package that has an update,
-  one after another. Resources is hidden for MicroPython sketches, which do not
+  one after another. The Installed tab also lists the libraries each board core
+  brings, such as ArduinoOTA, WiFi and Servo, which cannot be deleted there, and
+  **Use in builds** turns any library off so Compile and Upload leave it out.
+  When a sketch's library is in more than one folder, the Build Console names
+  the copy it uses; the board core's own copy comes first. Resources is hidden for MicroPython sketches, which do not
   use it. Resources is unavailable while a compile or upload runs, and Compile
   and Upload are unavailable while Resources is open.
   Offline Mode prepares every default board's tools in advance and uses local
@@ -154,7 +166,10 @@ see the [README](README.md).
   rebuilds anything missing. Windows restores a missing or damaged Qt runtime
   first, with no console window, and the workspace offers that repair when it
   finds Qt broken. A missing Arduino CLI, or one that does not run, is replaced
-  with a working one at the next start. If setup is ended part-way (for example from Task
+  with a working one at the next start. Every start also downloads again a
+  deleted default board folder (Arduino AVR, ESP32), the default boards' tools,
+  and ArduinoOTA if the ESP32 or ESP8266 core lost it; offline, the workspace
+  still opens and the next start tries again. If setup is ended part-way (for example from Task
   Manager), the next start stops what it left running, returns the boards and tools
   to the last safe point and continues, resuming partial downloads; a failed board
   step is retried once the same way.

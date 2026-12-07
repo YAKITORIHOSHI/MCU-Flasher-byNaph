@@ -56,6 +56,7 @@ class QtBrowserFixture(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         for module, name, replacement in ((engine, "_resolve_lib_req_theme", lambda: "default"),
+                                          (engine, "_bundled_library_folders", lambda: iter(())),
                                           (engine.requests, "get", self._no_network),
                                           ("urllib.request", "urlopen", self._no_network)):
             patcher = patch(f"{module}.{name}", replacement) if isinstance(module, str) else patch.object(module, name, replacement)

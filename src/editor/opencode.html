@@ -53,7 +53,7 @@
       const host = document.getElementById('assistant');
       term.open(host);
       window.mcuTerminalEngine?.(term);
-      let bridge = null, generation = 0, lastSize = '', fitPending = false;
+      let bridge = null, generation = 0, lastSize = '', fitTimer = 0, follow = false;
       let configured = false, started = false;
       let parsedGeneration = null, startupPresented = false;
       const query = new URLSearchParams(location.search);
@@ -132,15 +132,16 @@
         window.fitOpenCode();
       });
       new ResizeObserver(() => {
-        if (fitPending) return;
-        fitPending = true;
         // Read before the browser clamps the scroll position to the new size, which xterm takes for a scroll up.
-        const follow = keepRows && term.buffer.active.viewportY >= term.buffer.active.baseY;
-        requestAnimationFrame(() => {
-          fitPending = false;
+        if (!fitTimer) follow = keepRows && term.buffer.active.viewportY >= term.buffer.active.baseY;
+        clearTimeout(fitTimer);
+        // A drag resizes the view every frame. Refitting (and resizing the PTY) each time makes the
+        // agent repaint its whole screen per frame, which blinks and lags: fit once the size rests.
+        fitTimer = setTimeout(() => {
+          fitTimer = 0;
           window.fitOpenCode();
           if (follow) term.scrollToBottom();
-        });
+        }, 100);
       }).observe(host);
     })();
   </script>

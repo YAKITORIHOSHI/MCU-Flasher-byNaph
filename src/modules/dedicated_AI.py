@@ -611,21 +611,25 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             }
         });
 
+        let fitTimer = 0;
         function scheduleFit() {
-            if (fitPending || !term) return;
-            fitPending = true;
-            requestAnimationFrame(() => {
-                fitPending = false;
-                if (!started) {
-                    startWhenViewportFits();
-                    return;
-                }
+            if (!term) return;
+            if (!started) {
+                if (fitPending) return;
+                fitPending = true;
+                requestAnimationFrame(() => { fitPending = false; startWhenViewportFits(); });
+                return;
+            }
+            // A drag resizes the page every frame. Refitting (and resizing the agent's terminal) each
+            // time makes it repaint its whole screen per frame, which blinks and lags: fit once it rests.
+            clearTimeout(fitTimer);
+            fitTimer = setTimeout(() => {
                 if (!fitTerminal()) return;
                 const size = `${term.cols}x${term.rows}`;
                 if (size === lastSize) return;
                 lastSize = size;
                 send({ type: 'resize', cols: term.cols, rows: term.rows });
-            });
+            }, 100);
         }
 
         window.addEventListener('resize', scheduleFit);
@@ -1042,7 +1046,8 @@ class TerminalServer:
             threading.Thread(target=ready_monitor, daemon=True).start()
 
         # Handle WebSocket -> PTY
-        from src.modules.project_terminal import _open_web_link, sanitize_terminal_input
+        from src.modules.project_terminal import PtyResizer, _open_web_link, sanitize_terminal_input
+        resizer = PtyResizer()
         try:
             if self.owner is not None and not page_reports_ready:
                 # The fallback has no painted-frame event. It can show output
@@ -1103,7 +1108,7 @@ class TerminalServer:
                     with self._pty_lock:
                         current_pty = self.pty
                     if current_pty:
-                        current_pty.setwinsize(*self._dimensions(msg))
+                        resizer.request(current_pty, *self._dimensions(msg))
         except Exception as exc:
             if self.is_running and self.owner is not None:
                 self.publish_error(f"{self.agent_name}'s terminal connection failed: {exc}")
