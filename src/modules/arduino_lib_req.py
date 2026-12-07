@@ -1622,12 +1622,16 @@ class BrowserEngine:
                         "archive": archive_name,
                     })
 
-        # Libraries each board core brings (ArduinoOTA, WiFi, Servo…): listed so nobody downloads
-        # a second copy, and never deleted here; Bootstrap restores them with their core.
+        # Of the libraries board cores bring, only those Bootstrap guarantees (ArduinoOTA) are listed,
+        # so nobody downloads a second copy; never deleted here. WiFi, Servo and the rest stay hidden.
+        from src.modules.target_packages import REQUIRED_LIBRARIES
+        shown = {name for names in REQUIRED_LIBRARIES.values() for name in names}
         for folder, core in _bundled_library_folders():
             if cancel.is_set():
                 return None
             fields = _library_fields(folder)
+            if not {fields.get("name"), folder.name} & shown:
+                continue
             version = fields.get("version") or "Built-in"
             items.append({"type": "Built-in Library", "name": fields.get("name") or folder.name,
                           "installed_version": version, "latest_version": version, "update_available": False,

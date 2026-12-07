@@ -469,7 +469,14 @@ class InstalledUpdateChecks(QtBrowserFixture):
         folder = self.folder / 'core' / 'ArduinoOTA'
         folder.mkdir(parents=True)
         (folder / 'library.properties').write_text('name=ArduinoOTA\nversion=3.3.2\n', encoding='utf-8')
-        with patch.object(browser, '_bundled_library_folders', lambda: iter([(folder, 'ESP32')])):
+        # Only ArduinoOTA is listed of a core's own libraries; WiFi, Servo and the rest stay hidden.
+        others = []
+        for name in ('WiFi', 'Servo'):
+            other = self.folder / 'core' / name
+            other.mkdir()
+            (other / 'library.properties').write_text(f'name={name}\nversion=3.3.2\n', encoding='utf-8')
+            others.append((other, 'ESP32'))
+        with patch.object(browser, '_bundled_library_folders', lambda: iter([*others, (folder, 'ESP32')])):
             items = self.app._compute_installed_items()
         self.assertEqual([(item['type'], item['name'], item['installed_version'], item['builtin']) for item in items],
                          [('Built-in Library', 'ArduinoOTA', '3.3.2', 'ESP32')])
