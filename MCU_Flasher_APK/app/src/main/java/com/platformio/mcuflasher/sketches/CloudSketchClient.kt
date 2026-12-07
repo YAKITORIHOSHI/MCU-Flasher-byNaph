@@ -1,0 +1,245 @@
+package com.platformio.mcuflasher.sketches
+
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParseException
+import com.google.gson.JsonParser
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
+import kotlin.io.encoding.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal const val CLOUD_DATABASE = "https://mcu-flasher-c46e3-default-rtdb.asia-southeast1.firebasedatabase.app"
+private const val MAX_CLOUD_SKETCHES = 100
+// The desktop's response limit: 4 MiB of source can grow when JSON escapes it.
+private const val MAX_RESPONSE_BYTES = 24 * 1024 * 1024
+private val cloudId = Regex("[A-Za-z0-9_-]{1,128}")
+// PlatformIO's test for the .ino that holds setup() or loop().
+private val mainSketch = Regex("""\bvoid\s+(setup|loop)\s*\(""")
+
+internal class CloudSketchFailure(message: String) : IOException(message)
+
+internal data class CloudSketchEntry(
+    val id: String, val name: String, val revision: Int, val updatedAt: Long, val fileCount: Int,
+)
+
+internal interface CloudSketchTransport {
+    fun get(path: String, shallow: Boolean = false): JsonElement
+    fun create(path: String, sketch: JsonObject): JsonElement
+}
+
+/** The desktop's cloud sketch schema, scoped to the authenticated Firebase UID. */
+internal class CloudSketchClient(private val uid: String, private val transport: CloudSketchTransport) {
+    private fun ids(): List<String> {
+        val keys = transport.get("cloud_sketches", shallow = true)
+        if (keys.isJsonNull) return emptyList()
+        val ids = keys.objectValue().keySet()
+        if (ids.size > MAX_CLOUD_SKETCHES || ids.any { !cloudId.matches(it) }) {
+            throw CloudSketchFailure("The Cloud sketch list is invalid or too large.")
+        }
+        return ids.toList()
+    }
+
+    suspend fun list(): List<CloudSketchEntry> = withTimeoutOrNull(40_000) {
+        coroutineScope {
+            val worker = Dispatchers.IO.limitedParallelism(4)
+            ids().map { id -> async(worker) { metadata(id) } }.awaitAll()
+                .filterNotNull().sortedByDescending(CloudSketchEntry::updatedAt)
+        }
+    } ?: throw CloudSketchFailure("Cloud took too long to load. Refresh to try again.")
+
+    /** The revision's files, verified, with the primary .ino first and the rest by name. */
+    fun download(expected: CloudSketchEntry): List<SketchFile> {
+        if (!cloudId.matches(expected.id)) invalid()
+        val latest = metadata(expected.id)
+        if (latest?.revision != expected.revision) {
+            throw CloudSketchFailure("This Cloud sketch changed. Refresh the list and open the current revision.")
+        }
+        val path = "cloud_sketches/${latest.id}"
+        val schema = transport.get("$path/schema")
+        if (!schema.isJsonPrimitive || !schema.asJsonPrimitive.isNumber || schema.asString != "1") {
+            throw CloudSketchFailure("This Cloud sketch uses an unsupported format.")
+        }
+        val entries = transport.get("$path/versions/r${latest.revision}/files").objectValue().entrySet()
+        if (entries.size !in 1..MAX_SKETCH_FILES) invalid()
+        val seen = hashSetOf<String>()
+        var total = 0L
+        val files = entries.map { (key, raw) ->
+            val entry = raw.objectValue()
+            val name = entry.string("name")
+            if (!validFileName(name) || key != fileKey(name) || !seen.add(name.lowercase(Locale.ROOT))) invalid()
+            val source = entry.string("content")
+            val bytes = source.encodeToByteArray()
+            total += bytes.size
+            if (bytes.size > MAX_SKETCH_FILE_BYTES || total > MAX_SKETCH_BYTES || entry.string("sha256") != sha256(bytes)) {
+                throw CloudSketchFailure("Cloud source verification failed.")
+            }
+            SketchFile(name, source)
+        }
+        val sketches = files.filter { it.name.endsWith(".ino", ignoreCase = true) && it.source.isNotBlank() }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        if (sketches.isEmpty()) {
+            throw CloudSketchFailure("Android opens Arduino sketches with an .ino file. Open this one on the desktop.")
+        }
+        val primary = sketches.firstOrNull { it.name.substringBeforeLast('.').equals(latest.name.trim(), ignoreCase = true) }
+            ?: sketches.singleOrNull()
+            ?: sketches.firstOrNull { mainSketch.containsMatchIn(it.source) }
+            ?: sketches.first()
+        return listOf(primary) + (files - primary).sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    }
+
+    /** Saves [files], the primary .ino first, as a new Cloud sketch named [name]. */
+    suspend fun upload(name: String, files: List<SketchFile>): CloudSketchEntry {
+        val title = name.trim()
+        if (title.isEmpty() || title.length > 100 || title.any { it.code < 32 }) {
+            throw CloudSketchFailure("Enter a Cloud sketch name of up to 100 characters.")
+        }
+        val sizes = files.map { it.source.encodeToByteArray() }
+        if (files.isEmpty() || files.size > MAX_SKETCH_FILES || files.first().source.isBlank() ||
+            sizes.any { it.size > MAX_SKETCH_FILE_BYTES } || sizes.sumOf { it.size } > MAX_SKETCH_BYTES) {
+            throw CloudSketchFailure("A Cloud sketch holds a nonempty .ino and up to 128 files of 1 MiB, 4 MiB in all.")
+        }
+        if (files.any { !validFileName(it.name) } || files.map { it.name.lowercase(Locale.ROOT) }.toSet().size != files.size) {
+            throw CloudSketchFailure("A file name in this sketch cannot be saved to Cloud.")
+        }
+        val entries = list()
+        if (entries.size >= MAX_CLOUD_SKETCHES) throw CloudSketchFailure("This account already has 100 Cloud sketches.")
+        if (entries.any { normalizedName(it.name) == normalizedName(title) }) {
+            throw CloudSketchFailure("A Cloud sketch with that name already exists. Choose a different name.")
+        }
+        val id = UUID.randomUUID().toString().replace("-", "")
+        val timestamp = JsonObject().apply { addProperty(".sv", "timestamp") }
+        val meta = JsonObject().apply {
+            addProperty("id", id)
+            addProperty("name", title)
+            addProperty("owner_uid", uid)
+            addProperty("revision", 1)
+            add("created_at", timestamp)
+            add("updated_at", timestamp)
+            addProperty("file_count", files.size)
+        }
+        val fileEntries = JsonObject().apply {
+            files.zip(sizes).forEach { (file, bytes) ->
+                add(fileKey(file.name), JsonObject().apply {
+                    addProperty("name", file.name)
+                    addProperty("content", file.source)
+                    addProperty("sha256", sha256(bytes))
+                })
+            }
+        }
+        val revision = JsonObject().apply {
+            addProperty("revision", 1)
+            add("created_at", timestamp)
+            add("files", fileEntries)
+        }
+        val sketch = JsonObject().apply {
+            addProperty("schema", 1)
+            add("meta", meta)
+            add("versions", JsonObject().apply { add("r1", revision) })
+        }
+        val created = transport.create("cloud_sketches/$id", sketch).objectValue()
+        return parseMetadata(id, created["meta"]?.objectValue() ?: invalid())
+    }
+
+    private fun metadata(id: String): CloudSketchEntry? {
+        val response = transport.get("cloud_sketches/$id/meta")
+        return if (response.isJsonNull) null else parseMetadata(id, response.objectValue())
+    }
+
+    private fun parseMetadata(id: String, meta: JsonObject): CloudSketchEntry {
+        if (meta.string("id") != id || meta.string("owner_uid") != uid) invalid()
+        val name = meta.string("name")
+        val revision = meta.number("revision")
+        val fileCount = meta.number("file_count")
+        if (name.isBlank() || name.length > 100 || revision !in 1..1_000_000_000 || fileCount !in 1..128) invalid()
+        return CloudSketchEntry(id, name, revision.toInt(), meta.number("updated_at"), fileCount.toInt())
+    }
+
+    /** The desktop's rule: a safe root file name of up to 240 bytes with a sketch file type. */
+    private fun validFileName(name: String) = name.encodeToByteArray().size in 3..240 && isSketchFileName(name) &&
+        name.none { it.code < 32 || it in "/\\:<>\"|?*" } && !name.endsWith('.') && !name.endsWith(' ')
+
+    private fun normalizedName(value: String) = value.trim().uppercase(Locale.ROOT).lowercase(Locale.ROOT)
+    private fun fileKey(name: String) = Base64.UrlSafe.encode(name.encodeToByteArray()).trimEnd('=')
+    private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+
+    private fun JsonElement.objectValue(): JsonObject = if (isJsonObject) asJsonObject else invalid()
+
+    private fun JsonObject.string(name: String): String =
+        get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString ?: invalid()
+
+    private fun JsonObject.number(name: String): Long =
+        get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asString?.toLongOrNull() ?: invalid()
+
+    private fun invalid(): Nothing = throw CloudSketchFailure("The Cloud sketch data is invalid.")
+}
+
+/** Sends Firebase ID tokens only to the app's own Database endpoint. */
+internal class FirebaseSketchTransport(private val uid: String, token: String) : CloudSketchTransport {
+    private val auth = URLEncoder.encode(token, "UTF-8")
+
+    init {
+        if (!cloudId.matches(uid) || token.isBlank()) throw CloudSketchFailure("Sign in to access Cloud sketches.")
+    }
+
+    override fun get(path: String, shallow: Boolean): JsonElement = request(path, shallow, null)
+    override fun create(path: String, sketch: JsonObject): JsonElement = request(path, false, sketch)
+
+    private fun request(path: String, shallow: Boolean, sketch: JsonObject?): JsonElement {
+        val query = if (shallow) "shallow=true&auth=$auth" else "auth=$auth"
+        val connection = URL("$CLOUD_DATABASE/users/$uid/$path.json?$query").openConnection() as HttpURLConnection
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 8_000
+        connection.readTimeout = 12_000
+        connection.setRequestProperty("Accept", "application/json")
+        try {
+            if (sketch != null) {
+                val bytes = sketch.toString().encodeToByteArray()
+                connection.requestMethod = "PUT"
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.setRequestProperty("If-Match", "null_etag")
+                connection.setFixedLengthStreamingMode(bytes.size)
+                connection.outputStream.use { it.write(bytes) }
+            }
+            when (val status = connection.responseCode) {
+                200 -> Unit
+                401, 403 -> throw CloudSketchFailure("Cloud access was denied. Sign in again and retry.")
+                412 -> throw CloudSketchFailure("That Cloud sketch already exists. Try saving again.")
+                else -> throw CloudSketchFailure("Cloud request failed (HTTP $status).")
+            }
+            val output = ByteArrayOutputStream()
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (output.size() + count > MAX_RESPONSE_BYTES) {
+                        throw CloudSketchFailure("The Cloud response is too large.")
+                    }
+                    output.write(buffer, 0, count)
+                }
+            }
+            return JsonParser.parseString(output.toString("UTF-8"))
+        } catch (failure: CloudSketchFailure) {
+            throw failure
+        } catch (_: JsonParseException) {
+            throw CloudSketchFailure("The Cloud response is invalid.")
+        } catch (_: IOException) {
+            throw CloudSketchFailure("Could not reach Cloud. Check your internet connection and try again.")
+        } finally {
+            connection.disconnect()
+        }
+    }
+}

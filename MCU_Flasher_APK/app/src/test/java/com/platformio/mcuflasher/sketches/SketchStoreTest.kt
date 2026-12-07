@@ -1,0 +1,82 @@
+package com.platformio.mcuflasher.sketches
+
+import java.io.File
+import java.nio.file.Files
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SketchStoreTest {
+    private val root: File = Files.createTempDirectory("sketch-store").toFile()
+    private val store = SketchStore(root, "account")
+    private val main = "void setup() {}\nvoid loop() {}\n"
+    private val revision1 = listOf(SketchFile("CRIS.ino", main), SketchFile("pins.h", "#define LED 2\n"))
+    private val cris = SketchName.parse("CRIS")
+
+    @After
+    fun cleanUp() {
+        root.deleteRecursively()
+    }
+
+    private fun stems() = store.list().map { it.name.stem }.sorted()
+
+    @Test
+    fun openingTheSameCloudSketchAgainReusesItsCopy() {
+        store.importCloud("abc", 1, revision1)
+        assertEquals(CloudCopy(cris, 1, edited = false), store.cloudCopy("abc"))
+        assertEquals(listOf("CRIS.ino", "pins.h"), store.open(cris).files.map { it.name })
+        assertEquals(listOf("CRIS"), stems())
+    }
+
+    @Test
+    fun anUneditedCopyTakesTheNewerRevisionInPlace() {
+        store.importCloud("abc", 1, revision1)
+        val revision2 = listOf(SketchFile("CRIS.ino", "$main// 2\n"), SketchFile("drive.cpp", "int speed;\n"))
+        val opened = store.importCloud("abc", 2, revision2, replacing = cris)
+        assertEquals(revision2, opened.files)
+        assertEquals(CloudCopy(cris, 2, edited = false), store.cloudCopy("abc"))
+        assertEquals(listOf("CRIS"), stems())
+    }
+
+    @Test
+    fun saveWritesEveryChangedFileOrNone() {
+        store.importCloud("abc", 1, revision1)
+        store.save(cris, listOf(SketchFileSave("pins.h", "#define LED 2\n", "#define LED 4\n")))
+        assertEquals("#define LED 4\n", store.open(cris).files[1].source)
+        assertTrue(store.cloudCopy("abc")!!.edited)
+        // pins.h no longer holds what this save expects, so CRIS.ino is not written either.
+        assertThrows(SketchSaveConflict::class.java) {
+            store.save(cris, listOf(
+                SketchFileSave("CRIS.ino", main, "changed\n"),
+                SketchFileSave("pins.h", "#define LED 2\n", "#define LED 5\n"),
+            ))
+        }
+        assertEquals(main, store.open(cris).files[0].source)
+    }
+
+    @Test
+    fun copiesFromEarlierOpensBecomeOneLinkedCopy() {
+        // Older versions made CRIS, CRIS_2 and CRIS_3 for three opens of one Cloud sketch.
+        for (stem in listOf("CRIS", "CRIS_2", "CRIS_3", "CRIS_4")) {
+            val name = SketchName.parse(stem)
+            store.create(name)
+            val text = if (stem == "CRIS_4") "// edited here\n" else main
+            store.save(name, listOf(SketchFileSave(name.fileName, NEW_SKETCH_SOURCE, text)))
+        }
+        val opened = store.importCloud("abc", 1, listOf(SketchFile("CRIS.ino", main)))
+        assertEquals(cris, opened.entry.name)
+        assertEquals(listOf("CRIS", "CRIS_4"), stems())
+        assertEquals(CloudCopy(cris, 1, edited = false), store.cloudCopy("abc"))
+    }
+
+    @Test
+    fun anotherSketchWithTheNameKeepsItsFolder() {
+        store.create(cris)
+        val opened = store.importCloud("abc", 1, revision1)
+        assertEquals(listOf("CRIS_2.ino", "pins.h"), opened.files.map { it.name })
+        assertEquals(SketchName.parse("CRIS_2"), store.cloudCopy("abc")?.name)
+        assertEquals(NEW_SKETCH_SOURCE, store.open(cris).files.single().source)
+    }
+}

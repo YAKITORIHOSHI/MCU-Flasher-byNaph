@@ -47,6 +47,11 @@ has not yet been verified on physical hardware.
    `Documents/_MCUFlasherByNaph_src`, or the folder you choose in the Download Manager.
 3. Continue with [First launch](#first-launch).
 
+On Android, open the latest release on the phone, download `MCU_Flasher.apk`
+and open it. Allow your browser or file manager to install apps when Android
+asks. The app needs an arm64 phone with Android 7.0 or later and USB host
+(OTG) support.
+
 The ZIP includes the private Windows Python runtime, the CP210x and CH34x USB
 drivers and the WebView2 installer. Windows Bootstrap installs WebView2 when
 it is missing and can get Arduino CLI through winget.
@@ -215,6 +220,20 @@ tools in advance and then uses local packages only.
 folder, then choose its exact board in **Connection**. Lite uses the
 tools the main app prepared. See [Lite's guide](LITE-MODE/README.md).
 
+### Android app
+
+1. Sign in with your MCU Flasher account (Cloud sketches are shared with the
+   desktop app), then create a sketch or open one from **Recent**, **Sketches**
+   or **Cloud**.
+2. Choose the board above the editor and tap **Compile**. The first ESP32 or
+   ESP8266 build downloads its core.
+3. Connect the board through an OTG adapter or a USB data cable and tap
+   **Upload**. Upload compiles when needed, resets ESP boards into the
+   bootloader, writes and verifies the firmware, then shows the serial monitor.
+4. **Sketch actions** add libraries (shared by every sketch), open the serial
+   monitor and clean the saved build. See the
+   [Android app's README](MCU_Flasher_APK/README.md) for details.
+
 ## Updates
 
 Downloaded and installed copies check GitHub on launch and install a newer
@@ -248,6 +267,7 @@ src/         Runtime modules, offline editor assets, fonts and icons
 direct/      Platform launchers, setup scripts and hardware-free verifiers
 LAUNCHER/    Native launcher entries
 LITE-MODE/   Lite mode launcher entries
+MCU_Flasher_APK/  Android app (Kotlin, Jetpack Compose)
 ```
 
 - From a clone, run the app with its private runtime:
@@ -255,6 +275,8 @@ LITE-MODE/   Lite mode launcher entries
   on Windows.
 - Run the hardware-free checks with `python direct/run_verifiers.py`.
 - Contributor guidance lives in `.agents/skills/`. Work happens on `main`.
+- Build the Android app from `MCU_Flasher_APK/` with `./gradlew :app:assembleRelease`
+  (SDK, NDK and JDK versions in its README).
 - Build release archives only with `direct/build_release.py`.
   Network checkouts are supported; ZIP permissions are verified independently
   of the share's support for host file modes.

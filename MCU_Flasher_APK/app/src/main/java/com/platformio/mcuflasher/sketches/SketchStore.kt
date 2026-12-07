@@ -1,0 +1,308 @@
+package com.platformio.mcuflasher.sketches
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
+
+internal const val NEW_SKETCH_SOURCE = "void setup() {\n$CODE_INDENT\n}\n\nvoid loop() {\n$CODE_INDENT\n}\n"
+
+// The desktop's Cloud limits: 128 root files of up to 1 MiB each, 4 MiB in all.
+internal const val MAX_SKETCH_FILES = 128
+internal const val MAX_SKETCH_FILE_BYTES = 1024 * 1024
+internal const val MAX_SKETCH_BYTES = 4 * 1024 * 1024
+private val sketchFileTypes = setOf("ino", "cpp", "c", "h", "hpp", "py", "txt")
+private const val CLOUD_LINK = ".cloud"
+
+/** A root file a sketch keeps, as on the desktop: sources, plus .py and .txt notes. */
+internal fun isSketchFileName(name: String) =
+    !name.startsWith('.') && name.substringAfterLast('.', "").lowercase(Locale.ROOT) in sketchFileTypes
+
+@JvmInline
+internal value class SketchName private constructor(val stem: String) {
+    val fileName: String get() = "$stem.ino"
+
+    companion object {
+        private val extension = Regex("(?:\\.ino)+$", RegexOption.IGNORE_CASE)
+        private val whitespace = Regex("\\s+")
+        private val portableName = Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,58}")
+        private val reservedName = Regex("CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", RegexOption.IGNORE_CASE)
+
+        fun parse(input: String): SketchName {
+            val stem = input.trim().replace(extension, "").trimEnd().replace(whitespace, "_")
+            require(stem.isNotEmpty()) { "Enter a sketch name." }
+            require(portableName.matches(stem) && !stem.endsWith('.')) {
+                "Use up to 59 letters, numbers, underscores, dots, or dashes. Start with a letter, number, or underscore."
+            }
+            require(!reservedName.matches(stem.substringBefore('.'))) { "Choose a different sketch name." }
+            return SketchName(stem)
+        }
+    }
+}
+
+internal data class SketchEntry(val name: SketchName, val savedAt: Long, val openedAt: Long)
+
+internal data class SketchFile(val name: String, val source: String)
+
+/** A sketch's root files: its primary .ino first, then the others by name. */
+internal data class StoredSketch(val entry: SketchEntry, val files: List<SketchFile>)
+
+/** One file's save: the text it had when opened and the text to write. */
+internal data class SketchFileSave(val name: String, val expectedSource: String, val source: String)
+
+/** The local copy of a Cloud sketch; [edited] when its files differ from the revision it holds. */
+internal data class CloudCopy(val name: SketchName, val revision: Int, val edited: Boolean)
+
+internal class SketchSaveConflict : IOException("This sketch changed on disk. Reopen it before saving.")
+
+/** Each Arduino sketch has a directory with the same name as its primary .ino file. */
+internal class SketchStore(storage: File, accountId: String) {
+    private val accountDirectory = File(File(storage, "sketches"), accountDirectoryName(accountId))
+
+    fun list(): List<SketchEntry> = synchronized(fileLock) {
+        sketches().map { (name, folder) -> entry(name, File(folder, name.fileName)) }
+    }
+
+    fun create(name: SketchName): StoredSketch = synchronized(fileLock) {
+        createLocal(name, listOf(SketchFile(name.fileName, NEW_SKETCH_SOURCE)), null)
+    }
+
+    /** The local copy of Cloud sketch [id], if one was opened or saved here before. */
+    fun cloudCopy(id: String): CloudCopy? = synchronized(fileLock) {
+        sketches().firstNotNullOfOrNull { (name, folder) ->
+            readLink(folder)?.takeIf { it.id == id }
+                ?.let { CloudCopy(name, it.revision, hashes(readFiles(name)) != it.hashes) }
+        }
+    }
+
+    /**
+     * Keeps Cloud sketch [id] at [revision] in one local copy: over [replacing], its unedited copy, or in a
+     * new sketch named after its primary file. Copies older versions made of the same files, unlinked and
+     * named `Name` or `Name_2`, become that copy instead, and the identical extras go.
+     */
+    fun importCloud(id: String, revision: Int, files: List<SketchFile>, replacing: SketchName? = null): StoredSketch =
+        synchronized(fileLock) {
+            val primary = files.first()
+            val others = files.drop(1)
+            val link = CloudLink(id, revision, emptyMap())
+            if (replacing != null && others.none { it.name.equals(replacing.fileName, ignoreCase = true) }) {
+                return@synchronized replaceLocal(replacing, localFiles(replacing, primary, others), link)
+            }
+            val stem = primary.name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_.-]"), "_")
+                .take(59).trimEnd('.')
+            val preferred = runCatching { SketchName.parse(stem) }.getOrNull() ?: SketchName.parse("CloudSketch")
+            val earlier = Regex("${Regex.escape(preferred.stem)}(?:_(\\d+))?", RegexOption.IGNORE_CASE)
+            val copies = sketches().filter { (name, folder) ->
+                earlier.matches(name.stem) && readLink(folder) == null && readFiles(name) == localFiles(name, primary, others)
+            }.sortedBy { (name, _) -> earlier.matchEntire(name.stem)?.groupValues?.get(1)?.toIntOrNull() ?: 0 }
+            copies.firstOrNull()?.let { (kept, folder) ->
+                // Identical copies hold nothing the kept one lacks; older versions made one per open.
+                copies.drop(1).forEach { (_, extra) -> extra.deleteRecursively() }
+                writeLink(folder, link.copy(hashes = hashes(readFiles(kept))))
+                return@synchronized open(kept)
+            }
+            val occupied = directories().map { it.name }.toSortedSet(String.CASE_INSENSITIVE_ORDER)
+            var name = preferred
+            var index = 2
+            while (name.stem in occupied || others.any { it.name.equals(name.fileName, ignoreCase = true) }) {
+                val suffix = "_${index++}"
+                name = SketchName.parse(preferred.stem.take(59 - suffix.length) + suffix)
+            }
+            createLocal(name, localFiles(name, primary, others), link)
+        }
+
+    /** Records that [name] now holds Cloud sketch [id] at [revision], with these [files]. */
+    fun linkCloud(name: SketchName, id: String, revision: Int, files: List<SketchFile>) = synchronized(fileLock) {
+        val folder = File(accountDirectory, name.stem)
+        if (File(folder, name.fileName).isFile) writeLink(folder, CloudLink(id, revision, hashes(files)))
+    }
+
+    fun open(name: SketchName): StoredSketch = synchronized(fileLock) {
+        val files = readFiles(name)
+        val file = sketchFile(name)
+        recordOpen(file)
+        StoredSketch(entry(name, file), files)
+    }
+
+    /** Saves every changed file, or none if any of them changed on disk since it was read. */
+    fun save(name: SketchName, saves: List<SketchFileSave>): SketchEntry = synchronized(fileLock) {
+        val folder = File(accountDirectory, name.stem)
+        val changed = saves.mapNotNull { save ->
+            val file = File(folder, save.name)
+            if (!isSketchFileName(save.name) || file.parentFile != folder || !file.isFile) {
+                throw IOException("This sketch is unavailable.")
+            }
+            val currentBytes = file.readBytes()
+            val updatedBytes = save.source.encodeToByteArray()
+            when {
+                currentBytes.contentEquals(updatedBytes) -> null
+                !currentBytes.contentEquals(save.expectedSource.encodeToByteArray()) -> throw SketchSaveConflict()
+                else -> file to updatedBytes
+            }
+        }
+        changed.forEach { (file, bytes) ->
+            val stage = File.createTempFile(".save-", ".tmp", folder)
+            try {
+                stage.outputStream().use { output ->
+                    output.write(bytes)
+                    output.fd.sync()
+                }
+                if (!stage.renameTo(file)) throw IOException("Could not save the sketch.")
+            } finally {
+                stage.delete()
+            }
+        }
+        entry(name, sketchFile(name))
+    }
+
+    private fun localFiles(name: SketchName, primary: SketchFile, others: List<SketchFile>) =
+        listOf(SketchFile(name.fileName, primary.source)) + others
+
+    private fun createLocal(name: SketchName, files: List<SketchFile>, link: CloudLink?): StoredSketch {
+        if (!accountDirectory.isDirectory && !accountDirectory.mkdirs()) {
+            throw IOException("Could not prepare sketch storage.")
+        }
+        require(directories().none { it.name.equals(name.stem, ignoreCase = true) }) {
+            "A sketch with that name already exists."
+        }
+        val destination = File(accountDirectory, name.stem)
+        val stage = stageFiles(files, link)
+        try {
+            if (destination.exists() || !stage.renameTo(destination)) {
+                throw IOException("Could not create the sketch.")
+            }
+        } finally {
+            stage.deleteRecursively()
+        }
+        val file = sketchFile(name)
+        recordOpen(file)
+        return StoredSketch(entry(name, file), files)
+    }
+
+    /** Swaps an unedited Cloud copy's folder for the newer revision's files. */
+    private fun replaceLocal(name: SketchName, files: List<SketchFile>, link: CloudLink): StoredSketch {
+        val destination = File(accountDirectory, name.stem)
+        val stage = stageFiles(files, link)
+        val retired = File(accountDirectory, ".old-${UUID.randomUUID()}")
+        try {
+            if (!destination.renameTo(retired)) throw IOException("Could not update the sketch.")
+            if (!stage.renameTo(destination)) {
+                retired.renameTo(destination)
+                throw IOException("Could not update the sketch.")
+            }
+        } finally {
+            stage.deleteRecursively()
+            retired.deleteRecursively()
+        }
+        val file = sketchFile(name)
+        recordOpen(file)
+        return StoredSketch(entry(name, file), files)
+    }
+
+    private fun stageFiles(files: List<SketchFile>, link: CloudLink?): File {
+        val stage = File(accountDirectory, ".new-${UUID.randomUUID()}")
+        if (!stage.mkdir()) throw IOException("Could not prepare the sketch.")
+        try {
+            files.forEach { file ->
+                File(stage, file.name).outputStream().use { output ->
+                    output.write(file.source.encodeToByteArray())
+                    output.fd.sync()
+                }
+            }
+            link?.let { writeLink(stage, it.copy(hashes = hashes(files))) }
+        } catch (failure: IOException) {
+            stage.deleteRecursively()
+            throw failure
+        }
+        return stage
+    }
+
+    /** The primary file, then the folder's other sketch files by name. */
+    private fun readFiles(name: SketchName): List<SketchFile> {
+        val folder = File(accountDirectory, name.stem)
+        val primary = File(folder, name.fileName)
+        if (!primary.isFile) throw IOException("This sketch is unavailable.")
+        val files = listOf(primary) + folder.listFiles().orEmpty()
+            .filter { it.isFile && it.name != primary.name && isSketchFileName(it.name) }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, File::getName))
+        require(files.size <= MAX_SKETCH_FILES && files.all { it.length() <= MAX_SKETCH_FILE_BYTES } &&
+            files.sumOf(File::length) <= MAX_SKETCH_BYTES) {
+            "This sketch is larger than Android opens: 128 files of up to 1 MiB each, 4 MiB in all."
+        }
+        return files.map { SketchFile(it.name, it.readText()) }
+    }
+
+    private fun sketches(): List<Pair<SketchName, File>> = directories().mapNotNull { folder ->
+        val name = runCatching { SketchName.parse(folder.name) }.getOrNull() ?: return@mapNotNull null
+        if (name.stem == folder.name && File(folder, name.fileName).isFile) name to folder else null
+    }
+
+    private fun directories(): List<File> {
+        if (!accountDirectory.exists()) return emptyList()
+        return accountDirectory.listFiles()?.filter(File::isDirectory)
+            ?: throw IOException("Could not read saved sketches.")
+    }
+
+    private fun sketchFile(name: SketchName): File = File(File(accountDirectory, name.stem), name.fileName)
+
+    /** Where [name]'s compiled firmware is kept; hidden, so it is never one of the sketch's files. */
+    fun buildFolder(name: SketchName): File = File(File(accountDirectory, name.stem), ".build")
+
+    private fun entry(name: SketchName, file: File): SketchEntry =
+        SketchEntry(name, file.lastModified(), File(file.parentFile, ".opened").lastModified())
+
+    private fun recordOpen(file: File) {
+        val marker = File(file.parentFile, ".opened")
+        // A recent-list update should never prevent reading a complete sketch.
+        try {
+            if (!marker.createNewFile()) marker.setLastModified(System.currentTimeMillis())
+        } catch (_: IOException) {
+            // The source file is still available if recent activity could not be recorded.
+        }
+    }
+
+    private data class CloudLink(val id: String, val revision: Int, val hashes: Map<String, String>)
+
+    private fun readLink(folder: File): CloudLink? = try {
+        val json = JsonParser.parseString(File(folder, CLOUD_LINK).readText()).asJsonObject
+        CloudLink(
+            json["id"].asString, json["revision"].asInt,
+            json["files"].asJsonObject.entrySet().associate { (name, digest) -> name to digest.asString },
+        )
+    } catch (_: IOException) {
+        null
+    } catch (_: RuntimeException) {
+        // A damaged link only means the copy is treated as unlinked.
+        null
+    }
+
+    private fun writeLink(folder: File, link: CloudLink) {
+        val json = JsonObject().apply {
+            addProperty("id", link.id)
+            addProperty("revision", link.revision)
+            add("files", JsonObject().apply { link.hashes.forEach { (name, digest) -> addProperty(name, digest) } })
+        }
+        val stage = File.createTempFile(".cloud-", ".tmp", folder)
+        try {
+            stage.writeText(json.toString())
+            if (!stage.renameTo(File(folder, CLOUD_LINK))) throw IOException("Could not link the Cloud sketch.")
+        } finally {
+            stage.delete()
+        }
+    }
+
+    private fun hashes(files: List<SketchFile>): Map<String, String> = files.associate { it.name to sha256(it.source) }
+
+    companion object {
+        private val fileLock = Any()
+
+        private fun sha256(text: String): String = MessageDigest.getInstance("SHA-256")
+            .digest(text.encodeToByteArray())
+            .joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
+
+        private fun accountDirectoryName(accountId: String): String = sha256(accountId)
+    }
+}

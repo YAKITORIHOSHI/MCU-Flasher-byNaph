@@ -1,0 +1,231 @@
+---
+name: mcu-flasher-apk
+description: "Android app in MCU_Flasher_APK/ (Kotlin, Jetpack Compose) that edits Arduino sketches, compiles them on the phone and uploads them over USB: the sketch editor with its Compile/Upload controls and auto-indent, the on-device compiler, USB serial, ESP32 and AVR uploads on Android, the desktop Export for Android exporter and its package format, APK builds and signing, and the repository rules for the Android project. Use for any work inside MCU_Flasher_APK/ or on the desktop side of Android export."
+---
+
+# MCU Flasher Android companion (APK)
+
+The source audit and upstream links are in
+`MCU_Flasher_APK/PROPOSED APK FINDINGS AND RECOMMENDATION.md`. The Android guide
+documents the workflow, build pins, and remaining qualification. Advertise
+support for a combination only after its physical milestones pass.
+
+## What it is
+
+- A sketch workspace that compiles on the phone. The sketch editor holds the board picker (a
+  floating card grouped ESP32 / ESP8266 / Arduino AVR, `sketches/BoardPickerDialog.kt`),
+  **Compile** and **Upload** (`sketches/SketchEditorScreen.kt`). `compiler/` builds with arm64
+  toolchains packed into the APK (`tools/prepare_toolchain.py`); the first ESP32 build downloads
+  the pinned Arduino-ESP32 core. Upload (editor or dialog) closes the serial monitor, compiles when no
+  build matches, writes and verifies over USB, restarts the board and returns to the monitor. With the
+  board connected and USB access granted, the editor's Upload starts at once.
+- Each sketch keeps its firmware per board in `<sketch>/.build/<BOARD>.firmware` (`compiler/SavedBuild.kt`),
+  keyed by a SHA-256 of the board, the app install (`lastUpdateTime`) and toolchain, the installed
+  libraries and the compiled files. Compile and Upload reuse it across app restarts; the sketch menu's
+  **Clean** deletes `.build` (the shared core archive cache stays).
+- The upload dialog (`sketches/SketchUploadDialog.kt`) always shows the serial monitor: it opens while
+  the dialog is open and the device is free (`FlashController.setMonitorOpen`), follows baud changes
+  live and has no close button. The sketch menu's **Serial monitor** opens the dialog without uploading.
+- Compiles run up to `FlashController.compileJobs()` files at once: one per CPU core while free
+  memory allows (400 MB per compiler, 512 MB kept free). GCC has no GPU path. Object files keep
+  Arduino's `<source>.o` names: ESP8266's linker script places `*.cpp.o` code in flash and keeps
+  `umm_malloc.cpp.o` in IRAM. The Build Console's one button is Cancel while compiling, then Close.
+- Libraries (`sketches/ArduinoLibraryDialog.kt`, `compiler/ArduinoLibraries.kt`): Search and
+  Installed tabs; rows offer Install, Update or an Installed badge; Installed has Delete, Update and
+  Update all. Progress and messages sit at the footer's left (`GlassDialog(status = …)`) so nothing
+  moves. One installed list serves every sketch and board (`arduino-libraries/installed.json`):
+  `sources(architecture)` returns all of them, those whose `library.properties` names the board's
+  architecture first. `remove` deletes the package. Any library change invalidates the compiled firmware.
+  Lists from before (`installed-<architecture>.json`) are not read.
+- Each open sketch has an **AI assistant** (`assistant/`, `sketches/AssistantDialog.kt`) on NVIDIA
+  NIM's OpenAI-compatible API (`integrate.api.nvidia.com/v1`: streamed chat, live `/models` list,
+  coding models preferred). The user pastes their own key in the app; `AssistantSettings` seals it
+  with an Android Keystore AES-GCM key. Never put a key in code, assets, tests, logs or commits: the
+  repository is public and an APK unpacks. Each question sends the phone skills
+  (`assets/assistant/skills/*.md`, adapted from the desktop skills), the board and every tab's
+  editor text, unsaved changes included. A reply's whole-file blocks (```` ```cpp file=<tab> ````)
+  offer Apply: one undo step per tab (`SketchFileDocument.replaceAll`); an unclosed block never
+  applies. Stop closes the connection. Replies sit in bubbles beside the app mark (`FlasherMark`); the
+  title's (i) shows the disclaimer adapted from the desktop list's. Under the model, **Thinking level**
+  (`NimClient.thinkingLevels`, kept per model): gpt-oss `reasoning_effort`; Nemotron 3, Qwen3 (not
+  coder/instruct) and GLM `chat_template_kwargs.enable_thinking` (Nemotron 3 Ultra adds
+  `medium_effort`); DeepSeek V3.1+ `thinking`. Default sends nothing; a chosen level raises
+  `max_tokens` to 8192.
+- No firmware package import: the user had the USB flasher's package flow removed (2026-12-06).
+  Desktop Export for Android still writes the format below; its reader survives only in the unit
+  tests (`app/src/test/.../FirmwareArchive.kt`).
+- Boards (`compiler/SketchBoard.kt`): ESP32, ESP32-C2/C3/C5/C6/H2/P4/S2/S3 Dev Module, NodeMCU 1.0
+  and 0.9 (ESP8266), Arduino Uno, UNO Mini, Nano, Duemilanove and Pro Mini. Each ESP32 chip's SDK
+  downloads on its first build; ESP32-C2 has no prebuilt SDK for Arduino-ESP32 4.0.0, so it stops
+  with a message (`fixtures`' `c2-sdk` lib-builder attempt failed on IDF patches). None is
+  physically qualified yet. A board in the desktop catalog says nothing about Android.
+- Sketches have several root files (`.ino .cpp .c .h .hpp`, `.py`/`.txt` notes), as on the desktop:
+  one tab each, the primary `<folder>.ino` first. `SketchDocument.files` holds one
+  `SketchFileDocument` per tab; switching tabs swaps the Sora `Content` in the one editor. Save
+  writes every changed file or none (`SketchStore.save`). The compiler joins the `.ino` files in tab
+  order and builds each `.c`/`.cpp` beside the headers.
+- A Cloud sketch has one local copy, linked by `.cloud` (id, revision, file hashes) in its folder:
+  opening it again reuses that copy, an unedited copy takes a newer revision in place, and copies older
+  versions made (`Name_2`, `Name_3`) with identical files collapse into it. Save to Cloud links too.
+- The editor is Sora Editor's `CodeEditor` in an `AndroidView` (`sketches/SketchCodeEditor.kt`,
+  tested in `SketchCodeEditorTest`). Each `SketchFileDocument.content`, a Sora `Content`, keeps the text,
+  cursor and undo history across rotation and mirrors into `source` for Compose. Enter keeps the
+  indent and adds a level after `{`, `{|}` splits around an indented line, a `}` typed on a blank
+  line moves back a level, and Tab (`indentOrCommitTab`) inserts four spaces or indents lines.
+  `CppHighlighting.spans` turns Prism4j's C++ tokens into Sora spans.
+- Arduino C++ only. MicroPython (interpreter firmware or `.py` sketches) is out of scope for the
+  APK; Export for Android stays disabled for MicroPython sketches (`android_export_available`).
+
+## Project today
+
+- `MCU_Flasher_APK/` owns the Compose activity, sketch workspace, on-device
+  compiler, USB worker, connected-device service, and CMake/JNI adapter. Namespace and
+  application ID are `com.platformio.mcuflasher`.
+- `minSdk 24`, the plan's minimum. Toolchain versions live in
+  `gradle/wrapper/gradle-wrapper.properties`, `gradle/libs.versions.toml` and `app/build.gradle.kts`.
+- Build with `./gradlew :app:assembleDebug` and verify with
+  `:app:testDebugUnitTest :app:lintDebug --warning-mode=all`. `:app:assembleRelease` builds the
+  minified APK that the release `latest` ships as `MCU_Flasher.apk`, signed with this machine's
+  debug key (`signingConfigs.debug`, `~/.android/debug.keystore`): an update installs over an
+  earlier APK only with the same key, so keep that file. Check that every JNI callback keeps its
+  name in `app/build/outputs/mapping/release/mapping.txt` (`EspSerialTransport` is `@Keep`).
+  Keep `local.properties` local.
+- `.fixtures/` (git-ignored, here since the user had Codex's separate workspace moved in) holds
+  x86-64 builds of the APK's compilers in the phone's layout (`espressif/toolchain`), the cores and
+  each chip's SDK. `MCU_FLASHER_HOST_FIXTURES=<.fixtures> ./gradlew :app:testDebugUnitTest --tests
+  '*HostBoardBuildTest' --rerun` compiles a multi-file sketch for every board with them, on every
+  core unless `MCU_FLASHER_HOST_JOBS` says otherwise (8 at once: 49 s; one at a time: 165 s).
+- Install on the owner's test phone fresh, as the user asked (2026-12-07): every new build
+  opens at login with all app data deleted (`adb uninstall com.platformio.mcuflasher`, then
+  `adb install`; or `adb shell pm clear com.platformio.mcuflasher`). Builds are signed with
+  `~/.android/debug.keystore`. The user also runs the release variant from Android Studio (test-only,
+  not debuggable, so no `run-as`). Back up the phone's sketches before a fresh install
+  (`run-as com.platformio.mcuflasher tar cf - no_backup/sketches` into `.fixtures/phone-backup/`).
+  The auto-mode classifier refused `pm clear`: give the user the `!` command instead.
+- Pin the latest compatible stable tools together. Verify the wrapper and
+  native dependency checksums and rerun the host and physical gates on upgrades.
+
+## Stack (candidate pins: record the exact versions with each hardware result)
+
+| Layer | Choice |
+| --- | --- |
+| UI | Kotlin, Jetpack Compose, Material 3, AndroidX ViewModel, Sora Editor 0.24.7 (`io.github.rosemoe:editor`). One compact flow: edit a sketch, pick the board, compile, upload, read serial. Show the current phase and a recovery message. |
+| Device | Kotlin coroutines, `UsbManager`, `usb-serial-for-android` 3.12.0 (CP210x first; it also drives CH34x, FTDI and CDC ACM), the Storage Access Framework picker. |
+| Flash engine | Espressif `esp-serial-flasher` v2.1.0 in C through NDK, CMake and JNI, built with its `USER_DEFINED` port implementing `esp_loader_port_ops_t`. |
+| Desktop producer | The shipping Python app (PlatformIO, ESP-IDF), writing a ZIP with a JSON manifest. |
+
+- Minimum Android 7.0 (API 24), the JNI library included. API 23 would need its own dependency set
+  and qualification.
+- The first APK packages `arm64-v8a`. Check ELF LOAD segments and APK entry
+  alignment for 16 KiB native pages.
+- Licenses: the repository and usb-serial-for-android are MIT; esp-serial-flasher is Apache 2.0 and
+  its bundled stubs carry their own notices; Sora Editor is LGPL 2.1 or later, so keep this source
+  and its build public for rebuilding with a modified Sora. Keep all of them in `assets/licenses/`.
+
+## Firmware package v1
+
+- The APK no longer reads packages. Desktop Export for Android writes this format and the
+  test-only reader checks it.
+- A ZIP such as `Blink.mcu-firmware.zip`: a versioned `manifest.json` and one file per image.
+- Manifest: format version and type (`esp-serial` selects an app-owned adapter); target (PlatformIO
+  platform, board and framework, expected chip and flash size); provenance (builder and framework
+  versions, build ID, short label); flash plan (write strategy, final flash header settings, and
+  ordered images, each with role, package-relative name, offset, byte count and SHA-256 of the exact
+  bytes to write); reset and verification profile. Connection speed and monitor baud are settings,
+  not package fields.
+- Keep images separate with their original gaps. No padded merged binary: it erases gaps the
+  recipe leaves alone. No whole-chip erase in v1.
+- A package never holds machine paths, settings, source files or credentials.
+
+## Importer: the trust boundary
+
+- Accept a bounded archive. Reject absolute, `..`, duplicate, undeclared or extra names. Enforce
+  size limits while streaming. Verify every SHA-256. Check that image and erase ranges do not
+  overlap. Compare the whole plan with an allowed board profile before any write. Refuse unknown
+  versions, types and profiles.
+- Copy accepted bytes into app-private storage and flash only from that copy.
+- SHA-256 proves consistency, not origin: add a publisher signature before packages are distributed
+  remotely.
+
+## USB and flashing
+
+- Require `android.hardware.usb.host` in the manifest and at runtime. Connect
+  through an OTG adapter or a USB data cable. List every one-port CDC ACM (CH343 `1A86:55D3`,
+  CH9102, native USB, the Uno's 16U2), CH34x, CP210x, FTDI and PL2303 device for every board, choose
+  a lone device for the user, request permission for the chosen attachment, and recheck the live grant.
+- One owner for the serial port and one operation worker off the main thread, held outside Compose
+  so a recreated screen rebinds to the progress. Flashing in the background needs a user-started
+  `connectedDevice` foreground service with a visible notification.
+- Connect at 115200 baud, 8N1, no flow control. The loader's `enter_bootloader` calls
+  `EspSerialTransport.enterBootloader`: esptool's classic DTR/RTS reset (50 ms, then 550 ms on the
+  next attempt) or its USB-Serial/JTAG sequence for `303A:1001`, three connect attempts in all. After
+  the verified write, `hardReset` pulses RTS so the sketch runs. Boards without the auto-reset wiring
+  still need BOOT held while EN is pressed; the timeout message says so. Not yet bench-qualified.
+- Identify the chip before supplying the ESP32 RAM stub. Detect 4 MiB before
+  any flash-start operation. The v2.1.0 patch retains a successful JEDEC
+  result in the loader so later writes cannot fall back to a default size.
+- Serial reads can come back short, and a zero timeout waits forever. Use buffered exact-length
+  reads with a monotonic deadline, and turn an expired deadline, a detach or a partial write into a
+  clear result. Check 4-byte alignment of every offset and length. Pause the monitor reader while
+  writing. In v2.1.0, `esp_loader_flash_finish()` checks the on-device MD5 of each image.
+- After the write, move the same USB session to passive monitoring: set the monitor baud and purge
+  input before the restart pulse so the first boot lines are kept. Report a verified write, a reset
+  failure and missing boot output separately (the C reset call returns `void`).
+- Persist an attempt marker before the first mutating operation. After process death or an unplug,
+  show the attempt as interrupted, drop the stale connection, and require new permission and an
+  explicit Flash.
+
+## Desktop exporter (Main)
+
+- **Export for Android** waits for the editor's acknowledged save, captures the exact board,
+  framework and source revision, and runs on the existing background operation path
+  (`main/qt/toolbar.py`, `main/web_bridge.py`). It needs a verified build and works with the port
+  unplugged.
+- The post-build hook records resolved esptool flags, extras, and application
+  address using the invocation's token. `main/core/android_export.py` verifies
+  parity with the direct esptool path and binds the plan and external image
+  hashes to the compile receipt. Refuse stale, missing or incompatible inputs.
+- Hold the package reader lease and a stable build snapshot while copying, hash the bytes actually
+  copied, write a temporary archive beside the destination and publish it with
+  an exclusive atomic rename. Preserve an existing destination.
+
+## Repository rules
+
+- The app lives only in `MCU_Flasher_APK/`, tracked again since the user called it ready
+  (2026-12-07). The release `latest` ships it as `MCU_Flasher.apk` beside the desktop
+  `MCU_Flasher.zip`. As a developer root (`DEVELOPER_ROOTS` in `direct/build_release.py`,
+  `DEVELOPMENT_ROOTS` in `src/modules/application_sources.py`) it stays out of the desktop ZIP and
+  Bootstrap copies. Main's Export for Android stays hidden (`ANDROID_EXPORT_VISIBLE` in
+  `main/qt/toolbar.py`): the app compiles sketches itself and reads no firmware package. Work on it
+  only in this folder, never in a separate copy.
+- Never commit APKs, app bundles, keystores or signing passwords, `local.properties`, `.gradle/`,
+  `.kotlin/`, `build/`, `.fixtures/` or the generated toolchains (`.toolchain-cache/`,
+  `app/src/main/jniLibs/`, `app/src/main/assets/toolchain/`).
+- The root `.gitignore` drops every `test/` folder (`MCU_Flasher_APK/.gitignore` re-includes
+  `app/src/test/`) and every `*.bin`: add an exception before committing firmware fixtures.
+  `gradlew.bat` keeps CRLF through `MCU_Flasher_APK/.gitattributes`. This checkout has
+  `core.fileMode=false`, so a new script needs `git update-index --chmod=+x`.
+- Automated checks never open an emulator or a window on the user's desktop.
+- Commits carry no AI co-author or "Generated with" lines.
+- This skill has two identical copies, `.agents/skills/mcu-flasher-apk/SKILL.md` and
+  `MCU_Flasher_APK/.agents/skills/mcu-flasher-apk/SKILL.md`. Change both.
+
+## Milestones: each passes only with its evidence
+
+1. **USB prototype.** A debug APK enumerates the CP210x, gets permission and identifies the ESP32 chip
+   and flash size in download mode. Denied permission and a detach before writing leave the UI usable.
+2. **Exporter and importer.** A real desktop build's package matches the resolved desktop upload plan,
+   the application offset and final bytes included (`direct/verify_upload_images.py`). Feed its
+   retained ZIP to Android unit tests using `MCU_FLASHER_VERIFY_ANDROID_PACKAGE`. Cover
+   changed source and target, absent or altered framework images, an existing destination, malformed
+   archives, bad digests, overlapping erase ranges and unsupported versions or profiles.
+3. **Physical write, verify, recovery.** The expected build ID appears in the boot log after a verified
+   write and restart. Exercise wrong chip, detach before and during writing, permission restoration,
+   manual recovery and retry on an expendable board, plus UI recreation and a force-stop mid-session.
+4. **Release APK.** Sign it, run `apksigner verify --print-certs` and
+   `apkanalyzer manifest min-sdk app-release.apk`, and repeat the physical flow with that artifact.
+
+For each advertised combination record: APK digest and signing certificate, source revision,
+Android version and ABI, phone model, board revision and chip, bridge VID/PID, cable and power
+setup, package digest, per-image verification result, observed boot marker and the
+interrupted-flash recovery result.

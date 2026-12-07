@@ -1,15 +1,18 @@
 # MCU Flasher by Naph — Release Notes
 
-**Download:**
-[`MCU_Flasher.zip`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher.zip)
+**Downloads:**
+[`MCU_Flasher.zip`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher.zip) (desktop) ·
+[`MCU_Flasher.apk`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher.apk) (Android)
 
 **Platforms:** Windows 10/11 (AMD64) · Ubuntu 24.04+ (amd64, ARM64) ·
-Linux Mint 22.x/23.x (amd64) · Fedora 44+ (x86_64, aarch64) · macOS 14+ (Intel, Apple Silicon)
+Linux Mint 22.x/23.x (amd64) · Fedora 44+ (x86_64, aarch64) · macOS 14+ (Intel, Apple Silicon) ·
+Android 7.0+ (arm64, USB host)
 
 MCU Flasher is a desktop workspace for writing, compiling, flashing and
 monitoring microcontroller firmware. A code editor, serial monitor, terminals
-and an optional AI assistant share one window. To download, clone and use it,
-see the [README](README.md).
+and an optional AI assistant share one window. The Android app edits,
+compiles and uploads Arduino sketches from a phone. To download, clone and use
+them, see the [README](README.md).
 
 ---
 
@@ -204,8 +207,18 @@ see the [README](README.md).
   classes, Wi-Fi and a web server.
 - **Developer Access.** Private issue tickets shared across your signed-in
   devices, with aligned search and filter fields and evenly spaced count tiles.
+- **Android app.** Edits Arduino sketches and compiles them on the phone for
+  ESP32 boards (ESP32, C2, C3, C5, C6, H2, P4, S2, S3), ESP8266 NodeMCU and
+  Arduino AVR boards, then uploads them over a USB OTG adapter or data cable.
+  ESP boards enter the bootloader through DTR/RTS, and the Upload panel keeps
+  the serial monitor beside each upload. Libraries are shared by every sketch;
+  each sketch keeps its compiled firmware until it changes, and Clean removes
+  it. Cloud sketches are shared with the desktop app, and the AI assistant uses
+  NVIDIA NIM with your own key.
 
-## What the download contains
+## What the downloads contain
+
+`MCU_Flasher.zip` holds the desktop app:
 
 | Path | Contents |
 | --- | --- |
@@ -221,6 +234,9 @@ see the [README](README.md).
 
 The archive holds project files at its root, without a wrapper folder. It
 contains no sketches, settings, accounts or build caches.
+
+`MCU_Flasher.apk` is the Android app. It carries the arm64 compilers and the
+Arduino AVR core; the ESP32 and ESP8266 cores download on first use.
 Release archives can be built from network checkouts while retaining native
 launcher permissions inside the ZIP.
 
@@ -230,10 +246,13 @@ launcher permissions inside the ZIP.
 - Free space for the default AVR / ESP32 / ESP8266 setup: about 10 GB on Linux
   or 15 GB on Windows; 20 GB recommended.
 - Internet access for the first setup.
+- Android: an arm64 phone with Android 7.0 or later and USB host (OTG)
+  support, and a USB data cable or OTG adapter for the board.
 
 ## Known limitations
 
 - Windows on ARM is not supported.
+- The Android app runs on arm64 phones only and has no Wi-Fi (OTA) upload.
 - Claude, Codex and Antigravity, and Hermes on Windows, install where their
   makers' installers put them, outside the app folder.
 - USB upload on Linux Mint, Fedora and macOS has not yet been verified on
