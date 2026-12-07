@@ -45,7 +45,9 @@ import zipfile
 REPOSITORY = "YAKITORIHOSHI/MCU-Flasher-byNaph"
 REPOSITORY_URL = f"https://github.com/{REPOSITORY}.git"
 DEFAULT_BRANCH = "main"
-COMMIT_API_URL = f"https://api.github.com/repos/{REPOSITORY}/commits/{{branch}}"
+# The list form carries no diff: a single-commit answer lists every changed file, and a
+# large commit (one removed 101 files) passed the metadata limit and stopped every update.
+COMMIT_API_URL = f"https://api.github.com/repos/{REPOSITORY}/commits?sha={{branch}}&per_page=1"
 # Page 2 omits the changed-file list, which keeps this response to a few kilobytes.
 COMPARE_API_URL = f"https://api.github.com/repos/{REPOSITORY}/compare/{{base}}...{{head}}?page=2&per_page=1"
 # A release ZIP records the commit it was built from, beside its other generated data.
@@ -466,7 +468,9 @@ def _read_remote_commit(*, branch: str, timeout: float,
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeError, ValueError) as exc:
         raise ApplicationUpdateError("GitHub source metadata is invalid.") from exc
-    return parse_remote_commit(payload, branch)
+    if not isinstance(payload, list) or len(payload) != 1:
+        raise ApplicationUpdateError("GitHub returned invalid source update metadata.")
+    return parse_remote_commit(payload[0], branch)
 
 
 _RECORD_DATE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")

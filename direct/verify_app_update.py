@@ -251,8 +251,8 @@ class SourceUpdateChecks(unittest.TestCase):
             "managed_files": [],
         }), encoding="utf-8")
         response = _Response(
-            json.dumps({"sha": self.candidate.commit}).encode("utf-8"),
-            "https://api.github.com/repos/YAKITORIHOSHI/MCU-Flasher-byNaph/commits/main",
+            json.dumps([{"sha": self.candidate.commit}]).encode("utf-8"),
+            "https://api.github.com/repos/YAKITORIHOSHI/MCU-Flasher-byNaph/commits?sha=main&per_page=1",
         )
         with patch.object(app_update, "_write_json_atomically") as writer:
             result = app_update.check_for_update(
@@ -277,8 +277,8 @@ class SourceUpdateChecks(unittest.TestCase):
 
         def opener(request, **_kwargs):
             requested.append(request.full_url)
-            if "/commits/" in request.full_url:
-                body = {"sha": remote, "commit": {"committer": {"date": remote_date}}}
+            if "/commits?" in request.full_url:
+                body = [{"sha": remote, "commit": {"committer": {"date": remote_date}}}]
                 return _Response(json.dumps(body).encode(), "https://api.github.com/commits")
             base = request.full_url.split("/compare/", 1)[1].split("...", 1)[0]
             answer = comparison[base] if isinstance(comparison, dict) else comparison
@@ -297,6 +297,15 @@ class SourceUpdateChecks(unittest.TestCase):
         checked, requested = self.bundled_check(remote="1" * 40)
         self.assertEqual(checked.status, "current")
         self.assertEqual(len(requested), 1)
+
+    def test_branch_check_asks_for_the_commit_without_its_diff(self):
+        # GitHub's single-commit answer lists every changed file; a large commit passed the limit.
+        checked, requested = self.bundled_check(comparison="ahead")
+        self.assertEqual(checked.status, "available")
+        self.assertTrue(requested[0].endswith("/commits?sha=main&per_page=1"), requested[0])
+        malformed = _Response(json.dumps({"sha": "2" * 40}).encode("utf-8"), "https://api.github.com/commits")
+        with self.assertRaisesRegex(app_update.ApplicationUpdateError, "invalid source update metadata"):
+            app_update._read_remote_commit(branch="main", timeout=3, opener=lambda *_args, **_kwargs: malformed)
 
     def test_a_copy_follows_a_branch_that_is_newer(self):
         checked, _ = self.bundled_check(comparison="ahead")
@@ -400,8 +409,8 @@ class SourceUpdateChecks(unittest.TestCase):
         self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["commit"], self.candidate.commit)
         # So the next launch knows without asking, even from a moved folder with no state.
         moved_state = self.fixture / "another-user"
-        response = _Response(json.dumps({"sha": self.candidate.commit}).encode("utf-8"),
-                             "https://api.github.com/repos/YAKITORIHOSHI/MCU-Flasher-byNaph/commits/main")
+        response = _Response(json.dumps([{"sha": self.candidate.commit}]).encode("utf-8"),
+                             "https://api.github.com/repos/YAKITORIHOSHI/MCU-Flasher-byNaph/commits?sha=main&per_page=1")
         checked = app_update.check_for_update(self.install, state_base=moved_state,
                                               opener=lambda *_args, **_kwargs: response)
         self.assertEqual(checked.status, "current")
@@ -434,8 +443,8 @@ class SourceUpdateChecks(unittest.TestCase):
     def test_metadata_deadline_rejects_a_trickled_response(self):
         clock = [0.0]
         response = _SlowResponse(
-            json.dumps({"sha": self.candidate.commit}).encode("utf-8"),
-            "https://api.github.com/repos/YAKITORIHOSHI/MCU-Flasher-byNaph/commits/main",
+            json.dumps([{"sha": self.candidate.commit}]).encode("utf-8"),
+            "https://api.github.com/repos/YAKITORIHOSHI/MCU-Flasher-byNaph/commits?sha=main&per_page=1",
             clock=clock, elapsed=0.75,
         )
         with patch.object(app_update.time, "monotonic", side_effect=lambda: clock[0]):
