@@ -130,8 +130,7 @@ def run(api, can_skip: bool = False) -> None:
             percent = sent * 100 // max(total, 1)
             if percent != shown[0]:
                 shown[0] = percent
-                _console(api, f"  Wi-Fi upload: {percent}% ({sent:,} of {total:,} bytes)", "dim",
-                         replace_pattern=r"Wi-Fi upload: \d+%")
+                api._append_upload_progress("Firmware", 1, 1, percent, sent, total)  # USB uploads' bar.
 
         started = time.monotonic()
         passwords = _password_source(api, device, profile)

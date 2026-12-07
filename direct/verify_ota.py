@@ -433,6 +433,10 @@ class FakeApi:
     def _print_info_box(self, title, fields):
         self.events.append(("info_box", {"title": title, "fields": fields}))
 
+    def _append_upload_progress(self, *args, **kwargs):
+        from main.web_bridge import MCUWebBackendAPI  # The real row, as USB uploads draw it.
+        MCUWebBackendAPI._append_upload_progress(self, *args, **kwargs)
+
     def request_port_scan(self):
         self.scans += 1
 
@@ -476,6 +480,14 @@ class WorkerChecks(Fixture):
         self.assertEqual(self.config.data["shared"]["port_board_map"], {"127.0.0.1": "ESP32 Dev Module"})
         self.assertNotIn("ota-secret", json.dumps(self.config.data))
         self.assertEqual((api.is_busy, api.active_operation, api.scans), (False, None, 1))
+
+    def test_progress_is_the_flashing_bar_in_one_row(self):
+        api = self.upload(FakeBoard(password="ota-secret"))
+        rows = [payload for name, payload in api.events if name == "console:log" and "Flashing" in payload["text"]]
+        self.assertEqual({row["progress_key"] for row in rows}, {"0:upload-flash-1"})
+        self.assertEqual(rows[-1]["text"].split("Flashing ", 1)[1], f"Firmware [ {'▰' * 30} ] | 100.0% | 2KB/2KB")
+        self.assertFalse(any("Wi-Fi upload:" in str(payload.get("text")) for name, payload in api.events
+                             if name == "console:log"))
 
     def test_a_changed_network_asks_first_and_cancel_sends_nothing(self):
         self.upload(FakeBoard(password="ota-secret"))
