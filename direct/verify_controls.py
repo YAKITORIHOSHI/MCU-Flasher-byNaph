@@ -716,9 +716,27 @@ class ControlChecks(unittest.TestCase):
         toolbar._follow_resources_window()
         self.assertTrue(toolbar.btn_compile.isEnabled() and toolbar.btn_upload.isEnabled())
 
+    def test_android_export_stays_hidden_until_the_android_app_is_ready(self):
+        window = self.own(QMainWindow())
+        self.backend.current_board, self.backend.current_port = "Demo", ""
+        self.backend.is_ghost_sketch = False
+        self.backend.android_export_available = Mock(return_value=True)
+        toolbar = PrimaryToolbar(self.backend, window)
+        window.addToolBar(toolbar)
+        toolbar._update_action_button_states()
+        toolbar._toggle_actions_menu()
+        names = [button.text() for button in toolbar._actions_popup.findChildren(QPushButton)]
+        self.assertTrue(toolbar.btn_export_android.isHidden())
+        self.assertIn("Reload", names)
+        self.assertNotIn("Export for Android", names)
+        self.assertNotIn("Android", toolbar.btn_actions_dropdown.toolTip())
+
     def test_android_export_uses_owned_picker_and_acknowledged_save_without_port(self):
         from PySide6.QtWidgets import QFileDialog
 
+        visible = patch("main.qt.toolbar.ANDROID_EXPORT_VISIBLE", True)  # The flow returns with the Android app.
+        visible.start()
+        self.addCleanup(visible.stop)
         window = self.own(QMainWindow())
         window._editor_panel = SimpleNamespace(trigger_save_all=Mock())
         self.backend.current_board, self.backend.current_port = "Demo", ""

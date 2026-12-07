@@ -66,6 +66,8 @@ _BAR_GROUP_GAP_WIDE = 48
 _CONTROLS_CHROME = 50
 _WORKBENCH_LABEL = "Workbench"
 _HIDE_WORKBENCH_LABEL = "Hide Workbench"
+# Export for Android returns with the Android app, which is still in progress (owner, 2026-12-07).
+ANDROID_EXPORT_VISIBLE = False
 
 
 def _css_color(value: str) -> QColor:
@@ -478,6 +480,7 @@ class PrimaryToolbar(QToolBar):
         self.btn_export_android.set_icon("save")
         self.btn_export_android.clicked.connect(self._do_export_android)
         self.btn_export_android.setEnabled(False)
+        self.btn_export_android.setVisible(ANDROID_EXPORT_VISIBLE)
         ac_layout.addWidget(self.btn_export_android)
 
         # Files are added with the source tabs' + chip and renamed or deleted from a
@@ -486,7 +489,7 @@ class PrimaryToolbar(QToolBar):
         # Secondary actions collapse only when their measured content cannot fit.
         self.btn_actions_dropdown = _make_action_btn(
             "Actions ",
-            "More actions (Stop, Clean, Save, Reload, Export for Android)",
+            "More actions (Stop, Clean, Save, Reload" + (", Export for Android)" if ANDROID_EXPORT_VISIBLE else ")"),
             "btn-actions-dropdown",
             "#2d3748", "#3a4a60"
         )
@@ -1284,7 +1287,8 @@ class PrimaryToolbar(QToolBar):
             width = min(max(1, int(width)), self.width()) if self.isVisible() else max(1, int(width))
             build = (self.btn_compile, self.btn_upload)
             saves = () if self._saves_hidden else (self.btn_save, self.btn_save_all)
-            secondary = (self.btn_stop, self.btn_clean, *saves, self.btn_reload, self.btn_export_android)
+            export = (self.btn_export_android,) if ANDROID_EXPORT_VISIBLE else ()
+            secondary = (self.btn_stop, self.btn_clean, *saves, self.btn_reload, *export)
             named = (*build, self.btn_project, self.btn_cloud)
             # Busy captions come from the operation state machine. A tiny layout
             # may hide them, but restoring width must restore that same caption.
@@ -1452,13 +1456,14 @@ class PrimaryToolbar(QToolBar):
             Theme.BTN_CLEAR_H,
             enabled=self.btn_reload.isEnabled(),
         )
-        popup.add_button(
-            "Export for Android",
-            self.btn_export_android.click,
-            Theme.BTN_CLEAR,
-            Theme.BTN_CLEAR_H,
-            enabled=self.btn_export_android.isEnabled(),
-        )
+        if ANDROID_EXPORT_VISIBLE:
+            popup.add_button(
+                "Export for Android",
+                self.btn_export_android.click,
+                Theme.BTN_CLEAR,
+                Theme.BTN_CLEAR_H,
+                enabled=self.btn_export_android.isEnabled(),
+            )
 
         popup.show_below(self.btn_actions_dropdown, min_width=max(100, self.btn_actions_dropdown.width()), alignment="center")
         self._actions_popup = popup

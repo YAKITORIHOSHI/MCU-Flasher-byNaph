@@ -8,7 +8,8 @@ description: "Verify serial unplug and replug, one row per board, the assistant 
 For Android export, check save acknowledgement with the owned file-picker
 recorder in `verify_controls`. Use `verify_incremental_builds` for the shipping
 compile/export worker and `verify_upload_images` for final images from both
-desktop recipes. Check the same ZIP in Android's unit tests. Withhold USB,
+desktop recipes. Check the same ZIP in Android's unit tests, in the local-only
+`MCU_Flasher_APK/`. Withhold USB,
 restart, interruption, API 24, and 16 KiB device claims until they pass on
 real hardware. See `mcu-flasher-apk` for the exact evidence.
 

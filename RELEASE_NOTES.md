@@ -38,11 +38,6 @@ see the [README](README.md).
   ArduinoOTA. The project selector tags OTA sketches, saved or Ghost; any board
   can be chosen for an address, and HTML Preview's View opens its page (HTTP or
   HTTPS, asking before a self-signed certificate).
-- **Android firmware export.** Main exports the verified Arduino ESP32 Dev
-  Module build as a `.mcu-firmware.zip` containing four addressed images and
-  their SHA-256 hashes. The Android companion prototype expects a 4 MiB ESP32,
-  a CP210x bridge, and an arm64 phone with USB host (OTG) support. See the
-  [Android companion project](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/tree/main/MCU_Flasher_APK) for build and bench status.
 - **Serial Monitor.** Opening, reconnecting and closing never reset the board, and
   a board that is unplugged and plugged back in is picked up again.
   The baud menu is the Arduino IDE's (300 to 2000000) plus 1500000, and the rate follows the
@@ -226,7 +221,6 @@ see the [README](README.md).
 
 The archive holds project files at its root, without a wrapper folder. It
 contains no sketches, settings, accounts or build caches.
-Android builds are produced separately from the desktop archive.
 Release archives can be built from network checkouts while retaining native
 launcher permissions inside the ZIP.
 

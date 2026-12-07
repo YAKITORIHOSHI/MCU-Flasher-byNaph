@@ -58,6 +58,7 @@ class BaudMenus(unittest.TestCase):
         uploads = re.search(r"UPLOAD_RATES = frozenset\(\{(.*?)\}\)", worker, re.S)
         self.assertEqual(set(_numbers(uploads.group(1))), set(UPLOAD))
 
+    @unittest.skipUnless((ROOT / "MCU_Flasher_APK").is_dir(), "The Android app stays out of the repository until it is ready")
     def test_android_offers_the_same_rates(self):
         kotlin = (ROOT / "MCU_Flasher_APK/app/src/main/java/com/platformio/mcuflasher/FlashController.kt").read_text(encoding="utf-8")
         block = re.search(r"val MONITOR_BAUDS = listOf\((.*?)\)", kotlin, re.S)

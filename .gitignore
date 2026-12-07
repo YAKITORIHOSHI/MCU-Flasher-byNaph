@@ -198,3 +198,6 @@ old-*
 /src/.micropython/
 # Everything the app keeps for its user: settings, sign-ins, caches, toolchains.
 /src/.user-data/
+# The Android companion app and its skill stay local until the app is ready (owner, 2026-12-07).
+/MCU_Flasher_APK/
+/.agents/skills/mcu-flasher-apk/

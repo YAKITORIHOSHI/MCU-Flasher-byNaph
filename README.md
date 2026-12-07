@@ -93,7 +93,6 @@ latest version.
 | Compile | **Compile** or Ctrl+R |
 | Compile and upload | **Upload** or Ctrl+U (needs a board, and a port for serial uploads) |
 | Upload over Wi-Fi (ESP32, ESP8266) | Upload once by USB with a sketch that starts ArduinoOTA, then pick the board's IP address in the port list |
-| Export ESP32 firmware for Android | Select **ESP32 Dev Module** with **Arduino**, compile, then choose **Export for Android** from the toolbar or **Actions** |
 | Save / Save All | Ctrl+S / Ctrl+Shift+S |
 | Open or create a project | **Project** or Ctrl+O |
 | Start a temporary sketch | **Ghost Sketch** in the project window; choose a folder when saving |
@@ -113,14 +112,6 @@ latest version.
 An Arduino project needs a root `<folder name>.ino` that defines both
 `setup()` and `loop()`. If the project has one clear main `.ino` under a
 different name, the project selector offers to rename its folder before opening it.
-
-### Android firmware companion
-
-Main can export the four verified flash images for the Arduino ESP32 Dev Module
-profile without a serial port. The Android companion source is in
-`MCU_Flasher_APK/`. Its first profile requires a 4 MiB ESP32 through a CP210x
-bridge and an arm64 Android 7.0 or later device with USB host (OTG) support.
-See the [Android companion project](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/tree/main/MCU_Flasher_APK) for APK build and physical qualification status.
 
 ### MicroPython
 
@@ -257,7 +248,6 @@ src/         Runtime modules, offline editor assets, fonts and icons
 direct/      Platform launchers, setup scripts and hardware-free verifiers
 LAUNCHER/    Native launcher entries
 LITE-MODE/   Lite mode launcher entries
-MCU_Flasher_APK/  Android firmware companion source
 ```
 
 - From a clone, run the app with its private runtime:

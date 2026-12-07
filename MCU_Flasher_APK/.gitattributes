@@ -1,2 +1,0 @@
-# The root .gitattributes forces LF; cmd.exe needs CRLF in Windows scripts.
-*.bat text eol=crlf

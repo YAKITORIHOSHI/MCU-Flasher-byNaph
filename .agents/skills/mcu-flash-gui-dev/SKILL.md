@@ -5,7 +5,8 @@ description: "Maintain unplug-safe serial ports, one row per board, the AI Assis
 
 # MCU Flash GUI Development & Maintenance Skill
 
-Main exposes Export for Android through its toolbar and compact Actions popup.
+Export for Android stays hidden (`ANDROID_EXPORT_VISIBLE` in `main/qt/toolbar.py`) until the
+Android app, kept out of the repository, is ready. When shown, it is in the toolbar and Actions popup.
 Wait for the editor save acknowledgement, take the existing operation slot and
 package reader lease, and export only the certified Arduino `espressif32:esp32dev`
 build. Treat port selection as independent. Follow `mcu-flasher-apk` for the
