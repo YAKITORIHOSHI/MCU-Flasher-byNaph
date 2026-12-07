@@ -126,10 +126,9 @@ class UbuntuLoggingChecks(unittest.TestCase):
         connection = [row for row in api.logs() if str(row.get("progress_key", "")).endswith(":upload-connection")]
         self.assertEqual(len({row["progress_key"] for row in connection}), 1)
         self.assertIn("Connected", connection[-1]["text"])
-        # One line of loading for every flashed region.
-        flashing = [row for row in api.logs() if str(row.get("progress_key", "")).endswith(":upload-flash")]
-        self.assertTrue(flashing)
-        self.assertEqual(len({row["progress_key"] for row in flashing}), 1)
+        # Each flashed image keeps its own row, in flash order.
+        keys = dict.fromkeys(str(row.get("progress_key")) for row in api.logs() if "Flashing" in row["text"])
+        self.assertEqual([key.split(":", 1)[1] for key in keys], ["upload-flash-1", "upload-flash-4"])
         count = len(api.events)
         log.finish(True, 9.0)
         self.assertEqual(count, len(api.events))

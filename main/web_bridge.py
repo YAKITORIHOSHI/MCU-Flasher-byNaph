@@ -160,6 +160,8 @@ def _iter_process_output(process, stop_requested, stop_process, on_silence,
             if kind == "error":
                 raise value
             last_output = time.monotonic()
+            # The notice reports silence, so each line restarts its wait.
+            next_notice = last_output + max(0.1, float(notice_after))
             yield value
     finally:
         # Early consumer exit must not strand a reader on a full queue.
@@ -6330,11 +6332,11 @@ class MCUWebBackendAPI:
 
         note_label = f" | {note}" if note else ""
         progress_text = f"  {icon} Flashing {stage_str}{label} [ {bar} ] | {pct:5.1f}%{size_label}{note_label}"
-        # One line of loading for the whole upload: each region replaces the last.
+        # One row per image, in flash order; only that image's updates replace it.
         self.emit("console:log", {
             "text": progress_text,
             "tag": "success" if pct >= 100.0 else "info",
-            "progress_key": f"{getattr(self, '_op_session_id', 0)}:upload-flash",
+            "progress_key": f"{getattr(self, '_op_session_id', 0)}:upload-flash-{stage}",
             "newline": True,
         })
         self.emit("console:progress", {"action": "Uploading"})
@@ -6497,6 +6499,16 @@ class MCUWebBackendAPI:
                 self._append_upload_progress(**row, force_new=not bool(state.get("started")))
                 state["last_row"] = row
                 state["started"] = True
+            return True
+
+        # Verification is the image's own row status, not a line of its own.
+        note = {"verifying written data...": "verifying", "hash of data verified.": "verified"}.get(
+            _strip_terminal_escapes(line).lower())
+        if note:
+            if callable(phase_callback):
+                phase_callback("Verifying")
+            if state.get("last_row"):
+                self._append_upload_progress(**state["last_row"], note=note)
             return True
 
         return False

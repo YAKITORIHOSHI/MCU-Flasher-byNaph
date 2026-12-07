@@ -273,7 +273,8 @@ class UploadLog:
             return True  # The Upload Summary reports the result and its time.
         if clean in {"No dependencies", "Configuring upload protocol..."}:
             return True
-        if self.port and clean in {f"Using manually specified: {self.port}", f"Serial port {self.port}"}:
+        if self.port and clean in {f"Using manually specified: {self.port}", f"Serial port {self.port}",
+                                   f"Serial port {self.port}:"}:
             return True
         if re.fullmatch(r"Uploading .+\.(?:hex|bin|uf2|elf)", clean, re.I):
             self._phase_row("preparing", "  ◇ Firmware image ready; starting the programmer…")
@@ -330,8 +331,7 @@ class UploadLog:
         if re.fullmatch(r"Configuring flash size\.{3}|SHA digest in image updated\.?", clean, re.IGNORECASE):
             return True
         if re.fullmatch(r"Flash will be erased from 0x[0-9a-f]+ to 0x[0-9a-f]+\.{3}", clean, re.IGNORECASE):
-            self._show_chip()
-            self._phase_row("erasing", "  Erasing selected flash regions…")
+            self._show_chip()  # The image's own row covers its erase; a line per image repeated itself.
             return True
         legacy_progress = re.fullmatch(
             r"Writing at (0x[0-9a-f]+)\.{3}\s*\(\s*\d+(?:\.\d+)?\s*%\s*\)",
@@ -342,19 +342,14 @@ class UploadLog:
             # actual address before using the unchanged Windows progress helper.
             self.api._select_upload_stage_for_address(self._progress, legacy_progress.group(1))
         wrote = re.match(r"Wrote ([\d,]+) bytes\b", clean, re.IGNORECASE)
+        # The shared consumer marks the image's own row; the summary needs the result too.
+        self._verified = self._verified or clean.lower() == "hash of data verified."
         if self.api._consume_esptool_upload_progress(
                 self._progress, clean, before_progress=self._show_chip):
             self._phase = "writing"
             if wrote:
                 self._regions_written += 1
                 self._bytes_written += int(wrote.group(1).replace(",", ""))
-            return True
-        if re.fullmatch(r"Hash of data verified\.", clean, re.IGNORECASE):
-            # Mark the region's own row; one line per region repeated itself.
-            self._verified = True
-            row = self._progress.get("last_row") if self._progress else None
-            if row:
-                self.api._append_upload_progress(**row, note="verified")
             return True
         if re.fullmatch(r"Hard resetting via (?:RTS|DTR) pin\.{0,3}", clean, re.IGNORECASE):
             self._phase_row("resetting", f"  {clean}", "success")

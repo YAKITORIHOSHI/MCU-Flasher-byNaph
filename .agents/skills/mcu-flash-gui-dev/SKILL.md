@@ -696,9 +696,11 @@ uses that rate before the board default, off Qt.
 
 Upload log: the Upload Target box holds board, target, port, protocol and
 speed; nothing repeats them. "Connected to the bootloader", a `Chip
-Information` box, each region's row marked `| verified`, and a summary of
-Result, Written (regions, bytes), Restart and time. PlatformIO's `[SUCCESS]`
-banner and an unchanged `Changing baud rate` are not shown.
+Information` box, one row per image in flash order (its own `progress_key`),
+marked `| verified`, and a summary of Result, Written (regions, bytes), Restart
+and time. esptool's erase and verify lines fold into each image's row;
+PlatformIO's `[SUCCESS]` banner and an unchanged `Changing baud rate` are not
+shown. A silence notice needs 15 s without any output.
 
 Developer Access: deleting a ticket removes only its card (signature-checked
 renders, `_tickets_generation` bump against stale live refreshes); card

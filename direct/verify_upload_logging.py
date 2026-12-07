@@ -58,6 +58,43 @@ def avr_fixture():
     return api
 
 
+S3 = dict(platform="espressif32", board="esp32-s3-devkitc-1", framework="arduino", require_upload_port=True)
+
+
+def esp32_s3_output():
+    """esptool v5 through PlatformIO: each image is erased, written, then verified."""
+    size = lambda n: f"{n / 1024:.2f}kB" if n >= 1024 else f"{n}B"  # esptool's own byte labels
+    lines = ["Serial port /dev/ttyACM0:", "Connecting....", "Connected to ESP32-S3 on /dev/ttyACM0:",
+             "Chip type:          ESP32-S3 (QFN56) (revision v0.2)",
+             "Features:           Wi-Fi, BT 5 (LE), Dual Core + LP Core, 240MHz, Embedded PSRAM 8MB (AP_3v3)",
+             "Crystal frequency:  40MHz", "MAC:                84:fc:e6:58:a7:7c", "",
+             "Uploading stub flasher...", "Running stub flasher...", "Stub flasher running.",
+             "Changing baud rate to 921600...", "Changed.", "", "Configuring flash size..."]
+    for name, address, raw, packed in (("bootloader", 0x0, 20208, 13063), ("partitions", 0x8000, 3072, 144),
+                                       ("boot_app0", 0xE000, 8192, 47), ("firmware", 0x10000, 1048576, 650240)):
+        lines += ["", f"Writing '.pio/build/mcu_env/{name}.bin' at {address:#010x}...",
+                  f"Flash will be erased from {address:#010x} to {address + (raw + 0xFFF) // 0x1000 * 0x1000 - 1:#010x}...",
+                  f"Writing at {address + raw // 2:#010x} {'━' * 15}{' ' * 15}  50.0% {size(packed // 2)}/{size(packed)} [0s] ",
+                  f"Writing at {address + raw:#010x} {'━' * 30} 100.0% {size(packed)}/{size(packed)} [0s] ",
+                  f"Wrote {raw} bytes ({packed} compressed) at {address:#010x} in 0.4 seconds (383.9 kbit/s).",
+                  "Verifying written data...", "Hash of data verified."]
+    return lines + ["", "Staying in bootloader."]
+
+
+def visible_log(api):
+    """The console's lines: a keyed progress row is replaced where it first appeared."""
+    lines, rows = [], {}
+    for row in api.logs():
+        key = row.get("progress_key")
+        if key in rows:
+            lines[rows[key]] = row["text"]
+            continue
+        if key:
+            rows[key] = len(lines)
+        lines.append(row["text"])
+    return lines
+
+
 class UploadPresentationChecks(unittest.TestCase):
     def test_board_defaults_esp_overrides_and_nonserial_transports(self):
         for info, requested, expected in (
@@ -102,6 +139,35 @@ class UploadPresentationChecks(unittest.TestCase):
         self.assertTrue(any("100.0%" in row["text"] for row in bars))
         self.assertEqual(len({row["progress_key"] for row in bars}), 1)
         self.assertIn("Verifying", text)
+
+    def test_esp32_images_flash_in_order_with_erase_and_verify_in_their_rows(self):
+        api = Collector(S3, "ESP32-S3 Dev Module")
+        log = UploadLog(api, S3, api.current_board, "/dev/ttyACM0", "921600")
+        log.start()
+        for line in filter(None, esp32_s3_output()):  # The worker skips blank lines.
+            self.assertTrue(log.consume(line), line)
+        log.finish(True, 9.6)
+        shown = visible_log(api)
+        rows = [index for index, line in enumerate(shown) if "Flashing" in line]
+        # One finished row per image, adjacent and in flash order, below the Actual Board table.
+        self.assertEqual(rows, list(range(rows[0], rows[0] + 4)))
+        self.assertLess(max(i for i, line in enumerate(shown) if "MAC Address" in line), rows[0])
+        self.assertEqual([shown[i].split(" [ ")[0].strip() for i in rows],
+                         ["Flashing [1/4] Bootloader", "Flashing [2/4] Partitions",
+                          "Flashing [3/4] Boot App", "Flashing [4/4] Firmware"])
+        self.assertTrue(all("| 100.0% |" in shown[i] and shown[i].endswith(" | verified") for i in rows))
+        self.assertTrue(shown[rows[-1]].endswith("| 100.0% | 635KB/635KB | verified"))
+        self.assertIn("Upload successful!", shown[rows[-1] + 2])
+        # Verification showed in the image's own row before its result.
+        firmware = [row["text"] for row in api.logs() if "[4/4] Firmware" in row["text"]]
+        self.assertTrue(firmware[-2].endswith(" | verifying") and firmware[-1].endswith(" | verified"))
+        text = api.text()
+        for noisy in ("Serial port", "Erasing", "Flash will be erased", "Writing at", "Verifying written data",
+                      "Hash of data", "Staying in bootloader"):
+            self.assertNotIn(noisy, text)
+        summary = dict(api.boxes[-1][1])
+        self.assertEqual(summary["Result"], "Written and verified")
+        self.assertEqual(summary["Written"], "4 regions, 1,080,048 bytes")
 
     def test_programmer_reported_rate_updates_summary(self):
         api = Collector(UNO, "Arduino UNO")

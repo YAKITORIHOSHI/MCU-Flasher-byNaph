@@ -603,6 +603,25 @@ class BuildLogRoutingChecks(unittest.TestCase):
         self.assertEqual(lines, ["Processing mcu_env (platform: native)\n"])
         self.assertTrue(quiet)
 
+    def test_process_output_steady_lines_are_never_reported_as_silence(self):
+        class SteadyStdout:  # A line every 30 ms, well past the 0.25 s notice threshold.
+            def __init__(self):
+                self.calls = 0
+
+            def readline(self, size=-1):
+                self.calls += 1
+                time.sleep(0.03)
+                return f"Writing at 0x{self.calls:08x}\n" if self.calls <= 15 else ""
+
+        quiet = []
+        lines = list(ITER_PROCESS_OUTPUT(
+            SimpleNamespace(stdout=SteadyStdout(), poll=lambda: 0), lambda: False,
+            lambda: self.fail("Unexpected process termination"), quiet.append,
+            poll_interval=0.005, notice_after=0.25,
+        ))
+        self.assertEqual(len(lines), 15)
+        self.assertEqual(quiet, [])
+
     def test_process_output_stop_kills_silent_process_promptly(self):
         released = threading.Event()
         stop = threading.Event()
