@@ -229,11 +229,13 @@ tools the main app prepared. See [Lite's guide](LITE-MODE/README.md).
    or **Cloud**.
 2. Choose the board above the editor and tap **Compile**. The first ESP32 or
    ESP8266 build downloads its core.
-3. Connect the board through an OTG adapter or a USB data cable and tap
-   **Upload**. Upload compiles when needed, resets ESP boards into the
-   bootloader, writes and verifies the firmware, then shows the serial monitor.
+3. Connect the board through an OTG adapter or a USB data cable, or choose an
+   ESP board running ArduinoOTA under **Wi-Fi (OTA)**, and tap **Upload**.
+   Upload compiles when needed, writes the firmware and shows the compile and
+   upload log.
 4. **Sketch actions** add libraries (shared by every sketch), open the serial
-   monitor and clean the saved build. See the
+   monitor once a board is attached by USB or found on Wi-Fi, and clean the
+   saved build. See the
    [Android app's README](MCU_Flasher_APK/README.md) for details.
 
 ## Updates

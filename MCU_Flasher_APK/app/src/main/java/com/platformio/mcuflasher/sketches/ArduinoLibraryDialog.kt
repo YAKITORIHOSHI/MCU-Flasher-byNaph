@@ -55,10 +55,11 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ArduinoLibraryDialog(controller: FlashController, flash: FlashState, onDismiss: () -> Unit) {
-    val board = flash.board ?: return
+    // Without a board the catalog lists every library; libraries are shared by every board.
+    val architecture = flash.board?.architecture
     val catalog by controller.libraries.collectAsStateWithLifecycle()
     val working = flash.phase == FlashPhase.INSTALLING_LIBRARY
-    val canChange = flash.canStartOperation
+    val canChange = flash.canChangeLibraries
     var showInstalled by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     val focus = LocalFocusManager.current
@@ -71,7 +72,7 @@ internal fun ArduinoLibraryDialog(controller: FlashController, flash: FlashState
     }
     val installed = remember(catalog.installed) { catalog.installed.entries.sortedBy { it.value.name.lowercase() } }
     val scroll = rememberLazyListState()
-    LaunchedEffect(board.architecture) { controller.loadLibraries() }
+    LaunchedEffect(architecture) { controller.loadLibraries() }
     LaunchedEffect(query, matches, showInstalled) { scroll.requestScrollToItem(0) }
 
     GlassDialog(
@@ -120,7 +121,7 @@ internal fun ArduinoLibraryDialog(controller: FlashController, flash: FlashState
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Search libraries for ${board.architecture}") },
+                label = { Text(if (architecture == null) "Search libraries" else "Search libraries for $architecture") },
                 singleLine = true,
                 colors = glassFieldColors(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -133,7 +134,7 @@ internal fun ArduinoLibraryDialog(controller: FlashController, flash: FlashState
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (showInstalled) {
-                if (installed.isEmpty()) emptyRow("No libraries installed for ${board.architecture}.")
+                if (installed.isEmpty()) emptyRow("No libraries installed.")
                 items(installed, key = { it.key }) { (key, library) ->
                     val update = updates[key]
                     LibraryRow(

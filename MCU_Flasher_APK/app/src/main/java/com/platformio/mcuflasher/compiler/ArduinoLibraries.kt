@@ -56,6 +56,9 @@ internal fun searchArduinoLibraries(releases: List<LibraryRelease>, query: Strin
     return ranked.flatten()
 }
 
+/** The catalog before a board is chosen: every library, whatever architectures it names. */
+internal const val ANY_ARCHITECTURE = "*"
+
 internal class LibraryCatalog(val architecture: String, releases: List<LibraryRelease>) {
     private val byName = releases.groupBy(LibraryRelease::key).mapValues { (_, versions) ->
         versions.sortedByDescending { LibraryVersion.parse(it.version) }
@@ -307,7 +310,8 @@ internal class ArduinoLibraries(files: File, private val cache: File) {
 
     private fun release(item: JsonObject, architecture: String): LibraryRelease? {
         val architectures = item.getAsJsonArray("architectures")?.map { it.asString }.orEmpty()
-        if (architectures.isNotEmpty() && "*" !in architectures && architecture !in architectures) return null
+        if (architecture != ANY_ARCHITECTURE && architectures.isNotEmpty() && "*" !in architectures &&
+            architecture !in architectures) return null
         val name = item["name"]?.asString?.takeIf(String::isNotBlank) ?: return null
         val version = item["version"]?.asString ?: return null
         if (LibraryVersion.parse(version) == null) return null

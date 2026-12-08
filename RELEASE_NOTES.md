@@ -211,12 +211,15 @@ them, see the [README](README.md).
   devices, with aligned search and filter fields and evenly spaced count tiles.
 - **Android app.** Edits Arduino sketches and compiles them on the phone for
   ESP32 boards (ESP32, C2, C3, C5, C6, H2, P4, S2, S3), ESP8266 NodeMCU and
-  Arduino AVR boards, then uploads them over a USB OTG adapter or data cable.
-  ESP boards enter the bootloader through DTR/RTS, and the Upload panel keeps
-  the serial monitor beside each upload. Libraries are shared by every sketch;
+  Arduino AVR boards, then uploads them over a USB OTG adapter or data cable,
+  or over Wi-Fi to ESP boards running ArduinoOTA, found over mDNS or by IP
+  address. ESP boards enter the bootloader through DTR/RTS. The Upload panel
+  shows the compile and upload log and names a crash or boot loop after the
+  write; the Serial monitor reads and sends over USB or Wi-Fi (TCP port 5000).
+  Libraries are shared by every sketch and install without choosing a board;
   each sketch keeps its compiled firmware until it changes, and Clean removes
-  it. Cloud sketches are shared with the desktop app, and the AI assistant uses
-  NVIDIA NIM with your own key.
+  it. The screen stays on while the app works. Cloud sketches are shared with
+  the desktop app, and the AI assistant uses NVIDIA NIM with your own key.
 
 ## What the downloads contain
 
@@ -254,13 +257,13 @@ launcher permissions inside the ZIP.
 ## Known limitations
 
 - Windows on ARM is not supported.
-- The Android app runs on arm64 phones only and has no Wi-Fi (OTA) upload.
+- The Android app runs on arm64 phones only.
 - Claude, Codex and Antigravity, and Hermes on Windows, install where their
   makers' installers put them, outside the app folder.
 - USB upload on Linux Mint, Fedora and macOS has not yet been verified on
   physical hardware.
-- Wi-Fi (OTA) upload and Serial Monitor over Wi-Fi have been verified against
-  simulated boards, not yet physical ones. The board connects back to the
+- Wi-Fi (OTA) upload and Serial Monitor over Wi-Fi, on the desktop and Android,
+  have been verified against simulated boards, not yet physical ones. The board connects back to the
   computer, so the firewall must allow MCU Flasher's Python on private networks.
 - macOS builds are not notarized; the first open needs Control-click → Open.
 - Keyboard handoff on native Windows 11 has so far been verified only on hosted

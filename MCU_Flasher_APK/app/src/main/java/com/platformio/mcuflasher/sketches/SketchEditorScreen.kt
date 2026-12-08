@@ -83,6 +83,7 @@ internal fun SketchEditorScreen(
     var confirmExit by rememberSaveable { mutableStateOf(false) }
     var showBuild by rememberSaveable { mutableStateOf(false) }
     var showUpload by rememberSaveable { mutableStateOf(false) }
+    var showMonitor by rememberSaveable { mutableStateOf(false) }
     var showLibraries by rememberSaveable { mutableStateOf(false) }
     var showCloudSave by rememberSaveable { mutableStateOf(false) }
     var showBoards by rememberSaveable { mutableStateOf(false) }
@@ -145,10 +146,10 @@ internal fun SketchEditorScreen(
             }
         },
         openMonitor = {
-            if (!session.busy && controller.ui.value.canStartOperation) {
+            if (!session.busy && controller.ui.value.run { canStartOperation && attached }) {
                 editor.hideSoftInput()
                 controller.refreshDevices()
-                showUpload = true
+                showMonitor = true
             }
         },
         clean = {
@@ -189,12 +190,22 @@ internal fun SketchEditorScreen(
             controller = controller,
             notifications = notifications,
             enableNotifications = enableNotifications,
+            log = if (flash.buildDocument === document.identity) flash.buildOutput else "",
             upload = { controller.upload(document.buildSource()) },
-            showBuildLog = {
+            openMonitor = {
                 showUpload = false
-                showBuild = true
+                showMonitor = true
             },
             onDismiss = { if (!controller.ui.value.uploadRunning) showUpload = false },
+        )
+    }
+    if (showMonitor) {
+        SerialMonitorDialog(
+            state = flash,
+            controller = controller,
+            notifications = notifications,
+            enableNotifications = enableNotifications,
+            onDismiss = { showMonitor = false },
         )
     }
     if (showLibraries) ArduinoLibraryDialog(controller, flash, onDismiss = { showLibraries = false })
@@ -500,7 +511,7 @@ private fun SketchActionsMenu(
             }
             DropdownMenuItem(
                 text = { Text("Add library") },
-                enabled = enabled && (flash.canStartOperation || flash.phase == FlashPhase.INSTALLING_LIBRARY),
+                enabled = enabled && (flash.canChangeLibraries || flash.phase == FlashPhase.INSTALLING_LIBRARY),
                 leadingIcon = { Icon(painterResource(R.drawable.ic_sketch_add), contentDescription = null) },
                 onClick = {
                     expanded = false
@@ -517,7 +528,8 @@ private fun SketchActionsMenu(
             )
             DropdownMenuItem(
                 text = { Text("Serial monitor") },
-                enabled = enabled && flash.canStartOperation,
+                // Only a board attached by USB or found on the Wi-Fi network has output to show.
+                enabled = enabled && flash.canStartOperation && flash.attached,
                 leadingIcon = { Icon(painterResource(R.drawable.ic_glass_serial), contentDescription = null) },
                 onClick = {
                     expanded = false

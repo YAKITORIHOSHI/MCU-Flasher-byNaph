@@ -16,7 +16,8 @@ support for a combination only after its physical milestones pass.
   floating card grouped ESP32 / ESP8266 / Arduino AVR, `sketches/BoardPickerDialog.kt`),
   **Compile** and **Upload** (`sketches/SketchEditorScreen.kt`). `compiler/` builds with arm64
   toolchains packed into the APK (`tools/prepare_toolchain.py`). Upload (editor or dialog) closes the serial monitor, compiles when no
-  build matches, writes and verifies over USB, restarts the board and returns to the monitor. With the
+  build matches, writes and verifies over USB or sends the application over ArduinoOTA, restarts the board
+  and returns to the monitor. With the
   board connected and USB access granted, the editor's Upload starts at once.
 - **Bootstrap** (`Bootstrap.kt`) opens at every start, as on the desktop, in the desktop's layout:
   header with the timer chip, Setup activity with Technical details, footer progress row. It runs
@@ -33,25 +34,41 @@ support for a combination only after its physical milestones pass.
   keyed by a SHA-256 of the board, the app install (`lastUpdateTime`) and toolchain, the installed
   libraries and the compiled files. Compile and Upload reuse it across app restarts; the sketch menu's
   **Clean** deletes `.build` (the shared core archive cache stays).
-- The upload dialog (`sketches/SketchUploadDialog.kt`) always shows the serial monitor: it opens while
-  the dialog is open and the device is free (`FlashController.setMonitorOpen`), follows baud changes
-  live and has no close button. Controls scroll in at most the upper half; the monitor card fills the
-  rest, a one-line status and the baud menu over a log that follows the newest line (`BuildTranscript`).
-  `BootWatch` counts ROM boot banners: three within 30 s are a boot loop, named brownout, crash or
-  missing firmware from the log text. The sketch menu's **Serial monitor** opens the dialog without uploading.
+- The upload dialog (`sketches/SketchUploadDialog.kt`) shows the board, the USB and Wi-Fi device lists,
+  the restart status and this sketch's compile and upload log (`BuildTranscript` of `buildOutput`);
+  controls scroll in at most the upper half. Its **Serial monitor** button opens `SerialMonitorDialog`:
+  device lists, status, baud menu (USB only), the log and **Send** with a line ending (None/LF/CR/CRLF,
+  CRLF by default, pref `line_ending`). The board is read while either dialog is open and the device is
+  free (`FlashController.setMonitorOpen`), so the restart status needs no visible log. `BootWatch` counts
+  ROM boot banners: three within 30 s are a boot loop, named brownout, crash or missing firmware from the
+  log text; one panic or abort is `RestartStatus.CRASHED`. The sketch menu's **Serial monitor** works only
+  while a board is attached by USB or listed on Wi-Fi (`FlashState.attached`).
+- Wi-Fi (`OtaNetwork.kt`, ported from the desktop's `main/core/ota_network.py`): mDNS `_arduino._tcp`
+  discovery with a unicast-response question, typed IPv4 addresses, and espota uploads (UDP invitation to
+  3232 or 8266, MD5 or PBKDF2-SHA256 passwords, the board connects back over TCP for 1024-byte chunks).
+  Every socket is bound to the Wi-Fi `Network`. Only the application goes (ESP32 0x10000, ESP8266 0x0).
+  `OtaSketch` reads `ArduinoOTA.begin()` and the sketch's password; without `begin()` Upload asks first.
+  The Wi-Fi monitor reads the sketch's command server on TCP 5000, retrying every 3 s. Targeting SDK 37,
+  Android 17+ needs the runtime `ACCESS_LOCAL_NETWORK` grant: until then `FlashState.localNetwork` is
+  false, discovery is skipped and the Wi-Fi card offers the request, then the app's settings.
+- `MainActivity` keeps the screen on while Bootstrap prepares boards, `FlashState.working` (compile,
+  upload, library change) or the assistant runs.
 - Compiles run up to `FlashController.compileJobs()` files at once: one per CPU core while free
   memory allows (400 MB per compiler, 512 MB kept free). GCC has no GPU path. Object files keep
   Arduino's `<source>.o` names: ESP8266's linker script places `*.cpp.o` code in flash and keeps
   `umm_malloc.cpp.o` in IRAM. The Build Console's one button is Cancel while compiling, then Close.
 - The ESP32 partition table is encoded from the board's CSV as `gen_esp32part.py` does
   (`compiler/EspPartition.kt`): Arduino-ESP32 4.0.0's prebuilt `tools/partitions/default.bin` is an
-  older layout. The cached core archive is keyed by a hash of the core's compile commands.
+  older layout without the MD5 entry. The SDK sets `CONFIG_PARTITION_TABLE_MD5`, so the bootloader starts
+  the app but the app loads no partitions: `initArduino` asserts in `esp_ota_get_running_partition`
+  (`it != NULL`) about 0.3 s after boot, before `setup()`. The cached core archive is keyed by a hash of the core's compile commands.
 - Libraries (`sketches/ArduinoLibraryDialog.kt`, `compiler/ArduinoLibraries.kt`): Search and
   Installed tabs; rows offer Install, Update or an Installed badge; Installed has Delete, Update and
   Update all. Progress and messages sit at the footer's left (`GlassDialog(status = …)`) so nothing
   moves. One installed list serves every sketch and board (`arduino-libraries/installed.json`):
   `sources(architecture)` returns all of them, those whose `library.properties` names the board's
   architecture first. `remove` deletes the package. Any library change invalidates the compiled firmware.
+  The dialog needs no board: without one the catalog lists every architecture (`ANY_ARCHITECTURE`).
   Lists from before (`installed-<architecture>.json`) are not read.
 - Each open sketch has an **AI assistant** (`assistant/`, `sketches/AssistantDialog.kt`) on NVIDIA
   NIM's OpenAI-compatible API (`integrate.api.nvidia.com/v1`: streamed chat, live `/models` list,

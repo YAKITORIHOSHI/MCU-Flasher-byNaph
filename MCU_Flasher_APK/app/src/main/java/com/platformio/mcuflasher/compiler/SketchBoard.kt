@@ -104,5 +104,8 @@ internal enum class SketchBoard(
     val architecture = fqbn.substringAfter(':').substringBefore(':')
     val isAvr get() = architecture == "avr"
     val isEsp8266 get() = architecture == "esp8266"
+    /** ArduinoOTA over Wi-Fi: every ESP board with a Wi-Fi radio (ESP32-H2 has none). */
+    val supportsOta get() = esp != null && esp.chip != EspChip.ESP32H2
+    val otaPort get() = if (isEsp8266) 8266 else 3232
     val boardId = fqbn.substringAfterLast(':')
 }

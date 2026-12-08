@@ -1,7 +1,9 @@
 package com.platformio.mcuflasher
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BootWatchTest {
@@ -18,6 +20,14 @@ class BootWatchTest {
         // It stays a loop between boots, and ends once 30 s pass without one.
         assertEquals(RestartStatus.BROWNOUT, watch.read("", "tick\r\n", 20 * second))
         assertNull(watch.read("", "tick\r\n", 40 * second))
+    }
+
+    @Test
+    fun oneCrashIsSeenWithoutALoop() {
+        assertTrue(BootWatch.crashed("abort() was called at PC 0x42010107 on core 1\r\n\r\nBacktrace: 0x4037ece1:0x3fca7bb0"))
+        assertTrue(BootWatch.crashed("assert failed: esp_ota_get_running_partition esp_ota_ops.c:950 (it != NULL)\r\n\r\nBacktrace: 0x4037ece1"))
+        assertTrue(BootWatch.crashed("\r\n--------------- CUT HERE FOR EXCEPTION DECODER ---------------\r\n\r\nAbort called\r\n"))
+        assertFalse(BootWatch.crashed("IP: 192.168.1.50\r\nOTA ready\r\n"))
     }
 
     @Test

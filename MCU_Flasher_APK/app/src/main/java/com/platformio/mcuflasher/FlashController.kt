@@ -1,5 +1,6 @@
 package com.platformio.mcuflasher
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.Application
 import android.app.PendingIntent
@@ -10,7 +11,12 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.content.edit
@@ -24,6 +30,7 @@ import com.hoho.android.usbserial.driver.ProlificSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
+import com.platformio.mcuflasher.compiler.ANY_ARCHITECTURE
 import com.platformio.mcuflasher.compiler.ArduinoLibraries
 import com.platformio.mcuflasher.compiler.BoardPackage
 import com.platformio.mcuflasher.compiler.CompiledSketch
@@ -40,25 +47,31 @@ import com.platformio.mcuflasher.compiler.SketchSource
 import com.platformio.mcuflasher.compiler.Toolchain
 import java.io.File
 import java.io.IOException
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -76,7 +89,9 @@ internal enum class FlashPhase { RESTORING, READY, COMPILING, INSTALLING_LIBRARY
 internal enum class RestartStatus {
     NONE, READY, WAITING_FOR_OUTPUT, NO_OUTPUT, SERIAL_RECEIVED, DOWNLOAD_MODE, MONITOR_FAILED,
     /** The board keeps restarting ([BootWatch]): a brownout, a crashing sketch, no valid firmware or no cause shown. */
-    BROWNOUT, CRASHING, NO_FIRMWARE, BOOT_LOOP;
+    BROWNOUT, CRASHING, NO_FIRMWARE, BOOT_LOOP,
+    /** The sketch crashed once: a panic, abort or exception in the output. */
+    CRASHED;
 
     val looping get() = this == BROWNOUT || this == CRASHING || this == NO_FIRMWARE || this == BOOT_LOOP
 }
@@ -85,11 +100,29 @@ internal data class UsbBridge(val path: String, val id: Int, val vendor: Int, va
     val espUsb get() = vendor == 0x303a && product == 0x1001
 }
 
+/** A question a Wi-Fi upload waits on: the board's OTA password, or whether to send a sketch without ArduinoOTA. */
+internal data class OtaQuestion(val message: String, val password: Boolean)
+
+/** What Send adds after the typed text, as the desktop Serial Monitor offers. */
+internal enum class LineEnding(val label: String, val chars: String) {
+    NONE("None", ""), LF("LF", "\n"), CR("CR", "\r"), CRLF("CRLF", "\r\n")
+}
+
 internal data class FlashState(
     val usbHost: Boolean,
     val phase: FlashPhase = FlashPhase.RESTORING,
     val devices: List<UsbBridge> = emptyList(),
     val selected: UsbBridge? = null,
+    /** Boards announcing ArduinoOTA on the phone's Wi-Fi network, and the one chosen instead of a USB device. */
+    val wifiBoards: List<WifiBoard> = emptyList(),
+    val wifiSelected: WifiBoard? = null,
+    val wifiSearching: Boolean = false,
+    /** The Serial monitor's Wi-Fi link to the sketch's command server: connecting, connected or retrying. */
+    val wifiStatus: String = "",
+    val wifiLinked: Boolean = false,
+    val otaQuestion: OtaQuestion? = null,
+    /** Android 17 and later let the app reach Wi-Fi boards only once the user allows local network access. */
+    val localNetwork: Boolean = true,
     val accessGranted: Boolean = false,
     val permissionPending: Boolean = false,
     val board: SketchBoard? = null,
@@ -104,9 +137,12 @@ internal data class FlashState(
     val interrupted: Boolean = false,
     val verified: Boolean = false,
     val writtenBytes: Int = 0,
+    /** The bytes the running upload writes: every image over USB, the application over Wi-Fi. */
+    val uploadBytes: Int = 0,
     val restart: RestartStatus = RestartStatus.NONE,
     val serial: String = "",
     val monitorBaud: Int = 115200,
+    val lineEnding: LineEnding = LineEnding.CRLF,
     /** Upload was pressed: the monitor is closing or the sketch is compiling before the write. */
     val uploadQueued: Boolean = false,
 ) {
@@ -115,8 +151,17 @@ internal data class FlashState(
     val uploadRunning get() = uploadQueued || phase == FlashPhase.CONNECTING || phase == FlashPhase.FLASHING
     val usbReady get() = board != null && usbHost && selected != null && accessGranted && !permissionPending
     val canUseUsb get() = !busy && usbReady
+    val wifiReady get() = board?.supportsOta == true && wifiSelected != null
     /** Upload closes a running serial monitor itself, and compiles a missing or stale build first. */
-    val canUpload get() = usbReady && !uploadQueued && (phase == FlashPhase.READY || phase == FlashPhase.MONITORING)
+    val canUpload get() = (usbReady || wifiReady) && !uploadQueued && (phase == FlashPhase.READY || phase == FlashPhase.MONITORING)
+    /** A board is attached by USB or announced on the Wi-Fi network: the Serial monitor has something to read. */
+    val attached get() = devices.isNotEmpty() || wifiBoards.isNotEmpty()
+    /** Libraries are shared by every board, so they change without one. */
+    val canChangeLibraries get() = !busy && !permissionPending
+    /** Compiling, writing a board or changing libraries: the screen stays on. */
+    val working get() = uploadQueued || phase == FlashPhase.COMPILING || phase == FlashPhase.INSTALLING_LIBRARY ||
+        phase == FlashPhase.CONNECTING || phase == FlashPhase.FLASHING
+    val canSend get() = if (wifiSelected != null) wifiLinked else selected != null && phase == FlashPhase.MONITORING
 }
 
 internal data class LibraryBrowserState(
@@ -143,6 +188,8 @@ internal class FlashController(private val app: FlasherApplication) {
         val closed = AtomicBoolean()
         val outputDeadline = AtomicLong()
         val boots = BootWatch()
+        /** Lines Send queued for the monitor loop to write. */
+        val outgoing = ConcurrentLinkedQueue<ByteArray>()
         var started = false
     }
 
@@ -168,9 +215,12 @@ internal class FlashController(private val app: FlasherApplication) {
     private val prefs = app.getSharedPreferences("serial", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val worker = Dispatchers.IO.limitedParallelism(1)
+    private val sender = Dispatchers.IO.limitedParallelism(1)
     private val state = MutableStateFlow(FlashState(
         usbHost = usb != null && app.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST),
         monitorBaud = prefs.getInt("baud", CONNECT_BAUD).takeIf { it in MONITOR_BAUDS } ?: CONNECT_BAUD,
+        lineEnding = LineEnding.entries.firstOrNull { it.name == prefs.getString("line_ending", null) } ?: LineEnding.CRLF,
+        localNetwork = localNetworkAllowed(),
     ))
     val ui = state.asStateFlow()
     private val permissionAction = "${app.packageName}.USB_PERMISSION"
@@ -179,8 +229,13 @@ internal class FlashController(private val app: FlasherApplication) {
     private var work: Work? = null
     private var compileJob: Job? = null
     private var uploadJob: Job? = null
-    /** The upload dialog shows the serial monitor, so it reopens whenever the USB device is free. */
+    /** A dialog that reads the board is open, so the serial monitor reopens whenever the board is free. */
     @Volatile private var monitorWanted = false
+    private var wifiSearch: Job? = null
+    private var wifiSearchedAt = 0L
+    private var wifiMonitor: Job? = null
+    @Volatile private var wifiLink: Socket? = null
+    @Volatile private var otaAnswer: CompletableDeferred<String?>? = null
 
     init {
         FlashService.ensureChannel(app)
@@ -217,7 +272,14 @@ internal class FlashController(private val app: FlasherApplication) {
         }
     }
 
-    fun refreshDevices() = refreshDevices(null)
+    fun refreshDevices() {
+        state.update { it.copy(localNetwork = localNetworkAllowed()) }
+        refreshDevices(null)
+        findWifiBoards(fresh = false)
+    }
+
+    private fun localNetworkAllowed() = Build.VERSION.SDK_INT < 37 ||
+        ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
 
     private fun refreshDevices(detached: UsbDevice?) {
         val current = state.value
@@ -232,8 +294,8 @@ internal class FlashController(private val app: FlasherApplication) {
         val selection = current.selected
         val kept = selection != null && selection in devices
         if (selection != null && !kept) retirePermissionRequest()
-        // One attached board is chosen for the user; with several, the user picks one.
-        val chosen = if (kept) selection else devices.singleOrNull()
+        // One attached board is chosen for the user, unless a Wi-Fi board is; with several, the user picks one.
+        val chosen = if (kept) selection else devices.singleOrNull().takeIf { current.wifiSelected == null }
         state.update {
             it.copy(devices = devices, selected = chosen,
                 accessGranted = if (kept) it.accessGranted && authorized(selection) else chosen != null && authorized(chosen),
@@ -252,13 +314,16 @@ internal class FlashController(private val app: FlasherApplication) {
             libraryState.value = LibraryBrowserState()
         }
         retirePermissionRequest()
+        wifiSearch?.cancel()
         state.update { it.copy(
             board = board, compiled = null, buildDocument = null, devices = emptyList(),
             selected = null, accessGranted = false, permissionPending = false,
             message = "", failed = false, verified = false, writtenBytes = 0,
             restart = RestartStatus.NONE, serial = "",
+            wifiBoards = emptyList(), wifiSelected = null, wifiSearching = false,
         ) }
-        refreshDevices()
+        refreshDevices(null)
+        findWifiBoards()
     }
 
     fun select(bridge: UsbBridge) {
@@ -266,10 +331,90 @@ internal class FlashController(private val app: FlasherApplication) {
         if (bridge !in current.devices || bridge == current.selected || current.uploadRunning) return
         if (current.phase != FlashPhase.READY && current.phase != FlashPhase.MONITORING) return
         retirePermissionRequest()
-        state.update { it.copy(selected = bridge, accessGranted = authorized(bridge),
+        state.update { it.copy(selected = bridge, wifiSelected = null, accessGranted = authorized(bridge),
             permissionPending = false, message = "", failed = false) }
-        // A running monitor closes, then reopens on the chosen device.
-        work?.let(::closeMonitor) ?: openMonitor()
+        restartMonitor()
+    }
+
+    /** Chooses a board on the Wi-Fi network: uploads go over ArduinoOTA and the monitor reads its command server. */
+    fun selectWifi(target: WifiBoard) {
+        val current = state.value
+        if (target !in current.wifiBoards || target == current.wifiSelected || current.uploadRunning) return
+        if (current.phase != FlashPhase.READY && current.phase != FlashPhase.MONITORING) return
+        retirePermissionRequest()
+        state.update { it.copy(wifiSelected = target, selected = null, accessGranted = false,
+            permissionPending = false, message = "", failed = false) }
+        restartMonitor()
+    }
+
+    /** Adds a board by its IPv4 address, for networks where it cannot announce itself, and chooses it. */
+    fun addWifiBoard(address: String): Boolean {
+        val board = state.value.board?.takeIf { it.supportsOta } ?: return false
+        val ip = address.trim()
+        if (!IPV4.matches(ip)) {
+            state.update { it.copy(message = "Enter the board's IPv4 address, such as 192.168.1.50.", failed = true) }
+            return false
+        }
+        val target = state.value.wifiBoards.firstOrNull { it.address == ip } ?: WifiBoard(ip, otaPort = board.otaPort, typed = true)
+        state.update { it.copy(wifiBoards = (it.wifiBoards.filterNot { known -> known.address == ip } + target).sortedWith(BY_ADDRESS)) }
+        selectWifi(target)
+        return true
+    }
+
+    /** Looks for ArduinoOTA boards on the Wi-Fi network; without [fresh], a search from the last 10 s stands. */
+    fun findWifiBoards(fresh: Boolean = true) {
+        if (state.value.board?.supportsOta != true || !state.value.localNetwork || wifiSearch?.isActive == true) return
+        if (!fresh && SystemClock.elapsedRealtime() - wifiSearchedAt < 10_000) return
+        wifiSearch = scope.launch {
+            state.update { it.copy(wifiSearching = true) }
+            try {
+                val found = withContext(Dispatchers.IO) {
+                    try {
+                        OtaNetwork.discover(wifiNetwork())
+                    } catch (_: IOException) {
+                        emptyList()
+                    } catch (_: RuntimeException) {
+                        emptyList()
+                    }
+                }
+                wifiSearchedAt = SystemClock.elapsedRealtime()
+                state.update { current ->
+                    // Boards typed in, and the chosen one, stay listed when one search misses them.
+                    val kept = current.wifiBoards.filter { known ->
+                        (known.typed || known == current.wifiSelected) && found.none { it.address == known.address }
+                    }
+                    val boards = (found + kept).sortedWith(BY_ADDRESS)
+                    current.copy(wifiBoards = boards, wifiSelected = current.wifiSelected?.let { chosen ->
+                        boards.firstOrNull { it.address == chosen.address }
+                    })
+                }
+            } finally {
+                state.update { it.copy(wifiSearching = false) }
+            }
+        }
+    }
+
+    /** The phone's Wi-Fi network, so OTA traffic stays on it when mobile data carries the internet. */
+    private fun wifiNetwork(): Network? {
+        val connectivity = app.getSystemService(ConnectivityManager::class.java) ?: return null
+        @Suppress("DEPRECATION") // allNetworks also lists a Wi-Fi network without internet, which the default network skips.
+        val networks = connectivity.allNetworks
+        return networks.firstOrNull {
+            connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+    }
+
+    /** A running monitor closes, then reopens on the chosen device. */
+    private fun restartMonitor() {
+        val wifi = wifiMonitor
+        when {
+            wifi?.isActive == true -> scope.launch {
+                stopWifiMonitor()
+                openMonitor()
+            }
+            work != null -> work?.let(::closeMonitor)
+            else -> openMonitor()
+        }
     }
 
     fun requestAccess() {
@@ -299,7 +444,7 @@ internal class FlashController(private val app: FlasherApplication) {
     }
 
     fun loadLibraries() {
-        val architecture = state.value.board?.architecture ?: return
+        val architecture = state.value.board?.architecture ?: ANY_ARCHITECTURE
         if (catalog?.architecture == architecture || libraryLoad?.isActive == true) return
         libraryState.value = LibraryBrowserState(loading = true, message = "Loading the Arduino library index…")
         libraryLoad = scope.launch {
@@ -356,7 +501,7 @@ internal class FlashController(private val app: FlasherApplication) {
     ) {
         val current = state.value
         val loaded = catalog ?: return
-        if (!current.canStartOperation || loaded.architecture != current.board?.architecture) return
+        if (!current.canChangeLibraries || loaded.architecture != (current.board?.architecture ?: ANY_ARCHITECTURE)) return
         val before = libraryState.value.installed
         state.update { it.copy(phase = FlashPhase.INSTALLING_LIBRARY) }
         scope.launch {
@@ -537,7 +682,8 @@ internal class FlashController(private val app: FlasherApplication) {
     /** Uploads [source]: closes the serial monitor, compiles when no build matches, then writes the board. */
     fun upload(source: SketchSource) {
         if (!state.value.canUpload || uploadJob != null || compileJob != null) return
-        if (!FlashService.notificationsEnabled(app)) {
+        val wifi = state.value.wifiSelected?.takeIf { state.value.wifiReady }
+        if (wifi == null && !FlashService.notificationsEnabled(app)) {
             state.update { it.copy(message = "Enable flash activity notifications to start this USB session.", failed = true) }
             return
         }
@@ -545,8 +691,10 @@ internal class FlashController(private val app: FlasherApplication) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 work?.let(::closeMonitor)
+                stopWifiMonitor()
                 if (withTimeoutOrNull(5_000) { state.first { it.phase == FlashPhase.READY } } == null || !compile(source)) {
-                    state.update { it.copy(message = "The USB device is busy. Try again.", failed = true) }
+                    val busy = if (wifi != null) "The board is busy. Try again." else "The USB device is busy. Try again."
+                    state.update { it.copy(message = busy, failed = true) }
                     return@launch
                 }
                 compileJob?.join()
@@ -554,6 +702,7 @@ internal class FlashController(private val app: FlasherApplication) {
                 val build = current.compiled?.takeIf { it.matches(source.document, source.files, current.board) }
                 when {
                     build == null -> state.update { it.copy(message = it.buildMessage, failed = it.buildFailed) }
+                    wifi != null -> uploadOverWifi(wifi, build)
                     !current.canUseUsb -> state.update {
                         it.copy(message = "The USB device is unavailable. Connect it and upload again.", failed = true)
                     }
@@ -562,27 +711,233 @@ internal class FlashController(private val app: FlasherApplication) {
             } finally {
                 uploadJob = null
                 state.update { it.copy(uploadQueued = false) }
-                if (work == null) openMonitor()
+                // ArduinoOTA restarts the board about a second after its final OK.
+                if (work == null) openMonitor(if (wifi != null) MONITOR_RESTART_MS else 0)
             }
         }
         uploadJob = job
         job.start()
     }
 
-    /** The upload dialog shows the serial monitor: it runs while the dialog is open and the USB device is free. */
+    /**
+     * The Serial monitor and Upload dialogs read the board: the monitor runs while one is open and the board is free.
+     * Upload shows what the board does after the write, the Serial monitor its output.
+     */
     fun setMonitorOpen(open: Boolean) {
         monitorWanted = open
         if (open) {
             // A newly opened dialog starts without the last session's notices.
             state.update { if (it.busy || it.uploadQueued) it else it.copy(message = "", failed = false, restart = RestartStatus.NONE) }
             openMonitor()
+            findWifiBoards(fresh = false)
         } else {
             work?.takeIf { it.operation == Operation.MONITOR }?.let(::closeMonitor)
+            wifiMonitor?.cancel()
         }
     }
 
-    private fun openMonitor() {
-        if (monitorWanted && uploadJob == null && FlashService.notificationsEnabled(app)) startService(Operation.MONITOR)
+    private fun openMonitor(delayMs: Long = 0) {
+        if (!monitorWanted || uploadJob != null) return
+        val target = state.value.wifiSelected
+        when {
+            target != null -> if (state.value.wifiReady) startWifiMonitor(target, delayMs)
+            FlashService.notificationsEnabled(app) -> startService(Operation.MONITOR)
+        }
+    }
+
+    /** Sends [text] and the chosen line ending to the board, over USB or the Wi-Fi link. */
+    fun sendSerial(text: String) {
+        val current = state.value
+        if (!current.canSend) return
+        val bytes = (text + current.lineEnding.chars).toByteArray()
+        if (current.wifiSelected != null) {
+            val link = wifiLink ?: return
+            scope.launch(sender) {
+                try {
+                    link.getOutputStream().apply {
+                        write(bytes)
+                        flush()
+                    }
+                } catch (failure: IOException) {
+                    state.update { it.copy(wifiStatus = "Could not send: ${failure.message}") }
+                }
+            }
+        } else {
+            work?.outgoing?.add(bytes) ?: return
+        }
+        state.update { it.copy(serial = (it.serial + "> $text\n").takeLast(SERIAL_LIMIT)) }
+    }
+
+    fun setLineEnding(ending: LineEnding) {
+        prefs.edit { putString("line_ending", ending.name) }
+        state.update { it.copy(lineEnding = ending) }
+    }
+
+    /** The user's answer to [FlashState.otaQuestion]: the password, "" for yes, or null to cancel. */
+    fun answerOta(answer: String?) {
+        otaAnswer?.complete(answer)
+    }
+
+    private suspend fun ask(question: OtaQuestion): String? {
+        val answer = CompletableDeferred<String?>()
+        otaAnswer = answer
+        state.update { it.copy(otaQuestion = question) }
+        try {
+            return withTimeoutOrNull(PROMPT_MS) { answer.await() }
+        } finally {
+            otaAnswer = null
+            state.update { it.copy(otaQuestion = null) }
+        }
+    }
+
+    /** Sends [build]'s application to [target] over ArduinoOTA; the board keeps its firmware when this fails. */
+    private suspend fun uploadOverWifi(target: WifiBoard, build: CompiledSketch) {
+        val firmware = build.images.single { it.offset == if (build.board.isEsp8266) 0 else 0x10000 }.bytes
+        val sketch = OtaSketch.read(build.source.files.joinToString("\n") { it.second })
+        if (!sketch.ota) {
+            val note = "This sketch does not start ArduinoOTA (no ArduinoOTA.begin()). After this upload the board at " +
+                "${target.address} cannot take another Wi-Fi upload; you will need its USB cable."
+            if (ask(OtaQuestion("$note\n\nUpload anyway?", password = false)) == null) {
+                appendBuildLog("Wi-Fi upload cancelled. The board keeps the sketch it is running.")
+                state.update { it.copy(message = "Wi-Fi upload cancelled. The board keeps the sketch it is running.", failed = false) }
+                return
+            }
+        }
+        val startedAt = System.nanoTime()
+        appendBuildLog("Uploading ${build.source.fileName} to ${target.label} (${target.address}) over Wi-Fi.")
+        state.update { it.copy(
+            phase = FlashPhase.CONNECTING, message = "Contacting ${target.label} over Wi-Fi…", failed = false,
+            verified = false, writtenBytes = 0, uploadBytes = firmware.size, restart = RestartStatus.NONE,
+        ) }
+        // The sketch's own password first: the board usually runs an earlier version of it.
+        val passwords = ArrayDeque(listOfNotNull(sketch.password))
+        var typed = false
+        var lastProgress = startedAt - BUILD_OUTPUT_INTERVAL_NS
+        try {
+            val result = withContext(Dispatchers.IO) {
+                OtaNetwork.send(
+                    target.address, target.otaPort, firmware, wifiNetwork(),
+                    password = { retry ->
+                        passwords.removeFirstOrNull() ?: ask(OtaQuestion(
+                            when {
+                                !retry -> "${target.label} asks for its OTA password."
+                                typed -> "That password did not work. Enter ${target.label}'s OTA password."
+                                else -> "The password in this sketch did not work. Enter ${target.label}'s OTA password."
+                            },
+                            password = true,
+                        )).also { typed = true }
+                    },
+                    progress = { sent, total ->
+                        val now = System.nanoTime()
+                        if (sent == total || now - lastProgress >= BUILD_OUTPUT_INTERVAL_NS) {
+                            lastProgress = now
+                            state.update { it.copy(phase = FlashPhase.FLASHING, writtenBytes = sent, message = "Uploading over Wi-Fi…") }
+                        }
+                    },
+                    log = ::appendBuildLog,
+                )
+            }
+            appendBuildLog("$result Upload finished in ${elapsed(startedAt)}.")
+            state.update { it.copy(verified = result.startsWith("The board checked"), writtenBytes = firmware.size, message = result) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (declined: OtaCancelled) {
+            appendBuildLog(declined.message.orEmpty())
+            state.update { it.copy(message = declined.message.orEmpty(), failed = false) }
+        } catch (failure: Exception) {
+            val reason = failure.message ?: "The Wi-Fi upload failed."
+            appendBuildLog("Upload failed. $reason")
+            state.update { it.copy(message = reason, failed = true) }
+        } finally {
+            state.update { it.copy(phase = FlashPhase.READY) }
+        }
+    }
+
+    /** Reads the sketch's command server on port 5000, reconnecting every 3 s while the board is chosen. */
+    private fun startWifiMonitor(target: WifiBoard, delayMs: Long) {
+        if (wifiMonitor?.isActive == true || state.value.busy) return
+        wifiMonitor = scope.launch {
+            state.update { it.copy(phase = FlashPhase.MONITORING, wifiLinked = false,
+                wifiStatus = "Connecting to ${target.address}:${OtaNetwork.COMMAND_PORT}…") }
+            try {
+                delay(delayMs)
+                withContext(Dispatchers.IO) { readWifi(target) }
+            } finally {
+                wifiLink = null
+                state.update { it.copy(phase = if (it.phase == FlashPhase.MONITORING) FlashPhase.READY else it.phase,
+                    wifiLinked = false, wifiStatus = "") }
+            }
+        }
+    }
+
+    private suspend fun stopWifiMonitor() {
+        val job = wifiMonitor ?: return
+        job.cancel()
+        job.join()
+    }
+
+    private suspend fun readWifi(target: WifiBoard) {
+        val running = currentCoroutineContext()
+        val server = "${target.address}:${OtaNetwork.COMMAND_PORT}"
+        val receive = ByteArray(4096)
+        val pending = ByteBuffer.allocate(receive.size + 4)
+        val chars = CharBuffer.allocate(receive.size + 4)
+        val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
+        val chosen = { running.isActive && monitorWanted && state.value.wifiSelected?.address == target.address }
+        while (chosen()) {
+            val socket = try {
+                OtaNetwork.connectMonitor(target.address, wifiNetwork())
+            } catch (failure: IOException) {
+                state.update { it.copy(wifiLinked = false, wifiStatus = "No command server at $server yet (${failure.message}). " +
+                    "The sketch needs WiFiServer server(5000). Retrying every 3 s…") }
+                delay(WIFI_RETRY_MS)
+                continue
+            }
+            wifiLink = socket
+            state.update { it.copy(wifiLinked = true, wifiStatus = "Connected to $server over Wi-Fi.") }
+            var dropped: String? = null
+            val batch = StringBuilder()
+            var lastPublished = System.nanoTime()
+            try {
+                val input = socket.getInputStream()
+                while (chosen()) {
+                    val count = try {
+                        input.read(receive)
+                    } catch (_: SocketTimeoutException) {
+                        0
+                    }
+                    if (count < 0) {
+                        dropped = "The board closed the link."
+                        break
+                    }
+                    if (count > 0) {
+                        pending.put(receive, 0, count).flip()
+                        decoder.decode(pending, chars, false)
+                        pending.compact()
+                        chars.flip()
+                        batch.append(chars.filter { !it.isISOControl() || it in "\r\n\t" })
+                        chars.clear()
+                    }
+                    val now = System.nanoTime()
+                    if (batch.isNotEmpty() && (count == 0 || now - lastPublished >= 50_000_000L)) {
+                        val text = batch.toString()
+                        batch.clear()
+                        lastPublished = now
+                        state.update { it.copy(serial = (it.serial + text).takeLast(SERIAL_LIMIT)) }
+                    }
+                }
+            } catch (failure: IOException) {
+                dropped = "The link dropped (${failure.message})."
+            } finally {
+                wifiLink = null
+                socket.close()
+            }
+            if (batch.isNotEmpty()) state.update { it.copy(serial = (it.serial + batch).takeLast(SERIAL_LIMIT)) }
+            if (dropped != null && chosen()) {
+                state.update { it.copy(wifiLinked = false, wifiStatus = "$dropped Reconnecting to $server every 3 s…") }
+                delay(WIFI_RETRY_MS)
+            }
+        }
     }
 
     /** Ends a running monitor without reporting a failure; the session's end reopens it while the dialog wants it. */
@@ -626,8 +981,8 @@ internal class FlashController(private val app: FlasherApplication) {
         val transport = if (bridge.espUsb) bridge.label else "${bridge.label} at ${board.uploadBaud} baud"
         appendBuildLog("Uploading ${build.source.fileName} to ${board.title} over $transport.")
         state.update { it.copy(
-            phase = FlashPhase.CONNECTING, message = "Connecting to ${board.title}…",
-            failed = false, verified = false, writtenBytes = 0, serial = "", restart = RestartStatus.NONE,
+            phase = FlashPhase.CONNECTING, message = "Connecting to ${board.title}…", failed = false, verified = false,
+            writtenBytes = 0, uploadBytes = build.images.sumOf { image -> image.bytes.size }, serial = "", restart = RestartStatus.NONE,
         ) }
         return request
     }
@@ -794,6 +1149,7 @@ internal class FlashController(private val app: FlasherApplication) {
                 port.setParameters(wanted, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
                 baud = wanted
             }
+            request.outgoing.poll()?.let { port.write(it, 1_000) }
             val count = port.read(receive, 150)
             if (count > 0) {
                 pending.put(receive, 0, count).flip()
@@ -827,12 +1183,13 @@ internal class FlashController(private val app: FlasherApplication) {
                 loop != null -> loop
                 // The loop has stopped: no restart for 30 s.
                 it.restart.looping -> RestartStatus.SERIAL_RECEIVED
+                it.restart == RestartStatus.CRASHED || BootWatch.crashed(tail) -> RestartStatus.CRASHED
                 it.restart == RestartStatus.NONE || text.isBlank() -> it.restart
                 tail.contains("waiting for download", ignoreCase = true) ||
                     tail.contains("(DOWNLOAD_BOOT", ignoreCase = true) -> RestartStatus.DOWNLOAD_MODE
                 else -> RestartStatus.SERIAL_RECEIVED
             }
-            it.copy(serial = (it.serial + text).takeLast(24_576), restart = status)
+            it.copy(serial = (it.serial + text).takeLast(SERIAL_LIMIT), restart = status)
         }
         return tail
     }
@@ -893,6 +1250,14 @@ internal class FlashController(private val app: FlasherApplication) {
         private const val OUTPUT_WAIT_NS = 8_000_000_000L
         private const val BUILD_OUTPUT_LIMIT = 128 * 1024
         private const val BUILD_OUTPUT_INTERVAL_NS = 100_000_000L
+        private const val SERIAL_LIMIT = 24_576
+        private const val PROMPT_MS = 300_000L
+        private const val WIFI_RETRY_MS = 3_000L
+        private const val MONITOR_RESTART_MS = 2_000L
+        private val IPV4 = Regex("""((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)""")
+        private val BY_ADDRESS = compareBy<WifiBoard> { board ->
+            board.address.split('.').fold(0L) { value, part -> value * 256 + (part.toLongOrNull() ?: 0) }
+        }
         // The desktop's MONITOR_BAUD_RATES: the Arduino IDE's rates plus 1500000. Never add one here alone.
         val MONITOR_BAUDS = listOf(
             300, 600, 750, 1200, 2400, 4800, 9600, 19200, 31250, 38400, 57600, 74880,

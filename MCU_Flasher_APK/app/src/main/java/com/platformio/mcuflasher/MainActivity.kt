@@ -15,10 +15,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.platformio.mcuflasher.sketches.SketchViewModel
@@ -45,6 +47,15 @@ class MainActivity : ComponentActivity() {
             MCUFlasherTheme {
                 GlassScene(Modifier.fillMaxSize()) {
                     val setup by bootstrap.ui.collectAsStateWithLifecycle()
+                    val flash by viewModel.controller.ui.collectAsStateWithLifecycle()
+                    // Preparing boards, compiling, uploading and other work in progress keep the screen on.
+                    val working = (!setup.done && setup.choice == SetupChoice.NONE) || flash.working ||
+                        sketchViewModel.assistantBusy || sketchViewModel.session?.busy == true
+                    val view = LocalView.current
+                    DisposableEffect(view, working) {
+                        view.keepScreenOn = working
+                        onDispose { view.keepScreenOn = false }
+                    }
                     if (!setup.done) {
                         BootstrapScreen(bootstrap) { bootstrap.install(this@MainActivity) }
                         return@GlassScene

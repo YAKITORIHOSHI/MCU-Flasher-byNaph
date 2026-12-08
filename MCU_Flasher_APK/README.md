@@ -1,6 +1,6 @@
 # MCU Flasher for Android
 
-MCU Flasher for Android edits Arduino C++ sketches, compiles them on the phone, uploads them over USB, and shows serial output.
+MCU Flasher for Android edits Arduino C++ sketches, compiles them on the phone, uploads them over USB or Wi-Fi (ArduinoOTA), and shows serial output.
 
 ## Sketch workspace
 
@@ -23,17 +23,20 @@ When the release carries a different APK, Bootstrap downloads it, verifies its S
 ## Compile and upload
 
 1. Open a sketch and choose the board above the editor.
-2. For third-party Arduino libraries, choose **Sketch actions → Add library**. Search the Arduino Library Manager index and install a library. Installation includes its required dependencies. Installed libraries serve every sketch and board (those written for the board's architecture first) and work offline. Add the library's `#include` to your sketch and compile.
+2. For third-party Arduino libraries, choose **Sketch actions → Add library**, with or without a board chosen. Search the Arduino Library Manager index and install a library. Installation includes its required dependencies. Installed libraries serve every sketch and board (those written for the board's architecture first) and work offline. Add the library's `#include` to your sketch and compile.
 3. Tap **Compile**. Builds work offline once Bootstrap has prepared the board packages. The Build Console shows compiler diagnostics, selected libraries, flash usage, and elapsed time. Each sketch keeps its firmware for each board in `.build/`, so Compile and Upload reuse it, across restarts, until the sketch, the board or the installed libraries change. **Sketch actions → Clean** deletes it.
 4. Connect the board through an OTG adapter or a USB data cable and tap **Upload**. The app lists CP210x, CH34x, CH343/CH9102, FTDI, PL2303 and native USB serial ports and selects a lone device for you. Grant USB access and allow upload notifications the first time. Upload compiles first when no saved build matches, closes the serial monitor for the write, and opens it again afterwards.
    - **ESP32** and **ESP8266** boards reset into the bootloader through DTR/RTS, as esptool does, and restart after the verified write. A board without that auto-reset circuit needs **BOOT** held while **EN** is pressed. ESP32 boards upload at 460800 baud (native USB at 115200), ESP8266 at 115200.
    - **Arduino Uno**, **UNO Mini**, and **Nano with the new bootloader** use 115200 baud with the Arduino bootloader.
    - **Nano with the old bootloader**, **Duemilanove (ATmega328P)**, and **Pro / Pro Mini (ATmega328P, 5 V at 16 MHz or 3.3 V at 8 MHz)** use 57600 baud. For Pro / Pro Mini, use a USB-serial adapter matching the board's voltage with DTR connected for reset.
-5. The Upload panel always shows the serial monitor; **Sketch actions → Serial monitor** opens it without uploading. Match the monitor baud to the sketch's `Serial.begin()`.
+   - **Wi-Fi (OTA):** ESP32 and ESP8266 boards running ArduinoOTA on the phone's Wi-Fi network appear under **Wi-Fi (OTA)**; **Search** asks again, and an IP address can be typed in when the network hides them. Upload sends the application with the sketch's OTA password, or asks for it, and warns first when the sketch does not start ArduinoOTA. Android 17 and later ask once for local network access.
+5. The Upload panel shows the compile and upload log and how the board restarts. Its **Serial monitor** button, or **Sketch actions → Serial monitor**, opens the monitor once a board is attached by USB or found on Wi-Fi. Match the monitor baud to the sketch's `Serial.begin()`. **Send** writes a line with the chosen ending (CRLF by default). Over Wi-Fi the monitor reads the sketch's command server on TCP port 5000.
+
+The screen stays on while the app prepares boards, compiles, uploads or changes libraries.
 
 The APK declares USB host support as required. Android also checks for that feature at runtime, and the app lists a board only when the phone enumerates it in host mode. A cable that only charges the device cannot carry this session.
 
-If the ESP32 log shows download mode, release BOOT before pressing EN again. If the board keeps restarting, the monitor names what the log shows: a brownout (power the board from a powered hub or its own supply), a crashing sketch, or no valid firmware. If you see no output, check the monitor baud and reset the board. After an interrupted upload, reconnect the board, grant USB access again, and upload again.
+If the ESP32 log shows download mode, release BOOT before pressing EN again. If the sketch crashes or the board keeps restarting, the app names what the log shows: a brownout (power the board from a powered hub or its own supply), a crashing sketch, or no valid firmware. If you see no output, check the monitor baud and reset the board. After an interrupted upload, reconnect the board, grant USB access again, and upload again.
 
 ## Build and maintain
 

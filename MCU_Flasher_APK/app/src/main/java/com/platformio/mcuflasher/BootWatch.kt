@@ -25,11 +25,18 @@ internal class BootWatch {
         return if (looping) cause else null
     }
 
-    private companion object {
-        const val WINDOW_NS = 30_000_000_000L
+    companion object {
+        private const val WINDOW_NS = 30_000_000_000L
         // The ROM's reset line: ESP32 family "rst:0x1 (POWERON)…", ESP8266 "rst cause:2, boot mode:(3,6)".
-        val BANNER = Regex("""rst:0x|rst cause:""")
-        val CRASH = Regex("""Guru Meditation|panic'ed|abort\(\) was called|Backtrace:|Exception \(\d+\)""", RegexOption.IGNORE_CASE)
-        val NO_FIRMWARE = Regex("""invalid header|No bootable app|Checksum failed|flash read err""", RegexOption.IGNORE_CASE)
+        private val BANNER = Regex("""rst:0x|rst cause:""")
+        // ESP8266 prints its CUT HERE line for every exception, panic, abort and watchdog reset.
+        private val CRASH = Regex(
+            """Guru Meditation|panic'ed|abort\(\) was called|Backtrace:|Exception \(\d+\)|CUT HERE FOR EXCEPTION DECODER""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val NO_FIRMWARE = Regex("""invalid header|No bootable app|Checksum failed|flash read err""", RegexOption.IGNORE_CASE)
+
+        /** The output shows a panic, an abort or an exception, even one the board survived. */
+        fun crashed(text: String) = CRASH.containsMatchIn(text)
     }
 }
