@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import java.util.concurrent.atomic.AtomicInteger
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.UUID
 
 /** A sketch's compiled files by name and text, its primary .ino first; [folder] keeps its saved builds. */
@@ -79,7 +80,11 @@ internal class SketchCompiler(
                 board.isEsp8266 -> "$toolVersion-esp8266-${Esp32Platform.ESP8266_VERSION}"
                 else -> "$toolVersion-esp32-${Esp32Platform.VERSION}"
             }
-            val archive = File(cache, "core-v4-${board.buildBoard}-${board.variant}-${board.cpuHz}-$coreVersion.a")
+            // Keyed by the core's own compile commands, so an app update that changes a flag never links an older archive.
+            val coreCommands = listOf("c", "cpp", "S").map { recipe.compile(File(core, "unit.$it"), File("unit.o"), listOf(core, variant), true) }
+            val coreKey = MessageDigest.getInstance("SHA-256").digest((coreVersion + coreCommands).toByteArray())
+                .take(12).joinToString("") { "%02x".format(it) }
+            val archive = File(cache, "core-${board.name}-$coreKey.a")
             if (!archive.isFile || archive.length() == 0L) {
                 val units = unitsIn(core)
                 if (units.isEmpty()) throw IOException("The Arduino core has no source files.")
@@ -97,6 +102,8 @@ internal class SketchCompiler(
                     directory, "Archiving the Arduino core", log,
                 )
                 if (!stagedCore.isFile || !stagedCore.renameTo(archive)) throw IOException("Could not cache the Arduino core.")
+                cache.listFiles { old -> old.name.endsWith(".a") && old != archive &&
+                    (old.name.startsWith("core-v") || old.name.startsWith("core-${board.name}-")) }?.forEach(File::delete)
             } else {
                 log("Reusing the cached Arduino core.")
             }
@@ -194,11 +201,10 @@ internal class SketchCompiler(
             ElfFile(file.readBytes()), profile.flashMode, profile.imageSizeFrequency, hashAt, profile.chip,
         )
         val partitionDir = File(platform, "tools/partitions")
-        val partition = File(partitionDir, "${profile.partitions}.bin")
         return listOf(
             BoardImage(profile.bootAddress, image(File(sdk, "bin/bootloader_${profile.bootMode}_${profile.bootFrequency}.elf"))),
-            BoardImage(0x8000, if (partition.isFile) partition.readBytes()
-                else EspPartition.encode(File(partitionDir, "${profile.partitions}.csv"), profile.flashBytes)),
+            // Like the Arduino IDE, from the CSV: the core's prebuilt default.bin is an older layout.
+            BoardImage(0x8000, EspPartition.encode(File(partitionDir, "${profile.partitions}.csv"), profile.flashBytes)),
             BoardImage(0xe000, File(partitionDir, "boot_app0.bin").readBytes()),
             BoardImage(0x10000, image(elf, 0xb0)),
         )

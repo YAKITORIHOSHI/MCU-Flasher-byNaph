@@ -1,6 +1,7 @@
 package com.platformio.mcuflasher.compiler
 
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -113,6 +114,22 @@ internal object Archives {
                         output.write(buffer, 0, count)
                     }
                 }
+            }
+        }
+    }
+
+    /** Reports the share of [size] bytes read through the stream, once per whole percent; quiet without a size. */
+    fun counting(input: InputStream, size: Long, progress: (Float) -> Unit): InputStream = object : FilterInputStream(input) {
+        private var consumed = 0L
+        private var shown = -1L
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { count ->
+            if (count <= 0 || size <= 0) return@also
+            consumed += count
+            val percent = consumed * 100 / size
+            if (percent != shown) {
+                shown = percent
+                progress((consumed.toFloat() / size).coerceAtMost(1f))
             }
         }
     }

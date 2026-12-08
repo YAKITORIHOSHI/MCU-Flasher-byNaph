@@ -25,6 +25,7 @@ import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
 import com.platformio.mcuflasher.compiler.ArduinoLibraries
+import com.platformio.mcuflasher.compiler.BoardPackage
 import com.platformio.mcuflasher.compiler.CompiledSketch
 import com.platformio.mcuflasher.compiler.Esp32Platform
 import com.platformio.mcuflasher.compiler.EspPlatform
@@ -72,7 +73,13 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
 
 internal enum class FlashPhase { RESTORING, READY, COMPILING, INSTALLING_LIBRARY, CONNECTING, FLASHING, MONITORING }
 
-internal enum class RestartStatus { NONE, READY, WAITING_FOR_OUTPUT, NO_OUTPUT, SERIAL_RECEIVED, DOWNLOAD_MODE, MONITOR_FAILED }
+internal enum class RestartStatus {
+    NONE, READY, WAITING_FOR_OUTPUT, NO_OUTPUT, SERIAL_RECEIVED, DOWNLOAD_MODE, MONITOR_FAILED,
+    /** The board keeps restarting ([BootWatch]): a brownout, a crashing sketch, no valid firmware or no cause shown. */
+    BROWNOUT, CRASHING, NO_FIRMWARE, BOOT_LOOP;
+
+    val looping get() = this == BROWNOUT || this == CRASHING || this == NO_FIRMWARE || this == BOOT_LOOP
+}
 
 internal data class UsbBridge(val path: String, val id: Int, val vendor: Int, val product: Int, val label: String) {
     val espUsb get() = vendor == 0x303a && product == 0x1001
@@ -135,6 +142,7 @@ internal class FlashController(private val app: FlasherApplication) {
         /** The app closed the serial monitor: its end is no failure. */
         val closed = AtomicBoolean()
         val outputDeadline = AtomicLong()
+        val boots = BootWatch()
         var started = false
     }
 
@@ -376,6 +384,17 @@ internal class FlashController(private val app: FlasherApplication) {
             }
         }
     }
+
+    /** The compilers, then every board package, as Bootstrap prepares them before the first compile. */
+    fun boardPackages(): List<BoardPackage> = listOf(
+        // shortcut: 506 MB is what tools/prepare_toolchain.py's archive unpacks to; remeasure when the toolchain changes.
+        BoardPackage("Arduino compilers", 0, 506_267_941L, toolchain::installed) { report ->
+            val operation = currentCoroutineContext()
+            toolchain.ensureInstalled(checkCancelled = operation::ensureActive) { share ->
+                report("Unpacking the Arduino compilers… ${(share * 100).toInt()}%", share)
+            }
+        },
+    ) + esp32.packages()
 
     fun compile(source: SketchSource): Boolean {
         val current = state.value
@@ -802,8 +821,12 @@ internal class FlashController(private val app: FlasherApplication) {
     private fun recordSerial(request: Work, text: String, priorTail: String): String {
         val tail = (priorTail + text).takeLast(512)
         if (text.isNotBlank()) request.outputDeadline.set(0)
+        val loop = request.boots.read(priorTail, text, System.nanoTime())
         state.update {
             val status = when {
+                loop != null -> loop
+                // The loop has stopped: no restart for 30 s.
+                it.restart.looping -> RestartStatus.SERIAL_RECEIVED
                 it.restart == RestartStatus.NONE || text.isBlank() -> it.restart
                 tail.contains("waiting for download", ignoreCase = true) ||
                     tail.contains("(DOWNLOAD_BOOT", ignoreCase = true) -> RestartStatus.DOWNLOAD_MODE

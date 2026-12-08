@@ -1,0 +1,34 @@
+package com.platformio.mcuflasher
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class AppUpdaterTest {
+    private val hex = "ab".repeat(32)
+
+    private fun release(apk: String) = """{"tag_name":"latest","assets":[
+        {"name":"MCU_Flasher.zip","size":1,"digest":"sha256:${"cd".repeat(32)}",
+         "browser_download_url":"https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/download/latest/MCU_Flasher.zip"},
+        $apk]}"""
+
+    @Test
+    fun theApkAssetIsReadWithItsDigestAndSize() {
+        val url = "https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/download/latest/MCU_Flasher.apk"
+        val remote = AppUpdater.parse(release("""{"name":"MCU_Flasher.apk","size":430021362,"digest":"sha256:$hex","browser_download_url":"$url"}"""))
+        assertEquals(url, remote?.url)
+        assertEquals(hex, remote?.sha256)
+        assertEquals(430_021_362L, remote?.size)
+    }
+
+    @Test
+    fun anApkWithoutAVerifiableDigestIsNotOffered() {
+        val url = "https://github.com/x/y/releases/download/latest/MCU_Flasher.apk"
+        assertNull(AppUpdater.parse(release("""{"name":"MCU_Flasher.apk","size":1,"digest":null,"browser_download_url":"$url"}""")))
+        assertNull(AppUpdater.parse(release("""{"name":"MCU_Flasher.apk","size":1,"digest":"md5:$hex","browser_download_url":"$url"}""")))
+        assertNull(AppUpdater.parse(release("""{"name":"MCU_Flasher.apk","size":1,"digest":"sha256:$hex","browser_download_url":"http://x/MCU_Flasher.apk"}""")))
+        assertNull(AppUpdater.parse(release("""{"name":"Other.apk","size":1,"digest":"sha256:$hex","browser_download_url":"$url"}""")))
+        assertNull(AppUpdater.parse("""{"message":"Not Found"}"""))
+        assertNull(AppUpdater.parse("<html>"))
+    }
+}

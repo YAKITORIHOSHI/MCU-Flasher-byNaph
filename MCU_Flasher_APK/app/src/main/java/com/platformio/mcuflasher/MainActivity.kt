@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.edit
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.platformio.mcuflasher.sketches.SketchViewModel
 import com.platformio.mcuflasher.sketches.SketchWorkspace
 import com.platformio.mcuflasher.ui.GlassScene
@@ -28,6 +29,7 @@ import com.platformio.mcuflasher.ui.theme.MCUFlasherTheme
 class MainActivity : ComponentActivity() {
     private val viewModel by viewModels<FlashViewModel>()
     private val sketchViewModel by viewModels<SketchViewModel>()
+    private val bootstrap by viewModels<BootstrapViewModel>()
     private var notifications by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,6 +44,11 @@ class MainActivity : ComponentActivity() {
             }
             MCUFlasherTheme {
                 GlassScene(Modifier.fillMaxSize()) {
+                    val setup by bootstrap.ui.collectAsStateWithLifecycle()
+                    if (!setup.done) {
+                        BootstrapScreen(bootstrap) { bootstrap.install(this@MainActivity) }
+                        return@GlassScene
+                    }
                     SketchWorkspace(sketchViewModel, viewModel.controller, notifications) {
                         val prefs = getPreferences(MODE_PRIVATE)
                         if (Build.VERSION.SDK_INT >= 33 &&

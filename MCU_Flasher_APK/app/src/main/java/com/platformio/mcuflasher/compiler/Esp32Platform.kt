@@ -3,22 +3,38 @@ package com.platformio.mcuflasher.compiler
 import android.content.Context
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal data class EspPlatform(val core: File, val sdk: File?)
+
+/** A board package that Bootstrap installs ahead of the first compile. */
+internal class BoardPackage(
+    val title: String,
+    val downloadBytes: Long,
+    /** The space the unpacked package takes. */
+    val diskBytes: Long,
+    val installed: () -> Boolean,
+    /** Installs the package, reporting a status line and this package's progress from 0 to 1. */
+    val install: suspend (report: (String, Float) -> Unit) -> Unit,
+)
 
 /** Pinned releases install the Arduino core and each chip's SDK independently. */
 internal class Esp32Platform(private val context: Context) {
     private val esp32Root = File(context.filesDir, "arduino-esp32/$VERSION")
     private val esp8266Root = File(context.filesDir, "arduino-esp8266/$ESP8266_VERSION")
     private val downloads = File(context.cacheDir, "downloads")
+    private val installing = Mutex()
 
     suspend fun prepare(board: SketchBoard, status: (String) -> Unit): EspPlatform {
+        val report = { text: String, _: Float -> status(text) }
         if (board.isEsp8266) {
             val core = File(esp8266Root, "core")
-            install(core, ESP8266_CORE, "Arduino ESP8266 $ESP8266_VERSION", "esp8266-$ESP8266_VERSION/", status)
+            install(core, ESP8266_CORE, "Arduino ESP8266 $ESP8266_VERSION", "esp8266-$ESP8266_VERSION/", report)
             return EspPlatform(core, null)
         }
         val profile = checkNotNull(board.esp)
@@ -28,9 +44,9 @@ internal class Esp32Platform(private val context: Context) {
         if (profile.chip == EspChip.ESP32C2) {
             installC2(sdk, status)
         } else {
-            install(sdk, sdkArchives.getValue(chip), "${board.title} SDK", "$chip-libs/", status)
+            install(sdk, sdkArchives.getValue(chip), "${board.title} SDK", "$chip-libs/", report)
         }
-        install(core, ESP32_CORE, "Arduino-ESP32 $VERSION", "esp32-core-$VERSION/", status, ::keepEsp32Core)
+        install(core, ESP32_CORE, "Arduino-ESP32 $VERSION", "esp32-core-$VERSION/", report, ::keepEsp32Core)
         if (!File(core, "variants/${board.variant}/pins_arduino.h").isFile ||
             !File(sdk, "flags/ld_libs").isFile ||
             !File(sdk, "bin/bootloader_${profile.bootMode}_${profile.bootFrequency}.elf").isFile) {
@@ -39,14 +55,34 @@ internal class Esp32Platform(private val context: Context) {
         return EspPlatform(core, sdk)
     }
 
+    /** Every package Bootstrap prepares: the Arduino-ESP32 core, each chip's SDK, then the ESP8266 core. */
+    fun packages(): List<BoardPackage> {
+        val core = File(esp32Root, "core-all")
+        val esp8266 = File(esp8266Root, "core")
+        val sdks = sdkArchives.map { (chip, remote) ->
+            val title = chip.uppercase(Locale.ROOT).replaceFirst("ESP32", "ESP32-").removeSuffix("-") + " SDK"
+            val sdk = File(esp32Root, "$chip-libs")
+            BoardPackage(title, remote.size, unpackedBytes.getValue(chip), { isInstalled(sdk) }) {
+                install(sdk, remote, title, "$chip-libs/", it)
+            }
+        }
+        val esp32Core = BoardPackage("Arduino-ESP32 $VERSION core", ESP32_CORE.size, unpackedBytes.getValue("esp32-core"),
+            { isInstalled(core) }) { install(core, ESP32_CORE, "Arduino-ESP32 $VERSION", "esp32-core-$VERSION/", it, ::keepEsp32Core) }
+        val esp8266Core = BoardPackage("Arduino ESP8266 $ESP8266_VERSION core", ESP8266_CORE.size, unpackedBytes.getValue("esp8266"),
+            { isInstalled(esp8266) }) { install(esp8266, ESP8266_CORE, "Arduino ESP8266 $ESP8266_VERSION", "esp8266-$ESP8266_VERSION/", it) }
+        return listOf(esp32Core) + sdks + esp8266Core
+    }
+
+    // Existing ESP32 installations already contain the classic chip's SDK at this path.
+    private fun isInstalled(destination: File) = File(destination, ".installed").isFile ||
+        destination.name == "esp32-libs" && File(destination, "flags/ld_libs").isFile && File(esp32Root, ".installed").isFile
+
+    // Bootstrap and a compile may prepare the same package at once: one install runs at a time.
     private suspend fun install(
-        destination: File, remote: Remote, name: String, strip: String, status: (String) -> Unit,
+        destination: File, remote: Remote, name: String, strip: String, report: (String, Float) -> Unit,
         keep: (String) -> Boolean = { true },
-    ) {
-        // Existing ESP32 installations already contain the classic chip's SDK at this path.
-        if (File(destination, ".installed").isFile ||
-            destination.name == "esp32-libs" && File(destination, "flags/ld_libs").isFile &&
-            File(esp32Root, ".installed").isFile) return
+    ) = installing.withLock {
+        if (isInstalled(destination)) return@withLock
         val archive = File(downloads, remote.url.substringAfterLast('/'))
         var lastMiB = -1L
         try {
@@ -54,13 +90,15 @@ internal class Esp32Platform(private val context: Context) {
                 val mib = bytes shr 20
                 if (mib != lastMiB) {
                     lastMiB = mib
-                    status("Downloading $name… $mib of ${total shr 20} MiB")
+                    report("Downloading $name… $mib of ${total shr 20} MiB", DOWNLOAD_SHARE * bytes / total.coerceAtLeast(1))
                 }
             }
-            status("Unpacking $name…")
             val operation = currentCoroutineContext()
             unpack(destination) { stage ->
-                archive.inputStream().use {
+                // Progress follows the compressed bytes the unzip has consumed.
+                Archives.counting(archive.inputStream(), archive.length()) { share ->
+                    report("Unpacking $name… ${(share * 100).toInt()}%", DOWNLOAD_SHARE + (1 - DOWNLOAD_SHARE) * share)
+                }.use {
                     Archives.unzip(it, stage, strip, keep, checkCancelled = operation::ensureActive)
                 }
                 val anchor = if (destination.name.endsWith("-libs")) "flags/ld_libs" else "platform.txt"
@@ -71,8 +109,8 @@ internal class Esp32Platform(private val context: Context) {
         }
     }
 
-    private suspend fun installC2(destination: File, status: (String) -> Unit) {
-        if (File(destination, ".installed").isFile) return
+    private suspend fun installC2(destination: File, status: (String) -> Unit) = installing.withLock {
+        if (File(destination, ".installed").isFile) return@withLock
         val source = try {
             context.assets.open("toolchain/esp32c2-libs-$VERSION.zip")
         } catch (_: IOException) {
@@ -91,6 +129,8 @@ internal class Esp32Platform(private val context: Context) {
     private suspend fun unpack(destination: File, extract: (File) -> Unit) {
         val parent = checkNotNull(destination.parentFile)
         if (!parent.isDirectory && !parent.mkdirs()) throw IOException("Could not prepare the core package directory.")
+        // An install the system stopped mid-way leaves its stage behind; installs run one at a time, so none is in use.
+        parent.listFiles { file -> file.name.startsWith(".preparing-") }?.forEach(File::deleteRecursively)
         val stage = File(parent, ".preparing-${UUID.randomUUID()}")
         if (!stage.mkdir()) throw IOException("Could not stage the board package.")
         try {
@@ -110,6 +150,7 @@ internal class Esp32Platform(private val context: Context) {
         path in setOf("platform.txt", "boards.txt", "package.json")
 
     companion object {
+        private const val DOWNLOAD_SHARE = 0.7f
         const val VERSION = "4.0.0"
         const val ESP8266_VERSION = "3.1.2"
         private const val RELEASE = "https://github.com/espressif/arduino-esp32/releases/download/$VERSION"
@@ -117,6 +158,13 @@ internal class Esp32Platform(private val context: Context) {
             "94529fbcec06457dc84f04ce7e5b374e8a82b51b2bdb23ca9a2a719874350d25", 62_781_672)
         private val ESP8266_CORE = Remote("https://github.com/esp8266/Arduino/releases/download/$ESP8266_VERSION/esp8266-$ESP8266_VERSION.zip",
             "b3f47686d7783c120c2f10bf82788f921c53db8642cc87012599abb6e335b182", 39_269_515)
+
+        /** What each archive unpacks to, summed from its ZIP directory, for Bootstrap's free-space check. */
+        private val unpackedBytes = mapOf(
+            "esp32-core" to 25_223_397L, "esp8266" to 125_317_224L,
+            "esp32" to 169_007_064L, "esp32c3" to 245_938_759L, "esp32c5" to 344_638_417L, "esp32c6" to 274_026_107L,
+            "esp32h2" to 262_771_528L, "esp32p4" to 394_014_627L, "esp32s2" to 160_484_292L, "esp32s3" to 290_563_492L,
+        )
 
         private fun sdk(chip: String, sha: String, size: Long) =
             Remote("$RELEASE/$chip-libs-$VERSION.zip", sha, size)

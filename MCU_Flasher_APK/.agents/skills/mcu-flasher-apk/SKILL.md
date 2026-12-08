@@ -15,21 +15,37 @@ support for a combination only after its physical milestones pass.
 - A sketch workspace that compiles on the phone. The sketch editor holds the board picker (a
   floating card grouped ESP32 / ESP8266 / Arduino AVR, `sketches/BoardPickerDialog.kt`),
   **Compile** and **Upload** (`sketches/SketchEditorScreen.kt`). `compiler/` builds with arm64
-  toolchains packed into the APK (`tools/prepare_toolchain.py`); the first ESP32 build downloads
-  the pinned Arduino-ESP32 core. Upload (editor or dialog) closes the serial monitor, compiles when no
+  toolchains packed into the APK (`tools/prepare_toolchain.py`). Upload (editor or dialog) closes the serial monitor, compiles when no
   build matches, writes and verifies over USB, restarts the board and returns to the monitor. With the
   board connected and USB access granted, the editor's Upload starts at once.
+- **Bootstrap** (`Bootstrap.kt`) opens at every start, as on the desktop, in the desktop's layout:
+  header with the timer chip, Setup activity with Technical details, footer progress row. It runs
+  `AppUpdater`, then installs whatever `FlashController.boardPackages()` lacks: the compilers from the
+  APK, the Arduino-ESP32 core, every chip's SDK and the ESP8266 core (675 MiB to download, about 2.7 GB
+  unpacked). It asks first on a metered network and checks free space. **Not now** leaves the rest to
+  each board's first compile; `Esp32Platform` runs one install at a time, so the two never collide.
+- **Updates** (`AppUpdater.kt`): when the `digest` of the release `latest`'s `MCU_Flasher.apk` differs
+  from the installed APK's SHA-256 (hashed once per `lastUpdateTime`), Bootstrap downloads and verifies
+  it and opens the system installer through the `.updates` FileProvider. The installer's **Open**
+  restarts the app. Debuggable and test-only builds (Android Studio) never update; an upload in
+  progress skips the check.
 - Each sketch keeps its firmware per board in `<sketch>/.build/<BOARD>.firmware` (`compiler/SavedBuild.kt`),
   keyed by a SHA-256 of the board, the app install (`lastUpdateTime`) and toolchain, the installed
   libraries and the compiled files. Compile and Upload reuse it across app restarts; the sketch menu's
   **Clean** deletes `.build` (the shared core archive cache stays).
 - The upload dialog (`sketches/SketchUploadDialog.kt`) always shows the serial monitor: it opens while
   the dialog is open and the device is free (`FlashController.setMonitorOpen`), follows baud changes
-  live and has no close button. The sketch menu's **Serial monitor** opens the dialog without uploading.
+  live and has no close button. Controls scroll in at most the upper half; the monitor card fills the
+  rest, a one-line status and the baud menu over a log that follows the newest line (`BuildTranscript`).
+  `BootWatch` counts ROM boot banners: three within 30 s are a boot loop, named brownout, crash or
+  missing firmware from the log text. The sketch menu's **Serial monitor** opens the dialog without uploading.
 - Compiles run up to `FlashController.compileJobs()` files at once: one per CPU core while free
   memory allows (400 MB per compiler, 512 MB kept free). GCC has no GPU path. Object files keep
   Arduino's `<source>.o` names: ESP8266's linker script places `*.cpp.o` code in flash and keeps
   `umm_malloc.cpp.o` in IRAM. The Build Console's one button is Cancel while compiling, then Close.
+- The ESP32 partition table is encoded from the board's CSV as `gen_esp32part.py` does
+  (`compiler/EspPartition.kt`): Arduino-ESP32 4.0.0's prebuilt `tools/partitions/default.bin` is an
+  older layout. The cached core archive is keyed by a hash of the core's compile commands.
 - Libraries (`sketches/ArduinoLibraryDialog.kt`, `compiler/ArduinoLibraries.kt`): Search and
   Installed tabs; rows offer Install, Update or an Installed badge; Installed has Delete, Update and
   Update all. Progress and messages sit at the footer's left (`GlassDialog(status = …)`) so nothing
@@ -55,8 +71,8 @@ support for a combination only after its physical milestones pass.
   Desktop Export for Android still writes the format below; its reader survives only in the unit
   tests (`app/src/test/.../FirmwareArchive.kt`).
 - Boards (`compiler/SketchBoard.kt`): ESP32, ESP32-C2/C3/C5/C6/H2/P4/S2/S3 Dev Module, NodeMCU 1.0
-  and 0.9 (ESP8266), Arduino Uno, UNO Mini, Nano, Duemilanove and Pro Mini. Each ESP32 chip's SDK
-  downloads on its first build; ESP32-C2 has no prebuilt SDK for Arduino-ESP32 4.0.0, so it stops
+  and 0.9 (ESP8266), Arduino Uno, UNO Mini, Nano, Duemilanove and Pro Mini. Bootstrap downloads each
+  ESP32 chip's SDK (or the chip's first build does); ESP32-C2 has no prebuilt SDK for Arduino-ESP32 4.0.0, so it stops
   with a message (`fixtures`' `c2-sdk` lib-builder attempt failed on IDF patches). None is
   physically qualified yet. A board in the desktop catalog says nothing about Android.
 - Sketches have several root files (`.ino .cpp .c .h .hpp`, `.py`/`.txt` notes), as on the desktop:
@@ -99,7 +115,7 @@ support for a combination only after its physical milestones pass.
   opens at login with all app data deleted (`adb uninstall com.platformio.mcuflasher`, then
   `adb install`; or `adb shell pm clear com.platformio.mcuflasher`). Builds are signed with
   `~/.android/debug.keystore`. The user also runs the release variant from Android Studio (test-only,
-  not debuggable, so no `run-as`). Back up the phone's sketches before a fresh install
+  not debuggable, so no `run-as`; the updater leaves it alone). Back up the phone's sketches before a fresh install
   (`run-as com.platformio.mcuflasher tar cf - no_backup/sketches` into `.fixtures/phone-backup/`).
   The auto-mode classifier refused `pm clear`: give the user the `!` command instead.
 - Pin the latest compatible stable tools together. Verify the wrapper and

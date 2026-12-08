@@ -14,11 +14,17 @@ The editor indents like an IDE. **Enter** keeps the line's indent and adds a lev
 
 The editor is [Sora Editor](https://github.com/Rosemoe/sora-editor), with line numbers, pinch zoom and undo history. [Prism4j's C++ grammar](https://github.com/noties/Prism4j) colors code locally while the sketch stays plain UTF-8 on disk.
 
+## Start and updates
+
+Every start opens Bootstrap. It checks the GitHub release `latest` for a newer `MCU_Flasher.apk`, then prepares the Arduino compilers and every board package: the Arduino-ESP32 4.0.0 core, each ESP32 chip's SDK and the ESP8266 core. The first start downloads about 700 MB and uses about 2.7 GB of storage. On a metered network Bootstrap asks first. **Not now** opens the workspace early, and a board's first compile then downloads what it needs.
+
+When the release carries a different APK, Bootstrap downloads it, verifies its SHA-256 and opens Android's installer. Allow installs from MCU Flasher the first time, then tap **Open** after the install to restart on the new version. Builds run from Android Studio never update themselves.
+
 ## Compile and upload
 
 1. Open a sketch and choose the board above the editor.
 2. For third-party Arduino libraries, choose **Sketch actions → Add library**. Search the Arduino Library Manager index and install a library. Installation includes its required dependencies. Installed libraries serve every sketch and board (those written for the board's architecture first) and work offline. Add the library's `#include` to your sketch and compile.
-3. Tap **Compile**. The first ESP32 build downloads the Arduino-ESP32 4.0.0 core and libraries (about 110 MB), and the first ESP8266 build downloads its core. Later builds work offline. The Build Console shows compiler diagnostics, selected libraries, flash usage, and elapsed time. Each sketch keeps its firmware for each board in `.build/`, so Compile and Upload reuse it, across restarts, until the sketch, the board or the installed libraries change. **Sketch actions → Clean** deletes it.
+3. Tap **Compile**. Builds work offline once Bootstrap has prepared the board packages. The Build Console shows compiler diagnostics, selected libraries, flash usage, and elapsed time. Each sketch keeps its firmware for each board in `.build/`, so Compile and Upload reuse it, across restarts, until the sketch, the board or the installed libraries change. **Sketch actions → Clean** deletes it.
 4. Connect the board through an OTG adapter or a USB data cable and tap **Upload**. The app lists CP210x, CH34x, CH343/CH9102, FTDI, PL2303 and native USB serial ports and selects a lone device for you. Grant USB access and allow upload notifications the first time. Upload compiles first when no saved build matches, closes the serial monitor for the write, and opens it again afterwards.
    - **ESP32** and **ESP8266** boards reset into the bootloader through DTR/RTS, as esptool does, and restart after the verified write. A board without that auto-reset circuit needs **BOOT** held while **EN** is pressed. ESP32 boards upload at 460800 baud (native USB at 115200), ESP8266 at 115200.
    - **Arduino Uno**, **UNO Mini**, and **Nano with the new bootloader** use 115200 baud with the Arduino bootloader.
@@ -27,7 +33,7 @@ The editor is [Sora Editor](https://github.com/Rosemoe/sora-editor), with line n
 
 The APK declares USB host support as required. Android also checks for that feature at runtime, and the app lists a board only when the phone enumerates it in host mode. A cable that only charges the device cannot carry this session.
 
-If the ESP32 log shows download mode, release BOOT before pressing EN again. If you see no output, check the monitor baud and reset the board. After an interrupted upload, reconnect the board, grant USB access again, and upload again.
+If the ESP32 log shows download mode, release BOOT before pressing EN again. If the board keeps restarting, the monitor names what the log shows: a brownout (power the board from a powered hub or its own supply), a crashing sketch, or no valid firmware. If you see no output, check the monitor baud and reset the board. After an interrupted upload, reconnect the board, grant USB access again, and upload again.
 
 ## Build and maintain
 

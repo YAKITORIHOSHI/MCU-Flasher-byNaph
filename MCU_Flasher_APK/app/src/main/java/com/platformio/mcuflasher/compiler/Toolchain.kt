@@ -29,22 +29,36 @@ internal class Toolchain(private val context: Context) {
 
     val version: String get() = manifest["version"].asString
 
+    private val marker = File(root, ".installed")
+
+    /** The compilers are unpacked for this installation of the APK. */
+    fun installed() = marker.isFile && marker.readText() == stamp()
+
+    private fun stamp(): String {
+        val native = context.applicationInfo.nativeLibraryDir
+        val updated = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        return "${manifest["stamp"].asString}|$native|$updated"
+    }
+
     @Synchronized
-    fun ensureInstalled(progress: (String) -> Unit = {}, checkCancelled: () -> Unit = {}) {
+    fun ensureInstalled(
+        progress: (String) -> Unit = {}, checkCancelled: () -> Unit = {}, unpacked: (Float) -> Unit = {},
+    ) {
         checkCancelled()
         val farm = File(manifest["farm"].asString)
         if (farm.canonicalPath != root.canonicalPath) {
             throw IOException("The compiler runs only in the device owner's profile.")
         }
         val native = context.applicationInfo.nativeLibraryDir
-        val updated = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        val stamp = "${manifest["stamp"].asString}|$native|$updated"
-        val marker = File(root, ".installed")
+        val stamp = stamp()
         if (marker.isFile && marker.readText() == stamp) return
         progress("Preparing the Arduino compilers…")
         root.deleteRecursively()
         root.mkdirs()
-        context.assets.open("toolchain/" + manifest["target"].asString).use {
+        val archive = "toolchain/" + manifest["target"].asString
+        // The APK stores ZIP assets uncompressed, so the length is known; without it the unpack reports nothing.
+        val size = runCatching { context.assets.openFd(archive).use { it.length } }.getOrDefault(0L)
+        Archives.counting(context.assets.open(archive), size, unpacked).use {
             Archives.unzip(it, root, checkCancelled = checkCancelled)
         }
         for ((path, library) in manifest["links"].asJsonObject.entrySet()) {

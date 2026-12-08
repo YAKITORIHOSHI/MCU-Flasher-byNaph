@@ -5,9 +5,11 @@ import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -41,7 +43,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.platformio.mcuflasher.FlashController
@@ -92,8 +97,9 @@ internal fun BuildOutputDialog(state: FlashState, stale: Boolean, cancelCompile:
     }
 }
 
+/** A log that follows its newest line until the user scrolls up; only the lines on screen are laid out. */
 @Composable
-private fun BuildTranscript(output: String, modifier: Modifier) {
+internal fun BuildTranscript(output: String, modifier: Modifier, placeholder: String = "") {
     val lines = remember(output) { output.trimEnd('\n').lines() }
     val scroll = rememberLazyListState()
     var follow by remember { mutableStateOf(true) }
@@ -106,6 +112,12 @@ private fun BuildTranscript(output: String, modifier: Modifier) {
         if (follow && !scroll.isScrollInProgress) scroll.scrollToItem(lines.lastIndex)
     }
     SelectionContainer(modifier.smokedGlass(RoundedCornerShape(13.dp))) {
+        if (output.isEmpty() && placeholder.isNotEmpty()) {
+            Text(
+                placeholder, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         LazyColumn(
             state = scroll,
             modifier = Modifier.fillMaxWidth(),
@@ -138,6 +150,7 @@ internal fun SketchUploadDialog(
     GlassDialog(
         title = "Upload sketch",
         onDismiss = onDismiss,
+        expanded = true,
         dismissible = !state.uploadRunning,
         actions = {
             if (state.failed && state.buildFailed && !state.busy) {
@@ -158,15 +171,26 @@ internal fun SketchUploadDialog(
             }
         },
     ) {
-        UploadContent(
-            state = state,
-            compiling = compiling,
-            notifications = notifications,
-            enableNotifications = enableNotifications,
-            select = controller::select,
-            grantAccess = controller::requestAccess,
-            setBaud = controller::setMonitorBaud,
-        )
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            // The serial monitor keeps at least half the dialog; the upload controls scroll when they need more.
+            val controlsHeight = maxHeight / 2
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = controlsHeight).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    UploadContent(
+                        state = state,
+                        compiling = compiling,
+                        notifications = notifications,
+                        enableNotifications = enableNotifications,
+                        select = controller::select,
+                        grantAccess = controller::requestAccess,
+                    )
+                }
+                SerialMonitor(state, controller::setMonitorBaud, Modifier.weight(1f).fillMaxWidth())
+            }
+        }
     }
 }
 
@@ -178,7 +202,6 @@ private fun UploadContent(
     enableNotifications: () -> Unit,
     select: (UsbBridge) -> Unit,
     grantAccess: () -> Unit,
-    setBaud: (Int) -> Unit,
 ) {
     val board = state.board ?: return
     Row(
@@ -225,22 +248,30 @@ private fun UploadContent(
             Text("${state.writtenBytes} of $total bytes", style = MaterialTheme.typography.bodySmall)
         }
     }
-    val restartMessage = when (state.restart) {
+}
+
+/** The board's state after a restart, and whether it needs the user's attention. */
+private fun restartStatus(state: FlashState): Pair<String, Boolean> {
+    val board = state.board ?: return "" to false
+    return when (state.restart) {
         // Ready: the bridge has no modem lines to restart the board.
         RestartStatus.READY -> when {
             board.isAvr -> "Listening for sketch output."
             board.isEsp8266 -> "Release FLASH and press RST to run the sketch."
             else -> "Release BOOT and press EN to run the sketch."
-        }
-        RestartStatus.WAITING_FOR_OUTPUT -> "Board restarted. Waiting for serial output…"
-        RestartStatus.NO_OUTPUT -> "No serial output received. Check the monitor baud and reset the board."
-        RestartStatus.SERIAL_RECEIVED -> "Serial output received."
+        } to false
+        RestartStatus.WAITING_FOR_OUTPUT -> "Board restarted. Waiting for serial output…" to false
+        RestartStatus.NO_OUTPUT -> "No serial output received. Check the monitor baud and reset the board." to true
+        RestartStatus.SERIAL_RECEIVED -> "Receiving serial output." to false
         RestartStatus.DOWNLOAD_MODE ->
-            if (board.isEsp8266) "Release FLASH and press RST again." else "Release BOOT and press EN again."
-        else -> ""
+            (if (board.isEsp8266) "Release FLASH and press RST again." else "Release BOOT and press EN again.") to true
+        RestartStatus.BROWNOUT -> ("The board keeps restarting: its supply voltage drops (brownout). Power it from a " +
+            "powered USB hub or its own supply.") to true
+        RestartStatus.CRASHING -> "The board keeps restarting: the sketch crashes. The log shows the error." to true
+        RestartStatus.NO_FIRMWARE -> "The board keeps restarting without valid firmware. Upload again." to true
+        RestartStatus.BOOT_LOOP -> "The board keeps restarting. Check its power and the selected board." to true
+        RestartStatus.NONE, RestartStatus.MONITOR_FAILED -> "" to false
     }
-    GlassNotice(restartMessage)
-    SerialMonitor(state, setBaud)
 }
 
 @Composable
@@ -305,46 +336,41 @@ private fun UsbDevices(state: FlashState, select: (UsbBridge) -> Unit, grantAcce
 }
 
 @Composable
-private fun SerialMonitor(state: FlashState, setBaud: (Int) -> Unit) {
+private fun SerialMonitor(state: FlashState, setBaud: (Int) -> Unit, modifier: Modifier) {
     var choosingBaud by remember { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val (status, alarming) = restartStatus(state)
+    Column(
+        modifier.glassSheet(RoundedCornerShape(16.dp)).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(painterResource(R.drawable.ic_glass_serial), contentDescription = null, tint = FlasherMint, modifier = Modifier.size(18.dp))
-        Text("Serial monitor", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-        Box {
-            GlassButton("${state.monitorBaud} baud", { choosingBaud = true }, icon = R.drawable.ic_glass_chevron_down)
-            GlassMenu(choosingBaud, { choosingBaud = false }) {
-                for (baud in FlashController.MONITOR_BAUDS) {
-                    GlassMenuOption(
-                        "$baud baud", baud == state.monitorBaud,
-                        onClick = {
-                            choosingBaud = false
-                            setBaud(baud)
-                        },
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_glass_serial), contentDescription = null, tint = FlasherMint, modifier = Modifier.size(18.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Serial monitor", style = MaterialTheme.typography.titleSmall)
+                if (status.isNotEmpty()) {
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (alarming) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
             }
+            Box {
+                GlassButton("${state.monitorBaud} baud", { choosingBaud = true }, icon = R.drawable.ic_glass_chevron_down)
+                GlassMenu(choosingBaud, { choosingBaud = false }) {
+                    for (baud in FlashController.MONITOR_BAUDS) {
+                        GlassMenuOption(
+                            "$baud baud", baud == state.monitorBaud,
+                            onClick = {
+                                choosingBaud = false
+                                setBaud(baud)
+                            },
+                        )
+                    }
+                }
+            }
         }
-    }
-    OutputText(state.serial)
-}
-
-@Composable
-private fun OutputText(output: String) {
-    val scroll = rememberScrollState()
-    LaunchedEffect(output) { scroll.scrollTo(scroll.maxValue) }
-    Box(Modifier.fillMaxWidth().smokedGlass(RoundedCornerShape(13.dp))) {
-        SelectionContainer {
-            Text(
-                output.ifEmpty { "No serial output yet." },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 245.dp).verticalScroll(scroll).padding(12.dp),
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (output.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
-            )
-        }
+        BuildTranscript(state.serial, Modifier.weight(1f).fillMaxWidth(), placeholder = "No serial output yet.")
     }
 }

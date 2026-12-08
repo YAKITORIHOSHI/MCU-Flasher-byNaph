@@ -6,7 +6,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 
-/** Encodes the explicit offsets and partition kinds in the bundled Arduino minimal layout. */
+/** Encodes an Arduino partition CSV with explicit offsets byte for byte as gen_esp32part.py does. */
 internal object EspPartition {
     private const val TABLE_BYTES = 0xc00
     private val dataSubtypes = mapOf("ota" to 0, "nvs" to 2, "coredump" to 3, "spiffs" to 0x82)
@@ -14,6 +14,7 @@ internal object EspPartition {
     fun encode(csv: File, flashBytes: Int): ByteArray {
         val table = ByteBuffer.allocate(TABLE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
         var previousEnd = 0x9000
+        var bootApp = false
         for (line in csv.readLines()) {
             val text = line.substringBefore('#').trim()
             if (text.isEmpty()) continue
@@ -28,8 +29,13 @@ internal object EspPartition {
                 (offset or size) and 0xfff != 0) invalid()
             val subtype = when (type) {
                 "app" -> {
-                    if (kind != "ota_0" || offset != 0x10000) invalid()
-                    0x10
+                    // The application image is written to 0x10000, so an app partition must start there.
+                    bootApp = bootApp || offset == 0x10000
+                    when {
+                        kind == "factory" -> 0
+                        kind.startsWith("ota_") -> 0x10 + (kind.removePrefix("ota_").toIntOrNull()?.takeIf { it in 0..15 } ?: invalid())
+                        else -> invalid()
+                    }
                 }
                 "data" -> dataSubtypes[kind] ?: invalid()
                 else -> invalid()
@@ -42,7 +48,7 @@ internal object EspPartition {
             table.putInt(0)
             previousEnd = offset + size
         }
-        if (table.position() == 0) invalid()
+        if (!bootApp) invalid()
         val digest = MessageDigest.getInstance("MD5").digest(table.array().copyOf(table.position()))
         table.putShort(0xebeb.toShort())
         table.put(ByteArray(14) { 0xff.toByte() })
