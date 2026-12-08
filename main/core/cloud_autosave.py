@@ -1,16 +1,16 @@
 """Cloud Auto-Save: a background poll pushes a linked cloud sketch's saved changes.
 
 It never holds a local save. It skips while the app compiles, uploads, synchronizes
-or waits on AI review, waits for a quiet CPU, and pushes at most once per
-PUSH_GAP_SECONDS so the 20-version cloud history keeps meaningful steps.
+or waits on AI review, waits for a quiet CPU, and pushes at most once per the
+seconds chosen in Settings (15 by default). It looks every POLL_SECONDS, so a new
+choice applies at once.
 """
 from __future__ import annotations
 
 import threading
 import time
 
-POLL_SECONDS = 60
-PUSH_GAP_SECONDS = 300
+POLL_SECONDS = 5
 CPU_READY_PERCENT = 70.0
 
 
@@ -41,13 +41,13 @@ class CloudAutoSave:
     def tick(self, now: float | None = None) -> str:
         """One poll; returns what it did."""
         from main.core.cloud_sketch_service import CloudConflict, _root_snapshot, _source_hashes, read_project_link
-        from main.core.config import get_cloud_autosave
+        from main.core.config import get_cloud_autosave, get_cloud_autosave_seconds
         backend = self._backend
         now = time.monotonic() if now is None else now
         root = getattr(backend, "sketch_dir_path", None)
         if not root or not get_cloud_autosave():
             return "off"
-        if self._last_push is not None and now - self._last_push < PUSH_GAP_SECONDS:
+        if self._last_push is not None and now - self._last_push < get_cloud_autosave_seconds():
             return "waiting"
         review = getattr(backend, "ai_review_manager", None)
         if (backend.is_busy or getattr(backend, "active_operation", None) is not None

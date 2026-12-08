@@ -607,7 +607,8 @@ class CloudChecks(unittest.TestCase):
         stopped = threading.Event()
         stopped.set()  # No background polls: the test drives each one.
         with patch.object(cloud_autosave, "_cpu_ready", return_value=True), \
-                patch("main.core.config.get_cloud_autosave", return_value=True):
+                patch("main.core.config.get_cloud_autosave", return_value=True), \
+                patch("main.core.config.get_cloud_autosave_seconds", return_value=15):
             saver = cloud_autosave.CloudAutoSave(backend, stopped)
             self.assertEqual(saver.tick(now=1000.0), "saved")
             (self.local / "Sketch.ino").write_bytes(b"// autosaved\n")
@@ -617,7 +618,7 @@ class CloudChecks(unittest.TestCase):
             self.assertEqual(saver.tick(now=1000.0), "pushed")
             self.assertEqual(cloud.read_project_link(self.local)["revision"], 2)
             (self.local / "Sketch.ino").write_bytes(b"// typed again\n")
-            self.assertEqual(saver.tick(now=1100.0), "waiting")
+            self.assertEqual(saver.tick(now=1014.0), "waiting", "At most one push per the chosen seconds")
             elsewhere = self.service.pull_project(meta["id"], self.folder / "elsewhere")
             (elsewhere / "Sketch.ino").write_bytes(b"// another computer\n")
             self.service.push_project(elsewhere, meta["id"], 2)

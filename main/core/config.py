@@ -593,6 +593,18 @@ def get_cloud_autosave() -> bool:
         return False
 
 
+CLOUD_AUTOSAVE_SECONDS = range(5, 3601)
+
+
+def get_cloud_autosave_seconds() -> int:
+    """Seconds between Cloud Auto-Save pushes: the user's choice from 5 to 3600, 15 by default."""
+    try:
+        seconds = int(_load_raw_config().get("shared", {}).get("cloud_autosave_seconds", 15))
+    except Exception:
+        return 15
+    return min(CLOUD_AUTOSAVE_SECONDS[-1], max(CLOUD_AUTOSAVE_SECONDS[0], seconds))
+
+
 def get_disabled_libraries() -> set[str]:
     """Library folders turned off in Resources: builds leave them out."""
     try:
@@ -1313,6 +1325,7 @@ __all__ = [
     "set_library_enabled",
     "get_disabled_libraries",
     "get_cloud_autosave",
+    "get_cloud_autosave_seconds",
     "get_clear_build_console_on_action",
     "get_clear_serial_on_upload",
     "get_hide_build_console_warnings",

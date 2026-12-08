@@ -7,7 +7,7 @@ Uses the active glass palette with structured, resource-aware configuration:
   • Performance Settings (CPU multithreading, Continuous panel resize, Console font size, Warning filter)
   • Appearance & Theme (Glass Smoked Dark, Frosted Light, Solarized and OS following)
   • File Editor (Offline Monaco with automatic low-end resource settings)
-  • Auto-Save (Toggle & millisecond delay)
+  • Auto-Save (Toggle & millisecond delay; Cloud Auto-Save every chosen number of seconds)
   • Startup (Bootstrap pipeline indicator)
   • Hardware Reset Operations (Hard Reset Bootloader/Erase & Soft Reset Flash)
 """
@@ -43,6 +43,7 @@ from main.core.config import (
     get_theme_settings, _detect_system_theme,
     get_monitor_font_size, get_hide_build_console_warnings,
     get_autosave_settings, get_cloud_autosave, get_reset_on_baud_change, get_editor_auto_pairs,
+    CLOUD_AUTOSAVE_SECONDS, get_cloud_autosave_seconds,
     AI_ASSISTANT_SCALES, get_ai_assistant_scale, get_ai_auto_mode,
 )
 from main.core.toolchain import _resource_safe_worker_count, _system_reserved_cpu_count
@@ -121,7 +122,7 @@ class SettingsDialog(GlassDialog):
             label.setMaximumWidth(16777215 if stacked else 158)
             label.setWordWrap(stacked)
         narrow = available < 440
-        for row in (self._autosave_row, self._reset_row):
+        for row in (self._autosave_row, self._cloud_row, self._reset_row):
             row.setDirection(QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight)
         if hasattr(self, "_offline_box"):
             self._offline_box.setMaximumWidth(max(0, self.width() - 52))
@@ -504,11 +505,25 @@ class SettingsDialog(GlassDialog):
         as_note.setWordWrap(True)
         av.addWidget(as_note)
 
+        cloud_row = QHBoxLayout()
         self.cb_cloud_autosave = QCheckBox("Cloud Auto-Save")
         self.cb_cloud_autosave.setChecked(get_cloud_autosave())
-        av.addWidget(self.cb_cloud_autosave)
+        cloud_row.addWidget(self.cb_cloud_autosave)
+        cloud_row.addWidget(QLabel("Every (s):"))
+        self.cloud_autosave_spin = QSpinBox(autosave_box)
+        self.cloud_autosave_spin.setObjectName("cloud-autosave-seconds")
+        self.cloud_autosave_spin.setStyleSheet(self.autosave_spin.styleSheet())
+        self.cloud_autosave_spin.lineEdit().setTextMargins(9, 0, 9, 0)
+        self.cloud_autosave_spin.setAccessibleName("Cloud Auto-Save interval in seconds")
+        self.cloud_autosave_spin.setRange(CLOUD_AUTOSAVE_SECONDS[0], CLOUD_AUTOSAVE_SECONDS[-1])
+        self.cloud_autosave_spin.setValue(get_cloud_autosave_seconds())
+        self.cloud_autosave_spin.setEnabled(self.cb_cloud_autosave.isChecked())
+        self.cb_cloud_autosave.toggled.connect(self.cloud_autosave_spin.setEnabled)
+        cloud_row.addWidget(self.cloud_autosave_spin)
+        cloud_row.addStretch()
+        av.addLayout(cloud_row)
         cloud_note = QLabel("Pushes an open cloud sketch's saved changes in the background while the app is idle, "
-                            "at most every five minutes.")
+                            "at most once per the seconds you enter (5 to 3600).")
         cloud_note.setProperty("role", "dim")
         cloud_note.setWordWrap(True)
         av.addWidget(cloud_note)
@@ -677,7 +692,7 @@ class SettingsDialog(GlassDialog):
         self.scroll.setWidget(container)
         self._form_rows = [(cpu_row, cpu_lbl), (font_row, font_lbl), (theme_row, theme_lbl), (ed_row, ed_lbl),
                            (size_row, size_label)]
-        self._autosave_row, self._reset_row = as_row, btn_row
+        self._autosave_row, self._cloud_row, self._reset_row = as_row, cloud_row, btn_row
         self._adapt_rows()
         outer_layout.addWidget(self.scroll, stretch=1)
 
@@ -752,6 +767,7 @@ class SettingsDialog(GlassDialog):
         self.cb_autosave.setChecked(False)
         self.autosave_spin.setValue(1500)
         self.cb_cloud_autosave.setChecked(False)
+        self.cloud_autosave_spin.setValue(15)
         self.cb_auto_pairs.setChecked(True)
         self.cb_reset_on_baud.setChecked(False)
         self.cb_offline.setChecked(False)
@@ -1063,6 +1079,7 @@ class SettingsDialog(GlassDialog):
         data["shared"]["autosave_enabled"] = as_enabled
         data["shared"]["autosave_delay_ms"] = as_delay
         data["shared"]["cloud_autosave"] = self.cb_cloud_autosave.isChecked()
+        data["shared"]["cloud_autosave_seconds"] = self.cloud_autosave_spin.value()
         data["shared"]["editor_auto_pairs"] = self.cb_auto_pairs.isChecked()
 
         # 8. Serial Monitor (Reset on Baud Change)
@@ -1123,6 +1140,7 @@ class SettingsDialog(GlassDialog):
         # Record into persistent Notification database and emit to Notifications tab
         theme_str = f"System Default ({active_theme.replace('_', ' ').title()})" if follow_sys else active_theme.replace('_', ' ').title()
         autosave_str = f"ON ({as_delay} ms)" if as_enabled else "OFF"
+        cloud_str = f"ON (every {self.cloud_autosave_spin.value()} s)" if self.cb_cloud_autosave.isChecked() else "OFF"
         warn_str = "Hidden" if hide_warn else "Visible"
         reset_baud_str = "Enabled" if reset_on_baud else "Disabled"
 
@@ -1135,6 +1153,7 @@ class SettingsDialog(GlassDialog):
             f"• Console Warnings: {warn_str}\n"
             f"• Theme Mode: {theme_str}\n"
             f"• Auto-Save: {autosave_str}\n"
+            f"• Cloud Auto-Save: {cloud_str}\n"
             f"• Reset on Baud Change: {reset_baud_str}"
         )
         history_saved = False

@@ -2734,7 +2734,8 @@ it. The Build Console reports duplicates on every build.
 Cloud records `meta/edited_at` (newest changed source's save time) only when sources
 change; an unchanged push adds no revision. The link stores the cloud revision's
 source hashes for Cloud Auto-Save (`main/core/cloud_autosave.py`), which never holds
-a local save. A write the published rules refuse retries without `edited_at`.
+a local save, polls every 5 s and pushes at most once per `shared.cloud_autosave_seconds`
+(Settings field, 5–3600, default 15). A write the published rules refuse retries without `edited_at`.
 
 Every start runs `missing_defaults` (stat calls, any Python): deleted default board
 folders, default board tools, or an ESP core without ArduinoOTA are restored in the

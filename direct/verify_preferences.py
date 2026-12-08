@@ -83,6 +83,13 @@ class PreferenceChecks(unittest.TestCase):
         self.assertTrue(config.get_autosave_settings()[0])
         self.assertEqual(config._load_raw_config()["shared"]["other"], {"kept": True})
 
+    def test_cloud_autosave_seconds_default_and_bounds(self):
+        self.assertEqual(config.get_cloud_autosave_seconds(), 15)
+        # Distinct file sizes: the config cache keys on size and mtime.
+        for stored, expected in ((30, 30), (1, 5), (99999, 3600), ("x", 15), (None, 15)):
+            self.assertTrue(config._save_raw_config({"shared": {"cloud_autosave_seconds": stored}}))
+            self.assertEqual(config.get_cloud_autosave_seconds(), expected, stored)
+
     def test_new_pid_inherits_checkbox_choices_but_not_hardware(self):
         cfg = config.load_gui_config()
         for key, value in {

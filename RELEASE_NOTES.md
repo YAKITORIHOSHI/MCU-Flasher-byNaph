@@ -66,8 +66,8 @@ them, see the [README](README.md).
   each sketch Arduino C++ or MicroPython. The Cloud list shows when each sketch's
   code was last edited (sketches saved before this was recorded show it after
   their next edit), and **Cloud Auto-Save** in Settings pushes an open cloud
-  sketch's saved changes in the background while the app is idle, at most every
-  five minutes. Cloud sign-in offers Forgot password,
+  sketch's saved changes in the background while the app is idle, at most once
+  per the seconds typed beside it (5 to 3600, 15 by default). Cloud sign-in offers Forgot password,
   and the account menu changes the password. Each project can open in
   its own window. A Ghost Sketch asks to be saved on close only when its text
   changed. Ghost Sketch saves support new and empty network folders,

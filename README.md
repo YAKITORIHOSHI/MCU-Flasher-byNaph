@@ -213,7 +213,8 @@ clickable links.
 **Settings** covers the theme, interface size, editor behaviour, compiler
 parallelism and serial options. To auto-save, enable **Auto-Save** and type a
 delay from 500 to 10,000 ms. **Cloud Auto-Save** pushes an open cloud sketch's saved
-changes in the background while the app is idle. **Offline Mode** prepares every default board's
+changes in the background while the app is idle, at most once per the seconds typed
+beside it (15 by default). **Offline Mode** prepares every default board's
 tools in advance and then uses local packages only.
 
 **MCU Flasher Lite** is a lightweight workbench for Ubuntu and Windows. Open

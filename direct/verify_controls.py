@@ -89,7 +89,8 @@ class ControlChecks(unittest.TestCase):
         for name, value in (("_load_raw_config", self.config),
                             ("get_theme_settings", ("solarized_dark", False)),
                             ("get_monitor_font_size", 11), ("get_hide_build_console_warnings", False),
-                            ("get_autosave_settings", (False, 1200)), ("get_reset_on_baud_change", False)):
+                            ("get_autosave_settings", (False, 1200)), ("get_reset_on_baud_change", False),
+                            ("get_cloud_autosave", False), ("get_cloud_autosave_seconds", 15)):
             self.stack.enter_context(patch.object(settings_module, name, return_value=value))
         self.save = self.stack.enter_context(patch.object(settings_module, "_save_raw_config", return_value=True))
         self.stack.enter_context(patch.object(settings_module, "get_editor_auto_pairs", return_value=True))
@@ -356,6 +357,11 @@ class ControlChecks(unittest.TestCase):
         dialog.cb_theme_system.setChecked(True)
         dialog.cb_autosave.setChecked(True)
         dialog.autosave_spin.setValue(1600)
+        dialog.cb_cloud_autosave.setChecked(False)
+        self.assertFalse(dialog.cloud_autosave_spin.isEnabled(), "The interval follows Cloud Auto-Save")
+        dialog.cb_cloud_autosave.setChecked(True)
+        self.assertTrue(dialog.cloud_autosave_spin.isEnabled())
+        dialog.cloud_autosave_spin.setValue(30)
         dialog.cb_g_accel.setChecked(False)
         dialog._save_and_apply()
         self.save.assert_called_once()
@@ -364,6 +370,8 @@ class ControlChecks(unittest.TestCase):
         self.assertTrue(data["shared"]["theme_follow_system"])
         self.assertEqual(data["shared"]["graphics_acceleration"], "OFF")
         self.assertEqual(data["shared"]["autosave_delay_ms"], 1600)
+        self.assertTrue(data["shared"]["cloud_autosave"])
+        self.assertEqual(data["shared"]["cloud_autosave_seconds"], 30)
         self.assertEqual(data["shared"]["editor_mode"], "legacy")
         self.assertEqual(data["instances"], self.config["instances"])
         self.assertNotIn("autosave_delay_ms", self.config["shared"])

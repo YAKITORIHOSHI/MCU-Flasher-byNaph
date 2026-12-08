@@ -1090,7 +1090,7 @@ class QtResponsiveChecks(ControlChecks):
                     self.contained(button, settings)
                 content = settings.scroll.widget()
                 self.assertLessEqual(content.width(), settings.scroll.viewport().width())
-                for field in (settings.cpu_combo, settings.theme_combo, settings.autosave_spin):
+                for field in (settings.cpu_combo, settings.theme_combo, settings.autosave_spin, settings.cloud_autosave_spin):
                     self.contained(field, field.parentWidget())
                     self.assertGreaterEqual(field.width(), field.minimumSizeHint().width())
                 setup._on_status("Preparing the selected board tools")
