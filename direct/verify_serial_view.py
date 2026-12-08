@@ -210,16 +210,58 @@ class SerialViewChecks(unittest.TestCase):
 
     def test_wifi_monitor_connects_with_send_and_without_baud_or_line_reset(self):
         panel = self.panel()
+        panel.set_responsive_width(1200)
         panel.update_status({"generation": 1, "connected": False, "state": "connecting", "port": "192.168.1.50"})
         self.assertEqual(panel.lbl_status.toolTip(), "Connecting...")
         self.assertFalse(panel.btn_send.isEnabled())
         panel.update_status({"generation": 1, "connected": True, "port": "192.168.1.50", "baud": 115200})
         self.assertTrue(panel.btn_send.isEnabled() and panel.input_field.isEnabled() and panel.btn_pause.isEnabled())
-        self.assertFalse(panel.baud_container.isEnabled() or panel._baud_menu.isEnabled() or panel.btn_reset.isEnabled())
+        self.assertFalse(panel.btn_reset.isEnabled())
+        # No baud rate over TCP: the same list names the sketch's log channels.
+        self.assertEqual((panel._lbl_baud.text(), panel._baud_menu.title()), ("Logs", "Logs"))
+        self.assertEqual([panel.baud_combo.itemText(i) for i in range(panel.baud_combo.count())], ["All logs"])
         panel.update_status({"generation": 2, "connected": False, "state": "reconnecting", "port": "192.168.1.50"})
         self.assertEqual(panel.lbl_status.toolTip(), "Reconnecting...")
         panel.update_status({"generation": 3, "connected": True, "port": "SIMULATED", "baud": 115200})
         self.assertTrue(panel.baud_container.isEnabled() and panel._baud_menu.isEnabled() and panel.btn_reset.isEnabled())
+        self.assertEqual((panel._lbl_baud.text(), panel.baud_combo.currentText()), ("Baud rate", "115200"))
+
+    def test_wifi_monitor_lists_the_sketchs_log_channels_and_shows_one(self):
+        import tempfile
+        (ROOT / "temp/audit").mkdir(parents=True, exist_ok=True)
+        scratch = tempfile.TemporaryDirectory(dir=ROOT / "temp/audit")
+        self.addCleanup(scratch.cleanup)
+        project = Path(scratch.name) / "Sketch"
+        project.mkdir()
+        (project / "Sketch.ino").write_text('Serial.println("<LOGS#Setup> Wi-Fi up");\n'
+                                            'log.printf("<LOGS@115200#Sensors> T=%.1f\\n", t);\n', encoding="utf-8")
+        panel = SerialPanel(SimpleNamespace(get_project_dir=lambda: str(project), current_baud=9600))
+        panel._output.set_timestamp_enabled(False)
+        self.addCleanup(panel.deleteLater)
+        panel.update_status({"generation": 1, "connected": True, "port": "192.168.1.50"})
+        self.assertEqual([panel.baud_combo.itemText(i) for i in range(panel.baud_combo.count())],
+                         ["All logs", "Setup", "Sensors"])
+        view = panel._output
+        for chunk in ("boot\n<LOGS#Set", "up> Wi-Fi up\n<LOGS#Sensors> T=24", ".1\n<LOGS#Motor> on\n"):
+            view.append_log({"text": chunk, "newline": False})
+        view._flush_queue()
+        self.assertEqual(view.toPlainText(), "boot\n[Setup] Wi-Fi up\n[Sensors] T=24.1\n[Motor] on\n")
+        self.assertEqual(panel.baud_combo.itemText(3), "Motor", "A channel first seen live joins the list")
+        panel.baud_combo.setCurrentText("Sensors")
+        self.assertEqual(view.toPlainText(), "T=24.1\n")
+        view.append_log({"text": "Disconnected", "newline": True, "stream": False, "tag": "warning"})
+        view.append_log({"text": "<LOGS#Setup> retry\n<LOGS#Sensors> T=24.3\n", "newline": False})
+        view._flush_queue()
+        self.assertEqual(view.toPlainText(), "T=24.1\nDisconnected\nT=24.3\n")
+        self.assertEqual(view.get_content_for_clipboard(False), view.toPlainText())
+        panel.baud_combo.setCurrentIndex(0)
+        self.assertIn("[Setup] retry\n[Sensors] T=24.3", view.toPlainText())
+        view.append_log({"text": "<LOGS#Sen", "newline": False, "stream_end": True})
+        view._flush_queue()
+        self.assertTrue(view.toPlainText().endswith("T=24.3\n<LOGS#Sen"), "A stream's unfinished line start still shows")
+        panel.update_status({"generation": 2, "connected": True, "port": "/dev/ttyUSB0", "baud": 9600})
+        self.assertEqual(panel.baud_combo.currentText(), "9600")
+        self.assertIn("[Setup] Wi-Fi up", view.toPlainText(), "USB shows every line with its channel name")
 
     def test_options_and_context_wrap_choice_save_then_sync(self):
         panel = self.panel()

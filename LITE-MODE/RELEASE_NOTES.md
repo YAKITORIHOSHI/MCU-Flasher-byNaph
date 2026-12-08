@@ -40,6 +40,8 @@ uses the same build tools, boards and libraries. To open and use it, see the
   to them over Wi-Fi, asking first when the sketch changes the board's Wi-Fi or
   OTA settings. Connect then opens the sketch's command server on TCP port 5000:
   the Serial monitor shows what the board sends and Send writes commands to it.
+  Its Logs list replaces the baud rate and shows all of the sketch's
+  `<LOGS#Name>` logs or one at a time.
 - **Shared tools.** Lite and the main app use one package store, so boards and
   libraries prepared in either are available in both.
 - **Resources.** Lists installed boards and libraries with their example

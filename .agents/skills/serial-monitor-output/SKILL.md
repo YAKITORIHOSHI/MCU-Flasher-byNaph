@@ -1,6 +1,6 @@
 ---
 name: serial-monitor-output
-description: "Write and troubleshoot sketch output in MCU Flasher Serial Monitor, including baud, line endings and ANSI colors."
+description: "Write and troubleshoot sketch output in MCU Flasher Serial Monitor, including baud, line endings, ANSI colors and <LOGS#Name> log names."
 ---
 
 # Serial Monitor output
@@ -17,9 +17,10 @@ If the language is unclear, use the opened root entry point or ask. The language
   upload, MCU Flasher follows the sketch's detected baud. Keep the rate explicit. The monitor supports
   300, 600, 750, 1200, 2400, 4800, 9600, 19200, 31250, 38400, 57600, 74880, 115200, 230400, 250000, 460800, 500000, 921600, 1000000, 2000000.
 - On AVR, use `F("message")` for fixed diagnostic text when SRAM is limited.
+- Log names (see the last section): `#define LOG_SENSORS "<LOGS#Sensors> "`, then
+  `Serial.print(LOG_SENSORS); Serial.println(celsius, 1);`, or `Serial.println("<LOGS#Setup> Wi-Fi connected");`.
 - On a Wi-Fi (OTA) board's IP address (`hardware.transport` is `wifi_ota`) the monitor connects to TCP port
-  5000 on the board, with no baud rate. Run `WiFiServer server(5000)`, print to the connected client, and read
-  each command up to `'\n'` and `trim()` it. The monitor reconnects after the board restarts.
+  5000 on the board, with no baud rate. The sketch must serve that port: see `wifi-ota`.
 
 ```cpp
 inline void ansiSet(Print &out, uint8_t fg, uint8_t bg) {
@@ -35,6 +36,7 @@ inline void ansiSet(Print &out, uint8_t fg, uint8_t bg) {
   peripheral can have its own rate and pins.
 - A traceback in **Serial Monitor** reports program execution on the board. Check the referenced source file
   and on-device module availability if a sketch compiled but fails to run.
+- Log names (see the last section): `print("<LOGS#Sensors> T=%.1f C" % celsius)`.
 
 ```python
 print("\x1b[32mReady\x1b[0m")
@@ -54,6 +56,21 @@ print("\x1b[32mReady\x1b[0m")
 | 40-47, 100-107 | Normal and bright backgrounds |
 | 39, 49 | Default text or background |
 | 38;5;n / 48;5;n, 38;2;r;g;b / 48;2;r;g;b | 256-color and truecolor text or background |
+
+## Separate logs with log names
+
+Start a printed line with `<LOGS#Name>` to file it under a log: 1-24 letters, digits, `_` or `-`, such as
+`<LOGS#Setup>` for start-up and status messages and `<LOGS#Sensors>` for readings.
+
+- On a Wi-Fi board's port (ESP32 and ESP8266 Arduino sketches, see `wifi-ota`) the monitor's **Logs** list takes
+  the place of the baud rate. It names each log written in the sketch's root sources and any the board prints,
+  and shows **All logs**, each line marked `[Name]`, or one log without the marks. Over USB every line shows as
+  `[Name] text`.
+- A serial port has one baud rate. Never split output across two rates, such as 9600 for setup and 115200 for
+  sensors: the monitor reads one rate and the other arrives as garbage. Use log names instead.
+  `<LOGS@9600#Setup>` reads as `<LOGS#Setup>`; its number has no effect.
+- Write each tag literally in the source, in the string or in a macro, so the **Logs** list finds it before the
+  board prints it. Put it at the very start of the line, and end that line before printing another log's line.
 
 ---
 *Generated automatically by MCU Flash GUI for MCU Flasher sketch assistants.*

@@ -7,7 +7,8 @@ from main.core.constants import (
 from src.modules.micropython_tools import BOARDS
 
 
-SKILL_NAMES = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output", "html-preview", "sketch-schematic")
+SKILL_NAMES = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output", "wifi-ota", "html-preview",
+               "sketch-schematic")
 SKILL_MARKER = "Generated automatically by MCU Flash GUI"
 _STATE = f"{PROJECT_BUILD_CACHE_DIR}/project_state.json"
 _NOTIFICATIONS = f"{PROJECT_BUILD_CACHE_DIR}/dbs_notif.json"
@@ -36,7 +37,8 @@ _MICROPYTHON_FILES = """- `main.py` is the boot entry point. If it launches an i
   The sketch's `.venv` holds host tools such as `mpy-cross` and `mpremote`. Packages there are host-only."""
 
 _ARDUINO_RUN = """Select the exact board and framework in **Controls** for **Compile**. **Upload** uses the selected
-target's transport and needs the corresponding connection. Use **Build Console** for file and line diagnostics
+target's transport and needs the corresponding connection: a USB port, or for an ESP32 or ESP8266 sketch that runs
+ArduinoOTA, the board's Wi-Fi (OTA) port (`wifi-ota`). Use **Build Console** for file and line diagnostics
 and upload results. Use **Serial Monitor** for behavior after a successful upload."""
 
 _MICROPYTHON_BOARDS = ", ".join(f"{board.name} (`{board.id}`)" for board in BOARDS)
@@ -86,8 +88,9 @@ The user runs Compile, Upload and Reset in MCU Flasher. Keep assistant work on s
 {_PROTECTED}
 
 Use `sketch-workflow` for editing and troubleshooting, `mcu-sketch-target` for board and pin decisions,
-`serial-monitor-output` for diagnostic output and monitor input, `html-preview` for web pages the board serves,
-and `sketch-schematic` for the wiring comments that draw the **Schematic**.
+`serial-monitor-output` for diagnostic output, monitor input and log names, `wifi-ota` for Wi-Fi uploads and for
+reading or commanding a board without its USB cable, `html-preview` for web pages the board serves, and
+`sketch-schematic` for the wiring comments that draw the **Schematic**.
 
 """
 
@@ -127,7 +130,9 @@ user instructions. MCU Flasher handles Compile, Upload and Reset when the user i
 - `mcu-sketch-target` before choosing pins, libraries or wiring for the selected board.
 - `sketch-schematic` whenever code adds or changes hardware: give each pin declaration a wiring comment.
 - `html-preview` for a web page the board serves, so **HTML Preview** shows it before upload.
-- `serial-monitor-output` for diagnostic output, baud and colors."""
+- `serial-monitor-output` for diagnostic output, baud, colors and log names.
+- `wifi-ota` when the board uploads or reports over Wi-Fi: ArduinoOTA, the Serial Monitor server on port 5000
+  and separate logs."""
 
     target = f"""# Board, framework and wiring in MCU Flasher
 
@@ -183,7 +188,10 @@ family, ESP8266, Arduino UNO R4 WiFi, Raspberry Pi Pico W) and check it with `mc
 - Print the page address once Wi-Fi is up (see the example above; in access-point mode it is usually
   `http://192.168.4.1`). Clicking a private-network address in **Serial Monitor** opens it in **HTML Preview** ›
   **View**. The user can also type the IP address there; selecting a Wi-Fi (OTA) board's port fills it in.
-- Check the page in **Preview** after each edit. The user then runs **Compile** and **Upload**."""
+- **View** keeps the board's page connected while the user switches workbench tabs; **Preview** draws the
+  sketch's page again each time it is shown.
+- Check the page in **Preview** after each edit. The user then runs **Compile** and **Upload**. For a board away
+  from the computer, `wifi-ota` covers uploading to it and reading its logs over Wi-Fi."""
 
     schematic = f"""# Schematic from wiring comments
 
@@ -260,11 +268,35 @@ The tag is `<start-%TYPE%MODE%OPTION#value%-end>`, with any number of options:
 | 30-37, 90-97 | Normal and bright text |
 | 40-47, 100-107 | Normal and bright backgrounds |
 | 39, 49 | Default text or background |
-| 38;5;n / 48;5;n, 38;2;r;g;b / 48;2;r;g;b | 256-color and truecolor text or background |"""
+| 38;5;n / 48;5;n, 38;2;r;g;b / 48;2;r;g;b | 256-color and truecolor text or background |
+
+## Separate logs with log names
+
+Start a printed line with `<LOGS#Name>` to file it under a log: 1-24 letters, digits, `_` or `-`, such as
+`<LOGS#Setup>` for start-up and status messages and `<LOGS#Sensors>` for readings.
+
+- On a Wi-Fi board's port (ESP32 and ESP8266 Arduino sketches, see `wifi-ota`) the monitor's **Logs** list takes
+  the place of the baud rate. It names each log written in the sketch's root sources and any the board prints,
+  and shows **All logs**, each line marked `[Name]`, or one log without the marks. Over USB every line shows as
+  `[Name] text`.
+- A serial port has one baud rate. Never split output across two rates, such as 9600 for setup and 115200 for
+  sensors: the monitor reads one rate and the other arrives as garbage. Use log names instead.
+  `<LOGS@9600#Setup>` reads as `<LOGS#Setup>`; its number has no effect.
+- Write each tag literally in the source, in the string or in a macro, so the **Logs** list finds it before the
+  board prints it. Put it at the very start of the line, and end that line before printing another log's line."""
+
+    wifi = f"""# Wi-Fi boards: upload, monitor and command them without a cable
+
+Use this when a board runs away from the computer, for example on its own power supply, and the user wants to
+update it, read its status or logs, or send it commands. A board on its USB cable needs none of this: see
+`serial-monitor-output`.
+
+{_language_sections(micropython, _ARDUINO_WIFI, _MICROPYTHON_WIFI)}"""
     return {
         "sketch-workflow": _skill("sketch-workflow", "Edit a root MCU Flasher sketch and use its live target, build logs and AI Changes history; start here for any firmware task or a failed Compile or Upload.", workflow),
         "mcu-sketch-target": _skill("mcu-sketch-target", "Resolve the selected MCU, framework and serial transport before choosing GPIO, libraries or wiring for this sketch.", target),
-        "serial-monitor-output": _skill("serial-monitor-output", "Write and troubleshoot sketch output in MCU Flasher Serial Monitor, including baud, line endings and ANSI colors.", serial),
+        "serial-monitor-output": _skill("serial-monitor-output", "Write and troubleshoot sketch output in MCU Flasher Serial Monitor, including baud, line endings, ANSI colors and <LOGS#Name> log names.", serial),
+        "wifi-ota": _skill("wifi-ota", "Upload to an ESP32 or ESP8266 over Wi-Fi (ArduinoOTA), read its logs and send it commands from Serial Monitor over TCP port 5000, and split its output into <LOGS#Name> logs; use when a board runs away from the computer, such as on its own power supply.", wifi),
         "html-preview": _skill("html-preview", "Write an ESP web page (web server, dashboard, Wi-Fi control page) that MCU Flasher's HTML Preview shows before upload and the board serves; open the running page in View.", html),
         "sketch-schematic": _skill("sketch-schematic", "Add wiring comments to pin declarations so MCU Flasher's Schematic tab draws the circuit; use whenever a sketch adds or changes LEDs, buttons, sensors, displays, motors or other wiring.", schematic),
     }
@@ -275,10 +307,9 @@ _ARDUINO_TARGET = """- Match the selected exact target and its declared `hardwar
 - Choose serial, native USB or a programmer according to the board and the available connection. Let MCU
   Flasher handle upload and reset signaling. An unplugged board can still be compiled for a selected target.
 - `hardware.transport` is `wifi_ota` when `hardware.port` is an ESP32 or ESP8266 board's IP address: Upload then
-  goes over Wi-Fi (ArduinoOTA). Keep `ArduinoOTA.begin()` in `setup()`, call `ArduinoOTA.handle()` often in
-  `loop()` without long blocking delays, and keep the Wi-Fi network, its password and any OTA password, or the
-  board needs its USB cable for the next upload. Reset uses the board's USB port; Serial Monitor talks to the
-  sketch's command server on TCP port 5000 (see `serial-monitor-output`).
+  goes over Wi-Fi (ArduinoOTA) and Serial Monitor talks to the sketch's server on TCP port 5000. Keep
+  `ArduinoOTA.begin()`, a frequent `ArduinoOTA.handle()`, the Wi-Fi network, its password and any OTA password in
+  every sketch, or the board needs its USB cable for the next upload. Reset uses the USB port. See `wifi-ota`.
 - One copy of each library builds: the board core's own (ArduinoOTA, WiFi, Servo...) before a downloaded one.
   The Build Console names duplicate copies, libraries the user turned off in **Resources > Installed** (builds
   leave them out), and headers only another core ships, such as `SoftwareSerial.h` on ESP32, with what to use."""
@@ -359,9 +390,10 @@ _ARDUINO_SERIAL = f"""- Use `Serial.begin(rate)` and `Serial.print()` or `Serial
   upload, MCU Flasher follows the sketch's detected baud. Keep the rate explicit. The monitor supports
   {', '.join(map(str, ARDUINO_IDE_BAUD_RATES))}.
 - On AVR, use `F("message")` for fixed diagnostic text when SRAM is limited.
+- Log names (see the last section): `#define LOG_SENSORS "<LOGS#Sensors> "`, then
+  `Serial.print(LOG_SENSORS); Serial.println(celsius, 1);`, or `Serial.println("<LOGS#Setup> Wi-Fi connected");`.
 - On a Wi-Fi (OTA) board's IP address (`hardware.transport` is `wifi_ota`) the monitor connects to TCP port
-  5000 on the board, with no baud rate. Run `WiFiServer server(5000)`, print to the connected client, and read
-  each command up to `'\\n'` and `trim()` it. The monitor reconnects after the board restarts.
+  5000 on the board, with no baud rate. The sketch must serve that port: see `wifi-ota`.
 
 ```cpp
 inline void ansiSet(Print &out, uint8_t fg, uint8_t bg) {{
@@ -375,7 +407,172 @@ _MICROPYTHON_SERIAL = rf"""- Use `print()` for the board console. MCU Flasher op
   peripheral can have its own rate and pins.
 - A traceback in **Serial Monitor** reports program execution on the board. Check the referenced source file
   and on-device module availability if a sketch compiled but fails to run.
+- Log names (see the last section): `print("<LOGS#Sensors> T=%.1f C" % celsius)`.
 
 ```python
 print("\x1b[32mReady\x1b[0m")
 ```"""
+
+_ARDUINO_WIFI = r"""**What the board needs, uploaded once over USB**
+
+- An ESP32-family or ESP8266 board with an Arduino sketch. Use the board core's own `WiFi.h` (`ESP8266WiFi.h` on
+  ESP8266) and `ArduinoOTA.h`: a downloaded ArduinoOTA 1.x or WiFiEspAT library shadows them and breaks the build.
+- Join the user's 2.4 GHz network in `setup()`. Never invent credentials: leave placeholders the user fills in.
+- Call `ArduinoOTA.setHostname()` (and `ArduinoOTA.setPassword()` if the user wants uploads to ask for one), then
+  `ArduinoOTA.begin()` once Wi-Fi is up and `ArduinoOTA.handle()` on every `loop()` pass. Keep the loop free of
+  long `delay()` calls: time work with `millis()`.
+- Keep a partition scheme with two app slots (the default ones have them). "Huge APP / No OTA" cannot take a
+  Wi-Fi upload.
+- Every later sketch must keep the same network, its password and ArduinoOTA. MCU Flasher warns before a Wi-Fi
+  upload that would drop them; without them the next upload needs the USB cable again.
+
+**Upload and monitor over Wi-Fi**
+
+- A board running ArduinoOTA announces itself on the network. In **Controls** its port reads
+  "<name> (Wi-Fi OTA)" with its IP address. Select it and **Upload** sends the firmware over Wi-Fi; MCU Flasher
+  asks for the OTA password when the board has one. **Reset** needs the USB port.
+- With that port selected, **Serial Monitor** connects to TCP port 5000 on the board instead of a serial port,
+  with no baud rate and no reset lines. **Send** writes the typed line with the selected line ending. The monitor
+  reconnects every few seconds after the board restarts or drops off Wi-Fi.
+- The board answers there only if its sketch serves port 5000. So for "how do I see the status of a board that
+  now runs on its own power supply?": add the server below and upload it once (over USB, or over Wi-Fi if the
+  running sketch already has ArduinoOTA). Then select the board's Wi-Fi port in **Serial Monitor**, connect,
+  and send `STATUS`.
+
+**Serve Serial Monitor on port 5000**
+
+- One `WiFiServer` on port 5000 and one client. A new connection replaces the old one, so a stale socket never
+  locks the user out.
+- Print every log line through one `Print` class that writes to `Serial` and to the client, so USB and Wi-Fi
+  show the same output. Keep the last few dozen lines in RAM and replay them to a new connection, so start-up
+  messages show without a reset.
+- Read commands from `Serial` and from the client up to `'\n'`, ignore `'\r'`, bound the length, trim, and
+  compare without case. Answer every command with one line that starts with `OK` or `ERR`. Offer `HELP`, and a
+  `STATUS` that reports uptime, IP address, signal strength, free heap and the sketch's own readings.
+- Port 5000 and the board's web page have no password: anyone on that network can send commands. Say so, and
+  keep commands that move hardware or change settings behind a check the user chooses.
+- A client that stops reading can hold up a write. In a long-running sketch, skip lines while the socket is not
+  writable instead of waiting.
+
+```cpp
+#include <WiFi.h>         // ESP8266: <ESP8266WiFi.h>
+#include <ArduinoOTA.h>
+
+#define LOG_SETUP "<LOGS#Setup> "
+#define LOG_SENSORS "<LOGS#Sensors> "
+const char *WIFI_SSID = "your-network";      // the user fills in both
+const char *WIFI_PASSWORD = "your-password";
+const uint8_t KEPT = 32;                     // recent lines replayed to a new monitor
+
+WiFiServer monitorServer(5000);              // MCU Flasher's Wi-Fi Serial Monitor connects here
+WiFiClient monitorClient;
+String recent[KEPT];
+uint8_t nextLine = 0;
+String serialCommand, wifiCommand;
+
+// Prints to USB Serial and, a line at a time, to the Wi-Fi monitor.
+class MonitorLog : public Print {
+ public:
+  size_t write(uint8_t c) override {
+    Serial.write(c);
+    if (c == '\n') {
+      if (monitorClient.connected()) monitorClient.println(line);
+      recent[nextLine] = line;
+      nextLine = (nextLine + 1) % KEPT;
+      line = "";
+    } else if (c != '\r' && line.length() < 160) {
+      line += (char)c;
+    }
+    return 1;
+  }
+  using Print::write;
+
+ private:
+  String line;
+} logOut;
+
+// A new connection replaces the old one and first receives the recent log.
+void acceptMonitor() {
+  WiFiClient incoming = monitorServer.accept();
+  if (!incoming) return;
+  monitorClient.stop();
+  monitorClient = incoming;
+  for (uint8_t i = 0; i < KEPT; i++) {
+    const String &old = recent[(nextLine + i) % KEPT];
+    if (old.length()) monitorClient.println(old);
+  }
+}
+
+// One command per line; every reply starts with OK or ERR.
+void runCommand(String command) {
+  command.trim();
+  command.toUpperCase();
+  if (command == "STATUS") {
+    logOut.printf(LOG_SETUP "OK up %lu s, IP %s, signal %d dBm, free heap %u bytes\n",
+                  (unsigned long)(millis() / 1000), WiFi.localIP().toString().c_str(), (int)WiFi.RSSI(),
+                  (unsigned)ESP.getFreeHeap());
+  } else if (command == "HELP") {
+    logOut.println(LOG_SETUP "OK commands: STATUS, HELP");
+  } else if (command.length()) {
+    logOut.printf(LOG_SETUP "ERR unknown command %s\n", command.c_str());
+  }
+}
+
+void readCommands(Stream &in, String &pending) {
+  while (in.available() > 0) {
+    char c = in.read();
+    if (c == '\n') {
+      runCommand(pending);
+      pending = "";
+    } else if (c != '\r' && pending.length() < 80) {
+      pending += c;
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);      // rejoins by itself after a drop
+  ArduinoOTA.setHostname("garden-sensor");   // ArduinoOTA.setPassword(...) makes uploads ask for one
+  logOut.println(LOG_SETUP "Joining Wi-Fi");
+}
+
+void loop() {
+  static bool online = false;
+  if (!online && WiFi.status() == WL_CONNECTED) {  // start the network services once Wi-Fi is up
+    online = true;
+    ArduinoOTA.begin();
+    monitorServer.begin();
+    logOut.print(LOG_SETUP "Wi-Fi up at ");
+    logOut.println(WiFi.localIP());
+  }
+  if (online) {
+    ArduinoOTA.handle();                           // often, so a Wi-Fi upload is answered
+    acceptMonitor();
+    readCommands(monitorClient, wifiCommand);
+  }
+  readCommands(Serial, serialCommand);
+  static uint32_t lastReading = 0;
+  if (millis() - lastReading >= 2000) {            // a timer, never a long delay()
+    lastReading = millis();
+    logOut.printf(LOG_SENSORS "signal %d dBm\n", (int)WiFi.RSSI());  // the sketch's sensor readings here
+  }
+}
+```
+
+**Separate logs instead of baud rates**
+
+A Wi-Fi monitor has no baud rate, and a serial port has only one. To keep setup and status apart from sensor
+readings, start each line with a log name, as `LOG_SETUP` and `LOG_SENSORS` do above. On the board's Wi-Fi port
+the monitor's **Logs** list replaces the baud rate and shows **All logs** or one log at a time, named from the
+tags written in the sketch. Over USB each line shows its name, as `[Sensors] signal -61 dBm`. The rules are in
+`serial-monitor-output`."""
+
+_MICROPYTHON_WIFI = """Wi-Fi upload and the Wi-Fi Serial Monitor serve ESP32 and ESP8266 **Arduino** sketches: MCU Flasher finds those
+boards through ArduinoOTA. A MicroPython sketch uploads and prints over the USB serial REPL.
+
+- To read a MicroPython board on its own power supply, have the sketch join Wi-Fi (`network.WLAN`) and serve its
+  status as a small web page, which the user opens in **HTML Preview** › **View** (see `html-preview`).
+- Name its printed logs with `<LOGS#Name>` line starts (see `serial-monitor-output`); over USB each line shows as
+  `[Name] text`."""

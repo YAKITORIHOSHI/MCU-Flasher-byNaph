@@ -33,10 +33,9 @@ If the language is unclear, use the opened root entry point or ask. The language
 - Choose serial, native USB or a programmer according to the board and the available connection. Let MCU
   Flasher handle upload and reset signaling. An unplugged board can still be compiled for a selected target.
 - `hardware.transport` is `wifi_ota` when `hardware.port` is an ESP32 or ESP8266 board's IP address: Upload then
-  goes over Wi-Fi (ArduinoOTA). Keep `ArduinoOTA.begin()` in `setup()`, call `ArduinoOTA.handle()` often in
-  `loop()` without long blocking delays, and keep the Wi-Fi network, its password and any OTA password, or the
-  board needs its USB cable for the next upload. Reset uses the board's USB port; Serial Monitor talks to the
-  sketch's command server on TCP port 5000 (see `serial-monitor-output`).
+  goes over Wi-Fi (ArduinoOTA) and Serial Monitor talks to the sketch's server on TCP port 5000. Keep
+  `ArduinoOTA.begin()`, a frequent `ArduinoOTA.handle()`, the Wi-Fi network, its password and any OTA password in
+  every sketch, or the board needs its USB cable for the next upload. Reset uses the USB port. See `wifi-ota`.
 - One copy of each library builds: the board core's own (ArduinoOTA, WiFi, Servo...) before a downloaded one.
   The Build Console names duplicate copies, libraries the user turned off in **Resources > Installed** (builds
   leave them out), and headers only another core ships, such as `SoftwareSerial.h` on ESP32, with what to use.

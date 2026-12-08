@@ -290,6 +290,13 @@ class RealEsp32Builds(RealIncrementalBuilds):
         self.assertEqual(self.compile(), ["Compiling src/first.ino.cpp"])
         self.assertTrue(self.api.check_can_skip_compile())
 
+    def test_the_wifi_skill_example_compiles(self):
+        import re
+        from main.core.sketch_guidance import sketch_skills
+        skill = sketch_skills(micropython=False)["wifi-ota"]
+        (self.sketch / "first.ino").write_text(re.findall(r"```cpp\n(.*?)```", skill, re.DOTALL)[0], encoding="utf-8")
+        self.assertIn("Compiling src/first.ino.cpp", self.compile())
+
     def test_hard_reset_images_are_built_once_and_independent_of_the_sketch(self):
         images, error = self.api._build_hard_reset_recovery_images(ESP32, ESP32_BOARD)
         self.assertIsNotNone(images, error)

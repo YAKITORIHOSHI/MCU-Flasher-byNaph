@@ -782,7 +782,9 @@ class Worker:
         self.api._restore_project_compile_state()
         from main.core.config import add_recent_project
         add_recent_project(str(source))
-        self.output.send("project", {"path": str(source), "name": source.name, "files": files, "language": language})
+        from main.core.log_channels import source_channels
+        self.output.send("project", {"path": str(source), "name": source.name, "files": files, "language": language,
+                                     "channels": source_channels(source)})
         self.history(expected_project=str(source))
         self.log(f"Opened {source.name}. {len(files)} root source files captured; originals stay read-only.")
         if self._source_watch is None:
@@ -839,7 +841,8 @@ class Worker:
             files = sorted(contents)
             if not self.api.active_file_path or Path(self.api.active_file_path).name not in contents:
                 self.api.active_file_path = str(destination / files[0]) if files else None
-            self.output.send("project:files", {"path": str(source), "files": files})
+            from main.core.log_channels import source_channels
+            self.output.send("project:files", {"path": str(source), "files": files, "channels": source_channels(source)})
             self.log(f"Refreshed {source.name} from disk ({len(files)} source files).")
 
     def micropython_boards(self):

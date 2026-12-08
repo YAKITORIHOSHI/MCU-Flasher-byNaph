@@ -1075,7 +1075,8 @@ class SessionEnvironmentChecks(unittest.TestCase):
 
 
 class SketchSkillChecks(Fixture):
-    NAMES = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output", "html-preview", "sketch-schematic")
+    NAMES = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output", "wifi-ota", "html-preview",
+             "sketch-schematic")
 
     def generate(self, sketch, installed):
         from main.core import file_utils
@@ -1184,6 +1185,14 @@ class SketchSkillChecks(Fixture):
                 self.assertIn(("screen", "SCL"), parts)
                 led = next(ref.part for ref in analysis.references if ref.part and ref.part.kind == "LED")
                 self.assertEqual((led.terminal, led.ground, led.resistance), ("A", "K", 220.0))
+        # The Wi-Fi example's log names reach the monitor's Logs list, and Preview takes none of it for a page.
+        from main.core.log_channels import source_channels
+        sketch = re.findall(r"```cpp\n(.*?)```", sketch_skills(micropython=False)["wifi-ota"], re.DOTALL)[0]
+        folder = self.root / "WifiSketch"
+        folder.mkdir()
+        (folder / "WifiSketch.ino").write_text(sketch, encoding="utf-8")
+        self.assertEqual(source_channels(folder), ["Setup", "Sensors"])
+        self.assertEqual(extract_pages(sketch, "WifiSketch.ino"), [])
 
     def test_the_application_codebase_is_never_given_sketch_skills(self):
         from main.core import file_utils

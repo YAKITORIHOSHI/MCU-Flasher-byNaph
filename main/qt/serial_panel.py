@@ -19,7 +19,7 @@ from datetime import datetime
 from itertools import chain
 from collections import deque
 
-from PySide6.QtCore import QTimer, Slot, Signal, Qt
+from PySide6.QtCore import QSignalBlocker, QTimer, Slot, Signal, Qt
 from PySide6.QtGui import QColor, QFont, QKeySequence, QTextCharFormat, QTextCursor, QTextOption, QKeyEvent
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QPlainTextEdit,
@@ -53,6 +53,7 @@ if not callable(getattr(Theme, "active_theme", None)):
     Theme.apply_theme = _compat_apply_theme
 
 from main.core.constants import MONITOR_BAUD_RATES
+from main.core.log_channels import LIMIT as LOG_CHANNEL_LIMIT, LineChannels
 
 _BAUD_RATES = [str(rate) for rate in MONITOR_BAUD_RATES]
 _LINE_ENDINGS = [("None", "none"), ("\\n", "nl"), ("\\r", "cr"), ("\\r\\n", "both")]
@@ -199,6 +200,7 @@ class SerialOutputView(QPlainTextEdit):
     copy_started = Signal()
     line_wrap_changed = Signal(bool)
     collapse_noise_changed = Signal(bool)
+    channel_seen = Signal(str)  # a <LOGS#Name> channel's first line
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -236,6 +238,10 @@ class SerialOutputView(QPlainTextEdit):
         self._apply_line_wrap()
         self._timestamp_enabled = bool(cfg.get("timestamp_enabled", False))
         self._entries = LogBuffer(self._history_limit, profile.terminal_scrollback, lambda item: item[0])
+        self._scrollback = profile.terminal_scrollback
+        self._channels = LineChannels()
+        self._channel = None  # the named channel shown, or None for every line
+        self._channel_entries = {}
         self._queue = LogBuffer(256_000 if profile.constrained else 1_000_000, 2000, lambda item: item[0])
         self._last_autoscroll = 0.0
 
@@ -370,7 +376,7 @@ class SerialOutputView(QPlainTextEdit):
         # Copy without resetting the active parser or corrupting its next chunk.
         pending = _visible_serial_controls(self._ansi_parser._pending)
         tail = [(pending, self._ansi_pending_tag, False, self._ansi_pending_stamp)] if pending else []
-        chunks, _ = self._formatted_chunks(chain(self._entries, tail), bool(include_timestamp))
+        chunks, _ = self._formatted_chunks(chain(self._view_entries(), tail), bool(include_timestamp))
         raw = "".join(text for text, _tag in chunks)
         return sanitize_serial_clipboard_text(raw) if clean else raw
 
@@ -601,7 +607,7 @@ class SerialOutputView(QPlainTextEdit):
         cursor.removeSelectedText()
 
         chunks, self._render_line_start = self._formatted_chunks(
-            self._visual_entries(self._entries, self._timestamp_enabled), self._timestamp_enabled)
+            self._visual_entries(self._view_entries(), self._timestamp_enabled), self._timestamp_enabled)
         self._insert_chunks(cursor, chunks)
 
         cursor.endEditBlock()
@@ -656,37 +662,43 @@ class SerialOutputView(QPlainTextEdit):
             def finish_pending():
                 pending = self._ansi_parser.finish()
                 if pending:
-                    events.append((pending, False, self._ansi_pending_tag, self._ansi_pending_stamp))
+                    events.append((pending, False, self._ansi_pending_tag, self._ansi_pending_stamp, True))
 
             if generation is not None and generation != self._stream_generation:
                 finish_pending()
                 self._stream_generation = generation
                 self._ansi_parser.style = PLAIN  # A new connection starts unstyled.
+                self._release_channels(additions)
             if not stream:
                 finish_pending()
                 line_open = not self._history_line_start or bool(events)
                 prefix = "\n" if line_open and (text or newline) and not text.startswith("\n") else ""
-                events.append((prefix + _visible_serial_controls(text) + ("\n" if newline else ""), False, tag, stamp))
+                events.append((prefix + _visible_serial_controls(text) + ("\n" if newline else ""), False, tag, stamp, False))
             else:
-                events.extend((content, erased, _styled_tag(tag, style), stamp) for content, erased, style in
+                events.extend((content, erased, _styled_tag(tag, style), stamp, True) for content, erased, style in
                               self._ansi_parser.feed(text + ("\n" if newline else "")))
             if self._ansi_parser._pending and self._ansi_parser._sequence_id != sequence:
                 self._ansi_pending_tag = tag
                 self._ansi_pending_stamp = stamp
             if stream_end:
                 finish_pending()
-            for clean_text, erase_screen, event_tag, event_stamp in events:
+            for clean_text, erase_screen, event_tag, event_stamp, device in events:
                 if erase_screen and self._ansi_clear_enabled:
                     additions.clear()
                     self._entries.clear()
+                    for journal in self._channel_entries.values():
+                        journal.clear()
                     self._render_line_start = True
                     self._history_line_start = True
                     cleared = True
                 if clean_text:
-                    entry = (clean_text, event_tag, False, event_stamp)
-                    self._entries.append(entry)
-                    additions.append(entry)
-                    self._history_line_start = clean_text.endswith("\n")
+                    # Device lines go to their <LOGS#Name> channel; the app's own lines to every view.
+                    pieces = (self._channels.feed(clean_text, (event_tag, event_stamp)) if device
+                              else [(clean_text, (event_tag, event_stamp), None, False)])
+                    for piece in pieces:
+                        self._journal(piece, additions)
+            if stream_end:
+                self._release_channels(additions)
 
         if self._paused:
             self._paused_dirty = self._paused_dirty or bool(additions) or cleared
@@ -712,9 +724,58 @@ class SerialOutputView(QPlainTextEdit):
         if not self._queue and self._flush_timer.isActive():
             self._flush_timer.stop()
 
+    def _view_entries(self):
+        return self._entries if self._channel is None else self._channel_entries.get(self._channel, ())
+
+    def channel_names(self) -> list[str]:
+        return list(self._channel_entries)
+
+    def set_channel(self, name: str | None) -> None:
+        """Show one named log channel, or every line (None)."""
+        if name != self._channel:
+            self._channel = name
+            self._rebuild_document()
+
+    def _release_channels(self, additions) -> None:
+        for piece in self._channels.flush():
+            self._journal(piece, additions)
+        self._channels.reset()
+
+    def _journal(self, piece, additions) -> None:
+        """Every line goes to All; a tagged one also to its channel; channel None: every view."""
+        text, (tag, stamp), channel, label = piece
+        if label:
+            entry = (f"[{channel}] ", "dim", False, stamp)
+            self._entries.append(entry)
+            if self._channel is None:
+                additions.append(entry)
+            return
+        entry = (text, tag, False, stamp)
+        self._entries.append(entry)
+        self._history_line_start = text.endswith("\n")
+        if channel is None:
+            journals = self._channel_entries.values()
+        elif channel:
+            journal = self._channel_entries.get(channel)
+            if journal is None and len(self._channel_entries) < LOG_CHANNEL_LIMIT:
+                from main.qt.log_buffer import LogBuffer
+                journal = self._channel_entries[channel] = LogBuffer(
+                    self._history_limit, self._scrollback, lambda item: item[0])
+                self.channel_seen.emit(channel)
+            journals = (journal,) if journal is not None else ()
+        else:
+            journals = ()
+        for journal in journals:
+            journal.append(entry)
+        if self._channel is None or channel is None or channel == self._channel:
+            additions.append(entry)
+
     @Slot()
     def clear(self) -> None:
         self._entries.clear()
+        for journal in self._channel_entries.values():
+            journal.clear()
+        self._channels.reset()
         self._queue.clear()
         self._ansi_parser.reset(style=True)
         self._render_line_start = True
@@ -844,6 +905,7 @@ class SerialPanel(QWidget):
         super().__init__(parent)
         self._backend = backend
         self._paused = False
+        self._logs_mode = False  # A Wi-Fi port's list names the sketch's log channels, not baud rates.
         self._setup_ui()
         from main.core.config import get_theme_mode
         self.apply_theme(get_theme_mode())
@@ -1029,6 +1091,7 @@ class SerialPanel(QWidget):
         from main.qt.sketch_tools.serial_view import LinkedSerialView
         self._output = LinkedSerialView(self)
         self._output.copy_started.connect(self._cancel_copy_output)
+        self._output.channel_seen.connect(self._add_log_channel)
         self._output.line_wrap_changed.connect(self._sync_display_options)
         self._output.collapse_noise_changed.connect(self._apply_collapse_noise)
         self._output.set_autoscroll(self.cb_autoscroll.isChecked())
@@ -1095,7 +1158,9 @@ class SerialPanel(QWidget):
         """Reserve text and arrow space without multiplying Qt's logical metrics."""
         try:
             fm = self.baud_combo.fontMetrics()
-            text_w = max(fm.horizontalAdvance(b) for b in _BAUD_RATES)
+            texts = ([self.baud_combo.itemText(i) for i in range(self.baud_combo.count())]
+                     if self._logs_mode else _BAUD_RATES)
+            text_w = min(max(fm.horizontalAdvance(b) for b in texts), fm.horizontalAdvance("0" * 12))
         except Exception:
             text_w = 48
 
@@ -1123,7 +1188,7 @@ class SerialPanel(QWidget):
             self.cb_ansi_clear.setText("Clear-screen")
             if hasattr(self, "_lbl_baud"):
                 self._lbl_baud.setVisible(True)
-                self._lbl_baud.setText("Baud rate")
+                self._lbl_baud.setText("Logs" if self._logs_mode else "Baud rate")
             self.baud_combo.setFixedWidth(baud_w)
             self.btn_copy.set_icon("copy")
             self.btn_copy.setText("Copy")
@@ -1144,7 +1209,7 @@ class SerialPanel(QWidget):
             self.cb_ansi_clear.setText("ANSI")
             if hasattr(self, "_lbl_baud"):
                 self._lbl_baud.setVisible(True)
-                self._lbl_baud.setText("BAUD")
+                self._lbl_baud.setText("LOGS" if self._logs_mode else "BAUD")
             self.baud_combo.setFixedWidth(baud_w)
             self.btn_copy.set_icon("copy")
             self.btn_copy.setText("Copy")
@@ -1293,6 +1358,9 @@ class SerialPanel(QWidget):
             self.btn_pause.setText("Resume" if checked else "Pause")
 
     def _on_baud_changed(self, baud_str: str) -> None:
+        if self._logs_mode:
+            self._output.set_channel(baud_str if self.baud_combo.currentIndex() > 0 else None)
+            return
         try:
             baud = int(baud_str)
             if self._backend:
@@ -1500,23 +1568,22 @@ class SerialPanel(QWidget):
         self._connection_text = self.lbl_status.text()
         self._reflow_header(getattr(self, "_current_responsive_width", self.width()))
 
+        # A Wi-Fi (OTA) board's monitor is a TCP link: it has no baud rate and no DTR/RTS reset.
+        from main.core.ota import is_network_port
+        network = is_network_port(payload.get("port"))
+        self._set_logs_mode(network, connected=is_conn)
+
         # Status comes from the connection that actually opened.  Reflect it
         # without re-emitting a baud-change request, so the displayed value
         # cannot drift from the active serial session during a reconnect.
         confirmed_baud = str(payload.get("baud", "") or "")
-        if confirmed_baud and self.baud_combo.currentText() != confirmed_baud:
+        if not network and confirmed_baud and self.baud_combo.currentText() != confirmed_baud:
             if self.baud_combo.findText(confirmed_baud) < 0:
                 self.baud_combo.addItem(confirmed_baud)
             self.baud_combo.blockSignals(True)
             self.baud_combo.setCurrentText(confirmed_baud)
             self.baud_combo.blockSignals(False)
 
-        # A Wi-Fi (OTA) board's monitor is a TCP link: it has no baud rate and no DTR/RTS reset.
-        from main.core.ota import is_network_port
-        network = is_network_port(payload.get("port"))
-        self.baud_container.setEnabled(not network)
-        self._baud_menu.setEnabled(not network)
-        self.baud_combo.setToolTip("A Wi-Fi monitor has no baud rate" if network else "Serial monitor baud rate")
         self.btn_reset.setEnabled(is_conn and not network)
         self.btn_reset.setCursor(Qt.CursorShape.PointingHandCursor if is_conn and not network else Qt.CursorShape.ArrowCursor)
 
@@ -1535,6 +1602,55 @@ class SerialPanel(QWidget):
 
         if hasattr(self, "input_field") and self.input_field:
             self.input_field.setEnabled(is_conn)
+
+    def _set_logs_mode(self, network: bool, *, connected: bool = False) -> None:
+        """A Wi-Fi monitor has no baud rate: its list shows the sketch's <LOGS#Name> channels."""
+        if network == self._logs_mode:
+            if network and connected and not getattr(self, "_logs_connected", False):
+                self._refresh_log_channels()  # The board may run newly uploaded code.
+            self._logs_connected = connected
+            return
+        self._logs_mode, self._logs_connected = network, connected
+        self._baud_menu.setTitle("Logs" if network else "Baud rate")
+        self.baud_combo.setToolTip("Show one log channel: the lines the sketch starts with <LOGS#Name>"
+                                   if network else "Serial monitor baud rate")
+        if network:
+            with QSignalBlocker(self.baud_combo):
+                self.baud_combo.clear()  # A channel list starts at All logs, never at a baud rate's name.
+            self._refresh_log_channels()
+        else:
+            baud = str(getattr(self._backend, "current_baud", 115200) or 115200)
+            with QSignalBlocker(self.baud_combo):
+                self.baud_combo.clear()
+                self.baud_combo.addItems(_BAUD_RATES)
+                if self.baud_combo.findText(baud) < 0:
+                    self.baud_combo.addItem(baud)
+                self.baud_combo.setCurrentText(baud)
+            self._output.set_channel(None)
+        self.set_responsive_width(getattr(self, "_current_responsive_width", self.width()))
+
+    def _refresh_log_channels(self) -> None:
+        from main.core.log_channels import source_channels
+        try:
+            project = self._backend.get_project_dir() if self._backend else ""
+        except Exception:
+            project = ""
+        names = source_channels(project) if project else []
+        names += [name for name in self._output.channel_names() if name not in names]
+        shown = self.baud_combo.currentText() if self.baud_combo.currentIndex() > 0 else ""
+        with QSignalBlocker(self.baud_combo):
+            self.baud_combo.clear()
+            self.baud_combo.addItem("All logs")
+            self.baud_combo.addItems(names)
+            self.baud_combo.setCurrentIndex(max(0, self.baud_combo.findText(shown)) if shown else 0)
+        self._output.set_channel(self.baud_combo.currentText() if self.baud_combo.currentIndex() > 0 else None)
+        self.set_responsive_width(getattr(self, "_current_responsive_width", self.width()))
+
+    def _add_log_channel(self, name: str) -> None:
+        if self._logs_mode and self.baud_combo.findText(name) < 0:
+            with QSignalBlocker(self.baud_combo):
+                self.baud_combo.addItem(name)
+            self.set_responsive_width(getattr(self, "_current_responsive_width", self.width()))
 
     def connect_signals(self, sig_bus, *, connect_theme: bool = True) -> None:
         """Connect to the MCUSignals bus."""

@@ -90,7 +90,10 @@ fetch("/api/state").then(r => r.json()).then(s => { temp.textContent = s.tempera
 - Print the page address once Wi-Fi is up (see the example above; in access-point mode it is usually
   `http://192.168.4.1`). Clicking a private-network address in **Serial Monitor** opens it in **HTML Preview** ›
   **View**. The user can also type the IP address there; selecting a Wi-Fi (OTA) board's port fills it in.
-- Check the page in **Preview** after each edit. The user then runs **Compile** and **Upload**.
+- **View** keeps the board's page connected while the user switches workbench tabs; **Preview** draws the
+  sketch's page again each time it is shown.
+- Check the page in **Preview** after each edit. The user then runs **Compile** and **Upload**. For a board away
+  from the computer, `wifi-ota` covers uploading to it and reading its logs over Wi-Fi.
 
 ---
 *Generated automatically by MCU Flash GUI for MCU Flasher sketch assistants.*

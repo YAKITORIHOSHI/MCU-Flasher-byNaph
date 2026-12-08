@@ -22,7 +22,8 @@ If the language is unclear, use the opened root entry point or ask. The language
   and keep Arduino libraries compatible with the selected board and framework.
 
 Select the exact board and framework in **Controls** for **Compile**. **Upload** uses the selected
-target's transport and needs the corresponding connection. Use **Build Console** for file and line diagnostics
+target's transport and needs the corresponding connection: a USB port, or for an ESP32 or ESP8266 sketch that runs
+ArduinoOTA, the board's Wi-Fi (OTA) port (`wifi-ota`). Use **Build Console** for file and line diagnostics
 and upload results. Use **Serial Monitor** for behavior after a successful upload.
 
 ### MicroPython
@@ -64,7 +65,9 @@ notifications and recovery files when the task needs them.
 - `mcu-sketch-target` before choosing pins, libraries or wiring for the selected board.
 - `sketch-schematic` whenever code adds or changes hardware: give each pin declaration a wiring comment.
 - `html-preview` for a web page the board serves, so **HTML Preview** shows it before upload.
-- `serial-monitor-output` for diagnostic output, baud and colors.
+- `serial-monitor-output` for diagnostic output, baud, colors and log names.
+- `wifi-ota` when the board uploads or reports over Wi-Fi: ArduinoOTA, the Serial Monitor server on port 5000
+  and separate logs.
 
 ---
 *Generated automatically by MCU Flash GUI for MCU Flasher sketch assistants.*

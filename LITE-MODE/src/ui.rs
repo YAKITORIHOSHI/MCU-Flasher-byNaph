@@ -794,6 +794,61 @@ struct LogLine {
     text: String,
     tone: LogTone,
     progress_key: Option<String>,
+    /// A device line's `<LOGS#Name>` channel ("" untagged), its text then starting `[Name] `;
+    /// None for the app's own lines, which every channel shows.
+    channel: Option<String>,
+}
+
+impl LogLine {
+    fn new(text: String, tone: LogTone, progress_key: Option<String>, device: bool) -> Self {
+        let tagged = device
+            .then(|| {
+                log_channel(&text).map(|(name, rest)| (format!("[{name}] {rest}"), name.to_owned()))
+            })
+            .flatten();
+        let (text, channel) = match tagged {
+            Some((text, name)) => (text, Some(name)),
+            None => (text, device.then(String::new)),
+        };
+        Self {
+            text,
+            tone,
+            progress_key,
+            channel,
+        }
+    }
+
+    /// The line as one channel's view shows it: that channel's lines without their name, and
+    /// the app's own lines.
+    fn in_channel(&self, name: &str) -> Option<&str> {
+        match self.channel.as_deref() {
+            None => Some(&self.text),
+            Some(channel) if channel == name => Some(&self.text[name.len() + 3..]),
+            _ => None,
+        }
+    }
+}
+
+/// `<LOGS#Name>` (or `<LOGS@9600#Name>`, its number ignored) at a line's start: the name,
+/// 1-24 letters, digits, `_` or `-`, and the text after the tag.
+fn log_channel(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim_start_matches([' ', '\t']).strip_prefix("<LOGS")?;
+    let rest = match rest.strip_prefix('@') {
+        Some(number) => {
+            let digits = number.bytes().take_while(u8::is_ascii_digit).count();
+            if !(1..=7).contains(&digits) {
+                return None;
+            }
+            &number[digits..]
+        }
+        None => rest,
+    };
+    let (name, text) = rest.strip_prefix('#')?.split_once('>')?;
+    ((1..=24).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
+    .then(|| (name, text.strip_prefix(' ').unwrap_or(text)))
 }
 
 #[derive(Default)]
@@ -809,6 +864,26 @@ impl Log {
     }
 
     fn push_progress(&mut self, text: &str, tag: &str, newline: bool, progress_key: Option<&str>) {
+        self.append(text, tag, newline, progress_key, false);
+    }
+
+    /// Serial output: the device's own lines (`device`) may start with a `<LOGS#Name>` channel.
+    fn push_serial(&mut self, text: &str, tag: &str, newline: bool, device: bool) {
+        if !device && !self.partial.is_empty() {
+            // The app's own line starts a new row after the device's unfinished one.
+            self.append("", "", true, None, true);
+        }
+        self.append(text, tag, newline, None, device);
+    }
+
+    fn append(
+        &mut self,
+        text: &str,
+        tag: &str,
+        newline: bool,
+        progress_key: Option<&str>,
+        device: bool,
+    ) {
         let tone = LogTone::from_tag(tag);
         let progress_key = progress_key.filter(|key| {
             !key.is_empty() && newline && !text.contains(['\n', '\r']) && !tone.diagnostic()
@@ -826,11 +901,8 @@ impl Log {
             }
         }
         if text.is_empty() && newline && self.partial.is_empty() {
-            self.lines.push_back(LogLine {
-                text: String::new(),
-                tone,
-                progress_key: None,
-            });
+            self.lines
+                .push_back(LogLine::new(String::new(), tone, None, device));
         }
         // Decode split serial lines without turning every incoming chunk into a
         // newline. Bound a device that transmits indefinitely without line ends.
@@ -839,21 +911,25 @@ impl Log {
             self.partial.push_str(&cleaned);
             self.max_columns = self.max_columns.max(log_columns(&self.partial));
             if part.ends_with('\n') || self.partial.len() > 8192 {
-                self.lines.push_back(LogLine {
-                    text: std::mem::take(&mut self.partial)
-                        .trim_end_matches('\n')
-                        .to_owned(),
+                let text = std::mem::take(&mut self.partial)
+                    .trim_end_matches('\n')
+                    .to_owned();
+                self.lines.push_back(LogLine::new(
+                    text,
                     tone,
-                    progress_key: progress_key.map(str::to_owned),
-                });
+                    progress_key.map(str::to_owned),
+                    device,
+                ));
             }
         }
         if newline && !self.partial.is_empty() {
-            self.lines.push_back(LogLine {
-                text: std::mem::take(&mut self.partial),
+            let text = std::mem::take(&mut self.partial);
+            self.lines.push_back(LogLine::new(
+                text,
                 tone,
-                progress_key: progress_key.map(str::to_owned),
-            });
+                progress_key.map(str::to_owned),
+                device,
+            ));
         }
         while self.lines.len() > LIMIT {
             self.lines.pop_front();
@@ -867,6 +943,23 @@ impl Log {
             .chain(std::iter::once(self.partial.as_str()))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// One channel's lines, as its view shows them.
+    fn channel_text(&self, name: &str) -> String {
+        self.lines
+            .iter()
+            .filter_map(|line| line.in_channel(name))
+            .chain(self.channel_partial(name))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The unfinished last line, when it already names this channel.
+    fn channel_partial(&self, name: &str) -> Option<&str> {
+        log_channel(&self.partial)
+            .filter(|(channel, _)| *channel == name)
+            .map(|(_, rest)| rest)
     }
 }
 
@@ -937,6 +1030,9 @@ pub struct LiteApp {
     serial_tab: bool,
     build_log: Log,
     serial_log: Log,
+    /// `<LOGS#Name>` channels found in the sketch's sources, and the one a Wi-Fi monitor shows.
+    sketch_channels: Vec<String>,
+    log_channel: String,
     autoscroll: bool,
     /// The main window's two "Clear on Action" choices, one per monitor.
     clear_build: bool,
@@ -1177,6 +1273,8 @@ impl LiteApp {
             serial_tab: false,
             build_log: Log::default(),
             serial_log: Log::default(),
+            sketch_channels: Vec::new(),
+            log_channel: String::new(),
             autoscroll: true,
             clear_build: true,
             clear_serial: false,
@@ -1813,11 +1911,17 @@ impl LiteApp {
                 self.micropython_project = micropython;
                 self.project_input = self.source.clone();
                 self.files = serde_json::from_value(data["files"].clone()).unwrap_or_default();
+                self.sketch_channels =
+                    serde_json::from_value(data["channels"].clone()).unwrap_or_default();
+                self.log_channel.clear();
                 self.project_dialog = false;
             }
             "project:files" if data["path"].as_str() == Some(self.source.as_str()) => {
                 if let Ok(files) = serde_json::from_value(data["files"].clone()) {
                     self.files = files;
+                }
+                if let Ok(channels) = serde_json::from_value(data["channels"].clone()) {
+                    self.sketch_channels = channels;
                 }
             }
             "project:window" => self.open_project_window(&text("path")),
@@ -1833,10 +1937,11 @@ impl LiteApp {
                 data["progress_key"].as_str(),
             ),
             "diagnostic" => self.build_log.push(&text("text"), "dim", true),
-            "serial:log" => self.serial_log.push(
+            "serial:log" => self.serial_log.push_serial(
                 &text("text"),
                 &text("tag"),
                 data["newline"].as_bool().unwrap_or(false),
+                data["stream"].as_bool().unwrap_or(false),
             ),
             "console:clear" => self.build_log = Log::default(),
             "firmware" => self.firmware = serde_json::from_value(data).ok(),
@@ -3211,8 +3316,10 @@ impl LiteApp {
 
     /// The serial monitor's own speed, as tall as the status boxes beside it.
     fn baud_selector(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
-        let network = self.network_port();
-        ui.add_enabled_ui(self.idle() && !network, |ui| {
+        if self.network_port() {
+            return self.log_selector(ui, width, height);
+        }
+        ui.add_enabled_ui(self.idle(), |ui| {
             ui.spacing_mut().interact_size.y = height;
             let old = self.baud;
             let text = if width >= 132.0 {
@@ -3236,15 +3343,69 @@ impl LiteApp {
             selector
                 .response
                 .on_hover_text("Serial monitor baud rate")
-                .on_disabled_hover_text(if network {
-                    "A Wi-Fi monitor has no baud rate"
-                } else {
-                    "Wait for the current operation to finish"
-                });
+                .on_disabled_hover_text("Wait for the current operation to finish");
             if self.baud != old {
                 self.send(json!({"cmd": "baud", "value": self.baud}));
             }
         });
+    }
+
+    /// A Wi-Fi monitor has no baud rate: its list shows one `<LOGS#Name>` channel at a time.
+    fn log_selector(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
+        let shown = if self.log_channel.is_empty() {
+            "All logs"
+        } else {
+            self.log_channel.as_str()
+        };
+        let selected = if width >= 132.0 {
+            format!("Logs: {shown}")
+        } else {
+            shown.to_owned()
+        };
+        let mut choice = self.log_channel.clone();
+        let names = self.log_channels();
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = height;
+            let selector = egui::ComboBox::from_id_salt("logs")
+                .width(width)
+                .truncate()
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = 32.0;
+                    ui.selectable_value(&mut choice, String::new(), "All logs");
+                    for name in names {
+                        ui.selectable_value(&mut choice, name.clone(), name);
+                    }
+                });
+            #[cfg(test)]
+            {
+                self.baud_geometry = Some(selector.response.rect);
+            }
+            selector
+                .response
+                .on_hover_text("Show one log: the lines the sketch starts with <LOGS#Name>");
+        });
+        self.log_channel = choice;
+    }
+
+    /// The sketch's `<LOGS#Name>` channels, then any others the board has printed.
+    fn log_channels(&self) -> Vec<String> {
+        let mut names = self.sketch_channels.clone();
+        for line in &self.serial_log.lines {
+            if let Some(name) = line.channel.as_deref().filter(|name| !name.is_empty())
+                && names.len() < 32
+                && !names.iter().any(|known| known == name)
+            {
+                names.push(name.to_owned());
+            }
+        }
+        names
+    }
+
+    /// The `<LOGS#Name>` channel the serial tab shows, or None for every line.
+    fn channel_filter(&self) -> Option<String> {
+        (self.serial_tab && self.network_port() && !self.log_channel.is_empty())
+            .then(|| self.log_channel.clone())
     }
 
     fn monitor_tools(&mut self, ui: &mut egui::Ui) {
@@ -3256,11 +3417,12 @@ impl LiteApp {
             }
         }
         if button(ui, "Copy", "", Tone::Secondary, egui::vec2(70.0, 34.0)).clicked() {
-            ui.ctx().copy_text(if self.serial_tab {
-                self.serial_log.text()
-            } else {
-                self.build_log.text()
-            });
+            ui.ctx()
+                .copy_text(match (self.serial_tab, self.channel_filter()) {
+                    (true, Some(name)) => self.serial_log.channel_text(&name),
+                    (true, None) => self.serial_log.text(),
+                    _ => self.build_log.text(),
+                });
         }
         ui.checkbox(&mut self.autoscroll, "Follow");
         let (clear, what) = if self.serial_tab {
@@ -3286,6 +3448,7 @@ impl LiteApp {
 
     fn monitor(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::from_context(ui.ctx());
+        let channel_view = self.channel_filter();
         #[cfg(test)]
         {
             self.monitor_rows.clear();
@@ -3417,13 +3580,32 @@ impl LiteApp {
                 } else {
                     &self.build_log
                 };
+                // A Wi-Fi monitor may show one `<LOGS#Name>` channel's lines.
+                let shown: Option<Vec<(&str, LogTone)>> = channel_view.as_deref().map(|name| {
+                    log.lines
+                        .iter()
+                        .filter_map(|line| line.in_channel(name).map(|text| (text, line.tone)))
+                        .collect()
+                });
+                let partial: Option<std::borrow::Cow<str>> = if log.partial.is_empty() {
+                    None
+                } else if let Some(name) = channel_view.as_deref() {
+                    log.channel_partial(name).map(Into::into)
+                } else if let Some((name, rest)) =
+                    log_channel(&log.partial).filter(|_| self.serial_tab)
+                {
+                    Some(format!("[{name}] {rest}").into())
+                } else {
+                    Some(log.partial.as_str().into())
+                };
+                let count = shown.as_ref().map_or(log.lines.len(), Vec::len);
                 let content_width = (log.max_columns.max(1) as f32 * cell_width + 8.0)
                     .max(ui.available_width() - 18.0);
-                let empty = log.lines.is_empty() && log.partial.is_empty();
+                let empty = count == 0 && partial.is_none();
                 let rows = if empty {
                     2
                 } else {
-                    log.lines.len() + usize::from(!log.partial.is_empty())
+                    count + usize::from(partial.is_some())
                 };
                 let output = egui::ScrollArea::both()
                     .max_width(ui.available_width())
@@ -3441,25 +3623,34 @@ impl LiteApp {
                     .show_rows(ui, row_height, rows, |ui, range| {
                         ui.set_min_width(content_width);
                         for row in range {
+                            let line = match &shown {
+                                Some(shown) => shown.get(row).copied(),
+                                None => log
+                                    .lines
+                                    .get(row)
+                                    .map(|line| (line.text.as_str(), line.tone)),
+                            };
                             let (text, color) = if empty {
                                 (
                                     if row == 0 {
-                                        if self.serial_tab {
+                                        if channel_view.is_some() {
+                                            "Nothing in this log yet."
+                                        } else if self.serial_tab {
                                             "Serial output will appear here."
                                         } else {
                                             "Build output will appear here."
                                         }
-                                    } else if self.serial_tab {
+                                    } else if self.serial_tab && channel_view.is_none() {
                                         "Choose a port and press Connect."
                                     } else {
                                         ""
                                     },
                                     palette.muted,
                                 )
-                            } else if let Some(line) = log.lines.get(row) {
-                                (line.text.as_str(), palette.log_color(line.tone))
+                            } else if let Some((text, tone)) = line {
+                                (text, palette.log_color(tone))
                             } else {
-                                (log.partial.as_str(), palette.ink)
+                                (partial.as_deref().unwrap_or_default(), palette.ink)
                             };
                             let row = ui.allocate_ui_with_layout(
                                 egui::vec2(content_width, row_height),
@@ -5447,6 +5638,108 @@ mod verification {
         app.ports.clear();
         assert!(app.action_problem(true).is_some());
         assert_eq!(app.action_problem(false), None);
+    }
+
+    #[test]
+    fn a_wifi_monitor_shows_one_log_channel_at_a_time() {
+        assert_eq!(
+            log_channel("<LOGS#Setup> Wi-Fi up"),
+            Some(("Setup", "Wi-Fi up"))
+        );
+        assert_eq!(
+            log_channel("  <LOGS@115200#Sensors>T=24"),
+            Some(("Sensors", "T=24"))
+        );
+        for plain in [
+            "<b>bold</b>",
+            "<LOGS@#Setup> x",
+            "<LOGS@12345678#Setup> x",
+            "<LOGS#two words> x",
+            "<LOGS#NameLongerThanTwentyFour5> x",
+            "<LOGS#> x",
+            "LOGS#Setup> x",
+        ] {
+            assert_eq!(log_channel(plain), None, "{plain}");
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.ready = true;
+        app.event(Event {
+            event: "project".into(),
+            data: json!({"path": "/fixture/Sketch", "files": ["Sketch.ino"],
+                         "channels": ["Setup", "Sensors"]}),
+        });
+        app.event(Event {
+            event: "ports".into(),
+            data: json!([{"device": "/dev/ttyUSB0"},
+                         {"device": "192.168.1.50", "description": "ESP32 (Wi-Fi OTA)", "network": true}]),
+        });
+        let select = |app: &mut LiteApp, port: &str| {
+            app.event(Event {
+                event: "state".into(),
+                data: json!({"port": port, "baud": 115200, "board": "fixture-esp32",
+                             "platform": "espressif32", "framework": "arduino"}),
+            })
+        };
+        select(&mut app, "192.168.1.50");
+        let serial = |app: &mut LiteApp, text: &str, device: bool| {
+            app.event(Event {
+                event: "serial:log".into(),
+                data: json!({"text": text, "newline": !device, "stream": device}),
+            })
+        };
+        serial(&mut app, "boot\n<LOGS#Se", true);
+        serial(
+            &mut app,
+            "tup> Wi-Fi up\n<LOGS@9600#Sensors> T=24.1\n<LOGS#Motor> on\n<LOGS#Sensors> T=2",
+            true,
+        );
+        serial(&mut app, "Disconnected", false);
+        assert_eq!(
+            app.log_channels(),
+            ["Setup", "Sensors", "Motor"],
+            "The sketch's logs, then one first seen live"
+        );
+        assert_eq!(
+            app.serial_log.text(),
+            "boot\n[Setup] Wi-Fi up\n[Sensors] T=24.1\n[Motor] on\n[Sensors] T=2\nDisconnected\n"
+        );
+        app.serial_tab = true;
+        app.log_channel = "Sensors".into();
+        assert_eq!(app.channel_filter().as_deref(), Some("Sensors"));
+        assert_eq!(
+            app.serial_log.channel_text("Sensors"),
+            "T=24.1\nT=2\nDisconnected",
+            "A log shows its own lines without their name, and the app's"
+        );
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 640.0));
+        let frame = |app: &mut LiteApp| {
+            for _ in 0..2 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| app.update_ui(ctx, None),
+                );
+            }
+        };
+        frame(&mut app);
+        assert_eq!(app.monitor_rows.len(), 3);
+        select(&mut app, "/dev/ttyUSB0");
+        assert_eq!(
+            app.channel_filter(),
+            None,
+            "USB shows every line with its log's name"
+        );
+        frame(&mut app);
+        assert_eq!(app.monitor_rows.len(), 6);
+        app.event(Event {
+            event: "project".into(),
+            data: json!({"path": "/fixture/Other", "files": ["Other.ino"]}),
+        });
+        assert!(app.log_channel.is_empty() && app.sketch_channels.is_empty());
     }
 
     #[test]

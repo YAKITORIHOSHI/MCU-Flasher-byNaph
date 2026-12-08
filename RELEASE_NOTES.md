@@ -42,7 +42,10 @@ them, see the [README](README.md).
   can be chosen for an address, and HTML Preview's View opens its page (HTTP or
   HTTPS, asking before a self-signed certificate). With an address selected,
   Serial Monitor connects to the sketch's command server on TCP port 5000, shows
-  what it sends, and Send writes commands to it.
+  what it sends, and Send writes commands to it. There its Logs list takes the
+  baud rate's place: lines the sketch starts with `<LOGS#Name>`, such as
+  `<LOGS#Setup>` or `<LOGS#Sensors>`, show together or one log at a time; over
+  USB each line shows its name.
 - **Serial Monitor.** Opening, reconnecting and closing never reset the board, and
   a board that is unplugged and plugged back in is picked up again.
   The baud menu is the Arduino IDE's (300 to 2000000) plus 1500000, and the rate follows the
@@ -121,8 +124,9 @@ them, see the [README](README.md).
   Linux and macOS,
   Hermes and the tools it brings (about 3 GB) stay inside the app's `.ai-agents`
   folder. Each assistant gets Arduino C++ or MicroPython guidance for the sketch's
-  entry point, selected target, build results, Serial Monitor, web pages for HTML
-  Preview and the wiring comments Schematic draws. Settings sizes
+  entry point, selected target, build results, Serial Monitor and its log names,
+  Wi-Fi uploads and monitoring, web pages for HTML Preview and the wiring
+  comments Schematic draws. Settings sizes
   the assistant's text. Its file edits are
   highlighted for you to accept or reject, or accepted as they arrive with
   Settings → AI Assistant → Auto Mode; AI Changes gives each assistant session
