@@ -25,14 +25,14 @@ _TOKEN = re.compile(
     re.DOTALL,
 )
 _MASK_RUN = re.compile(r"[^\r\n]+")
-_HTML = re.compile(
-    r"<\s*(?:!doctype\s+html\b|(?:html|head|body|main|section|article|nav|header|footer|div|span|"
-    r"h[1-6]|p|button|input|select|option|label|textarea|form|table|ul|ol|li|a|img|svg|"
-    r"details|summary|dialog|canvas|video|audio|br|hr|pre|script|style|template|link|meta|"
-    r"b|i|em|strong|code|small|picture|source|figure|figcaption|fieldset|legend|progress|meter|output)"
-    r"(?=[\s/>]))",
-    re.IGNORECASE,
-)
+_TAGS = (r"html|head|body|main|section|article|nav|header|footer|div|span|"
+         r"h[1-6]|p|button|input|select|option|label|textarea|form|table|ul|ol|li|a|img|svg|"
+         r"details|summary|dialog|canvas|video|audio|br|hr|pre|script|style|template|link|meta|"
+         r"b|i|em|strong|code|small|picture|source|figure|figcaption|fieldset|legend|progress|meter|output")
+_HTML = re.compile(rf"<\s*(?:!doctype\s+html\b|(?:{_TAGS})(?=[\s/>]))", re.IGNORECASE)
+_DOCUMENT = re.compile(r"<\s*(?:!doctype\s+html\b|(?:html|head|body)(?=[\s/>]))", re.IGNORECASE)
+_OPEN = re.compile(rf"<\s*({_TAGS})(?=[\s/>])", re.IGNORECASE)
+_CLOSE = re.compile(rf"</\s*({_TAGS})\s*>", re.IGNORECASE)
 _HTML_PREFIX = re.compile(r"(?:\s*<!--.*?-->)*\s*", re.DOTALL)
 _ASSIGNMENT = re.compile(r"\b([A-Za-z_]\w*)\s*(?:\[[^\]\n]*\]\s*)?(?:PROGMEM\s*)?=\s*\Z")
 _PY_ASSIGNMENT = re.compile(r"\s*([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*\Z")
@@ -45,6 +45,15 @@ class HtmlPage:
     title: str
     line: int
     markup: str
+
+
+def _is_page(markup: str) -> bool:
+    """A document, or an element closed by its own end tag. Usage text such as
+    "ERR usage: RGB <r> <g> <b>" names a tag but closes none."""
+    if _DOCUMENT.search(markup):
+        return True
+    closed = {name.lower() for name in _CLOSE.findall(markup)}
+    return any(name.lower() in closed for name in _OPEN.findall(markup))
 
 
 def _read_source(path: Path) -> str:
@@ -186,7 +195,7 @@ def _python_pages(text):
             markup = _python_markup(node)
         except RecursionError:
             continue
-        if _HTML.search(markup):
+        if _is_page(markup):
             markup = markup.encode("utf-8", errors="replace").decode("utf-8")
             pages.append((position, HtmlPage(name, position[0], markup)))
     return [page for _, page in sorted(pages, key=lambda entry: entry[0])]
@@ -209,7 +218,7 @@ def _cpp_pages(text):
             return
         markup = b"".join(parts).decode("utf-8", errors="replace")
         parts.clear()
-        if _HTML.search(markup):
+        if _is_page(markup):
             if breaks is None:
                 breaks = [match.start() for match in re.finditer("\n", text)]
             line = bisect_right(breaks, start) + 1

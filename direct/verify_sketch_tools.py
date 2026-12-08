@@ -257,6 +257,9 @@ class SourceChecks(OwnedSketch):
             self.assertFalse(parse_address(url).device_ip, url)
         self.assertIsNone(parse_address("255.255.255.255"))
         self.assertEqual(extract_pages('const char* H = "<b>" "HTML</b>";', "sketch.ino")[0].markup, "<b>HTML</b>")
+        # Command usage text names tags but closes none: it is not a page.
+        self.assertEqual(extract_pages('sendBack(src, "ERR usage: RGB <r> <g> <b>  (each 0-255)");\n'
+                                       'Serial.println("<p>Temp ");', "sketch.ino"), [])
 
     def test_requested_component_art_is_present_and_distinct(self):
         kinds = (
@@ -1032,9 +1035,17 @@ class WorkspaceChecks(OwnedSketch):
         self.assertIs(viewer.live, live, "View should stay independent of the sketch HTML")
         viewer.preview_button.click()
         self.assertIs(viewer.live, live)
+        loads = hits.count("/")
         self.panel.setCurrentWidget(self.assistant)
-        self.assertIsNone(viewer.live)
+        self.assertIs(viewer.live, live, "A device page keeps its connection across workbench tabs")
         self.assertIsNone(viewer.preview)
+        self.panel.setCurrentWidget(viewer)
+        self.assertIs(viewer.content.currentWidget(), live)
+        self.assertTrue(javascript(live, "document.querySelector('#toggle').textContent === 'LOW'"),
+                        "Returning to View reloaded the device page")
+        self.assertEqual(hits.count("/"), loads)
+        viewer.reset_for_project()
+        self.assertIsNone(viewer.live)
         until(lambda: not isValid(live), "The retired Live page was retained")
 
 

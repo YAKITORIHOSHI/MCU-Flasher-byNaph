@@ -296,10 +296,12 @@ class ViewerPane(QWidget):
             if self.preview_button.isChecked():
                 self._render_preview()
         else:
-            self._retire_live()
+            # A device page stays connected across tab switches; the sketch preview re-renders on return.
             self._retire_preview()
-            if self.view_button.isChecked():
-                self._show_empty("Device web page", _VIEW_EMPTY)
+
+    def shutdown(self):
+        self.set_active(False)
+        self._retire_live()
 
     def reset_for_project(self):
         self.address.clear()

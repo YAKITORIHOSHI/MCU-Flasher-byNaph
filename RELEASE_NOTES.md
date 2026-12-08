@@ -93,7 +93,8 @@ them, see the [README](README.md).
 - **Workbench.** AI Assistant, HTML Preview, and Schematic share the
   collapsible right panel. HTML Preview renders embedded pages from the current
   sketch's source files and unsaved edits. Preview blocks device requests.
-  Live connects to the selected MCU web server. Workbench reuses analysis of
+  Live connects to the selected MCU web server and stays connected while you
+  switch workbench tabs. Workbench reuses analysis of
   unchanged source files, and Reload reads the latest HTML before rendering.
 - **Schematic (Beta).** Select a board and configure GPIO to generate a 2D
   wiring diagram from the sketch. Pin comments identify components and series

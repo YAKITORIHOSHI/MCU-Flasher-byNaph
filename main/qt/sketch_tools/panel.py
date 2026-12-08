@@ -419,5 +419,5 @@ class WorkspaceTools(PaneTabs):
     def shutdown(self):
         self._closed = True
         self._scan_timer.stop()
-        self.viewer.set_active(False)
+        self.viewer.shutdown()
         self.wiring.shutdown()
