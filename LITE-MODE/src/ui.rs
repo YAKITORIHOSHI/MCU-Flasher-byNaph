@@ -342,6 +342,7 @@ const RESOURCES_DIALOG: &str = "Resources";
 const BOARD_DIALOG: &str = "Choose your board";
 const SPEED_DIALOG: &str = "Upload speed";
 const FIRMWARE_DIALOG: &str = "Flash MicroPython firmware";
+const QUESTION_DIALOG: &str = "Wi-Fi upload";
 const PROJECT_PATH: &str = "lite-project-path";
 const STARTING_TOOLS: &str = "Starting Python tools";
 const FINISHING_START: &str = "Finishing start";
@@ -719,6 +720,23 @@ struct Port {
     /// Selected in another MCU Flasher or Lite window.
     #[serde(default)]
     occupied: bool,
+    /// A Wi-Fi (OTA) board found over mDNS: its IP address is the port.
+    #[serde(default)]
+    network: bool,
+}
+
+/// A Wi-Fi upload's question: send a sketch that changes the board's Wi-Fi or OTA
+/// settings, or the board's OTA password.
+#[derive(Clone, Default, Deserialize)]
+struct Question {
+    id: u64,
+    kind: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    failed: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -912,6 +930,10 @@ pub struct LiteApp {
     /// Asking before the uncommon upload speed: the speed kept if the answer is no.
     speed_question: Option<u32>,
     connected: bool,
+    /// The monitor's last state: "connecting" and "reconnecting" mean a Wi-Fi monitor is still trying.
+    monitor_state: String,
+    question: Option<Question>,
+    question_password: String,
     serial_tab: bool,
     build_log: Log,
     serial_log: Log,
@@ -1149,6 +1171,9 @@ impl LiteApp {
             fixed_speed: None,
             speed_question: None,
             connected: false,
+            monitor_state: String::new(),
+            question: None,
+            question_password: String::new(),
             serial_tab: false,
             build_log: Log::default(),
             serial_log: Log::default(),
@@ -1328,6 +1353,30 @@ impl LiteApp {
                     "Arduino Nano ATmega328 [atmelavr:nanoatmega328]".into(),
                 ];
             }
+            if std::env::args().any(|arg| arg == "--preview-wifi") {
+                // A Wi-Fi (OTA) board's monitor, and the question before a risky Wi-Fi upload.
+                app.ports = vec![Port {
+                    device: "192.168.1.50".into(),
+                    description: "ESP32-S3 (Wi-Fi OTA)".into(),
+                    network: true,
+                    ..Default::default()
+                }];
+                app.port = "192.168.1.50".into();
+                (app.connected, app.monitor_state) = (true, "connected".into());
+                app.serial_log.push("pong", "", true);
+                app.question = Some(Question {
+                    id: 1,
+                    kind: "confirm".into(),
+                    title: "Check your sketch — Wi-Fi upload".into(),
+                    message: "Check your sketch before sending it to 192.168.1.50 over Wi-Fi:\n\n\
+                        • The Wi-Fi network changed from HomeNet to Workshop. If the board \
+                        cannot join it, it drops off this network.\n\n\
+                        • The OTA password changed. The next Wi-Fi upload will need the new \
+                        password.\n\nUpload anyway?"
+                        .into(),
+                    ..Default::default()
+                });
+            }
             app.phase = "Preview / no devices or tools".into();
             if std::env::args().any(|arg| arg == "--preview-error") {
                 app.error = "Preview diagnostic: a long file path or tool failure remains in the Build monitor and is available in this notice's tooltip.".into();
@@ -1463,9 +1512,29 @@ impl LiteApp {
             && (self.port.is_empty() || !self.ports.iter().any(|port| port.device == self.port))
         {
             Some("Select a connected serial port before Upload")
+        } else if upload && self.network_port() && self.micropython_project {
+            Some("MicroPython uses the board's USB port")
+        } else if upload
+            && self.network_port()
+            && (!matches!(self.platform.as_str(), "espressif32" | "espressif8266")
+                || self.framework != "arduino")
+        {
+            Some("Wi-Fi uploads work with ESP32 and ESP8266 Arduino sketches")
         } else {
             None
         }
+    }
+
+    /// The selected port is a Wi-Fi (OTA) board: its monitor has no baud rate.
+    fn network_port(&self) -> bool {
+        self.ports
+            .iter()
+            .any(|port| port.network && port.device == self.port)
+    }
+
+    /// Connected, or a Wi-Fi monitor still trying to reach its board.
+    fn monitor_active(&self) -> bool {
+        self.connected || matches!(self.monitor_state.as_str(), "connecting" | "reconnecting")
     }
 
     fn open_project(&mut self, path: String) {
@@ -1595,6 +1664,7 @@ impl LiteApp {
             (self.board_dialog, BOARD_DIALOG),
             (self.speed_question.is_some(), SPEED_DIALOG),
             (self.flash_target.is_some(), FIRMWARE_DIALOG),
+            (self.question.is_some(), QUESTION_DIALOG),
         ];
         let Some(top) = open
             .iter()
@@ -1621,6 +1691,7 @@ impl LiteApp {
         if top != BOARD_DIALOG
             && top != SPEED_DIALOG
             && top != FIRMWARE_DIALOG
+            && top != QUESTION_DIALOG
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
             if top == RESOURCES_DIALOG
@@ -1772,6 +1843,7 @@ impl LiteApp {
             "serial:clear" => self.serial_log = Log::default(),
             "serial:status" => {
                 self.connected = data["connected"].as_bool().unwrap_or(false);
+                self.monitor_state = text("state");
                 if let Some(baud) = data["baud"].as_u64() {
                     self.baud = baud as u32;
                 }
@@ -1779,6 +1851,9 @@ impl LiteApp {
             "operation:phase" => {
                 self.busy = data["is_busy"].as_bool().unwrap_or(false);
                 self.phase = text("phase");
+                if !self.busy {
+                    self.question = None; // Stopped or timed out: nobody waits for the answer.
+                }
                 // Only a reported success counts: a build that fails inside Upload reports none.
                 if !self.busy
                     && self.serial_on_success
@@ -1810,6 +1885,10 @@ impl LiteApp {
                 if !action.is_empty() {
                     self.phase = action;
                 }
+            }
+            "question" => {
+                self.question = serde_json::from_value(data).ok();
+                self.question_password.clear();
             }
             "resource:busy" => {
                 self.resource_busy = data.as_bool().unwrap_or(false);
@@ -2754,10 +2833,15 @@ impl LiteApp {
                             // A port selected in another MCU Flasher or Lite window stays listed
                             // but cannot be chosen here until that window releases it.
                             let free = !port.occupied || self.port == port.device;
-                            let label = if free {
-                                port.device.clone()
+                            let name = if port.network {
+                                format!("{}  (Wi-Fi)", port.device)
                             } else {
-                                format!("{}  (in use)", port.device)
+                                port.device.clone()
+                            };
+                            let label = if free {
+                                name
+                            } else {
+                                format!("{name}  (in use)")
                             };
                             ui.add_enabled_ui(free, |ui| {
                                 ui.selectable_value(&mut self.port, port.device.clone(), label)
@@ -2830,7 +2914,8 @@ impl LiteApp {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(!self.port.is_empty(), |ui| {
-                        let (label, tone) = if self.connected {
+                        let active = self.monitor_active();
+                        let (label, tone) = if active {
                             ("Disconnect", Tone::Danger)
                         } else {
                             ("Connect", Tone::Primary)
@@ -2844,14 +2929,14 @@ impl LiteApp {
                         )
                         .clicked()
                         {
-                            self.send(json!({"cmd": "monitor", "connect": !self.connected}));
+                            self.send(json!({"cmd": "monitor", "connect": !active}));
                         }
                     });
                     if button(ui, "", "refresh", Tone::Secondary, egui::vec2(40.0, 40.0))
                         .on_hover_text("Refresh ports")
                         .clicked()
                     {
-                        self.send(json!({"cmd": "ports"}));
+                        self.send(json!({"cmd": "ports", "scan": true}));
                     }
                 });
                 self.serial_input(ui);
@@ -3126,7 +3211,8 @@ impl LiteApp {
 
     /// The serial monitor's own speed, as tall as the status boxes beside it.
     fn baud_selector(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
-        ui.add_enabled_ui(self.idle(), |ui| {
+        let network = self.network_port();
+        ui.add_enabled_ui(self.idle() && !network, |ui| {
             ui.spacing_mut().interact_size.y = height;
             let old = self.baud;
             let text = if width >= 132.0 {
@@ -3150,7 +3236,11 @@ impl LiteApp {
             selector
                 .response
                 .on_hover_text("Serial monitor baud rate")
-                .on_disabled_hover_text("Wait for the current operation to finish");
+                .on_disabled_hover_text(if network {
+                    "A Wi-Fi monitor has no baud rate"
+                } else {
+                    "Wait for the current operation to finish"
+                });
             if self.baud != old {
                 self.send(json!({"cmd": "baud", "value": self.baud}));
             }
@@ -3239,11 +3329,14 @@ impl LiteApp {
             }
         });
         ui.add_space(4.0);
+        let network = self.network_port();
         let port = if self.port.is_empty() {
             "No port selected".to_owned()
+        } else if !self.connected && self.monitor_active() {
+            format!("{} / {}...", self.port, self.monitor_state)
         } else if !self.connected {
             format!("{} / monitor disconnected", self.port)
-        } else if self.serial_tab {
+        } else if self.serial_tab || network {
             format!("{} / connected", self.port)
         } else {
             format!("{} / {} baud", self.port, self.baud)
@@ -3264,7 +3357,12 @@ impl LiteApp {
             * 0.5;
         ui.horizontal(|ui| {
             let status = status_box(ui, "STATUS", &self.phase, status_width);
-            status_box(ui, "USB PORT", &port, status_width);
+            status_box(
+                ui,
+                if network { "WI-FI PORT" } else { "USB PORT" },
+                &port,
+                status_width,
+            );
             if self.serial_tab {
                 self.baud_selector(ui, baud_width, status.rect.height());
             }
@@ -3659,6 +3757,81 @@ impl LiteApp {
         }
         if self.flash_target.is_some() {
             self.flash_confirmation(ctx);
+        }
+        if self.question.is_some() {
+            self.upload_question(ctx);
+        }
+    }
+
+    /// The Wi-Fi upload waits for this answer: send a sketch that changes the board's
+    /// Wi-Fi or OTA settings, or the board's OTA password when no saved one worked.
+    fn upload_question(&mut self, ctx: &egui::Context) {
+        let Some(question) = self.question.clone() else {
+            return;
+        };
+        let password = question.kind == "password";
+        let declined = if password { Value::Null } else { json!(false) };
+        let (mut answer, mut open) = (None, true);
+        let preferred = egui::vec2(460.0, if password { 190.0 } else { 320.0 });
+        picker_window(ctx, QUESTION_DIALOG, preferred, 0.0)
+            .resizable(false)
+            .open(&mut open)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                ui.label(RichText::new(&question.title).strong());
+                ui.add_space(4.0);
+                let mut enter = false;
+                if password {
+                    if question.failed {
+                        ui.label("That password did not work. Try again.");
+                    }
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut self.question_password)
+                            .password(true)
+                            .hint_text("OTA password")
+                            .desired_width(ui.available_width()),
+                    );
+                    enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.memory(|memory| memory.focused().is_none()) {
+                        field.request_focus(); // Typing starts here; Tab still reaches the buttons.
+                    }
+                } else {
+                    ui.label(&question.message);
+                }
+                ui.add_space(10.0);
+                let accept = if password { "Upload" } else { "Upload anyway" };
+                let spacing = ui.spacing().item_spacing.x;
+                let width = ((ui.available_width() - spacing) / 2.0).clamp(96.0, 150.0);
+                let stacked = ui.available_width() < 2.0 * 96.0 + spacing;
+                action_row(ui, stacked, 36.0, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, accept, "", Tone::Primary, egui::vec2(width, 36.0)).clicked()
+                            || enter
+                        {
+                            answer = Some(if password {
+                                json!(self.question_password)
+                            } else {
+                                json!(true)
+                            });
+                        }
+                        if button(ui, "Cancel", "", Tone::Secondary, egui::vec2(width, 36.0))
+                            .clicked()
+                        {
+                            answer = Some(declined.clone());
+                        }
+                    });
+                });
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    answer = Some(declined.clone());
+                }
+            });
+        if !open && answer.is_none() {
+            answer = Some(declined);
+        }
+        if let Some(value) = answer {
+            self.question = None;
+            self.question_password.clear();
+            self.send(json!({"cmd": "answer", "id": question.id, "value": value}));
         }
     }
 
@@ -5274,6 +5447,105 @@ mod verification {
         app.ports.clear();
         assert!(app.action_problem(true).is_some());
         assert_eq!(app.action_problem(false), None);
+    }
+
+    #[test]
+    fn a_wifi_board_takes_esp_uploads_monitors_without_baud_and_gets_its_answers() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.ready = true;
+        app.source = "/fixture/Sketch".into();
+        app.event(Event {
+            event: "ports".into(),
+            data: json!([{"device": "/dev/ttyUSB0"},
+                         {"device": "192.168.1.50", "description": "ESP32 (Wi-Fi OTA)", "network": true}]),
+        });
+        let select = |app: &mut LiteApp, port: &str| {
+            app.event(Event {
+                event: "state".into(),
+                data: json!({"port": port, "baud": 115200, "board": "fixture-esp32",
+                             "platform": "espressif32", "framework": "arduino"}),
+            })
+        };
+        select(&mut app, "192.168.1.50");
+        assert!(app.network_port());
+        assert_eq!(app.action_problem(true), None);
+        app.platform = "atmelavr".into();
+        assert_eq!(
+            app.action_problem(true),
+            Some("Wi-Fi uploads work with ESP32 and ESP8266 Arduino sketches")
+        );
+        app.platform = "espressif32".into();
+        let status = |app: &mut LiteApp, state: &str| {
+            app.event(Event {
+                event: "serial:status".into(),
+                data: json!({"connected": state == "connected", "state": state}),
+            })
+        };
+        status(&mut app, "reconnecting");
+        assert!(
+            app.monitor_active(),
+            "Disconnect stops a monitor still trying"
+        );
+        status(&mut app, "disconnected");
+        assert!(!app.monitor_active());
+        select(&mut app, "/dev/ttyUSB0");
+        assert!(!app.network_port());
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 640.0));
+        let frame = |app: &mut LiteApp, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.update_ui(ctx, None),
+            );
+        };
+        app.event(Event {
+            event: "question".into(),
+            data: json!({"id": 7, "kind": "password", "title": "OTA password for garage", "failed": true}),
+        });
+        for _ in 0..3 {
+            frame(&mut app, Vec::new());
+        }
+        assert!(!ctx.memory(|m| m.allows_interaction(egui::LayerId::background())));
+        frame(&mut app, vec![egui::Event::Text("ota-secret".into())]);
+        assert_eq!(
+            app.question_password, "ota-secret",
+            "Typing starts in the password field"
+        );
+        let sent = app.next_id;
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![enter]);
+        assert!(app.question.is_none() && app.question_password.is_empty());
+        assert_eq!(
+            app.next_id,
+            sent + 1,
+            "The answer goes to the waiting upload"
+        );
+        app.event(Event {
+            event: "question".into(),
+            data: json!({"id": 8, "kind": "confirm", "title": "Check your sketch", "message": "Upload anyway?"}),
+        });
+        frame(&mut app, Vec::new());
+        app.event(Event {
+            event: "operation:phase".into(),
+            data: json!({"is_busy": false, "phase": "idle"}),
+        });
+        frame(&mut app, Vec::new());
+        assert!(
+            app.question.is_none(),
+            "A stopped upload waits for no answer"
+        );
+        assert_eq!(app.next_id, sent + 1);
     }
 
     #[test]

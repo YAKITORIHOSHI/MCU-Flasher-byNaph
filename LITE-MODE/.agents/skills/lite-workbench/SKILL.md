@@ -73,6 +73,11 @@ connected port. Gate the Rust controls and recheck in Python before preparation
 and handoff. Enable certified Skip Compile for every Upload automatically,
 including after Clean clears its flag. Reuse only the main backend's verified
 exact-board/framework workspace; source changes or invalid firmware force a build.
+A Wi-Fi (OTA) port is an IP address from main's mDNS loop, which only `main()` starts
+(fixtures never query the network). Upload over it takes ESP32/ESP8266 Arduino
+sketches through main's `ota_upload`; its confirm and password questions become
+`question` events answered by the `answer` command, accepted while busy. Connect
+opens main's TCP monitor on port 5000; the Rust UI disables the baud for it.
 
 Run the scoped verifier with a private interpreter and without display variables,
 including tools/verify_preparation.py for external saves during idle, preparation

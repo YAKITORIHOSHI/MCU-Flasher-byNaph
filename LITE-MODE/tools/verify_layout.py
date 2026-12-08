@@ -110,6 +110,8 @@ def main():
             ("serial-dark", "900x600", ["--preview-serial", "--preview-dark"]),
             ("serial-narrow", "420x560", ["--preview-serial"]),
             ("serial-short", "496x300", ["--preview-serial"]),
+            ("wifi-question", "900x600", ["--preview-wifi", "--preview-serial", "--preview-target"]),
+            ("wifi-question-dark-smallest", "360x240", ["--preview-wifi", "--preview-dark"]),
         ]
         captures = []
         for name, size, flags in cases:

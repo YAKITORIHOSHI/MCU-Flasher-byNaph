@@ -29,6 +29,85 @@ class Recorder:
         self.events.append((event, data))
 
 
+def verify_wifi_board(check, worker, output, uno, esp32):
+    """A Wi-Fi (OTA) board: its address is a port, Upload uses ArduinoOTA, the monitor a TCP command server."""
+    import socket
+
+    def seen(predicate, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while not any(predicate(event, data) for event, data in list(output.events)):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(.02)
+        return True
+
+    wifi = [{"device": "127.0.0.1", "description": "ESP32 (Wi-Fi OTA)", "network": True}]
+    with patch.object(worker.api, "_scan_ports", return_value=wifi):
+        worker.dispatch({"cmd": "port", "value": "127.0.0.1"})
+        check(worker.api.current_port == "127.0.0.1", "a Wi-Fi board's address is a selectable port")
+        worker.api.current_board = uno
+        try:
+            worker.require_action_ready("upload")
+        except ValueError as exc:
+            check("ESP32 and ESP8266" in str(exc), "Upload to a Wi-Fi port is refused before preparation for other boards")
+        else:
+            check(False, "Upload to a Wi-Fi port is refused before preparation for other boards")
+        worker.api.current_board = esp32
+        worker.require_action_ready("upload")
+        check(True, "an ESP32 Arduino sketch uploads to a Wi-Fi port")
+
+        answers = []
+        worker.api.emit("compat_confirm:requested", {"title": "Check your sketch", "message": "Upload anyway?",
+                                                     "callback": answers.append})
+        confirm = [data for event, data in output.events if event == "question"][-1]
+        worker.api.is_busy = True  # The upload waits for these answers.
+        worker.dispatch({"cmd": "answer", "id": confirm["id"], "value": "yes"})
+        worker.dispatch({"cmd": "answer", "id": confirm["id"], "value": True})
+        worker.api.emit("ota_password:requested", {"address": "127.0.0.1", "hostname": "garage", "failed": True,
+                                                   "callback": answers.append})
+        password = [data for event, data in output.events if event == "question"][-1]
+        worker.dispatch({"cmd": "answer", "id": confirm["id"], "value": "stale"})
+        worker.dispatch({"cmd": "answer", "id": password["id"], "value": "ota-secret"})
+        worker.api.is_busy = False
+        check((confirm["kind"], confirm["message"], password["kind"], password["failed"]) == ("confirm", "Upload anyway?", "password", True)
+              and "garage" in password["title"] and not any(event.endswith(":requested") for event, _ in output.events),
+              "the Wi-Fi upload's questions reach the window without their callbacks")
+        check(answers == [False, "ota-secret"], "each question takes one answer of its own kind, also during the upload")
+
+        board = socket.create_server(("127.0.0.1", 0))
+        received = []
+
+        def serve():
+            client, _ = board.accept()
+            with client:
+                client.sendall(b"boot ok\r\n")
+                while data := client.recv(64):
+                    received.append(data)
+                    if b"ping\n" in b"".join(received):
+                        client.sendall(b"pong\r\n")
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            with patch("main.core.monitor_connection.COMMAND_PORT", board.getsockname()[1]):
+                worker.dispatch({"cmd": "monitor", "connect": True})
+                check(seen(lambda event, data: event == "serial:status" and data.get("connected")),
+                      "Connect opens the Wi-Fi board's command server")
+                link = worker.api._serial_conn
+                worker.dispatch({"cmd": "baud", "value": 9600})
+                check(worker.api._serial_conn is link, "a baud change leaves the Wi-Fi monitor alone")
+                worker.dispatch({"cmd": "send", "text": "ping", "ending": "nl"})
+
+                def stream():
+                    return "".join(data["text"] for event, data in list(output.events)
+                                   if event == "serial:log" and data.get("stream"))
+                check(seen(lambda *_: "pong" in stream()) and "boot ok" in stream() and b"".join(received) == b"ping\n",
+                      "the monitor shows what the board sends and Send writes the command line")
+                worker.dispatch({"cmd": "monitor", "connect": False})
+                check(not link.is_open, "Disconnect closes the Wi-Fi link")
+        finally:
+            board.close()
+        worker.dispatch({"cmd": "port", "value": ""})
+
+
 def verify_micropython(check, worker, base, esp, uno, refusal):
     from main.core import micropython_backend
     from src.modules import micropython_tools as tools
@@ -392,6 +471,7 @@ def main():
             with patch.object(worker.api, "serial_send") as send:
                 worker.dispatch({"cmd": "send", "text": "hello", "ending": "nl"})
                 check(send.call_args.args == ("hello", "nl"), "serial sends retain the requested line ending")
+            verify_wifi_board(check, worker, output, uno, multi_name)
             worker.api.current_port = ""
             worker.api.is_busy = True
             try:

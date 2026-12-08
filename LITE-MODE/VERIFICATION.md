@@ -1,5 +1,23 @@
 # Lite verification
 
+## Wi-Fi (OTA) boards
+
+- 52 Rust tests pass, including Upload gating for a Wi-Fi port, Disconnect while a
+  Wi-Fi monitor retries, and typing the OTA password into the modal question.
+  Strict Clippy passes for Linux and Windows GNU.
+- The 156 worker checks select a Wi-Fi address as a port and refuse Upload to it
+  for boards without ArduinoOTA before preparation. They pass the upload's
+  questions to the window and its answers back, also during the upload, and run
+  Connect, Send, a baud change and Disconnect against a localhost command server.
+  Preparation (60), shared store (20) and history and search (28) pass as well.
+- Main's `direct/verify_ota.py` (30 tests) covers the monitor's reconnects and
+  the uploads against a simulated ArduinoOTA board.
+- The rebuilt Ubuntu launcher passes 35 renderer captures on an owned Xvfb,
+  including the Wi-Fi question at 900x600 and 360x240. UBUNTU and UBUNTU_ARM64
+  keep the glibc 2.39 floor. A physical board, mDNS discovery in a running Lite
+  window and native Windows remain unverified. Hashes are in the
+  [Wi-Fi record](evidence/wifi-ota-boards.json).
+
 ## Remembered window, two-column Resources and start-up Stop
 
 - Forty-one Rust tests pass. They cover the state file's round trip and damaged or

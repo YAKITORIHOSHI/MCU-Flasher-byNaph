@@ -208,6 +208,19 @@ class SerialViewChecks(unittest.TestCase):
         self.assertEqual(panel.lbl_status.accessibleName(), "Connected")
         self.assertEqual(panel.lbl_status._icon_name, "connected")
 
+    def test_wifi_monitor_connects_with_send_and_without_baud_or_line_reset(self):
+        panel = self.panel()
+        panel.update_status({"generation": 1, "connected": False, "state": "connecting", "port": "192.168.1.50"})
+        self.assertEqual(panel.lbl_status.toolTip(), "Connecting...")
+        self.assertFalse(panel.btn_send.isEnabled())
+        panel.update_status({"generation": 1, "connected": True, "port": "192.168.1.50", "baud": 115200})
+        self.assertTrue(panel.btn_send.isEnabled() and panel.input_field.isEnabled() and panel.btn_pause.isEnabled())
+        self.assertFalse(panel.baud_container.isEnabled() or panel._baud_menu.isEnabled() or panel.btn_reset.isEnabled())
+        panel.update_status({"generation": 2, "connected": False, "state": "reconnecting", "port": "192.168.1.50"})
+        self.assertEqual(panel.lbl_status.toolTip(), "Reconnecting...")
+        panel.update_status({"generation": 3, "connected": True, "port": "SIMULATED", "baud": 115200})
+        self.assertTrue(panel.baud_container.isEnabled() and panel._baud_menu.isEnabled() and panel.btn_reset.isEnabled())
+
     def test_options_and_context_wrap_choice_save_then_sync(self):
         panel = self.panel()
         with patch.object(config, "save_gui_config", return_value=True) as save:

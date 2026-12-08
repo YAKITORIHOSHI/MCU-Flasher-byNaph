@@ -35,7 +35,8 @@ If the language is unclear, use the opened root entry point or ask. The language
 - `hardware.transport` is `wifi_ota` when `hardware.port` is an ESP32 or ESP8266 board's IP address: Upload then
   goes over Wi-Fi (ArduinoOTA). Keep `ArduinoOTA.begin()` in `setup()`, call `ArduinoOTA.handle()` often in
   `loop()` without long blocking delays, and keep the Wi-Fi network, its password and any OTA password, or the
-  board needs its USB cable for the next upload. Serial Monitor and Reset use the board's USB port.
+  board needs its USB cable for the next upload. Reset uses the board's USB port; Serial Monitor talks to the
+  sketch's command server on TCP port 5000 (see `serial-monitor-output`).
 - One copy of each library builds: the board core's own (ArduinoOTA, WiFi, Servo...) before a downloaded one.
   The Build Console names duplicate copies, libraries the user turned off in **Resources > Installed** (builds
   leave them out), and headers only another core ships, such as `SoftwareSerial.h` on ESP32, with what to use.

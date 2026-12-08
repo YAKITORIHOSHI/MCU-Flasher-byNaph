@@ -8,6 +8,7 @@ from main.core import ota
 from main.core.ota_network import DEFAULT_OTA_PORT, OtaCancelled, OtaError, send
 
 PROMPT_SECONDS = 300
+MONITOR_RESTART_SECONDS = 2.0  # ArduinoOTA restarts the board about a second after its final OK.
 
 
 def wifi_upload_problem(info: dict) -> str:
@@ -88,7 +89,7 @@ def run(api, can_skip: bool = False) -> None:
     """Compile (unless the saved build is current), check the sketch, then send it over Wi-Fi."""
     address = str(getattr(api, "_active_port_label", "") or "")
     board_name = str(getattr(api, "current_board", "") or "")
-    success = written = False
+    success = written = monitor_paused = reopen = False
     try:
         if not can_skip and not api._compile_worker(is_upload=True):
             return
@@ -118,6 +119,9 @@ def run(api, can_skip: bool = False) -> None:
         api._current_op_phase = "uploading"
         api.emit("operation:phase", {"phase": "upload", "is_busy": True, "can_stop": True, "op": "upload"})
         api.emit("window:closable", {"closable": False})
+        reopen = api.serial_running or api.monitor_follows_port  # Lite's monitor opens on Connect only.
+        api._stop_serial_monitor()  # The sketch answers BUSY during OTA: its command link stays closed.
+        monitor_paused = True
         port = int(device.get("ota_port") or DEFAULT_OTA_PORT)
         api._print_info_box("Wi-Fi Upload", [
             ("Board", board_name), ("Address", f"{address}:{port}"),
@@ -161,3 +165,8 @@ def run(api, can_skip: bool = False) -> None:
         api.emit("operation:phase", {"phase": "idle", "is_busy": False, "op": "upload",
                                      "success": success, "firmware_written": written})
         api.emit("window:closable", {"closable": True})
+        if monitor_paused and api.current_port == address and (written or reopen):
+            # Off this worker, so the next action never waits for the board to come back.
+            restart = threading.Timer(MONITOR_RESTART_SECONDS if written else 0.0, api._start_serial_monitor)
+            restart.daemon = True
+            restart.start()

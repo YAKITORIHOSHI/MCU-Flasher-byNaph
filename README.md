@@ -105,6 +105,7 @@ latest version.
 | Go to definition | Ctrl+Click or F12 |
 | Add, rename or delete files | The **+** chip and the context menu on source tabs |
 | Watch serial output | The **Serial Monitor** tab; the baud rate follows `Serial.begin()` |
+| Talk to a Wi-Fi board | Pick its IP address: **Serial Monitor** shows what the sketch's `WiFiServer server(5000)` sends, and Send writes commands to it |
 | Use an AI assistant | **Workbench → AI Assistant**, then choose an agent from the list |
 | Preview embedded sketch HTML | **Workbench → HTML Preview** for HTML in the current sketch's source files |
 | Draw sketch wiring | Select a board in **Controls**, add a wiring comment to a pin, then open **Workbench → Schematic** |

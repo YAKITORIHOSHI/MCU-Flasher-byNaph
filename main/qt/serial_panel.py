@@ -1486,9 +1486,9 @@ class SerialPanel(QWidget):
             self.lbl_status.setText("Connected")
             self._connection_color_tag = "success"
             self.lbl_status.set_connected(True)
-        elif state == "reconnecting":
+        elif state in ("connecting", "reconnecting"):
             self.lbl_status.set_icon("time")
-            self.lbl_status.setText("Reconnecting...")
+            self.lbl_status.setText(state.capitalize() + "...")
             self._connection_color_tag = "warning"
             self.lbl_status.set_connected(False)
         else:
@@ -1511,8 +1511,14 @@ class SerialPanel(QWidget):
             self.baud_combo.setCurrentText(confirmed_baud)
             self.baud_combo.blockSignals(False)
 
-        self.btn_reset.setEnabled(is_conn)
-        self.btn_reset.setCursor(Qt.CursorShape.PointingHandCursor if is_conn else Qt.CursorShape.ArrowCursor)
+        # A Wi-Fi (OTA) board's monitor is a TCP link: it has no baud rate and no DTR/RTS reset.
+        from main.core.ota import is_network_port
+        network = is_network_port(payload.get("port"))
+        self.baud_container.setEnabled(not network)
+        self._baud_menu.setEnabled(not network)
+        self.baud_combo.setToolTip("A Wi-Fi monitor has no baud rate" if network else "Serial monitor baud rate")
+        self.btn_reset.setEnabled(is_conn and not network)
+        self.btn_reset.setCursor(Qt.CursorShape.PointingHandCursor if is_conn and not network else Qt.CursorShape.ArrowCursor)
 
         self.btn_pause.setEnabled(is_conn)
         self.btn_pause.setCursor(Qt.CursorShape.PointingHandCursor if is_conn else Qt.CursorShape.ArrowCursor)

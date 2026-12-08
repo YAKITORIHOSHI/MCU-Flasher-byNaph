@@ -104,6 +104,11 @@ its own registry, and claims only try the other's lock so neither deadlocks.
 The first selector keeps a port: a USB drop keeps the claim and Lite reselects
 its returning port without connecting; only another port, No port or closing
 releases it. Both hosts use the same claim code.
+A Wi-Fi (OTA) port is an IP address from main's mDNS loop, which only `main()` starts
+(fixtures never query the network). Upload over it takes ESP32/ESP8266 Arduino
+sketches through main's `ota_upload`; its confirm and password questions become
+`question` events answered by the `answer` command, accepted while busy. Connect
+opens main's TCP monitor on port 5000; the Rust UI disables the baud for it.
 Open sketch is the initial dialog on a launch without `--project` and offers the
 last sketch no other window has open, opening nothing by itself. Parent Browse
 to its Lite window and retain the path on cancel. The worker resolves and

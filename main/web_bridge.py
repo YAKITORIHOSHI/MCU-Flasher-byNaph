@@ -3636,12 +3636,11 @@ class MCUWebBackendAPI:
                     time.sleep(0.2)
                 if self._serial_reconnect_token != token:
                     return
-                if not port or is_network_port(port):
+                if not port:
                     self._stop_serial_monitor()
                     self.emit("serial:log", {
                         "stream": False,
-                        "text": (f"--- {port} is a Wi-Fi (OTA) upload port. The Serial Monitor needs the board's USB port. ---"
-                                 if port else "--- Serial Monitor disconnected ---"),
+                        "text": "--- Serial Monitor disconnected ---",
                         "tag": "info",
                         "newline": True,
                     })
@@ -3758,6 +3757,8 @@ class MCUWebBackendAPI:
         cfg["baud_rate"] = self.current_baud
         save_gui_config(cfg)
         self._sync_project_hardware_state()
+        if is_network_port(self.current_port):
+            return  # A Wi-Fi monitor has no baud rate or reset lines; the rate waits for the USB port.
 
         # If the baud rate did not change and the connection is active, avoid reconnect spam
         if not baud_changed and self.serial_running and self._serial_conn and getattr(self._serial_conn, "is_open", False):
@@ -3813,12 +3814,11 @@ class MCUWebBackendAPI:
 
         ``operation_handoff`` lets an upload worker attach the monitor before
         it restarts the board it just wrote, so the boot output is captured.
+        A Wi-Fi (OTA) port connects to the sketch's TCP command server instead.
         """
-        from main.core.monitor_connection import retire_connection, track_reader
+        from main.core.monitor_connection import COMMAND_PORT, WifiMonitorLink, retire_connection, track_reader
         from main.core.serial_stream import SerialTextDecoder
 
-        if is_network_port(getattr(self, "current_port", "")):
-            return  # A Wi-Fi (OTA) port has no serial stream.
         with self._serial_lock:
             if _expected_generation is not None and _expected_generation != self._serial_generation:
                 return
@@ -3845,11 +3845,27 @@ class MCUWebBackendAPI:
         # closes, and the port closes before this one opens.
         retire_connection(previous)
 
+        # Also outside it: a Wi-Fi board that is away takes seconds to time out, and
+        # Send, Stop and closing the window never wait for that.
+        wifi = self.current_port if is_network_port(self.current_port) else ""
+        link = failure = None
+        if wifi:
+            self.emit("serial:status", {
+                "generation": generation, "connected": False, "port": wifi, "baud": self.current_baud,
+                "state": "connecting" if _expected_generation is None else "reconnecting",
+            })
+            try:
+                link = WifiMonitorLink(wifi, baudrate=self.current_baud)
+            except OSError as exc:
+                failure = exc
+
         with self._serial_lock:
-            if generation != self._serial_generation:
+            if generation != self._serial_generation or (wifi and self.current_port != wifi):
+                retire_connection(link)
                 return  # A newer start or stop took over while the old port closed.
             if not self.current_port or (self.is_busy and self.active_operation != "compile"
                                          and not operation_handoff):
+                retire_connection(link)
                 self.emit("serial:status", {
                     "generation": generation,
                     "connected": False,
@@ -3868,6 +3884,7 @@ class MCUWebBackendAPI:
             # this connection was requested.
             owner = port_owner_window(port)
             if owner:
+                retire_connection(link)
                 self.emit("serial:status", {
                     "generation": generation, "connected": False, "state": "disconnected",
                     "port": port, "baud": baud,
@@ -3878,7 +3895,9 @@ class MCUWebBackendAPI:
 
             try:
                 from main.core.monitor_connection import open_passive_serial
-                self._serial_conn = open_passive_serial(serial.Serial, port, baud)
+                if failure is not None:
+                    raise failure
+                self._serial_conn = link or open_passive_serial(serial.Serial, port, baud)
                 # Discard bytes captured while a previous baud session was
                 # closing.  Starting the reader from a clean boundary prevents
                 # stale garbled bytes from being presented as current output.
@@ -3907,7 +3926,8 @@ class MCUWebBackendAPI:
                     self.emit("serial:log", {
                         "generation": generation,
                         "stream": False,
-                        "text": f"--- Serial Monitor connected to {port} @ {baud} baud ---",
+                        "text": (f"--- Serial Monitor connected to {port}:{COMMAND_PORT} over Wi-Fi ---" if wifi
+                                 else f"--- Serial Monitor connected to {port} @ {baud} baud ---"),
                         "tag": "info",
                         "newline": True,
                     })
@@ -3919,10 +3939,13 @@ class MCUWebBackendAPI:
                 self.emit("serial:status", {
                     "generation": generation,
                     "connected": False,
-                    "state": "disconnected",
+                    "state": "reconnecting" if wifi else "disconnected",  # Wi-Fi retries while selected.
                     "port": port,
                     "baud": baud,
                 })
+                if wifi:  # Its recovery reports the reason once, not at every attempt.
+                    self._schedule_serial_recovery(generation, port, e)
+                    return
                 self.emit("serial:log", {
                     "generation": generation,
                     "stream": False,
@@ -4092,8 +4115,8 @@ class MCUWebBackendAPI:
             with self._serial_lock:
                 if generation == self._serial_generation:
                     self.emit("serial:status", {
-                        "generation": generation,
-                        "connected": False, "state": "disconnected", "port": port, "baud": baud,
+                        "generation": generation, "connected": False,
+                        "state": "reconnecting" if wifi and error else "disconnected", "port": port, "baud": baud,
                     })
                     if error:
                         self._schedule_serial_recovery(generation, port, error)
@@ -4194,7 +4217,12 @@ class MCUWebBackendAPI:
         hint = serial_access_hint(port)
         denied = ("Access denied" in hint or "permission" in str(error).lower()
                   or "access is denied" in str(error).lower())
-        if time.monotonic() < getattr(self, "_port_settle_until", 0.0):
+        wifi = is_network_port(port)
+        if wifi:
+            # Retried for as long as it stays selected: the board returns after its own restart.
+            from main.core.monitor_connection import COMMAND_PORT, WIFI_RETRY_SECONDS
+            delay = WIFI_RETRY_SECONDS
+        elif time.monotonic() < getattr(self, "_port_settle_until", 0.0):
             # Just plugged in: udev still sets permissions, or the driver is starting.
             delay = 0.6
         elif denied:
@@ -4205,19 +4233,35 @@ class MCUWebBackendAPI:
             self.emit("serial:log", {"text": f"Serial recovery stopped. {hint}", "tag": "warning", "newline": True,
                                      "generation": generation, "stream": False})
             return
-        self.emit("serial:log", {"text": f"Serial connection interrupted: {error}. Retrying in {delay:g}s.", "tag": "warning", "newline": True,
-                                 "generation": generation, "stream": False})
+        if wifi:
+            note = (f"--- {port}:{COMMAND_PORT}: {getattr(error, 'strerror', None) or error}. Retrying every "
+                    f"{delay:g} s while this port is selected."
+                    + (f" The sketch needs a command server on that port, such as WiFiServer server({COMMAND_PORT})."
+                       if isinstance(error, ConnectionRefusedError) else "") + " ---")
+            # Each new reason once, not at every attempt; a connection in between shows it again.
+            if (port, note) != getattr(self, "_last_serial_connection_key", None):
+                self._last_serial_connection_key = (port, note)
+                self.emit("serial:log", {"text": note, "tag": "warning", "newline": True,
+                                         "generation": generation, "stream": False})
+        else:
+            self.emit("serial:log", {"text": f"Serial connection interrupted: {error}. Retrying in {delay:g}s.", "tag": "warning", "newline": True,
+                                     "generation": generation, "stream": False})
 
         def reconnect():
             if self._stop_port_monitor.is_set() or self.current_port != port:
                 return
             if self.is_busy and self.active_operation != "compile":
+                if wifi and generation == self._serial_generation:
+                    arm()  # Its status still says reconnecting: try again after this operation.
                 return
             self._start_serial_monitor(_expected_generation=generation)
 
-        timer = threading.Timer(delay, reconnect)
-        timer.daemon = True
-        timer.start()
+        def arm():
+            timer = threading.Timer(delay, reconnect)
+            timer.daemon = True
+            timer.start()
+
+        arm()
 
     def flush_serial_output(self):
         """Publish already decoded bytes for a bounded Copy snapshot."""

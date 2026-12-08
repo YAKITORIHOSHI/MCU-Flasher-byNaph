@@ -830,6 +830,10 @@ handoff lock during live reset waveforms and reject obsolete baud-reset targets.
 Verify actual production paths with
 `verify_monitor_connection`, `verify_serial_reader`, `verify_upload_workers` and
 `verify_reset_build_cache`, without physical ports or persistence.
+A Wi-Fi (OTA) port is an IP address: its monitor is `WifiMonitorLink`, a TCP link to
+the sketch's command server on port 5000 with no baud or control lines, opened
+outside `_serial_lock` and retried every few seconds while selected. An OTA upload
+closes it and reopens it after the board restarts (`verify_ota.py`).
 
 Every native combo popup gets `main/qt/combo_popup.py` after style polish. Paint
 one cached frosted scene in its own clipped popup, with transparent view/viewport,

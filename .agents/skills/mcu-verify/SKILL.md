@@ -277,7 +277,8 @@ failure pre-existing. Name fragments select verifiers by file name.
 ## Choosing checks
 
 - Build, upload or reset changes: `incremental reset_build_cache board_build_cache upload`.
-  Serial lifecycle/restart changes also require `monitor_connection serial_reader serial_send connection_loss`.
+  Serial lifecycle/restart changes also require `monitor_connection serial_reader serial_send connection_loss`,
+  plus `ota` for Wi-Fi ports (a localhost command server stands in for the board).
   The owned POSIX PTY checks HUPCL; mocked waveforms do not qualify physical USB-driver transients.
   `verify_incremental_builds.py` drives the real compile worker and PlatformIO.
   Mocked-compiler fixtures cannot see PlatformIO deleting objects.

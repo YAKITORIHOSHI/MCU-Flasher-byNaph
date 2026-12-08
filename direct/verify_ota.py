@@ -1,5 +1,7 @@
 """Wi-Fi (OTA) uploads without hardware: sketch recognition, upload warnings, mDNS answers, and a
 simulated ArduinoOTA board on localhost written from Espressif's tools/espota.py and ArduinoOTA.cpp.
+The Serial Monitor on a Wi-Fi port talks to a simulated command server (the OTA sample sketch's
+WiFiServer server(5000)) on 127.0.0.1.
 
 Settings and the credential store are replaced by in-memory fakes; nothing reaches the user's
 config, keyring or network beyond 127.0.0.1.
@@ -14,6 +16,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -405,6 +408,8 @@ class TransferChecks(Fixture):
 class FakeApi:
     """The backend attributes the Wi-Fi worker uses; dialogs answer at once."""
 
+    monitor_follows_port, serial_running = True, False  # The main window's monitor follows its port.
+
     def __init__(self, project, build, board, *, confirm=True, typed=None):
         self.sketch_dir_path = project
         self.current_board = "ESP32 Dev Module"
@@ -415,6 +420,14 @@ class FakeApi:
         self.is_busy, self.active_operation, self._current_op_phase = True, "flash", "flashing"
         self.events, self.scans, self.build = [], 0, build
         self.answers = {"compat_confirm:requested": confirm, "ota_password:requested": typed}
+        self.monitor_back = threading.Event()
+
+    def _stop_serial_monitor(self):
+        self.events.append(("monitor", "closed"))
+
+    def _start_serial_monitor(self):
+        self.events.append(("monitor", "reopened"))
+        self.monitor_back.set()
 
     def emit(self, event, payload):
         self.events.append((event, payload))
@@ -481,6 +494,20 @@ class WorkerChecks(Fixture):
         self.assertNotIn("ota-secret", json.dumps(self.config.data))
         self.assertEqual((api.is_busy, api.active_operation, api.scans), (False, None, 1))
 
+    def test_the_monitor_lets_go_of_the_board_until_it_restarts(self):
+        with patch.object(FakeApi, "monitor_follows_port", False):  # Lite: the monitor opens on Connect.
+            failed = self.upload(FakeBoard(end=b"Error: Flash Write Failed"))
+        self.assertFalse(failed.monitor_back.wait(0.2), "A failed upload opens no monitor nobody asked for")
+        self.assertEqual([payload for name, payload in failed.events if name == "monitor"], ["closed"])
+        with patch.object(ota_upload, "MONITOR_RESTART_SECONDS", 0.05), patch.object(FakeApi, "monitor_follows_port", False):
+            api = self.upload(FakeBoard(password="ota-secret"))
+            self.assertTrue(api.monitor_back.wait(2), "The new sketch's output is shown, as after USB uploads")
+        steps = [payload if name == "monitor" else payload["text"].strip() for name, payload in api.events
+                 if name == "monitor" or (name == "console:log" and "invitation" in payload["text"])]
+        self.assertEqual(steps, ["closed", "Sending invitation to 127.0.0.1:" + str(api._network_ports["127.0.0.1"]
+                                                                                    ["ota_port"]) + "…", "reopened"])
+        self.assertEqual(api.events[-1], ("monitor", "reopened"), "Reopened after the upload ended")
+
     def test_progress_is_the_flashing_bar_in_one_row(self):
         api = self.upload(FakeBoard(password="ota-secret"))
         rows = [payload for name, payload in api.events if name == "console:log" and "Flashing" in payload["text"]]
@@ -498,6 +525,7 @@ class WorkerChecks(Fixture):
         self.assertIn("changed from HomeNet to Cafe", question["message"])
         self.assertFalse(api.finished())
         self.assertEqual(board.messages, [], "Nothing reaches the board before the user agrees")
+        self.assertNotIn(("monitor", "closed"), api.events, "A cancelled upload leaves the monitor alone")
         api = self.upload(FakeBoard(password="ota-secret"), confirm=True)
         self.assertTrue(api.finished())
         self.assertEqual(ota.last_upload({"device": "127.0.0.1"}, None)["wifi"], {"Cafe": ota._digest("hunter22")})
@@ -536,7 +564,7 @@ class WorkerChecks(Fixture):
 
 
 class BackendChecks(Fixture):
-    def test_wifi_boards_join_the_port_list_without_a_serial_stream(self):
+    def test_wifi_boards_join_the_port_list(self):
         from main import web_bridge
         api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
         api._network_ports = {"192.168.1.50": ota.port_entry(DiscoveryChecks.BOARD, 1.0)}
@@ -544,8 +572,194 @@ class BackendChecks(Fixture):
             self.assertEqual([port["device"] for port in api._scan_ports()], ["192.168.1.50"])
         self.assertTrue(api._is_port_present("192.168.1.50"))
         self.assertFalse(api._is_port_present("192.168.1.51"))
-        api.current_port = "192.168.1.50"
-        self.assertIsNone(api._start_serial_monitor(), "No serial lock or reader is touched for an IP address")
+
+
+def wait_for(condition, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+class CommandBoard:
+    """The OTA sample sketch's command server on 127.0.0.1: one client at a time, ping answers pong."""
+
+    def __init__(self, port=0):
+        self.server = socket.create_server(("127.0.0.1", port))
+        self.port = self.server.getsockname()[1]
+        self.sessions, self.received, self.client = [], [], None
+        self.closed = threading.Event()
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                client, _ = self.server.accept()
+            except OSError:
+                return  # stop()
+            self.closed.clear()
+            self.client = client
+            self.sessions.append(client)
+            pending = b""
+            with client:
+                while chunk := self._recv(client):
+                    self.received.append(chunk)
+                    pending += chunk
+                    while b"\n" in pending:
+                        line, pending = pending.split(b"\n", 1)
+                        if line.strip():  # client.println(handleCommand(cmd))
+                            client.sendall(b"pong\r\n" if line.strip() == b"ping" else b"unknown command\r\n")
+            self.closed.set()
+
+    @staticmethod
+    def _recv(client):
+        try:
+            return client.recv(1024)
+        except OSError:
+            return b""
+
+    def stop(self):
+        self.server.close()
+
+
+class MonitorChecks(Fixture):
+    """The Serial Monitor on a Wi-Fi port: the real backend reader and Send over TCP to a fake board."""
+
+    def setUp(self):
+        super().setUp()
+        from main import web_bridge
+        from main.core.serial_send import SerialSendQueue
+        from src.modules.recovery import RecoveryBudget
+        api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        api._serial_lock, api._serial_generation = threading.Lock(), 0
+        api._serial_conn = api._serial_thread = api._serial_log_finalize = api._serial_log_flush = None
+        api._serial_notice_condition, api._serial_notice_pending = threading.Condition(), None
+        api._serial_notice_active = api._serial_notice_stopped = False
+        api._serial_notice_thread = None
+        api._serial_recovery_budget, api._stop_port_monitor = RecoveryBudget(), threading.Event()
+        api.current_port, api.current_baud, api.current_board = "127.0.0.1", 115200, "ESP32 Dev Module"
+        api.serial_running, api.serial_collapse_noise = False, True
+        api.is_busy, api.active_operation = False, None
+        api._sync_project_hardware_state = lambda *args, **kwargs: None
+        api._serial_send_queue = SerialSendQueue(api)
+        self.events = []
+        api.emit = lambda name, payload=None: self.events.append((name, payload))
+        self.api = api
+        for target, value in (("main.web_bridge.port_owner_window", lambda port: None),
+                              ("main.core.monitor_connection.WIFI_RETRY_SECONDS", 0.1)):
+            patcher = patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(self.close_monitor)
+
+    def close_monitor(self):
+        self.api._stop_port_monitor.set()  # Retries still pending do nothing.
+        self.api._serial_send_queue.stop()
+        self.api._stop_serial_monitor()
+
+    def use_port(self, port):
+        patcher = patch("main.core.monitor_connection.COMMAND_PORT", port)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def board(self, port=0):
+        board = CommandBoard(port)
+        self.addCleanup(board.stop)
+        self.use_port(board.port)
+        return board
+
+    def stream(self):
+        return "".join(payload["text"] for name, payload in self.events if name == "serial:log" and payload.get("stream"))
+
+    def notes(self, tag):
+        return [payload["text"] for name, payload in self.events
+                if name == "serial:log" and not payload.get("stream") and payload.get("tag") == tag]
+
+    def states(self):
+        return [payload.get("state") for name, payload in self.events if name == "serial:status"]
+
+    def test_board_lines_replies_and_commands_share_the_monitor(self):
+        board = self.board()
+        self.api._start_serial_monitor()
+        self.assertEqual(self.states(), ["connecting", "connected"])
+        self.assertTrue(wait_for(lambda: board.sessions))
+        self.assertEqual(self.notes("info"), [f"--- Serial Monitor connected to 127.0.0.1:{board.port} over Wi-Fi ---"])
+        link = self.api._serial_conn
+        self.assertTrue(link._sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE), "A silent restart is noticed")
+        board.client.sendall(b"boot ok\r\n")  # Sent by the board on its own.
+        self.assertTrue(wait_for(lambda: "boot ok\n" in self.stream()))
+        self.assertTrue(self.api.serial_send("ping", "nl"))
+        self.assertTrue(wait_for(lambda: "pong\n" in self.stream()))
+        self.assertTrue(self.api.serial_send("status", "both"))  # The monitor's line-ending choice.
+        self.assertTrue(wait_for(lambda: "unknown command\n" in self.stream()))
+        self.assertEqual(b"".join(board.received), b"ping\nstatus\r\n")
+        self.assertEqual(self.notes("dim"), ["ping", "status"], "Sent commands are shown, as over USB")
+        with patch("main.web_bridge.load_gui_config", return_value={}), patch("main.web_bridge.save_gui_config"):
+            self.api.set_baud_rate(9600)
+        self.assertIs(self.api._serial_conn, link, "A baud change leaves the Wi-Fi link alone")
+        self.api._stop_serial_monitor()
+        self.assertTrue(board.closed.wait(2), "Closing the monitor closes the socket")
+        self.assertFalse(link.is_open)
+        self.assertEqual(self.states()[-1], "disconnected")
+
+    def test_a_refused_board_is_retried_until_its_command_server_answers(self):
+        spare = socket.create_server(("127.0.0.1", 0))
+        port = spare.getsockname()[1]
+        spare.close()
+        self.use_port(port)
+        self.api._start_serial_monitor()
+        self.assertEqual(self.states(), ["connecting", "reconnecting"], "Still trying, not given up")
+        [note] = self.notes("warning")
+        self.assertTrue(note.startswith(f"--- 127.0.0.1:{port}: ") and "refused" in note.lower(), note)
+        self.assertIn(f"WiFiServer server({port})", note)
+        self.assertTrue(wait_for(lambda: self.states().count("reconnecting") >= 4))
+        self.assertEqual(len(self.notes("warning")), 1, "Reported once, not at every attempt")
+        self.api.is_busy, self.api.active_operation = True, "clean"
+        time.sleep(0.35)  # Retries that come due during another operation wait for it.
+        self.api.is_busy, self.api.active_operation = False, None
+        board = CommandBoard(port)
+        self.addCleanup(board.stop)
+        self.assertTrue(wait_for(lambda: board.sessions and self.states()[-1] == "connected"), self.states()[-6:])
+        self.assertEqual(self.notes("info"), [f"--- Serial Monitor connected to 127.0.0.1:{port} over Wi-Fi ---"])
+
+    def test_a_board_that_hangs_up_is_reported_and_reconnected(self):
+        board = self.board()
+        self.api._start_serial_monitor()
+        self.assertTrue(wait_for(lambda: board.sessions))
+        board.sessions[0].shutdown(socket.SHUT_RDWR)
+        self.assertTrue(wait_for(lambda: any("the board closed the connection" in note for note in self.notes("warning"))))
+        self.assertTrue(wait_for(lambda: len(board.sessions) == 2 and self.states()[-1] == "connected"))
+        self.assertNotIn("disconnected", self.states(), "A board that hung up is retried, not given up")
+        self.assertEqual(len(self.notes("info")), 2, "The new connection is announced again")
+        self.assertTrue(self.api.serial_send("ping", "nl"))
+        self.assertTrue(wait_for(lambda: "pong\n" in self.stream()))
+
+    def test_a_slow_board_never_holds_the_monitor_lock(self):
+        from main.core import monitor_connection
+        board = self.board()
+        entered, release = threading.Event(), threading.Event()
+
+        class SlowLink(monitor_connection.WifiMonitorLink):
+            def __init__(self, *args, **kwargs):
+                entered.set()
+                release.wait(5)
+                super().__init__(*args, **kwargs)
+
+        with patch("main.core.monitor_connection.WifiMonitorLink", SlowLink):
+            starter = threading.Thread(target=self.api._start_serial_monitor)
+            starter.start()
+            self.assertTrue(entered.wait(2))
+            started = time.monotonic()
+            self.assertFalse(self.api.serial_send("ping"), "Send answers at once while the board is away")
+            self.api._stop_serial_monitor()  # Closing the window, another port or an upload.
+            self.assertLess(time.monotonic() - started, 0.5)
+            release.set()
+            starter.join(5)
+        self.assertTrue(wait_for(lambda: board.sessions) and board.closed.wait(2), "The late link is closed")
+        self.assertIsNone(self.api._serial_conn)
+        self.assertNotIn("connected", self.states())
 
 
 if __name__ == "__main__":

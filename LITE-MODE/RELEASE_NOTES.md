@@ -35,6 +35,11 @@ uses the same build tools, boards and libraries. To open and use it, see the
   115200 to 2000000, and 2000000 asks first because some adapters cannot keep
   up; other boards, such as the Arduino UNO, keep their own upload speed.
   MicroPython sketches have no upload speed: firmware always flashes at 460800.
+- **Wi-Fi (OTA) boards.** ESP32 and ESP8266 boards running ArduinoOTA join the
+  port list by IP address, as in the main app, and Upload sends Arduino sketches
+  to them over Wi-Fi, asking first when the sketch changes the board's Wi-Fi or
+  OTA settings. Connect then opens the sketch's command server on TCP port 5000:
+  the Serial monitor shows what the board sends and Send writes commands to it.
 - **Shared tools.** Lite and the main app use one package store, so boards and
   libraries prepared in either are available in both.
 - **Resources.** Lists installed boards and libraries with their example
@@ -84,4 +89,5 @@ uses the same build tools, boards and libraries. To open and use it, see the
 
 - Ubuntu ARM64 needs a native build (`UBUNTU_ARM64`).
 - Native Windows 11 and physical USB upload still need verification on real
-  hardware.
+  hardware. Wi-Fi uploads and the Wi-Fi monitor have been verified against
+  simulated boards only.

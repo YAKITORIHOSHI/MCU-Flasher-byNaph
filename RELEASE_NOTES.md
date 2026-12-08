@@ -40,7 +40,9 @@ them, see the [README](README.md).
   sketch changes the Wi-Fi network, its password or the OTA password, or drops
   ArduinoOTA. The project selector tags OTA sketches, saved or Ghost; any board
   can be chosen for an address, and HTML Preview's View opens its page (HTTP or
-  HTTPS, asking before a self-signed certificate).
+  HTTPS, asking before a self-signed certificate). With an address selected,
+  Serial Monitor connects to the sketch's command server on TCP port 5000, shows
+  what it sends, and Send writes commands to it.
 - **Serial Monitor.** Opening, reconnecting and closing never reset the board, and
   a board that is unplugged and plugged back in is picked up again.
   The baud menu is the Arduino IDE's (300 to 2000000) plus 1500000, and the rate follows the
@@ -257,9 +259,9 @@ launcher permissions inside the ZIP.
   makers' installers put them, outside the app folder.
 - USB upload on Linux Mint, Fedora and macOS has not yet been verified on
   physical hardware.
-- Wi-Fi (OTA) upload has been verified against a simulated ArduinoOTA board,
-  not yet a physical one. The board connects back to the computer, so the
-  firewall must allow MCU Flasher's Python on private networks.
+- Wi-Fi (OTA) upload and Serial Monitor over Wi-Fi have been verified against
+  simulated boards, not yet physical ones. The board connects back to the
+  computer, so the firewall must allow MCU Flasher's Python on private networks.
 - macOS builds are not notarized; the first open needs Control-click → Open.
 - Keyboard handoff on native Windows 11 has so far been verified only on hosted
   Windows test runners, not yet on a Windows 11 PC.

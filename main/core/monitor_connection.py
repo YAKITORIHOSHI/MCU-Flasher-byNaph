@@ -3,15 +3,75 @@
 POSIX retains tty flags between opens. Disable hang-up-on-close during pySerial's
 initial configuration (before it applies the control lines), and on subsequent
 baud changes. This cannot suppress a USB driver's own transient at os.open().
+
+A Wi-Fi (OTA) board has no serial port here: its monitor is a TCP link to the
+sketch's command server (``WifiMonitorLink``), read and written like a port.
 """
 from __future__ import annotations
 
 from functools import lru_cache
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
+import socket
 import threading
+import time
 
 _RETIRE_LOCK = threading.Lock()
+COMMAND_PORT = 5000  # An OTA sketch's command server: WiFiServer server(5000).
+WIFI_RETRY_SECONDS = 3.0  # A Wi-Fi board comes back by itself after a restart or an OTA upload.
+
+
+class WifiMonitorLink:
+    """The Serial Monitor's TCP link to a Wi-Fi board's command server.
+
+    It answers the calls the monitor's reader and Send make on a serial port, so the
+    board's lines and the user's commands take the USB monitor's path. ``baudrate``
+    only records the monitor setting it was opened with. Keepalive notices a board that
+    restarted or lost power without closing the link, so the monitor can reconnect.
+    """
+
+    def __init__(self, host: str, *, baudrate=None, timeout: float = 0.04,
+                 write_timeout: float = 1.0, connect_timeout: float = 3.0):
+        self.port, self.baudrate, self.write_timeout = host, baudrate, write_timeout
+        self._sock = socket.create_connection((host, COMMAND_PORT), timeout=connect_timeout)
+        for level, name, value in ((socket.SOL_SOCKET, "SO_KEEPALIVE", 1), (socket.IPPROTO_TCP, "TCP_KEEPIDLE", 5),
+                                   (socket.IPPROTO_TCP, "TCP_KEEPALIVE", 5),  # macOS's name for the idle time
+                                   (socket.IPPROTO_TCP, "TCP_KEEPINTVL", 2), (socket.IPPROTO_TCP, "TCP_KEEPCNT", 3)):
+            with suppress(AttributeError, OSError):
+                self._sock.setsockopt(level, getattr(socket, name), value)
+        self._sock.settimeout(timeout)
+        self.is_open = True
+
+    @property
+    def in_waiting(self) -> int:
+        """Bytes already received, waiting at most the read timeout; the board's close shows as 0."""
+        try:
+            return len(self._sock.recv(2048, socket.MSG_PEEK))
+        except TimeoutError:
+            return 0
+
+    def read(self, size: int = 1) -> bytes:
+        try:
+            data = self._sock.recv(size)
+        except TimeoutError:
+            return b""
+        if not data:
+            raise ConnectionError("the board closed the connection")
+        return data
+
+    def write(self, data: bytes) -> int:
+        view, deadline = memoryview(data), time.monotonic() + self.write_timeout
+        while view:
+            try:
+                view = view[self._sock.send(view):]
+            except TimeoutError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("the board stopped taking commands") from None
+        return len(data)
+
+    def close(self) -> None:
+        self.is_open = False
+        self._sock.close()
 
 
 def track_reader(conn):

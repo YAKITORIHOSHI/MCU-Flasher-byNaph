@@ -17,6 +17,9 @@ If the language is unclear, use the opened root entry point or ask. The language
   upload, MCU Flasher follows the sketch's detected baud. Keep the rate explicit. The monitor supports
   300, 600, 750, 1200, 2400, 4800, 9600, 19200, 31250, 38400, 57600, 74880, 115200, 230400, 250000, 460800, 500000, 921600, 1000000, 2000000.
 - On AVR, use `F("message")` for fixed diagnostic text when SRAM is limited.
+- On a Wi-Fi (OTA) board's IP address (`hardware.transport` is `wifi_ota`) the monitor connects to TCP port
+  5000 on the board, with no baud rate. Run `WiFiServer server(5000)`, print to the connected client, and read
+  each command up to `'\n'` and `trim()` it. The monitor reconnects after the board restarts.
 
 ```cpp
 inline void ansiSet(Print &out, uint8_t fg, uint8_t bg) {

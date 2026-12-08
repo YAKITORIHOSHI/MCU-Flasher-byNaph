@@ -105,6 +105,9 @@ native executables.
    speed, Connect/Disconnect, sending and CR/LF controls. Selecting a
    port does not open it; Connect uses the main app's passive serial connection.
    Baud changes request no reset. Upload retains the backend's monitor handoff.
+   An ESP32 or ESP8266 board running ArduinoOTA is listed by its IP address with
+   **(Wi-Fi)**: Upload sends to it over Wi-Fi, and Connect opens its sketch's
+   command server on TCP port 5000 (`WiFiServer server(5000)`), with no baud rate.
 
 ### MicroPython
 

@@ -1,0 +1,50 @@
+{
+ "base_revision": "8642776d076f7a15f3c84b56fafcf54d3d1e5334",
+ "host": "Ubuntu 26.04.1 LTS x86_64",
+ "checks": {
+  "rust_tests": 52,
+  "strict_clippy": "passed for the Linux host and x86_64-pc-windows-gnu",
+  "rustfmt": "no new differences; the 8 earlier ones in ui.rs remain",
+  "lite_worker": 156,
+  "lite_preparation": 60,
+  "lite_shared_store": 20,
+  "lite_history_search_and_readiness": 28,
+  "main_verify_ota": "30 tests: the Wi-Fi monitor and Send against a localhost command server, OTA uploads against a simulated ArduinoOTA board",
+  "ubuntu_renderer_captures": 35
+ },
+ "renderer_report": "LITE-MODE/temp/layout/report.json",
+ "wifi_captures": {
+  "wifi-question": "6837b560de497b99e443c5c8935ceaf1ad80ff351a717d7c5080ea3e991c8654",
+  "wifi-question-dark-smallest": "c03bfa5762729e832f9a618fa1d6c74dc562468954bfae339cb429d8fe08cd29"
+ },
+ "launchers": {
+  "UBUNTU": {
+   "sha256": "46c48cc097b628c1623749f5542648b1bdbe0bd8c7238d113f1a4177e8f96d84",
+   "target": "x86_64-unknown-linux-gnu.2.39",
+   "newest_glibc_symbol": "GLIBC_2.39"
+  },
+  "UBUNTU_ARM64": {
+   "sha256": "1151b3bd0895f0b6a6d098892698b0217d86bd87d24dff0be066b840dd99213e",
+   "target": "aarch64-unknown-linux-gnu.2.39",
+   "newest_glibc_symbol": "GLIBC_2.39"
+  },
+  "WINDOWS.exe": {
+   "sha256": "e922ed618605e6c5f3d4dccf61c9a72a5a853882307f76ec2693b053cd91ab94",
+   "target": "x86_64-pc-windows-gnu",
+   "subsystem": "Windows GUI",
+   "verification": "cross-built and linted on Ubuntu"
+  }
+ },
+ "source_sha256": {
+  "LITE-MODE/src/ui.rs": "f37226f62de8b77a565b74f1540eb47a2f09dab057428d83e819fde8fb2c68a7",
+  "LITE-MODE/python/worker.py": "3b41757ede73a8b0258304e70cebd72710fcd23802c2e58cba0cd7ac22c156b7",
+  "main/web_bridge.py": "521b116d8117185eb5cfb12b0821a8492f0262bb008f89d9856ced6ab219a094",
+  "main/core/monitor_connection.py": "ab5b5154a13ac1bbccbd94ec3c8e8e6e595ecc7fc418a02b552fc23a71dd46e3",
+  "main/core/ota_upload.py": "dc83a119b728cac33f546955373470b2f146de8d4f13e0b148f6be246ccd44a4"
+ },
+ "pending": [
+  "a physical ESP32 or ESP8266 board",
+  "mDNS discovery inside a running Lite window",
+  "native Windows 11"
+ ]
+}

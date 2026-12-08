@@ -391,6 +391,9 @@ class Worker:
         self.closing = False
         self.cancel = threading.Event()
         self.last_ports = []
+        # The Wi-Fi upload's open question: its id, kind and the backend's answer callback.
+        self._question_lock = threading.Lock()
+        self._question = (0, "", None)
         # The settings lock is shared with the main app for port claims.
         self.protected = protect_original(ORIGINAL, writable=tuple(
             path for path in (self.main_core, self.package_events, _shared_micropython_store(),
@@ -435,6 +438,9 @@ class Worker:
                     # native definition or become a selectable build target.
                     owner.boards.replace(one_row_per_target(data["boards"]))
                     self.adopt_catalog_labels()
+                if name in {"compat_confirm:requested", "ota_password:requested"} and isinstance(data, dict):
+                    owner.ask(name, data)
+                    return
                 if name not in {"console:log", "serial:log", "console:clear", "serial:clear", "operation:phase", "serial:status", "console:progress", "notification"}:
                     return
                 if name == "notification" and isinstance(data, dict):
@@ -635,6 +641,31 @@ class Worker:
         self.catalog_thread = threading.Thread(target=work, name="LiteSharedStore", daemon=True)
         self.catalog_thread.start()
         return True
+
+    def ask(self, name, data):
+        """Show a Wi-Fi upload question in the window; `answer` returns the reply to the waiting upload."""
+        kind = "confirm" if name == "compat_confirm:requested" else "password"
+        with self._question_lock:
+            ident = self._question[0] + 1
+            self._question = (ident, kind, data.get("callback"))
+        if kind == "confirm":
+            self.output.send("question", {"id": ident, "kind": kind, "title": str(data.get("title", ""))[:200],
+                                          "message": str(data.get("message", ""))[:4096]})
+        else:
+            self.output.send("question", {"id": ident, "kind": kind, "failed": data.get("failed") is True,
+                                          "title": f"OTA password for {data.get('hostname') or data.get('address')}"[:200]})
+
+    def answer(self, request):
+        with self._question_lock:
+            ident, kind, callback = self._question
+            if request.get("id") != ident or callback is None:
+                return  # Stopped, timed out or already answered.
+            self._question = (ident, kind, None)
+        value = request.get("value")
+        if kind == "confirm":
+            callback(value is True)
+        else:
+            callback(value[:256] if isinstance(value, str) and value else None)
 
     def log(self, text, tag="info", *, progress_key=None):
         self.output.send("console:log", {"text": text, "tag": tag, "newline": True,
@@ -854,6 +885,13 @@ class Worker:
                 raise ValueError(problem)
         if action == "upload":
             self.require_connected_port("Upload")
+            from main.core.ota import is_network_port
+            if is_network_port(self.api.current_port):
+                from main.core.ota_upload import wifi_upload_problem
+                problem = ("MicroPython uploads use the board's USB port. Select it in Connection." if is_python
+                           else wifi_upload_problem(self.api._resolve_board_info()))
+                if problem:
+                    raise ValueError(problem)
 
     def require_connected_port(self, action):
         if not self.api.current_port:
@@ -882,6 +920,9 @@ class Worker:
                 str(self.source), self.api.current_board, self.api.current_port, firmware):
             raise ValueError("The sketch, board or port changed. Confirm the firmware target again.")
         self.require_connected_port("Flash Firmware")
+        from main.core.ota import is_network_port
+        if is_network_port(self.api.current_port):
+            raise ValueError("Firmware flashing uses the board's USB port. Select it in Connection.")
         # Setup built the firmware; this brings the build up to date before flashing it.
         self.api.build_micropython_firmware(flash=True, erase=request.get("erase") is True)
 
@@ -1302,7 +1343,12 @@ class Worker:
             self.status()
             return True
         if cmd == "ports":
+            if request.get("scan") is True:
+                self.api.request_port_scan()  # Refresh: look for Wi-Fi boards now.
             self.ports()
+            return True
+        if cmd == "answer":
+            self.answer(request)
             return True
         if cmd == "history":
             self.history()
@@ -1546,6 +1592,8 @@ def main():
     config._peer_instance_registries = lambda: ((ORIGINAL / "src" / "gui_config.json",),)
     config._OWN_PRODUCT_WINDOW, config._PEER_PRODUCT_WINDOW = "another Lite window", "the MCU Flasher app"
     worker = Worker(state, output, main_core=main_core, main_download=main_download, session=session)
+    # Wi-Fi (OTA) boards join the port list as the main app finds them, over mDNS.
+    threading.Thread(target=worker.api._network_monitor_loop, name="LiteNetworkPorts", daemon=True).start()
     if not worker.consolidate_packages():
         worker.api.refresh_board_catalog()
     output.send("ready", {"protocol": 1, "state_path": str(state), "host": platform.system()})

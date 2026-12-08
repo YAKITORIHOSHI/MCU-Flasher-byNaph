@@ -277,7 +277,8 @@ _ARDUINO_TARGET = """- Match the selected exact target and its declared `hardwar
 - `hardware.transport` is `wifi_ota` when `hardware.port` is an ESP32 or ESP8266 board's IP address: Upload then
   goes over Wi-Fi (ArduinoOTA). Keep `ArduinoOTA.begin()` in `setup()`, call `ArduinoOTA.handle()` often in
   `loop()` without long blocking delays, and keep the Wi-Fi network, its password and any OTA password, or the
-  board needs its USB cable for the next upload. Serial Monitor and Reset use the board's USB port.
+  board needs its USB cable for the next upload. Reset uses the board's USB port; Serial Monitor talks to the
+  sketch's command server on TCP port 5000 (see `serial-monitor-output`).
 - One copy of each library builds: the board core's own (ArduinoOTA, WiFi, Servo...) before a downloaded one.
   The Build Console names duplicate copies, libraries the user turned off in **Resources > Installed** (builds
   leave them out), and headers only another core ships, such as `SoftwareSerial.h` on ESP32, with what to use."""
@@ -358,6 +359,9 @@ _ARDUINO_SERIAL = f"""- Use `Serial.begin(rate)` and `Serial.print()` or `Serial
   upload, MCU Flasher follows the sketch's detected baud. Keep the rate explicit. The monitor supports
   {', '.join(map(str, ARDUINO_IDE_BAUD_RATES))}.
 - On AVR, use `F("message")` for fixed diagnostic text when SRAM is limited.
+- On a Wi-Fi (OTA) board's IP address (`hardware.transport` is `wifi_ota`) the monitor connects to TCP port
+  5000 on the board, with no baud rate. Run `WiFiServer server(5000)`, print to the connected client, and read
+  each command up to `'\\n'` and `trim()` it. The monitor reconnects after the board restarts.
 
 ```cpp
 inline void ansiSet(Print &out, uint8_t fg, uint8_t bg) {{
