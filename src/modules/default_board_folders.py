@@ -58,8 +58,13 @@ def missing_defaults(core) -> list[str]:
     return problems
 
 
-def restore_default_targets(core) -> None:
-    """Prepare the default boards' tools again, under the same locks as Bootstrap."""
+def restore_default_targets(core, *, leased=False) -> None:
+    """Prepare the default boards' tools again, under the same locks as Bootstrap.
+
+    ``leased``: the caller (Windows Bootstrap) already holds the tool store for this start, as it
+    does for offline_bootstrap.py. Asking for it again would wait on that caller forever.
+    """
+    from contextlib import nullcontext
     from src.modules.target_packages import _environment
     core = Path(os.path.abspath(core))
     _environment(core)
@@ -68,8 +73,8 @@ def restore_default_targets(core) -> None:
     from src.modules.offline_bootstrap import _bootstrap_http_timeouts, load_plan, prepare_default_targets
     from src.modules.package_jobs import package_store_lease
     from src.modules.platformio_locks import package_locks
-    with package_store_lease(core, "prepare", wait=True), _bootstrap_http_timeouts(), package_locks(), \
-            archive_paths(), atomic_package_writes(core):
+    lease = nullcontext() if leased else package_store_lease(core, "prepare", wait=True)
+    with lease, _bootstrap_http_timeouts(), package_locks(), archive_paths(), atomic_package_writes(core):
         ready = prepare_default_targets(core, load_plan(), log=lambda text: print(text, flush=True))
     if len(ready) < len(set(load_plan()["platforms"]) & {"atmelavr", "espressif8266", "espressif32"}):
         raise RuntimeError("some default board tools could not be prepared")
@@ -84,9 +89,9 @@ def main(argv=()) -> int:
         except Exception as exc:
             print(f"Board folder download failed: {exc}", file=sys.stderr)
             results.append(False)
-    if len(argv) == 2 and argv[0] == "--core":
+    if len(argv) >= 2 and argv[0] == "--core":
         try:
-            restore_default_targets(argv[1])
+            restore_default_targets(argv[1], leased="--leased" in argv[2:])
             results.append(True)
         except Exception as exc:
             print(f"Default board tools were not restored: {exc}", file=sys.stderr)
@@ -94,8 +99,9 @@ def main(argv=()) -> int:
     return 0 if all(results) else 1
 
 
-def restore_command(python, core) -> list[str]:
-    return [str(python), "-B", str(Path(__file__).resolve()), "--core", str(core)]
+def restore_command(python, core, *, leased=False) -> list[str]:
+    """``leased``: the caller holds the tool store and the child works under it."""
+    return [str(python), "-B", str(Path(__file__).resolve()), "--core", str(core)] + (["--leased"] if leased else [])
 
 
 def prepare_default_board_folders(python, *, env=None) -> bool:

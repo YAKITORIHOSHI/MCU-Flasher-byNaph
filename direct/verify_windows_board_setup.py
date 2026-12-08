@@ -67,7 +67,7 @@ class WindowsBoardSetupChecks(unittest.TestCase):
 
     def run_preparation(self, *, offline=False, initial_ready=False, final_ready=True,
                         explicit=False, plan_path=None, board_sources=(), child_exit=0,
-                        closed=False, close_during_child=False):
+                        closed=False, close_during_child=False, missing=()):
         gui = Mock()
         gui._closed = closed
         gui.root.after.side_effect = lambda delay, callback: callback()
@@ -87,7 +87,7 @@ class WindowsBoardSetupChecks(unittest.TestCase):
             self.assertTrue(state["leased"])
             yield
 
-        process = SimpleNamespace(wait=Mock(return_value=child_exit))
+        process = SimpleNamespace(wait=Mock(return_value=child_exit), pid=os.getpid())
 
         def spawn(command, **kwargs):
             self.assertTrue(state["leased"], "Preparation child escaped the package-store lease")
@@ -98,8 +98,10 @@ class WindowsBoardSetupChecks(unittest.TestCase):
             self.assertTrue(state["leased"], "Readiness must be finalized before releasing the store")
 
         launch = Mock(side_effect=spawn)
+        streamed = []
         def stream_child(*args):
-            if close_during_child:
+            streamed.append(args)
+            if close_during_child == len(streamed):  # True: the first child; 2: the default-tools restore.
                 gui._closed = True
             return child_exit
         fail = Mock()
@@ -109,6 +111,8 @@ class WindowsBoardSetupChecks(unittest.TestCase):
                      subprocess=SimpleNamespace(Popen=launch, PIPE=subprocess.PIPE,
                          STDOUT=subprocess.STDOUT, CREATE_NO_WINDOW=0x08000000),
                      SCRIPT_DIR=self.root, _bootstrap_tool_store_lease=lease,
+                     _get_board_download_dir=Mock(return_value=self.root / "download"),
+                     _heal_board_preparation=Mock(return_value=[]),
                      _get_safe_platformio_core_dir=Mock(return_value=str(self.core)),
                      _ensure_platformio_core_prebuilt=Mock(return_value=True),
                      ensure_arduino_cli=Mock(return_value=True), ensure_platformio=Mock(return_value=True),
@@ -122,10 +126,12 @@ class WindowsBoardSetupChecks(unittest.TestCase):
         original_config = copy.deepcopy(config)
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, {"PLATFORMIO_CORE_DIR": str(self.core)}))
-            stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
+            stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=list(missing)))
             stack.enter_context(patch.object(platformio_locks, "package_locks", package_lock))
             stack.enter_context(patch.object(setup, "requested_plan", return_value=(self.plan, plan_path)))
-            ready = stack.enter_context(patch.object(setup, "ready", side_effect=[initial_ready, final_ready]))
+            # A failed attempt is retried once, so the certificate may be checked after both.
+            ready = stack.enter_context(patch.object(setup, "ready",
+                                                     side_effect=[initial_ready, final_ready, final_ready]))
             stack.enter_context(patch.object(bootstrap_board_coverage, "requested_board_sources", return_value=board_sources))
             stack.enter_context(patch.object(setup, "clean_bootstrap_environment", return_value={"FIXTURE": "1"}))
             stack.enter_context(patch.object(setup, "install_runtime_guard",
@@ -206,7 +212,7 @@ class WindowsBoardSetupChecks(unittest.TestCase):
 
     def test_failed_child_never_finalizes_successful_setup(self):
         result = self.run_preparation(child_exit=1)
-        result.launch.assert_called_once()
+        self.assertEqual(result.launch.call_count, 2, "One automatic retry")
         result.ready.assert_called_once_with(self.core, None)
         result.finish.assert_not_called()
         result.fail.assert_called_once()
@@ -214,11 +220,33 @@ class WindowsBoardSetupChecks(unittest.TestCase):
 
     def test_incomplete_certificate_after_child_never_finalizes_setup(self):
         result = self.run_preparation(final_ready=False)
-        result.launch.assert_called_once()
-        self.assertEqual(result.ready.call_count, 2)
+        self.assertEqual(result.launch.call_count, 2, "One automatic retry")
+        self.assertEqual(result.ready.call_count, 3)
         result.finish.assert_not_called()
         result.fail.assert_called_once()
         self.assertIsNone(result.result)
+
+    def test_default_board_tools_are_restored_after_the_board_packs_under_the_lease(self):
+        missing = ("Board tools for uno are missing.", "Board tools for esp32dev are missing.")
+        result = self.run_preparation(missing=missing)  # A fresh install: the seed left no target stamps.
+        packs, restore = (call.args[0] for call in result.launch.call_args_list)
+        self.assertEqual(packs[2], str(self.root / "src/modules/offline_bootstrap.py"))
+        # Bootstrap holds the tool store; a restore taking its own lease waited on Bootstrap forever.
+        self.assertEqual(restore[-3:], ["--core", str(self.core), "--leased"])
+        result.finish.assert_called_once_with(self.core)
+        result.fail.assert_not_called()
+        ready = self.run_preparation(initial_ready=True, missing=missing)
+        self.assertEqual([call.args[0][-1] for call in ready.launch.call_args_list], ["--leased"])
+        ready.finish.assert_called_once_with(self.core)
+        closed = self.run_preparation(initial_ready=True, missing=missing, close_during_child=True)
+        closed.launch.assert_called_once()
+        closed.finish.assert_not_called()
+
+    def test_setup_closed_during_the_restore_never_finalizes_readiness(self):
+        result = self.run_preparation(missing=("Board tools for uno are missing.",), close_during_child=2)
+        self.assertEqual(result.launch.call_count, 2)
+        result.finish.assert_not_called()
+        result.fail.assert_not_called()
 
     def test_windows_online_startup_requires_native_board_certificate(self):
         for certified in (False, True):

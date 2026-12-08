@@ -34,6 +34,52 @@ class DefaultBoardFolderChecks(unittest.TestCase):
             self.assertEqual(folders.main(), 1)
         esp32.assert_called_once()
 
+    def test_bootstrap_restores_after_the_board_packs_under_its_own_lease(self):
+        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8")
+        start = source.index("with _bootstrap_tool_store_lease(gui, offline_core), package_locks():")
+        packs = source.index('gui.log_section("Preparing configured board/library packs")', start)
+        restore = source.index("restore_command(sys.executable, offline_core, leased=True)", start)
+        finished = source.index("bootstrap_recovery.finish(offline_core)", start)
+        self.assertLess(packs, restore, "A first start installs the default boards' packages with the board packs")
+        self.assertLess(restore, finished, "The restore runs under this start's lease and recovery journal")
+        self.assertEqual(folders.restore_command("python", "core", leased=True)[-3:], ["--core", "core", "--leased"])
+        self.assertEqual(folders.restore_command("python", "core")[-2:], ["--core", "core"])
+
+
+class LeaseChecks(unittest.TestCase):
+    def test_a_restore_under_bootstraps_lease_never_waits_for_it(self):
+        import os
+        import tempfile
+        import threading
+        from src.modules import offline_bootstrap, package_jobs, target_packages
+        scratch = ROOT / "temp/audit/default-boards"
+        scratch.mkdir(parents=True, exist_ok=True)
+        folder = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(folder.cleanup)
+        core = Path(folder.name) / "core"
+        core.mkdir()
+        prepared = []
+        with patch.dict(os.environ, {"MCU_PACKAGE_EVENTS_ROOT": str(Path(folder.name) / "events")}), \
+                patch.object(target_packages, "_environment"), \
+                patch.object(offline_bootstrap, "load_plan", return_value={"platforms": []}), \
+                patch.object(offline_bootstrap, "prepare_default_targets",
+                             side_effect=lambda *args, **kwargs: prepared.append(True) or []):
+            with package_jobs.package_store_lease(core, "prepare"):  # Bootstrap's lease for this start
+                leased = threading.Thread(target=folders.restore_default_targets, args=(core,),
+                                          kwargs={"leased": True}, daemon=True)
+                leased.start()
+                leased.join(10)
+                self.assertFalse(leased.is_alive(), "A restore started under Bootstrap's lease waited for it")
+                self.assertEqual(prepared, [True])
+                # Without the flag it waits on its caller forever: the hang a fresh Windows install showed.
+                waiting = threading.Thread(target=folders.restore_default_targets, args=(core,), daemon=True)
+                waiting.start()
+                waiting.join(1.5)
+                self.assertTrue(waiting.is_alive())
+            waiting.join(10)
+            self.assertFalse(waiting.is_alive(), "A standalone restore goes ahead once the store is free")
+            self.assertEqual(prepared, [True, True])
+
 
 class StartCheckChecks(unittest.TestCase):
     def setUp(self):
