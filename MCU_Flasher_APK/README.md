@@ -18,7 +18,7 @@ The editor is [Sora Editor](https://github.com/Rosemoe/sora-editor), with line n
 
 Every start opens Bootstrap. It checks the GitHub release `latest` for a newer `MCU_Flasher.apk`, then prepares the Arduino compilers and every board package: the Arduino-ESP32 4.0.0 core, each ESP32 chip's SDK and the ESP8266 core. The first start downloads about 700 MB and uses about 2.7 GB of storage. On a metered network Bootstrap asks first. **Not now** opens the workspace early, and a board's first compile then downloads what it needs.
 
-When the release carries a different APK, Bootstrap downloads it, verifies its SHA-256 and opens Android's installer. Allow installs from MCU Flasher the first time, then tap **Open** after the install to restart on the new version. Builds run from Android Studio never update themselves.
+When the release carries a newer APK, Bootstrap downloads it, verifies its SHA-256 and opens Android's installer. Allow installs from MCU Flasher the first time, then tap **Open** after the install to restart on the new version. Builds run from Android Studio never update themselves.
 
 ## Compile and upload
 

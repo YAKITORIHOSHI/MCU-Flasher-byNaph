@@ -26,8 +26,10 @@ support for a combination only after its physical milestones pass.
   unpacked). It asks first on a metered network and checks free space. **Not now** leaves the rest to
   each board's first compile; `Esp32Platform` runs one install at a time, so the two never collide.
 - **Updates** (`AppUpdater.kt`): when the `digest` of the release `latest`'s `MCU_Flasher.apk` differs
-  from the installed APK's SHA-256 (hashed once per `lastUpdateTime`), Bootstrap downloads and verifies
-  it and opens the system installer through the `.updates` FileProvider. The installer's **Open**
+  from the installed APK's SHA-256 (hashed once per `lastUpdateTime`) and its `created_at` is later than
+  that `lastUpdateTime`, Bootstrap downloads and verifies it and opens the system installer through the
+  `.updates` FileProvider. A build installed with adb ahead of its release is never swapped for the older
+  published APK. The installer's **Open**
   restarts the app. Debuggable and test-only builds (Android Studio) never update; an upload in
   progress skips the check.
 - Each sketch keeps its firmware per board in `<sketch>/.build/<BOARD>.firmware` (`compiler/SavedBuild.kt`),
