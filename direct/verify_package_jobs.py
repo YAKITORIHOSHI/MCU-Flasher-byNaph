@@ -429,6 +429,7 @@ class PackageJobChecks(unittest.TestCase):
                          _prepare_bundled_windows_installers=Mock(return_value=(False, True, {'cp210x': True})),
                          _heal_private_python_runtime=Mock(return_value=True),
                          ensure_python_system_environment=Mock(return_value=True), ensure_pip=Mock(return_value=True),
+                         _ensure_runtime_virtualenv=Mock(return_value=True),
                          ensure_pip_packages_parallel=Mock(return_value=True), _check_import_pywebview=Mock(return_value=True),
                          ensure_webview2_runtime=Mock(return_value=webview2_ready),
                          _get_safe_platformio_core_dir=Mock(return_value=str(self.core)),

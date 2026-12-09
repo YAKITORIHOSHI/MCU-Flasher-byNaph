@@ -15,6 +15,8 @@ from main.core.micropython_log import MicroPythonBuildLog, MicroPythonCompileErr
 from main.core.sketch_project import read_entry
 from src.modules.micropython_tools import BOARDS, idf_firmware, idf_ready, install_project_tools, run_tool, tool_store
 
+# micropython_serial.py's exit code when the port answers, but not as a MicroPython REPL.
+_NO_REPL = 3
 # The Espressif devkits earlier releases paired with these firmwares, so the Schematic keeps their pinouts.
 _DEVKITS = {"ESP32_GENERIC": "esp32dev", "ESP32_GENERIC_S2": "esp32-s2-saola-1", "ESP32_GENERIC_S3": "esp32-s3-devkitc-1",
             "ESP32_GENERIC_C3": "esp32-c3-devkitm-1", "ESP32_GENERIC_C6": "esp32-c6-devkitc-1"}
@@ -131,6 +133,40 @@ def start(api, kind: str, *, erase: bool = False) -> None:
         monitor_paused = True
         verify_port(info)
 
+    def flash(info, speed, *, then_upload=False):
+        """Build the board's MicroPython firmware (an unchanged build is reused); unless only
+        building, write it with esptool."""
+        board = firmware_board(info)
+        if not board:
+            raise RuntimeError("Select a MicroPython board in Controls.")
+        chip = serial_chip(info)
+        with idf_firmware(board, report=log.report, cancelled=cancelled) as (command, directory, env, build):
+            if cancelled():
+                raise InterruptedError("MicroPython operation cancelled.")
+            log.report(f"Firmware saved to {build}.")
+            if kind == "firmware":
+                return
+            log.heading("UPLOADING", "esptool", stage="Upload", activity="Uploading")
+            upload_started = time.monotonic()
+            bridge = api._monitor_restarts_upload(port, info)
+            reset, images = _flash_recipe(build, chip, external_bridge=bridge)
+            target = [command[0], "-I", "-B", "-u", "-m", "esptool",
+                      "--chip", chip, "--port", port, "--baud", speed]
+            begin_write(info)
+            if erase:
+                run_tool([*target, "--after", "no_reset", "erase_flash"],
+                         cwd=directory, environment=env, report=log.report, timeout=120)
+                verify_port(info)
+            run_tool([*target, *reset, *images], cwd=directory, environment=env,
+                     report=log.report, timeout=240)
+            if bridge:
+                api.set_baud_rate(MICROPYTHON_REPL_BAUD, allow_reset=False)
+                api._require_board_restart(port, selected_board, info)
+            if then_upload:
+                log.write(f"  MicroPython {board} firmware written.", "success")
+            else:
+                log.uploaded(upload_started)
+
     def worker():
         success = False
         try:
@@ -162,34 +198,10 @@ def start(api, kind: str, *, erase: bool = False) -> None:
             log.stage = compile_stage
             compile_started = time.monotonic()
             if firmware:
-                board = firmware_board(info)
-                if not board:
-                    raise RuntimeError("Select a MicroPython board in Controls.")
-                with idf_firmware(board, report=log.report, cancelled=cancelled) as (command, directory, env, build):
-                    if cancelled():
-                        raise InterruptedError("MicroPython operation cancelled.")
-                    log.report(f"Firmware saved to {build}.")
-                    if kind == "flash":
-                        log.heading("UPLOADING", "esptool", stage="Upload", activity="Uploading")
-                        upload_started = time.monotonic()
-                        bridge = api._monitor_restarts_upload(port, info)
-                        reset, images = _flash_recipe(build, chip, external_bridge=bridge)
-                        target = [command[0], "-I", "-B", "-u", "-m", "esptool",
-                                  "--chip", chip, "--port", port, "--baud", speed]
-                        begin_write(info)
-                        if erase:
-                            run_tool([*target, "--after", "no_reset", "erase_flash"],
-                                     cwd=directory, environment=env, report=log.report, timeout=120)
-                            verify_port(info)
-                        run_tool([*target, *reset, *images], cwd=directory, environment=env,
-                                 report=log.report, timeout=240)
-                        if bridge:
-                            api.set_baud_rate(MICROPYTHON_REPL_BAUD, allow_reset=False)
-                            api._require_board_restart(port, selected_board, info)
-                        log.uploaded(upload_started)
-                    else:
-                        elapsed = time.monotonic() - compile_started
-                        log.write(f"  Firmware build successful! ({elapsed:.2f}s)", "success")
+                flash(info, speed)
+                if kind == "firmware":
+                    elapsed = time.monotonic() - compile_started
+                    log.write(f"  Firmware build successful! ({elapsed:.2f}s)", "success")
             else:
                 if not project or not (project / "main.py").is_file():
                     raise RuntimeError("Open a MicroPython sketch with a root main.py file.")
@@ -206,8 +218,25 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                         begin_write(info)
                         log.write("  Connecting to the MicroPython REPL…", "magenta")
                         script = Path(__file__).resolve().parents[2] / "src/modules/micropython_serial.py"
-                        run_tool([python, "-I", "-B", "-u", script, port, chip, *files],
-                                 cwd=Path(staging), report=log.report, timeout=240)
+                        try:
+                            run_tool([python, "-I", "-B", "-u", script, port, chip, *files],
+                                     cwd=Path(staging), report=log.report, timeout=240)
+                        except RuntimeError as error:
+                            if getattr(error, "returncode", None) != _NO_REPL:
+                                raise
+                            # The board runs other firmware (an Arduino sketch): give it MicroPython, then upload.
+                            log.write("  The board does not run MicroPython; writing MicroPython firmware first.",
+                                      "warning")
+                            log.heading("BUILDING MICROPYTHON FIRMWARE", "ESP-IDF", stage="Firmware build",
+                                        activity="Compiling")
+                            flash(info, str(DEFAULT_UPLOAD_SPEED), then_upload=True)
+                            log.heading("UPLOADING", protocol, stage="Upload", activity="Uploading")
+                            # Native USB drops while the new firmware starts, so the write check would call
+                            # the port lost: the uploader waits for it instead.
+                            api._stop_serial_monitor()
+                            log.write("  Connecting to the new MicroPython REPL…", "magenta")
+                            run_tool([python, "-I", "-B", "-u", script, "--after-flash", port, chip, *files],
+                                     cwd=Path(staging), report=log.report, timeout=240)
                         log.uploaded(upload_started, files=len(files))
             if cancelled():
                 raise InterruptedError("MicroPython operation cancelled.")

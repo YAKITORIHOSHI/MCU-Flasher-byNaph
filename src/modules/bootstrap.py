@@ -2087,9 +2087,9 @@ def run_update_checks():
 # ═══════════════════════════════════════════════════════════════
 
 # ── 1. Ensure pip ────────────────────────────────────────────
-def ensure_pip() -> bool:
-    """Make sure pip works in the selected target environment."""
-    target_py = _get_target_python()
+def ensure_pip(target_py: Path | None = None) -> bool:
+    """Make sure pip works in the selected target environment (or in ``target_py``)."""
+    target_py = target_py or _get_target_python()
     from src.modules.windows_tool_paths import pip_environment
 
     child_env = pip_environment()
@@ -2402,13 +2402,16 @@ def _get_target_venv_dir() -> Path:
         if candidate.is_dir():
             return candidate
     candidate_env = (SCRIPT_DIR / "env").resolve()
-    if candidate_env.is_dir():
+    if (candidate_env / "pyvenv.cfg").is_file():
         return candidate_env
     if sys.executable:
         exe_p = Path(sys.executable).resolve()
         if (exe_p.parent.parent / "pyvenv.cfg").is_file():
             return exe_p.parent.parent
-    return (SCRIPT_DIR / "env").resolve()
+        if sys.platform == "win32" and exe_p.parent == (SCRIPT_DIR / "src" / "_python").resolve():
+            # Without env (an embeddable runtime that could not make one), packages live in the runtime.
+            return exe_p.parent
+    return candidate_env
 
 
 def _get_target_python() -> Path:
@@ -7421,6 +7424,8 @@ def _component_installer(component: str) -> str:
     from src.modules.windows_components import installer_fingerprint
     if component == "cp210x":
         return installer_fingerprint(_cp210x_installer())
+    if component == "cp210x_inf":
+        return installer_fingerprint(_cp210x_universal_driver() / "silabser.inf")
     if component == "ch34x":
         installer = _ch34x_installer()
         return installer_fingerprint(installer) if installer is not None else ""
@@ -7946,6 +7951,39 @@ def _cp210x_installer() -> Path:
     return _find_installer_dir("CP210x") / ("CP210xVCPInstaller_x64.exe" if is_64bit else "CP210xVCPInstaller_x86.exe")
 
 
+def _cp210x_universal_driver() -> Path:
+    return _find_installer_dir("CP210x_Universal_Windows_Driver")
+
+
+def _install_cp210x_inf() -> int:
+    """Install Silicon Labs' universal driver package directly, then UpdateParam.bat's parameters.
+
+    One elevated PowerShell runs pnputil and imports UpdateParameters.reg (what UpdateParam.bat
+    hands to regedit), so a single Windows prompt covers both and regedit shows no dialogs.
+    """
+    import base64
+
+    package = _cp210x_universal_driver()
+    inf, parameters = package / "silabser.inf", package / "UpdateParameters.reg"
+    if not inf.is_file() or not parameters.is_file():
+        raise FileNotFoundError(f"The CP210x universal driver package is incomplete: {package}")
+
+    def quoted(path: Path) -> str:
+        return "'" + str(path).replace("'", "''") + "'"
+
+    script = (f'& "$env:SystemRoot\\System32\\pnputil.exe" /add-driver {quoted(inf)} /install\n'
+              "$driver = $LASTEXITCODE\n"
+              f'& "$env:SystemRoot\\System32\\reg.exe" import {quoted(parameters)}\n'
+              "if ($LASTEXITCODE -ne 0) { exit 2 }\n"
+              # 259: the package was added but no connected device needed it; 3010: reboot pending.
+              "if ($driver -in 0, 259, 3010) { exit 0 } else { exit 1 }\n")
+    powershell = Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    return _shell_execute_elevated_wait(
+        str(powershell), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+                          "-EncodedCommand", base64.b64encode(script.encode("utf-16-le")).decode("ascii")],
+        component="cp210x_inf")
+
+
 def ensure_cp210x() -> bool:
     """Make sure Silicon Labs CP210x VCP driver is installed."""
     if check_cp210x_driver():
@@ -7955,29 +7993,36 @@ def ensure_cp210x() -> bool:
     section("Installing CP210x Driver")
     installer = _cp210x_installer()
 
-    if not _is_valid_exe(installer):
-        fail(f"CP210x driver installer is missing or invalid: {installer}")
-        return False
-
-    status("Launching CP210x driver installer...")
     try:
         exit_code = None
         if sys.platform == "win32":
-            # Run DPInst elevated and silently. Suppress dialogs using /q /se
-            exit_code = _shell_execute_elevated_wait(str(installer), ["/q", "/se"], component="cp210x")
-            # DPInst uses a bitfield return code:
-            # - Bit 31 (0x80000000) is set on failure
-            # - Other bits indicate successfully installed packages (e.g. exit code 1 or 2),
-            #   copied packages (e.g. exit code 256), or reboot required (3010).
-            is_success = False
-            if exit_code in (0, 3010):
-                is_success = True
-            elif exit_code is not None and (exit_code & 0x80000000) == 0:
-                is_success = True
-
-            if not is_success:
-                fail(f"CP210x installer exited with code {exit_code}.")
-                return False
+            installed = False
+            if _is_valid_exe(installer):
+                status("Launching CP210x driver installer...")
+                try:
+                    # Run DPInst elevated and silently. Suppress dialogs using /q /se
+                    exit_code = _shell_execute_elevated_wait(str(installer), ["/q", "/se"], component="cp210x")
+                    # DPInst's bitfield return code sets bit 31 on failure; other bits count installed
+                    # (1, 2) or copied (256) packages, and 3010 asks for a reboot.
+                    installed = (exit_code in (0, 3010) or (exit_code & 0x80000000) == 0) and _cp210x_driver_in_store()
+                    if not installed:
+                        warn(f"CP210x installer exited with code {exit_code} without staging the driver.")
+                except PermissionError as exc:
+                    if "(failed)" not in str(exc):
+                        raise  # The prompt was declined or left open: ask nothing more.
+                    warn(f"CP210x installer failed on an earlier start: {exc}")
+                except OSError as exc:  # Some Windows versions refuse to start DPInst at all.
+                    warn(f"CP210x installer could not run: {exc}")
+            else:
+                warn(f"CP210x driver installer is missing or invalid: {installer}")
+            if not installed:
+                status("Installing the CP210x universal driver package (silabser.inf) directly...")
+                exit_code = _install_cp210x_inf()
+                if exit_code or not _cp210x_driver_in_store():
+                    fail("The CP210x universal driver could not be installed "
+                         + ("(its UpdateParameters.reg import failed)." if exit_code == 2
+                            else f"(pnputil exit code {exit_code})."))
+                    return False
         else:
             proc = subprocess.run([str(installer)], check=True)
             exit_code = proc.returncode
@@ -10141,6 +10186,51 @@ def _prepare_bundled_windows_installers(
     return already_elevated, privileged_setup_ok, direct_results
 
 
+def _run_private_python(*arguments, timeout):
+    return subprocess.run([str(SCRIPT_DIR / "src" / "_python" / "python.exe"), "-I", "-B", *arguments],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          encoding="utf-8", errors="replace", timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def _ensure_runtime_virtualenv() -> bool:
+    """Windows' embeddable runtime has no venv or ensurepip: virtualenv, installed into the
+    runtime, creates env, each MicroPython sketch's .venv and ESP-IDF's Python environment."""
+    try:
+        if (_run_private_python("-c", "import venv, ensurepip", timeout=60).returncode == 0
+                or _run_private_python("-c", "import virtualenv", timeout=60).returncode == 0):
+            return True
+        if not ensure_pip(SCRIPT_DIR / "src" / "_python" / "python.exe"):
+            return False
+        result = _run_private_python("-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+                                     "virtualenv", timeout=600)
+        if result.returncode:
+            warn("virtualenv could not be installed:\n" + result.stdout[-1200:])
+            return False
+        return True
+    except (OSError, subprocess.SubprocessError) as error:
+        warn(f"virtualenv could not run: {error}")
+        return False
+
+
+def _create_env_with_virtualenv(venv_dir: Path) -> bool:
+    from src.modules.platform_runtime import app_cache_dir
+
+    if not _ensure_runtime_virtualenv():
+        return False
+    try:
+        # Its seed wheels and interpreter cache stay with this copy, not in %LOCALAPPDATA%.
+        result = _run_private_python("-m", "virtualenv", "--no-periodic-update", "--app-data",
+                                     str(app_cache_dir() / "virtualenv"), str(venv_dir), timeout=600)
+    except (OSError, subprocess.SubprocessError) as error:
+        warn(f"virtualenv could not run: {error}")
+        return False
+    if result.returncode:
+        warn("virtualenv could not create env:\n" + result.stdout[-1200:])
+        shutil.rmtree(venv_dir, ignore_errors=True)
+        return False
+    return (venv_dir / "Scripts" / "python.exe").is_file()
+
+
 def _activate_bootstrap_venv(venv_dir: Path, venv_python: Path) -> bool:
     """Point this bootstrap process at an existing venv without reopening its UI."""
     if not venv_python.exists():
@@ -10573,6 +10663,9 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 return False
             if not ensure_python_system_environment():
                 gui.root.after(0, lambda: gui.log_warn("Could not permanently update System environment variables."))
+            if not _ensure_runtime_virtualenv():
+                gui.root.after(0, lambda: gui.log_warn(
+                    "virtualenv is missing from the private runtime; MicroPython sketches need it."))
 
         # ── Venv setup ────────────────────────────────────────────────
         venv_dir = SCRIPT_DIR / "env"
@@ -10645,7 +10738,10 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                     shutil.rmtree(venv_dir, ignore_errors=True)
                 except Exception:
                     pass
-                if is_portable:
+                if is_portable and sys.platform == "win32" and _create_env_with_virtualenv(venv_dir):
+                    gui.root.after(0, lambda: gui.log_ok("Virtual environment created with virtualenv."))
+                    venv_created = True
+                elif is_portable:
                     gui.root.after(0, lambda: gui.log_status("Embeddable Python — installing directly…"))
                 else:
                     try:

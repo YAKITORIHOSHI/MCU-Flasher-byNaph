@@ -86,12 +86,14 @@ them, see the [README](README.md).
 - **MicroPython.** Ghost Sketch and New offer Arduino C++ or MicroPython.
   MicroPython sketches need ESP-IDF (about 6 GB), which downloads once, only
   when you ask, inside the Bootstrap window, and stays in the app folder; later
-  starts use it offline. An unchanged Ghost Sketch closes without a save
+  starts use it offline. MicroPython v1.29.0 comes with the app as its official
+  release archive, which setup unpacks beside it. An unchanged Ghost Sketch closes without a save
   question before ESP-IDF installs. Each sketch keeps
   its own `.venv` beside `main.py`. The board picker lists MicroPython’s boards
   with their firmware IDs: ESP32 / WROOM (`ESP32_GENERIC`), ESP32-S2, S3, C2, C3,
   C5, C6, H2, P4 and ESP8266. Compile checks the sketch with `mpy-cross` for that
-  board, Upload copies it over the MicroPython REPL. Right after installing
+  board, Upload copies it over the MicroPython REPL; a board without MicroPython
+  gets its firmware first. Right after installing
   ESP-IDF, setup prepares each board’s firmware in turn under its own header and
   full build log (ESP8266 uses MicroPython’s official image); Settings rebuilds
   and flashes it.
@@ -246,8 +248,9 @@ them, see the [README](README.md).
 | --- | --- |
 | `LAUNCHER/` | One launcher per system: `WINDOWS.exe`, `UBUNTU`, `UBUNTU_ARM64`, `LINUX_MINT`, `FEDORA`, `FEDORA_ARM64` and `MacOS.command` |
 | `mcu_flash_gui.py`, `main/`, `src/` | The application, its offline editor, fonts, icons and themes |
-| `src/_python/` | The private Windows Python runtime and its packages, so Windows needs no system Python |
-| `installers/` | Windows CP210x and CH34x USB drivers and the Microsoft WebView2 installer |
+| `src/_python/` | The private Windows Python runtime (Python's embeddable package) and its packages, so Windows needs no system Python |
+| `src/micropython-1.29.0.tar.xz` | MicroPython's official release, which ESP-IDF setup unpacks into `src/micropython-1.29.0/` |
+| `installers/` | Windows CP210x (with Silicon Labs' universal driver) and CH34x USB drivers and the Microsoft WebView2 installer |
 | `LITE-MODE/` | MCU Flasher Lite for Ubuntu and Windows |
 | `soft_reset/` | Recovery sketches for ESP32, ESP8266, AVR, STM32, RP2040, SAMD, nRF52, Renesas and Teensy boards |
 | `index_json/` | Board package catalogs |

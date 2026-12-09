@@ -35,10 +35,10 @@ STATE_NAMES = {'.mcu_gui_config.json', 'gui_config.json', 'dbs_notif.json',
 # The current Python application is the shipping product. The Rust prototype
 # and its audit evidence, like the Android app (released as its own APK), stay outside its ZIP.
 DEVELOPER_ROOTS = frozenset({'desktop', 'audit', 'MCU_Flasher_APK'})
+# Python's embeddable package (its python314.zip unpacked as Lib, which python314._pth names): it has
+# no venv or ensurepip, and its standard library may be compiled only (STDLIB_MODULES).
 REQUIRED_RUNTIME = ('python.exe', 'pythonw.exe', 'python3.dll', 'python314.dll',
-                    'vcruntime140.dll', 'vcruntime140_1.dll', 'Lib/os.py',
-                    'Lib/encodings/__init__.py', 'Lib/site.py',
-                    'Lib/ensurepip/__init__.py', 'Lib/venv/__init__.py',
+                    'vcruntime140.dll', 'vcruntime140_1.dll',
                     'Lib/site-packages/shiboken6/Shiboken.pyd',
                     'Lib/site-packages/PySide6/plugins/platforms/qwindows.dll',
                     *(f'Lib/site-packages/PySide6/{name}.pyd' for name in (
@@ -46,6 +46,7 @@ REQUIRED_RUNTIME = ('python.exe', 'pythonw.exe', 'python3.dll', 'python314.dll',
                         'QtWebEngineWidgets')),
                     'Lib/site-packages/PySide6/QtWebEngineProcess.exe',
                     'Lib/site-packages/PySide6/QtWidgets.pyd')
+STDLIB_MODULES = ('Lib/os', 'Lib/encodings/__init__', 'Lib/site')
 BUNDLED_REVISION = 'src/dbs/source_revision.json'
 
 
@@ -189,6 +190,7 @@ def windows_runtime_files():
             result.append(path)
     relative = {path.relative_to(runtime).as_posix() for path in result}
     missing = set(REQUIRED_RUNTIME) - relative
+    missing |= {f'{name}.py' for name in STDLIB_MODULES if not {f'{name}.py', f'{name}.pyc'} & relative}
     if missing:
         raise RuntimeError(f'Incomplete private Windows runtime: {sorted(missing)}')
     for name in ('python.exe', 'pythonw.exe', 'python3.dll', 'python314.dll'):
@@ -205,7 +207,9 @@ def windows_runtime_files():
 
 def committed_installer_receipts(commit):
     """Read LFS identities from Git blobs even when git archive smudges them."""
-    records = subprocess.check_output(['git','ls-tree','-r','-l','-z',commit,'--','installers'],cwd=ROOT)
+    # Besides the installers, MicroPython's release archive directly in src/ is a Git LFS file.
+    records = b''.join(subprocess.check_output(['git','ls-tree',*options,'-l','-z',commit,'--',path],cwd=ROOT)
+                       for options, path in ((['-r'], 'installers'), ([], 'src/')))
     receipts = {}
     for record in records.split(b'\0'):
         if not record:

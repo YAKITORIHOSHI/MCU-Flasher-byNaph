@@ -130,6 +130,8 @@ _PROTECTED_PREFIXES = frozenset((
     "src/_python",
     "src/env",
     "src/.user-data",
+    # A Git LFS file, like the installers: a copy without it downloads it during ESP-IDF setup.
+    "src/micropython-1.29.0.tar.xz",
 ))
 
 

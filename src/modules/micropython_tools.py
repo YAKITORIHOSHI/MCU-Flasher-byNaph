@@ -23,7 +23,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from main.core import constants
-from src.modules.platform_runtime import native_env_name
+from src.modules.platform_runtime import app_cache_dir, native_env_name
 
 MICROPYTHON_VERSION = "1.29.0"
 IDF_VERSION = "v5.5.2"
@@ -145,6 +145,17 @@ def venv_python(root: Path) -> Path:
     return root / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 
 
+def _create_venv(base: Path, root: Path, *, copies: bool = False, **options) -> None:
+    """Create ``root`` from ``base`` without pip. Windows' embeddable Python has neither venv nor
+    ensurepip: there virtualenv, which Bootstrap installs into it, creates ``root`` with its own pip."""
+    copy = ["--copies"] if copies else []
+    if run_tool([base, "-I", "-c", "import venv, ensurepip"], cwd=base.parent, check=False):
+        run_tool([base, "-I", "-B", "-m", "virtualenv", "--no-periodic-update",
+                  "--app-data", app_cache_dir() / "virtualenv", *copy, root], **options)
+    else:
+        run_tool([base, "-I", "-B", "-m", "venv", "--without-pip", *copy, root], **options)
+
+
 def _record(path: Path) -> dict:
     if path.is_symlink():
         return {}
@@ -243,8 +254,10 @@ def run_tool(command, *, cwd: Path, environment=None, report=None, cancelled=Non
             show(pending)
         if check and process.returncode:
             detail = "\n".join(list(tail)[-8:])
-            raise RuntimeError(f"{Path(command[0]).name} exited with code {process.returncode}."
-                               + (f"\n{detail}" if detail else ""))
+            failure = RuntimeError(f"{Path(command[0]).name} exited with code {process.returncode}."
+                                   + (f"\n{detail}" if detail else ""))
+            failure.returncode = process.returncode
+            raise failure
         return list(tail) if capture else process.returncode
     finally:
         # Closing the Job also terminates children holding inherited handles.
@@ -562,8 +575,7 @@ def ensure_project_venv(project: Path) -> Path:
         created = root.stat()
         # A same-host retry can identify an interrupted creation.
         _write_record(root / _PROJECT_RECEIPT, dict(identity, preparing=True))
-        run_tool([base, "-I", "-B", "-m", "venv", "--without-pip", "--copies", root],
-                 cwd=base.parent, timeout=45)
+        _create_venv(base, root, copies=True, cwd=base.parent, timeout=180)
         if not exe.is_file() or not (root / "pyvenv.cfg").is_file():
             raise RuntimeError("Private Python did not create the MicroPython environment.")
         _write_record(root / _PROJECT_RECEIPT, identity)
@@ -682,6 +694,39 @@ def tool_store() -> Path:
     return store / f"{sys.platform}-{platform.machine().lower()}" / IDF_VERSION
 
 
+def micropython_source() -> Path:
+    """MicroPython's official release, unpacked beside the tool store from the archive in src/."""
+    return tool_store().parents[2] / f"micropython-{MICROPYTHON_VERSION}"
+
+
+def ensure_micropython_source(store: Path, *, report, cancelled, progress=None) -> Path:
+    """Unpack the release archive in src/ once; a copy without it (Git updates skip LFS files) downloads it.
+
+    Callers hold ``store``'s ``_idf_lock``: setup and firmware builds read this folder.
+    """
+    progress = progress if progress is not None else SetupProgress()
+    source = micropython_source()
+    earlier = store / "micropython"  # Where setups before the bundled archive unpacked the same release.
+    if _record(source / _RELEASE_MARK).get("sha256") == _MP_RELEASE.sha256:
+        progress.skip("micropython")
+        progress.skip("micropython-unpack")
+    elif _record(earlier / _RELEASE_MARK).get("sha256") == _MP_RELEASE.sha256:
+        progress.skip("micropython")
+        progress.skip("micropython-unpack")
+        report(f"Moving MicroPython {MICROPYTHON_VERSION} from the SDK folder to {source}…")
+        _remove_tree(source)
+        _rename_into_place(earlier, source, cancelled=cancelled)
+    else:
+        progress.begin("micropython")
+        archive = _download(_MP_RELEASE, source.parent, report=report, cancelled=cancelled, progress=progress)
+        progress.begin("micropython-unpack")
+        report(f"Unpacking {_MP_RELEASE.name} to {source}…")
+        _unpack_release(source, archive, _MP_RELEASE, cancelled=cancelled, progress=progress.fraction)
+    # An older release or a Git clone that nothing builds from anymore.
+    _remove_tree(earlier)
+    return source
+
+
 def reclaim_relocated_store() -> None:
     """Move the store older releases kept outside the app (<drive>:\\.mcuflasher-app\\idf-<hash>) into src."""
     if sys.platform != "win32":
@@ -754,7 +799,6 @@ def idf_ready() -> bool:
     return (_same_interpreter(record.pop("base", None), private_python())
             and record == _SETUP_RECEIPT
             and (root / "esp-idf/tools/idf.py").is_file()
-            and (root / "micropython/ports/esp32/CMakeLists.txt").is_file()
             and (root / "tools").is_dir()
             and (root / "build-tools.json").is_file()
             and venv_python(root / "python").is_file())
@@ -822,7 +866,7 @@ def _idf_environment(root: Path) -> dict[str, str]:
                GIT_OPTIONAL_LOCKS="0", IDF_SKIP_CHECK_SUBMODULES="1", PYTHONUNBUFFERED="1",
                # Unpacked releases have no .git: Git must not describe an enclosing checkout
                # as MicroPython's version.
-               GIT_CEILING_DIRECTORIES=str(root))
+               GIT_CEILING_DIRECTORIES=os.pathsep.join((str(root), str(micropython_source().parent))))
     from src.modules.windows_tool_paths import git_child_config
     git_child_config(env, ("credential.helper", ""))
     if sys.platform == "win32":
@@ -1159,34 +1203,23 @@ def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
         except OSError:
             pass
     # ESP32-S3's USB component still arrives through Git, on its first configuration.
-    git = _prepare_git(root, env, report, cancelled, progress)
+    _prepare_git(root, env, report, cancelled, progress)
     versions = run_tool([base, "-I", "-B", "-c", "import sys; print(sys.version.split()[0])"],
                         cwd=root, environment=env, cancelled=cancelled, capture=True)
     report(f"Using the application’s private Python {versions[-1]}.")
-    idf, mp = root / "esp-idf", root / "micropython"
+    idf = root / "esp-idf"
     # Stores set up before release archives hold a Git clone, published once its submodules were complete.
-    cloned = (idf / ".git").exists() and (root / "build-tools.json").is_file()
-    for path, release, kept in ((idf, _IDF_RELEASE, cloned), (mp, _MP_RELEASE, False)):
-        if kept or _record(path / _RELEASE_MARK).get("sha256") == release.sha256:
-            progress.skip(path.name)
-            progress.skip(f"{path.name}-unpack")
-            continue
-        progress.begin(path.name)
-        archive = _download(release, root / "dist", report=report, cancelled=cancelled, progress=progress)
-        progress.begin(f"{path.name}-unpack")
-        report(f"Unpacking {release.name} to {path}…")
-        _unpack_release(path, archive, release, cancelled=cancelled, progress=progress.fraction)
-    port = mp / "ports/esp32"
-    if (mp / _RELEASE_MARK).is_file() and not (port / f".git/refs/tags/v{MICROPYTHON_VERSION}").is_file():
-        # MicroPython's build compares its component lockfiles with `git diff` and fails a strict build
-        # when that cannot run. A release has no history, so record its own lockfiles as the base.
-        _remove_tree(port / ".git")
-        quiet = dict(env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-        for command in (["init", "-q"], ["add", "lockfiles"],
-                        ["-c", "user.name=MCU Flasher", "-c", "user.email=setup@mcu-flasher.invalid",
-                         "commit", "-q", "--no-verify", "-m", f"MicroPython {MICROPYTHON_VERSION} lockfiles"],
-                        ["tag", f"v{MICROPYTHON_VERSION}"]):
-            run_tool([git, *command], cwd=port, environment=quiet, cancelled=cancelled)
+    if ((idf / ".git").exists() and (root / "build-tools.json").is_file()
+            or _record(idf / _RELEASE_MARK).get("sha256") == _IDF_RELEASE.sha256):
+        progress.skip("esp-idf")
+        progress.skip("esp-idf-unpack")
+    else:
+        progress.begin("esp-idf")
+        archive = _download(_IDF_RELEASE, root / "dist", report=report, cancelled=cancelled, progress=progress)
+        progress.begin("esp-idf-unpack")
+        report(f"Unpacking {_IDF_RELEASE.name} to {idf}…")
+        _unpack_release(idf, archive, _IDF_RELEASE, cancelled=cancelled, progress=progress.fraction)
+    ensure_micropython_source(physical_root, report=report, cancelled=cancelled, progress=progress)
     chips = [board.name.split(" /")[0] for board in BOARDS if board.chip in CHIPS]
     report(f"Installing ESP-IDF tools for {', '.join(chips[:-1])} and {chips[-1]}…")
     progress.begin("tools")
@@ -1204,8 +1237,8 @@ def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
             or run_tool([python, "--version"], cwd=root, environment=env, cancelled=cancelled, check=False)):
         # The official installer refuses to create its own environment from
         # a venv. Create it with our private host interpreter first.
-        run_tool([base, "-I", "-B", "-m", "venv", "--without-pip", root / "python"],
-                 cwd=root, environment=env, report=report, cancelled=cancelled, timeout=180)
+        _create_venv(base, root / "python", cwd=root, environment=env, report=report, cancelled=cancelled,
+                     timeout=180)
     # Retry pip preparation even if an interrupted setup left python.exe.
     if run_tool([python, "-I", "-B", "-m", "pip", "--version"],
                 cwd=root, environment=env, cancelled=cancelled, check=False):
@@ -1247,18 +1280,33 @@ def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
     return failed
 
 
-def _stale_build(build: Path) -> bool:
-    """Whether CMake would refuse ``build``: it was configured where the store no longer is."""
+def _stale_build(build: Path, port: Path) -> bool:
+    """Whether CMake would refuse ``build``: it was configured where the store or the source no longer is."""
+    expected = {"CMAKE_CACHEFILE_DIR:INTERNAL": build, "CMAKE_HOME_DIRECTORY:INTERNAL": port}
     try:
         with (build / "CMakeCache.txt").open(encoding="utf-8", errors="replace") as cache:
-            recorded = next((line.partition("=")[2].strip() for line in cache
-                             if line.startswith("CMAKE_CACHEFILE_DIR:INTERNAL=")), None)
+            recorded = {name: value.strip() for name, _, value in (line.partition("=") for line in cache)
+                        if name in expected}
     except OSError:
         return False
     try:
-        return recorded is not None and not os.path.samefile(recorded, build)
+        return any(not os.path.samefile(value, expected[name]) for name, value in recorded.items())
     except OSError:
         return True
+
+
+def _record_release_lockfiles(root: Path, port: Path, env: dict, cancelled) -> None:
+    """MicroPython's build compares its component lockfiles with `git diff` and fails a strict build
+    when that cannot run. A release has no history, so record its own lockfiles as the base."""
+    if (port / f".git/refs/tags/v{MICROPYTHON_VERSION}").is_file():
+        return
+    _remove_tree(port / ".git")
+    quiet = dict(env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    for command in (["init", "-q"], ["add", "lockfiles"],
+                    ["-c", "user.name=MCU Flasher", "-c", "user.email=setup@mcu-flasher.invalid",
+                     "commit", "-q", "--no-verify", "-m", f"MicroPython {MICROPYTHON_VERSION} lockfiles"],
+                    ["tag", f"v{MICROPYTHON_VERSION}"]):
+        run_tool([_git_path(root) or "git", *command], cwd=port, environment=quiet, cancelled=cancelled)
 
 
 @contextmanager
@@ -1277,7 +1325,7 @@ def idf_firmware(board: str, *, report, cancelled):
         env["PATH"] = str(Path(git).parent) + os.pathsep + env.get("PATH", "")
         env = _idf_export(root, base, env, cancelled)
         command, build = _build_firmware(root, board, env, report=report, cancelled=cancelled)
-        yield command, root / "micropython/ports/esp32", env, build
+        yield command, micropython_source() / "ports/esp32", env, build
 
 
 def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled):
@@ -1291,10 +1339,11 @@ def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled):
         report(f"Using MicroPython {MICROPYTHON_VERSION}'s official {board} firmware from micropython.org.")
         image = _download(_ESP8266_RELEASE, root / "dist", report=report, cancelled=cancelled)
         return [venv_python(root / "python")], image
-    port = root / "micropython/ports/esp32"
+    port = ensure_micropython_source(root, report=report, cancelled=cancelled) / "ports/esp32"
     build = root / "builds" / board / "firmware"
-    if _stale_build(build):
+    if _stale_build(build, port):
         _remove_tree(build)
+    _record_release_lockfiles(root, port, env, cancelled)
     library = _BT_LIBS.get(chip)
     if library and not any((root / "esp-idf" / library).glob("*")):
         run_tool([_git_path(root) or "git", "-c", "protocol.file.allow=never", "submodule", "update", "--init",

@@ -390,5 +390,79 @@ class PromptChecks(Fixture):
         self.assertTrue(scope["_heal_private_python_runtime"]())
 
 
+class CP210xChecks(Fixture):
+    """A refused DPInst falls back to the universal INF and UpdateParam.bat's registry values."""
+
+    def run_setup(self, elevated, staged):
+        package = self.root / "installers/CP210x_Universal_Windows_Driver"
+        package.mkdir(parents=True)
+        for name in ("silabser.inf", "UpdateParameters.reg"):
+            (package / name).write_text("fixture", encoding="utf-8")
+        log = []
+        scope = bootstrap_functions({"ensure_cp210x", "_install_cp210x_inf", "_cp210x_universal_driver"}, {
+            "Path": Path, "os": os, "sys": SimpleNamespace(platform="win32"), "subprocess": subprocess,
+            "check_cp210x_driver": lambda: staged[0], "_cp210x_driver_in_store": lambda: staged[0],
+            "_cp210x_installer": lambda: self.root / "installers/CP210x/CP210xVCPInstaller_x64.exe",
+            "_is_valid_exe": lambda path: True, "_find_installer_dir": lambda name: self.root / "installers" / name,
+            "_shell_execute_elevated_wait": elevated, "_CP210X_SENTINEL": self.root / "logs/.cp210x_installed",
+            "_get_machine_id": lambda: "fixture-pc", **{name: (lambda text, name=name: log.append((name, text)))
+                                                         for name in ("section", "status", "ok", "warn", "fail")}})
+        return scope["ensure_cp210x"](), log
+
+    def test_a_failed_installer_installs_the_inf_and_its_parameters_with_one_prompt(self):
+        import base64
+        staged = [False]
+
+        def elevated(exe, args, **options):
+            if exe.endswith("powershell.exe"):
+                staged[0] = True
+                return 0
+            return 0x80010000  # DPInst: the package could not be installed.
+        elevated = Mock(side_effect=elevated)
+        installed, log = self.run_setup(elevated, staged)
+        self.assertTrue(installed, log)
+        self.assertEqual([call.kwargs["component"] for call in elevated.call_args_list], ["cp210x", "cp210x_inf"])
+        script = base64.b64decode(elevated.call_args.args[1][-1]).decode("utf-16-le")
+        package = self.root / "installers/CP210x_Universal_Windows_Driver"
+        self.assertIn(f"pnputil.exe\" /add-driver '{package / 'silabser.inf'}' /install", script)
+        self.assertIn(f"reg.exe\" import '{package / 'UpdateParameters.reg'}'", script)
+        self.assertTrue((self.root / "logs/.cp210x_installed").is_file())
+
+    def test_a_declined_prompt_asks_nothing_more(self):
+        elevated = Mock(side_effect=PermissionError("UAC_DECLINED: the elevation (Administrator) prompt was declined."))
+        installed, log = self.run_setup(elevated, [False])
+        self.assertFalse(installed)
+        elevated.assert_called_once()
+
+
+class EmbeddablePythonChecks(Fixture):
+    """Python's embeddable runtime has no venv or ensurepip: Bootstrap puts virtualenv into it."""
+
+    def ensure(self, results):
+        calls, pip = [], Mock(return_value=True)
+
+        def run(*arguments, timeout):
+            calls.append(arguments)
+            return SimpleNamespace(returncode=results.pop(0), stdout="")
+        scope = bootstrap_functions({"_ensure_runtime_virtualenv"}, {
+            "SCRIPT_DIR": self.root, "subprocess": subprocess, "_run_private_python": run,
+            "ensure_pip": pip, "warn": Mock()})
+        return scope["_ensure_runtime_virtualenv"](), calls, pip
+
+    def test_only_a_runtime_without_venv_installs_virtualenv_into_itself(self):
+        ready, calls, pip = self.ensure([0])  # A full runtime: venv and ensurepip import.
+        self.assertTrue(ready)
+        self.assertEqual(calls, [("-c", "import venv, ensurepip")])
+        pip.assert_not_called()
+        ready, calls, pip = self.ensure([1, 1, 0])
+        self.assertTrue(ready)
+        pip.assert_called_once_with(self.root / "src" / "_python" / "python.exe")
+        self.assertEqual((calls[-1][:3], calls[-1][-1]), (("-m", "pip", "install"), "virtualenv"))
+        ready, calls, pip = self.ensure([1, 0])  # Installed on an earlier start.
+        self.assertTrue(ready)
+        self.assertEqual(len(calls), 2)
+        pip.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -8,12 +8,16 @@ import time
 from uuid import uuid4
 
 import serial
-from mpremote.transport_serial import SerialTransport
+from mpremote.transport_serial import SerialTransport, TransportError
 
 # The caller uses isolated Python, so the workspace cannot shadow this module.
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from main.core.constants import MICROPYTHON_REPL_BAUD
 from main.core.monitor_connection import open_passive_serial
+
+
+class NoRepl(RuntimeError):
+    """The port answers, but not as a MicroPython REPL (the board runs other firmware)."""
 
 
 class PassiveTransport(SerialTransport):
@@ -30,11 +34,31 @@ class PassiveTransport(SerialTransport):
         self.serial.close()
 
 
-def upload(port: str, chip: str, files: list[Path]) -> None:
-    device = PassiveTransport(port)
+def _raw_repl(port: str, wait: float) -> PassiveTransport:
+    """Enter the raw REPL; for ``wait`` seconds keep trying while freshly written firmware
+    re-enumerates its USB port and formats its filesystem on the first boot."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            device = PassiveTransport(port)
+        except serial.SerialException:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+            continue
+        try:
+            device.enter_raw_repl(soft_reset=False)
+            return device
+        except TransportError as error:
+            device.close()
+            if time.monotonic() > deadline:
+                raise NoRepl("The board did not answer as a MicroPython REPL.") from error
+
+
+def upload(port: str, chip: str, files: list[Path], *, wait: float = 0) -> None:
+    device = _raw_repl(port, wait)
     staged = []
     try:
-        device.enter_raw_repl(soft_reset=False)
         machine = device.eval("(__import__('sys').platform, __import__('os').uname().machine)")
         actual = re.sub(r"[^a-z0-9]", "", machine[1].rsplit(" with ", 1)[-1].casefold())
         if machine[0] != ("esp8266" if chip == "esp8266" else "esp32") or actual != chip:
@@ -94,8 +118,13 @@ def upload(port: str, chip: str, files: list[Path]) -> None:
 
 
 if __name__ == "__main__":
+    arguments = sys.argv[1:]
+    # After writing firmware the board takes a moment to start MicroPython.
+    after_flash = arguments[:1] == ["--after-flash"]
+    port, chip, *names = arguments[1:] if after_flash else arguments
     try:
-        upload(sys.argv[1], sys.argv[2], [Path(argument) for argument in sys.argv[3:]])
+        upload(port, chip, [Path(name) for name in names], wait=30 if after_flash else 0)
     except Exception as error:
         print(f"MicroPython upload failed. {error}", file=sys.stderr)
-        raise SystemExit(1)
+        # 3 asks the workspace to write MicroPython firmware and upload again.
+        raise SystemExit(3 if isinstance(error, NoRepl) and not after_flash else 1)

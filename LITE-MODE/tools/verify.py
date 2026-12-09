@@ -204,8 +204,7 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
                 report(f"[1/2] Building {board.id}")
                 report("FAILED: fixture" if index else "Project build complete.")
                 firmware(board, index, 2, not index)
-            for path in (store / "esp-idf/tools/idf.py", store / "micropython/ports/esp32/CMakeLists.txt",
-                         tools.venv_python(store / "python")):
+            for path in (store / "esp-idf/tools/idf.py", tools.venv_python(store / "python")):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
             (store / "tools").mkdir()

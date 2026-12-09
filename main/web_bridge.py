@@ -1136,10 +1136,9 @@ class MCUWebBackendAPI:
     def _network_monitor_loop(self) -> None:
         """Look for Wi-Fi (OTA) boards every few seconds; the port monitor lists them with the serial ports.
 
-        A board stays listed for a while after its last answer, so a restart after an
-        upload, or a missed mDNS reply, does not drop it from the list or the selection.
+        A board leaves the list once two looks in a row miss it, unless this window is
+        still using it (see ``_merge_network_ports``).
         """
-        from main.core.ota import port_entry
         from main.core.ota_network import discover
         passes = 0
         while not self._stop_port_monitor.is_set():
@@ -1152,20 +1151,37 @@ class MCUWebBackendAPI:
             except Exception:
                 found = []
             try:
-                now = time.monotonic()
-                current = self._network_ports
-                fresh = {address: entry for address, entry in current.items() if now - entry.get("seen", 0) < 75}
-                for board in found:
-                    fresh[board["device"]] = port_entry(board, now)
-                self._network_ports = fresh
-                if [{**entry, "seen": 0} for entry in fresh.values()] != [{**entry, "seen": 0} for entry in current.values()]:
-                    self._port_scan_requested = True
+                self._merge_network_ports(found, thorough)
             except Exception:
                 pass  # A malformed reply costs this pass, never the monitor thread.
             deadline = time.monotonic() + 6.0
             while (not self._stop_port_monitor.is_set() and not self._network_scan.is_set()
                    and time.monotonic() < deadline):
                 self._network_scan.wait(0.5)
+
+    def _merge_network_ports(self, found: list[dict], thorough: bool) -> None:
+        """Apply one discovery pass: a board leaves once two looks in a row miss it, unless this
+        window still uses it (an operation, a handoff or a connected Serial Monitor)."""
+        from main.core.ota import port_entry
+        current = self._network_ports
+        # On Linux a firewall can drop direct answers: a pass without avahi that heard nothing proves no absence.
+        conclusive = bool(found) or thorough or not sys.platform.startswith("linux")
+        link = getattr(self, "_serial_conn", None)
+        fresh = {}
+        for address, entry in current.items():
+            missed = entry.get("missed", 0) + conclusive
+            active = address == self.current_port and bool(
+                getattr(self, "is_busy", False) or self._serial_handoff_pending(address)
+                or (self.serial_running and link is not None and link.is_open and link.port == address))
+            if missed < 2 or active:
+                fresh[address] = {**entry, "missed": missed}
+        now = time.monotonic()
+        for board in found:
+            fresh[board["device"]] = port_entry(board, now)
+        self._network_ports = fresh
+        if [{**entry, "seen": 0, "missed": 0} for entry in fresh.values()] != [
+                {**entry, "seen": 0, "missed": 0} for entry in current.values()]:
+            self._port_scan_requested = True
 
     def _restore_if_returned(self, ports, added) -> None:
         """Reselect this window's port once its board is back and nothing is running."""

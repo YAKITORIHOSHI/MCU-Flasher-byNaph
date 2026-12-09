@@ -27,11 +27,19 @@
 MCU_Flasher binary
 MCU_Flasher-arm64 binary
 
+# Driver catalogs (.cat) sign these exact bytes: a converted line ending fails the driver's signature.
+installers/**/*.inf -text
+/installers/CP210x_Universal_Windows_Driver/** -text
+
 # Public archives bundle the USB drivers and WebView2.
 /installers/* export-ignore
 /installers/CH34x -export-ignore
 /installers/CP210x -export-ignore
+/installers/CP210x_Universal_Windows_Driver -export-ignore
 /installers/MicrosoftEdgeWebview2Setup.exe -export-ignore
+
+# MicroPython's official release (161 MB, past GitHub's 100 MB file limit); setup unpacks it beside the archive.
+/src/micropython-*.tar.xz filter=lfs diff=lfs merge=lfs -text
 
 # Git LFS binary installers
 installers/*.exe filter=lfs diff=lfs merge=lfs -text

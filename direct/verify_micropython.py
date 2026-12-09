@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import json
 import os
 import shutil
@@ -42,6 +42,19 @@ class SketchChecks(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix="micropython-", dir=fixture)
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
+        # The real unpacked release is never touched: each test has its own.
+        source = patch.object(tools, "micropython_source", return_value=self.root / "micropython-source")
+        source.start()
+        self.addCleanup(source.stop)
+
+    def unpacked_source(self):
+        """An unpacked release whose ESP32 port already records its lockfiles."""
+        source = tools.micropython_source()
+        tools._write_record(source / tools._RELEASE_MARK, {"sha256": tools._MP_RELEASE.sha256})
+        tag = source / f"ports/esp32/.git/refs/tags/v{tools.MICROPYTHON_VERSION}"
+        tag.parent.mkdir(parents=True)
+        tag.touch()
+        return source
 
     def test_clean_project_removes_only_python_caches_and_interrupted_venv_copies(self):
         project = self.root / "Sketch"
@@ -383,8 +396,11 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(store.parents[2], ROOT / "src")
         env = tools._idf_environment(self.root)
         for name in ("TEMP", "TMP", "TMPDIR", "PIP_CACHE_DIR", "IDF_COMPONENT_CACHE_PATH",
-                     "IDF_PATH", "IDF_TOOLS_PATH", "IDF_PYTHON_ENV_PATH", "GIT_CEILING_DIRECTORIES"):
+                     "IDF_PATH", "IDF_TOOLS_PATH", "IDF_PYTHON_ENV_PATH"):
             self.assertTrue(Path(env[name]).is_relative_to(self.root), name)
+        # Git never describes an enclosing checkout: not the store's, nor the unpacked release's.
+        self.assertEqual(env["GIT_CEILING_DIRECTORIES"].split(os.pathsep),
+                         [str(self.root), str(tools.micropython_source().parent)])
 
     def test_windows_store_uses_the_installation_and_enables_git_long_paths(self):
         with patch.object(sys, "platform", "win32"), patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0"}):
@@ -452,7 +468,7 @@ class SketchChecks(unittest.TestCase):
 
     def test_ready_idf_repairs_missing_python_version_marker_without_reinstalling(self):
         python = tools.venv_python(self.root / "python")
-        for path in (python, self.root / "esp-idf/tools/idf.py", self.root / "micropython/ports/esp32/CMakeLists.txt"):
+        for path in (python, self.root / "esp-idf/tools/idf.py"):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         (self.root / "tools").mkdir()
@@ -666,7 +682,7 @@ class SketchChecks(unittest.TestCase):
 
     def _ready_store(self, base):
         for path in (tools.venv_python(self.root / "python"), self.root / "esp-idf/tools/idf.py",
-                     self.root / "micropython/ports/esp32/CMakeLists.txt", self.root / "build-tools.json"):
+                     self.root / "build-tools.json"):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         (self.root / "tools").mkdir(exist_ok=True)
@@ -839,17 +855,27 @@ class SketchChecks(unittest.TestCase):
                     tools._prepare_idf(self.root, Mock(), None)
             return downloads, unpacked
 
+        source = tools.micropython_source()
         both = [tools._IDF_RELEASE.name, tools._MP_RELEASE.name]
-        self.assertEqual(prepare(), (both, ["esp-idf", "micropython"]))
-        for name, release in (("esp-idf", tools._IDF_RELEASE), ("micropython", tools._MP_RELEASE)):
-            tools._write_record(self.root / name / tools._RELEASE_MARK, {"sha256": release.sha256})
+        self.assertEqual(prepare(), (both, ["esp-idf", source.name]))
+        for path, release in ((self.root / "esp-idf", tools._IDF_RELEASE), (source, tools._MP_RELEASE)):
+            tools._write_record(path / tools._RELEASE_MARK, {"sha256": release.sha256})
         self.assertEqual(prepare(), ([], []))
-        # A store set up from Git clones keeps its ESP-IDF; an older MicroPython is replaced.
+        # A store set up from Git clones keeps its ESP-IDF; its own older MicroPython goes.
         (self.root / "esp-idf" / tools._RELEASE_MARK).unlink()
         (self.root / "esp-idf/.git").mkdir()
         (self.root / "build-tools.json").write_text("{}", encoding="utf-8")
-        tools._write_record(self.root / "micropython" / tools._RELEASE_MARK, {"sha256": "0" * 64})
-        self.assertEqual(prepare(), ([tools._MP_RELEASE.name], ["micropython"]))
+        earlier = self.root / "micropython"
+        tools._write_record(earlier / tools._RELEASE_MARK, {"sha256": "0" * 64})
+        self.assertEqual(prepare(), ([], []))
+        self.assertFalse(earlier.exists())
+        # A store that unpacked this release itself moves it beside the archive instead of unpacking it again.
+        shutil.rmtree(source)
+        tools._write_record(earlier / tools._RELEASE_MARK, {"sha256": tools._MP_RELEASE.sha256})
+        (earlier / "ports/esp32").mkdir(parents=True)
+        self.assertEqual(prepare(), ([], []))
+        self.assertFalse(earlier.exists())
+        self.assertTrue((source / "ports/esp32").is_dir())
 
     def test_only_an_esp32c6_build_without_its_bluetooth_library_fetches_it(self):
         class Stop(Exception):
@@ -861,6 +887,7 @@ class SketchChecks(unittest.TestCase):
             commands.append(command)
             raise Stop  # What follows is the build itself.
 
+        self.unpacked_source()
         with patch.object(tools, "_git_path", return_value="git"), patch.object(tools, "_idf_command", return_value=["python"]), \
                 patch.object(tools, "run_tool", side_effect=run):
             for board in ("ESP32_GENERIC_C6", "ESP32_GENERIC"):
@@ -884,11 +911,8 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(write, ["write_flash", "--flash_size", "detect", "0x0", str(image)])
 
     def test_setup_builds_every_board_and_keeps_going_past_a_failed_one(self):
-        for name, release in (("esp-idf", tools._IDF_RELEASE), ("micropython", tools._MP_RELEASE)):
-            tools._write_record(self.root / name / tools._RELEASE_MARK, {"sha256": release.sha256})
-        tag = self.root / f"micropython/ports/esp32/.git/refs/tags/v{tools.MICROPYTHON_VERSION}"
-        tag.parent.mkdir(parents=True)
-        tag.touch()
+        tools._write_record(self.root / "esp-idf" / tools._RELEASE_MARK, {"sha256": tools._IDF_RELEASE.sha256})
+        self.unpacked_source()
         probe = self.root / "builds/ESP32_GENERIC/submodules"
         probe.mkdir(parents=True)
         built, statuses, firmware = [], [], Mock()
@@ -929,19 +953,37 @@ class SketchChecks(unittest.TestCase):
         self.assertFalse((self.root / "ready.json").exists())
 
     def test_a_firmware_build_configured_elsewhere_starts_again(self):
-        build = self.root / "builds/ESP32_GENERIC/firmware"
+        build, port = self.root / "builds/ESP32_GENERIC/firmware", tools.micropython_source() / "ports/esp32"
         build.mkdir(parents=True)
-        self.assertFalse(tools._stale_build(build))
+        port.mkdir(parents=True)
+        self.assertFalse(tools._stale_build(build, port))
         cache = build / "CMakeCache.txt"
-        cache.write_text(f"CMAKE_CACHEFILE_DIR:INTERNAL={build.as_posix()}\n", encoding="utf-8")
-        self.assertFalse(tools._stale_build(build))
+        cache.write_text(f"CMAKE_CACHEFILE_DIR:INTERNAL={build.as_posix()}\n"
+                         f"CMAKE_HOME_DIRECTORY:INTERNAL={port.as_posix()}\n", encoding="utf-8")
+        self.assertFalse(tools._stale_build(build, port))
         link = self.root / "link"
         link.symlink_to(self.root, target_is_directory=True)
         cache.write_text(f"CMAKE_CACHEFILE_DIR:INTERNAL={(link / 'builds/ESP32_GENERIC/firmware').as_posix()}\n",
                          encoding="utf-8")
-        self.assertFalse(tools._stale_build(build), "Another spelling of the same folder is the same build.")
+        self.assertFalse(tools._stale_build(build, port), "Another spelling of the same folder is the same build.")
         cache.write_text("CMAKE_CACHEFILE_DIR:INTERNAL=/gone/builds/ESP32_GENERIC/firmware\n", encoding="utf-8")
-        self.assertTrue(tools._stale_build(build))
+        self.assertTrue(tools._stale_build(build, port))
+        # Setups before the bundled archive built from the store's own copy of MicroPython.
+        earlier = self.root / "micropython/ports/esp32"
+        earlier.mkdir(parents=True)
+        cache.write_text(f"CMAKE_CACHEFILE_DIR:INTERNAL={build.as_posix()}\n"
+                         f"CMAKE_HOME_DIRECTORY:INTERNAL={earlier.as_posix()}\n", encoding="utf-8")
+        self.assertTrue(tools._stale_build(build, port))
+
+    def test_a_runtime_without_venv_creates_environments_with_virtualenv(self):
+        # Windows' embeddable Python has neither venv nor ensurepip.
+        for probe, tool in ((0, ["venv", "--without-pip"]), (1, ["virtualenv", "--no-periodic-update"])):
+            with patch.object(tools, "run_tool", side_effect=[probe, 0]) as run:
+                tools._create_venv(Path(sys.executable), self.root / "env", copies=True, cwd=self.root, timeout=1)
+            self.assertIn("import venv, ensurepip", run.call_args_list[0].args[0])
+            command = [str(part) for part in run.call_args.args[0]]
+            self.assertEqual(command[4:6], tool)
+            self.assertEqual(command[-2:], ["--copies", str(self.root / "env")])
 
     def test_private_git_is_only_prepared_when_missing(self):
         with patch.object(sys, "platform", "win32"), patch.object(tools, "_git_path", return_value=None), \
@@ -1029,6 +1071,7 @@ class SketchChecks(unittest.TestCase):
         mpremote = ModuleType("mpremote")
         transport = ModuleType("mpremote.transport_serial")
         transport.SerialTransport = object
+        transport.TransportError = type("TransportError", (Exception,), {})
         with patch.dict(sys.modules, {"mpremote": mpremote, "mpremote.transport_serial": transport}):
             protocol = importlib.import_module("src.modules.micropython_serial")
         self.addCleanup(sys.modules.pop, "src.modules.micropython_serial", None)
@@ -1039,6 +1082,16 @@ class SketchChecks(unittest.TestCase):
                 protocol.upload("fixture-port", "esp32", [])
         device.fs_writefile.assert_not_called()
         device.close.assert_called_once()
+        # A board running other firmware never answers as a REPL: the workspace writes MicroPython then.
+        silent, ready = Mock(), Mock()
+        silent.enter_raw_repl.side_effect = transport.TransportError("could not enter raw repl")
+        with patch.object(protocol, "PassiveTransport", return_value=silent), self.assertRaises(protocol.NoRepl):
+            protocol._raw_repl("fixture-port", 0)
+        silent.close.assert_called_once()
+        # Freshly written firmware gets time to start MicroPython.
+        with patch.object(protocol, "PassiveTransport", side_effect=[silent, ready]), \
+                patch.object(protocol.time, "sleep"):
+            self.assertIs(protocol._raw_repl("fixture-port", 30), ready)
 
     def test_compile_routes_around_platformio_and_only_micropython_boards_are_targets(self):
         backend = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
@@ -1157,6 +1210,37 @@ class SketchChecks(unittest.TestCase):
                          ["Target Board", "Compilation Time Breakdown", "Actual Board", "Upload Time"])
         self.assertIn(("Upload Speed", "115200 baud (MicroPython REPL)"), boxes[0][1])
         api.emit.assert_any_call("serial:log", {"text": "Ready", "tag": "serial", "newline": True, "stream": False})
+        api.emit.assert_any_call("console:progress", {"action": "Completed"})
+
+    def test_upload_to_a_board_without_micropython_writes_its_firmware_first(self):
+        commands, built = [], []
+
+        def run(command, *, report, **_options):
+            command = [str(part) for part in command]
+            commands.append(command)
+            if command[4].endswith("micropython_serial.py") and "--after-flash" not in command:
+                failure = RuntimeError("python exited with code 3.")
+                failure.returncode = 3
+                raise failure
+            return 0
+
+        @contextmanager
+        def firmware(board, *, report, cancelled):
+            built.append(board)
+            yield ["sdk-python"], self.root, {}, self.root / "build"
+
+        with patch.object(micropython_backend, "idf_firmware", side_effect=firmware), \
+                patch.object(micropython_backend, "_flash_recipe", return_value=(["--after", "hard_reset"], ["write_flash"])):
+            api, console = self.micro_console_operation("upload", run)
+        self.assertEqual(built, ["ESP32_GENERIC"])
+        uploads = [command[5] for command in commands if command[4].endswith("micropython_serial.py")]
+        self.assertEqual(uploads, ["COM10", "--after-flash"])
+        writes = [command for command in commands if "esptool" in command]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0][writes[0].index("--baud") + 1], str(constants.DEFAULT_UPLOAD_SPEED))
+        text = "\n".join(row["text"] for row in console)
+        self.assertIn("MicroPython ESP32_GENERIC firmware written.", text)
+        self.assertIn("Upload successful!", text)
         api.emit.assert_any_call("console:progress", {"action": "Completed"})
 
     def test_firmware_flash_ignores_the_arduino_upload_speed(self):

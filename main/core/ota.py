@@ -69,7 +69,7 @@ def ordered_network_ports(registry: dict) -> list[dict]:
     def order(address):
         value = ip_address(address)
         return value.version, value.packed
-    return [{key: value for key, value in registry[address].items() if key != "seen"}
+    return [{key: value for key, value in registry[address].items() if key not in ("seen", "missed")}
             for address in sorted(registry, key=order)]
 
 

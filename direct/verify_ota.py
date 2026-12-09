@@ -573,6 +573,27 @@ class BackendChecks(Fixture):
         self.assertTrue(api._is_port_present("192.168.1.50"))
         self.assertFalse(api._is_port_present("192.168.1.51"))
 
+    def test_a_wifi_board_leaves_the_list_when_two_looks_miss_it_unless_in_use(self):
+        from main import web_bridge
+        api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        api._network_ports, api.current_port, api.is_busy = {}, "", False
+        api.serial_running, api._serial_conn, api._operation_serial_guard = False, None, None
+        address = DiscoveryChecks.BOARD["device"]
+        api._merge_network_ports([DiscoveryChecks.BOARD], thorough=False)
+        with patch.object(web_bridge.sys, "platform", "linux"):
+            for _ in range(3):  # Linux heard nothing without avahi: no evidence the board left.
+                api._merge_network_ports([], thorough=False)
+        api._merge_network_ports([], thorough=True)
+        self.assertIn(address, api._network_ports)  # One missed answer is not enough.
+        api.current_port, api.is_busy = address, True
+        api._merge_network_ports([], thorough=True)
+        self.assertIn(address, api._network_ports)  # An upload to it is running.
+        api.is_busy = False
+        api._merge_network_ports([], thorough=True)
+        self.assertNotIn(address, api._network_ports)
+        self.assertNotIn("missed", ota.ordered_network_ports(
+            {address: {**ota.port_entry(DiscoveryChecks.BOARD, 1.0), "missed": 1}})[0])
+
 
 def wait_for(condition, timeout=3.0):
     deadline = time.monotonic() + timeout

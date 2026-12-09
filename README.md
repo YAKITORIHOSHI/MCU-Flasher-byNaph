@@ -52,14 +52,14 @@ and open it. Allow your browser or file manager to install apps when Android
 asks. The app needs an arm64 phone with Android 7.0 or later and USB host
 (OTG) support.
 
-The ZIP includes the private Windows Python runtime, the CP210x and CH34x USB
-drivers and the WebView2 installer. Windows Bootstrap installs WebView2 when
+The ZIP includes the private Windows Python runtime, MicroPython's release
+archive, the CP210x and CH34x USB drivers and the WebView2 installer. Windows Bootstrap installs WebView2 when
 it is missing and can get Arduino CLI through winget.
 
 ## Clone with Git
 
-Install Git LFS before cloning on Windows so the checkout has the component
-installers that Bootstrap can use. [Git LFS](https://git-lfs.com)
+Install Git LFS before cloning so the checkout has the Windows component
+installers and MicroPython's release archive that setup uses. [Git LFS](https://git-lfs.com)
 
 ```bash
 git lfs install
@@ -148,6 +148,8 @@ their own folder without creating a sketch environment.
   [Upstream MicroPython firmware catalog](https://micropython.org/download/)
 - **Upload** copies the saved Python files to the selected board over its
   MicroPython serial REPL, then restarts the interpreter to run `main.py`.
+  A board that does not run MicroPython, such as one still running an Arduino
+  sketch, first gets the selected board's MicroPython firmware.
   Select the board and serial port in **Controls**.
 - **Settings → MicroPython Firmware** builds or flashes the interpreter itself
   for the selected board. Flashing replaces the board’s firmware. The
@@ -156,7 +158,9 @@ their own folder without creating a sketch environment.
 To install or retry ESP-IDF from an open workspace, use
 **Settings → MicroPython setup → Install ESP-IDF**. MCU Flasher saves a changed
 sketch, installs the tools in Bootstrap, then reopens the workspace. The installation
-downloads MicroPython v1.29.0 and ESP-IDF v5.5.2 once, then prepares every board’s
+unpacks MicroPython v1.29.0 from `src/micropython-1.29.0.tar.xz` into
+`src/micropython-1.29.0` (a copy without the archive downloads it there), downloads
+ESP-IDF v5.5.2 once, then prepares every board’s
 firmware in turn, each under a header naming the board and its firmware ID, above
 that board’s full build log. ESP-IDF builds the ESP32 family; ESP8266 uses
 MicroPython’s official image. Later starts use them offline.

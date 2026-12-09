@@ -188,10 +188,13 @@ class ReleaseArchiveChecks(unittest.TestCase):
                              for name in build_release.REQUIRED_LAUNCHERS})
         self.installer = b'hydrated installer fixture\x00\x01\xff'
         self.installer_path = 'installers/fixture.exe'
-        receipt = ('version https://git-lfs.github.com/spec/v1\n'
-                   f'oid sha256:{hashlib.sha256(self.installer).hexdigest()}\n'
-                   f'size {len(self.installer)}\n').encode()
-        committed = {**self.sources, self.installer_path: receipt,
+        # MicroPython's release archive in src/ is a Git LFS file like the installers.
+        self.archive, self.archive_path = b'xz release fixture\x00', 'src/micropython-fixture.tar.xz'
+        receipt = lambda data: ('version https://git-lfs.github.com/spec/v1\n'
+                                f'oid sha256:{hashlib.sha256(data).hexdigest()}\n'
+                                f'size {len(data)}\n').encode()
+        committed = {**self.sources, self.installer_path: receipt(self.installer),
+                     self.archive_path: receipt(self.archive),
                      'desktop/private-preview.rs': b'// developer-only fixture\n',
                      'audit/private-report.json': b'{"fixture": true}\n'}
         for name, data in committed.items():
@@ -218,6 +221,7 @@ class ReleaseArchiveChecks(unittest.TestCase):
                  '-c', 'commit.gpgsign=false', '-c', f'core.hooksPath={hooks}',
                  'commit', '-qm', 'Owned release fixture')
         (self.project / self.installer_path).write_bytes(self.installer)
+        (self.project / self.archive_path).write_bytes(self.archive)
         # Local settings and sketches remain present but never enter git archive.
         (self.project / 'gui_config.json').write_bytes(b'private fixture settings')
         (self.project / 'user.ino').write_bytes(b'private fixture sketch')
@@ -228,6 +232,8 @@ class ReleaseArchiveChecks(unittest.TestCase):
         header[64:70] = b'PE\0\0\x64\x86'
         self.runtime = {name: b'private runtime fixture\n'
                         for name in build_release.REQUIRED_RUNTIME}
+        # Python's embeddable package has a compiled-only standard library.
+        self.runtime.update({f'{name}.pyc': b'compiled fixture\n' for name in build_release.STDLIB_MODULES})
         for name in ('python.exe', 'pythonw.exe', 'python3.dll', 'python314.dll'):
             self.runtime[name] = bytes(header)
         self.runtime['Lib/site-packages/example/__init__.py'] = b'# installed package\n'
@@ -247,7 +253,7 @@ class ReleaseArchiveChecks(unittest.TestCase):
 
     def test_zip_has_project_files_at_root_and_exact_verified_manifest(self):
         manifest = self.build()
-        expected = {**self.sources, self.installer_path: self.installer,
+        expected = {**self.sources, self.installer_path: self.installer, self.archive_path: self.archive,
                     **{'src/_python/' + name: data for name, data in self.runtime.items()}}
         expected['src/launch.vbs'] = expected['src/launch.vbs'].replace(b'\n', b'\r\n')
         expected[build_release.BUNDLED_REVISION] = build_release.bundled_revision_entry(
@@ -276,7 +282,8 @@ class ReleaseArchiveChecks(unittest.TestCase):
         self.assertEqual({entry['path']: (entry['sha256'], entry['size']) for entry in manifest['entries']},
                          {name: (hashlib.sha256(data).hexdigest(), len(data))
                           for name, data in expected.items()})
-        self.assertEqual(manifest['verified_lfs_installers'][0]['path'], self.installer_path)
+        self.assertEqual([entry['path'] for entry in manifest['verified_lfs_installers']],
+                         [self.installer_path, self.archive_path])
         self.assertEqual(manifest['omitted_developer_roots']['desktop']['committed_files'], 1)
         self.assertEqual(manifest['omitted_developer_roots']['audit']['committed_files'], 1)
         self.assertEqual(json.loads((self.reports / 'release-manifest.json').read_text()), manifest)
@@ -338,7 +345,8 @@ class ReleaseArchiveChecks(unittest.TestCase):
 
     def test_incomplete_runtime_refuses_publication(self):
         (self.project / 'src/_python' / build_release.REQUIRED_RUNTIME[-1]).unlink()
-        with self.assertRaisesRegex(RuntimeError, 'Incomplete private Windows runtime'):
+        (self.project / 'src/_python/Lib/os.pyc').unlink()
+        with self.assertRaisesRegex(RuntimeError, "Incomplete private Windows runtime: .*'Lib/os.py'"):
             self.build()
         self.assertFalse(self.output.exists())
 

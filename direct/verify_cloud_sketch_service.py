@@ -542,6 +542,32 @@ class CloudChecks(unittest.TestCase):
             self.service.list_sketches()
         self.assertFalse(self.service.is_authenticated)
 
+    def test_an_expired_database_token_is_refreshed_once_and_rule_denials_say_so(self):
+        self.login(remember_me=True)
+        original = self.http.__call__
+        database_host = urllib.parse.urlsplit(CONFIG["firebase_database_url"]).hostname
+        expired = []
+
+        def database(request, **kwargs):
+            if urllib.parse.urlsplit(request.full_url).hostname == database_host and not expired:
+                expired.append(request.full_url)
+                raise urllib.error.HTTPError(request.full_url, 401, "Fixture", {},
+                                             io.BytesIO(b'{"error": "Auth token is expired"}'))
+            return original(request, **kwargs)
+        self.service._transport = database
+        self.assertEqual(self.service.list_sketches(), [])
+        self.assertIn("fixture-refreshed-id-token", self.http.calls[-1].full_url)
+
+        def rules(request, **kwargs):
+            if urllib.parse.urlsplit(request.full_url).hostname == database_host:
+                raise urllib.error.HTTPError(request.full_url, 401, "Fixture", {},
+                                             io.BytesIO(b'{"error": "Permission denied"}'))
+            return original(request, **kwargs)
+        self.service._transport = rules
+        with self.assertRaisesRegex(cloud.CloudDenied, "database rules refused"):
+            self.service.list_sketches()
+        self.assertTrue(self.service.is_authenticated)
+
     def test_upload_excludes_all_cache_and_hidden_material(self):
         cache = self.local / ".mcu_flasher_build_cache"
         cache.mkdir()

@@ -55,6 +55,10 @@ class CloudConflict(CloudError):
 class CloudDenied(CloudError):
     """The account or the published database rules refused the request."""
 
+    def __init__(self, message: str, *, token: bool = False):
+        super().__init__(message)
+        self.token = token  # The database refused the sign-in token itself, not the change.
+
 
 class CloudNameConflict(CloudError):
     """An upload needs an explicit replace or numbered-copy decision."""
@@ -496,7 +500,8 @@ class CloudSketchService:
             try:
                 body = json.loads(error.read(8192).decode("utf-8"))
                 detail = body.get("error", {})
-                code = detail.get("message", "") if isinstance(detail, dict) else ""
+                # Identity Toolkit nests a message; the Realtime Database sends its reason as the value.
+                code = detail.get("message", "") if isinstance(detail, dict) else str(detail)
                 code = code.split(" : ", 1)[0]
             except (ValueError, UnicodeError, AttributeError):
                 code = ""
@@ -522,6 +527,11 @@ class CloudSketchService:
             if code in messages:
                 raise CloudError(messages[code]) from None
             if status in (401, 403):
+                reason = code.casefold()
+                if "token" in reason or reason == "unauthorized request.":
+                    raise CloudDenied("Your cloud session expired. Sign in again.", token=True) from None
+                if reason == "permission denied":
+                    raise CloudDenied("Cloud service denied access: its database rules refused this change.") from None
                 raise CloudDenied("Cloud service denied access. Please check your account.") from None
             if status == 400:
                 raise CloudError("Cloud service rejected this request. Please check your account details and try again.") from None
@@ -551,7 +561,8 @@ class CloudSketchService:
             raise CloudError("Cloud service returned an invalid session lifetime.") from None
         self._id_token, self._refresh_token, self._uid = token, refresh, uid
         self._email = value.get("email", self._email) or self._email
-        self._expires_at = time.monotonic() + lifetime
+        # Wall-clock time: a monotonic clock may stand still while the computer sleeps.
+        self._expires_at = time.time() + lifetime
 
     def _clear_session(self) -> None:
         self._id_token = self._refresh_token = self._uid = self._email = ""
@@ -747,12 +758,18 @@ class CloudSketchService:
     def _database(self, method: str, path: str, payload=None, *, headers=None, query=None):
         if not self.is_authenticated:
             raise CloudError("Sign in to your cloud account first.")
-        if self._expires_at <= time.monotonic() + 60:
-            self._refresh()
-        cfg = self._config()
-        params = {"auth": self._id_token, **(query or {})}
-        url = cfg["firebase_database_url"] + "/users/" + _safe_id(self._uid) + "/" + path + ".json?"
-        return self._request(method, url + urllib.parse.urlencode(params), payload, headers=headers)
+        for attempt in range(2):
+            if attempt or self._expires_at <= time.time() + 60:
+                self._refresh()
+            cfg = self._config()
+            params = {"auth": self._id_token, **(query or {})}
+            url = cfg["firebase_database_url"] + "/users/" + _safe_id(self._uid) + "/" + path + ".json?"
+            try:
+                return self._request(method, url + urllib.parse.urlencode(params), payload, headers=headers)
+            except CloudDenied as denied:
+                # A token the database already considers expired gets one fresh token.
+                if attempt or not denied.token:
+                    raise
 
     def delete_account(self, password: str) -> None:
         with self._lock:
