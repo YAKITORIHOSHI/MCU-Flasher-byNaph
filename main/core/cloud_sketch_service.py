@@ -160,6 +160,19 @@ def _redirected_directory(path: Path) -> bool:
         return False
 
 
+def _renamed_main(files: dict, old: str, new: str) -> dict:
+    """``files`` with the main Arduino sketch, ``<old>.ino``, renamed for the sketch ``new``. Other files,
+    and a MicroPython ``main.py``, keep their names."""
+    result = {}
+    for key, entry in files.items():
+        if isinstance(entry, dict) and str(entry.get("name", "")).casefold() == f"{old}.ino".casefold():
+            name = _source_name(f"{new}.ino")
+            key = base64.urlsafe_b64encode(name.encode("utf-8")).decode("ascii").rstrip("=")
+            entry = dict(entry, name=name)
+        result[key] = entry
+    return result
+
+
 def read_project_link(root: Path | str) -> dict[str, Any] | None:
     path = _io_path(Path(root) / LINK_NAME)
     try:
@@ -1122,7 +1135,9 @@ class CloudSketchService:
                 raise CloudError("This source snapshot is too large for cloud version history.")
             del versions[ordered.pop(0)]
 
-    def rename_sketch(self, sketch_id: str, name: str, expected_revision: int) -> dict:
+    def rename_sketch(self, sketch_id: str, name: str, expected_revision: int, *, root: Path | str | None = None) -> dict:
+        """Rename the sketch and its main ``.ino`` in a new revision; ``root``, its local copy already renamed
+        the same way, then links to that revision."""
         with self._lock:
             sketch_id, name = _safe_id(sketch_id), _sketch_name(name)
             record, etag = self._record(sketch_id)
@@ -1133,14 +1148,36 @@ class CloudSketchService:
                 raise CloudError("A cloud sketch with this name already exists. Enter a different name.")
             if record["meta"]["name"] == name:
                 return dict(record["meta"])
-            files = record["versions"]["r" + str(expected_revision)]["files"]
+            files = _renamed_main(record["versions"]["r" + str(expected_revision)]["files"], record["meta"]["name"], name)
             _validate_snapshot(files)
             record["meta"]["name"] = name
             # Published rules require each mutation to advance the revision and
             # retain a matching immutable source snapshot, including a rename.
             self._append_revision(record, files)
             self._put_record(sketch_id, record, etag)
+            link = read_project_link(root) if root is not None else None
+            if (self._owns_working_link(link, sketch_id) and link["revision"] == expected_revision
+                    and link.get("source_revision", expected_revision) == expected_revision):
+                # The local copy was renamed alongside: it now matches the new revision's names.
+                hashes = {entry["name"]: entry["sha256"] for entry in files.values()}
+                self._link(Path(root), record["meta"], sorted(hashes), hashes=hashes)
             return dict(record["meta"])
+
+    def linked_folder(self, sketch_id: str) -> Path | None:
+        """This account's local copy of ``sketch_id`` in the Cloud folder, without creating one."""
+        with self._lock:
+            sketch_id = _safe_id(sketch_id)
+            try:
+                for count, item in enumerate(_io_path(self._cloud_source_root()).iterdir()):
+                    if count >= MAX_WORKING_FOLDERS:
+                        break
+                    candidate = self._cloud_source_root() / item.name
+                    if item.is_dir() and not item.is_symlink() and self._owns_working_link(
+                            read_project_link(candidate), sketch_id):
+                        return candidate
+            except OSError:
+                pass
+            return None
 
     def delete_sketch(self, sketch_id: str, expected_revision: int) -> None:
         with self._lock:

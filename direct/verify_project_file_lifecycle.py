@@ -219,7 +219,7 @@ class WorkspaceFileActionChecks(unittest.TestCase):
         backend.rename_project_file.return_value = {"success": True}
         host = SimpleNamespace(_backend=backend, _is_busy=lambda: busy, _file_action_parent=lambda: parent,
                                _on_notification=Mock(), _rename_project_file=Mock(), _delete_project_file=Mock(),
-                               _request_new_project_file=Mock())
+                               _request_new_project_file=Mock(), rename_sketch_project=Mock())
         host._refuse_file_change_while_busy = lambda: MCUMainWindow._refuse_file_change_while_busy(host)
         return MCUMainWindow, host
 
@@ -228,7 +228,7 @@ class WorkspaceFileActionChecks(unittest.TestCase):
         # seam chooses instead, so no fixture ever opens a real modal menu.
         window, host = self.host()
         seen = []
-        for wanted in ("Rename…", "Delete", "New file…"):
+        for wanted in ("Rename…", "Delete", "New file…", "Rename sketch…"):
             def choose(menu, _position, wanted=wanted):
                 seen.append([(action.text(), action.isEnabled()) for action in menu.actions() if action.text()])
                 return next(action for action in menu.actions() if action.text() == wanted)
@@ -237,12 +237,13 @@ class WorkspaceFileActionChecks(unittest.TestCase):
         host._rename_project_file.assert_called_once_with("helper.cpp")
         host._delete_project_file.assert_called_once_with("helper.cpp")
         host._request_new_project_file.assert_called_once_with()
-        self.assertEqual(seen[0], [("Rename…", True), ("Delete", True), ("New file…", True)])
+        host.rename_sketch_project.assert_called_once_with()
+        self.assertEqual(seen[0], [("Rename…", True), ("Delete", True), ("New file…", True), ("Rename sketch…", True)])
         _window, busy_host = self.host(busy=True)
         busy_host._exec_file_menu = lambda menu, _position: seen.append(
             [a.isEnabled() for a in menu.actions() if a.text()])
         window._show_project_file_menu(busy_host, "/fixture/Sketch/helper.cpp")
-        self.assertEqual(seen[-1], [False, False, False], "no file changes while an action runs")
+        self.assertEqual(seen[-1], [False, False, False, False], "no file changes while an action runs")
 
     def test_delete_confirms_with_the_bak_folder_and_cancel_keeps_the_file(self):
         from PySide6.QtWidgets import QMessageBox

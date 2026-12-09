@@ -123,8 +123,12 @@ class ReleaseSourceChecks(unittest.TestCase):
         self.assertTrue(include_committed_source('src/desktop/widget.py'))
         self.assertTrue(include_committed_source('direct/audit_notes.md'))
 
-    def test_committed_windows_runtime_is_packed_from_its_folder(self):
-        # windows_runtime_files() adds src/_python with its installed packages; the committed copy is skipped.
+    def test_committed_windows_runtime_ships_and_the_live_one_is_packed_from_its_folder(self):
+        # src/python-runtime is committed, compiled standard library included; windows_runtime_files()
+        # adds the live src/_python with its installed packages.
+        for name in ('src/python-runtime/python.exe', 'src/python-runtime/Lib/os.pyc'):
+            with self.subTest(name=name):
+                self.assertTrue(include_committed_source(name))
         for name in ('src/_python/', 'src/_python/python.exe', 'src/_python/Lib/os.pyc'):
             with self.subTest(name=name):
                 self.assertFalse(include_committed_source(name))
@@ -191,6 +195,8 @@ class ReleaseArchiveChecks(unittest.TestCase):
             'LITE-MODE/UBUNTU': lite_elf(62),
             'LITE-MODE/UBUNTU_ARM64': lite_elf(183),
             'LITE-MODE/run.sh': b'#!/bin/sh\n',
+            # Python's embeddable package as committed, sourceless .pyc and all; run.vbs copies it to src/_python.
+            'src/python-runtime/Lib/os.pyc': b'committed runtime fixture\n',
         }
         self.sources.update({name: (ROOT / name).read_bytes()
                              for name in build_release.REQUIRED_LAUNCHERS})
@@ -203,8 +209,8 @@ class ReleaseArchiveChecks(unittest.TestCase):
                                 f'size {len(data)}\n').encode()
         committed = {**self.sources, self.installer_path: receipt(self.installer),
                      self.archive_path: receipt(self.archive),
-                     # Committed like the real runtime; the ZIP takes the folder's copy, once.
-                     'src/_python/Lib/os.pyc': b'committed runtime fixture\n',
+                     # A live runtime committed by mistake: the ZIP takes the folder's copy, once.
+                     'src/_python/Lib/os.pyc': b'stray committed runtime fixture\n',
                      'desktop/private-preview.rs': b'// developer-only fixture\n',
                      'audit/private-report.json': b'{"fixture": true}\n'}
         for name, data in committed.items():

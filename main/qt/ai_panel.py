@@ -33,7 +33,7 @@ except ImportError:
 
 from main.core.ai_agents import DEFAULT_AGENT, agent as agent_spec, last_agent, remember_agent
 from main.core.log_colors import glass_inks
-from main.core.theme import Theme, get_palette
+from main.core.theme import Theme, get_palette, is_light_theme
 from main.platforms.session_retirement import pending_retirements, start_session_worker
 from main.qt.agent_chooser import AgentChooser
 from main.qt.agent_picker import AgentPicker
@@ -178,6 +178,11 @@ class AIPanel(QWidget):
         page.raise_()
 
     def apply_theme(self, mode: str) -> None:
+        # The assistant window takes its colors when it starts, and so does OpenCode: a switch
+        # between light and dark restarts OpenCode, which continues its session, once it is shown.
+        if (self._is_active and self._agent.id == "opencode"
+                and is_light_theme(getattr(self, "_theme", mode)) != is_light_theme(mode)):
+            self._relight_pending = True
         self._theme = mode
         palette = get_palette(mode)
         self._header.setStyleSheet("QFrame#opencode-header { background: transparent; border: none; }")
@@ -188,6 +193,8 @@ class AIPanel(QWidget):
         style_restart_controls(self._restart_divider, self._btn_restart, mode, self._btn_switch)
         style_no_daemon_badge(self._no_daemon_badge, mode)
         self._set_badge(*self._badge)
+        if getattr(self, "_relight_pending", False) and not self.isHidden():
+            self._restart_session()
 
     def _set_badge(self, icon_name: str, text: str, ink: str) -> None:
         """Show the header status in a palette ink that follows theme changes."""
@@ -209,6 +216,7 @@ class AIPanel(QWidget):
         """Start a fresh session in the current project; nothing typed earlier is replayed."""
         if not self._is_active or self.isHidden():
             return
+        self._relight_pending = False
         self.reset_for_project(self._get_sketch_dir())
 
     def _switch_agent(self) -> None:
@@ -224,6 +232,8 @@ class AIPanel(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._resize_embedded_ai()
+        if getattr(self, "_relight_pending", False):
+            QTimer.singleShot(0, self._restart_session)
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)

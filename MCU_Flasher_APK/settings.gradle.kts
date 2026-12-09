@@ -28,4 +28,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "MCU Flasher"
 include(":app")
-include(":prism4j-processor")
+include(":prism")

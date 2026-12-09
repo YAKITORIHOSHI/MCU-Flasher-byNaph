@@ -158,8 +158,10 @@ def include_committed_source(name):
         raise RuntimeError(f'Unsafe source entry: {path}')
     if name in {'MCU_Flasher', 'MCU_Flasher-arm64', 'MCU_Flasher.exe', 'MCU Flasher.desktop'}:
         raise RuntimeError(f'Duplicate root launcher must be removed: {name}')
+    if path.parts[:2] == ('src', 'python-runtime'):
+        return True  # Python's embeddable package (sourceless .pyc included), which run.vbs copies to src/_python.
     if path.parts[:2] == ('src', '_python'):
-        return False  # The committed runtime: windows_runtime_files() packs the folder, with its packages.
+        return False  # The live runtime: windows_runtime_files() packs the folder, with its packages.
     if path.parts and path.parts[0] in DEVELOPER_ROOTS:
         return False
     if any(part in EXCLUDED for part in path.parts):

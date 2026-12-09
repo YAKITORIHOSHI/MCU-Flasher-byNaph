@@ -270,7 +270,6 @@ MCU Flasher by Naph/
 │       └── dbs_delete.py            # Notification DB CRUD: delete
 │
 ├── installers/                      # Offline Binaries, Toolchains & USB Drivers (Git LFS)
-│   ├── .handsoff/                   # Portable Python runtime installers (python-*-amd64.exe)
 │   ├── CP210x/                      # Silicon Labs CP210x USB drivers
 │   ├── CH34x/                       # WCH CH340 / CH341 USB serial drivers
 │   ├── arduino-cli.msi              # Bundled Arduino CLI installer

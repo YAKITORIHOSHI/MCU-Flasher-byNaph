@@ -37,12 +37,11 @@ dist/
 venv/
 env_gui/
 /_python/
-# src/_python is the committed Windows runtime (Python's embeddable package, its python314.zip unpacked as
-# Lib); what Bootstrap installs into it stays local.
-!/src/_python/*.pyd
-!/src/_python/Lib/**/*.pyc
-/src/_python/Lib/site-packages/
-/src/_python/Scripts/
+# src/_python is the live Windows runtime, with the packages Bootstrap installs into it: run.vbs copies it from
+# src/python-runtime, the committed embeddable package (its python314.zip unpacked as Lib).
+/src/_python/
+!/src/python-runtime/*.pyd
+!/src/python-runtime/Lib/**/*.pyc
 src/__pycache__/
 src/*/__pycache__/
 

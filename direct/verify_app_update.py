@@ -19,7 +19,7 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -497,6 +497,28 @@ class SourceUpdateChecks(unittest.TestCase):
             bundle.writestr("another-root/", b"")
         with self.assertRaisesRegex(app_update.ApplicationUpdateError, "multiple roots"):
             app_update._extract_source_archive(second, self.fixture / "extract-second")
+
+    def test_archive_skips_paths_the_update_never_installs(self):
+        archive = self.fixture / "protected.zip"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("MCU-Flasher-fixture/", b"")
+            bundle.writestr("MCU-Flasher-fixture/main/app.py", b"print('app')\n")
+            bundle.writestr("MCU-Flasher-fixture/installers/CP210x/" + "long-" * 40 + ".txt", b"driver notes")
+        (self.fixture / "extract-protected").mkdir()
+        source, names = app_update._extract_source_archive(archive, self.fixture / "extract-protected")
+        self.assertEqual(len(names), 2, "Every member is still listed and checked")
+        self.assertTrue((source / "main/app.py").is_file())
+        self.assertFalse((source / "installers").exists())
+
+    def test_every_tracked_path_fits_an_installed_windows_updater(self):
+        # Installed updaters extract to <app>\src\.user-data\windows\state\application-updates\<24 hex>\
+        # staging\source-xxxxxxxx\source\ (105 characters) before skipping anything, and Windows refuses
+        # a path over 259. 96 leaves 58 for the folder, more than C:\Users\<name>\Downloads\Compressed\MCU_Flasher\.
+        listed = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True)
+        if listed.returncode:
+            self.skipTest("Not a Git checkout")
+        longest = max(listed.stdout.splitlines(), key=len)
+        self.assertLessEqual(len(longest), 96, longest)
 
     def test_startup_budget_covers_both_requests_and_archive_survives_a_brief_stall(self):
         self.assertGreaterEqual(app_update.STARTUP_CHECK_BUDGET_SECONDS, 2 * app_update.STARTUP_CHECK_TIMEOUT_SECONDS)
@@ -1180,6 +1202,8 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
             self.assertFalse(cancelled())
             report("Downloading only what changed…")
             progress(app_update.TransferProgress("Downloading 2 changed files", 50.0, "1.00 MiB | 1.00 MiB/s", 3))
+            # GitHub's archive arrives without a size.
+            progress(app_update.TransferProgress("Downloading the source archive", None, "27.00 MiB | 0.78 MiB/s", 34))
             report("GitHub source update verified. Restarting MCU Flasher…")
             return SimpleNamespace(candidate=SimpleNamespace(branch="main", commit="a" * 40),
                                    strategy="git-clone", changed_files=2, preserved_files=1)
@@ -1193,6 +1217,12 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
         self.assertIn("50%", row)
         self.assertIn("█", row)
         self.assertIn(("set_progress_percent", 50.0), calls)
+        from src.modules.bootstrap_presentation import parse_package_rows
+        unknown = [call[1] for call in calls if call[0] == "update_platformio_progress_block"][-1]
+        parsed, = parse_package_rows("pio", unknown)
+        self.assertEqual((parsed.status, parsed.percent), ("Downloading", None), "The window reads the phase, not a text bar")
+        self.assertTrue(parsed.name.startswith("the source archive · 27.00 MiB"), parsed.name)
+        self.assertIn(("set_progress_percent", None), calls, "Without a size the window's bar glides")
         # The live row goes away before the next line is written under it.
         self.assertLess(names.index("clear_platformio_progress_block"),
                         calls.index(("log_status", "GitHub source update verified. Restarting MCU Flasher…")))
@@ -1208,8 +1238,9 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
         gui.root = SimpleNamespace(after=lambda _delay, callback, *args: callback(*args))
         events = []
 
-        def show_offer(description, reply):
+        def show_offer(description, reply, firmware=False):
             self.assertIn("ESP-IDF", description)
+            self.assertFalse(firmware)
             events.append("show")
             reply("install")
             reply("cancel")
@@ -1221,14 +1252,59 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
             events.append("complete")
             return False
 
-        gui._window = SimpleNamespace(show_micropython_offer=show_offer,
+        # A pending setup (asked for, or Offline Mode's) starts by itself: no click needed.
+        gui._window = SimpleNamespace(show_micropython_offer=show_offer, _install_micropython=lambda: events.append("start"),
                                       end_micropython_offer=lambda: events.append("hide"))
         with patch.object(bootstrap_micropython, "offer_pending", return_value=True), \
                 patch.object(bootstrap_micropython, "complete_offer", side_effect=complete):
             self.assertFalse(gui.offer_micropython())
-        self.assertEqual(events, ["show", "complete", "hide"])
+        self.assertEqual(events, ["show", "start", "complete", "hide"])
         # The optional stage gets its own share of the overall bar.
         self.assertEqual(gui.TOTAL_STEPS, 10)
+
+    def test_windows_bootstrap_builds_missing_board_firmware_by_itself(self):
+        from src.modules import bootstrap, bootstrap_micropython, micropython_tools
+
+        gui = bootstrap.BootstrapGUI.__new__(bootstrap.BootstrapGUI)
+        gui._app = object()
+        gui._closed = False
+        gui._step_index = 9
+        gui.root = SimpleNamespace(after=lambda _delay, callback, *args: callback(*args))
+        events, replies = [], []
+
+        def show_offer(description, reply, firmware=False):
+            events.append(("show", description, firmware))
+            replies.append(reply)
+
+        def install():
+            events.append("start")
+            replies[0]("install")
+
+        gui._window = SimpleNamespace(show_micropython_offer=show_offer, _install_micropython=install,
+                                      end_micropython_offer=lambda: events.append("hide"))
+        boards = [micropython_tools.BOARDS[2]]
+        with patch.object(bootstrap_micropython, "offer_pending", return_value=False), \
+                patch.object(bootstrap_micropython, "firmware_pending", return_value=boards), \
+                patch.object(bootstrap_micropython, "complete_offer", return_value=True) as complete:
+            self.assertTrue(gui.offer_micropython())
+        self.assertEqual(events, [("show", bootstrap_micropython.firmware_description(boards), True), "start", "hide"])
+        complete.assert_called_once_with("install", view=ANY, cancelled=ANY)
+        with patch.object(bootstrap_micropython, "offer_pending", return_value=False), \
+                patch.object(bootstrap_micropython, "firmware_pending", return_value=[]), \
+                patch.object(bootstrap_micropython, "complete_offer") as complete:
+            self.assertFalse(gui.offer_micropython())
+        complete.assert_not_called()
+        # Without the Qt window the boards wait for their uploads, and the warning says so.
+        warnings = []
+        gui._app = None
+        gui.log_warn = warnings.append
+        gui.request_qt_promotion = Mock(return_value=False)
+        with patch.object(bootstrap_micropython, "offer_pending", return_value=False), \
+                patch.object(bootstrap_micropython, "firmware_pending", return_value=boards), \
+                patch.object(bootstrap_micropython, "complete_offer") as complete:
+            self.assertFalse(gui.offer_micropython())
+        complete.assert_not_called()
+        self.assertIn("an upload builds its own board", warnings[0])
 
     def test_windows_text_view_never_installs_esp_idf(self):
         from src.modules import bootstrap, bootstrap_micropython

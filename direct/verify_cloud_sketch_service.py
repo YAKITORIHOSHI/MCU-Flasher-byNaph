@@ -322,6 +322,33 @@ class CloudChecks(unittest.TestCase):
         self.assertEqual(self.service.list_sketches(), [])
         self.assertEqual({path.name: path.read_bytes() for path in self.local.iterdir() if path.is_file()}, before)
 
+    def test_rename_takes_the_main_ino_along_and_relinks_the_renamed_local_copy(self):
+        self.login()
+        project = self.folder / "Sensor"
+        project.mkdir()
+        (project / "Sensor.ino").write_bytes(b"void setup() {}\nvoid loop() {}\n")
+        (project / "Header.h").write_bytes(b"#pragma once\n")
+        meta = self.service.upload_project(project, "Sensor")
+        local = self.service.pull_project(meta["id"])
+        self.assertEqual(self.service.linked_folder(meta["id"]), local)
+        self.assertIsNone(self.service.linked_folder("missing"))
+        # The app renamed the local copy first, folder and main .ino, as it does for any sketch.
+        moved = local.with_name("Gauge")
+        local.rename(moved)
+        (moved / "Sensor.ino").rename(moved / "Gauge.ino")
+        renamed = self.service.rename_sketch(meta["id"], "Gauge", meta["revision"], root=moved)
+        self.assertEqual(renamed["name"], "Gauge")
+        link = cloud.read_project_link(moved)
+        self.assertEqual((link["revision"], link["source_revision"], link["name"]),
+                         (renamed["revision"], renamed["revision"], "Gauge"))
+        self.assertEqual(sorted(link["files"]), ["Gauge.ino", "Header.h"])
+        record, _etag = self.service._record(meta["id"])
+        files = record["versions"]["r" + str(renamed["revision"])]["files"]
+        self.assertEqual(sorted(entry["name"] for entry in files.values()), ["Gauge.ino", "Header.h"])
+        self.assertEqual(self.service.pull_project(meta["id"]), moved)
+        self.assertEqual(sorted(path.name for path in moved.iterdir() if not path.name.startswith(".")),
+                         ["Gauge.ino", "Header.h"])
+
     def test_rename_rejects_existing_name_and_guarded_changes_reject_races(self):
         self.login()
         first = self.service.upload_project(self.local, "Sensor")

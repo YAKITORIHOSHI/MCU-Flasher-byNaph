@@ -891,8 +891,8 @@ class Worker:
             from main.core.ota import is_network_port
             if is_network_port(self.api.current_port):
                 from main.core.ota_upload import wifi_upload_problem
-                problem = ("MicroPython uploads use the board's USB port. Select it in Connection." if is_python
-                           else wifi_upload_problem(self.api._resolve_board_info()))
+                # A MicroPython board on Wi-Fi takes uploads through its WebREPL.
+                problem = "" if is_python else wifi_upload_problem(self.api._resolve_board_info())
                 if problem:
                     raise ValueError(problem)
 

@@ -383,6 +383,8 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
     <script>
         let term = null;
         let fitAddon = null;
+        // Files dropped on the window arrive as their paths (pywebview's DOM events give them).
+        window.mcuDropText = text => { if (term) { term.paste(text); term.focus(); } };
         const container = document.getElementById('terminal-container');
         const fallbackContainer = document.getElementById('fallback-container');
         const fallbackOutput = document.getElementById('fallback-output');
@@ -1418,7 +1420,7 @@ def run_standalone_ai(target_directory=None, agent_id="opencode", *, codex_no_da
 
     if webview:
         try:
-            webview.create_window(
+            window = webview.create_window(
                 title=window_title,
                 url=url,
                 width=1040,
@@ -1431,6 +1433,8 @@ def run_standalone_ai(target_directory=None, agent_id="opencode", *, codex_no_da
                 focus=False,
                 background_color=_resolve_ai_theme()["bg"],
             )
+            from main.core.dropped_paths import accept_dropped_files
+            window.events.loaded += lambda: accept_dropped_files(window)
             webview.start(gui="edgechromium" if sys.platform == "win32" else None)
         except Exception as exc:
             server.publish_error(f"The Assistant's local view could not load: {exc}")

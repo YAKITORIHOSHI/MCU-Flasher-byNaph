@@ -449,6 +449,8 @@ class PosixTerminalPanel(QWidget):
             argv = [shell, "-i"]
         view = QWebEngineView(self)
         view.page().setBackgroundColor(QColor(get_palette(self._theme)["BG_DARKEST"]))
+        from main.qt.file_drop import PathDrop
+        PathDrop(view)  # A dropped file is typed in as its path.
         view._glass_backdrop = PageBackdrop(
             view, lambda values: view.page().runJavaScript(f"window.setGlassBackdrop?.({json.dumps(values)})"))
         channel = QWebChannel(view.page())

@@ -96,16 +96,17 @@ latest version.
 | --- | --- |
 | Compile | **Compile** or Ctrl+R |
 | Compile and upload | **Upload** or Ctrl+U (needs a board, and a port for serial uploads) |
-| Upload over Wi-Fi (ESP32, ESP8266) | Upload once by USB with a sketch that starts ArduinoOTA, then pick the board's IP address in the port list |
+| Upload over Wi-Fi (ESP32, ESP8266) | Upload once by USB with a sketch that starts ArduinoOTA (MicroPython: WebREPL), then pick the board's IP address in the port list |
 | Save / Save All | Ctrl+S / Ctrl+Shift+S |
 | Open or create a project | **Project** or Ctrl+O |
 | Start a temporary sketch | **Ghost Sketch** in the project window; choose a folder when saving |
 | Find in project | Ctrl+Shift+F |
 | Go to definition | Ctrl+Click or F12 |
 | Add, rename or delete files | The **+** chip and the context menu on source tabs |
-| Watch serial output | The **Serial Monitor** tab; the baud rate follows `Serial.begin()` |
+| Rename the sketch | **Rename sketch…** in a source tab's menu, or **Rename…** on the project window's Recent tab |
+| Watch serial output | The **Serial Monitor** tab; the baud rate follows `Serial.begin()`, and **Logs** shows one `<LOGS#Name>` log at a time |
 | Talk to a Wi-Fi board | Pick its IP address: **Serial Monitor** shows what the sketch's `WiFiServer server(5000)` sends, and Send writes commands to it |
-| Use an AI assistant | **Workbench → AI Assistant**, then choose an agent from the list |
+| Use an AI assistant | **Workbench → AI Assistant**, then choose an agent from the list; drop a file on it to type its path |
 | Preview embedded sketch HTML | **Workbench → HTML Preview** for HTML in the current sketch's source files |
 | Draw sketch wiring | Select a board in **Controls**, add a wiring comment to a pin, then open **Workbench → Schematic** |
 | Take an AI edit back | **AI Changes** → **Revert edit** or **Revert session** |
@@ -130,11 +131,10 @@ Linux and macOS. The environment gets `mpy-cross` and `mpremote` on first use.
 (this needs internet access) and removes Python caches (`__pycache__`). Every other
 file stays, including AI assistant files and `.git`.
 
-To import a standalone file such as `servo.py`, select it in **Project** and
-confirm the move into `servo/servo.py`. When the file uses MicroPython APIs
-such as `machine`, MCU Flasher creates the sketch’s `.venv` there and adds
-`main.py` to start the imported file. Other Python files can be moved into
-their own folder without creating a sketch environment.
+To import a standalone file such as `servo.py`, select it in **Project**, or open
+it with MCU Flasher from your file manager, and confirm the move into
+`servo/servo.py`. MCU Flasher creates the sketch’s `.venv` there and adds `main.py`
+to start the imported file.
 
 - **Board** lists MicroPython’s own boards, each beside its firmware ID:
   ESP32 / WROOM (`ESP32_GENERIC`), ESP32-S2, ESP32-S3, ESP32-C2, ESP32-C3,
@@ -148,8 +148,13 @@ their own folder without creating a sketch environment.
 - **Upload** copies the saved Python files to the selected board over its
   MicroPython serial REPL, then restarts the interpreter to run `main.py`.
   A board that does not run MicroPython, such as one still running an Arduino
-  sketch, first gets the selected board's MicroPython firmware.
-  Select the board and serial port in **Controls**.
+  sketch, first gets the selected board's MicroPython firmware (an ESP32-S3 with
+  octal PSRAM gets the Octal-SPIRAM build). Select the board and serial port in **Controls**.
+- **Upload over Wi-Fi**: upload once by USB with a `boot.py` that joins Wi-Fi and
+  runs `webrepl.start(password="...")`. When Serial Monitor shows its address, the
+  board appears in the port list as **MicroPython board (Wi-Fi WebREPL)**; pick it to
+  upload and watch its output without a cable. MCU Flasher asks for the WebREPL
+  password once.
 - **Settings → MicroPython Firmware** builds or flashes the interpreter itself
   for the selected board. Flashing replaces the board’s firmware. The
   confirmation offers a separate option to erase existing flash data.
@@ -162,7 +167,8 @@ unpacks MicroPython v1.29.0 from `installers/micropython-1.29.0.tar.xz` into
 ESP-IDF v5.5.2 once, then prepares every board’s
 firmware in turn, each under a header naming the board and its firmware ID, above
 that board’s full build log. ESP-IDF builds the ESP32 family; ESP8266 uses
-MicroPython’s official image. Later starts use them offline.
+MicroPython’s official image. Later starts use them offline; Bootstrap builds any
+board whose firmware is missing or older than the source, so an upload never waits for it.
 The SDK, downloads and SDK Python environment live in the application’s hidden
 `src/micropython` on Windows or `src/.micropython` on Linux and macOS. On Windows,
 setup can shorten tool paths with a link, holding no files, at the root of the same
@@ -217,8 +223,9 @@ clickable links.
 parallelism and serial options. To auto-save, enable **Auto-Save** and type a
 delay from 500 to 10,000 ms. **Cloud Auto-Save** pushes an open cloud sketch's saved
 changes in the background while the app is idle, at most once per the seconds typed
-beside it (15 by default). **Offline Mode** prepares every default board's
-tools in advance and then uses local packages only.
+beside it (15 by default). **Offline Mode**, for coding without internet, prepares
+every default board's tools and MicroPython's firmware and sketch tools in advance,
+then uses local packages only.
 
 **MCU Flasher Lite** is a lightweight workbench for Ubuntu and Windows. Open
 `LITE-MODE/UBUNTU` or `LITE-MODE/WINDOWS.exe`. Use **Open sketch** to choose a

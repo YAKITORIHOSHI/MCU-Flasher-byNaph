@@ -90,6 +90,7 @@ class WorkspaceTools(PaneTabs):
         self._editor = editor
         self._project = self._project_path()
         self._wifi_board = False  # A Wi-Fi (OTA) port is selected: View opens without sketch HTML.
+        self._printed_device = ""  # Serial Monitor printed a board's LAN address: View can open it too.
         self._pending_tab = None
         self._tool_notice = None
         self._closed = False
@@ -130,6 +131,7 @@ class WorkspaceTools(PaneTabs):
         root = self._project_path()
         if root != self._project and not payload.get("preserve_buffers"):
             self._pending_tab = None
+            self._printed_device = ""
             self._reload_preview = False
             self.viewer.reset_for_project()
             self.wiring.set_source(root, ())
@@ -145,6 +147,14 @@ class WorkspaceTools(PaneTabs):
         self._wifi_board = is_network_port(port)
         if self._wifi_board:
             self.viewer.suggest_device(port)
+        self._update_tab_availability()
+
+    def device_seen(self, url):
+        """An address printed in Serial Monitor enables HTML Preview, with View's address filled in."""
+        if self._project is None or url == self._printed_device:
+            return
+        self._printed_device = url
+        self.viewer.offer_device(url)
         self._update_tab_availability()
 
     def refresh_board(self, *_):
@@ -227,7 +237,8 @@ class WorkspaceTools(PaneTabs):
         wiring_available = self.wiring.can_open and (not checking_wiring or showing_wiring)
         viewing_device = self._viewing_device()
         available = {
-            self._html_index: self._project is not None and (self.viewer.has_preview or self._wifi_board),
+            self._html_index: self._project is not None and (self.viewer.has_preview or self._wifi_board
+                                                             or bool(self._printed_device)),
             self._wiring_index: wiring_available,
         }
         if not available.get(self.currentIndex(), True) and not viewing_device:
@@ -245,7 +256,8 @@ class WorkspaceTools(PaneTabs):
             else:
                 self._bar.setTabEnabled(self._html_index, html_available)
         html_reason = ("No sketch open" if self._project is None else
-                       "No HTML found in this sketch. Select a Wi-Fi (OTA) port to view its board's page.")
+                       "No HTML found in this sketch. Select a Wi-Fi (OTA) port, or print the board's "
+                       "IP address in Serial Monitor, to view its page.")
         self.setTabToolTip(self._html_index, _TABS[self._html_index][0] if html_available else html_reason)
         wiring_reason = _NO_BOARD
         if board_selected:
@@ -322,6 +334,7 @@ class WorkspaceTools(PaneTabs):
     def show_device(self, address):
         if self._project is None:
             return False
+        self._printed_device = address.url  # The tab stays reachable while its page is open.
         self.viewer.select_device(address)
         self.setCurrentWidget(self.viewer)
         self.reveal_requested.emit()

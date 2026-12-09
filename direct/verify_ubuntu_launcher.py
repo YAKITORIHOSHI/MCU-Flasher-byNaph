@@ -502,6 +502,7 @@ class LauncherChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "open", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "adopt", return_value=None))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
+        self.stack.enter_context(patch("src.modules.bootstrap_micropython.firmware_pending", return_value=[]))
         self.stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
         self.stack.enter_context(patch("direct.ubuntu.preflight.host_preflight"))
         self.stack.enter_context(patch("src.modules.runtime_resources.enforce_minimum_cpu_requirement", return_value=True))
@@ -973,6 +974,7 @@ class UpdateProgressChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "open", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "adopt", return_value=None))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
+        self.stack.enter_context(patch("src.modules.bootstrap_micropython.firmware_pending", return_value=[]))
         self.stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
         self.record = self.root / "zenity-input.txt"
 
@@ -1090,8 +1092,8 @@ class _RecordedWindow:
     def alive(self):
         return self.finished is None
 
-    def ask_micropython(self, description, *, install_requested=False):
-        self.events.append(("micropython_offer", description))
+    def ask_micropython(self, description, *, install_requested=False, firmware=False):
+        self.events.append(("micropython_offer", description, firmware))
         return "install" if install_requested else "later"
 
     def micropython_cancelled(self):
@@ -1130,6 +1132,7 @@ class BootstrapWindowChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(launch, "owned_installation_elsewhere", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "adopt", return_value=None))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
+        self.stack.enter_context(patch("src.modules.bootstrap_micropython.firmware_pending", return_value=[]))
         self.stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
         self.stack.enter_context(patch("direct.ubuntu.preflight.host_preflight"))
         self.stack.enter_context(patch("src.modules.runtime_resources.enforce_minimum_cpu_requirement", return_value=True))
@@ -1216,6 +1219,36 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
             self.assertEqual(launch.main(["--desktop"]), 0)
         choice.assert_not_called()
         self.assertIs(workspace.call_args.kwargs["window"], window)
+
+    def test_installed_esp_idf_builds_missing_board_firmware_before_the_workspace(self):
+        window = _RecordedWindow()
+        from src.modules import bootstrap_micropython, micropython_tools
+
+        boards = [micropython_tools.BOARDS[0], micropython_tools.BOARDS[2]]
+        with patch.object(launch.BootstrapWindow, "adopt", return_value=window), \
+                patch.object(launch, "runtime_problem", return_value=None), \
+                patch.object(launch, "available_application_update", return_value=None), \
+                patch.object(bootstrap_micropython, "offer_pending", return_value=False), \
+                patch.object(bootstrap_micropython, "firmware_pending", return_value=boards), \
+                patch.object(bootstrap_micropython, "complete_offer") as build, \
+                patch("direct.ubuntu.user_install.refresh_registered_lite"), \
+                patch.object(launch, "launch_workspace", return_value=0) as workspace:
+            self.assertEqual(launch.main(["--desktop"]), 0)
+        build.assert_called_once_with("install", view=unittest.mock.ANY, cancelled=window.micropython_cancelled)
+        offer = next(event for event in window.events if event[0] == "micropython_offer")
+        self.assertEqual(offer, ("micropython_offer", bootstrap_micropython.firmware_description(boards), True))
+        self.assertIn("ESP32 / WROOM, ESP32-S3", offer[1])
+        self.assertIs(workspace.call_args.kwargs["window"], window)
+
+    def test_firmware_never_builds_unseen_before_the_workspace(self):
+        from src.modules import bootstrap_micropython, micropython_tools
+
+        with patch.object(launch.BootstrapWindow, "open", return_value=None) as open_window, \
+                patch.object(bootstrap_micropython, "firmware_pending", return_value=micropython_tools.BOARDS[:1]), \
+                patch.object(bootstrap_micropython, "complete_offer") as build:
+            self.assertIsNone(launch.offer_micropython_setup(["--desktop"], {}, None))
+        open_window.assert_called_once()
+        build.assert_not_called()
 
     def test_settings_can_request_esp_idf_in_bootstrap_after_deferring_it(self):
         window = _RecordedWindow()

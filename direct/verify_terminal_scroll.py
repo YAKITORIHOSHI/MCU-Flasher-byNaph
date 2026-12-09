@@ -294,6 +294,70 @@ class TerminalScrollChecks(unittest.TestCase):
             self.assertEqual(json.loads(self.js('JSON.stringify(auditZoom)')), [1, -1, -1, 0])
         self.assertEqual(self.js('auditInput.join("")'), '', 'Zoom keys must not reach the shell')
 
+    def test_ubuntu_dropped_files_arrive_as_their_quoted_paths(self):
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QDragEnterEvent, QDropEvent
+        from main.qt.file_drop import PathDrop
+        self.load_renderer('ubuntu')
+        PathDrop(self.view)
+        target = self.view.focusProxy() or self.view
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile("/tmp/a b/it's.txt"), QUrl.fromLocalFile('/tmp/x.py')])
+        enter = QDragEnterEvent(QPoint(20, 20), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+                                Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(target, enter)
+        self.assertTrue(enter.isAccepted(), 'A local file can be dropped on the terminal')
+        drop = QDropEvent(QPointF(20, 20), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+                          Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(target, drop)
+        self.assertTrue(drop.isAccepted())
+        self.wait_for(lambda: self.js('auditInput.join("")'), 'The dropped paths did not reach the shell')
+        self.assertEqual(self.js('auditInput.join("")'), """'/tmp/a b/it'"'"'s.txt' /tmp/x.py """)
+        self.assertTrue(self.js('document.activeElement === auditTerm.textarea'), 'Typing goes on after the paths')
+        text = QMimeData()
+        text.setText('not a file')
+        refused = QDragEnterEvent(QPoint(20, 20), Qt.DropAction.CopyAction, text, Qt.MouseButton.LeftButton,
+                                  Qt.KeyboardModifier.NoModifier)
+        refused.ignore()
+        QApplication.sendEvent(target, refused)
+        self.assertEqual(self.page.url().toLocalFile(), str(ROOT / 'src/editor/terminal.html'),
+                         'A drop never navigates the terminal page away')
+
+    def test_windows_page_types_dropped_paths_into_its_active_shell(self):
+        from main.core.dropped_paths import dropped_text
+        text = dropped_text([r'C:\Users\Naph\My Sketch\main.py', r'C:\tools\run.bat'], windows=True)
+        self.assertEqual(text, r'"C:\Users\Naph\My Sketch\main.py" C:\tools\run.bat ')
+        self.load_renderer('windows')
+        self.assertTrue(self.js(f'window.mcuDropText({json.dumps(text)}); true'))
+        self.wait_for(lambda: self.js('auditInput.join("")'), 'The dropped paths did not reach the shell')
+        self.assertEqual(self.js('auditInput.join("")'), text)
+
+    def test_pywebview_drop_events_hand_full_paths_to_the_page(self):
+        import types
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from main.core import dropped_paths
+
+        class Hook(list):
+            def __iadd__(self, item):
+                self.append(item)
+                return self
+
+        events = SimpleNamespace(dragenter=Hook(), dragover=Hook(), drop=Hook())
+        module = types.ModuleType('webview.dom')
+        module.DOMEventHandler = lambda callback, *flags, **options: (callback, flags)
+        calls = []
+        window = SimpleNamespace(dom=SimpleNamespace(document=SimpleNamespace(events=events)), evaluate_js=calls.append)
+        with patch.dict(sys.modules, {'webview': types.ModuleType('webview'), 'webview.dom': module}):
+            dropped_paths.accept_dropped_files(window)
+        self.assertTrue(all(flags == (True, True) for hook in (events.dragenter, events.dragover, events.drop)
+                            for _callback, flags in hook), 'WebView2 never opens a dropped file itself')
+        (drop, _flags), = events.drop
+        drop({'dataTransfer': {'files': [{'name': 'a b.txt', 'pywebviewFullPath': r'C:\x\a b.txt'}, {'name': 'gone'}]}})
+        self.assertEqual(calls, [f'window.mcuDropText?.({json.dumps(chr(34) + "C:" + chr(92) + "x" + chr(92) + "a b.txt" + chr(34) + " ")})'])
+        drop({'dataTransfer': {'files': []}})
+        self.assertEqual(len(calls), 1, 'Nothing is typed for a drop without files')
+
     def test_ubuntu_links_clicks_and_clipboard_keys(self):
         self.check_links_and_keys('ubuntu')
 

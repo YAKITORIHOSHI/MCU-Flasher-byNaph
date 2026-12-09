@@ -436,7 +436,7 @@ class WorkspaceChecks(OwnedSketch):
         self.panel.setCurrentWidget(self.assistant)
         self.assertTrue(self.assistant.isVisible())
         self.assertFalse(self.panel.viewer.isVisible())
-        self.assertFalse(self.panel.isTabEnabled(1))
+        self.assertTrue(self.panel.isTabEnabled(1), "The printed board address keeps HTML Preview reachable")
         self.assistant.ensure_started.assert_called_once()
 
     def test_html_preview_requires_markup_from_the_current_sketch(self):
@@ -973,7 +973,7 @@ class WorkspaceChecks(OwnedSketch):
         self.assertEqual(viewer.status.text(), "Connecting to the device…")
         self.assistant.ensure_started.assert_not_called()
         until(lambda: self.panel._applied == self.panel._revision, "The source scan did not settle")
-        self.assertFalse(self.panel.isTabEnabled(1))
+        self.assertTrue(self.panel.isTabEnabled(1), "The tab of an open device page is enabled too")
         self.assertFalse(viewer.preview_button.isEnabled())
         viewer.preview_button.click()
         self.assertTrue(viewer.view_button.isChecked())
@@ -990,6 +990,22 @@ class WorkspaceChecks(OwnedSketch):
             viewer.open_button.click()
             self.assertEqual(opened.call_count, 3)
             self.assertEqual(viewer.status.text(), "Invalid address")
+
+    def test_printed_board_address_enables_html_preview_without_loading_it(self):
+        from main.qt.sketch_tools.browser import BrowserSurface
+        self.main_source.write_text(PINS, encoding="utf-8")
+        self.window._controls_bar.btn_ai.click()
+        until(lambda: self.panel.isVisible() and self.panel._applied == self.panel._revision,
+              "The source scan did not settle")
+        self.assertFalse(self.panel.isTabEnabled(1))
+        output = self.window._serial_panel._output
+        with patch.object(BrowserSurface, "load") as load:
+            output.appendPlainText("Gateway lookup failed, retrying")
+            self.assertFalse(self.panel.isTabEnabled(1))
+            output.appendPlainText("WiFi connected. IP address: 192.168.18.64")
+            self.assertTrue(self.panel.isTabEnabled(1), "A printed board address enables HTML Preview")
+            self.assertEqual(self.panel.viewer.address.text(), "http://192.168.18.64/")
+            load.assert_not_called()  # Nothing on the network is contacted until someone opens it.
 
     def test_preview_is_local_and_live_only_contacts_the_selected_origin(self):
         hits = []

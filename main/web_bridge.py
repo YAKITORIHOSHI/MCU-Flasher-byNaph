@@ -237,7 +237,7 @@ from main.core.constants import (
     SCRIPT_DIR, board_reset_capabilities, default_monitor_baud,
 )
 from main.core.config import (
-    load_gui_config, save_gui_config, load_recent_projects, add_recent_project,
+    load_gui_config, save_gui_config, load_recent_projects, add_recent_project, replace_recent_project,
     load_recent_boards, add_recent_board, get_theme_mode,
     _try_acquire_reset_cache_lock, _release_reset_cache_lock, port_occupied_owner,
     claim_serial_port, port_owner_window, annotate_port_owners, get_occupied_ports, remember_port_board,
@@ -317,7 +317,10 @@ class _SketchRAMCache:
                     size, mtime, content = self._content_cache[resolved]
                     if size == st.st_size and mtime == st.st_mtime_ns:
                         return content
-            content = path.read_text(encoding="utf-8", errors="replace")
+            # Exact line endings, as saves write them and AI Review compares them: a CRLF file read
+            # as LF made every AI edit of it look like a conflict with unsaved editor changes.
+            with open(path, "r", encoding="utf-8", errors="replace", newline="") as stream:
+                content = stream.read()
             with self._lock:
                 self._cache_content(resolved, st.st_size, st.st_mtime_ns, content)
             return content
@@ -401,6 +404,25 @@ class _SketchRAMCache:
 
 
 _sketch_ram_cache = _SketchRAMCache()
+
+
+def _rename_entry(source: Path, target: Path) -> None:
+    """Rename ``source`` to ``target``, which must not exist except as ``source`` in other letter case."""
+    from src.modules.file_access import rename_exclusive
+
+    if target.exists() and source.name.casefold() == target.name.casefold() and source.samefile(target):
+        intermediate = source.with_name(f".mcu-sketch-rename-{uuid4().hex}")
+        rename_exclusive(source, intermediate)
+        try:
+            rename_exclusive(intermediate, target)
+        except OSError:
+            try:
+                rename_exclusive(intermediate, source)
+            except OSError as error:
+                raise OSError(f"{source.name} is still at {intermediate}.") from error
+            raise
+    else:
+        rename_exclusive(source, target)
 
 
 class MCUWebBackendAPI:
@@ -590,6 +612,8 @@ class MCUWebBackendAPI:
         # Wi-Fi (OTA) boards found over mDNS: IP -> port entry, kept briefly after the last answer.
         self._network_ports: dict[str, dict] = {}
         self._network_scan = threading.Event()
+        # LAN addresses a MicroPython sketch printed: the network look asks each for WebREPL.
+        self._webrepl_hosts: set[str] = set()
         self._services_started = False
         self._services_lock = threading.Lock()
         self._catalog_lock = threading.Lock()
@@ -1151,6 +1175,10 @@ class MCUWebBackendAPI:
             except Exception:
                 found = []
             try:
+                found = found + self._webrepl_boards()
+            except Exception:
+                pass
+            try:
                 self._merge_network_ports(found, thorough)
             except Exception:
                 pass  # A malformed reply costs this pass, never the monitor thread.
@@ -1158,6 +1186,49 @@ class MCUWebBackendAPI:
             while (not self._stop_port_monitor.is_set() and not self._network_scan.is_set()
                    and time.monotonic() < deadline):
                 self._network_scan.wait(0.5)
+
+    def _webrepl_boards(self) -> list[dict]:
+        """MicroPython boards serving WebREPL at an address this sketch printed or one used before."""
+        if not self.is_micropython:
+            return []
+        from concurrent.futures import ThreadPoolExecutor
+        from main.core import webrepl
+        from main.core.config import get_webrepl_hosts, remember_webrepl_host
+        hosts = list(dict.fromkeys([*sorted(self._webrepl_hosts), *get_webrepl_hosts()]))[:12]
+        if not hosts:
+            return []
+        with ThreadPoolExecutor(max_workers=min(8, len(hosts))) as pool:
+            answered = [host for host, served in zip(hosts, pool.map(webrepl.answers, hosts)) if served]
+        for host in answered:
+            remember_webrepl_host(host)
+        return [{"device": host, "board": "", "hostname": "", "webrepl": True, "gone": False} for host in answered]
+
+    def _note_board_addresses(self, text: str) -> None:
+        """A LAN address in a MicroPython sketch's output may serve WebREPL: the next network look asks it."""
+        if not self.is_micropython or "." not in text:
+            return
+        from ipaddress import ip_address
+        for found in re.findall(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", text):
+            try:
+                address = ip_address(found)
+            except ValueError:
+                continue
+            if address.is_private and not (address.is_loopback or address.is_unspecified or address.is_link_local) \
+                    and found not in self._webrepl_hosts and len(self._webrepl_hosts) < 16:
+                self._webrepl_hosts.add(found)
+                self._network_scan.set()
+
+    def _open_wifi_monitor(self, host: str):
+        """Serial Monitor's link to a Wi-Fi board: WebREPL for a MicroPython sketch, else its sketch's port 5000."""
+        from main.core.monitor_connection import WifiMonitorLink
+        if not self.is_micropython:
+            return WifiMonitorLink(host, baudrate=self.current_baud)
+        from main.core.webrepl import WebReplError, WebReplLink, app_password, saved_password, sketch_password
+        password = saved_password(host) or sketch_password(self.sketch_dir_path) or app_password()
+        if not password:
+            raise WebReplError("Upload over Wi-Fi once to give MCU Flasher the board's WebREPL password; "
+                               "Serial Monitor then connects with it.")
+        return WebReplLink(host, password, timeout=0.04)
 
     def _merge_network_ports(self, found: list[dict], thorough: bool) -> None:
         """Apply one discovery pass: a board leaves once two looks in a row miss it, unless this
@@ -2744,7 +2815,6 @@ class MCUWebBackendAPI:
         """Apply the selector's confirmed rename to the currently verified main sketch."""
         from main.core import config
         from main.core.config_store import config_lock
-        from src.modules.file_access import rename_exclusive
 
         if self.is_busy or getattr(self, "active_operation", None) is not None:
             raise RuntimeError("Wait for the current action before renaming the sketch folder.")
@@ -2759,20 +2829,77 @@ class MCUWebBackendAPI:
         with config_lock(config.LOCAL_GUI_CONFIG):
             if find_project_window(folder) or find_project_window(destination):
                 raise ValueError("Close the matching sketch window before renaming its folder.")
-            if destination.exists() and folder.name.casefold() == name.casefold() and folder.samefile(destination):
-                intermediate = folder.with_name(f".mcu-sketch-rename-{uuid4().hex}")
-                rename_exclusive(folder, intermediate)
-                try:
-                    rename_exclusive(intermediate, destination)
-                except OSError:
-                    try:
-                        rename_exclusive(intermediate, folder)
-                    except OSError as error:
-                        raise OSError(f"The sketch folder is still at {intermediate}.") from error
-                    raise
-            else:
-                rename_exclusive(folder, destination)
+            _rename_entry(folder, destination)
         return destination
+
+    def rename_sketch_project(self, folder_path: str, name: str) -> dict[str, Any]:
+        """Rename a sketch where it lies: its folder and, for Arduino C++, its main ``.ino`` (the file
+        with ``setup()`` and ``loop()``); a MicroPython sketch keeps ``main.py``. Recent projects follow
+        it. This window's own project reopens under the new name; the caller ended its sessions and saved
+        it first. A sketch open in another window is refused."""
+        from main.core import config
+        from main.core.config_store import config_lock
+
+        if (self.is_busy or getattr(self, "active_operation", None) is not None
+                or getattr(self, "_current_op_phase", None) is not None):
+            return {"success": False, "error": "Wait for the current action to finish before renaming the sketch."}
+        problem = sketch_name_problem(name)
+        if problem:
+            return {"success": False, "error": problem}
+        try:
+            folder = Path(folder_path).resolve(strict=True)
+        except OSError:
+            return {"success": False, "error": f"The sketch folder no longer exists: {folder_path}"}
+        validation = self.validate_existing_project_folder(str(folder))
+        if not validation.get("success") or Path(validation.get("folder", "")) != folder:
+            return {"success": False, "error": validation.get("error") or "Select the sketch folder itself."}
+        current = bool(self.sketch_dir_path) and Path(self.sketch_dir_path).resolve() == folder
+        if current and (getattr(self, "is_ghost_sketch", False) is True or any(self.modified_files.values())):
+            return {"success": False, "error": "Save the sketch before renaming it."}
+        if name == folder.name:
+            return {"success": True, "path": str(folder), "renamed": False}
+        destination = folder.with_name(name)
+        source = Path(validation["source"])
+        main = folder / f"{name}.ino" if validation.get("language") != MICROPYTHON else None
+        try:  # The open file, kept open under the new folder (a file in a subfolder too).
+            relative = str(Path(self.active_file_path).resolve().relative_to(folder)) if current and self.active_file_path else ""
+        except (OSError, ValueError):
+            relative = ""
+        with config_lock(config.LOCAL_GUI_CONFIG):
+            if find_project_window(folder, exclude_self=current) or find_project_window(destination):
+                return {"success": False, "error": "Close the sketch's other MCU Flasher window before renaming it."}
+            taken = [path for path in (destination, main) if path is not None and path.exists()
+                     and not (path.name.casefold() == (folder if path == destination else source).name.casefold())]
+            if taken:
+                return {"success": False, "error": f"{taken[0].name} already exists. Choose another sketch name."}
+            if current and getattr(self, "ai_watcher", None):
+                self.ai_watcher.bind_project(None)  # Windows refuses to rename a watched folder.
+            renamed = []
+            try:
+                if main is not None and source.name != main.name:
+                    _rename_entry(source, main)
+                    renamed.append((main, source))
+                _rename_entry(folder, destination)
+            except OSError as error:
+                for now, before in reversed(renamed):
+                    try:
+                        _rename_entry(now, before)
+                    except OSError:
+                        pass
+                if current and getattr(self, "ai_watcher", None):
+                    self.ai_watcher.bind_project(folder)
+                return {"success": False, "error": f"The sketch could not be renamed: {error}"}
+            replace_recent_project(str(folder), str(destination))
+        if relative == source.name and main is not None:
+            relative = main.name
+        result = {"success": True, "renamed": True, "path": str(destination), "old_path": str(folder),
+                  "language": validation.get("language", ARDUINO)}
+        if current:
+            # The refresh: this window reopens the sketch under its new name.
+            opened = self.open_project(str(destination), active_file=str(destination / relative) if relative else None)
+            if not opened.get("success"):
+                result["warning"] = opened.get("error") or "Reopen the renamed sketch from Recent."
+        return result
 
     def open_project(self, folder_path: str, active_file: Optional[str] = None) -> dict[str, Any]:
         """Open and switch to an existing sketch directory or code file."""
@@ -3832,7 +3959,7 @@ class MCUWebBackendAPI:
         it restarts the board it just wrote, so the boot output is captured.
         A Wi-Fi (OTA) port connects to the sketch's TCP command server instead.
         """
-        from main.core.monitor_connection import COMMAND_PORT, WifiMonitorLink, retire_connection, track_reader
+        from main.core.monitor_connection import COMMAND_PORT, retire_connection, track_reader
         from main.core.serial_stream import SerialTextDecoder
 
         with self._serial_lock:
@@ -3871,7 +3998,7 @@ class MCUWebBackendAPI:
                 "state": "connecting" if _expected_generation is None else "reconnecting",
             })
             try:
-                link = WifiMonitorLink(wifi, baudrate=self.current_baud)
+                link = self._open_wifi_monitor(wifi)
             except OSError as exc:
                 failure = exc
 
@@ -3942,8 +4069,8 @@ class MCUWebBackendAPI:
                     self.emit("serial:log", {
                         "generation": generation,
                         "stream": False,
-                        "text": (f"--- Serial Monitor connected to {port}:{COMMAND_PORT} over Wi-Fi ---" if wifi
-                                 else f"--- Serial Monitor connected to {port} @ {baud} baud ---"),
+                        "text": (f"--- Serial Monitor connected to {port}:{getattr(link, 'webrepl_port', COMMAND_PORT)}"
+                                 f" over Wi-Fi ---" if wifi else f"--- Serial Monitor connected to {port} @ {baud} baud ---"),
                         "tag": "info",
                         "newline": True,
                     })
@@ -4102,7 +4229,9 @@ class MCUWebBackendAPI:
                                 return
                             if raw:
                                 decoder.collapse = getattr(self, "serial_collapse_noise", True)
-                                retain(decoder.feed(raw))
+                                text = decoder.feed(raw)
+                                retain(text)
+                                self._note_board_addresses(text)
                                 notice = warning_for_invalid()
                             else:
                                 retain(decoder.idle())
@@ -4250,10 +4379,13 @@ class MCUWebBackendAPI:
                                      "generation": generation, "stream": False})
             return
         if wifi:
-            note = (f"--- {port}:{COMMAND_PORT}: {getattr(error, 'strerror', None) or error}. Retrying every "
+            target, needs = ((f"{port}:8266", " The sketch needs WebREPL: webrepl.start(password=...) once it is on Wi-Fi.")
+                             if self.is_micropython else
+                             (f"{port}:{COMMAND_PORT}",
+                              f" The sketch needs a command server on that port, such as WiFiServer server({COMMAND_PORT})."))
+            note = (f"--- {target}: {getattr(error, 'strerror', None) or error}. Retrying every "
                     f"{delay:g} s while this port is selected."
-                    + (f" The sketch needs a command server on that port, such as WiFiServer server({COMMAND_PORT})."
-                       if isinstance(error, ConnectionRefusedError) else "") + " ---")
+                    + (needs if isinstance(error, ConnectionRefusedError) else "") + " ---")
             # Each new reason once, not at every attempt; a connection in between shows it again.
             if (port, note) != getattr(self, "_last_serial_connection_key", None):
                 self._last_serial_connection_key = (port, note)
@@ -7638,10 +7770,6 @@ class MCUWebBackendAPI:
     # ──────────────────────────────────────────────────────────
     def upload_sketch(self):
         """Compile and upload firmware to the target microcontroller."""
-        if self.is_micropython and is_network_port(getattr(self, "current_port", "")):
-            self.emit("notification", {"title": "Upload unavailable", "type": "warning",
-                                       "message": "MicroPython uploads use the board's USB port. Select it in Controls."})
-            return
         if self.is_micropython:
             from main.core.micropython_backend import start
             return start(self, "upload")

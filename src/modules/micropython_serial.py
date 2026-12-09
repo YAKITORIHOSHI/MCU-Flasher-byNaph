@@ -1,6 +1,11 @@
-"""Deploy saved source bytes over MicroPython's raw REPL on one selected port."""
+"""Deploy saved source bytes over MicroPython's raw REPL on one selected port: a serial port,
+or a board's address on Wi-Fi, where WebREPL carries the same REPL."""
 from __future__ import annotations
 
+import ast
+from ipaddress import ip_address
+import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -14,10 +19,59 @@ from mpremote.transport_serial import SerialTransport, TransportError
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from main.core.constants import MICROPYTHON_REPL_BAUD
 from main.core.monitor_connection import open_passive_serial
+from main.core.webrepl import AccessDenied, WebReplError, WebReplLink
 
 
 class NoRepl(RuntimeError):
     """The port answers, but not as a MicroPython REPL (the board runs other firmware)."""
+
+
+class WrongBuild(RuntimeError):
+    """The board runs MicroPython's generic ESP32-S3 build for the other PSRAM mode."""
+
+
+# esptool's ESP32-S3 get_psram_cap, read from eFuse BLOCK1 words 4 and 5 (0x60007044 + 4 * word):
+# 1 (8 MB) and 3 (16 MB) are the octal PSRAM packages (R8, R8V, R16V) that need the Octal-SPIRAM build.
+_OCTAL_PSRAM = ("(lambda m: (((m[0x60007054] >> 3) & 3) | (((m[0x60007058] >> 19) & 1) << 2)) in (1, 3))"
+                "(__import__('machine').mem32)")
+
+
+# What the board reports about itself for the Build Console, read once in the raw REPL. Each
+# part is optional: ports differ (ESP8266 has no esp.flash_size before some releases).
+_FACTS = """import gc, os
+gc.collect()
+f = {'version': os.uname().version, 'heap_used': gc.mem_alloc(), 'heap_free': gc.mem_free()}
+try:
+ import machine
+ f['cpu'] = machine.freq()
+ f['id'] = machine.unique_id()
+except Exception:
+ pass
+try:
+ import esp
+ f['flash'] = esp.flash_size()
+except Exception:
+ pass
+try:
+ s = os.statvfs('/')
+ f['fs'] = s[0] * s[2]
+ f['fs_free'] = s[0] * s[3]
+except Exception:
+ pass
+print(repr(f))"""
+_FILESYSTEM = "import os\ns = os.statvfs('/')\nprint(repr({'fs': s[0] * s[2], 'fs_free': s[0] * s[3]}))"
+
+
+def _facts(device, code: str) -> dict:
+    """The board's own report as JSON-ready values; an upload never fails for want of it."""
+    try:
+        value = ast.literal_eval(device.exec(code).decode("utf-8", "replace").strip())
+    except Exception:
+        return {}
+    if not isinstance(value, dict):
+        return {}
+    return {key: item.hex(":") if isinstance(item, (bytes, bytearray)) else list(item) if isinstance(item, tuple)
+            else item for key, item in value.items()}
 
 
 class PassiveTransport(SerialTransport):
@@ -32,6 +86,51 @@ class PassiveTransport(SerialTransport):
 
     def close(self):
         self.serial.close()
+
+
+class WebReplTransport(SerialTransport):
+    """mpremote's protocol over WebREPL, so a board on Wi-Fi takes the same uploads."""
+
+    def __init__(self, host: str, password: str):
+        self.device_name = host
+        self.in_raw_repl = self.mounted = False
+        self.use_raw_paste = True
+        self.is_pty = False
+        self.serial = WebReplLink(host, password)
+
+    def close(self):
+        self.serial.close()
+
+
+def _network(port: str) -> bool:
+    try:
+        ip_address(port)
+        return True
+    except ValueError:
+        return False
+
+
+def _webrepl(host: str) -> WebReplTransport:
+    for attempt in range(3):
+        try:
+            device = WebReplTransport(host, os.environ.get("MCU_WEBREPL_PASSWORD", ""))
+            break
+        except AccessDenied:
+            raise
+        except WebReplError:
+            # A session that just closed (Serial Monitor's) can hold the board's one WebREPL a moment longer.
+            if attempt == 2:
+                raise
+            time.sleep(1.0)
+        except OSError as error:
+            raise WebReplError(f"{host} did not answer WebREPL on port 8266 ({error}). Its sketch joins Wi-Fi and "
+                               "starts webrepl; check that it runs and that this computer is on the same network.") from None
+    try:
+        device.enter_raw_repl(soft_reset=False)
+    except (TransportError, ConnectionError) as error:
+        device.close()
+        raise WebReplError(f"{host} answered WebREPL, but its REPL did not stop the running sketch.") from error
+    return device
 
 
 def _raw_repl(port: str, wait: float) -> PassiveTransport:
@@ -55,23 +154,45 @@ def _raw_repl(port: str, wait: float) -> PassiveTransport:
                 raise NoRepl("The board did not answer as a MicroPython REPL.") from error
 
 
-def upload(port: str, chip: str, files: list[Path], *, wait: float = 0) -> None:
-    device = _raw_repl(port, wait)
+def upload(port: str, chip: str, files: list[Path], *, wait: float = 0, check_build: bool = True) -> None:
+    network = _network(port)
+    device = _webrepl(port) if network else _raw_repl(port, wait)
     staged = []
     try:
         machine = device.eval("(__import__('sys').platform, __import__('os').uname().machine)")
         actual = re.sub(r"[^a-z0-9]", "", machine[1].rsplit(" with ", 1)[-1].casefold())
         if machine[0] != ("esp8266" if chip == "esp8266" else "esp32") or actual != chip:
             raise RuntimeError(f"The selected board uses {chip}, but the MicroPython device reports {machine[1]}.")
+        facts = _facts(device, _FACTS)
+        print("BOARD " + json.dumps(facts))
         print(f"Connected to {machine[1]} on {port}.")
+        # Only MicroPython's generic builds are swapped; a board's own firmware is left alone.
+        if (check_build and not network and chip == "esp32s3"
+                and machine[1].startswith("Generic ESP32S3 module")
+                and device.eval(_OCTAL_PSRAM) != ("Octal-SPIRAM" in machine[1])):
+            raise WrongBuild(f"{machine[1]} does not match this ESP32-S3's PSRAM.")
         token = uuid4().hex
-        for index, file in enumerate(files):
+        contents = [file.read_bytes() for file in files]
+        # Every byte is written, then read back to verify it: the bar counts both passes.
+        work, done = 2 * sum(map(len, contents)) or 1, 0
+        # Fewer raw-REPL round trips than mpremote's 256 bytes; the ESP8266 compiles each chunk in little RAM.
+        chunk = 512 if chip == "esp8266" else 4096
+
+        def progress(label, name, count, size, base):
+            print("PROGRESS " + json.dumps({"label": label, "file": name, "done": count, "size": size,
+                                            "percent": round(100 * (base + count) / work, 1)}))
+
+        for index, (file, content) in enumerate(zip(files, contents)):
             staging = f"/.mcu-upload-{token}-{index}.tmp"
             staged.append((staging, "/" + file.name))
-            content = file.read_bytes()
-            device.fs_writefile(staging, content)
-            if device.fs_readfile(staging) != content:
+            progress("Writing", file.name, 0, len(content), done)
+            device.fs_writefile(staging, content, chunk_size=chunk, progress_callback=lambda count, size, base=done,
+                                name=file.name: progress("Writing", name, count, len(content), base))
+            done += len(content)
+            if device.fs_readfile(staging, chunk_size=chunk, progress_callback=lambda count, size, base=done,
+                                  name=file.name: progress("Verifying", name, count, len(content), base)) != content:
                 raise RuntimeError(f"The device did not receive all bytes of {file.name}.")
+            done += len(content)
         # Dependencies are published before boot.py and main.py. Neither
         # entry point is replaced by a partially transferred file.
         while staged:
@@ -79,20 +200,27 @@ def upload(port: str, chip: str, files: list[Path], *, wait: float = 0) -> None:
             device.exec(f"import os\nos.rename({staging!r}, {destination!r})")
             staged.pop(0)
             print(f"Uploaded {destination.lstrip('/')}")
+        # The filesystem after this upload, and the heap the stopped sketch held, after a collection.
+        memory = {key: facts[key] for key in ("heap_used", "heap_free") if key in facts}
+        print("MEMORY " + json.dumps(dict(memory, **_facts(device, _FILESYSTEM))))
         device.exit_raw_repl()
         prompt = device.read_until(1, b">>> ", timeout=2, timeout_overall=3)
         if not prompt.endswith(b">>> "):
             raise RuntimeError("Files were uploaded. Press the board’s Reset button to run main.py.")
         # Ctrl-D in friendly REPL starts main.py. In raw REPL it skips main.py.
         device.serial.write(b"\x04")
-        banner = device.read_until(1, b"soft reboot\r\n", timeout=3, timeout_overall=4)
-        if not banner.endswith(b"soft reboot\r\n"):
+        try:
+            banner = device.read_until(1, b"soft reboot\r\n", timeout=3, timeout_overall=4)
+        except ConnectionError:
+            banner = b""
+        # A soft reboot also ends the board's WebREPL session: its close confirms the restart.
+        if not (banner.endswith(b"soft reboot\r\n") or (network and device.serial.ended)):
             raise RuntimeError("Files were uploaded. The board’s restart could not be confirmed.")
         for line in banner.decode("utf-8", "replace").splitlines():
             if line.strip():
                 print("SERIAL " + line)
         # Keep early boot output while the workspace is waiting for the port.
-        deadline = time.monotonic() + 0.15
+        deadline = time.monotonic() + (0 if network else 0.15)
         output = bytearray()
         while time.monotonic() < deadline and len(output) < 8192:
             waiting = device.serial.in_waiting
@@ -123,7 +251,15 @@ if __name__ == "__main__":
     after_flash = arguments[:1] == ["--after-flash"]
     port, chip, *names = arguments[1:] if after_flash else arguments
     try:
-        upload(port, chip, [Path(name) for name in names], wait=30 if after_flash else 0)
+        # Right after flashing, the build was chosen from the chip's eFuses: it is not checked twice.
+        upload(port, chip, [Path(name) for name in names], wait=30 if after_flash else 0,
+               check_build=not after_flash)
+    except AccessDenied as error:
+        print(f"MicroPython upload failed. {error}", file=sys.stderr)
+        raise SystemExit(4)  # 4 asks the workspace for the WebREPL password again.
+    except WrongBuild as error:
+        print(f"MicroPython upload paused. {error}", file=sys.stderr)
+        raise SystemExit(5)  # 5 asks the workspace to write the build for the chip's PSRAM, then upload.
     except Exception as error:
         print(f"MicroPython upload failed. {error}", file=sys.stderr)
         # 3 asks the workspace to write MicroPython firmware and upload again.

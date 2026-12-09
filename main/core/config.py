@@ -530,6 +530,27 @@ def remember_port_board(port_device: str, board_name: str):
         pass
 
 
+def get_webrepl_hosts() -> list[str]:
+    """Addresses of MicroPython boards that served WebREPL here, newest first."""
+    try:
+        return [str(host) for host in _load_raw_config().get("shared", {}).get("webrepl_hosts", [])][:8]
+    except Exception:
+        return []
+
+
+def remember_webrepl_host(host: str) -> None:
+    """Keep a WebREPL board's address, so the port list asks it again after a restart."""
+    try:
+        data = _load_raw_config()
+        shared = data.setdefault("shared", {})
+        hosts = shared.get("webrepl_hosts", [])
+        if host and host not in hosts:
+            shared["webrepl_hosts"] = [host, *hosts][:8]
+            _save_raw_config(data)
+    except Exception:
+        pass
+
+
 def get_clear_serial_on_upload() -> bool:
     """Return whether Auto-clear Serial Monitor on Upload is enabled (defaults to True)."""
     try:
@@ -844,6 +865,16 @@ def add_recent_project(path: str):
     recent = recent[:10]
     data["shared"]["recent_projects"] = recent
     _save_raw_config(data)
+
+
+@_config_transaction
+def replace_recent_project(old: str, new: str) -> None:
+    """A renamed sketch keeps its place in the recent list under its new path."""
+    data = _load_raw_config()
+    recent = data.setdefault("shared", {}).get("recent_projects", [])
+    if isinstance(recent, list) and old in recent:
+        data["shared"]["recent_projects"] = [new if path == old else path for path in recent if path != new]
+        _save_raw_config(data)
 
 
 def load_recent_boards() -> list[str]:
@@ -1345,6 +1376,7 @@ __all__ = [
     "load_gui_config",
     "load_recent_boards",
     "load_recent_projects",
+    "replace_recent_project",
     "port_occupied_owner",
     "port_owner_window",
     "annotate_port_owners",

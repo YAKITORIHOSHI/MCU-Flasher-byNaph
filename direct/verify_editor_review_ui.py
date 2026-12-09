@@ -231,7 +231,6 @@ BANNER_GEOMETRY = r"""
     editor:rect(document.getElementById('editor-container')),controls,
     content:Array.from(banner.children).filter(visible).map(element => ({id:element.id,rect:rect(element)})),
     title:banner.title,description:banner.getAttribute('aria-description'),
-    navLabel:getComputedStyle(document.querySelector('.review-nav-label')).display,
     badges:['ai-diff-add-count','ai-diff-modify-count','ai-diff-remove-count'].map(id => {
       const badge = document.getElementById(id);
       return {text:badge.textContent, title:badge.title, color:getComputedStyle(badge).backgroundColor};
@@ -757,7 +756,6 @@ class EditorReviewChecks(unittest.TestCase):
                         self.assertEqual(geometry['description'], geometry['title'])
                         self.assertIn('Assistant source', geometry['title'])
                         if geometry['viewport']['width'] <= 900 or geometry['viewport']['height'] <= 420:
-                            self.assertEqual(geometry['navLabel'], 'none', geometry)
                             self.assertLessEqual(bar['height'], 38, geometry)
                         self.assertGreaterEqual(bar['width'], min(editor['width'] - 20, 680) - .5, geometry)
                         if mode == 'review':
@@ -790,6 +788,34 @@ class EditorReviewChecks(unittest.TestCase):
             self.assertEqual(unchanged, baseline)
             self.assertEqual(self.snapshot()['calls'], [])
         self.page.setZoomFactor(1)
+
+    def test_arrows_step_through_each_change_and_count_it(self):
+        self.async_js(r"""
+          const f = window.__reviewFixture, model = f.models.get(window.projectPathKey(f.mainPath));
+          f.reviews = [{path:f.mainPath,fileName:'Sketch.ino',revision:'steps',
+            promptSource:'assistant',promptSourceVersion:1,promptSources:['assistant'],prompt:'Fixture Assistant prompt',
+            beforeExists:true,afterExists:true,content:model.getValue(),beforeContent:'// original',
+            pendingCount:1,reviewIndex:1,diff:{added:2,modified:1,removed:0,firstLine:10,changes:[
+              {type:'added',startLine:10,endLine:10},
+              {type:'modified',startLine:11,endLine:11,beforeStartLine:10,beforeEndLine:10},
+              {type:'added',startLine:40,endLine:40}]}}];
+          await window.reloadActiveFileWithDiff(f.mainPath);
+          return true;
+        """)
+        state = r"""(() => ({line:editorInstance.getPosition().lineNumber,
+          label:document.getElementById('ai-review-position').getAttribute('aria-label'),
+          text:document.querySelector('#ai-review-position .review-position-long').textContent,
+          arrows:['ai-review-previous','ai-review-next'].every(id => getComputedStyle(document.getElementById(id)).display !== 'none')}))()"""
+        until(lambda: self.js(state)['line'] == 10)
+        # One pending file still gets the stepper: lines 10-11 are one change, line 40 the other.
+        self.assertEqual(self.js(state), {'line': 10, 'label': 'Change 1 of 2', 'text': '1/2', 'arrows': True})
+        for button, line, number in (('next', 40, 2), ('next', 10, 1), ('previous', 40, 2), ('previous', 10, 1)):
+            self.js(f"document.getElementById('ai-review-{button}').click();true")
+            until(lambda: self.js(state)['line'] == line)
+            self.assertEqual(self.js(state)['text'], f'{number}/2')
+        self.js("editorInstance.setPosition({lineNumber:60,column:1});true")
+        self.assertEqual(self.js(state)['text'], '2/2')  # The counter follows the cursor.
+        self.assertEqual(self.snapshot()['calls'], [])
 
     def test_compact_controls_keep_navigation_decisions_and_history_actions(self):
         self.review('compact-main')
@@ -892,7 +918,7 @@ class EditorReviewChecks(unittest.TestCase):
                     self.assertIn(title, geometry['title'])
                     self.assertLessEqual(geometry['banner']['height'],42)
                     self.assertEqual({control['id'] for control in geometry['controls']},
-                        {'ai-review-accept','ai-review-reject','ai-history-close'})
+                        {'ai-review-previous','ai-review-next','ai-review-accept','ai-review-reject','ai-history-close'})
                     for control in geometry['controls']:
                         self.assertEqual(control['hit'],control['id'])
                         self.assertLessEqual(control['rect']['right'],geometry['banner']['right'])

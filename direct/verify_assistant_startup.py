@@ -1070,6 +1070,22 @@ class WindowsPanelChecks(unittest.TestCase):
             self.assertIn(glass_tokens(mode)["reading"], self.panel._loader_card.styleSheet())
             self.assertIn(glass_inks(mode)["normal"], self.panel._status_badge.styleSheet())
 
+    def test_opencode_restarts_when_the_theme_switches_between_light_and_dark(self):
+        panel = self.panel
+        panel.apply_theme("light")
+        panel._is_active = True
+        with patch.object(panel, "reset_for_project") as restart, patch.object(panel, "isHidden", return_value=True):
+            panel.apply_theme("default")
+            restart.assert_not_called()  # Hidden: the next show restarts it.
+        with patch.object(panel, "reset_for_project") as restart, patch.object(panel, "isHidden", return_value=False):
+            panel.apply_theme("solarized_dark")  # Still dark: no second restart is needed for it.
+            restart.assert_called_once()
+            panel.apply_theme("default")
+            restart.assert_called_once()
+            panel._agent = self.module.agent_spec("claude")
+            panel.apply_theme("light")
+            restart.assert_called_once()  # Only OpenCode follows the terminal's colors at its start.
+
     def test_opening_offers_the_list_and_a_choice_names_the_assistant_it_starts(self):
         panel = self.panel
         panel._ready_poll_timer.stop()
@@ -1445,6 +1461,21 @@ while True:
             wait_for(lambda: panel._state == "error", "A failed Codex retry never reported its error")
             self.assertEqual((self.project / "codex-launches").read_text().splitlines(), ["normal", "no-daemon"])
             self.assertFalse(panel._session._restart_timer.isActive())
+
+
+    def test_opencode_restarts_when_the_theme_switches_between_light_and_dark(self):
+        with patch("main.core.config.get_monitor_font_size", return_value=13):
+            panel = self.ai.PosixAIPanel(SimpleNamespace(sketch_dir_path=str(self.project)))
+        self.addCleanup(panel.deleteLater)
+        panel.apply_theme("light")
+        panel._requested = True
+        with patch.object(panel, "_restart_session") as restart:
+            panel.apply_theme("solarized_dark")
+            panel.apply_theme("default")  # Still dark: OpenCode's colors already fit.
+            restart.assert_called_once()
+            panel._agent = self.ai.agent_spec("codex")
+            panel.apply_theme("light")
+            restart.assert_called_once()  # Only OpenCode is restarted for the theme.
 
 
 class DiagnosticFilterChecks(unittest.TestCase):

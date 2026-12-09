@@ -562,15 +562,18 @@ class SettingsDialog(GlassDialog):
         offline_box = QGroupBox("Offline Mode")
         self._offline_box = offline_box
         ov = QVBoxLayout(offline_box)
-        self.cb_offline = QCheckBox("Prepare boards and libraries for offline use", offline_box)
-        self.cb_offline.setToolTip("Controls board and library preparation only. Cloud and Developer Access keep their own internet connection checks.")
+        self.cb_offline = QCheckBox("Prepare everything to work without internet", offline_box)
+        self.cb_offline.setToolTip("Download now what Compile and Upload would fetch on first use, so they work offline. "
+                                   "Cloud, AI assistants and Developer Access still need internet.")
         self.cb_offline.setChecked(self.offline_mode_previous)
         ov.addWidget(self.cb_offline)
         offline_note = QLabel(
-            "Disabled by default. Enabling restarts the app into Bootstrap to prepare the configured "
-            "board and library plan, which can use many gigabytes of disk space. "
-            "Cloud sketches and Developer Access can still connect to the internet. "
-            "Changing preparation mode requires other project windows to be closed.", offline_box)
+            "For coding and testing where there is no internet, such as outdoors. Enabling restarts into "
+            "Bootstrap, which downloads now what Compile and Upload would otherwise fetch on first use: the AVR, "
+            "ESP32 and ESP8266 Arduino toolchains with common libraries, and for MicroPython ESP-IDF, every "
+            "board's firmware and the sketch tools. This needs many gigabytes of disk space. Afterwards the app "
+            "installs nothing by itself, and boards you already used keep working. Cloud sketches, AI assistants "
+            "and Developer Access still need internet. Close other project windows before changing it.", offline_box)
         offline_note.setProperty("role", "dim")
         offline_note.setWordWrap(True)
         ov.addWidget(offline_note)
@@ -993,8 +996,9 @@ class SettingsDialog(GlassDialog):
             if requested_offline:
                 title = "Prepare offline packages and restart?"
                 message = (
-                    "Bootstrap will download and prepare every board/framework and library in the configured "
-                    "offline plan. This can consume many gigabytes of disk space and take substantial time.\n\n"
+                    "Bootstrap will download every Arduino board toolchain and library in the offline plan, and "
+                    "for MicroPython ESP-IDF, every board's firmware and the sketch tools, so Compile and Upload "
+                    "work without internet. This can use many gigabytes of disk space and take a long time.\n\n"
                     "The app will restart into Bootstrap after your sketch files are saved. Continue?")
             else:
                 title = "Disable offline mode and remove extras?"

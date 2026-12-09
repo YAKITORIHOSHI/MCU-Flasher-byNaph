@@ -510,6 +510,12 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             };
         }
 
+        // Files dropped on the window arrive as their paths (pywebview's DOM events give them).
+        window.mcuDropText = text => {
+            const term = terminals[activeShell];
+            if (term) { term.paste(text); term.focus(); }
+        };
+
         // Right-click copies a selection, otherwise pastes, as Windows consoles do.
         root.addEventListener("contextmenu", event => {
             const term = terminals[activeShell];
@@ -1588,7 +1594,7 @@ def run_standalone_project_terminal(target_directory: str, initial_cwd: str, por
 
         _apply_window_icon()
         terminal_theme = _resolve_terminal_theme()
-        webview.create_window(
+        window = webview.create_window(
             title=WINDOW_TITLE,
             url=f"http://127.0.0.1:{port}",
             width=900,
@@ -1598,6 +1604,8 @@ def run_standalone_project_terminal(target_directory: str, initial_cwd: str, por
             focus=False,
             background_color=terminal_theme["bg"],
         )
+        from main.core.dropped_paths import accept_dropped_files
+        window.events.loaded += lambda: accept_dropped_files(window)  # Dropped files are typed in as paths.
         webview.start(gui="edgechromium" if sys.platform == "win32" else None, debug=False)
     finally:
         server.stop()

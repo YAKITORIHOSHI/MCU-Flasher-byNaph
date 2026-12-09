@@ -73,7 +73,8 @@ class ConsoleBootstrapView:
             self._write(f"[{self._progress:3d}%] {status}")
 
     def _on_progress(self, value):
-        self._progress = max(0, min(100, round(value)))
+        if value >= 0:  # A negative value means running with an unknown total: keep the last one.
+            self._progress = max(0, min(100, round(value)))
 
     def _on_stop_spinner(self, text, _ok):
         self._on_status(text)

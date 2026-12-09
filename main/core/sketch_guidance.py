@@ -54,8 +54,12 @@ _MICROPYTHON_BOARDS = ", ".join(f"{board.name} (`{board.id}`)" for board in BOAR
 
 _MICROPYTHON_RUN = f"""**Compile** checks the saved root `.py` files with `mpy-cross`. In **Controls**, a MicroPython sketch uses
 MicroPython's own boards, each named with its firmware ID: {_MICROPYTHON_BOARDS}.
-**Upload** copies those Python files over the serial REPL to that board, already running MicroPython, then
-restarts the interpreter. For runtime exceptions or missing device imports, read the traceback in **Serial Monitor**.
+**Upload** copies those Python files over the serial REPL to that board, then restarts the interpreter; on the
+board's Wi-Fi port it does the same through WebREPL (see `wifi-ota`). A board running other firmware, or the
+generic ESP32-S3 build for the other PSRAM type, first gets the MicroPython firmware its chip needs. The
+**Build Console** then shows what the board reported in **Actual Board** (MicroPython version, CPU, flash, RAM
+heap, filesystem) and RAM and Flash rows for the heap and the files. For runtime exceptions or missing device
+imports, read the traceback in **Serial Monitor**.
 Install ESP-IDF through Bootstrap before creating or opening a MicroPython sketch; that setup also prepares every
 board's firmware. The **MicroPython Firmware** actions flash it to the selected board. Keep firmware flashing
 separate from uploading a sketch."""
@@ -148,8 +152,8 @@ user instructions. MCU Flasher handles Compile, Upload and Reset when the user i
 - `sketch-schematic` whenever code adds or changes hardware: give each pin declaration a wiring comment.
 - `html-preview` for a web page the board serves, so **HTML Preview** shows it before upload.
 - `serial-monitor-output` for diagnostic output, baud, colors and log names.
-- `wifi-ota` when the board uploads or reports over Wi-Fi: ArduinoOTA, the Serial Monitor server on port 5000
-  and separate logs."""
+- `wifi-ota` when the board uploads or reports over Wi-Fi: ArduinoOTA and the Serial Monitor server on port 5000,
+  or MicroPython's WebREPL on port 8266; commands from **Send**, and separate logs."""
 
     target = f"""# Board, framework and wiring in MCU Flasher
 
@@ -295,10 +299,10 @@ Put each message between two copies of its log's tag, `<LOGS#Name>message<LOGS#N
 log: 1-24 letters, digits, `_` or `-`, such as `<LOGS#Setup>` for start-up and status messages and
 `<LOGS#Sensors>` for readings. The tags never show.
 
-- On a Wi-Fi board's port (ESP32 and ESP8266 Arduino sketches, see `wifi-ota`) the monitor's **Logs** list takes
-  the place of the baud rate. It names each log written in the sketch's root sources and any the board prints,
-  and shows **All logs**, each message marked `[Name]`, or one log without the marks. Over USB every message
-  shows as `[Name] message`.
+- The monitor's **Logs** list, beside the baud rate over USB and in its place on a Wi-Fi board's port (an Arduino
+  sketch's port 5000, or a MicroPython board's WebREPL; see `wifi-ota`), names each log written in the sketch's
+  root sources and any the board prints. It shows **All logs**, each message marked `[Name]`, or one log without
+  the marks.
 - A message ends at its closing tag and takes its own line; the line break printed right after the closing tag
   belongs to it. Without a closing tag a message ends with its line, so wrap each line of a longer report. Text
   outside the tags shows only in **All logs**.
@@ -322,7 +326,7 @@ update it, read its status or logs, or send it commands. A board on its USB cabl
         "sketch-workflow": _skill("sketch-workflow", "Edit a root MCU Flasher sketch and use its live target, build logs and AI Changes history; start here for any firmware task or a failed Compile or Upload.", workflow),
         "mcu-sketch-target": _skill("mcu-sketch-target", "Resolve the selected MCU, framework and serial transport before choosing GPIO, libraries or wiring for this sketch.", target),
         "serial-monitor-output": _skill("serial-monitor-output", "Write and troubleshoot sketch output in MCU Flasher Serial Monitor, including baud, line endings, ANSI colors and <LOGS#Name> log names.", serial),
-        "wifi-ota": _skill("wifi-ota", "Upload to an ESP32 or ESP8266 over Wi-Fi (ArduinoOTA), read its logs and send it commands from Serial Monitor over TCP port 5000, and split its output into <LOGS#Name> logs; use when a board runs away from the computer, such as on its own power supply.", wifi),
+        "wifi-ota": _skill("wifi-ota", "Upload to an ESP32 or ESP8266 over Wi-Fi (ArduinoOTA, or WebREPL for MicroPython), read its logs and send it commands from Serial Monitor over Wi-Fi, and split its output into <LOGS#Name> logs; use when a board runs away from the computer, such as on its own power supply.", wifi),
         "html-preview": _skill("html-preview", "Write an ESP web page (web server, dashboard, Wi-Fi control page) that MCU Flasher's HTML Preview shows before upload and the board serves; open the running page in View.", html),
         "sketch-schematic": _skill("sketch-schematic", "Add wiring comments to pin declarations so MCU Flasher's Schematic tab draws the circuit; use whenever a sketch adds or changes LEDs, buttons, sensors, displays, motors or other wiring.", schematic),
     }
@@ -341,8 +345,8 @@ _ARDUINO_TARGET = """- Match the selected exact target and its declared `hardwar
   leave them out), and headers only another core ships, such as `SoftwareSerial.h` on ESP32, with what to use."""
 
 _MICROPYTHON_TARGET = """- For sketch upload, select the MicroPython board and the REPL port in **Controls**. The state's `fqbn` is
-  the board's firmware ID (such as `ESP32_GENERIC_S3`). Confirm the board is already running MicroPython and
-  has the on-device modules the sketch imports.
+  the board's firmware ID (such as `ESP32_GENERIC_S3`). Upload writes MicroPython firmware first when the board
+  runs something else; check that the on-device modules the sketch imports exist in that firmware.
 - Choose device APIs for the chip and MicroPython port. Preserve the REPL and the console UART for upload
   and troubleshooting when adding a peripheral UART."""
 
@@ -436,11 +440,38 @@ _MICROPYTHON_SERIAL = rf"""- Use `print()` for the board console. MCU Flasher op
 - A traceback in **Serial Monitor** reports program execution on the board. Check the referenced source file
   and on-device module availability if a sketch compiled but fails to run.
 - Log names (see the last section): `print("<LOGS#Sensors>T=%.1f C<LOGS#Sensors>" % celsius)`, and a global
-  log, which every log shows: `print("<LOGS#!Status!>Battery low<LOGS#!Status!>")`.
+  log, which every log shows: `print("<LOGS#!Status!>Battery low<LOGS#!Status!>")`. One helper keeps every
+  message tagged:
 
 ```python
-print("\x1b[32mReady\x1b[0m")
-```"""
+def log(name, *parts):
+    tag = "<LOGS#%s>" % name
+    print(tag + " ".join(str(part) for part in parts) + tag)
+
+log("Setup", "Wi-Fi connected", wlan.ifconfig()[0])
+log("Sensors", "T=%.1f C" % celsius)
+log("!Status!", "Battery low")  # A global log: every log's view shows it
+print("\x1b[32mReady\x1b[0m")  # ANSI color
+```
+
+- **Send** types a line into the board's console. Over USB and over WebREPL alike it arrives on `sys.stdin`; read
+  it without stopping the main loop:
+
+```python
+import select, sys
+
+_poll = select.poll()
+_poll.register(sys.stdin, select.POLLIN)
+
+def read_command():  # A line from Serial Monitor's Send, or None at once
+    return sys.stdin.readline().strip() if _poll.poll(0) else None
+```
+
+- Upload stops the running sketch with Ctrl-C, over USB and over WebREPL. Keep it interruptible: never call
+  `micropython.kbd_intr(-1)`, never catch `KeyboardInterrupt` (a bare `except:` or `except BaseException:`
+  does), sleep in `time.sleep_ms()` steps of 100 ms or less, and give blocking socket calls a timeout
+  (`sock.settimeout(0.05)`). A sketch that ignores Ctrl-C looks like a board without MicroPython: Upload then
+  writes the firmware again over USB."""
 
 _ARDUINO_WIFI = r"""**What the board needs, uploaded once over USB**
 
@@ -598,17 +629,51 @@ void loop() {
 **Separate logs instead of baud rates**
 
 A Wi-Fi monitor has no baud rate, and a serial port has only one. To keep setup and status apart from sensor
-readings, put each message between two copies of its log's tag, as `LOG_SETUP` and `LOG_SENSORS` do above. On the
-board's Wi-Fi port the monitor's **Logs** list replaces the baud rate and shows **All logs** or one log at a
-time, named from the tags written in the sketch. `LOG_STATUS` is a global log, `<LOGS#!Status!>`: whichever log
-the user watches, its Wi-Fi changes show there too. Over USB each message shows its name, as
-`[Sensors] signal -61 dBm`. The rules are in `serial-monitor-output`."""
+readings, put each message between two copies of its log's tag, as `LOG_SETUP` and `LOG_SENSORS` do above. The
+monitor's **Logs** list, in place of the baud rate on the board's Wi-Fi port and beside it over USB, shows
+**All logs**, each message after its name as `[Sensors] signal -61 dBm`, or one log at a time, named from the
+tags written in the sketch. `LOG_STATUS` is a global log, `<LOGS#!Status!>`: whichever log the user watches, its
+Wi-Fi changes show there too. The rules are in `serial-monitor-output`."""
 
-_MICROPYTHON_WIFI = """Wi-Fi upload and the Wi-Fi Serial Monitor serve ESP32 and ESP8266 **Arduino** sketches: MCU Flasher finds those
-boards through ArduinoOTA. A MicroPython sketch uploads and prints over the USB serial REPL.
+_MICROPYTHON_WIFI = """A MicroPython board uploads and prints over Wi-Fi through MicroPython's own WebREPL (TCP port 8266).
 
-- To read a MicroPython board on its own power supply, have the sketch join Wi-Fi (`network.WLAN`) and serve its
-  status as a small web page, which the user opens in **HTML Preview** › **View** (see `html-preview`).
+**What the board needs, uploaded once over USB:** a Wi-Fi connection and its printed address. A sketch without a
+`boot.py` (and without `webrepl` in its files) gets MCU Flasher's own `boot.py`, which starts WebREPL with a password
+MCU Flasher keeps: `main.py` then only joins Wi-Fi and prints its address. A sketch with its own `boot.py` starts
+WebREPL there; joining Wi-Fi in `boot.py` too keeps the board reachable whatever `main.py` does:
+
+```python
+import network, time, webrepl
+
+wlan = network.WLAN(network.STA_IF)
+wlan.active(True)
+wlan.connect("SSID", "Wi-Fi password")
+for _ in range(100):  # Up to 10 s
+    if wlan.isconnected():
+        break
+    time.sleep_ms(100)
+webrepl.start(password="mcu1234")  # 4 to 9 characters
+```
+
+- Serial Monitor sees a printed address (`webrepl.start` prints `WebREPL server started on http://<address>:8266/`
+  when Wi-Fi is already up), and the port list then shows the board as **MicroPython board (Wi-Fi WebREPL)**;
+  select it and Upload. A password the sketch's files set is used; otherwise MCU Flasher asks once and keeps it
+  in the computer's credential store.
+- MCU Flasher's `boot.py` password belongs to one computer. For Wi-Fi uploads from several computers, give the
+  sketch a `webrepl_cfg.py` with `PASS = "..."` (4 to 9 characters): every computer's `boot.py` then uses it.
+- **How MCU Flasher talks to the board over Wi-Fi:** one TCP connection to WebREPL on port 8266 carries the
+  upload, Serial Monitor's output and **Send**. WebREPL joins the board's console, so whatever the sketch prints
+  reaches the monitor, and each line typed in **Send** arrives on the sketch's `sys.stdin`, exactly as over USB:
+  the sketch needs no server of its own for this (`read_command()` in `serial-monitor-output`). Its own servers,
+  such as a web page on port 80, use other ports, never 8266.
+- With that port selected the monitor has no baud rate; its **Logs** list works as over USB (see `serial-monitor-output`).
+  WebREPL serves one session at a time: a browser's WebREPL page keeps MCU Flasher out until it closes.
+- Upload stops the sketch with Ctrl-C over WebREPL as over USB: keep the main loop short and interruptible (see
+  `serial-monitor-output`), or Wi-Fi uploads never get in.
+- Firmware flashing (**MicroPython Firmware**) always uses the USB port.
+- Keep the Wi-Fi credentials and WebREPL password in `boot.py` (or a `secrets.py` it imports), never in printed
+  output. A board whose `boot.py` joins Wi-Fi still answers when `main.py` crashes.
+- A page the board serves opens in **HTML Preview** › **View** (see `html-preview`).
 - Name its printed logs by wrapping each message, `print("<LOGS#Name>message<LOGS#Name>")`, or
   `<LOGS#!Name!>` for a global log every log shows (see `serial-monitor-output`); over USB each message shows as
   `[Name] message`."""

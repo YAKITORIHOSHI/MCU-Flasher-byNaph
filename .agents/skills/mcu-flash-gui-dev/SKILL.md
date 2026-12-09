@@ -1936,7 +1936,8 @@ setup, downloader and editor fixtures. Windows Qt ranges and native Ubuntu at
   Missing/malformed data fails explicitly; rejection never cleans or migrates
   user resources. Older-release fixtures test rejection only. Verify with
   `direct/verify_ubuntu_release.py`; native application checks target supported hosts.
-- Windows 10/11 uses the committed `src/_python` (Python's embeddable package) plus Windows `env`; Ubuntu
+- Windows 10/11 uses `src/_python`, the working copy `run.vbs` makes of the committed `src/python-runtime`
+  (Python's embeddable package, never the full installer or winget), plus Windows `env`; Ubuntu
   24.04 and newer use Bash and `.venv-linux`. Preserve Windows resources
   during Ubuntu work and cleanup. Recover missing runtime files from a known
   working copy without replacing shared source, settings or protected caches.
@@ -2435,7 +2436,6 @@ MCU Flasher by Naph/
 │       └── dbs_delete.py            # Notification DB CRUD: delete
 │
 ├── installers/                      # Offline Binaries, Toolchains & USB Drivers (Git LFS)
-│   ├── .handsoff/                   # Portable Python runtime installers (python-*-amd64.exe)
 │   ├── CP210x/                      # Silicon Labs CP210x USB drivers
 │   ├── CH34x/                       # WCH CH340 / CH341 USB serial drivers
 │   ├── arduino-cli.msi              # Arduino CLI installer for PCs without winget
@@ -2609,7 +2609,7 @@ MCU Flasher by Naph/
 - Short-screen pane budgets use the tallest tool's minimum size hint, never the active tool's, so switching tools cannot move the divider. Hidden pages stay at the pane's size through `_size_hidden_tool_pages`, because `QStackedWidget` sizes only the current one and a stale page reports a stale minimum. Keep log views shrinkable while preserving headers and serial send controls. Check every tool tab in the runtime preview. Mock terminal session creation for layout probes; real PTY checks belong in `direct/verify_terminal.py`.
 - Terminal tab scroll buttons keep cached palette glyphs for normal, active and disabled states after Qt tab layouts. Native Qt styles can assign standard icons instead of arrow types; identify their scroll actions by the stable button names in fixtures, retain actual click/offset checks and verify rendered ink after repeated layouts and theme changes. Never replace the buttons, take ownership of the application style, or add idle polling.
 - All four terminal pages create xterm with `allowProposedApi: true` and `scrollbar: {showScrollbar: false}` (no scrollbar, so the fit addon reserves no width), then call `mcuTerminalEngine(term)` from `terminal_links.js`: Unicode 11 widths, glyph rescaling and the WebGL renderer, falling back to the DOM renderer without WebGL2 or on context loss. Keep the viewport-scoped CSS hiding the empty `.xterm-viewport`'s native track, and reading padding on the xterm element so fitting subtracts it once. Windows pages add `windowsPty` (`terminal_frames.xterm_windows_pty()`) and `reflowCursorLine: true`, VS Code's settings for the bundled conpty.dll that pywinpty links. xterm holds synchronized output (DECSET 2026) and answers its DECRQM itself, so hosts pass PTY output straight through. Kitty keyboard, win32-input-mode and `scrollOnEraseInDisplay` stay off: `PromptInputTracker` reads plain key bytes. As in VS Code, a row-count change clears the selection. Preserve scrollback, wheel and keyboard scrolling, output acknowledgement and PTY input; do not hide session-tab navigation or edit the vendored files. `direct/verify_terminal_scroll.py` verifies both actual offline pages with fixture transports, computed styles, real wheel/Shift+PageUp events, retained history, viewport fill at lower/fractional scales and no PTY input; verifiers default to `--disable-gpu` (DOM renderer), so also run it and `verify_embedded_viewports.py` with `QTWEBENGINE_CHROMIUM_FLAGS=--ignore-gpu-blocklist` on a machine with a GPU to cover WebGL.
-- `_heal_private_python_runtime()`: Auto-detects and repairs damaged/missing portable Python.
+- `_heal_private_python_runtime()`: Restores a damaged/missing `src/_python` from `src/python-runtime` and deletes the `src/_python.previous-*` copies `run.vbs` moved aside.
 - `_ensure_platformio_core_prebuilt()`: Downloads pre-built PlatformIO toolchain zip with progress bar, resume, and SHA-256 verification.
 - **Strict Private Python Guard**: `src/modules/private_python_guard.py` ensures the application never executes under desktop/system Python.
 - Progress reporting is streamed inline with download percent, speed (MB/s), and extraction progress.

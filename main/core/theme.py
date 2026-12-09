@@ -213,6 +213,10 @@ def _palette_key(theme_mode: str) -> str:
     return mode_key if mode_key in Theme.PALETTES else DEFAULT_THEME
 
 
+def is_light_theme(theme_mode: str) -> bool:
+    return _palette_key(theme_mode) == "light"
+
+
 def get_palette(theme_mode: str = "default") -> dict[str, str]:
     """Return a copy of the requested palette without importing a UI framework."""
     return dict(Theme.PALETTES[_palette_key(theme_mode)])

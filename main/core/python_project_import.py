@@ -8,7 +8,7 @@ import stat
 
 from main.core.constants import is_application_codebase_dir
 from main.core.ghost_sketch import sketch_name_problem
-from main.core.sketch_project import python_source_tree, read_entry, uses_micropython
+from main.core.sketch_project import python_source_tree, read_entry
 from src.modules.file_access import rename_exclusive
 from src.modules.micropython_tools import ensure_project_venv
 
@@ -58,12 +58,12 @@ def inspect_python_import(path: Path) -> PythonImport:
     if problem:
         raise ValueError(problem)
     content = read_entry(path)
-    micro = False
+    # Any Python file opens as a MicroPython sketch (Open With included); only unreadable code is refused.
     try:
-        micro = uses_micropython(python_source_tree(content, path.name))
-        problem = "" if micro else "MicroPython APIs were not detected in this file."
+        python_source_tree(content, path.name)
+        micro, problem = True, ""
     except ValueError as error:
-        problem = str(error)
+        micro, problem = False, str(error)
     dedicated = path.parent.name == path.stem and not is_shared_folder(path.parent)
     folder = path.parent if dedicated else path.parent / path.stem
     name = "main.py" if micro and path.name.casefold() == "main.py" else path.name

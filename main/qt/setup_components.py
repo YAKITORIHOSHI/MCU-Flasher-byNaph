@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtCore import QAbstractAnimation, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QVBoxLayout, QWidget
 
@@ -183,6 +183,37 @@ class _ContinuousProgressBar(QProgressBar):
         self._border_color = QColor(Theme.BORDER)
         self._fill_color = QColor(Theme.CYAN)
         self.radius, self.border_width = 2, 1  # Lite's paper bar is square with a 2 px outline
+        self._busy = None  # Gliding segment while a running operation's total is unknown.
+
+    def set_busy(self, busy: bool):
+        """An unknown total still shows motion: one short segment glides across the track."""
+        if busy == (self._busy is not None):
+            return
+        if busy:
+            self._busy = QVariantAnimation(self)
+            self._busy.setStartValue(0.0)
+            self._busy.setEndValue(1.0)
+            self._busy.setDuration(1400)
+            self._busy.setLoopCount(-1)
+            self._busy.valueChanged.connect(self.update)
+            self._busy.start()
+            if not self.isVisible():
+                self._busy.pause()
+        else:
+            self._busy.stop()
+            self._busy.deleteLater()
+            self._busy = None
+        self.update()
+
+    def showEvent(self, event):
+        if self._busy is not None and self._busy.state() == QAbstractAnimation.State.Paused:
+            self._busy.resume()
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        if self._busy is not None and self._busy.state() == QAbstractAnimation.State.Running:
+            self._busy.pause()
+        super().hideEvent(event)
 
     def set_colors(self, track: str, border: str, fill: str):
         self._track_color = QColor(track)
@@ -206,7 +237,15 @@ class _ContinuousProgressBar(QProgressBar):
         fraction = max(0.0, min(1.0, (self.value() - self.minimum()) / total)) if total > 0 else 0.0
         edge = self.border_width
         inner = QRectF(self.rect()).adjusted(edge, edge, -edge, -edge)
-        if fraction > 0 and inner.width() > 0 and inner.height() > 0:
+        if self._busy is not None and inner.width() > 0 and inner.height() > 0:
+            segment = inner.width() * 0.28
+            left = inner.left() - segment + (inner.width() + segment) * float(self._busy.currentValue() or 0.0)
+            fill = QRectF(left, inner.top(), segment, inner.height()).intersected(inner)
+            if fill.width() > 0:
+                painter.setBrush(self._fill_color)
+                corner = min(radius, fill.width() / 2, fill.height() / 2)
+                painter.drawRoundedRect(fill, corner, corner)
+        elif fraction > 0 and inner.width() > 0 and inner.height() > 0:
             fill = QRectF(inner)
             if self.orientation() == Qt.Orientation.Horizontal:
                 fill.setWidth(inner.width() * fraction)
@@ -226,12 +265,13 @@ class _ContinuousProgressBar(QProgressBar):
 
 
 class SetupProgressRow(QWidget):
-    """A status row with real determinate progress, or a dash for unknown totals."""
+    """A status row with real determinate progress, or a dash and a gliding bar for unknown totals."""
 
     def __init__(self, parent=None, palette=None):
         super().__init__(parent)
         self._colors = _palette(palette)
         self._tone = "active"
+        self._unknown = False
         self._icon_name = "setup"
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(self)
@@ -267,9 +307,12 @@ class SetupProgressRow(QWidget):
         self._icon_name = icon_name or _TONE_ICONS[self._tone]
         self.status_lbl.setText(text)
         self.status_lbl.setAccessibleName(text)
+        self.progress_bar.set_busy(self._unknown and self._tone == "active")
         self._refresh()
 
     def set_progress(self, value: float | int | None):
+        self._unknown = value is None
+        self.progress_bar.set_busy(self._unknown and self._tone == "active")
         if value is None:
             # Leave operation state in the status text. The dash denotes only
             # an unknown percentage, including a failed or active download.

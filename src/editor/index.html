@@ -1373,7 +1373,6 @@
       }
       #ai-diff-banner #ai-review-previous { margin-right: -2px; }
       #ai-diff-banner #ai-review-next { margin-left: -2px; }
-      #ai-diff-banner .review-nav-label,
       #ai-diff-banner .review-ai-label {
         display: none;
       }
@@ -1543,9 +1542,9 @@
         <span id="ai-review-title" class="review-title" title="AI Review"><span class="review-title-icon" aria-hidden="true"></span><span class="review-title-label">AI Review</span></span>
         <span id="ai-review-source" class="review-source" aria-label="Unknown source" title="Unknown source"><span class="review-source-label">Unknown</span><span class="review-source-short" aria-hidden="true">?</span></span>
         <span id="ai-review-file" class="review-file"></span>
-        <button id="ai-review-previous" class="review-btn" type="button" aria-label="Previous file review" title="Previous file review"><svg class="review-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5"/></svg><span class="review-nav-label">Previous</span></button>
+        <button id="ai-review-previous" class="review-btn" type="button" aria-label="Previous change" title="Previous change"><svg class="review-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5"/></svg></button>
         <span id="ai-review-position" class="review-position"></span>
-        <button id="ai-review-next" class="review-btn" type="button" aria-label="Next file review" title="Next file review"><span class="review-nav-label">Next</span><svg class="review-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button>
+        <button id="ai-review-next" class="review-btn" type="button" aria-label="Next change" title="Next change"><svg class="review-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button>
         <span id="ai-diff-add-count" class="diff-badge-add" title="0 added">0</span>
         <span id="ai-diff-modify-count" class="diff-badge-modify" title="0 changed">0</span>
         <span id="ai-diff-remove-count" class="diff-badge-remove" title="0 removed">0</span>
@@ -2775,6 +2774,7 @@
       let reloadQueue = Promise.resolve();
       let deferredReviewCancellations = [];
       let historyBusy = false;
+      let reviewCursorEditor = null;
 
       function normalizePath(path) {
         return window.projectPathKey(path);
@@ -2998,8 +2998,8 @@
         badge.setAttribute('aria-label', badge.title);
       }
 
-      function setAiBannerPosition(position, text, compactText) {
-        if (!position) return;
+      function setAiBannerPosition(position, text, compactText, label = text) {
+        if (!position || (position.title === label && position.textContent === text + compactText)) return;
         const full = document.createElement('span');
         full.className = 'review-position-long';
         full.textContent = text;
@@ -3008,8 +3008,60 @@
         compact.setAttribute('aria-hidden', 'true');
         compact.textContent = compactText;
         position.replaceChildren(full, compact);
-        position.title = text;
-        position.setAttribute('aria-label', text);
+        position.title = label;
+        position.setAttribute('aria-label', label);
+      }
+
+      // The review's changes in its model, as IDEs count them: the decorations' live
+      // line ranges, adjacent ones joined, so edits made during the review move them.
+      function reviewHunks() {
+        const model = currentReviewModel;
+        if (!model || (model.isDisposed && model.isDisposed())) return [];
+        const hunks = [];
+        const ranges = (decorationsByModel.get(model.uri.toString()) || [])
+          .map(id => model.getDecorationRange(id)).filter(Boolean)
+          .sort((a, b) => a.startLineNumber - b.startLineNumber);
+        for (const range of ranges) {
+          const last = hunks[hunks.length - 1];
+          if (last && range.startLineNumber <= last[1] + 1) last[1] = Math.max(last[1], range.endLineNumber);
+          else hunks.push([range.startLineNumber, range.endLineNumber]);
+        }
+        return hunks;
+      }
+
+      function reviewCursorLine() {
+        const editor = window.editorInstance;
+        return editor && currentReviewModel && editor.getModel() === currentReviewModel
+          ? (editor.getPosition() || {}).lineNumber || 0 : 0;
+      }
+
+      // "‹ 1/2 ›": the change at (or above) the cursor; more pending files add their count.
+      function showReviewPosition(snapshot = currentReview) {
+        const position = document.getElementById('ai-review-position');
+        if (!position || !snapshot) return;
+        const files = Number(snapshot.pendingCount) || 1;
+        const file = Number(snapshot.reviewIndex) || 1;
+        const fileText = `file ${file} of ${files}`;
+        const hunks = reviewHunks();
+        if (hunks.length) {
+          const line = reviewCursorLine();
+          let index = 0;
+          hunks.forEach(([start], at) => { if (start <= line) index = at; });
+          const count = `${index + 1}/${hunks.length}`;
+          setAiBannerPosition(position, files > 1 ? `${count} · ${fileText}` : count, count,
+            `Change ${index + 1} of ${hunks.length}${files > 1 ? ` · ${fileText}` : ''}`);
+        } else {
+          setAiBannerPosition(position, `${file} of ${files}`, `${file}/${files}`, fileText);
+        }
+        for (const id of ['ai-review-previous', 'ai-review-next']) {
+          const button = document.getElementById(id);
+          if (button) button.style.display = hunks.length || files > 1 ? 'inline-flex' : 'none';
+        }
+        const editor = window.editorInstance;
+        if (editor && editor !== reviewCursorEditor && editor.onDidChangeCursorPosition) {
+          reviewCursorEditor = editor;
+          editor.onDidChangeCursorPosition(() => { if (currentReview) showReviewPosition(); });
+        }
       }
 
       // The chip's color says what the number counts; its title and label say it in words.
@@ -3057,15 +3109,7 @@
           file.textContent = snapshot.fileName || String(snapshot.path || '').split(/[\\/]/).pop();
           file.title = snapshot.path || '';
         }
-        if (position) {
-          const index = Number(snapshot.reviewIndex) || 1;
-          const count = Number(snapshot.pendingCount) || 1;
-          setAiBannerPosition(position, `${index} of ${count}`, `${index}/${count}`);
-          for (const id of ['ai-review-previous', 'ai-review-next']) {
-            const button = document.getElementById(id);
-            if (button) button.style.display = count > 1 ? 'inline-flex' : 'none';
-          }
-        }
+        showReviewPosition(snapshot);
         setAiDiffBadge(addBadge, diff.added, 'added');
         setAiDiffBadge(modifyBadge, diff.modified, 'changed');
         setAiDiffBadge(removeBadge, diff.removed, 'removed');
@@ -3607,7 +3651,7 @@
               currentReviewModel = model;
               showReviewBanner(
                 snapshot,
-                'Unsaved editor changes conflict; either decision will ask before discarding them'
+                'Unsaved editor changes conflict; Accept replaces them with the AI edit'
               );
               return;
             }
@@ -3666,11 +3710,13 @@
         const api = bridgeApi();
         if (resolvingReview || !currentReview || shownReview !== currentReview ||
             !api || !api.ai_auto_mode || !await api.ai_auto_mode()) return;
-        if (!resolvingReview && shownReview === currentReview) await resolveCurrentReview(true);
+        if (!resolvingReview && shownReview === currentReview) await resolveCurrentReview(true, true);
       }
       window.applyAiAutoMode = autoAcceptShownReview;
 
-      async function resolveCurrentReview(accept) {
+      // ``auto``: Auto Mode pressed Accept. Its bar stays open on the decision it made, with Undo,
+      // since the user never saw the review it replaced.
+      async function resolveCurrentReview(accept, auto = false) {
         if (resolvingReview || !currentReview) return;
         const api = bridgeApi();
         if (!api || (accept && !api.accept_ai_edit) || (!accept && !api.reject_ai_edit)) return;
@@ -3679,10 +3725,10 @@
         const modelDiverged = !!(
           modelAtClick && modelAtClick.getValue() !== String(reviewAtClick.content || '')
         );
-        if (modelDiverged && !window.confirm(
-          accept
-            ? 'Accept the AI edit and discard the conflicting unsaved editor changes?'
-            : 'Reject the AI edit and discard the conflicting unsaved editor changes?'
+        // Accept gives the AI's file full authority: conflicting unsaved editor text is replaced
+        // without asking. Reject still asks, since it discards both the AI edit and that text.
+        if (!accept && modelDiverged && !window.confirm(
+          'Reject the AI edit and discard the conflicting unsaved editor changes?'
         )) {
           return;
         }
@@ -3823,8 +3869,9 @@
           if (!currentReview) {
             // Nothing is pending any more: hide the bar. Its toggle beside the source
             // tabs reopens history, and the next AI edit shows the bar again by itself.
-            if (decided) window.setAiBannerHidden(true);
-            await refreshAiHistoryBanner();
+            if (decided && !auto) window.setAiBannerHidden(true);
+            const name = reviewAtClick.fileName || String(reviewAtClick.path || '').split(/[\\/]/).pop();
+            await refreshAiHistoryBanner(decided && auto ? `Auto Mode accepted the AI edit to ${name} — Undo is available` : undefined);
           } else {
             await autoAcceptShownReview();
           }
@@ -3978,10 +4025,36 @@
           await window.reloadActiveFileWithDiff(next.path, {navigateReview:true});
         }
       }
+      function revealReviewChange(line) {
+        // A newer navigation drops the delayed second reveal of the file's first change.
+        window.__sourceNavigationRevision = (window.__sourceNavigationRevision || 0) + 1;
+        revealFirstChange(currentReviewModel, line);
+        showReviewPosition();
+      }
+      async function stepReviewChange(direction) {
+        if (resolvingReview || !currentReview) return;
+        const editor = window.editorInstance;
+        if (currentReviewModel && editor && editor.getModel() !== currentReviewModel) {
+          await activateAndResolveModel(currentReview.path, 800);
+        }
+        const hunks = reviewHunks();
+        const line = reviewCursorLine();
+        const target = direction > 0 ? hunks.find(([start]) => start > line)
+          : hunks.slice().reverse().find(([, end]) => end < line);
+        if (target) {
+          revealReviewChange(target[0]);
+        } else if ((Number(currentReview.pendingCount) || 1) > 1) {
+          await browseFileReview(direction);
+          const arrived = reviewHunks();
+          if (direction < 0 && arrived.length) revealReviewChange(arrived[arrived.length - 1][0]);
+        } else if (hunks.length) {
+          revealReviewChange((direction > 0 ? hunks[0] : hunks[hunks.length - 1])[0]);
+        }
+      }
       const previousReviewButton = document.getElementById('ai-review-previous');
       const nextReviewButton = document.getElementById('ai-review-next');
-      if (previousReviewButton) previousReviewButton.addEventListener('click', () => browseFileReview(-1));
-      if (nextReviewButton) nextReviewButton.addEventListener('click', () => browseFileReview(1));
+      if (previousReviewButton) previousReviewButton.addEventListener('click', () => stepReviewChange(-1));
+      if (nextReviewButton) nextReviewButton.addEventListener('click', () => stepReviewChange(1));
       const undoButton = document.getElementById('ai-history-undo');
       const redoButton = document.getElementById('ai-history-redo');
       const closeHistoryButton = document.getElementById('ai-history-close');
@@ -5288,6 +5361,31 @@
         }
         return rules;
       }
+      // Python draws on more hues than Arduino's C++ palette, as VS Code's Light+ and Dark+ do:
+      // control flow, constants, self, builtins, definitions, calls, classes and modules differ.
+      const pythonLight = {
+        keyword:'0000ff', control:'af00db', constant:'0000ff', self:'0000ff', builtin:'267f99', function:'795e26',
+        type:'267f99', caps:'0070c1', namespace:'267f99', decorator:'795e26', magic:'0070c1', identifier:'001080',
+        string:'a31515', number:'098658'
+      };
+      const pythonDark = {
+        keyword:'569cd6', control:'c586c0', constant:'569cd6', self:'569cd6', builtin:'4ec9b0', function:'dcdcaa',
+        type:'4ec9b0', caps:'4fc1ff', namespace:'4ec9b0', decorator:'dcdcaa', magic:'4fc1ff', identifier:'9cdcfe',
+        string:'ce9178', number:'b5cea8'
+      };
+      function pythonRules(palette, comment) {
+        const rule = (token, foreground, fontStyle = '') => ({token: token + '.python', foreground, fontStyle});
+        return [
+          rule('keyword', palette.keyword), rule('keyword.control', palette.control),
+          rule('constant.language', palette.constant), rule('variable.language', palette.self, 'italic'),
+          rule('support.function', palette.builtin), rule('entity.name.function', palette.function),
+          rule('function.call', palette.function), rule('entity.name.class', palette.type), rule('type', palette.type),
+          rule('constant', palette.caps), rule('namespace', palette.namespace), rule('decorator', palette.decorator),
+          rule('magic', palette.magic), rule('identifier', palette.identifier), rule('string', palette.string),
+          rule('string.escape', palette.string), rule('number', palette.number), rule('number.hex', palette.number),
+          rule('comment', comment, 'italic')
+        ];
+      }
       function arduinoBracketColors(palette) {
         // Keep matching-bracket behavior without inherited rainbow inks
         // overriding the Arduino punctuation color.
@@ -5305,7 +5403,7 @@
           monacoObj.editor.defineTheme('mcu-solarized-dark', {
             base: 'vs-dark',
             inherit: true,
-            rules: arduinoRules(arduinoDark, '001b22'),
+            rules: [...arduinoRules(arduinoDark, '001b22'), ...pythonRules(pythonDark, arduinoDark.comment)],
             colors: {
               ...arduinoBracketColors(arduinoDark),
               'editor.background': '#00000000',
@@ -5337,7 +5435,7 @@
           monacoObj.editor.defineTheme('mcu-light', {
             base: 'vs',
             inherit: true,
-            rules: arduinoRules(arduinoLight, 'f1f7fc'),
+            rules: [...arduinoRules(arduinoLight, 'f1f7fc'), ...pythonRules(pythonLight, arduinoLight.comment)],
             colors: {
               ...arduinoBracketColors(arduinoLight),
               'editor.background': '#00000000',
@@ -5369,7 +5467,7 @@
           monacoObj.editor.defineTheme('mcu-default-dark', {
             base: 'vs-dark',
             inherit: true,
-            rules: arduinoRules(arduinoDark, '101b2a'),
+            rules: [...arduinoRules(arduinoDark, '101b2a'), ...pythonRules(pythonDark, arduinoDark.comment)],
             colors: {
               ...arduinoBracketColors(arduinoDark),
               'editor.background': '#00000000',

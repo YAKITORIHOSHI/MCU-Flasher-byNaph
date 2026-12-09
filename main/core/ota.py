@@ -58,11 +58,14 @@ def port_entry(board: dict, seen: float) -> dict:
     """A port-list row for an OTA board: its IP, and the board chosen for it or the chip it announces."""
     from main.core.config import get_remembered_board_for_port
     announced = str(board.get("board") or "")
+    webrepl = bool(board.get("webrepl"))  # A MicroPython board serving WebREPL, not ArduinoOTA.
     name = (get_remembered_board_for_port(board["device"])
-            or CHIP_NAMES.get(re.sub(r"[-_\s]", "", announced.lower()), announced) or "OTA board")
-    details = {key: board.get(key) for key in ("hostname", "instance", "ota_port", "auth", "board")}
-    return {"device": board["device"], "description": f"{name} (Wi-Fi OTA)",
-            "hwid": f"mDNS {board.get('hostname') or board['device']}", "network": True, **details, "seen": seen}
+            or CHIP_NAMES.get(re.sub(r"[-_\s]", "", announced.lower()), announced)
+            or ("MicroPython board" if webrepl else "OTA board"))
+    details = {key: board.get(key) for key in ("hostname", "instance", "ota_port", "auth", "board", "webrepl")}
+    return {"device": board["device"], "description": f"{name} (Wi-Fi {'WebREPL' if webrepl else 'OTA'})",
+            "hwid": f"{'WebREPL' if webrepl else 'mDNS'} {board.get('hostname') or board['device']}",
+            "network": True, **details, "seen": seen}
 
 
 def ordered_network_ports(registry: dict) -> list[dict]:

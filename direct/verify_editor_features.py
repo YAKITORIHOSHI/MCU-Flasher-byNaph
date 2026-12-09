@@ -152,6 +152,48 @@ class EditorFeatures(unittest.TestCase):
                         {token['type'] for token in result['tokens'][1]})
         self.assertEqual(result['value'].splitlines(), ['if True:', '    ()'])
 
+    def test_python_gets_its_own_colors_for_each_kind_of_name(self):
+        source = ('from machine import Pin\nLED_PIN = 2\nclass Blinker:\n    @property\n'
+                  '    def __init__(self, pin):\n        if self.led is None:\n'
+                  '            return print(len("x"), Pin(pin, Pin.OUT), blink(0x1F))\n')
+        result = self.state(r"""
+          const lines = monaco.editor.tokenize(%s, 'python');
+          const text = %s.split('\n');
+          const named = {};
+          lines.forEach((tokens, row) => tokens.forEach((token, index) => {
+            const end = index + 1 < tokens.length ? tokens[index + 1].offset : text[row].length;
+            const word = text[row].slice(token.offset, end).trim();
+            if (word && !(word in named)) named[word] = token.type;
+          }));
+          return named;
+        """ % (json.dumps(source), json.dumps(source)))
+        expected = {'from': 'keyword', 'machine': 'namespace', 'LED_PIN': 'constant', 'class': 'keyword',
+                    'Blinker': 'entity.name.class', '@property': 'decorator', '__init__': 'entity.name.function',
+                    'self': 'variable.language', 'pin': 'identifier', 'if': 'keyword.control', 'is': 'keyword',
+                    'None': 'constant.language', 'return': 'keyword.control', 'print': 'support.function',
+                    'len': 'support.function', 'Pin': 'namespace', 'OUT': 'constant', 'blink': 'function.call',
+                    '0x1F': 'number.hex', '"': 'string.escape', 'x': 'string'}
+        self.assertEqual({word: result.get(word) for word in expected},
+                         {word: kind + '.python' for word, kind in expected.items()})
+        # Each kind gets its own ink in the active theme, not one keyword color for everything.
+        self.js(r"""
+          fixture.inks = null;
+          monaco.editor.colorize(%s, 'python', {}).then(markup => {
+            const box = document.createElement('div');
+            box.className = 'monaco-editor';
+            box.innerHTML = markup;
+            document.body.appendChild(box);
+            const ink = {};
+            box.querySelectorAll('span span').forEach(span => { ink[span.textContent.trim()] = getComputedStyle(span).color; });
+            box.remove();
+            fixture.inks = ink;
+          }); true
+        """ % json.dumps('if import print blink "x"'))
+        embedded.wait_for(lambda: self.js('fixture.inks !== null'), 'Python was not colorized')
+        colors = self.state('return fixture.inks;')
+        inks = [colors[word] for word in ('if', 'import', 'print', 'blink', '"x"')]
+        self.assertEqual(len(set(inks)), len(inks), colors)
+
     def preview(self):
         path = str(Path(self.temporary.name) / 'library/motor.h')
         content = 'void stepRun();\nvoid stepRun(int value);\n'

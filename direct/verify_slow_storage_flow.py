@@ -426,6 +426,13 @@ class StorageFlowChecks(unittest.TestCase):
         self.assertEqual(ram.get_content(self.source), old_content)
         self.assertNotEqual(api._hash_sources(), first)
 
+    def test_cached_source_keeps_its_line_endings(self):
+        # AI Review compares exact text: a CRLF source read as LF looked like unsaved editor changes.
+        self.backend()
+        crlf = self.root / "crlf.py"
+        crlf.write_bytes(b"a = 1\r\nb = 2\r\n")
+        self.assertEqual(self.ns["_sketch_ram_cache"].get_content(crlf), "a = 1\r\nb = 2\r\n")
+
     def test_staging_compares_bytes_and_leaves_identical_file_untouched(self):
         api = self.backend()
         staged = self.root / "staged.cpp"

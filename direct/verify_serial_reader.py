@@ -10,6 +10,7 @@ import ast
 from collections import deque
 from pathlib import Path
 import sys
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -33,7 +34,8 @@ def reader_fixture():
                                  "flush_serial_output", "clear_serial_output",
                                  "_queue_serial_notification", "_stop_serial_notifications",
                                  "set_baud_rate", "_release_port_lines", "_reset_on_live_monitor",
-                                 "_run_reset_waveform", "_serial_reset_family")]
+                                 "_run_reset_waveform", "_serial_reset_family",
+                                 "_note_board_addresses", "_open_wifi_monitor", "is_micropython")]
     fixture = ast.ClassDef(name="ReaderBackend", bases=[], keywords=[], body=methods,
                           decorator_list=[])
     module = ast.fix_missing_locations(ast.Module(body=[fixture], type_ignores=[]))
@@ -42,7 +44,8 @@ def reader_fixture():
             Serial=Mock(), SerialException=OSError,
             EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
         ),
-        "threading": threading, "time": time, "sys": sys,
+        "threading": threading, "time": time, "sys": sys, "re": re,
+        "ARDUINO": "arduino", "MICROPYTHON": "micropython",
         "MAX_BAUD_RATE": 921600,
         "load_gui_config": Mock(return_value={}),
         "save_gui_config": Mock(),

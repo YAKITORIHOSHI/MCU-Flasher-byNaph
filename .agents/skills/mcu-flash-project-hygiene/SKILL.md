@@ -360,8 +360,8 @@ no AI agent downloaded and no dependency prepared.
 1. Stage exactly the commit to publish with `git archive HEAD`, plus the hydrated LFS
    installers when needed, into a new folder under the scratchpad; never test the
    working tree. Confirm it holds no `.ai-agents/`, `.venv-linux/`, `.ubuntu-tools/`,
-   `env/`, packages installed into the committed `src/_python/` (`Lib/site-packages/`,
-   `Scripts/`), `src/.user-data/`, `node_modules/`, `__pycache__/`, `logs/`,
+   `env/`, `src/_python/` (the live runtime; Git tracks only `src/python-runtime/`),
+   `src/.user-data/`, `node_modules/`, `__pycache__/`, `logs/`,
    `temp/` or settings (`src/gui_config.json`).
 2. Run its first launch in an isolated home: HOME and every XDG_* folder inside the
    stage, DISPLAY and WAYLAND_DISPLAY unset, under `systemd-run --user --scope -p
@@ -403,10 +403,11 @@ Fresh preserves settings, accounts and recovery data, while archive selection
 excludes them without deleting their working copies.
 
 Packaged Windows releases require the complete `src/_python/` private Python
-distribution and its installed packages. Git tracks the runtime (Python's
-embeddable package) but not the packages installed into it; preserve both during
-fresh release preparation and do not classify them with disposable `env` /
-`.venv-linux`. Windows must not depend on system/PATH Python.
+distribution and its installed packages. Git tracks Python's embeddable package as
+`src/python-runtime/`, which `run.vbs` copies to `src/_python/` whenever that copy is
+missing, damaged or carries another `mcu-runtime.txt` line (moving its packages over);
+preserve both during fresh release preparation and do not classify them with
+disposable `env` / `.venv-linux`. Windows must not depend on system/PATH Python.
 The ZIP leaves out only debug-only files (`*.pdb`, `*.debug.pak`, `*.debug.bin`,
 about 224 MB), which the release Qt and Python never load (`debug_only_runtime_file`);
 the checkout keeps them.

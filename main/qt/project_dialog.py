@@ -909,6 +909,9 @@ class ProjectDialog(GlassDialog):
         layout.addWidget(self._recent_preview_lbl)
         self._btn_clear_recents = self._action("Clear history", "secondary", self._clear_recents, tab)
         actions.addWidget(self._btn_clear_recents)
+        self._btn_rename_recent = self._action("Rename…", "secondary", self._rename_selected_recent, tab)
+        self._btn_rename_recent.setToolTip("Rename the sketch: its folder and its main .ino (setup and loop) together")
+        actions.addWidget(self._btn_rename_recent)
         actions.addStretch()
         self._btn_open_recent = self._action("Open selected", "primary", self._open_selected_recent, tab)
         actions.addWidget(self._btn_open_recent)
@@ -1317,6 +1320,7 @@ class ProjectDialog(GlassDialog):
             self._btn_open_recent.setEnabled(False)
             self._btn_open_recent.setCursor(Qt.CursorShape.ArrowCursor)
             self._btn_clear_recents.setEnabled(False)
+            self._btn_rename_recent.setEnabled(False)
             self._btn_clear_recents.setCursor(Qt.CursorShape.ArrowCursor)
             return
         try:
@@ -1335,6 +1339,7 @@ class ProjectDialog(GlassDialog):
             self._btn_open_recent.setCursor(Qt.CursorShape.PointingHandCursor if has_recents else Qt.CursorShape.ArrowCursor)
             self._btn_clear_recents.setEnabled(has_recents)
             self._btn_clear_recents.setCursor(Qt.CursorShape.PointingHandCursor if has_recents else Qt.CursorShape.ArrowCursor)
+            self._btn_rename_recent.setEnabled(has_recents)
             if has_recents:
                 self._recent_list.setCurrentRow(0)
                 self._on_recent_clicked(self._recent_list.item(0))
@@ -1411,6 +1416,23 @@ class ProjectDialog(GlassDialog):
             return
         self._open_validated_project(p, self._recent_preview_lbl)
 
+    def _rename_selected_recent(self) -> None:
+        item = self._recent_list.currentItem()
+        path = item.data(Qt.ItemDataRole.UserRole) if item else ""
+        if not path or self._is_busy() or self._backend is None:
+            return
+
+        def renamed(new_path: str) -> None:
+            if new_path:
+                self._load_recents()  # The refresh: the list shows the new name.
+
+        rename = getattr(self.parent(), "rename_sketch_project", None)
+        if callable(rename):
+            rename(path, done=renamed)
+        else:
+            from main.qt.sketch_rename import rename_closed_sketch
+            renamed(rename_closed_sketch(self, self._backend, path))
+
     def _clear_recents(self) -> None:
         if self._backend:
             self._backend.clear_recent_projects()
@@ -1420,6 +1442,7 @@ class ProjectDialog(GlassDialog):
         self._btn_open_recent.setEnabled(False)
         self._btn_open_recent.setCursor(Qt.CursorShape.ArrowCursor)
         self._btn_clear_recents.setEnabled(False)
+        self._btn_rename_recent.setEnabled(False)
         self._btn_clear_recents.setCursor(Qt.CursorShape.ArrowCursor)
 
     def _choose_project_window(self, project_name: str) -> bool | None:

@@ -28,7 +28,6 @@ WINGET_IDS = {
     "arduino_cli": "ArduinoSA.CLI",
     "webview2": "Microsoft.EdgeWebView2Runtime",
     "node": "OpenJS.NodeJS.LTS",
-    "python": "Python.Python.3.14",
 }
 # Installed already, or nothing newer to install: the component check decides.
 WINGET_ALREADY = frozenset((0x8A150061, 0x8A15002B, 0x8A15010D))
@@ -283,20 +282,6 @@ def install_node_for_user(*, folder: Path | None = None, download, fetch=_fetch_
             folder.rmdir()                              # Empty, as checked above.
         os.replace(unpacked, folder)
     return folder / "node.exe"
-
-
-def python_override(target: Path, log: Path | None = None) -> str:
-    """The bundled Python installer's own switches, for winget's --override."""
-    switches = ["/quiet", f'TargetDir="{target}"', "InstallAllUsers=0", "PrependPath=0", "AssociateFiles=0", "Shortcuts=0",
-                "Include_test=0", "Include_doc=0", "Include_launcher=0", "InstallLauncherAllUsers=0"]
-    if log is not None:
-        switches += ["/log", f'"{log}"']
-    return " ".join(switches)
-
-
-def install_private_python(target: Path, *, log: Path | None = None, run=subprocess.run, timeout: float = 600) -> tuple[bool, str]:
-    """Let winget fetch and verify Python, installed only into the private folder."""
-    return winget_install("python", timeout=timeout, run=run, scope="user", override=python_override(target, log))
 
 
 if __name__ == "__main__":

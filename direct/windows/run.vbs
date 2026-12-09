@@ -1,6 +1,6 @@
 ' ---------------------------------------------
 '  MCU Flasher by Naph - Auto-Bootstrap Launcher
-'  Downloads Python if needed, installs deps,
+'  Restores its private Python if needed, installs deps,
 '  and launches the GUI - fully unattended.
 '
 '  Starts with the current user token. Bootstrap requests elevation only for
@@ -118,15 +118,12 @@ End If
 
 
 ' ---------------------------------------------
-'  FIND WINDOWS PRIVATE RUNTIME - src\_python\python.exe ONLY
-'  No fallbacks. No system Python: a missing runtime is restored only into that
-'  folder, from the bundled installer or winget. Linux uses .venv-linux.
+'  WINDOWS PRIVATE RUNTIME - src\_python\python.exe ONLY
+'  src\python-runtime is Python's embeddable package as committed. A copy of it
+'  replaces a missing, damaged or different src\_python (such as the full Python
+'  earlier copies installed) in seconds, keeping its packages. Never a system
+'  Python, an installer or winget. Linux uses .venv-linux.
 ' ---------------------------------------------
-Dim hostPython, systemPython
-hostPython   = ""
-systemPython = ""
-
-' Resolve private Python path (relative to project root)
 Dim portablePython, envPython, envFolder
 portablePython = scriptDir & "src\_python\python.exe"
 envFolder      = scriptDir & "env"
@@ -144,40 +141,20 @@ If fso.FileExists(forceRebuildFile) Then
     On Error GoTo 0
 End If
 
-' 1. Validate private Python runtime exists and is functional; auto-heal if missing or broken
-If (Not fso.FileExists(portablePython)) Or (Not IsPythonExeValid(portablePython)) Then
-    If AutoHealPrivatePython(scriptDir) Then
-        If Not IsPythonExeValid(portablePython) Then
-            MsgBox "MCU Flasher attempted to auto-heal the private Python runtime, but verification failed." & vbCrLf & vbCrLf & _
-                   "Affected file:" & vbCrLf & _
-                   "  " & portablePython & vbCrLf & vbCrLf & _
-                   "Please reinstall the MCU Flasher application to restore the bundled Python runtime.", _
-                   vbCritical, "MCU Flasher by Naph - Runtime Invalid"
-            WScript.Quit 1
-        End If
-    Else
-        If Not fso.FileExists(portablePython) Then
-            MsgBox "MCU Flasher private Python runtime not found and could not be auto-healed." & vbCrLf & vbCrLf & _
-                   "Expected location:" & vbCrLf & _
-                   "  " & portablePython & vbCrLf & vbCrLf & _
-                   "The bundled Python runtime at src\_python\ is required to run MCU Flasher." & vbCrLf & _
-                   "Please ensure the full project folder is intact (not missing src\_python\)." & vbCrLf & vbCrLf & _
-                   "Do NOT install a system Python - this application uses its own isolated runtime.", _
-                   vbCritical, "MCU Flasher by Naph - Runtime Missing"
-            WScript.Quit 1
-        Else
-            MsgBox "MCU Flasher private Python runtime appears corrupt or incompatible." & vbCrLf & vbCrLf & _
-                   "Affected file:" & vbCrLf & _
-                   "  " & portablePython & vbCrLf & vbCrLf & _
-                   "Please reinstall the MCU Flasher application to restore the bundled Python runtime.", _
-                   vbCritical, "MCU Flasher by Naph - Runtime Invalid"
-            WScript.Quit 1
-        End If
-    End If
+' 1. Keep src\_python a working copy of src\python-runtime
+Dim runtimeReady
+runtimeReady = IsPythonExeValid(portablePython)
+If RuntimeNeedsRefresh(scriptDir) Or Not runtimeReady Then
+    If RefreshPrivatePython(scriptDir) Then runtimeReady = True
 End If
-
-hostPython   = portablePython
-systemPython = portablePython
+If Not runtimeReady Then
+    MsgBox "MCU Flasher's Python runtime is missing or damaged, and it could not be restored from" & vbCrLf & _
+           "  " & scriptDir & "src\python-runtime" & vbCrLf & vbCrLf & _
+           "Download MCU Flasher again, or restore that folder, then start it again." & vbCrLf & _
+           "Do NOT install a system Python - this application uses its own isolated runtime.", _
+           vbCritical, "MCU Flasher by Naph - Runtime Missing"
+    WScript.Quit 1
+End If
 
 ' -- Check and in-place repair existing virtual environment (`env`) --
 If fso.FolderExists(envFolder) And fso.FileExists(envPython) Then
@@ -392,12 +369,6 @@ Function IsPythonExeValid(exePath)
 End Function
 
 
-' -- Resolve command string to absolute executable path (never queries system Python) --
-Function ResolvePythonExePath(pyCmd)
-    ResolvePythonExePath = pyCmd
-End Function
-
-
 ' -- Repair virtual environment pyvenv.cfg and activate.bat in-place --
 Sub RepairVenvInPlace(venvDir, basePyExe)
     On Error Resume Next
@@ -473,171 +444,83 @@ End Sub
 
 
 
-' -- Dynamically resolve the highest Python 3 version ID from winget --
-Function GetLatestPythonId()
-    ' Default fallback
-    GetLatestPythonId = "Python.Python.3.14"
-
-    Dim tempFile
-    tempFile = shell.ExpandEnvironmentStrings("%TEMP%\winget_py_search.txt")
-
+' -- First line of a small text file, or "" --
+Function ReadFirstLine(filePath)
+    ReadFirstLine = ""
+    If Not fso.FileExists(filePath) Then Exit Function
+    Dim stream
     On Error Resume Next
-    shell.Run "cmd.exe /c winget search Python.Python > """ & tempFile & """", 0, True
-    If Err.Number = 0 And fso.FileExists(tempFile) Then
-        Dim ts, line, parts, part, verStr, verVal, highestVer, highestId
-        highestVer = 0
-        highestId = ""
-        Set ts = fso.OpenTextFile(tempFile, 1)
-        Do Until ts.AtEndOfStream
-            line = Trim(ts.ReadLine)
-            If InStr(line, "Python.Python.3.") > 0 Then
-                parts = Split(line, " ")
-                For Each part In parts
-                    part = Trim(part)
-                    If InStr(part, "Python.Python.3.") = 1 Then
-                        verStr = Mid(part, 17)
-                        If IsNumeric(verStr) Then
-                            verVal = CInt(verStr)
-                            If verVal >= 8 And verVal > highestVer Then
-                                highestVer = verVal
-                                highestId = part
-                            End If
-                        End If
-                    End If
-                Next
-            End If
-        Loop
-        ts.Close
-        fso.DeleteFile tempFile
+    Set stream = fso.OpenTextFile(filePath, 1)
+    If Err.Number = 0 Then
+        If Not stream.AtEndOfStream Then ReadFirstLine = stream.ReadLine
+        stream.Close
+    End If
+    Err.Clear
+    On Error GoTo 0
+End Function
 
-        If highestId <> "" Then
-            GetLatestPythonId = highestId
+' -- src\_python carries the marker line of the src\python-runtime it was copied from --
+Function RuntimeNeedsRefresh(rootDir)
+    Dim wanted
+    wanted = ReadFirstLine(rootDir & "src\python-runtime\mcu-runtime.txt")
+    RuntimeNeedsRefresh = (wanted <> "" And ReadFirstLine(rootDir & "src\_python\mcu-runtime.txt") <> wanted)
+End Function
+
+' -- The runtime's versioned DLL (python314.dll): packages built for it keep working --
+Function RuntimeLibrary(folderPath)
+    RuntimeLibrary = ""
+    Dim item
+    For Each item In fso.GetFolder(folderPath).Files
+        If LCase(Left(item.Name, 7)) = "python3" And LCase(fso.GetExtensionName(item.Name)) = "dll" _
+           And LCase(item.Name) <> "python3.dll" Then RuntimeLibrary = item.Name
+    Next
+End Function
+
+' -- Copy src\python-runtime to src\_python. The previous copy moves aside first and its
+'    packages follow once the new one runs; Bootstrap deletes src\_python.previous-* later. --
+Function RefreshPrivatePython(rootDir)
+    RefreshPrivatePython = False
+    Dim source, target, previous, stamp, kept
+    source = rootDir & "src\python-runtime"
+    target = rootDir & "src\_python"
+    If Not fso.FileExists(source & "\python.exe") Then Exit Function
+    stamp = Year(Now) & Right("0" & Month(Now), 2) & Right("0" & Day(Now), 2) & "-" & _
+            Right("0" & Hour(Now), 2) & Right("0" & Minute(Now), 2) & Right("0" & Second(Now), 2)
+    previous = ""
+    On Error Resume Next
+    If fso.FolderExists(target) Then
+        previous = target & ".previous-" & stamp
+        fso.MoveFolder target, previous
+        If Err.Number <> 0 Then
+            ' Another MCU Flasher window still runs from it: the next start replaces it.
+            Err.Clear
+            On Error GoTo 0
+            Exit Function
         End If
     End If
-    On Error GoTo 0
-End Function
-
-
-' -- Search registry database for registered Python 3 installations --
-Function FindPythonFromRegistry()
-    FindPythonFromRegistry = ""
-    Dim regVersion, regPath, checkKey
-    For regVersion = 25 To 8 Step -1
-        checkKey = "HKCU\SOFTWARE\Python\PythonCore\3." & regVersion & "\InstallPath\ExecutablePath"
-        On Error Resume Next
-        regPath = shell.RegRead(checkKey)
-        On Error GoTo 0
-        If regPath <> "" Then
-            If fso.FileExists(regPath) Then
-                If IsPythonExeValid(regPath) Then
-                    FindPythonFromRegistry = regPath
-                    Exit Function
-                End If
-            End If
-        End If
-
-        checkKey = "HKLM\SOFTWARE\Python\PythonCore\3." & regVersion & "\InstallPath\ExecutablePath"
-        On Error Resume Next
-        regPath = shell.RegRead(checkKey)
-        On Error GoTo 0
-        If regPath <> "" Then
-            If fso.FileExists(regPath) Then
-                If IsPythonExeValid(regPath) Then
-                    FindPythonFromRegistry = regPath
-                    Exit Function
-                End If
-            End If
-        End If
-    Next
-End Function
-
-
-' Keep incompatible app environments recoverable; never modify a user's
-' system Python registration or uninstall records.
-' Move an unusable environment out of the active path instead of deleting it.
-' This keeps the previous environment recoverable until the new setup works.
-Sub QuarantineFolder(folderPath)
-    If Not fso.FolderExists(folderPath) Then Exit Sub
-    Dim stamp, backupPath, attempt
-    stamp = Year(Now) & Right("0" & Month(Now), 2) & Right("0" & Day(Now), 2) & _
-            "-" & Right("0" & Hour(Now), 2) & Right("0" & Minute(Now), 2) & Right("0" & Second(Now), 2)
-    backupPath = folderPath & ".incompatible-" & stamp
-    On Error Resume Next
-    For attempt = 1 To 5
-        fso.MoveFolder folderPath, backupPath
-        If Err.Number = 0 Then Exit For
+    fso.CopyFolder source, target
+    If Err.Number <> 0 Or Not IsPythonExeValid(target & "\python.exe") Then
         Err.Clear
-        WScript.Sleep 200
-    Next
-    On Error GoTo 0
-End Sub
-
-
-' -- Auto-heal private Python runtime from the bundled installer, or winget without one --
-Function AutoHealPrivatePython(rootDir)
-    AutoHealPrivatePython = False
-    Dim handsoffCandidates, hDir, candidate, installerExe, f, subF, targetDir, logDir, logFile, runCmd, exitCode
-    handsoffCandidates = Array( _
-        rootDir & "installers\.handsoff", _
-        fso.GetParentFolderName(rootDir) & "\installers\.handsoff" _
-    )
-
-    installerExe = ""
-    For Each hDir In handsoffCandidates
-        If fso.FolderExists(hDir) Then
-            Set subF = fso.GetFolder(hDir)
-            For Each f In subF.Files
-                If LCase(fso.GetExtensionName(f.Name)) = "exe" And InStr(LCase(f.Name), "python-") = 1 Then
-                    installerExe = f.Path
-                    Exit For
+        fso.DeleteFolder target, True
+        If previous <> "" Then fso.MoveFolder previous, target
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    If previous <> "" And RuntimeLibrary(source) <> "" Then
+        If fso.FileExists(previous & "\" & RuntimeLibrary(source)) Then
+            For Each kept In Array("Lib\site-packages", "Scripts")
+                If fso.FolderExists(previous & "\" & kept) Then
+                    If fso.FolderExists(target & "\" & kept) Then fso.DeleteFolder target & "\" & kept, True
+                    fso.MoveFolder previous & "\" & kept, target & "\" & kept
                 End If
             Next
-            If installerExe <> "" Then Exit For
-        End If
-    Next
-
-    ' Without a bundled installer winget supplies the same Python; with neither,
-    ' a damaged runtime stays where it is.
-    Dim wingetExe
-    wingetExe = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\Microsoft\WindowsApps\winget.exe"
-    If installerExe = "" And Not fso.FileExists(wingetExe) Then Exit Function
-
-    targetDir = rootDir & "src\_python"
-    logDir = rootDir & "logs"
-    If Not fso.FolderExists(logDir) Then
-        On Error Resume Next
-        fso.CreateFolder logDir
-        On Error GoTo 0
-    End If
-    logFile = logDir & "\python_heal_vbs.log"
-
-    ' Remove hidden attribute and clean target directory if partially broken
-    If fso.FolderExists(targetDir) Then
-        On Error Resume Next
-        shell.Run Replace("attrib -h """ & targetDir & """", "%", "%MCU_FLASHER_LITERAL_PERCENT%"), 0, True
-        fso.DeleteFolder targetDir, True
-        On Error GoTo 0
-    End If
-
-    If installerExe <> "" Then
-        runCmd = """" & installerExe & """ /quiet TargetDir=""" & targetDir & """ InstallAllUsers=0 PrependPath=0 Include_test=0 Include_doc=0 Include_launcher=0 /log """ & logFile & """"
-    Else
-        ' winget downloads, verifies and installs it only into this folder, for this account.
-        runCmd = """" & wingetExe & """ install --exact --id Python.Python.3.14 --source winget --scope user --silent" & _
-                 " --accept-source-agreements --accept-package-agreements --disable-interactivity" & _
-                 " --override ""/quiet TargetDir=\""" & targetDir & "\"" InstallAllUsers=0 PrependPath=0" & _
-                 " Include_test=0 Include_doc=0 Include_launcher=0 /log \""" & logFile & "\"""""
-    End If
-    On Error Resume Next
-    runCmd = Replace(runCmd, "%", "%MCU_FLASHER_LITERAL_PERCENT%")
-    exitCode = shell.Run(runCmd, 0, True)
-    If Err.Number = 0 And exitCode = 0 Then
-        shell.Run Replace("attrib +h """ & targetDir & """", "%", "%MCU_FLASHER_LITERAL_PERCENT%"), 0, True
-        If IsPythonExeValid(targetDir & "\python.exe") Then
-            AutoHealPrivatePython = True
         End If
     End If
+    shell.Run Replace("attrib +h """ & target & """", "%", "%MCU_FLASHER_LITERAL_PERCENT%"), 0, True
+    Err.Clear
     On Error GoTo 0
+    RefreshPrivatePython = True
 End Function
 
 Function ReadLauncherArguments(arguments, environment)

@@ -1290,7 +1290,12 @@ class BootstrapGUI:
         if self._signals:
             self._signals.sig_progress.emit(value)
 
-    def set_progress_percent(self, pct: int | float):
+    def set_progress_percent(self, pct: int | float | None):
+        if pct is None:
+            # Running, total unknown: the window's bar glides instead of standing at its last value.
+            if self._signals:
+                self._signals.sig_progress.emit(-1.0)
+            return
         step_pct = max(0.0, min(100.0, float(pct)))
         self._current_step_pct = step_pct
         value = self._overall_progress_from_step_pct(step_pct)
@@ -1350,12 +1355,20 @@ class BootstrapGUI:
         ESP-IDF setup never runs there: it asks for the window first and, without
         one, leaves MicroPython unavailable while Arduino C++ continues.
         """
-        from src.modules.bootstrap_micropython import DESCRIPTION, complete_offer, offer_pending
+        from src.modules.bootstrap_micropython import (DESCRIPTION, complete_offer, firmware_description,
+                                                       firmware_pending, offer_pending)
 
-        if self._closed or not offer_pending(sys.argv, install_requested=install_requested):
+        if self._closed:
+            return False
+        install = offer_pending(sys.argv, install_requested=install_requested)
+        # Without requested ESP-IDF setup, an installed ESP-IDF may still have boards to build.
+        boards = [] if install else firmware_pending(sys.argv)
+        if not install and not boards:
             return False
         if self._app is None and not self.request_qt_promotion():
             self.root.after(0, self.log_warn,
+                            "MicroPython firmware is built in the Bootstrap window, which could not open; "
+                            "an upload builds its own board's firmware." if boards else
                             "ESP-IDF setup needs the Bootstrap window, which could not open. "
                             "Run Bootstrap repair, then install ESP-IDF from Settings → MicroPython setup.")
             return False
@@ -1375,8 +1388,9 @@ class BootstrapGUI:
         def show():
             # One more stage for the overall bar; earlier posted stages ran first.
             self.TOTAL_STEPS = max(self._total_steps_safe(), self._step_index + 1)
-            window.show_micropython_offer(DESCRIPTION, reply)
-            if install_requested:
+            window.show_micropython_offer(firmware_description(boards) if boards else DESCRIPTION, reply,
+                                          firmware=bool(boards))
+            if install or boards:  # Asked for, or Offline Mode prepares it: no click needed.
                 window._install_micropython()
 
         self.root.after(0, show)
@@ -9102,148 +9116,42 @@ def ensure_opencode_cli() -> bool:
             _gui.stop_busy(restore_step=True)
 
 def _heal_private_python_runtime() -> bool:
-    """Auto-heal the private Python runtime at src/_python/.
+    """Keep src/_python a working copy of src/python-runtime, Python's embeddable package.
 
-    If the runtime is missing or broken, reinstall it silently to the same
-    location from the Python installer under ``installers/.handsoff/``, or from
-    winget when none is bundled, then re-apply the Windows Hidden attribute so
-    the folder stays invisible to Windows Search and Explorer.
-
-    Returns True if the runtime is healthy (either already fine or
-    successfully healed), False if healing was needed but failed.
+    run.vbs restores it before any Python starts; this covers a Bootstrap started by
+    another interpreter. Returns False only when a needed restore failed.
     """
     if sys.platform != "win32":
         return True
-
+    # run.vbs moved an earlier runtime aside (the full Python older copies installed, say); this one runs.
+    leftovers = list((SCRIPT_DIR / "src").glob("_python.previous-*"))
+    if leftovers:
+        threading.Thread(target=lambda: [shutil.rmtree(path, ignore_errors=True) for path in leftovers],
+                         name="MCUPreviousRuntimeCleanup", daemon=True).start()
     private_python_dir = SCRIPT_DIR / "src" / "_python"
-    private_python_exe = private_python_dir / "python.exe"
     try:
         # Setup runs from this very runtime; a probe that is slow on a busy or
-        # scanned disk must not be taken for a broken one and reinstalled.
+        # scanned disk must not be taken for a broken one and replaced.
         if private_python_dir.resolve() in Path(_ORIGINAL_PYTHON_EXECUTABLE).parents:
             return True
     except OSError:
         pass
-
-    # ── Quick health check ─────────────────────────────────────────
-    def _is_runtime_healthy() -> bool:
-        if not private_python_exe.exists():
-            return False
-        try:
-            res = subprocess.run(
-                [str(private_python_exe), "-c", "import sys, encodings; print(sys.version)"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-                timeout=10,
-            )
-            return res.returncode == 0
-        except Exception:
-            return False
-
-    if _is_runtime_healthy():
-        return True
-
-    # ── Locate the bundled Python installer ─────────────────────────
-    handsoff_dir = None
-    for candidate_dir in [
-        SCRIPT_DIR / "installers" / ".handsoff",
-        SCRIPT_DIR.parent / "installers" / ".handsoff",
-        SCRIPT_DIR.parent.parent / "installers" / ".handsoff",
-    ]:
-        if candidate_dir.is_dir():
-            handsoff_dir = candidate_dir
-            break
-
-    # Auto-detect any python-*-amd64.exe in the .handsoff directory; winget
-    # downloads and verifies the same Python when none is bundled.
-    from src.modules import windows_components
-    installer_candidates = sorted(
-        handsoff_dir.glob("python-*-amd64.exe"),
-        key=lambda p: p.name,
-        reverse=True,
-    ) if handsoff_dir else []
-    installer_path = installer_candidates[0] if installer_candidates else None
-    if installer_path is None and not windows_components.winget_path():
-        warn("Private Python runtime is broken; there is no bundled installer and no winget.")
-        return False
-    source_name = installer_path.name if installer_path else "winget"
-    status(f"Auto-healing private Python runtime from {source_name}...")
-
-    # ── Clean up old broken installation ─────────────────────────────
-    if private_python_dir.exists():
-        try:
-            # Remove hidden attribute before deletion
-            subprocess.run(
-                ["attrib", "-h", str(private_python_dir)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-                timeout=5,
-            )
-        except Exception:
-            pass
-        try:
-            shutil.rmtree(private_python_dir, ignore_errors=True)
-        except Exception:
-            pass
-
-    # ── Run the Python installer silently ────────────────────────────
-    log_path = SCRIPT_DIR / "logs" / "python_heal_install.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-
-    install_args = [
-        "/quiet",
-        f"TargetDir={private_python_dir}",
-        "InstallAllUsers=0",
-        "PrependPath=0",
-        "Include_test=0",
-        "Include_doc=0",
-        "Include_launcher=0",
-        "/log", str(log_path),
-    ]
-
     try:
-        # InstallAllUsers=0 writes only this folder and account: no permission prompt.
-        status("Installing private Python runtime for this account...")
-        if installer_path is None:
-            installed, detail = windows_components.install_private_python(private_python_dir, log=log_path)
-            exit_code = 0 if installed else 1
-        else:
-            detail = ""
-            exit_code = subprocess.run(
-                [str(installer_path), *install_args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW, timeout=300,
-            ).returncode
-    except Exception as exc:
-        fail(f"Could not launch Python installer: {exc}")
-        return False
-
-    if exit_code != 0:
-        fail(f"Python installer exited with code {exit_code}. {detail or f'Check log: {log_path}'}")
-        return False
-
-    # ── Post-install: apply hidden attribute ────────────────────────
-    if private_python_dir.exists():
-        try:
-            subprocess.run(
-                ["attrib", "+h", str(private_python_dir)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-                timeout=5,
-            )
-        except Exception:
-            pass
-
-    # ── Verify the repair ───────────────────────────────────────────
-    if _is_runtime_healthy():
-        ok(f"Private Python runtime healed successfully from {source_name}.")
+        healthy = subprocess.run(
+            [str(private_python_dir / "python.exe"), "-c", "import sys, encodings"], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        healthy = False
+    if healthy:
         return True
-    else:
-        fail("Python installer completed but the runtime still fails health check.")
-        return False
+    from src.modules.private_python_guard import restore_private_runtime
+    status("Restoring the private Python runtime from src/python-runtime…")
+    if restore_private_runtime(private_python_dir):
+        ok("Private Python runtime restored from src/python-runtime.")
+        return True
+    fail("The private Python runtime could not be restored from src/python-runtime. Download MCU Flasher again.")
+    return False
 
 
 def ensure_python_system_environment() -> bool:
@@ -9576,14 +9484,14 @@ def _install_application_update(candidate, gui: BootstrapGUI) -> bool:
     showing = {"block": False}
 
     def show_progress(update):
-        # A live row with a bar, the phase, the transfer rate and the elapsed time:
-        # a clone can take minutes on a slow link and must never look frozen.
-        row = f"  {app_update.progress_bar(update.percent, 28)}  {update.describe()}"
+        # A live row with the phase, the transfer rate and the elapsed time: a clone can take
+        # minutes on a slow link and must never look frozen. The window draws its own bars, which
+        # glide while GitHub sends no size; the text bar below serves the console and the log.
+        row = f"{update.describe()}\n  {app_update.progress_bar(update.percent, 28)}"
         showing["block"] = True
         gui.update_platformio_progress_block(row)
         gui.set_status(f"Application update · {update.describe()}")
-        if update.percent is not None:
-            gui.set_progress_percent(update.percent)
+        gui.set_progress_percent(update.percent)
 
     def progress(update):
         post(lambda update=update: show_progress(update))

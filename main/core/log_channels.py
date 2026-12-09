@@ -3,8 +3,8 @@
 A sketch wraps each message in its log's tag, ``<LOGS#Setup>Wi-Fi connected<LOGS#Setup>``:
 1-24 letters, digits, ``_`` or ``-``; ``<LOGS@9600#Setup>`` also works, its number ignored.
 ``<LOGS#!Status!>`` names a global log: every log's view shows its messages too.
-On a Wi-Fi board's port the monitor's Logs list shows one log at a time; every other view
-marks the message ``[Setup] Wi-Fi connected``. The tags never show.
+The monitor's Logs list, on every port, shows all logs, each message marked
+``[Setup] Wi-Fi connected``, or one log at a time. The tags never show.
 """
 from __future__ import annotations
 

@@ -127,26 +127,19 @@ class WingetChecks(Fixture):
         with patch.object(components, "winget_path", return_value=None):
             self.assertEqual(components.winget_install("node"), (False, "winget is not available on this PC"))
 
-    def test_private_python_goes_only_into_the_private_folder(self):
-        run = Mock(return_value=SimpleNamespace(returncode=0, stdout=""))
-        target = Path("C:/Naph's Tools/src/_python")
-        with patch.object(components, "winget_path", return_value="winget"):
-            self.assertTrue(components.install_private_python(target, run=run)[0])
-        command = run.call_args.args[0]
-        self.assertEqual(command[command.index("--scope") + 1], "user")
-        override = command[command.index("--override") + 1]
-        self.assertIn(f'TargetDir="{target}"', override)
-        for switch in ("InstallAllUsers=0", "PrependPath=0", "Include_launcher=0", "AssociateFiles=0"):
-            self.assertIn(switch, override)
-
-    def test_windows_launcher_uses_the_same_private_install_without_a_bundled_one(self):
+    def test_windows_launcher_restores_python_only_from_the_committed_runtime(self):
         text = (ROOT / "direct/windows/run.vbs").read_text(encoding="utf-8")
-        heal = text[text.index("Function AutoHealPrivatePython"):]
-        heal = heal[:heal.index("End Function")]
-        self.assertIn("--id Python.Python.3.14 --source winget --scope user", heal)
-        self.assertIn(r'TargetDir=\""" & targetDir & "\""', heal)
-        self.assertLess(heal.index("Not fso.FileExists(wingetExe)"), heal.index("DeleteFolder"),
-                        "A damaged runtime may go only when something can replace it")
+        for gone in ("winget", "handsoff", "TargetDir="):
+            self.assertNotIn(gone, text.replace("an installer or winget", ""), "the full Python installer is gone")
+        refresh = text[text.index("Function RefreshPrivatePython"):]
+        refresh = refresh[:refresh.index("End Function")]
+        self.assertIn('source = rootDir & "src\\python-runtime"', refresh)
+        self.assertLess(refresh.index("fso.MoveFolder target, previous"), refresh.index("fso.CopyFolder source, target"),
+                        "The previous copy moves aside before anything is copied")
+        self.assertLess(refresh.index("IsPythonExeValid(target"), refresh.index("For Each kept"),
+                        "Packages move only into a copy that runs")
+        self.assertIn('wanted = ReadFirstLine(rootDir & "src\\python-runtime\\mcu-runtime.txt")', text)
+        self.assertTrue((ROOT / "src/python-runtime/mcu-runtime.txt").read_text(encoding="utf-8").startswith("Python 3.14"))
         self.assertNotIn("runas", text.lower())
 
 

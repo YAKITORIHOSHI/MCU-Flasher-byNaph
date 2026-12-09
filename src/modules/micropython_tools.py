@@ -53,12 +53,21 @@ BOARDS = (
     Board("ESP32-P4", "ESP32_GENERIC_P4", "esp32p4"),
     Board("ESP8266", "ESP8266_GENERIC", "esp8266"),
 )
-FIRMWARE_BOARDS = tuple(board.id for board in BOARDS)
+# A chip's eFuses can call for another build than its picker board's: an ESP32-S3 with 8 MB or more
+# of PSRAM in its package (R8, R8V, R16V) has octal PSRAM, a mode ESP-IDF fixes at build time.
+# Flash size needs no variant: MicroPython sizes its filesystem from the chip at every start.
+VARIANTS = (Board("ESP32-S3 · Octal PSRAM", "ESP32_GENERIC_S3-SPIRAM_OCT", "esp32s3"),)
+# Setup and Bootstrap prepare each of these, so no upload waits for its firmware.
+FIRMWARE_TARGETS = BOARDS + VARIANTS
+FIRMWARE_BOARDS = tuple(board.id for board in FIRMWARE_TARGETS)
 # ESP-IDF builds the ESP32 family; ESP8266 runs MicroPython's official prebuilt firmware.
 CHIPS = tuple(board.chip for board in BOARDS if board.chip != "esp8266")
 # ESP-IDF stores cloned by earlier releases left out these chips' Bluetooth controller libraries.
 _BT_LIBS = {chip: f"components/bt/controller/lib_{chip}/{chip}-bt-lib" for chip in ("esp32c2", "esp32c5", "esp32c6", "esp32h2")}
 _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
+# builds/<board>/failed.json: the source a board's firmware did not build from. Bootstrap
+# leaves that board to its next upload instead of retrying it at every start.
+_FAILED_MARK = "failed.json"
 # The release commits: stores set up from Git clones of these tags stay ready.
 _SETUP_RECEIPT = {"schema": 2, "idf": "30aaf64524299d3bde422ca9a2848090d1bc5d0f",
                   "micropython": "0fd6c573ea815774668bbb16b8e197c8822368b2", "chips": list(CHIPS)}
@@ -601,7 +610,7 @@ def install_project_tools(project: Path, *, report, cancelled) -> Path:
                       cancelled=cancelled, check=False)
     if not result:
         return interpreter
-    if os.environ.get("MCU_FLASHER_OFFLINE_RUNTIME") == "1":
+    if os.environ.get("MCU_FLASHER_OFFLINE_RUNTIME") == "1" and not tool_wheels_ready():
         raise RuntimeError("This sketch needs mpy-cross and mpremote. Prepare its tools with Offline Mode turned off.")
     report("Preparing mpy-cross and mpremote in this sketch’s .venv…")
     env = _environment()
@@ -662,10 +671,39 @@ def refresh_project_venv(project: Path, *, report, cancelled) -> Path | None:
     return interpreter
 
 
-def _pip_command(interpreter, packages):
-    return [str(interpreter), "-I", "-B", "-m", "pip", "--isolated", "install",
+def _pip_command(interpreter, packages, action="install"):
+    # Kept wheels install the sketch tools without internet; anything else comes from the index.
+    offline = (["--no-index", "--find-links", str(_wheelhouse())]
+               if action == "install" and set(packages) <= set(PROGRAM_TOOLS) and tool_wheels_ready() else [])
+    return [str(interpreter), "-I", "-B", "-m", "pip", "--isolated", action,
             "--disable-pip-version-check", "--only-binary=:all:", "--no-input", "--no-cache-dir",
-            "--retries", "2", "--timeout", "20", *packages]
+            "--retries", "2", "--timeout", "20", *offline,
+            *(["--dest", str(_wheelhouse())] if action == "download" else []), *packages]
+
+
+def _wheelhouse() -> Path:
+    return tool_store() / "wheels"
+
+
+def tool_wheels_ready() -> bool:
+    """Whether the store keeps every pinned sketch tool's wheel, so a new sketch gets its tools offline."""
+    folder = _wheelhouse()
+    return all(any(folder.glob(f"{name.replace('-', '_')}-{version}-*.whl"))
+               for name, version in (spec.split("==") for spec in PROGRAM_TOOLS))
+
+
+def prepare_tool_wheels(interpreter, *, cwd: Path, report=None, cancelled=None, environment=None) -> None:
+    """Keep the pinned sketch tools' wheels in the store while online (``interpreter`` has pip and the
+    sketches' Python version). A failure is reported, never raised: firmware matters more."""
+    _wheelhouse().mkdir(parents=True, exist_ok=True)
+    try:
+        run_tool(_pip_command(interpreter, PROGRAM_TOOLS, "download"), cwd=cwd, environment=environment,
+                 report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
+    except InterruptedError:  # Cancelled: an OSError, but never a failure to shrug off.
+        raise
+    except (RuntimeError, OSError) as error:
+        if report:
+            report(f"The sketch tools' wheels were not kept ({error}); the next online start tries again.")
 
 
 def _pip_install(interpreter, packages, *, cwd, report, cancelled, environment=None):
@@ -684,6 +722,10 @@ def _prepare_project_packages(project: Path) -> int:
     if subprocess.call([*python, "pip", "--version"], cwd=project,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
         subprocess.run([*python, "ensurepip"], cwd=project, check=True)
+    if not tool_wheels_ready():
+        # Online, keep the wheels too: later sketches then get their tools without internet.
+        _wheelhouse().mkdir(parents=True, exist_ok=True)
+        subprocess.call(_pip_command(interpreter, PROGRAM_TOOLS, "download"), cwd=project)
     return subprocess.call(_pip_command(interpreter, PROGRAM_TOOLS), cwd=project)
 
 
@@ -1119,8 +1161,27 @@ def _idf_export(root, base, env, cancelled):
 
 
 def _idf_command(root: Path, board: str, build: Path):
+    base, _, variant = board.partition("-")  # ESP32_GENERIC_S3-SPIRAM_OCT: a board and its variant
     return [venv_python(root / "python"), "-E", "-s", "-B", root / "esp-idf/tools/idf.py",
-            "-B", build, "-D", f"MICROPY_BOARD={board}"]
+            "-B", build, "-D", f"MICROPY_BOARD={base}", *(["-D", f"MICROPY_BOARD_VARIANT={variant}"] if variant else [])]
+
+
+def firmware_for_chip(board: str, port: str, *, report, cancelled) -> str:
+    """The build the chip on ``port`` needs: its picker board's, or the variant its eFuses call for."""
+    if board != "ESP32_GENERIC_S3":
+        return board
+    root = tool_store()
+    try:
+        lines = run_tool([venv_python(root / "python"), "-I", "-B", "-u", "-m", "esptool", "--chip", "esp32s3",
+                          "--port", port, "chip_id"], cwd=root, cancelled=cancelled, timeout=60, capture=True)
+    except (OSError, RuntimeError) as error:
+        report(f"The board's PSRAM could not be read ({error}); writing the ESP32-S3 firmware.")
+        return board
+    psram = re.search(r"Embedded PSRAM (\d+)\s*MB", "\n".join(lines))
+    if psram and int(psram.group(1)) >= 8:
+        report(f"This ESP32-S3 has {psram.group(1)} MB of octal PSRAM: writing its Octal-SPIRAM firmware.")
+        return VARIANTS[0].id
+    return board
 
 
 def _ensure_idf_python_version(root: Path) -> None:
@@ -1161,16 +1222,9 @@ def install_idf(*, report, cancelled, progress=None, firmware=None):
         if idf_ready():
             _ensure_idf_python_version(root)
             return []
-        log_path = root / "setup.log"
         tracker = SetupProgress(progress)
-        with log_path.open("w", encoding="utf-8", errors="replace", buffering=1) as log:
-            def record(line):
-                if tracker.consume(line):
-                    return
-                log.write(line + "\n")
-                report(line)
-
-            record(f"ESP-IDF setup log: {log_path}")
+        with _setup_log(root, report, tracker, "w") as record:
+            record(f"ESP-IDF setup log: {root / 'setup.log'}")
             try:
                 failed = _prepare_idf(root, record, cancelled, tracker, firmware)
             except (InterruptedError, KeyboardInterrupt):
@@ -1185,6 +1239,102 @@ def install_idf(*, report, cancelled, progress=None, firmware=None):
                 raise RuntimeError("The finished SDK did not pass the readiness check.")
             record(_SETUP_FINISHED)
             return failed
+
+
+@contextmanager
+def _setup_log(root: Path, report, tracker: SetupProgress, mode: str):
+    """``record(line)``: setup.log and ``report`` get each line, except what only moves the live line."""
+    with (root / "setup.log").open(mode, encoding="utf-8", errors="replace", buffering=1) as log:
+        def record(line):
+            if tracker.consume(line):
+                return
+            log.write(line + "\n")
+            report(line)
+
+        yield record
+
+
+def _firmware_built(root: Path, board: Board) -> bool:
+    """Whether ``board`` has firmware from the current MicroPython source (a quick file check)."""
+    if board.chip == "esp8266":
+        image = root / "dist" / _ESP8266_RELEASE.name
+        return image.is_file() and image.stat().st_size == _ESP8266_RELEASE.size
+    build = root / "builds" / board.id / "firmware"
+    return (build / "firmware.bin").is_file() and not _stale_build(build, micropython_source() / "ports/esp32")
+
+
+def firmware_ready(board: str) -> bool:
+    """Whether ``board``'s firmware (a FIRMWARE_TARGETS id) is built from the current source, so writing it
+    needs no build."""
+    entry = next((item for item in FIRMWARE_TARGETS if item.id == board), None)
+    return entry is not None and _firmware_built(tool_store(), entry)
+
+
+def firmware_pending() -> list[Board]:
+    """Boards Bootstrap prepares: ESP-IDF is ready, but their firmware is missing or was built from
+    an earlier source, and their last build from this source did not fail."""
+    if not idf_ready():
+        return []
+    root, port = tool_store(), str(micropython_source() / "ports/esp32")
+    return [board for board in FIRMWARE_TARGETS if not _firmware_built(root, board)
+            and _record(root / "builds" / board.id / _FAILED_MARK).get("source") != port]
+
+
+def prepare_firmware(*, report, cancelled, progress=None, firmware=None):
+    """Build the boards ``firmware_pending`` lists, so an upload never waits for its firmware.
+
+    The arguments are ``install_idf``'s; setup.log keeps this output after the setup's own.
+    Returns the boards whose firmware did not build.
+    """
+    root = tool_store()
+    with _idf_lock(root):
+        boards = firmware_pending()
+        if not tool_wheels_ready():
+            prepare_tool_wheels(venv_python(root / "python"), cwd=root, report=report, cancelled=cancelled,
+                                environment=_environment())
+        if not boards:
+            return []
+        tracker = SetupProgress(progress)
+        tracker.STAGES = {"firmware": SetupProgress.STAGES["firmware"]}  # The bar counts only this stage.
+        with _setup_log(root, report, tracker, "a") as record:
+            record(f"Preparing MicroPython firmware for {', '.join(board.id for board in boards)}…")
+            try:
+                execution, env = _firmware_environment(root, cancelled)
+                return _prepare_boards(execution, boards, env, record, cancelled, tracker, firmware)
+            except (InterruptedError, KeyboardInterrupt):
+                record("MicroPython firmware preparation cancelled.")
+                raise
+            except Exception as error:
+                record(f"MicroPython firmware preparation failed: {error}")
+                raise
+
+
+def _prepare_boards(root: Path, boards, env: dict, report, cancelled, progress, firmware=None) -> list[str]:
+    """Build each board's firmware in order; return the IDs that did not build."""
+    progress.begin("firmware")
+    failed = []
+    for index, board in enumerate(boards):
+        if firmware is not None:
+            firmware(board, index, len(boards), None)  # The header switches before the board's first progress.
+        progress.board(index, len(boards), board.id)
+        # Earlier releases configured a probe here; the firmware build fetches the same components.
+        _remove_tree(root / "builds" / board.id / "submodules")
+        mark = root / "builds" / board.id / _FAILED_MARK
+        try:
+            _build_firmware(root, board.id, env, report=report, cancelled=cancelled)
+            mark.unlink(missing_ok=True)
+        except InterruptedError:
+            raise
+        except Exception as error:
+            # The other boards stay usable, and using this one builds it again.
+            report(f"MicroPython firmware for {board.id} did not build: {error}")
+            failed.append(board.id)
+            _write_record(mark, {"source": str(micropython_source() / "ports/esp32")})
+        if firmware is not None:
+            firmware(board, index, len(boards), board.id not in failed)
+    progress.fraction(1.0)
+    progress.finish()
+    return failed
 
 
 def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
@@ -1250,34 +1400,17 @@ def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
     run_tool([*tools, "install-python-env", "--features=core"],
              cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
     _pip_install(python, [MPY_CROSS], cwd=root, report=report, cancelled=cancelled, environment=env)
+    report("Keeping the sketch tools' wheels, so new sketches get mpy-cross and mpremote offline…")
+    prepare_tool_wheels(python, cwd=root, report=report, cancelled=cancelled, environment=env)
     activated = _idf_export(root, base, env, cancelled)
     version = run_tool([python, "-E", "-s", "-B", idf / "tools/idf.py", "--version"],
                        cwd=root, environment=activated, cancelled=cancelled, capture=True)
     if not any(IDF_VERSION in line for line in version):
         raise RuntimeError(f"ESP-IDF did not report {IDF_VERSION}.")
     report("Preparing MicroPython firmware for each supported board…")
-    progress.begin("firmware")
-    failed = []
-    for index, board in enumerate(BOARDS):
-        if firmware is not None:
-            firmware(board, index, len(BOARDS), None)  # The header switches before the board's first progress.
-        progress.board(index, len(BOARDS), board.id)
-        # Earlier releases configured a probe here; the firmware build fetches the same components.
-        _remove_tree(root / "builds" / board.id / "submodules")
-        try:
-            _build_firmware(root, board.id, activated, report=report, cancelled=cancelled)
-        except InterruptedError:
-            raise
-        except Exception as error:
-            # The other boards stay usable, and using this one builds it again.
-            report(f"MicroPython firmware for {board.id} did not build: {error}")
-            failed.append(board.id)
-        if firmware is not None:
-            firmware(board, index, len(BOARDS), board.id not in failed)
-    if len(failed) == len(BOARDS):
+    failed = _prepare_boards(root, FIRMWARE_TARGETS, activated, report, cancelled, progress, firmware)
+    if len(failed) == len(FIRMWARE_TARGETS):
         raise RuntimeError("No MicroPython firmware built; the reasons are above.")
-    progress.fraction(1.0)
-    progress.finish()
     _write_record(root / "ready.json", dict(_SETUP_RECEIPT, base=str(private_base)))
     return failed
 
@@ -1313,21 +1446,36 @@ def _record_release_lockfiles(root: Path, port: Path, env: dict, cancelled) -> N
 
 @contextmanager
 def idf_firmware(board: str, *, report, cancelled):
-    """Build the upstream runtime and yield the exact IDF project/flash command."""
+    """Yield the exact IDF project/flash command for ``board``: the firmware Bootstrap prepared,
+    or a fresh build when it has none from the current source."""
     root = tool_store()
     with _idf_lock(root):
         if not idf_ready():
             raise RuntimeError("Install ESP-IDF from Settings to build MicroPython firmware.")
-        root, base = _idf_execution_paths(root, private_python())
-        _ensure_idf_python_version(root)
-        env = _idf_environment(root)
-        git = _git_path(root)
-        if not git:
-            raise RuntimeError("Git is unavailable. Run MicroPython setup again.")
-        env["PATH"] = str(Path(git).parent) + os.pathsep + env.get("PATH", "")
-        env = _idf_export(root, base, env, cancelled)
-        command, build = _build_firmware(root, board, env, report=report, cancelled=cancelled)
+        prepared = firmware_ready(board)
+        root, env = _firmware_environment(root, cancelled)
+        if prepared:
+            # A rebuild would only reconfigure (online) and confirm the same images.
+            chip = next(entry.chip for entry in FIRMWARE_TARGETS if entry.id == board)
+            command = [venv_python(root / "python")] if chip == "esp8266" else _idf_command(
+                root, board, root / "builds" / board / "firmware")
+            build = root / "dist" / _ESP8266_RELEASE.name if chip == "esp8266" else root / "builds" / board / "firmware"
+            report(f"Using the MicroPython {MICROPYTHON_VERSION} {board} firmware Bootstrap prepared.")
+        else:
+            command, build = _build_firmware(root, board, env, report=report, cancelled=cancelled)
         yield command, micropython_source() / "ports/esp32", env, build
+
+
+def _firmware_environment(root: Path, cancelled) -> tuple[Path, dict]:
+    """The store's execution path and ESP-IDF's exported environment, for firmware builds."""
+    root, base = _idf_execution_paths(root, private_python())
+    _ensure_idf_python_version(root)
+    env = _idf_environment(root)
+    git = _git_path(root)
+    if not git:
+        raise RuntimeError("Git is unavailable. Run MicroPython setup again.")
+    env["PATH"] = str(Path(git).parent) + os.pathsep + env.get("PATH", "")
+    return root, _idf_export(root, base, env, cancelled)
 
 
 def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled):
@@ -1336,7 +1484,7 @@ def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled):
     ESP8266 has no ESP-IDF build: its command is the SDK's Python (for esptool)
     and its "build" is MicroPython's official firmware image.
     """
-    chip = next(entry.chip for entry in BOARDS if entry.id == board)
+    chip = next(entry.chip for entry in FIRMWARE_TARGETS if entry.id == board)
     if chip == "esp8266":
         report(f"Using MicroPython {MICROPYTHON_VERSION}'s official {board} firmware from micropython.org.")
         image = _download(_ESP8266_RELEASE, root / "dist", report=report, cancelled=cancelled)

@@ -217,14 +217,18 @@ class SerialViewChecks(unittest.TestCase):
         panel.update_status({"generation": 1, "connected": True, "port": "192.168.1.50", "baud": 115200})
         self.assertTrue(panel.btn_send.isEnabled() and panel.input_field.isEnabled() and panel.btn_pause.isEnabled())
         self.assertFalse(panel.btn_reset.isEnabled())
-        # No baud rate over TCP: the same list names the sketch's log channels.
-        self.assertEqual((panel._lbl_baud.text(), panel._baud_menu.title()), ("Logs", "Logs"))
-        self.assertEqual([panel.baud_combo.itemText(i) for i in range(panel.baud_combo.count())], ["All logs"])
+        # No baud rate over TCP: only the Logs list, which names the sketch's log channels.
+        self.assertFalse(panel.baud_combo.isVisibleTo(panel) or panel._lbl_baud.isVisibleTo(panel))
+        self.assertTrue(panel.logs_combo.isVisibleTo(panel))
+        self.assertEqual([panel.logs_combo.itemText(i) for i in range(panel.logs_combo.count())], ["All logs"])
         panel.update_status({"generation": 2, "connected": False, "state": "reconnecting", "port": "192.168.1.50"})
         self.assertEqual(panel.lbl_status.toolTip(), "Reconnecting...")
         panel.update_status({"generation": 3, "connected": True, "port": "SIMULATED", "baud": 115200})
         self.assertTrue(panel.baud_container.isEnabled() and panel._baud_menu.isEnabled() and panel.btn_reset.isEnabled())
-        self.assertEqual((panel._lbl_baud.text(), panel.baud_combo.currentText()), ("Baud rate", "115200"))
+        self.assertTrue(panel.baud_combo.isVisibleTo(panel) and panel.logs_combo.isVisibleTo(panel),
+                        "USB keeps its baud rate and its Logs list")
+        self.assertEqual((panel._lbl_baud.text(), panel.baud_combo.currentText(), panel._lbl_logs.text()),
+                         ("Baud rate", "115200", "Logs"))
 
     def test_log_splitter_reads_wrapped_messages(self):
         from main.core.log_channels import LogSplitter
@@ -258,7 +262,7 @@ class SerialViewChecks(unittest.TestCase):
         for chunks, expected in cases.items():
             self.assertEqual(split(*chunks), expected, chunks)
 
-    def test_wifi_monitor_lists_the_sketchs_log_channels_and_shows_one(self):
+    def test_every_port_lists_the_sketchs_log_channels_and_shows_one(self):
         import tempfile
         (ROOT / "temp/audit").mkdir(parents=True, exist_ok=True)
         scratch = tempfile.TemporaryDirectory(dir=ROOT / "temp/audit")
@@ -272,8 +276,10 @@ class SerialViewChecks(unittest.TestCase):
         panel = SerialPanel(SimpleNamespace(get_project_dir=lambda: str(project), current_baud=9600))
         panel._output.set_timestamp_enabled(False)
         self.addCleanup(panel.deleteLater)
+        self.assertEqual([panel.logs_combo.itemText(i) for i in range(panel.logs_combo.count())],
+                         ["All logs", "Setup", "Sensors", "Status"], "The sketch's logs are listed before any port")
         panel.update_status({"generation": 1, "connected": True, "port": "192.168.1.50"})
-        self.assertEqual([panel.baud_combo.itemText(i) for i in range(panel.baud_combo.count())],
+        self.assertEqual([panel.logs_combo.itemText(i) for i in range(panel.logs_combo.count())],
                          ["All logs", "Setup", "Sensors", "Status"])
         view = panel._output
         # println's line break after a closing tag is the message's own; a chunk may split a tag.
@@ -282,8 +288,8 @@ class SerialViewChecks(unittest.TestCase):
             view.append_log({"text": chunk, "newline": False})
         view._flush_queue()
         self.assertEqual(view.toPlainText(), "boot\n[Setup] Wi-Fi up\n[Sensors] T=24.1\nT=\n[Motor] on\n")
-        self.assertEqual(panel.baud_combo.itemText(4), "Motor", "A log first seen live joins the list")
-        panel.baud_combo.setCurrentText("Sensors")
+        self.assertEqual(panel.logs_combo.itemText(4), "Motor", "A log first seen live joins the list")
+        panel.logs_combo.setCurrentText("Sensors")
         self.assertEqual(view.toPlainText(), "T=24.1\n")
         view.append_log({"text": "Disconnected", "newline": True, "stream": False, "tag": "warning"})
         view.append_log({"text": "<LOGS#Setup>retry<LOGS#Setup>\r\n<LOGS#Sensors>T=24.3<LOGS#Sensors>\r\n",
@@ -296,27 +302,31 @@ class SerialViewChecks(unittest.TestCase):
         view._flush_queue()
         self.assertEqual(view.toPlainText(), "T=24.1\nDisconnected\nT=24.3\n[Status] Battery low\n",
                          "A global log's message shows in every log, after its name")
-        panel.baud_combo.setCurrentText("Pump")
+        panel.logs_combo.setCurrentText("Pump")
         self.assertEqual(view.toPlainText(), "[Status] Battery low\non\n",
                          "A log first seen later starts with the global messages before it")
-        panel.baud_combo.setCurrentText("Status")
+        panel.logs_combo.setCurrentText("Status")
         self.assertEqual(view.toPlainText(), "Battery low\n", "The global log's own view needs no name")
-        panel.baud_combo.setCurrentIndex(0)
+        panel.logs_combo.setCurrentIndex(0)
         self.assertIn("[Setup] retry\n[Sensors] T=24.3", view.toPlainText())
         view.append_log({"text": "<LOGS#Sen", "newline": False, "stream_end": True})
         view._flush_queue()
         self.assertTrue(view.toPlainText().endswith("[Pump] on\n<LOGS#Sen"), "A stream's unfinished tag still shows")
         panel.update_status({"generation": 2, "connected": True, "port": "/dev/ttyUSB0", "baud": 9600})
         self.assertEqual(panel.baud_combo.currentText(), "9600")
-        self.assertIn("[Setup] Wi-Fi up", view.toPlainText(), "USB shows every message with its log's name")
+        self.assertTrue(panel.baud_combo.isVisibleTo(panel) and panel.logs_combo.isVisibleTo(panel))
+        self.assertIn("[Setup] Wi-Fi up", view.toPlainText(), "All logs shows every message with its log's name")
+        panel.logs_combo.setCurrentText("Setup")
+        self.assertIn("Wi-Fi up\n", view.toPlainText(), "USB shows one log too")
+        self.assertNotIn("T=24", view.toPlainText())
+        self.assertEqual(panel.baud_combo.currentText(), "9600", "Choosing a log never changes the baud rate")
 
-    def test_logs_caption_opens_its_guide_only_as_logs(self):
+    def test_logs_caption_opens_its_guide_on_every_port(self):
         panel = self.panel()
         panel.set_responsive_width(1200)
-        caption = panel._lbl_baud
-        self.assertFalse(caption._clickable or caption.font().underline(), "Baud rate is a plain caption")
-        panel.update_status({"generation": 1, "connected": True, "port": "192.168.1.50"})
-        self.assertTrue(caption._clickable and caption.font().underline())
+        caption = panel._lbl_logs
+        self.assertTrue(caption._clickable and caption.font().underline(), "Logs opens its guide over USB too")
+        self.assertEqual(panel._lbl_baud.text(), "Baud rate")
         self.assertEqual((caption.text(), caption.toolTip(), caption.focusPolicy()),
                          ("Logs", "How to use logs", Qt.FocusPolicy.StrongFocus))
         QTest.mouseClick(caption, Qt.MouseButton.LeftButton)
@@ -335,13 +345,13 @@ class SerialViewChecks(unittest.TestCase):
         panel._logs_guide.reject()
         panel.set_responsive_width(600)
         self.assertFalse(caption.isVisibleTo(panel), "The narrowest header hides the caption")
-        panel._populate_baud_menu()
-        guide_action = next(action for action in panel._baud_menu.actions() if action.text() == "How to use logs")
+        panel._populate_logs_menu()
+        guide_action = next(action for action in panel._logs_menu.actions() if action.text() == "How to use logs")
         guide_action.trigger()
         self.assertIsNotNone(panel._logs_guide, "The Options menu opens the guide where the caption is hidden")
         panel._logs_guide.reject()
-        panel.update_status({"generation": 2, "connected": True, "port": "/dev/ttyUSB0", "baud": 115200})
-        self.assertFalse(caption._clickable or caption.font().underline())
+        panel.update_status({"generation": 2, "connected": True, "port": "192.168.1.50"})
+        self.assertTrue(caption._clickable and caption.font().underline())
         panel._populate_baud_menu()
         self.assertNotIn("How to use logs", [action.text() for action in panel._baud_menu.actions()])
 

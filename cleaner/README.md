@@ -44,15 +44,15 @@ and runtime directories before traversal. Unknown content, linked deletion
 roots and escaping paths are retained; a refusal or incomplete cleanup returns
 a failing exit status. Interior runtime links are never followed into targets.
 After dependency removal, relaunch the matching native launcher while online.
-Keep `installers/.handsoff/` when removing Windows's private Python: its launcher
-can restore `src/_python` from that installer before Bootstrap rebuilds `env`.
+Removing Windows's private Python is safe: its launcher copies `src/_python` again
+from the committed `src/python-runtime` before Bootstrap rebuilds `env`.
 Packaged Windows releases must retain the complete `src/_python/` distribution,
 including its installed packages. Windows uses this private Python rather than
 Python installed on the user's computer. Exclude generated `env`, `.venv-linux`,
 downloaded package stores, personal settings and audit fixtures from release
 ZIPs. Use `direct/build_release.py` after committing the release sources; it
 requires the private runtime and verifies the packaged files. GitHub source
-downloads do not include the ignored runtime. Keep user settings, sketches,
+downloads include only `src/python-runtime`, which the first start copies. Keep user settings, sketches,
 recovery journals and unknown material out of any cleanup allowlist.
 
 From the project root, review a Windows plan with:

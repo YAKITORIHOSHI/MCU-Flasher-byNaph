@@ -191,6 +191,29 @@ class WindowChecks(unittest.TestCase):
         self.assertFalse(card.isVisible())
         self.assertEqual(self.window.prog_bar.value(), 100)
 
+    def test_an_unknown_total_glides_the_windows_own_bars(self):
+        overall = self.window.overall_row
+        self.feed(("progress", 12.0), ("status", "Application update · Downloading the source archive"),
+                  ("update_block", "pio", "Downloading the source archive · 27.00 MiB | 0.78 MiB/s · 0:34 elapsed\n"
+                                          "  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░]"),
+                  ("progress", -1.0), end=False)
+        card = self.window.package_rows[0]
+        self.assertTrue(card.isVisible())
+        self.assertNotIn("░", card.status_lbl.text(), "The card shows our bar, not a drawn one")
+        self.assertIn("Downloading", card.status_lbl.text())
+        for row in (overall, card):
+            self.assertEqual(row.pct_lbl.text(), "—")
+            self.assertIsNotNone(row.progress_bar._busy, "A running download with no size still moves")
+        start = overall.progress_bar._busy.currentValue()
+        _settle(self.app, 0.3)
+        self.assertNotEqual(overall.progress_bar._busy.currentValue(), start)
+        self.render("update-unknown-total")
+        self.feed(("progress", 40.0), end=False)
+        self.assertIsNone(overall.progress_bar._busy)
+        self.assertEqual(overall.pct_lbl.text(), "40%")
+        self.feed(("progress", -1.0), ("stop_spinner", "Update failed", False), end=False)
+        self.assertIsNone(overall.progress_bar._busy, "Only a running operation glides")
+
     def test_each_board_firmware_gets_its_own_header_and_its_whole_log(self):
         self.window.resize(760, 620)
         detail = "MicroPython 1.29.0 · building with ESP-IDF v5.5.2"
@@ -229,6 +252,15 @@ class WindowChecks(unittest.TestCase):
         self.assertFalse(self.window._micropython_install.isVisible())
         self.assertEqual(self.window._micropython_later.text(), "Cancel ESP-IDF setup")
         self.assertEqual(self.window.winId(), native)
+
+    def test_missing_board_firmware_builds_by_itself_and_can_be_cancelled(self):
+        self.feed(("micropython_offer", "Build MicroPython firmware for ESP32-S3.", "firmware"), end=False)
+        self.assertEqual(self.replies, ["shown", "install"])
+        self.assertFalse(self.window._micropython_install.isVisible())
+        self.assertEqual(self.window._micropython_later.text(), "Cancel firmware build")
+        self.window._micropython_later.click()
+        self.assertEqual(self.replies, ["shown", "install", "cancel"])
+        self.assertEqual(self.window.status_lbl.toolTip(), "Stopping the firmware build…")
 
     def test_setup_cannot_be_closed_until_it_finishes(self):
         self.feed(("log", "Python packages", "section"), end=False)
@@ -269,8 +301,8 @@ from PySide6.QtCore import QTimer
 from direct.ubuntu.bootstrap_window import main
 from src.modules.bootstrap_qt import BootstrapDialog
 show = BootstrapDialog.show_micropython_offer
-def choose_later(window, description, reply):
-    show(window, description, reply)
+def choose_later(window, description, reply, firmware=False):
+    show(window, description, reply, firmware)
     QTimer.singleShot(0, window, window._micropython_later.click)
 BootstrapDialog.show_micropython_offer = choose_later
 raise SystemExit(main([]))

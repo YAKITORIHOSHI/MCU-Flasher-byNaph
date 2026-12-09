@@ -516,20 +516,26 @@ def restore_default_boards(arguments, env, window, python=None):
 
 
 def offer_micropython_setup(arguments, env, window):
-    from src.modules.bootstrap_micropython import (DESCRIPTION, TerminalSetupView, WindowSetupView,
-                                                   complete_offer, offer_pending)
+    from src.modules.bootstrap_micropython import (DESCRIPTION, TerminalSetupView, WindowSetupView, complete_offer,
+                                                   firmware_description, firmware_pending, offer_pending)
 
+    boards = []
     if not offer_pending(arguments, install_requested="--install-esp-idf" in arguments):
-        return window
+        boards = firmware_pending(arguments)
+        if not boards:
+            return window
     subtitle = "Optional setup · MicroPython firmware tools"
     if window is None and (sys.stdin is None or not sys.stdin.isatty()):
         window = BootstrapWindow.open(ROOT, env=env, subtitle=subtitle, lite="--lite" in arguments)
+        if window is None and boards:
+            return None  # Unseen, the builds would only delay the workspace; an upload builds its own board.
     if window is None:
         complete_offer("install", view=TerminalSetupView())
         return None
     window.subtitle(subtitle)
     try:
-        choice = window.ask_micropython(DESCRIPTION, install_requested=True)
+        choice = window.ask_micropython(firmware_description(boards) if boards else DESCRIPTION,
+                                        install_requested=True, firmware=bool(boards))
         complete_offer(choice, view=WindowSetupView(window), cancelled=window.micropython_cancelled)
     finally:
         window.end_micropython_offer()

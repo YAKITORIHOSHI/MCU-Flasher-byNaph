@@ -118,9 +118,10 @@ def build_window(subtitle: str, reply=None, lite: bool = False):
 
         def begin_micropython_offer(self, description, install_requested=False):
             if reply is not None:
-                self.show_micropython_offer(description, reply)
+                # "firmware": ESP-IDF is installed and Bootstrap builds the boards it lacks.
+                self.show_micropython_offer(description, reply, firmware=install_requested == "firmware")
                 reply("shown")
-                if install_requested is True:
+                if install_requested in (True, "firmware"):
                     self._install_micropython()
 
         def finish_setup(self, ok, text):

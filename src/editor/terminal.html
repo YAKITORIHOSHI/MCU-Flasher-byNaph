@@ -67,6 +67,7 @@
         document.documentElement.style.setProperty('--terminal-fg', theme.foreground);
         term.options.scrollback = scrollback; window.fitTerminal();
       };
+      window.mcuDropText = text => { term.paste(text); term.focus(); };
       new QWebChannel(qt.webChannelTransport, channel => {
         bridge = channel.objects.terminalBridge;
         if (window.mcuEnhanceTerminal) {

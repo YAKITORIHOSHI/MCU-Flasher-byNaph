@@ -50,6 +50,7 @@ class FakeService:
         self.hold = None
         self._store = object()
         self.connectivity = True
+        self.linked = {}
 
     def record(self, method, *args, **kwargs):
         self.threads.append(threading.get_ident())
@@ -144,8 +145,11 @@ class FakeService:
         self.record("upload", folder, name, **options)
         return {"id": "fixture", "revision": 1}
 
-    def rename_sketch(self, sketch_id, name, revision):
-        self.record("rename_sketch", sketch_id, name, revision)
+    def linked_folder(self, sketch_id):
+        return self.linked.get(sketch_id)
+
+    def rename_sketch(self, sketch_id, name, revision, *, root=None):
+        self.record("rename_sketch", sketch_id, name, revision, root=root)
         self.rows = [dict(row, name=name, revision=revision + 1) if row["id"] == sketch_id else row for row in self.rows]
         return next(row for row in self.rows if row["id"] == sketch_id)
 
@@ -434,6 +438,29 @@ class CloudUIChecks(unittest.TestCase):
         self.wait(lambda: not panel._busy)
         self.assertEqual(self.service.rows[0]["name"], "Renamed sensor")
         self.assertEqual(next(call for call in self.service.calls if call[0] == "rename_sketch")[1][1], "Renamed sensor")
+        # A linked local copy takes the new name first, folder and main .ino, then the cloud link follows it.
+        self.service.calls.clear()
+        self.service.linked["fixture"] = self.local
+        moved = str(self.local.with_name("Linked sensor"))
+        self.backend.rename_sketch_project = Mock(return_value={"success": True, "renamed": True, "path": moved})
+        def rename_linked(dialog):
+            dialog.name.setText("Linked sensor")
+            return QDialog.DialogCode.Accepted
+        with patch.object(_CloudSketchActionDialog, "exec", rename_linked):
+            panel._rename_sketch()
+        self.wait(lambda: not panel._busy)
+        self.backend.rename_sketch_project.assert_called_once_with(str(self.local), "Linked sensor")
+        call = next(call for call in self.service.calls if call[0] == "rename_sketch")
+        self.assertEqual((call[1][1], call[2]), ("Linked sensor", {"root": moved}))
+        self.service.calls.clear()
+        self.backend.rename_sketch_project.return_value = {"success": False, "error": "Close it first."}
+        with patch.object(_CloudSketchActionDialog, "exec", rename_linked), \
+                patch.object(QMessageBox, "warning") as refused:
+            panel._rename_sketch()
+        refused.assert_called_once()
+        self.assertFalse(any(call[0] == "rename_sketch" for call in self.service.calls))
+        self.service.linked.clear()
+        del self.backend.rename_sketch_project
         self.backend.is_busy = True
         panel._delete_sketch()
         panel._rename_sketch()

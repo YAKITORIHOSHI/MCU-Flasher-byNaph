@@ -171,11 +171,11 @@ void loop() {
 **Separate logs instead of baud rates**
 
 A Wi-Fi monitor has no baud rate, and a serial port has only one. To keep setup and status apart from sensor
-readings, put each message between two copies of its log's tag, as `LOG_SETUP` and `LOG_SENSORS` do above. On the
-board's Wi-Fi port the monitor's **Logs** list replaces the baud rate and shows **All logs** or one log at a
-time, named from the tags written in the sketch. `LOG_STATUS` is a global log, `<LOGS#!Status!>`: whichever log
-the user watches, its Wi-Fi changes show there too. Over USB each message shows its name, as
-`[Sensors] signal -61 dBm`. The rules are in `serial-monitor-output`.
+readings, put each message between two copies of its log's tag, as `LOG_SETUP` and `LOG_SENSORS` do above. The
+monitor's **Logs** list, in place of the baud rate on the board's Wi-Fi port and beside it over USB, shows
+**All logs**, each message after its name as `[Sensors] signal -61 dBm`, or one log at a time, named from the
+tags written in the sketch. `LOG_STATUS` is a global log, `<LOGS#!Status!>`: whichever log the user watches, its
+Wi-Fi changes show there too. The rules are in `serial-monitor-output`.
 
 ### MicroPython
 

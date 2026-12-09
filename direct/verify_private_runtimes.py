@@ -92,19 +92,28 @@ class PrivateRuntimeChecks(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][0], str(private))
             self.assertIn("-I", run.call_args.args[0])
 
-    def test_installer_success_requires_a_working_windows_interpreter(self):
-        installer = self.write(self.root / "installers/.handsoff/python-3.14.7-amd64.exe")
-        with patch.object(guard.sys, "platform", "win32"), \
-                patch.object(guard.subprocess, "CREATE_NO_WINDOW", 0, create=True):
-            for probe_exit in (0, 1):
-                with patch.object(guard.subprocess, "run", side_effect=[
-                        SimpleNamespace(returncode=0), SimpleNamespace(returncode=probe_exit)]) as run:
-                    self.assertEqual(guard._heal_private_runtime_if_needed(self.windows), probe_exit == 0)
-                    command = run.call_args_list[0].args[0]
-                    self.assertEqual(command[0], str(installer))
-                    self.assertIn(f"TargetDir={self.windows}", command)
-                    self.assertNotIn(str(self.linux), command)
-                    self.assertEqual(run.call_args_list[1].args[0][0], str(self.windows / "python.exe"))
+    def test_windows_runtime_is_restored_from_the_committed_copy_with_its_packages(self):
+        source = self.root / "src/python-runtime"
+        for name in ("python.exe", "python314.dll", "python314._pth", "Lib/os.pyc"):
+            self.write(source / name)
+        for name in ("python.exe", "python314.dll", "DLLs/_ssl.pyd", "Lib/site-packages/serial/__init__.py",
+                     "Scripts/pip.exe"):
+            self.write(self.windows / name)  # The full Python earlier copies installed.
+        with patch.object(guard, "RUNTIME_SOURCE", source), patch.object(guard.sys, "platform", "win32"), \
+                patch.object(guard.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                patch.object(guard.subprocess, "run", return_value=SimpleNamespace(returncode=1)) as run:
+            self.assertFalse(guard.restore_private_runtime(self.windows))
+            self.assertTrue((self.windows / "DLLs/_ssl.pyd").is_file(), "A copy that does not run is rolled back")
+            self.assertEqual(run.call_args.args[0][0], str(self.windows / "python.exe"))
+            run.return_value = SimpleNamespace(returncode=0)
+            self.assertTrue(guard.restore_private_runtime(self.windows))
+        self.assertTrue((self.windows / "python314._pth").is_file())
+        self.assertFalse((self.windows / "DLLs").exists())
+        self.assertTrue((self.windows / "Lib/site-packages/serial/__init__.py").is_file(), "Packages stay")
+        self.assertTrue((self.windows / "Scripts/pip.exe").is_file())
+        previous, = self.root.glob("src/_python.previous-*")
+        self.assertTrue((previous / "DLLs/_ssl.pyd").is_file(), "Bootstrap deletes the old copy once it runs")
+        self.assertFalse(list(source.glob("Lib/site-packages")), "The committed copy is never changed")
 
     @unittest.skipUnless(sys.platform == "win32", "Native Windows Script Host required")
     def test_native_windows_moved_venv_and_contaminated_environment(self):

@@ -6,6 +6,8 @@ view gets one section title, one replace-in-place progress line and one result.
 The installer's full output goes to Technical details and the SDK's setup.log.
 While firmware is prepared, ``firmware`` starts each board's header (a window
 then shows only that board's output) and reports how the board finished.
+Once ESP-IDF is installed, each start builds the boards whose firmware is missing
+or older than the MicroPython source, so an upload never waits for it.
 """
 from __future__ import annotations
 
@@ -17,13 +19,30 @@ from src.modules import micropython_tools
 
 DESCRIPTION = f"Install ESP-IDF {micropython_tools.IDF_VERSION} to use MicroPython sketches."
 TITLE = "Installing optional MicroPython firmware tools"
+FIRMWARE_TITLE = "Preparing MicroPython firmware for every board"
 LABEL = f"ESP-IDF {micropython_tools.IDF_VERSION}"
 BAR_CELLS = 50
 
 
 def offer_pending(arguments, *, install_requested=False) -> bool:
-    return (install_requested and "--lite" not in arguments and "--new-window" not in arguments
-            and not micropython_tools.idf_ready())
+    """Whether this start installs ESP-IDF: when asked, and always in Offline Mode, which prepares
+    MicroPython (every board's firmware and the sketch tools) along with the Arduino boards."""
+    if "--lite" in arguments or "--new-window" in arguments:
+        return False
+    from src.modules.offline_mode import offline_enabled
+    offline = offline_enabled()
+    return ((install_requested or offline)
+            and not (micropython_tools.idf_ready() and (not offline or micropython_tools.tool_wheels_ready())))
+
+
+def firmware_pending(arguments) -> list:
+    """The boards whose firmware this start builds: ESP-IDF is installed, theirs is not current."""
+    return [] if "--new-window" in arguments else micropython_tools.firmware_pending()
+
+
+def firmware_description(boards) -> str:
+    return (f"Build MicroPython {micropython_tools.MICROPYTHON_VERSION} firmware for "
+            f"{', '.join(board.name for board in boards)}.")
 
 
 def progress_row(status) -> str:
@@ -72,6 +91,8 @@ def complete_offer(choice, *, view, cancelled=None) -> bool:
     """Run the requested setup in ``view``; a failure never stops the application."""
     if choice != "install":
         return False
+    if micropython_tools.idf_ready():
+        return _complete_firmware(view, cancelled)
     view.section(TITLE)
     started = time.monotonic()
     try:
@@ -92,6 +113,31 @@ def complete_offer(choice, *, view, cancelled=None) -> bool:
     if failed:
         view.result(f"The {', '.join(failed)} firmware did not build; Settings → MicroPython Firmware builds it again. "
                     f"The full output is in {micropython_tools.tool_store() / 'setup.log'}.", "warn")
+    return True
+
+
+def _complete_firmware(view, cancelled) -> bool:
+    """Build the boards ``firmware_pending`` lists in ``view``; the application opens either way."""
+    view.section(FIRMWARE_TITLE)
+    started = time.monotonic()
+    log = micropython_tools.tool_store() / "setup.log"
+    try:
+        failed = micropython_tools.prepare_firmware(report=view.detail, cancelled=cancelled,
+                                                    progress=view.progress, firmware=view.firmware)
+    except (InterruptedError, KeyboardInterrupt):
+        view.end_progress()
+        view.result("Firmware build stopped. The next start continues it, and an upload builds its own board.", "warn")
+        return False
+    except Exception as error:  # pylint: disable=broad-except
+        view.end_progress()
+        view.result(f"MicroPython firmware was not prepared: {error}", "warn")
+        view.result(f"An upload builds its own board's firmware; the full output is in {log}.", "warn")
+        return False
+    view.end_progress()
+    view.result(f"MicroPython firmware is ready ({_duration(time.monotonic() - started)}).", "ok")
+    if failed:
+        view.result(f"The {', '.join(failed)} firmware did not build; Settings → MicroPython Firmware builds it again. "
+                    f"The full output is in {log}.", "warn")
     return True
 
 
@@ -185,5 +231,6 @@ class WindowSetupView:
             self._window.log(f"  {text}", tag)
 
 
-__all__ = ["DESCRIPTION", "LABEL", "TITLE", "TerminalSetupView", "WindowSetupView", "complete_offer",
-           "firmware_detail", "firmware_line_tone", "firmware_result", "offer_pending", "progress_row", "status_text"]
+__all__ = ["DESCRIPTION", "FIRMWARE_TITLE", "LABEL", "TITLE", "TerminalSetupView", "WindowSetupView", "complete_offer",
+           "firmware_description", "firmware_detail", "firmware_line_tone", "firmware_pending", "firmware_result",
+           "offer_pending", "progress_row", "status_text"]

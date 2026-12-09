@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QWidget, QFrame, QLabel, QVBoxLayout, QHBoxLayout,
 
 from main.core.ai_agents import (DEFAULT_AGENT, agent as agent_spec, agent_argv, agent_environment,
                                  codex_daemon_start_failed, find_agent, last_agent, remember_agent)
-from main.core.theme import Theme, get_palette
+from main.core.theme import Theme, get_palette, is_light_theme
 from main.qt.agent_chooser import AgentChooser
 from main.qt.agent_picker import AgentPicker
 from main.qt.assistant_loader import (AssistantLoader, no_daemon_badge, style_no_daemon_badge,
@@ -403,6 +403,8 @@ class PosixAIPanel(QWidget):
         self._backdrop = PageBackdrop(
             view, lambda values: view.page().runJavaScript(f"window.setGlassBackdrop?.({json.dumps(values)})"))
         view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        from main.qt.file_drop import PathDrop
+        PathDrop(view)  # A dropped file reaches the assistant as its path.
         session = OpenCodeSession(cwd, executable, view, self._agent.id)
         channel = QWebChannel(view.page())
         channel.registerObject("assistantBridge", session)
@@ -587,11 +589,16 @@ class PosixAIPanel(QWidget):
         style_no_daemon_badge(self._no_daemon_badge, self._theme)
 
     def apply_theme(self, mode):
+        # OpenCode picks its light or dark colors as it starts: a switch between the two restarts it,
+        # and it continues its session.
+        relight = self._is_active and self._agent.id == "opencode" and is_light_theme(self._theme) != is_light_theme(mode)
         self._theme = mode
         self._loader.apply_theme(mode)
         self._chooser.apply_theme(mode)
         self._apply_surfaces()
         self._configure_view()
+        if relight:
+            self._restart_session()
 
     @Slot(int)
     def set_font_size(self, size):

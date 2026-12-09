@@ -16,13 +16,16 @@ def _utf16_length(text):
 
 
 class _LinkHighlighter(QSyntaxHighlighter):
-    def __init__(self, document, theme):
+    def __init__(self, document, theme, found):
         super().__init__(document)
         self.ink = QColor(glass_inks(theme)["info"])
+        self.found = found
 
     def highlightBlock(self, text):
         previous = offset = 0
         for link in find_links(text):
+            if link.address.device_ip:
+                self.found(link.address.url)
             offset += _utf16_length(text[previous:link.start])
             length = _utf16_length(text[link.start:link.end])
             style = QTextCharFormat()
@@ -44,14 +47,21 @@ def _link_at_offset(block, offset):
 
 class LinkedSerialView(SerialOutputView):
     link_activated = Signal(str)
+    device_seen = Signal(str)  # A board's LAN address was printed; View can open its page.
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._links = _LinkHighlighter(self.document(), self._theme_name)
+        self._device = ""
+        self._links = _LinkHighlighter(self.document(), self._theme_name, self._found_device)
         self._press = None
         self.viewport().setMouseTracking(True)
         self.setAccessibleName("Serial output with links")
         self.setAccessibleDescription("Click a link or place the cursor on it and press Enter.")
+
+    def _found_device(self, url):
+        if url != self._device:
+            self._device = url
+            self.device_seen.emit(url)
 
     def apply_theme(self, theme):
         super().apply_theme(theme)

@@ -96,7 +96,7 @@ dependencies {
     implementation(libs.prism4j) {
         exclude(group = "org.jetbrains", module = "annotations-java5")
     }
-    annotationProcessor(project(":prism4j-processor"))
+    annotationProcessor(project(":prism"))
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

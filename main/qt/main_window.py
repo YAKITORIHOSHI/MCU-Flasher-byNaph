@@ -756,6 +756,7 @@ class MCUMainWindow(QMainWindow):
         self._workspace_tools.setMinimumHeight(_STACKED_ASSISTANT_MINIMUM)
         self._workspace_tools.hide()
         self._serial_panel._output.link_activated.connect(self._route_serial_link)
+        self._serial_panel._output.device_seen.connect(self._workspace_tools.device_seen)
         self._workspace_tools.reveal_requested.connect(self._reveal_workbench)
         self._h_splitter.addWidget(self._workspace_tools)
         self._h_splitter.setStretchFactor(0, 3)
@@ -803,10 +804,17 @@ class MCUMainWindow(QMainWindow):
         from PySide6.QtWidgets import QInputDialog, QLineEdit
         address = payload.get("address", "")
         name = payload.get("hostname") or address
-        prompt = ("That password was not accepted. " if payload.get("failed") else "") + (
-            f"The board {name} ({address}) asks for its OTA password, the one its sketch sets with "
-            "ArduinoOTA.setPassword(). MCU Flasher keeps it in this computer's credential store.")
-        password, accepted = QInputDialog.getText(self, "OTA password", prompt, QLineEdit.EchoMode.Password)
+        if payload.get("webrepl"):
+            prompt = ("That password was not accepted. " if payload.get("failed") else "") + (
+                f"The MicroPython board at {address} asks for its WebREPL password, the one its sketch passes to "
+                "webrepl.start(password=...). MCU Flasher keeps it in this computer's credential store.")
+            title = "WebREPL password"
+        else:
+            prompt = ("That password was not accepted. " if payload.get("failed") else "") + (
+                f"The board {name} ({address}) asks for its OTA password, the one its sketch sets with "
+                "ArduinoOTA.setPassword(). MCU Flasher keeps it in this computer's credential store.")
+            title = "OTA password"
+        password, accepted = QInputDialog.getText(self, title, prompt, QLineEdit.EchoMode.Password)
         callback = payload.get("callback")
         if callable(callback):
             callback(password if accepted and password else None)
@@ -1583,12 +1591,17 @@ class MCUMainWindow(QMainWindow):
         delete.setToolTip("Move this file to the project's hidden bak folder")
         menu.addSeparator()
         new_file = menu.addAction(icon("add"), "New file…")
+        rename_sketch = menu.addAction(icon("edit"), "Rename sketch…")
+        rename_sketch.setToolTip("Rename the sketch: its folder and its main .ino (setup and loop) together")
         busy = self._is_busy()
-        for action in (rename, delete, new_file):
+        for action in (rename, delete, new_file, rename_sketch):
             action.setEnabled(not busy)
+        rename_sketch.setEnabled(not busy and getattr(self._backend, "is_ghost_sketch", False) is not True)
         chosen = self._exec_file_menu(menu, QCursor.pos())
         menu.deleteLater()
-        if chosen is rename:
+        if chosen is rename_sketch:
+            self.rename_sketch_project()
+        elif chosen is rename:
             self._rename_project_file(name)
         elif chosen is delete:
             self._delete_project_file(name)
@@ -1600,6 +1613,10 @@ class MCUMainWindow(QMainWindow):
 
     def _rename_project_file(self, name: str) -> None:
         if self._refuse_file_change_while_busy():
+            return
+        if name == f"{Path(str(self._backend.sketch_dir_path or '')).name}.ino":
+            # The main sketch is named after its folder: renaming it renames the sketch.
+            self.rename_sketch_project()
             return
         from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox
         parent = self._file_action_parent()
@@ -1613,6 +1630,81 @@ class MCUMainWindow(QMainWindow):
         result = self._backend.rename_project_file(name, new_name)
         if not result.get("success"):
             QMessageBox.warning(parent, "Rename file", str(result.get("error") or "The file could not be renamed."))
+
+    def rename_sketch_project(self, folder: str = "", name: str = "", done=None, *, cloud=True) -> None:
+        """Rename a sketch's folder and main .ino, and its cloud copy; ``done(path)`` gets the new folder, or ""
+        when nothing changed. This window's own sketch first ends its sessions and saves, then reopens under its
+        new name (the refresh)."""
+        from main.core.cloud_sketch_service import read_project_link
+        from main.platforms.session_retirement import wait_for_sessions
+        from main.qt.session_confirmation import confirm_session_end
+        from main.qt.sketch_rename import ask_sketch_name, rename_closed_sketch, rename_cloud_copy
+        done = done or (lambda _path: None)
+        backend = self._backend
+        current = str(getattr(backend, "sketch_dir_path", "") or "")
+        folder = folder or current
+        parent = QApplication.activeModalWidget() or self._file_action_parent()
+        if not folder or self._refuse_file_change_while_busy():
+            done("")
+            return
+        try:
+            own = bool(current) and Path(folder).resolve() == Path(current).resolve()
+        except OSError:
+            own = False
+        if not own:
+            done(rename_closed_sketch(parent, backend, folder, name, cloud=cloud))
+            return
+        if getattr(backend, "is_ghost_sketch", False) is True:
+            QMessageBox.information(parent, "Rename sketch", "Save the Ghost Sketch to give it a name.")
+            done("")
+            return
+        name = name or ask_sketch_name(parent, Path(folder).name)
+        warning = self.project_session_warning() if name else ""
+        if not name or (warning and not confirm_session_end(
+                parent, "Rename sketch?", warning + "\n\nNew sessions open in the renamed folder.",
+                "End Sessions and Rename")):
+            done("")
+            return
+        link = read_project_link(folder) if cloud else None
+        # Nothing may hold the folder while it is renamed: Windows refuses a folder a shell runs in.
+        try:
+            restart, workers = self.retire_project_sessions()
+        except Exception as error:
+            QMessageBox.warning(parent, "Rename sketch", f"The sketch keeps its name: its sessions did not stop.\n\n{error}")
+            done("")
+            return
+        deadline = time.monotonic() + 12.0
+
+        def failed(message):
+            self.resume_project_sessions(folder, restart)
+            QMessageBox.warning(parent, "Rename sketch", message)
+            done("")
+
+        def rename():
+            result = backend.rename_sketch_project(folder, name)
+            if not result.get("success"):
+                failed(str(result.get("error") or "The sketch could not be renamed."))
+                return
+            self.resume_project_sessions(result["path"], restart)
+            if result.get("warning"):
+                self._on_notification({"type": "warning", "message": result["warning"]})
+            if link and result.get("renamed"):
+                rename_cloud_copy(backend, link["sketch_id"], link["revision"], name, result["path"])
+            done(result["path"])
+
+        def sessions_ended():
+            if any(not worker.done() for worker in workers) and time.monotonic() < deadline:
+                QTimer.singleShot(100, sessions_ended)
+                return
+            try:
+                wait_for_sessions(workers, timeout=0)
+            except Exception as error:
+                failed(f"The sketch keeps its name: its sessions did not stop.\n\n{error}")
+                return
+            self._editor_panel.trigger_save_all(
+                callback=rename, failure_callback=lambda: failed("The sketch keeps its name: its files could not be saved."))
+
+        sessions_ended()
 
     def _delete_project_file(self, name: str) -> None:
         if self._refuse_file_change_while_busy():

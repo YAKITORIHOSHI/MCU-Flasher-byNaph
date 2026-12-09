@@ -1,0 +1,2 @@
+Python 3.14.10 embeddable package (amd64) from python.org: python314.zip unpacked as Lib, python314._pth imports site.
+run.vbs copies this folder to src\_python whenever that copy is missing, damaged or carries a different line here.

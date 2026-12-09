@@ -79,7 +79,7 @@ The app supports compiling/uploading sketches from remote network shares (SMB/UN
 
 The bootstrap system (`src/modules/bootstrap.py`) must handle a completely fresh machine with no pre-installed tools.
 
-- **Private Python runtime:** `_heal_private_python_runtime()` auto-detects and repairs the portable Python at `src/_python/`. Uses the bundled installer from `installers/.handsoff/python-*-amd64.exe`.
+- **Private Python runtime:** `src/_python/` is a working copy of the committed `src/python-runtime/` (Python's embeddable package). `run.vbs` and `_heal_private_python_runtime()` restore it from there, keeping installed packages; never from an installer or winget.
 - **Pre-built PlatformIO seeding:** `_ensure_platformio_core_prebuilt()` downloads a ~1.7GB pre-built toolchain zip with resume, SHA256 verification, and progress. Falls back gracefully to slower pip-based installation on failure.
 - **Multi-Attempt Toolchain Retries:** Transient network issues during platform installation or dummy compile prewarming are retried automatically (`_PLATFORMIO_SETUP_ATTEMPTS = 3`). Non-default platforms defer prewarming until first actual use to ensure instant application startup.
 - **Google Drive downloads use urllib (not requests)** because bootstrap runs before pip dependencies are installed. The downloader handles Google's virus-scan confirmation HTML page by parsing the form and extracting hidden fields.

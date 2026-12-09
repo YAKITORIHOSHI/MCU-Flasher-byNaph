@@ -84,6 +84,7 @@
         bridge.report_startup_painted?.(generation);
       });
       window.focusOpenCode = () => term.focus();
+      window.mcuDropText = text => { term.paste(text); term.focus(); };
       window.fitOpenCode = () => {
         if (host.offsetWidth < 50 || host.offsetHeight < 50) return;
         fit.fit();

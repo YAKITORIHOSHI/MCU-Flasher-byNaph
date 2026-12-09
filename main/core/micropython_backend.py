@@ -13,10 +13,13 @@ from main.core.constants import DEFAULT_UPLOAD_SPEED, MICROPYTHON_REPL_BAUD
 from main.core.file_utils import get_project_root_source_files
 from main.core.micropython_log import MicroPythonBuildLog, MicroPythonCompileError
 from main.core.sketch_project import read_entry
-from src.modules.micropython_tools import BOARDS, idf_firmware, idf_ready, install_project_tools, run_tool, tool_store
+from src.modules.micropython_tools import (BOARDS, firmware_for_chip, firmware_ready, idf_firmware, idf_ready,
+                                           install_project_tools, run_tool, tool_store)
 
 # micropython_serial.py's exit code when the port answers, but not as a MicroPython REPL.
 _NO_REPL = 3
+# ... and when an ESP32-S3 runs the generic build for the other PSRAM mode (octal R8/R16V vs. quad).
+_WRONG_BUILD = 5
 # The Espressif devkits earlier releases paired with these firmwares, so the Schematic keeps their pinouts.
 _DEVKITS = {"ESP32_GENERIC": "esp32dev", "ESP32_GENERIC_S2": "esp32-s2-saola-1", "ESP32_GENERIC_S3": "esp32-s3-devkitc-1",
             "ESP32_GENERIC_C3": "esp32-c3-devkitm-1", "ESP32_GENERIC_C6": "esp32-c6-devkitc-1"}
@@ -84,6 +87,36 @@ def _flash_recipe(build: Path, chip: str, *, external_bridge: bool):
     return command, ["write_flash", *recipe["write_flash_args"], *images]
 
 
+_DENIED = 4  # micropython_serial: the board refused the WebREPL password.
+
+
+def _webrepl_upload(api, command, staging: Path, log, project, host: str) -> None:
+    """Upload over Wi-Fi (WebREPL) with the board's password: saved, the sketch's, or asked for."""
+    from main.core.ota_upload import _ask
+    from main.core.webrepl import app_password, keep_password, saved_password, sketch_password
+    from src.modules.micropython_tools import _environment
+
+    candidates = [value for value in dict.fromkeys((saved_password(host), sketch_password(project), app_password()))
+                  if value]
+    failed = False
+    while True:
+        password = candidates.pop(0) if candidates else _ask(api, "ota_password:requested", {
+            "address": host, "hostname": "", "failed": failed, "webrepl": True})
+        if not password:
+            raise InterruptedError("The Wi-Fi upload needs the board's WebREPL password.")
+        try:
+            run_tool(command, cwd=staging, environment=dict(_environment(), MCU_WEBREPL_PASSWORD=password),
+                     report=log.report, timeout=240)
+        except RuntimeError as error:
+            if getattr(error, "returncode", None) != _DENIED:
+                raise
+            failed = True
+            log.write("  The board refused that WebREPL password.", "warning")
+            continue
+        keep_password(host, password)
+        return
+
+
 def start(api, kind: str, *, erase: bool = False) -> None:
     if api.is_busy or api.active_operation or api._operation_worker_alive():
         return
@@ -92,6 +125,8 @@ def start(api, kind: str, *, erase: bool = False) -> None:
     if api._block_if_pending_ai_edits(title):
         return
     project, selected_board, port = api.sketch_dir_path, api.current_board, api.current_port
+    from main.core.ota import is_network_port
+    wifi = is_network_port(port)  # A board's address: its WebREPL takes uploads over Wi-Fi.
     cfg = load_gui_config()
     if getattr(api, "clear_console_on_action", cfg.get("clear_console_on_action", True)):
         api.emit("console:clear", None)
@@ -136,10 +171,19 @@ def start(api, kind: str, *, erase: bool = False) -> None:
     def flash(info, speed, *, then_upload=False):
         """Build the board's MicroPython firmware (an unchanged build is reused); unless only
         building, write it with esptool."""
+        nonlocal monitor_paused
         board = firmware_board(info)
         if not board:
             raise RuntimeError("Select a MicroPython board in Controls.")
         chip = serial_chip(info)
+        if kind != "firmware":
+            # The connected chip picks the build: an ESP32-S3 with octal PSRAM needs its own.
+            verify_port(info)
+            api._stop_serial_monitor()
+            monitor_paused = True
+            board = firmware_for_chip(board, port, report=log.report, cancelled=cancelled)
+        if then_upload and not firmware_ready(board):
+            log.heading("BUILDING MICROPYTHON FIRMWARE", "ESP-IDF", stage="Firmware build", activity="Compiling")
         with idf_firmware(board, report=log.report, cancelled=cancelled) as (command, directory, env, build):
             if cancelled():
                 raise InterruptedError("MicroPython operation cancelled.")
@@ -179,8 +223,11 @@ def start(api, kind: str, *, erase: bool = False) -> None:
             info = dict(api._resolve_board_info(selected_board) or {}) if selected_board else {}
             chip = serial_chip(info)
             speed, protocol = "", ""
+            if wifi and kind == "flash":
+                raise RuntimeError("Firmware flashing uses the board's USB port. Select it in Controls.")
             if kind == "upload":
-                speed, protocol = str(MICROPYTHON_REPL_BAUD), "MicroPython REPL"
+                speed, protocol = ("", "MicroPython WebREPL (Wi-Fi)") if wifi else (str(MICROPYTHON_REPL_BAUD),
+                                                                                    "MicroPython REPL")
             elif kind == "flash":
                 # MicroPython has no Upload speed menu: firmware always flashes at 460800.
                 info = dict(info, require_upload_port=True, upload_protocol="esptool")
@@ -213,30 +260,38 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                         raise InterruptedError("MicroPython operation cancelled.")
                     log.compiled(len(files), compile_started)
                     if kind == "upload":
+                        files = _with_webrepl(files, Path(staging), log, project)
                         log.heading("UPLOADING", protocol, stage="Upload", activity="Uploading")
                         upload_started = time.monotonic()
                         begin_write(info)
-                        log.write("  Connecting to the MicroPython REPL…", "magenta")
                         script = Path(__file__).resolve().parents[2] / "src/modules/micropython_serial.py"
-                        try:
-                            run_tool([python, "-I", "-B", "-u", script, port, chip, *files],
-                                     cwd=Path(staging), report=log.report, timeout=240)
-                        except RuntimeError as error:
-                            if getattr(error, "returncode", None) != _NO_REPL:
-                                raise
-                            # The board runs other firmware (an Arduino sketch): give it MicroPython, then upload.
-                            log.write("  The board does not run MicroPython; writing MicroPython firmware first.",
-                                      "warning")
-                            log.heading("BUILDING MICROPYTHON FIRMWARE", "ESP-IDF", stage="Firmware build",
-                                        activity="Compiling")
-                            flash(info, str(DEFAULT_UPLOAD_SPEED), then_upload=True)
-                            log.heading("UPLOADING", protocol, stage="Upload", activity="Uploading")
-                            # Native USB drops while the new firmware starts, so the write check would call
-                            # the port lost: the uploader waits for it instead.
-                            api._stop_serial_monitor()
-                            log.write("  Connecting to the new MicroPython REPL…", "magenta")
-                            run_tool([python, "-I", "-B", "-u", script, "--after-flash", port, chip, *files],
-                                     cwd=Path(staging), report=log.report, timeout=240)
+                        if wifi:
+                            # Over Wi-Fi the board's WebREPL takes the files; firmware needs its USB port.
+                            log.write(f"  Connecting to the board's WebREPL at {port}…", "magenta")
+                            _webrepl_upload(api, [python, "-I", "-B", "-u", script, port, chip, *files],
+                                            Path(staging), log, project, port)
+                        else:
+                            log.write("  Connecting to the MicroPython REPL…", "magenta")
+                            try:
+                                run_tool([python, "-I", "-B", "-u", script, port, chip, *files],
+                                         cwd=Path(staging), report=log.report, timeout=240)
+                            except RuntimeError as error:
+                                if getattr(error, "returncode", None) not in (_NO_REPL, _WRONG_BUILD):
+                                    raise
+                                # The board runs other firmware (an Arduino sketch), or the generic ESP32-S3
+                                # build for the other PSRAM mode: give it the chip's MicroPython, then upload.
+                                log.write("  The board does not run MicroPython; writing MicroPython firmware first."
+                                          if error.returncode == _NO_REPL else
+                                          "  The board's MicroPython build does not match its PSRAM; writing the "
+                                          "build its chip needs first.", "warning")
+                                flash(info, str(DEFAULT_UPLOAD_SPEED), then_upload=True)
+                                log.heading("UPLOADING", protocol, stage="Upload", activity="Uploading")
+                                # Native USB drops while the new firmware starts, so the write check would call
+                                # the port lost: the uploader waits for it instead.
+                                api._stop_serial_monitor()
+                                log.write("  Connecting to the new MicroPython REPL…", "magenta")
+                                run_tool([python, "-I", "-B", "-u", script, "--after-flash", port, chip, *files],
+                                         cwd=Path(staging), report=log.report, timeout=240)
                         log.uploaded(upload_started, files=len(files))
             if cancelled():
                 raise InterruptedError("MicroPython operation cancelled.")
@@ -252,7 +307,7 @@ def start(api, kind: str, *, erase: bool = False) -> None:
         finally:
             try:
                 if monitor_paused and api.current_port == port and not api.serial_running:
-                    if success:
+                    if success and not wifi:
                         api.set_baud_rate(MICROPYTHON_REPL_BAUD, allow_reset=False)
                     api._start_serial_monitor(operation_handoff=True)
             finally:
@@ -269,6 +324,23 @@ def start(api, kind: str, *, erase: bool = False) -> None:
         api._release_requested_operation()
         log.failed(error)
         log.progress("Failed")
+
+
+def _with_webrepl(files: list[Path], staging: Path, log, project: Path) -> list[Path]:
+    """Upload MCU Flasher's boot.py with a sketch that has no boot.py and never starts WebREPL: once
+    the board joins Wi-Fi, the port list finds its WebREPL and uploads go over Wi-Fi."""
+    from main.core.webrepl import app_password, boot_script, sketch_password
+    if any(path.name == "boot.py" or b"webrepl.start" in path.read_bytes() for path in files):
+        return files
+    # shortcut: the app's password is per computer; a sketch's webrepl_cfg.py PASS travels with it to others.
+    password = sketch_password(project) or app_password()
+    if not password:
+        return files
+    boot = staging / "boot.py"
+    boot.write_text(boot_script(password), encoding="utf-8")
+    log.write("  Adding MCU Flasher's boot.py: WebREPL takes uploads over Wi-Fi once the sketch joins a network.",
+              "magenta")
+    return [*files[:-1], boot, files[-1]]  # main.py stays last
 
 
 def _compile(project: Path, staging: Path, report, cancelled):

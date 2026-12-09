@@ -46,6 +46,11 @@ class SketchChecks(unittest.TestCase):
         source = patch.object(tools, "micropython_source", return_value=self.root / "micropython-source")
         source.start()
         self.addCleanup(source.stop)
+        # Nor the real store: with ESP-IDF installed there, a test once rebuilt every board in it.
+        self.real_tool_store = tools.tool_store
+        store = patch.object(tools, "tool_store", return_value=self.root / "store")
+        store.start()
+        self.addCleanup(store.stop)
 
     def unpacked_source(self):
         """An unpacked release whose ESP32 port already records its lockfiles."""
@@ -228,7 +233,7 @@ class SketchChecks(unittest.TestCase):
             tools.ensure_project_venv(self.root)
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "from another application\n")
 
-    def test_loose_python_organizes_files_with_venv_only_for_micropython(self):
+    def test_any_loose_python_file_becomes_a_sketch_with_its_own_venv(self):
         micro = self.root / "servo.py"
         code = b"from machine import Pin\nif __name__ == '__main__':\n    started = True\n"
         micro.write_bytes(code)
@@ -243,13 +248,19 @@ class SketchChecks(unittest.TestCase):
         self.assertFalse((self.root / ".venv").exists())
         self.assertTrue(tools.project_environment_record(placed.parent))
 
+        # Open With opens a file without MicroPython APIs too (a host-side helper, say).
         plain = self.root / "report.py"
         plain.write_text("# from machine import Pin\nfrom pathlib import Path\n", encoding="utf-8")
         plan = importer.inspect_python_import(plain)
-        self.assertFalse(plan.micropython)
+        self.assertEqual((plan.micropython, plan.problem), (True, ""))
         placed = importer.import_python_file(plan)
-        self.assertEqual([path.name for path in placed.parent.iterdir()], ["report.py"])
-        self.assertFalse(sketch_project.inspect_sketch_root(placed.parent)["success"])
+        self.assertEqual(sorted(path.name for path in placed.parent.iterdir()), [".venv", "main.py", "report.py"])
+        self.assertTrue(sketch_project.inspect_sketch_root(placed.parent)["success"])
+        broken = self.root / "broken.py"
+        broken.write_text("def (:\n", encoding="utf-8")
+        plan = importer.inspect_python_import(broken)
+        self.assertFalse(plan.micropython)
+        self.assertTrue(plan.problem)
 
     def test_loose_main_py_in_shared_folder_gets_a_new_isolated_folder(self):
         shared = self.root / "Documents"
@@ -379,8 +390,9 @@ class SketchChecks(unittest.TestCase):
             with patch.object(_ProjectPrompt, "paintEvent"):
                 self.assertEqual(ProjectDialog._choose_ghost_language(parent), language)
 
-    def test_bootstrap_only_installs_esp_idf_on_request(self):
+    def test_bootstrap_installs_esp_idf_on_request_or_for_offline_mode(self):
         with patch.object(tools, "tool_store", return_value=self.root / "v5.5.2"), \
+                patch("src.modules.offline_mode.offline_enabled", return_value=False), \
                 patch.object(tools, "install_idf") as installer:
             self.assertFalse(bootstrap_micropython.offer_pending([]))
             self.assertFalse(bootstrap_micropython.offer_pending(["--lite"], install_requested=True))
@@ -390,9 +402,76 @@ class SketchChecks(unittest.TestCase):
             self.assertFalse(bootstrap_micropython.complete_offer("later", view=view))
             installer.assert_not_called()
             self.assertEqual(view.method_calls, [])
+        # Offline Mode prepares MicroPython unasked, until ESP-IDF and the sketch tools' wheels are kept.
+        with patch.object(tools, "tool_store", return_value=self.root / "v5.5.2"), \
+                patch("src.modules.offline_mode.offline_enabled", return_value=True):
+            self.assertTrue(bootstrap_micropython.offer_pending([]))
+            self.assertFalse(bootstrap_micropython.offer_pending(["--lite"]))
+            with patch.object(tools, "idf_ready", return_value=True):
+                self.assertTrue(bootstrap_micropython.offer_pending([]))
+                with patch.object(tools, "tool_wheels_ready", return_value=True):
+                    self.assertFalse(bootstrap_micropython.offer_pending([]))
+
+    def test_kept_wheels_install_the_sketch_tools_without_internet(self):
+        with patch.object(tools, "tool_store", return_value=self.root):
+            python = self.root / "python"
+            self.assertNotIn("--no-index", tools._pip_command(python, tools.PROGRAM_TOOLS))
+            download = tools._pip_command(python, tools.PROGRAM_TOOLS, "download")
+            self.assertEqual(download[download.index("--dest") + 1], str(self.root / "wheels"))
+            (self.root / "wheels").mkdir()
+            for spec in tools.PROGRAM_TOOLS:
+                name, version = spec.split("==")
+                self.assertFalse(tools.tool_wheels_ready())
+                (self.root / "wheels" / f"{name.replace('-', '_')}-{version}-py3-none-any.whl").touch()
+            self.assertTrue(tools.tool_wheels_ready())
+            offline = tools._pip_command(python, tools.PROGRAM_TOOLS)
+            self.assertEqual(offline[offline.index("--find-links") + 1], str(self.root / "wheels"))
+            self.assertIn("--no-index", offline)
+            self.assertNotIn("--no-index", tools._pip_command(python, [tools.MPY_CROSS, "esptool==4.8.1"]))
+            # A failed download is reported, never raised: firmware comes first. Cancelling still stops.
+            report = Mock()
+            with patch.object(tools, "run_tool", side_effect=FileNotFoundError("pip")):
+                tools.prepare_tool_wheels(python, cwd=self.root, report=report)
+            self.assertIn("were not kept", report.call_args.args[0])
+            with patch.object(tools, "run_tool", side_effect=InterruptedError("cancelled")), \
+                    self.assertRaises(InterruptedError):
+                tools.prepare_tool_wheels(python, cwd=self.root, report=report)
+
+    def test_sketch_rename_moves_the_folder_its_main_ino_and_recent_entry(self):
+        project = self.root / "blink"
+        project.mkdir()
+        (project / "blink.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+        (project / "notes.h").write_text("// notes\n", encoding="utf-8")
+        (self.root / "taken").mkdir()
+        python = create_project_scaffold(str(self.root), "pysketch", language="micropython")
+        backend = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        backend.is_busy, backend.sketch_dir_path, backend.modified_files = False, None, {}
+        with patch("main.core.config_store.config_lock", return_value=nullcontext()), \
+                patch.object(web_bridge, "find_project_window", return_value=None), \
+                patch.object(web_bridge, "replace_recent_project") as recent:
+            self.assertIn("already exists", backend.rename_sketch_project(str(project), "taken")["error"])
+            self.assertFalse(backend.rename_sketch_project(str(project), "bad/name")["success"])
+            with patch.object(web_bridge, "find_project_window", return_value={"pid": 1}):
+                self.assertIn("Close", backend.rename_sketch_project(str(project), "blink_two")["error"])
+            recent.assert_not_called()
+            self.assertTrue((project / "blink.ino").is_file())
+            result = backend.rename_sketch_project(str(project), "blink two")
+            renamed = self.root / "blink two"
+            self.assertEqual((result["success"], result["path"]), (True, str(renamed.resolve())))
+            self.assertEqual(sorted(path.name for path in renamed.iterdir()), ["blink two.ino", "notes.h"])
+            self.assertFalse(project.exists())
+            recent.assert_called_once_with(str(project.resolve()), str(renamed.resolve()))
+            # MicroPython renames only the folder: main.py keeps its name.
+            result = backend.rename_sketch_project(python, "pysketch2")
+            self.assertTrue(result["success"], result)
+            self.assertTrue((self.root / "pysketch2/main.py").is_file())
+            # A case-only rename goes through its intermediate name.
+            result = backend.rename_sketch_project(str(renamed), "Blink Two")
+            self.assertTrue(result["success"], result)
+            self.assertEqual(sorted(path.name for path in (self.root / "Blink Two").iterdir()), ["Blink Two.ino", "notes.h"])
 
     def test_idf_environment_keeps_downloads_and_temporary_files_in_the_installation(self):
-        store = tools.tool_store()
+        store = self.real_tool_store()
         self.assertEqual(store.parents[2], ROOT / "src")
         env = tools._idf_environment(self.root)
         for name in ("TEMP", "TMP", "TMPDIR", "PIP_CACHE_DIR", "IDF_COMPONENT_CACHE_PATH",
@@ -404,7 +483,7 @@ class SketchChecks(unittest.TestCase):
 
     def test_windows_store_uses_the_installation_and_enables_git_long_paths(self):
         with patch.object(sys, "platform", "win32"), patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0"}):
-            self.assertEqual(tools.tool_store().parents[1], ROOT / "src" / "micropython")
+            self.assertEqual(self.real_tool_store().parents[1], ROOT / "src" / "micropython")
             env = tools._idf_environment(self.root)
         self.assertEqual(env["GIT_CONFIG_KEY_1"], "core.longpaths")
         self.assertEqual(env["GIT_CONFIG_VALUE_1"], "true")
@@ -521,7 +600,8 @@ class SketchChecks(unittest.TestCase):
             progress(status)
             headers.append(firmware)
 
-        with patch.object(tools, "install_idf", side_effect=install):
+        with patch.object(tools, "idf_ready", return_value=False), \
+                patch.object(tools, "install_idf", side_effect=install):
             self.assertTrue(bootstrap_micropython.complete_offer("install", view=view))
         self.assertEqual(headers, [view.firmware], "each board's firmware is headed in the setup view")
         lines = ("[3/9] Building C object esp-idf/mbedtls/library/error.c.obj", "FAILED: main.c.obj",
@@ -934,11 +1014,11 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(failed, ["ESP32_GENERIC_S2"])
         self.assertFalse(probe.exists())
         self.assertEqual(tools._record(self.root / "ready.json")["chips"], list(tools.CHIPS))
-        count = len(tools.BOARDS)
-        self.assertEqual(statuses[-1].item, f"{tools.BOARDS[-1].id} firmware ({count} of {count})")
+        count = len(tools.FIRMWARE_TARGETS)
+        self.assertEqual(statuses[-1].item, f"{tools.FIRMWARE_TARGETS[-1].id} firmware ({count} of {count})")
         # Each board's header first, then its result: the S2 is the one that did not build.
         self.assertEqual([call.args for call in firmware.call_args_list],
-                         [(board, index, count, result) for index, board in enumerate(tools.BOARDS)
+                         [(board, index, count, result) for index, board in enumerate(tools.FIRMWARE_TARGETS)
                           for result in (None, board.id != "ESP32_GENERIC_S2")])
         # A store where no firmware builds is not ready: setup fails and is offered again.
         with patch.object(tools, "private_python", return_value=Path(sys.executable)), \
@@ -951,6 +1031,108 @@ class SketchChecks(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "No MicroPython firmware built"):
             tools._prepare_idf(self.root, Mock(), None)
         self.assertFalse((self.root / "ready.json").exists())
+
+    def built_firmware(self, board, port):
+        """A finished build of ``board`` configured from ``port``."""
+        build = self.root / "builds" / board / "firmware"
+        build.mkdir(parents=True)
+        (build / "firmware.bin").touch()
+        (build / "CMakeCache.txt").write_text(f"CMAKE_CACHEFILE_DIR:INTERNAL={build.as_posix()}\n"
+                                              f"CMAKE_HOME_DIRECTORY:INTERNAL={port.as_posix()}\n", encoding="utf-8")
+
+    def test_bootstrap_prepares_boards_without_current_firmware(self):
+        port = tools.micropython_source() / "ports/esp32"
+        port.mkdir(parents=True)
+        self.built_firmware("ESP32_GENERIC", port)
+        # Built before the source moved out of the SDK folder: CMake would refuse it.
+        self.built_firmware("ESP32_GENERIC_S3", self.root / "micropython/ports/esp32")
+        tools._write_record(self.root / "builds/ESP32_GENERIC_C5" / tools._FAILED_MARK, {"source": str(port)})
+        tools._write_record(self.root / "builds/ESP32_GENERIC_C6" / tools._FAILED_MARK, {"source": "/earlier/release"})
+        image = self.root / "dist" / tools._ESP8266_RELEASE.name
+        image.parent.mkdir()
+        with image.open("wb") as stream:
+            stream.truncate(tools._ESP8266_RELEASE.size)
+        with patch.object(tools, "tool_store", return_value=self.root), patch.object(tools, "idf_ready", return_value=True):
+            self.assertEqual([board.id for board in tools.firmware_pending()],
+                             ["ESP32_GENERIC_S2", "ESP32_GENERIC_S3", "ESP32_GENERIC_C2", "ESP32_GENERIC_C3",
+                              "ESP32_GENERIC_C6", "ESP32_GENERIC_H2", "ESP32_GENERIC_P4", "ESP32_GENERIC_S3-SPIRAM_OCT"])
+            self.assertEqual(bootstrap_micropython.firmware_pending(["--new-window"]), [])
+        with patch.object(tools, "tool_store", return_value=self.root), patch.object(tools, "idf_ready", return_value=False):
+            self.assertEqual(tools.firmware_pending(), [], "Without ESP-IDF, setup is offered instead.")
+
+    def test_bootstrap_builds_pending_boards_and_remembers_a_failure(self):
+        boards = [board for board in tools.BOARDS if board.id in ("ESP32_GENERIC_S3", "ESP32_GENERIC_C3")]
+        tools._write_record(self.root / "builds/ESP32_GENERIC_S3" / tools._FAILED_MARK, {"source": "/earlier/release"})
+        (self.root / "setup.log").write_text("ESP-IDF setup finished.\n", encoding="utf-8")
+        built, statuses, firmware, report = [], [], Mock(), Mock()
+
+        def build(_root, board, _env, **_options):
+            built.append(board)
+            if board == "ESP32_GENERIC_C3":
+                raise RuntimeError("cmake exited with code 1.")
+
+        with patch.object(tools, "tool_store", return_value=self.root), \
+                patch.object(tools, "firmware_pending", return_value=boards), \
+                patch.object(tools, "_firmware_environment", return_value=(self.root, {})), \
+                patch.object(tools, "_build_firmware", side_effect=build):
+            failed = tools.prepare_firmware(report=report, cancelled=None, progress=statuses.append, firmware=firmware)
+        self.assertEqual((built, failed), (["ESP32_GENERIC_S3", "ESP32_GENERIC_C3"], ["ESP32_GENERIC_C3"]))
+        self.assertFalse((self.root / "builds/ESP32_GENERIC_S3" / tools._FAILED_MARK).exists())
+        self.assertEqual(tools._record(self.root / "builds/ESP32_GENERIC_C3" / tools._FAILED_MARK),
+                         {"source": str(tools.micropython_source() / "ports/esp32")})
+        self.assertEqual([call.args for call in firmware.call_args_list],
+                         [(boards[0], 0, 2, None), (boards[0], 0, 2, True), (boards[1], 1, 2, None), (boards[1], 1, 2, False)])
+        self.assertEqual(statuses[0].overall, 0.0, "The bar counts only the boards.")
+        self.assertEqual(statuses[-1].item, "ESP32_GENERIC_C3 firmware (2 of 2)")
+        log = (self.root / "setup.log").read_text(encoding="utf-8")
+        self.assertTrue(log.startswith("ESP-IDF setup finished.\nPreparing MicroPython firmware for "
+                                       "ESP32_GENERIC_S3, ESP32_GENERIC_C3…\n"), log)
+        self.assertIn("MicroPython firmware for ESP32_GENERIC_C3 did not build: cmake exited with code 1.", log)
+
+        view = Mock()
+        with patch.object(tools, "tool_store", return_value=self.root), patch.object(tools, "idf_ready", return_value=True), \
+                patch.object(tools, "install_idf", side_effect=AssertionError("ESP-IDF installed again")), \
+                patch.object(tools, "prepare_firmware", return_value=["ESP32_GENERIC_C3"]) as prepare:
+            self.assertTrue(bootstrap_micropython.complete_offer("install", view=view))
+        prepare.assert_called_once_with(report=view.detail, cancelled=None, progress=view.progress, firmware=view.firmware)
+        view.section.assert_called_once_with(bootstrap_micropython.FIRMWARE_TITLE)
+        (ready, tag), (warning, warning_tag) = (call.args for call in view.result.call_args_list)
+        self.assertEqual((tag, warning_tag), ("ok", "warn"))
+        self.assertIn("MicroPython firmware is ready", ready)
+        self.assertIn("ESP32_GENERIC_C3", warning)
+        view = Mock()
+        with patch.object(tools, "tool_store", return_value=self.root), patch.object(tools, "idf_ready", return_value=True), \
+                patch.object(tools, "prepare_firmware", side_effect=InterruptedError("cancelled")):
+            self.assertFalse(bootstrap_micropython.complete_offer("install", view=view))
+        self.assertEqual(view.result.call_args.args[1], "warn")
+        self.assertIn("next start continues", view.result.call_args.args[0])
+
+    def test_an_esp32_s3_with_octal_psram_gets_its_own_firmware(self):
+        command = tools._idf_command(self.root, "ESP32_GENERIC_S3-SPIRAM_OCT", self.root / "build")
+        self.assertEqual([str(part) for part in command[-4:]],
+                         ["-D", "MICROPY_BOARD=ESP32_GENERIC_S3", "-D", "MICROPY_BOARD_VARIANT=SPIRAM_OCT"])
+        self.assertEqual([str(part) for part in tools._idf_command(self.root, "ESP32_GENERIC_C3", self.root)[-2:]],
+                         ["-D", "MICROPY_BOARD=ESP32_GENERIC_C3"])
+        report = Mock()
+        header = "Chip type:          ESP32-S3 (QFN56) (revision v0.2)\nFeatures:           Wi-Fi, BT 5 (LE), Dual Core + LP Core, 240MHz, {}\n"
+        cases = (("Embedded PSRAM 8MB (AP_3v3)", "ESP32_GENERIC_S3-SPIRAM_OCT"),   # N16R8, the R8 package
+                 ("Embedded PSRAM 16MB (AP_1v8)", "ESP32_GENERIC_S3-SPIRAM_OCT"),  # R16V
+                 ("Embedded PSRAM 2MB (AP_3v3)", "ESP32_GENERIC_S3"),              # Quad PSRAM, the default build
+                 ("Embedded Flash 8MB (GD)", "ESP32_GENERIC_S3"))
+        with patch.object(tools, "tool_store", return_value=self.root):
+            for features, expected in cases:
+                with self.subTest(features=features), \
+                        patch.object(tools, "run_tool", return_value=header.format(features).splitlines()) as run:
+                    self.assertEqual(tools.firmware_for_chip("ESP32_GENERIC_S3", "/dev/ttyACM0", report=report,
+                                                             cancelled=None), expected)
+                    self.assertEqual(run.call_args.args[0][-5:], ["--chip", "esp32s3", "--port", "/dev/ttyACM0", "chip_id"])
+            with patch.object(tools, "run_tool", side_effect=RuntimeError("No serial data received.")):
+                self.assertEqual(tools.firmware_for_chip("ESP32_GENERIC_S3", "COM3", report=report, cancelled=None),
+                                 "ESP32_GENERIC_S3")
+            self.assertIn("could not be read", report.call_args.args[0])
+            with patch.object(tools, "run_tool", side_effect=AssertionError("Only an ESP32-S3 is asked")):
+                self.assertEqual(tools.firmware_for_chip("ESP32_GENERIC_C3", "COM3", report=report, cancelled=None),
+                                 "ESP32_GENERIC_C3")
 
     def test_a_firmware_build_configured_elsewhere_starts_again(self):
         build, port = self.root / "builds/ESP32_GENERIC/firmware", tools.micropython_source() / "ports/esp32"
@@ -1011,7 +1193,7 @@ class SketchChecks(unittest.TestCase):
         from src.modules import file_access, windows_tool_paths as paths
         with patch.object(sys, "platform", "win32"), \
                 patch.object(file_access, "is_sync_managed_path", return_value=True):
-            self.assertEqual(tools.tool_store().parents[1], ROOT / "src" / "micropython")
+            self.assertEqual(self.real_tool_store().parents[1], ROOT / "src" / "micropython")
         store = self.root / "src/micropython"
         old = self.root / "drive/.mcuflasher-app/idf-0123456789ab"
         (old / "win32-amd64/v5.5.2/tools").mkdir(parents=True)
@@ -1107,10 +1289,11 @@ class SketchChecks(unittest.TestCase):
         # PlatformIO's targets, even the same devkit, are not MicroPython boards.
         self.assertEqual(micropython_backend.board_info("ESP32 Dev Module"), {})
         self.assertFalse(micropython_backend.firmware_board({"platform": "espressif32", "board": "esp32dev", "mcu": "esp32"}))
-        # Setup prepares exactly the boards the picker lists, and each one compiles and uploads.
+        # The picker lists one row per board; setup prepares each, and the variants chips call for.
         boards = micropython_backend.boards()
         self.assertEqual([micropython_backend.firmware_board(entry) for entry in boards.values()],
-                         list(tools.FIRMWARE_BOARDS))
+                         [board.id for board in tools.BOARDS])
+        self.assertEqual(list(tools.FIRMWARE_BOARDS), [board.id for board in tools.BOARDS + tools.VARIANTS])
         self.assertTrue(all(micropython_backend.program_target(entry) and micropython_backend.serial_chip(entry)
                             for entry in boards.values()))
         self.assertEqual(boards["ESP8266"]["platform"], "espressif8266")
@@ -1162,6 +1345,7 @@ class SketchChecks(unittest.TestCase):
                 patch.object(micropython_backend, "load_gui_config", return_value={}), \
                 patch.object(micropython_backend, "port_occupied_owner", return_value=None), \
                 patch.object(micropython_backend, "install_project_tools", return_value=sys.executable), \
+                patch("main.core.webrepl.app_password", return_value=""), \
                 patch.object(micropython_backend, "run_tool", side_effect=run_tool):
             micropython_backend.start(api, operation)
             api._operation_worker.join(timeout=5)
@@ -1194,9 +1378,16 @@ class SketchChecks(unittest.TestCase):
         api.emit.assert_any_call("console:progress", {"action": "Failed"})
 
     def test_upload_console_reports_repl_results_and_preserves_serial_output(self):
+        board = {"version": "v1.29.0 on 2026-11-30", "cpu": 240000000, "flash": 8 << 20, "heap_used": 32768,
+                 "heap_free": 98304, "fs": 6 << 20, "id": "aa:bb:cc:dd:ee:ff"}
+
         def upload_success(command, *, report, **_options):
             if any(Path(argument).name == "micropython_serial.py" for argument in command):
-                for line in ("Connected to ESP32 module with ESP32 on COM10.", "Uploaded main.py", "SERIAL Ready"):
+                for line in ("BOARD " + json.dumps(board), "Connected to ESP32 module with ESP32 on COM10.",
+                             'PROGRESS {"label": "Writing", "file": "main.py", "done": 512, "size": 1024, "percent": 25.0}',
+                             "Uploaded main.py",
+                             'MEMORY {"heap_used": 32768, "heap_free": 98304, "fs": 6291456, "fs_free": 6000000}',
+                             "SERIAL Ready"):
                     report(line)
             return 0
 
@@ -1209,6 +1400,16 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual([title for title, _rows in boxes],
                          ["Target Board", "Compilation Time Breakdown", "Actual Board", "Upload Time"])
         self.assertIn(("Upload Speed", "115200 baud (MicroPython REPL)"), boxes[0][1])
+        # The connected board's own report, not the selected board's catalog entry.
+        self.assertEqual(boxes[2][1], [("Model", "ESP32 module with ESP32"), ("MicroPython", "v1.29.0 on 2026-11-30"),
+                                       ("CPU", "240 MHz"), ("Flash Size", "8 MB"), ("RAM", "128 KB heap"),
+                                       ("Filesystem", "6 MB"), ("MAC Address", "aa:bb:cc:dd:ee:ff"), ("Port", "COM10")])
+        progress, = [row for row in console if row.get("progress_key") == "1:upload-progress"]
+        self.assertIn("Writing", progress["text"])
+        self.assertIn(" 25.0% | main.py · 512 bytes of 1 KB", progress["text"])
+        self.assertIn("RAM:   [==        ]  25.0% (used 32768 bytes from 131072 bytes)", text)
+        self.assertIn("(used 291456 bytes from 6291456 bytes) · files on the board's filesystem", text)
+        self.assertNotIn("BOARD {", text)
         api.emit.assert_any_call("serial:log", {"text": "Ready", "tag": "serial", "newline": True, "stream": False})
         api.emit.assert_any_call("console:progress", {"action": "Completed"})
 
@@ -1229,19 +1430,141 @@ class SketchChecks(unittest.TestCase):
             built.append(board)
             yield ["sdk-python"], self.root, {}, self.root / "build"
 
+        for prepared in (False, True):
+            commands.clear()
+            built.clear()
+            with self.subTest(prepared=prepared), \
+                    patch.object(micropython_backend, "idf_firmware", side_effect=firmware), \
+                    patch.object(micropython_backend, "firmware_ready", return_value=prepared), \
+                    patch.object(micropython_backend, "_flash_recipe", return_value=(["--after", "hard_reset"], ["write_flash"])):
+                api, console = self.micro_console_operation("upload", run)
+                self.assertEqual(built, ["ESP32_GENERIC"])
+                uploads = [command[5] for command in commands if command[4].endswith("micropython_serial.py")]
+                self.assertEqual(uploads, ["COM10", "--after-flash"])
+                writes = [command for command in commands if "esptool" in command]
+                self.assertEqual(len(writes), 1)
+                self.assertEqual(writes[0][writes[0].index("--baud") + 1], str(constants.DEFAULT_UPLOAD_SPEED))
+                text = "\n".join(row["text"] for row in console)
+                self.assertIn("MicroPython ESP32_GENERIC firmware written.", text)
+                self.assertIn("Upload successful!", text)
+                # Firmware Bootstrap prepared is written as it is: no build heading, no build.
+                self.assertEqual("BUILDING MICROPYTHON FIRMWARE" in text, not prepared)
+                api.emit.assert_any_call("console:progress", {"action": "Completed"})
+
+    def test_prepared_firmware_is_written_without_a_build(self):
+        report = Mock()
+        with patch.object(tools, "tool_store", return_value=self.root), \
+                patch.object(tools, "idf_ready", return_value=True), \
+                patch.object(tools, "firmware_ready", return_value=True), \
+                patch.object(tools, "_firmware_environment", return_value=(self.root, {"IDF": "1"})), \
+                patch.object(tools, "_build_firmware") as build:
+            with tools.idf_firmware("ESP32_GENERIC_S3", report=report, cancelled=None) as (command, _project, env, folder):
+                self.assertEqual((env, folder), ({"IDF": "1"}, self.root / "builds/ESP32_GENERIC_S3/firmware"))
+                self.assertTrue(command)
+            with tools.idf_firmware("ESP8266_GENERIC", report=report, cancelled=None) as (command, _project, _env, folder):
+                self.assertEqual(command, [tools.venv_python(self.root / "python")])
+                self.assertEqual(folder.parent, self.root / "dist")
+        build.assert_not_called()
+        self.assertIn("firmware Bootstrap prepared", report.call_args.args[0])
+
+    def test_upload_swaps_a_generic_s3_build_for_the_chips_psram(self):
+        mpremote = ModuleType("mpremote")
+        transport = ModuleType("mpremote.transport_serial")
+        transport.SerialTransport = object
+        transport.TransportError = type("TransportError", (Exception,), {})
+        with patch.dict(sys.modules, {"mpremote": mpremote, "mpremote.transport_serial": transport}):
+            protocol = importlib.import_module("src.modules.micropython_serial")
+        self.addCleanup(sys.modules.pop, "src.modules.micropython_serial", None)
+        # The board-side check decodes the PSRAM eFuse as esptool's get_psram_cap does.
+        expression = protocol._OCTAL_PSRAM.replace("__import__('machine').mem32", "memory")
+        for word4, word5, octal in ((1 << 3, 0, True), (2 << 3, 0, False), (3 << 3, 0, True),
+                                    (0, 1 << 19, False), (0xFFFFFFE7, 0, False)):
+            self.assertIs(eval(expression, {"memory": {0x60007054: word4, 0x60007058: word5}}), octal)
+        reached = type("Reached", (Exception,), {})
+        generic, octal_build = "Generic ESP32S3 module with ESP32-S3", "Generic ESP32S3 module with Octal-SPIRAM with ESP32-S3"
+        for name, octal, check, swapped in ((generic, True, True, True), (octal_build, False, True, True),
+                                            (octal_build, True, True, False), (generic, False, True, False),
+                                            (generic, True, False, False),  # right after flashing
+                                            ("ESP32-S3-DevKitC with ESP32-S3", True, True, False)):  # its own firmware
+            with self.subTest(name=name, octal=octal, check=check):
+                device = Mock()
+                device.eval.side_effect = [("esp32", name), octal]
+                device.exit_raw_repl.side_effect = reached
+                with patch.object(protocol, "PassiveTransport", return_value=device), \
+                        self.assertRaises(protocol.WrongBuild if swapped else reached):
+                    protocol.upload("fixture-port", "esp32s3", [], check_build=check)
+                device.fs_writefile.assert_not_called()
+
+    def test_upload_to_an_s3_with_the_wrong_psram_build_writes_the_chips_build_first(self):
+        commands, built = [], []
+
+        def run(command, *, report, **_options):
+            command = [str(part) for part in command]
+            commands.append(command)
+            if command[4].endswith("micropython_serial.py") and "--after-flash" not in command:
+                failure = RuntimeError("python exited with code 5.")
+                failure.returncode = 5
+                raise failure
+            return 0
+
+        @contextmanager
+        def firmware(board, *, report, cancelled):
+            built.append(board)
+            yield ["sdk-python"], self.root, {}, self.root / "build"
+
         with patch.object(micropython_backend, "idf_firmware", side_effect=firmware), \
+                patch.object(micropython_backend, "firmware_for_chip", return_value="ESP32_GENERIC_S3-SPIRAM_OCT"), \
                 patch.object(micropython_backend, "_flash_recipe", return_value=(["--after", "hard_reset"], ["write_flash"])):
-            api, console = self.micro_console_operation("upload", run)
-        self.assertEqual(built, ["ESP32_GENERIC"])
+            _api, console = self.micro_console_operation("upload", run, target=micropython_backend.board_info("ESP32-S3"))
+        self.assertEqual(built, ["ESP32_GENERIC_S3-SPIRAM_OCT"])
         uploads = [command[5] for command in commands if command[4].endswith("micropython_serial.py")]
         self.assertEqual(uploads, ["COM10", "--after-flash"])
-        writes = [command for command in commands if "esptool" in command]
-        self.assertEqual(len(writes), 1)
-        self.assertEqual(writes[0][writes[0].index("--baud") + 1], str(constants.DEFAULT_UPLOAD_SPEED))
         text = "\n".join(row["text"] for row in console)
-        self.assertIn("MicroPython ESP32_GENERIC firmware written.", text)
+        self.assertIn("does not match its PSRAM", text)
         self.assertIn("Upload successful!", text)
-        api.emit.assert_any_call("console:progress", {"action": "Completed"})
+
+    def test_upload_adds_a_webrepl_boot_only_to_a_sketch_without_one(self):
+        from main.core import webrepl
+        log, stage = Mock(), self.root / "stage"
+        stage.mkdir()
+        main, helper, own = self.root / "main.py", self.root / "helper.py", stage / "own" / "boot.py"
+        main.write_text("import helper\n", encoding="utf-8")
+        helper.write_text("x = 1\n", encoding="utf-8")
+        own.parent.mkdir()
+        own.write_text("pass\n", encoding="utf-8")
+        add = lambda files: micropython_backend._with_webrepl(files, stage, log, self.root)
+        with patch.object(webrepl, "app_password", return_value="Abc123xyz"):
+            files = add([helper, main])
+            self.assertEqual([path.name for path in files], ["helper.py", "boot.py", "main.py"])
+            boot = (stage / "boot.py").read_text(encoding="utf-8")
+            self.assertIn("webrepl.start(password='Abc123xyz')", boot)
+            compile(boot, "boot.py", "exec")
+            # A sketch's own boot.py, or its own webrepl.start, keeps its choice.
+            self.assertEqual(add([helper, own, main]), [helper, own, main])
+            helper.write_text("import webrepl\nwebrepl.start(password='mine1')\n", encoding="utf-8")
+            self.assertEqual(add([helper, main]), [helper, main])
+            # A password in the sketch's webrepl_cfg.py travels with it to every computer.
+            helper.write_text("x = 1\n", encoding="utf-8")
+            config = self.root / "webrepl_cfg.py"
+            config.write_text("PASS = 'shared12'\n", encoding="utf-8")
+            add([config, main])
+            self.assertIn("webrepl.start(password='shared12')", (stage / "boot.py").read_text(encoding="utf-8"))
+            config.unlink()
+        helper.write_text("x = 1\n", encoding="utf-8")
+        with patch.object(webrepl, "app_password", return_value=""):  # No credential store: nothing enabled.
+            self.assertEqual(add([helper, main]), [helper, main])
+
+    def test_app_webrepl_password_is_made_once_per_computer(self):
+        from main.core import credential_store, webrepl
+        saved = {}
+        store = Mock(status=(True, ""), get=lambda name: saved.get(name),
+                     set=lambda name, value: saved.__setitem__(name, value))
+        with patch.object(credential_store, "CredentialStore", return_value=store):
+            first = webrepl.app_password()
+            self.assertRegex(first, r"^[A-Za-z0-9]{9}$")
+            self.assertEqual(webrepl.app_password(), first)
+            store.status = (False, "no vault")
+            self.assertEqual(webrepl.app_password(), "")
 
     def test_firmware_flash_ignores_the_arduino_upload_speed(self):
         # MicroPython has no Upload speed control; firmware always flashes at 460800.
@@ -1277,6 +1600,161 @@ class SketchChecks(unittest.TestCase):
         (self.root / images["0x8000"]).unlink()
         with self.assertRaisesRegex(ValueError, "missing flash image"):
             micropython_backend._flash_recipe(self.root, "esp32", external_bridge=False)
+
+
+class _FakeWebRepl:
+    """A board's WebREPL: its page for a plain request, the login, then an echo of what it is sent."""
+
+    def __init__(self, password="mcu1234"):
+        import socket
+        self.password = password
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(4)
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def close(self):
+        self.listener.close()
+
+    @staticmethod
+    def _send(sock, data):
+        sock.sendall(bytes([0x81, len(data)]) + data)
+
+    @staticmethod
+    def _frames(sock):
+        buffer = b""
+        while True:
+            while len(buffer) < 6 or len(buffer) < 6 + (buffer[1] & 0x7F):
+                chunk = sock.recv(4096)
+                if not chunk:
+                    return
+                buffer += chunk
+            size, mask = buffer[1] & 0x7F, buffer[2:6]
+            yield bytes(byte ^ mask[index % 4] for index, byte in enumerate(buffer[6:6 + size]))
+            buffer = buffer[6 + size:]
+
+    def _serve(self):
+        import base64
+        while True:
+            try:
+                sock, _ = self.listener.accept()
+            except OSError:
+                return
+            request = b""
+            while b"\r\n\r\n" not in request:
+                request += sock.recv(1024)
+            if b"Sec-WebSocket-Key: " not in request:
+                sock.sendall(b'HTTP/1.0 200 OK\r\n\r\n<script src="webrepl_content.js"></script>\r\n')
+                sock.close()
+                continue
+            key = request.split(b"Sec-WebSocket-Key: ")[1].split(b"\r\n")[0]
+            accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+            sock.sendall(b"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+            self._send(sock, b"Password: ")
+            frames = self._frames(sock)
+            if next(frames, b"").rstrip(b"\r") != self.password.encode():
+                self._send(sock, b"\r\nAccess denied\r\n")
+                sock.close()
+                continue
+            self._send(sock, b"\r\nWebREPL connected\r\n>>> ")
+            for payload in frames:
+                if payload == b"bye":
+                    sock.sendall(bytes([0x88, 0]))
+                    break
+                self._send(sock, b"echo:" + payload)
+            sock.close()
+
+
+class WebReplChecks(unittest.TestCase):
+    """MicroPython boards on Wi-Fi: WebREPL's login, its discovery and the upload's passwords."""
+
+    def setUp(self):
+        from main.core import webrepl
+        self.webrepl = webrepl
+        self.board = _FakeWebRepl()
+        self.addCleanup(self.board.close)
+        port = patch.object(webrepl, "PORT", self.board.port)
+        port.start()
+        self.addCleanup(port.stop)
+
+    def test_a_board_is_found_logged_into_and_read_like_a_serial_port(self):
+        self.assertTrue(self.webrepl.answers("127.0.0.1"), "WebREPL answers a plain request with its page")
+        with self.assertRaises(self.webrepl.AccessDenied):
+            self.webrepl.WebReplLink("127.0.0.1", "guess")
+        link = self.webrepl.WebReplLink("127.0.0.1", "mcu1234", timeout=2)
+        self.addCleanup(link.close)
+        self.assertEqual(link.read(4), b">>> ")
+        link.write(b"\r\x03")
+        self.assertEqual(link.read(7), b"echo:\r\x03")
+        link.write(b"bye")
+        with self.assertRaises(ConnectionError):
+            link.read(5)  # The board ended its session (a soft reboot does).
+        self.assertTrue(link.ended)
+        self.assertEqual(link.inWaiting(), 0, "mpremote's call reads an ended session as empty")
+        with self.assertRaises(ConnectionError):
+            link.in_waiting  # Serial Monitor's reader reconnects instead.
+        self.board.close()
+        self.assertFalse(self.webrepl.answers("127.0.0.1", timeout=0.5))
+
+    def test_the_sketch_names_its_password_and_serial_output_names_its_address(self):
+        folder = Path(tempfile.mkdtemp(dir=ROOT / "temp/audit"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        (folder / "boot.py").write_text('import webrepl\nwebrepl.start(password="garden42")\n', encoding="utf-8")
+        self.assertEqual(self.webrepl.sketch_password(folder), "garden42")
+        (folder / "boot.py").write_text("import webrepl\nwebrepl.start()\n", encoding="utf-8")
+        (folder / "webrepl_cfg.py").write_text("PASS = 'shed9'\n", encoding="utf-8")
+        self.assertEqual(self.webrepl.sketch_password(folder), "shed9")
+
+        api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        api.project_language, api._webrepl_hosts, api._network_scan = "micropython", set(), threading.Event()
+        api._note_board_addresses("WebREPL server started on http://192.168.18.64:8266/\r\nGateway 127.0.0.1 v1.29.0.1")
+        self.assertEqual(api._webrepl_hosts, {"192.168.18.64"})
+        self.assertTrue(api._network_scan.is_set(), "The next network look asks it at once")
+        with patch.object(self.webrepl, "answers", side_effect=lambda host: host == "192.168.18.64"), \
+                patch("main.core.config.get_webrepl_hosts", return_value=["10.0.0.9"]), \
+                patch("main.core.config.remember_webrepl_host") as remember:
+            boards = api._webrepl_boards()
+        self.assertEqual([board["device"] for board in boards], ["192.168.18.64"])
+        remember.assert_called_once_with("192.168.18.64")
+        from main.core.ota import port_entry
+        with patch("main.core.config.get_remembered_board_for_port", return_value=""):
+            entry = port_entry(boards[0], 1.0)
+        self.assertEqual(entry["description"], "MicroPython board (Wi-Fi WebREPL)")
+        api.project_language = "arduino"
+        api._note_board_addresses("IP 192.168.18.70")
+        self.assertEqual(api._webrepl_boards(), [], "Arduino sketches keep ArduinoOTA's ports only")
+
+    def test_wifi_upload_tries_saved_sketch_and_app_passwords_then_asks(self):
+        attempts, asked = [], []
+
+        def run_tool(_command, *, environment, **_options):
+            attempts.append(environment["MCU_WEBREPL_PASSWORD"])
+            if environment["MCU_WEBREPL_PASSWORD"] != "right":
+                error = RuntimeError("The board refused the WebREPL password.")
+                error.returncode = micropython_backend._DENIED
+                raise error
+
+        api = Mock(_stop_requested=False)
+        api.emit.side_effect = lambda event, payload: (asked.append(payload), payload["callback"]("right"))
+        log = Mock()
+        with patch.object(micropython_backend, "run_tool", side_effect=run_tool), \
+                patch("main.core.webrepl.saved_password", return_value="old"), \
+                patch("main.core.webrepl.sketch_password", return_value="sketch"), \
+                patch("main.core.webrepl.app_password", return_value="app"), \
+                patch("main.core.webrepl.keep_password") as keep:
+            micropython_backend._webrepl_upload(api, ["python", "upload"], Path("."), log, Path("."), "192.168.18.64")
+        self.assertEqual(attempts, ["old", "sketch", "app", "right"])
+        self.assertEqual([(payload["address"], payload["failed"], payload["webrepl"]) for payload in asked],
+                         [("192.168.18.64", True, True)])
+        keep.assert_called_once_with("192.168.18.64", "right")
+        api.emit.side_effect = lambda event, payload: payload["callback"](None)
+        with patch.object(micropython_backend, "run_tool", side_effect=run_tool), \
+                patch("main.core.webrepl.saved_password", return_value=None), \
+                patch("main.core.webrepl.sketch_password", return_value=""), \
+                patch("main.core.webrepl.app_password", return_value=""), \
+                self.assertRaises(InterruptedError):
+            micropython_backend._webrepl_upload(api, ["python", "upload"], Path("."), log, Path("."), "192.168.18.64")
 
 
 if __name__ == "__main__":

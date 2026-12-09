@@ -191,7 +191,7 @@ class _CloudSketchActionDialog(GlassDialog):
             self.target.setVisible(len(matches) > 1)
             content.addWidget(self.target)
         else:
-            note.setText("Enter a new cloud name. Local sketch folders and files are kept.")
+            note.setText("Enter a new name. The sketch's folder and main .ino on this computer are renamed with it.")
             self.target.hide()
             content.addWidget(self.name)
         content.addStretch(1)
@@ -1437,9 +1437,28 @@ class CloudSketchPanel(QWidget):
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         name = dialog.name.text().strip()
         dialog.deleteLater()
-        if accepted and name and not self._backend_busy():
-            self._request("rename_sketch", "Renaming cloud sketch…",
-                          lambda: self._service.rename_sketch(row["id"], name, row["revision"]))
+        if not accepted or not name or self._backend_busy():
+            return
+
+        def rename_cloud(path=""):
+            if path is not None and not self._closed:
+                self._request("rename_sketch", "Renaming cloud sketch…",
+                              lambda: self._service.rename_sketch(row["id"], name, row["revision"], root=path or None))
+
+        folder = self._service.linked_folder(row["id"])
+        if folder is None or folder.name == name:
+            rename_cloud(str(folder or ""))
+            return
+        # Its local copy takes the new name first, folder and main .ino; an open sketch reopens renamed.
+        workspace = self.parentWidget()
+        while workspace is not None and not hasattr(workspace, "rename_sketch_project"):
+            workspace = workspace.parentWidget()
+        if workspace is not None:
+            workspace.rename_sketch_project(str(folder), name, done=lambda path: rename_cloud(path or None),
+                                            cloud=False)
+        elif self._backend is not None:
+            from main.qt.sketch_rename import rename_closed_sketch
+            rename_cloud(rename_closed_sketch(self, self._backend, str(folder), name, cloud=False) or None)
 
     def _delete_sketch(self):
         if self._busy or self._waiting_for_save or self._closed or self._backend_busy() or not self._state.get("authenticated"):

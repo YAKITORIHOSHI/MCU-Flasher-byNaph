@@ -212,12 +212,12 @@ class BootstrapWindow:
             return ""
         return next((action for action, code in REPLIES.items() if reply == code), "")
 
-    def ask_micropython(self, description, *, install_requested=False):
+    def ask_micropython(self, description, *, install_requested=False, firmware=False):
         if self._reply is None:
             # A source update may have retained a view from an older launcher.
             self.log("Optional ESP-IDF setup is available in Settings.")
             return None
-        args = (description, True) if install_requested else (description,)
+        args = (description, "firmware") if firmware else (description, True) if install_requested else (description,)
         if self._send("micropython_offer", *args) and self._read_reply(15) == "shown":
             while self.alive():
                 choice = self._read_reply(.2)

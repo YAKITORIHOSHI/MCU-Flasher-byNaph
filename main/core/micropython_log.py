@@ -1,11 +1,48 @@
 """Build Console presentation for the MicroPython compiler and serial REPL."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
 import time
 
-from main.core.upload_log import show_target_board, target_board_fields
+from main.core.upload_log import progress_line, show_target_board, target_board_fields
+
+
+def _size(count: int) -> str:
+    """Flash and RAM in the units boards are sold in: 16 MB, 8 MB, 320 KB."""
+    for unit, scale in (("MB", 1 << 20), ("KB", 1 << 10)):
+        if count >= scale:
+            return f"{count / scale:.1f}".removesuffix(".0") + f" {unit}"
+    return f"{count} bytes"
+
+
+def _usage(name: str, used: int, total: int, where: str) -> str:
+    """PlatformIO's RAM/Flash row, as Arduino uploads print it, plus what MicroPython measured."""
+    percent = 100 * used / total if total else 0.0
+    bar = "=" * min(10, round(percent / 10))
+    return f"  {name + ':':<6} [{bar:<10}] {percent:5.1f}% (used {used} bytes from {total} bytes) · {where}"
+
+
+def _board_rows(facts: dict) -> list[tuple[str, str]]:
+    """What the connected board reported about itself, not the selected board's catalog entry."""
+    rows = []
+    if facts.get("version"):
+        rows.append(("MicroPython", str(facts["version"])))
+    cpu = facts.get("cpu")
+    cpu = cpu[0] if isinstance(cpu, list) and cpu else cpu
+    if isinstance(cpu, int) and cpu > 0:
+        rows.append(("CPU", f"{cpu / 1e6:g} MHz"))
+    if isinstance(facts.get("flash"), int) and facts["flash"] > 0:
+        rows.append(("Flash Size", _size(facts["flash"])))
+    heap = facts.get("heap_used", 0) + facts.get("heap_free", 0)
+    if heap:
+        rows.append(("RAM", f"{_size(heap)} heap"))
+    if isinstance(facts.get("fs"), int) and facts["fs"] > 0:
+        rows.append(("Filesystem", _size(facts["fs"])))
+    if facts.get("id"):
+        rows.append(("MAC Address" if len(str(facts["id"])) == 17 else "Unique ID", str(facts["id"])))
+    return rows
 
 
 class MicroPythonCompileError(RuntimeError):
@@ -33,6 +70,7 @@ class MicroPythonBuildLog:
         self.port = port
         self.started = time.monotonic()
         self.stage = "Compilation"
+        self._facts = {}
 
     def write(self, text, tag="info"):
         self.api.emit("console:log", {"text": text, "tag": tag, "newline": True})
@@ -68,11 +106,20 @@ class MicroPythonBuildLog:
         if line.startswith("SERIAL "):
             self.api.emit("serial:log", {"text": line[7:], "tag": "serial", "newline": True, "stream": False})
             return
+        if line.startswith(("BOARD ", "MEMORY ", "PROGRESS ")):
+            kind, _, value = line.partition(" ")
+            try:
+                value = json.loads(value)
+            except ValueError:
+                value = None
+            if isinstance(value, dict):
+                getattr(self, "_" + kind.lower())(value)
+                return
         suffix = f" on {self.port}."
         if line.startswith("Connected to ") and self.port and line.endswith(suffix):
             self.write("  Connected to the MicroPython REPL", "success")
             model = line[len("Connected to "):-len(suffix)]
-            self.api._print_info_box("Actual Board", [("Model", model), ("Port", self.port)])
+            self.api._print_info_box("Actual Board", [("Model", model), *_board_rows(self._facts), ("Port", self.port)])
             return
         if line.startswith(("Uploaded ", "Firmware saved to ")):
             tag = "success"
@@ -83,6 +130,28 @@ class MicroPythonBuildLog:
         else:
             tag = "info" if line.startswith(("Compiling ", "Preparing ", "Building ", "Installing ")) else "dim"
         self.write(f"  {line}", tag)
+
+    def _board(self, facts):
+        self._facts = facts
+
+    def _progress(self, step):
+        try:
+            percent, done, size = float(step["percent"]), int(step["done"]), int(step["size"])
+            detail = f"{step['file']} · {_size(done)} of {_size(size)}"
+        except (KeyError, TypeError, ValueError):
+            return
+        text, tag = progress_line(str(step.get("label", "Writing")), percent, detail)
+        self.api.emit("console:log", {"text": text, "tag": tag, "newline": True,
+                                      "progress_key": f"{getattr(self.api, '_op_session_id', 0)}:upload-progress"})
+
+    def _memory(self, memory):
+        """RAM and flash use as Arduino uploads show them: the heap the stopped sketch held, and the files."""
+        used, free = memory.get("heap_used"), memory.get("heap_free")
+        if isinstance(used, int) and isinstance(free, int) and used + free:
+            self.write(_usage("RAM", used, used + free, "MicroPython heap while the sketch was stopped"))
+        total, left = memory.get("fs"), memory.get("fs_free")
+        if isinstance(total, int) and isinstance(left, int) and total:
+            self.write(_usage("Flash", total - left, total, "files on the board's filesystem"))
 
     def compiled(self, count, started):
         noun = "file" if count == 1 else "files"

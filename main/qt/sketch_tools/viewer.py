@@ -213,6 +213,11 @@ class ViewerPane(QWidget):
         self.address.setText(address.url)
         self._open_live(address)
 
+    def offer_device(self, url: str):
+        """Fill in a printed board address for View; the page opens when someone asks."""
+        if not (self._typed and self.address.text().strip()) and self.live is None:
+            self.address.setText(url)
+
     def select_device(self, address: Address):
         """A device address clicked in Serial Monitor opens in View at once."""
         self._typed = False

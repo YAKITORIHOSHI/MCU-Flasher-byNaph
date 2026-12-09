@@ -13,8 +13,8 @@ PATH python, etc.):
 - Automatically re-launches under the host's private interpreter with the exact
   same command-line arguments and an isolated environment.
 - A missing or damaged runtime stops workspace entry points with a bootstrap
-  repair instruction. Only bootstrap launchers can opt into auto-healing from
-  installers/.handsoff/python-*-amd64.exe.
+  repair instruction. Only bootstrap launchers can restore it, from the committed
+  embeddable runtime in src/python-runtime (run.vbs does the same before Python starts).
 - If bootstrap healing fails, halts immediately with a clear error message. It will NEVER
   fall back to running on the desktop/system Python.
 """
@@ -38,6 +38,8 @@ def find_project_root() -> Path:
 
 _PROJECT_ROOT = find_project_root()
 PRIVATE_PYTHON_DIR = _PROJECT_ROOT / "src" / "_python"
+# Python's embeddable package as committed; src/_python is a working copy of it.
+RUNTIME_SOURCE = _PROJECT_ROOT / "src" / "python-runtime"
 
 
 ENV_PYTHON_DIR = _PROJECT_ROOT / "env"
@@ -69,69 +71,43 @@ def is_running_private_python() -> bool:
         return False
 
 
-def _heal_private_runtime_if_needed(target_dir: Path) -> bool:
-    """Attempt silent installation of bundled Python from installers/.handsoff/."""
-    if sys.platform != "win32":
+def restore_private_runtime(target_dir: Path) -> bool:
+    """Copy src/python-runtime into ``target_dir``, keeping the packages a damaged copy held.
+
+    The previous copy moves aside to ``<name>.previous-<pid>``, which Bootstrap deletes later.
+    """
+    import shutil
+
+    if sys.platform != "win32" or not (RUNTIME_SOURCE / "python.exe").is_file():
         return False
-
-    handsoff_dirs = [
-        _PROJECT_ROOT / "installers" / ".handsoff",
-        _PROJECT_ROOT.parent / "installers" / ".handsoff",
-    ]
-    installer = None
-    for hdir in handsoff_dirs:
-        if hdir.is_dir():
-            candidates = sorted(hdir.glob("python-*-amd64.exe"), reverse=True)
-            if candidates:
-                installer = candidates[0]
-                break
-
+    previous = target_dir.with_name(f"{target_dir.name}.previous-{os.getpid()}")
     try:
-        target_dir.mkdir(parents=True, exist_ok=True)
-        log_dir = _PROJECT_ROOT / "logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log = log_dir / "python_heal_guard.log"
-        # Windows repair never writes to Ubuntu's .venv-linux.
-        if installer and installer.is_file():
-            install_cmd = [
-                str(installer),
-                "/quiet",
-                "InstallAllUsers=0",
-                f"TargetDir={target_dir}",
-                "AssociateFiles=0",
-                "Shortcuts=0",
-                "Include_launcher=0",
-                "InstallLauncherAllUsers=0",
-                "PrependPath=0",
-                "/log",
-                str(log),
-            ]
-            res = subprocess.run(
-                install_cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-                timeout=180,
-            )
-            if res.returncode != 0:
-                return False
-        else:
-            # No bundled installer: winget downloads and verifies the same Python.
-            modules = str(Path(__file__).resolve().parent)
-            if modules not in sys.path:
-                sys.path.insert(0, modules)
-            from windows_components import install_private_python
-            if not install_private_python(target_dir, log=log)[0]:
-                return False
-        verified = subprocess.run(
-            [str(target_dir / "python.exe"), "-I", "-B", "-c",
-             "import sys, encodings; assert sys.version_info >= (3, 8)"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW, timeout=10,
-        )
-        return verified.returncode == 0
-    except Exception:
+        if target_dir.exists():
+            target_dir.rename(previous)  # Refused while another window runs from it.
+    except OSError:
         return False
+    try:
+        shutil.copytree(RUNTIME_SOURCE, target_dir)
+        verified = subprocess.run(
+            [str(target_dir / "python.exe"), "-I", "-B", "-c", "import sys, encodings"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW, timeout=30,
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        verified = False
+    if not verified:
+        shutil.rmtree(target_dir, ignore_errors=True)
+        if previous.exists():
+            previous.rename(target_dir)
+        return False
+    # Packages built for the same Python version keep working: move them, never download them again.
+    library = next((item.name for item in RUNTIME_SOURCE.glob("python3?*.dll") if item.name.lower() != "python3.dll"), "")
+    if library and (previous / library).is_file():
+        for kept in ("Lib/site-packages", "Scripts"):
+            if (previous / kept).is_dir():
+                shutil.rmtree(target_dir / kept, ignore_errors=True)
+                (previous / kept).rename(target_dir / kept)
+    return True
 
 
 def get_private_python_exe(prefer_pythonw: bool = False, *, allow_repair: bool = False) -> Path:
@@ -176,9 +152,9 @@ def get_private_python_exe(prefer_pythonw: bool = False, *, allow_repair: bool =
 
     if not healthy:
         if not allow_repair:
-            raise RuntimeError("Windows private Python is missing or damaged. Restore src/_python or run direct/windows/run.vbs --repair with the bundled installer present; see logs/python_heal_vbs.log.")
-        # Attempt healing
-        if _heal_private_runtime_if_needed(PRIVATE_PYTHON_DIR):
+            raise RuntimeError("Windows private Python is missing or damaged. Start MCU Flasher from its launcher, "
+                               "which restores src/_python from src/python-runtime.")
+        if restore_private_runtime(PRIVATE_PYTHON_DIR):
             target = pyw if prefer_pythonw and pyw.is_file() else py
             if target.is_file():
                 healthy = True

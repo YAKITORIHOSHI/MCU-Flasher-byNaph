@@ -64,6 +64,15 @@ def show_target_board(api, fields) -> None:
     api._print_info_box("Target Board", fields)
 
 
+def progress_line(label: str, percent: float, detail: str = "") -> tuple[str, str]:
+    """One upload progress row and its tag, the same for every uploader."""
+    percent = min(100.0, max(0.0, percent))
+    filled = int(percent * 24 / 100)
+    suffix = f" | {detail}" if detail else ""
+    return (f"   {label:<14} [ {'▰' * filled}{'▱' * (24 - filled)} ] {percent:5.1f}%{suffix}",
+            "success" if percent >= 100 else "info")
+
+
 class UploadLog:
     """Format one upload stream without touching hardware or operation state."""
 
@@ -154,13 +163,8 @@ class UploadLog:
         if self._bars.get(label) == record:
             return
         self._bars[label] = record
-        filled = int(percent * 24 / 100)
-        bar = "▰" * filled + "▱" * (24 - filled)
-        icon = "" if percent >= 100 else ""
-        suffix = f" | {detail}" if detail else ""
         # One line of loading for the whole upload: writing, then verifying, replace it in place.
-        self._emit(f"  {icon} {label:<14} [ {bar} ] {percent:5.1f}%{suffix}",
-                   "success" if percent >= 100 else "info",
+        self._emit(*progress_line(label, percent, detail),
                    progress_key=f"{getattr(self.api, '_op_session_id', 0)}:upload-progress")
 
     def _consume_programmer(self, clean: str) -> bool:

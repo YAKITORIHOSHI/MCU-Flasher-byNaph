@@ -44,17 +44,17 @@ them, see the [README](README.md).
   page in View right away, even for a sketch without HTML (Preview is then
   grayed out), and hides Upload speed, which a Wi-Fi upload does not use. With an
   address selected, Serial Monitor connects to the sketch's command server on TCP
-  port 5000, shows what it sends, and Send writes commands to it. There its Logs
-  list takes the baud rate's place: messages the sketch puts between two copies
-  of a log's tag, such as `<LOGS#Setup>Wi-Fi up<LOGS#Setup>`, show together or
-  one log at a time, a global log's (`<LOGS#!Status!>`) show in every log, and
-  clicking Logs explains how; over USB each message shows its name. A long log
-  name scrolls in the field and shows whole in its tooltip and the list.
+  port 5000, shows what it sends, and Send writes commands to it. A Wi-Fi port
+  has no baud rate, so only the Logs list shows there.
 - **Serial Monitor.** Opening, reconnecting and closing never reset the board, and
   a board that is unplugged and plugged back in is picked up again.
   The baud menu is the Arduino IDE's (300 to 2000000) plus 1500000, and the rate follows the
   sketch's `Serial.begin()`, with timestamps, pause,
-  copy and send. Firmware can color its output with the full 16-color ANSI
+  copy and send. Beside it, over USB or Wi-Fi, the Logs list shows the messages a
+  sketch puts between two copies of a log's tag, such as
+  `<LOGS#Setup>Wi-Fi up<LOGS#Setup>`, together or one log at a time; a global
+  log's (`<LOGS#!Status!>`) show in every log, and clicking Logs explains how. A
+  long log name scrolls in the field and shows whole in its tooltip and the list. Firmware can color its output with the full 16-color ANSI
   palette, text and backgrounds, normal and bright. After an upload the boot log
   appears from its first line, and runs of unreadable bytes are summarized.
   With **Serial on Success** checked in the Build Console, a successful upload
@@ -78,7 +78,10 @@ them, see the [README](README.md).
   sketch's saved changes in the background while the app is idle, at most once
   per the seconds typed beside it (5 to 3600, 15 by default). Cloud sign-in offers Forgot password,
   and the account menu changes the password. Each project can open in
-  its own window. A Ghost Sketch asks to be saved on close only when its text
+  its own window. **Rename sketch…** in a source tab's menu, **Rename…** on the
+  Recent tab and Rename on the Cloud tab rename a sketch's folder and its main
+  `.ino` together (a MicroPython sketch keeps `main.py`), and its cloud copy with
+  them; an open sketch reopens under the new name. A Ghost Sketch asks to be saved on close only when its text
   changed. Ghost Sketch saves support new and empty network folders,
   preserving the temporary original and refusing occupied destinations.
   Saving with live terminal or Assistant sessions asks first, waits for them to
@@ -92,11 +95,20 @@ them, see the [README](README.md).
   its own `.venv` beside `main.py`. The board picker lists MicroPython’s boards
   with their firmware IDs: ESP32 / WROOM (`ESP32_GENERIC`), ESP32-S2, S3, C2, C3,
   C5, C6, H2, P4 and ESP8266. Compile checks the sketch with `mpy-cross` for that
-  board, Upload copies it over the MicroPython REPL; a board without MicroPython
-  gets its firmware first. Right after installing
+  board, Upload copies it over the MicroPython REPL with a progress bar, and the
+  Build Console shows what the board reports (MicroPython version, CPU, flash,
+  RAM, filesystem and MAC) and, after the upload, its RAM and Flash use. A board
+  without MicroPython gets the firmware Bootstrap prepared first, and an ESP32-S3 with octal PSRAM (R8, R16V) gets the
+  Octal-SPIRAM build its eFuses call for. MicroPython sizes its filesystem from the
+  flash at every start. A board whose `boot.py` joins Wi-Fi and starts WebREPL
+  appears in the port list as **MicroPython board (Wi-Fi WebREPL)** once Serial
+  Monitor shows its address; Upload and Serial Monitor then work over Wi-Fi, with
+  its WebREPL password kept in the credential store. Open With opens any `.py`
+  file as a sketch. Right after installing
   ESP-IDF, setup prepares each board’s firmware in turn under its own header and
-  full build log (ESP8266 uses MicroPython’s official image); Settings rebuilds
-  and flashes it.
+  full build log (ESP8266 uses MicroPython’s official image), and each later start
+  builds any board whose firmware is missing or older than the source, so uploads
+  never wait for it; Settings rebuilds and flashes it.
   Skip Compile and Upload speed are hidden for these sketches; firmware always
   flashes at 460800. Clean refreshes the sketch: it
   rebuilds `.venv` with fresh tools and removes Python caches, keeping every
@@ -105,7 +117,7 @@ them, see the [README](README.md).
   collapsible right panel. HTML Preview renders embedded pages from the current
   sketch's source files and unsaved edits. Preview blocks device requests.
   Live connects to the selected MCU web server, opens a board address clicked in
-  Serial Monitor, and keeps the page loaded and refreshing while you switch to
+  Serial Monitor (an address the board prints enables the tab), and keeps the page loaded and refreshing while you switch to
   Preview or another workbench tab. Workbench reuses analysis of
   unchanged source files, and Reload reads the latest HTML before rendering.
 - **Schematic (Beta).** Select a board and configure GPIO to generate a 2D
@@ -120,7 +132,8 @@ them, see the [README](README.md).
 - **Terminals and AI assistant.** PowerShell and CMD on Windows, Bash on Linux,
   and the coding assistant you choose: OpenCode (built in), Claude, Codex,
   Antigravity or Hermes, downloaded only when you ask for it. One click on a tool
-  starts it. Agent rows highlight on hover. Right-click offers to uninstall a
+  starts it. A file dropped on a terminal or the Assistant types its quoted path;
+  OpenCode restarts in the new colors when the theme turns light or dark. Agent rows highlight on hover. Right-click offers to uninstall a
   downloaded agent, keeping its settings and sign-ins. The list shows only while the computer is online and
   returns by itself when it reconnects; its ⓘ opens a disclaimer stating that each
   tool belongs to its own maker, not to MCU Flasher. The Assistant starts the
@@ -141,7 +154,8 @@ them, see the [README](README.md).
   the assistant's text. Its file edits are
   highlighted for you to accept or reject, with lines added, changed and removed
   counted in green, blue and red, or accepted as they arrive with Settings → AI
-  Assistant → Auto Mode, also when several arrive at once. One AI works on a
+  Assistant → Auto Mode, also when several arrive at once; the review bar then
+  says which file it accepted and offers Undo. One AI works on a
   sketch at a time: an assistant given a task while another works on the sketch,
   in the Assistant or a terminal, says so and waits; the subagents an assistant
   starts count as that assistant. AI Changes gives each assistant session
@@ -164,8 +178,9 @@ them, see the [README](README.md).
   the copy it uses; the board core's own copy comes first. Resources is hidden for MicroPython sketches, which do not
   use it. Resources is unavailable while a compile or upload runs, and Compile
   and Upload are unavailable while Resources is open.
-  Offline Mode prepares every default board's tools in advance and uses local
-  packages only.
+  Offline Mode, for coding where there is no internet, prepares every default
+  board's tools and, for MicroPython, ESP-IDF, every board's firmware and the
+  sketch tools in advance, then uses local packages only.
 - **Board recovery.** Soft and Hard Reset reflash a board to a known state,
   clearing lockups, boot loops and frozen sketches.
 - **Safe hardware use.** A serial port belongs to the window that selected it;
@@ -248,7 +263,7 @@ them, see the [README](README.md).
 | --- | --- |
 | `LAUNCHER/` | One launcher per system: `WINDOWS.exe`, `UBUNTU`, `UBUNTU_ARM64`, `LINUX_MINT`, `FEDORA`, `FEDORA_ARM64` and `MacOS.command` |
 | `mcu_flash_gui.py`, `main/`, `src/` | The application, its offline editor, fonts, icons and themes |
-| `src/_python/` | The private Windows Python runtime (Python's embeddable package) and its packages, so Windows needs no system Python |
+| `src/_python/`, `src/python-runtime/` | The private Windows Python runtime (Python's embeddable package) with its packages, and the copy that restores it, so Windows needs no system Python |
 | `installers/` | Windows CP210x (with Silicon Labs' universal driver) and CH34x USB drivers, the Microsoft WebView2 installer and MicroPython's official release, which ESP-IDF setup unpacks into `src/micropython-1.29.0/` |
 | `LITE-MODE/` | MCU Flasher Lite for Ubuntu and Windows |
 | `soft_reset/` | Recovery sketches for ESP32, ESP8266, AVR, STM32, RP2040, SAMD, nRF52, Renesas and Teensy boards |
@@ -281,7 +296,7 @@ launcher permissions inside the ZIP.
   makers' installers put them, outside the app folder.
 - USB upload on Linux Mint, Fedora and macOS has not yet been verified on
   physical hardware.
-- Wi-Fi (OTA) upload and Serial Monitor over Wi-Fi, on the desktop and Android,
+- Wi-Fi (OTA and WebREPL) upload and Serial Monitor over Wi-Fi, on the desktop and Android,
   have been verified against simulated boards, not yet physical ones. The board connects back to the
   computer, so the firewall must allow MCU Flasher's Python on private networks.
 - macOS builds are not notarized; the first open needs Control-click → Open.

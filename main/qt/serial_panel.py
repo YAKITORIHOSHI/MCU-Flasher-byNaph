@@ -883,8 +883,8 @@ def open_logs_guide(parent, *, micropython=False):
     layout.setSpacing(10)
     body = add_text_body(layout)
     for text in ("Put each message between two copies of its log's tag:", None,
-                 "On a Wi-Fi board's port, the Logs list shows all logs or one log at a time. "
-                 "All logs, and every USB port, shows a message after its name: [Setup] Wi-Fi up.",
+                 "The Logs list beside the baud rate shows all logs or one log at a time, over USB and "
+                 "Wi-Fi alike. All logs shows each message after its name: [Setup] Wi-Fi up.",
                  "A name between ! marks, as in <LOGS#!Status!>, makes a global log: every log shows "
                  "its messages, after its name.",
                  "A name has 1 to 24 letters, digits, _ or -. The list offers the names in the sketch "
@@ -992,8 +992,10 @@ class SerialPanel(QWidget):
         super().__init__(parent)
         self._backend = backend
         self._paused = False
-        self._logs_mode = False  # A Wi-Fi port's list names the sketch's log channels, not baud rates.
+        self._network = False  # A Wi-Fi port has no baud rate; every port lists the sketch's logs.
+        self._logs_connected = False
         self._setup_ui()
+        self._refresh_log_channels()
         from main.core.config import get_theme_mode
         self.apply_theme(get_theme_mode())
 
@@ -1095,16 +1097,13 @@ class SerialPanel(QWidget):
         b_layout.setContentsMargins(0, 0, 0, 0)
         b_layout.setSpacing(6)
 
-        self._lbl_baud = ClickableLabel("Baud rate")  # As "Logs", it opens the logs guide.
+        self._lbl_baud = QLabel("Baud rate")
         self._lbl_baud.setStyleSheet("font-size: 11px; font-weight: 600; background: transparent;")
-        self._lbl_baud.clicked.connect(self._open_logs_guide)
-        self._logs_guide = None
         # The container can stretch; the caption stays beside its field.
         self._lbl_baud.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         b_layout.addWidget(self._lbl_baud)
 
         from main.qt.toolbar import MarqueeComboBox
-        # A long log name slides through the field, its tooltip names it, and the list shows it whole.
         self.baud_combo = MarqueeComboBox()
         self.baud_combo.addItems(_BAUD_RATES)
         initial_baud = str(getattr(self._backend, "current_baud", 115200) or 115200)
@@ -1115,6 +1114,28 @@ class SerialPanel(QWidget):
         self.baud_combo.setToolTip("Serial monitor baud rate")
         self.baud_combo.currentTextChanged.connect(self._on_baud_changed)
         b_layout.addWidget(self.baud_combo)
+
+        # Every port, USB or Wi-Fi, lists the sketch's <LOGS#Name> logs; the caption opens the logs guide.
+        self._lbl_logs = ClickableLabel("Logs")
+        self._lbl_logs.setStyleSheet("font-size: 11px; font-weight: 600; background: transparent;")
+        self._lbl_logs.clicked.connect(self._open_logs_guide)
+        self._lbl_logs.set_clickable(True)
+        self._lbl_logs.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._lbl_logs.setToolTip("How to use logs")
+        self._lbl_logs.setAccessibleDescription("Opens how to use logs")
+        font = self._lbl_logs.font()
+        font.setUnderline(True)
+        self._lbl_logs.setFont(font)
+        self._lbl_logs.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        b_layout.addWidget(self._lbl_logs)
+        self._logs_guide = None
+        # A long log name slides through the field, its tooltip names it, and the list shows it whole.
+        self.logs_combo = MarqueeComboBox()
+        self.logs_combo.addItem("All logs")
+        self.logs_combo.setToolTip("Show all logs, or one: the messages the sketch puts between <LOGS#Name> tags")
+        self.logs_combo.setFixedWidth(self._get_adaptive_baud_width(combo=self.logs_combo))
+        self.logs_combo.currentIndexChanged.connect(self._on_log_channel_changed)
+        b_layout.addWidget(self.logs_combo)
 
         self._baud_container = self.baud_container
         h.addWidget(self.baud_container, 0, 9)
@@ -1148,6 +1169,9 @@ class SerialPanel(QWidget):
         self._baud_menu = menu.addMenu("Baud rate")
         self._baud_menu.aboutToShow.connect(self._populate_baud_menu)
         self._baud_menu.menuAction().setVisible(False)
+        self._logs_menu = menu.addMenu("Logs")
+        self._logs_menu.aboutToShow.connect(self._populate_logs_menu)
+        self._logs_menu.menuAction().setVisible(False)
         self._display_option_actions = []
         self._wrap_action = menu.addAction("Wrap lines")
         self._wrap_action.setObjectName("serial-wrap-lines")
@@ -1245,12 +1269,12 @@ class SerialPanel(QWidget):
         super().resizeEvent(event)
         self.set_responsive_width(event.size().width())
 
-    def _get_adaptive_baud_width(self, width: int | None = None) -> int:
-        """Reserve text and arrow space without multiplying Qt's logical metrics."""
+    def _get_adaptive_baud_width(self, width: int | None = None, combo=None) -> int:
+        """Reserve text and arrow space without multiplying Qt's logical metrics (the baud or the Logs list)."""
+        combo = combo or self.baud_combo
         try:
-            fm = self.baud_combo.fontMetrics()
-            texts = ([self.baud_combo.itemText(i) for i in range(self.baud_combo.count())]
-                     if self._logs_mode else _BAUD_RATES)
+            fm = combo.fontMetrics()
+            texts = _BAUD_RATES if combo is self.baud_combo else [combo.itemText(i) for i in range(combo.count())]
             text_w = min(max(fm.horizontalAdvance(b) for b in texts), fm.horizontalAdvance("0" * 12))
         except Exception:
             text_w = 48
@@ -1277,9 +1301,7 @@ class SerialPanel(QWidget):
             self.cb_autoscroll.setText("Auto-scroll")
             self.cb_auto_clear.setText("Clear on Action")
             self.cb_ansi_clear.setText("Clear-screen")
-            if hasattr(self, "_lbl_baud"):
-                self._lbl_baud.setVisible(True)
-                self._lbl_baud.setText("Logs" if self._logs_mode else "Baud rate")
+            captions = ("Baud rate", "Logs")
             self.baud_combo.setFixedWidth(baud_w)
             self.btn_copy.set_icon("copy")
             self.btn_copy.setText("Copy")
@@ -1298,9 +1320,7 @@ class SerialPanel(QWidget):
             self.cb_autoscroll.setText("Auto")
             self.cb_auto_clear.setText("Clr Action")
             self.cb_ansi_clear.setText("ANSI")
-            if hasattr(self, "_lbl_baud"):
-                self._lbl_baud.setVisible(True)
-                self._lbl_baud.setText("LOGS" if self._logs_mode else "BAUD")
+            captions = ("BAUD", "LOGS")
             self.baud_combo.setFixedWidth(baud_w)
             self.btn_copy.set_icon("copy")
             self.btn_copy.setText("Copy")
@@ -1319,8 +1339,7 @@ class SerialPanel(QWidget):
             self.cb_autoscroll.setText("Auto")
             self.cb_auto_clear.setText("Clr Act")
             self.cb_ansi_clear.setText("ANSI")
-            if hasattr(self, "_lbl_baud"):
-                self._lbl_baud.setVisible(False)
+            captions = None  # The narrowest header hides both captions.
             self.baud_combo.setFixedWidth(baud_w)
             self.btn_copy.set_icon("copy")
             self.btn_copy.setText("")
@@ -1330,6 +1349,13 @@ class SerialPanel(QWidget):
                 self._header_layout.setSpacing(4)
                 self._header_layout.setContentsMargins(4, 4, 4, 4)
 
+        if captions:
+            self._lbl_baud.setText(captions[0])
+            self._lbl_logs.setText(captions[1])
+        self._lbl_baud.setVisible(captions is not None and not self._network)
+        self._lbl_logs.setVisible(captions is not None)
+        self.baud_combo.setVisible(not self._network)  # A Wi-Fi link has no baud rate.
+        self.logs_combo.setFixedWidth(self._get_adaptive_baud_width(width, self.logs_combo))
         self._reflow_header(width)
         compact_send = width < 420
         self._send_label.setVisible(not compact_send)
@@ -1353,15 +1379,21 @@ class SerialPanel(QWidget):
             action.blockSignals(False)
 
     def _populate_baud_menu(self):
-        self._baud_menu.clear()
-        for index in range(self.baud_combo.count()):
-            action = self._baud_menu.addAction(self.baud_combo.itemText(index))
+        self._fill_list_menu(self._baud_menu, self.baud_combo)
+
+    def _populate_logs_menu(self):
+        self._fill_list_menu(self._logs_menu, self.logs_combo)
+        self._logs_menu.addSeparator()  # The narrowest header hides the Logs caption.
+        self._logs_menu.addAction("How to use logs", self._open_logs_guide)
+
+    @staticmethod
+    def _fill_list_menu(menu, combo):
+        menu.clear()
+        for index in range(combo.count()):
+            action = menu.addAction(combo.itemText(index))
             action.setCheckable(True)
-            action.setChecked(index == self.baud_combo.currentIndex())
-            action.triggered.connect(lambda _checked=False, index=index: self.baud_combo.setCurrentIndex(index))
-        if self._logs_mode:  # The narrowest header hides the Logs caption.
-            self._baud_menu.addSeparator()
-            self._baud_menu.addAction("How to use logs", self._open_logs_guide)
+            action.setChecked(index == combo.currentIndex())
+            action.triggered.connect(lambda _checked=False, index=index: combo.setCurrentIndex(index))
 
     def _reflow_header(self, width: int) -> None:
         h = self._header_layout
@@ -1379,12 +1411,16 @@ class SerialPanel(QWidget):
             h.setContentsMargins(4, 2, 4, 2)
             h.setSpacing(3)
         compact_options = mode in ("micro", "short")
-        short_width = (sum(widget.minimumSizeHint().width() for widget in
-                       (self.btn_reset, self.btn_pause, self.lbl_status, self.baud_container, self._display_options))
-                       + 4 * h.spacing() + h.contentsMargins().left() + h.contentsMargins().right())
-        menu_baud = mode == "short" and width < short_width
+        # The row that holds the Baud rate and Logs lists in the narrow modes; when both lists cannot fit
+        # there, they move into the Options menu instead of being squeezed out of sight.
+        row = ((self.btn_reset, self.btn_pause, self.lbl_status, self.baud_container, self._display_options)
+               if mode == "short" else (self.baud_container, self._display_options) if mode == "micro" else ())
+        row_width = (sum(widget.minimumSizeHint().width() for widget in row) + (len(row) - 1) * h.spacing()
+                     + h.contentsMargins().left() + h.contentsMargins().right())
+        menu_baud = bool(row) and width < row_width
         self.baud_container.setVisible(not menu_baud)
-        self._baud_menu.menuAction().setVisible(menu_baud)
+        self._baud_menu.menuAction().setVisible(menu_baud and not self._network)
+        self._logs_menu.menuAction().setVisible(menu_baud)
         self.lbl_status.setText("" if compact_options else self._connection_text)
         self.lbl_status.setToolTip(self._connection_text)
         self.lbl_status.setAccessibleName(self._connection_text)
@@ -1451,10 +1487,10 @@ class SerialPanel(QWidget):
             self.btn_pause.set_icon("resume" if checked else "pause")
             self.btn_pause.setText("Resume" if checked else "Pause")
 
+    def _on_log_channel_changed(self, index: int) -> None:
+        self._output.set_channel(self.logs_combo.itemText(index) if index > 0 else None)
+
     def _on_baud_changed(self, baud_str: str) -> None:
-        if self._logs_mode:
-            self._output.set_channel(baud_str if self.baud_combo.currentIndex() > 0 else None)
-            return
         try:
             baud = int(baud_str)
             if self._backend:
@@ -1665,7 +1701,7 @@ class SerialPanel(QWidget):
         # A Wi-Fi (OTA) board's monitor is a TCP link: it has no baud rate and no DTR/RTS reset.
         from main.core.ota import is_network_port
         network = is_network_port(payload.get("port"))
-        self._set_logs_mode(network, connected=is_conn)
+        self._set_network_mode(network, connected=is_conn)
 
         # Status comes from the connection that actually opened.  Reflect it
         # without re-emitting a baud-change request, so the displayed value
@@ -1698,40 +1734,14 @@ class SerialPanel(QWidget):
         if hasattr(self, "input_field") and self.input_field:
             self.input_field.setEnabled(is_conn)
 
-    def _set_logs_mode(self, network: bool, *, connected: bool = False) -> None:
-        """A Wi-Fi monitor has no baud rate: its list shows the sketch's <LOGS#Name> channels."""
-        if network == self._logs_mode:
-            if network and connected and not getattr(self, "_logs_connected", False):
-                self._refresh_log_channels()  # The board may run newly uploaded code.
-            self._logs_connected = connected
-            return
-        self._logs_mode, self._logs_connected = network, connected
-        self._baud_menu.setTitle("Logs" if network else "Baud rate")
-        self.baud_combo.setToolTip("Show all logs, or one: the messages the sketch puts between <LOGS#Name> tags"
-                                   if network else "Serial monitor baud rate")
-        caption = self._lbl_baud
-        caption.set_clickable(network)
-        caption.setFocusPolicy(Qt.FocusPolicy.StrongFocus if network else Qt.FocusPolicy.NoFocus)
-        caption.setToolTip("How to use logs" if network else "")
-        caption.setAccessibleDescription("Opens how to use logs" if network else "")
-        font = caption.font()
-        font.setUnderline(network)
-        caption.setFont(font)
-        if network:
-            with QSignalBlocker(self.baud_combo):
-                self.baud_combo.clear()  # A channel list starts at All logs, never at a baud rate's name.
-            self._refresh_log_channels()
-        else:
-            baud = str(getattr(self._backend, "current_baud", 115200) or 115200)
-            with QSignalBlocker(self.baud_combo):
-                self.baud_combo.clear()
-                self.baud_combo.addItems(_BAUD_RATES)
-                if self.baud_combo.findText(baud) < 0:
-                    self.baud_combo.addItem(baud)
-                self.baud_combo.setCurrentText(baud)
-            self.baud_combo.refresh_current_text()
-            self._output.set_channel(None)
-        self.set_responsive_width(getattr(self, "_current_responsive_width", self.width()))
+    def _set_network_mode(self, network: bool, *, connected: bool = False) -> None:
+        """A Wi-Fi monitor is a TCP link without a baud rate; every port keeps its Logs list."""
+        if connected and not self._logs_connected:
+            self._refresh_log_channels()  # The board may run newly uploaded code.
+        self._logs_connected = connected
+        if network != self._network:
+            self._network = network
+            self.set_responsive_width(getattr(self, "_current_responsive_width", self.width()))
 
     def _refresh_log_channels(self) -> None:
         from main.core.log_channels import source_channels
@@ -1741,21 +1751,25 @@ class SerialPanel(QWidget):
             project = ""
         names = source_channels(project) if project else []
         names += [name for name in self._output.channel_names() if name not in names]
-        shown = self.baud_combo.currentText() if self.baud_combo.currentIndex() > 0 else ""
-        with QSignalBlocker(self.baud_combo):
-            self.baud_combo.clear()
-            self.baud_combo.addItem("All logs")
-            self.baud_combo.addItems(names)
-            self.baud_combo.setCurrentIndex(max(0, self.baud_combo.findText(shown)) if shown else 0)
-        self.baud_combo.refresh_current_text()
-        self._output.set_channel(self.baud_combo.currentText() if self.baud_combo.currentIndex() > 0 else None)
-        self.set_responsive_width(getattr(self, "_current_responsive_width", self.width()))
+        shown = self.logs_combo.currentText() if self.logs_combo.currentIndex() > 0 else ""
+        with QSignalBlocker(self.logs_combo):
+            self.logs_combo.clear()
+            self.logs_combo.addItem("All logs")
+            self.logs_combo.addItems(names)
+            self.logs_combo.setCurrentIndex(max(0, self.logs_combo.findText(shown)) if shown else 0)
+        self.logs_combo.refresh_current_text()
+        self._output.set_channel(self.logs_combo.currentText() if self.logs_combo.currentIndex() > 0 else None)
+        self._refit_logs()
 
     def _add_log_channel(self, name: str) -> None:
-        if self._logs_mode and self.baud_combo.findText(name) < 0:
-            with QSignalBlocker(self.baud_combo):
-                self.baud_combo.addItem(name)
-            self.set_responsive_width(getattr(self, "_current_responsive_width", self.width()))
+        if self.logs_combo.findText(name) < 0:
+            with QSignalBlocker(self.logs_combo):
+                self.logs_combo.addItem(name)
+            self._refit_logs()
+
+    def _refit_logs(self) -> None:
+        if hasattr(self, "_current_responsive_width"):  # Before its first layout the header has no width to fit.
+            self.set_responsive_width(self._current_responsive_width)
 
     def connect_signals(self, sig_bus, *, connect_theme: bool = True) -> None:
         """Connect to the MCUSignals bus."""

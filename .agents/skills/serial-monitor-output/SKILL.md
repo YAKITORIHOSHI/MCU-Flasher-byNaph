@@ -66,10 +66,9 @@ Put each message between two copies of its log's tag, `<LOGS#Name>message<LOGS#N
 log: 1-24 letters, digits, `_` or `-`, such as `<LOGS#Setup>` for start-up and status messages and
 `<LOGS#Sensors>` for readings. The tags never show.
 
-- On a Wi-Fi board's port (ESP32 and ESP8266 Arduino sketches, see `wifi-ota`) the monitor's **Logs** list takes
-  the place of the baud rate. It names each log written in the sketch's root sources and any the board prints,
-  and shows **All logs**, each message marked `[Name]`, or one log without the marks. Over USB every message
-  shows as `[Name] message`.
+- The monitor's **Logs** list, beside the baud rate over USB and in its place on a Wi-Fi board's port (ESP32 and
+  ESP8266 Arduino sketches, see `wifi-ota`), names each log written in the sketch's root sources and any the
+  board prints. It shows **All logs**, each message marked `[Name]`, or one log without the marks.
 - A message ends at its closing tag and takes its own line; the line break printed right after the closing tag
   belongs to it. Without a closing tag a message ends with its line, so wrap each line of a longer report. Text
   outside the tags shows only in **All logs**.

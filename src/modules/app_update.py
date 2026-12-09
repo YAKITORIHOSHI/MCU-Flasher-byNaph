@@ -1668,6 +1668,8 @@ def _extract_source_archive(archive: Path, destination: Path) -> tuple[Path, lis
             source_root = destination / "source"
             source_root.mkdir()
             for relative, info in files:
+                if _preserve_local_path(relative):
+                    continue  # Never installed (installers/, say): long or large paths stay out of staging.
                 output = _safe_destination(source_root, relative)
                 with bundle.open(info, "r") as reader, output.open("xb") as writer:
                     shutil.copyfileobj(reader, writer, length=DOWNLOAD_CHUNK_BYTES)

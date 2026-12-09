@@ -1037,6 +1037,9 @@ class BootstrapDialog(GlassDialog):
 
     @Slot(float)
     def _on_progress(self, val: float):
+        if val < 0:  # Running with an unknown total.
+            self.overall_row.set_progress(None)
+            return
         v = max(0, min(100, int(round(val))))
         # Reported ESP-IDF progress replaces the value shown before setup began.
         self._micropython_previous_progress = None
@@ -1048,9 +1051,10 @@ class BootstrapDialog(GlassDialog):
         self.overall_row.set_status(concise_status(done_text), "ok" if ok else "fail")
         self.status_lbl.setToolTip(done_text)
 
-    def show_micropython_offer(self, description, reply):
+    def show_micropython_offer(self, description, reply, firmware=False):
         self._micropython_reply = reply
         self._micropython_installing = False
+        self._micropython_firmware = bool(firmware)  # Boards to build: ESP-IDF itself is installed.
         self._micropython_description.setText(description)
         self._micropython_description.show()
         self._fit_micropython_description()
@@ -1090,9 +1094,10 @@ class BootstrapDialog(GlassDialog):
         self.overall_row.set_progress(None)
         self._micropython_description.hide()
         self._micropython_install.hide()
-        self._micropython_later.setText("Cancel ESP-IDF setup")
+        firmware = getattr(self, "_micropython_firmware", False)
+        self._micropython_later.setText("Cancel firmware build" if firmware else "Cancel ESP-IDF setup")
         self._micropython_later.setToolTip("")
-        self._on_status("Installing ESP-IDF…")
+        self._on_status("Building MicroPython firmware…" if firmware else "Installing ESP-IDF…")
         self._micropython_reply("install")
 
     def _defer_micropython(self):
@@ -1102,7 +1107,8 @@ class BootstrapDialog(GlassDialog):
         if self._micropython_installing:
             if self._micropython_later.isEnabled():
                 self._micropython_later.setEnabled(False)
-                self._on_status("Stopping ESP-IDF setup…")
+                self._on_status("Stopping the firmware build…" if getattr(self, "_micropython_firmware", False)
+                                else "Stopping ESP-IDF setup…")
                 reply("cancel")
         else:
             self.end_micropython_offer()

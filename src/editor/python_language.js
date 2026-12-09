@@ -72,148 +72,33 @@
     defaultToken: '',
     tokenPostfix: '.python',
 
+    // Statement keywords; control flow, constants, self/cls and builtins each get their own color.
     keywords: [
-      // This section is the result of running
-      // `import keyword; for k in sorted(keyword.kwlist + keyword.softkwlist): print("  '" + k + "',")`
-      // in a Python REPL,
-      // though note that the output from Python 3 is not a strict superset of the
-      // output from Python 2.
-      'False', // promoted to keyword.kwlist in Python 3
-      'None', // promoted to keyword.kwlist in Python 3
-      'True', // promoted to keyword.kwlist in Python 3
-      '_', // new in Python 3.10
-      'and',
-      'as',
-      'assert',
-      'async', // new in Python 3
-      'await', // new in Python 3
-      'break',
-      'case', // new in Python 3.10
-      'class',
-      'continue',
-      'def',
-      'del',
-      'elif',
-      'else',
-      'except',
-      'exec', // Python 2, but not 3.
-      'finally',
-      'for',
-      'from',
-      'global',
-      'if',
-      'import',
-      'in',
-      'is',
-      'lambda',
-      'match', // new in Python 3.10
-      'nonlocal', // new in Python 3
-      'not',
-      'or',
-      'pass',
-      'print', // Python 2, but not 3.
-      'raise',
-      'return',
-      'try',
-      'type', // new in Python 3.12
-      'while',
-      'with',
-      'yield',
-
-      'int',
-      'float',
-      'long',
-      'complex',
-      'hex',
-
-      'abs',
-      'all',
-      'any',
-      'apply',
-      'basestring',
-      'bin',
-      'bool',
-      'buffer',
-      'bytearray',
-      'callable',
-      'chr',
-      'classmethod',
-      'cmp',
-      'coerce',
-      'compile',
-      'complex',
-      'delattr',
-      'dict',
-      'dir',
-      'divmod',
-      'enumerate',
-      'eval',
-      'execfile',
-      'file',
-      'filter',
-      'format',
-      'frozenset',
-      'getattr',
-      'globals',
-      'hasattr',
-      'hash',
-      'help',
-      'id',
-      'input',
-      'intern',
-      'isinstance',
-      'issubclass',
-      'iter',
-      'len',
-      'locals',
-      'list',
-      'map',
-      'max',
-      'memoryview',
-      'min',
-      'next',
-      'object',
-      'oct',
-      'open',
-      'ord',
-      'pow',
-      'print',
-      'property',
-      'reversed',
-      'range',
-      'raw_input',
-      'reduce',
-      'reload',
-      'repr',
-      'reversed',
-      'round',
-      'self',
-      'set',
-      'setattr',
-      'slice',
-      'sorted',
-      'staticmethod',
-      'str',
-      'sum',
-      'super',
-      'tuple',
-      'type',
-      'unichr',
-      'unicode',
-      'vars',
-      'xrange',
-      'zip',
-
-      '__dict__',
-      '__methods__',
-      '__members__',
-      '__class__',
-      '__bases__',
-      '__name__',
-      '__mro__',
-      '__subclasses__',
-      '__init__',
-      '__import__'
+      'and', 'as', 'assert', 'class', 'def', 'del', 'from', 'global', 'import', 'in', 'is', 'lambda',
+      'nonlocal', 'not', 'or'
+    ],
+    controlKeywords: [
+      'async', 'await', 'break', 'case', 'continue', 'elif', 'else', 'except', 'finally', 'for', 'if',
+      'match', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield'
+    ],
+    constants: [
+      'False', 'None', 'True', 'NotImplemented', 'Ellipsis', '__debug__'
+    ],
+    language: [
+      'self', 'cls'
+    ],
+    builtins: [
+      'print', 'exec', 'type', 'int', 'float', 'complex', 'hex', 'abs', 'all', 'any', 'bin', 'bool', 'bytearray', 'callable',
+      'chr', 'classmethod', 'compile', 'delattr', 'dict', 'dir', 'divmod', 'enumerate', 'eval', 'filter',
+      'format', 'frozenset', 'getattr', 'globals', 'hasattr', 'hash', 'help', 'id', 'input', 'isinstance',
+      'issubclass', 'iter', 'len', 'locals', 'list', 'map', 'max', 'memoryview', 'min', 'next', 'object',
+      'oct', 'open', 'ord', 'pow', 'property', 'reversed', 'range', 'repr', 'round', 'set', 'setattr',
+      'slice', 'sorted', 'staticmethod', 'str', 'sum', 'super', 'tuple', 'vars', 'zip', '__import__', 'ascii',
+      'breakpoint', 'bytes', 'BaseException', 'Exception', 'ArithmeticError', 'AssertionError',
+      'AttributeError', 'EOFError', 'ImportError', 'IndexError', 'KeyError', 'KeyboardInterrupt',
+      'MemoryError', 'NameError', 'NotImplementedError', 'OSError', 'OverflowError', 'RuntimeError',
+      'StopIteration', 'SyntaxError', 'SystemExit', 'TypeError', 'TimeoutError', 'ValueError',
+      'ZeroDivisionError'
     ],
 
     brackets: [
@@ -230,17 +115,25 @@
 
         [/[,:;]/, 'delimiter'],
         [/[{}\[\]()]/, '@brackets'],
+        [/->|:=|\*\*=?|\/\/=?|[-+*\/%&|^~<>!=]=?/, 'operator'],
 
-        [/@[a-zA-Z_]\w*/, 'tag'],
-        [
-          /[a-zA-Z_]\w*/,
-          {
-            cases: {
-              '@keywords': 'keyword',
-              '@default': 'identifier'
-            }
-          }
-        ]
+        // Names a definition introduces, modules, decorators and dunders, then any name by
+        // what it is: a call, a class (Capitalized), a constant (ALL_CAPS) or a variable.
+        [/(def)(\s+)([a-zA-Z_]\w*)/, ['keyword', 'white', 'entity.name.function']],
+        [/(class)(\s+)([a-zA-Z_]\w*)/, ['keyword', 'white', 'entity.name.class']],
+        [/(import|from)(\s+)([a-zA-Z_][\w.]*)/, ['keyword', 'white', 'namespace']],
+        [/@[a-zA-Z_][\w.]*/, 'decorator'],
+        [/__[a-zA-Z]\w*__/, 'magic'],
+        [/[a-zA-Z_]\w*(?=\s*\()/, { cases: {
+          '@keywords': 'keyword', '@controlKeywords': 'keyword.control', '@builtins': 'support.function',
+          '@language': 'variable.language', '@constants': 'constant.language', '[A-Z]\\w*': 'type',
+          '@default': 'function.call'
+        } }],
+        [/[a-zA-Z_]\w*/, { cases: {
+          '@keywords': 'keyword', '@controlKeywords': 'keyword.control', '@builtins': 'support.function',
+          '@language': 'variable.language', '@constants': 'constant.language',
+          '[A-Z][A-Z0-9_]+': 'constant', '[A-Z]\\w*': 'type', '@default': 'identifier'
+        } }]
       ],
 
       // Deal with white space, including single and multi-line comments
