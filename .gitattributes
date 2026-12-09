@@ -37,12 +37,17 @@ installers/**/*.inf -text
 /installers/CP210x -export-ignore
 /installers/CP210x_Universal_Windows_Driver -export-ignore
 /installers/MicrosoftEdgeWebview2Setup.exe -export-ignore
+/installers/micropython-*.tar.xz -export-ignore
 
-# MicroPython's official release (161 MB, past GitHub's 100 MB file limit); setup unpacks it beside the archive.
-/src/micropython-*.tar.xz filter=lfs diff=lfs merge=lfs -text
+# MicroPython's official release (161 MB, past GitHub's 100 MB file limit), which ESP-IDF setup unpacks into src/.
+# Any Git LFS file belongs in installers/: app updates skip that folder and refuse an LFS file anywhere else.
+/installers/micropython-*.tar.xz filter=lfs diff=lfs merge=lfs -text
 
 # Git LFS binary installers
 installers/*.exe filter=lfs diff=lfs merge=lfs -text
 installers/**/*.exe filter=lfs diff=lfs merge=lfs -text
 installers/*.msi filter=lfs diff=lfs merge=lfs -text
 installers/**/*.msi filter=lfs diff=lfs merge=lfs -text
+
+# The private Windows runtime (Python's embeddable package) keeps python.org's exact bytes.
+/src/_python/** -text

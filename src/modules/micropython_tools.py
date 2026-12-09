@@ -695,12 +695,13 @@ def tool_store() -> Path:
 
 
 def micropython_source() -> Path:
-    """MicroPython's official release, unpacked beside the tool store from the archive in src/."""
+    """MicroPython's official release, unpacked into src/ from its archive in installers/."""
     return tool_store().parents[2] / f"micropython-{MICROPYTHON_VERSION}"
 
 
 def ensure_micropython_source(store: Path, *, report, cancelled, progress=None) -> Path:
-    """Unpack the release archive in src/ once; a copy without it (Git updates skip LFS files) downloads it.
+    """Unpack the release archive in installers/ once; a copy without it (app updates skip installers/,
+    a Linux installation leaves it out) downloads it there.
 
     Callers hold ``store``'s ``_idf_lock``: setup and firmware builds read this folder.
     """
@@ -718,7 +719,8 @@ def ensure_micropython_source(store: Path, *, report, cancelled, progress=None) 
         _rename_into_place(earlier, source, cancelled=cancelled)
     else:
         progress.begin("micropython")
-        archive = _download(_MP_RELEASE, source.parent, report=report, cancelled=cancelled, progress=progress)
+        archive = _download(_MP_RELEASE, Path(__file__).resolve().parents[2] / "installers",
+                            report=report, cancelled=cancelled, progress=progress)
         progress.begin("micropython-unpack")
         report(f"Unpacking {_MP_RELEASE.name} to {source}…")
         _unpack_release(source, archive, _MP_RELEASE, cancelled=cancelled, progress=progress.fraction)

@@ -158,6 +158,8 @@ def include_committed_source(name):
         raise RuntimeError(f'Unsafe source entry: {path}')
     if name in {'MCU_Flasher', 'MCU_Flasher-arm64', 'MCU_Flasher.exe', 'MCU Flasher.desktop'}:
         raise RuntimeError(f'Duplicate root launcher must be removed: {name}')
+    if path.parts[:2] == ('src', '_python'):
+        return False  # The committed runtime: windows_runtime_files() packs the folder, with its packages.
     if path.parts and path.parts[0] in DEVELOPER_ROOTS:
         return False
     if any(part in EXCLUDED for part in path.parts):
@@ -207,9 +209,7 @@ def windows_runtime_files():
 
 def committed_installer_receipts(commit):
     """Read LFS identities from Git blobs even when git archive smudges them."""
-    # Besides the installers, MicroPython's release archive directly in src/ is a Git LFS file.
-    records = b''.join(subprocess.check_output(['git','ls-tree',*options,'-l','-z',commit,'--',path],cwd=ROOT)
-                       for options, path in ((['-r'], 'installers'), ([], 'src/')))
+    records = subprocess.check_output(['git','ls-tree','-r','-l','-z',commit,'--','installers'],cwd=ROOT)
     receipts = {}
     for record in records.split(b'\0'):
         if not record:
@@ -285,7 +285,7 @@ def build(output, report_dir):
                     if member.name in {BUNDLED_REVISION, SOURCE_MANIFEST}:
                         continue
                     if not include_committed_source(member.name):
-                        if member.isfile():
+                        if member.isfile() and path.parts[0] in omissions:
                             omissions[path.parts[0]]['committed_files'] += 1
                             omissions[path.parts[0]]['committed_bytes'] += member.size
                         continue

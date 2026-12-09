@@ -145,7 +145,6 @@ If fso.FileExists(forceRebuildFile) Then
 End If
 
 ' 1. Validate private Python runtime exists and is functional; auto-heal if missing or broken
-NormalizeEmbeddedPython scriptDir & "src\_python"
 If (Not fso.FileExists(portablePython)) Or (Not IsPythonExeValid(portablePython)) Then
     If AutoHealPrivatePython(scriptDir) Then
         If Not IsPythonExeValid(portablePython) Then
@@ -570,46 +569,6 @@ Sub QuarantineFolder(folderPath)
         Err.Clear
         WScript.Sleep 200
     Next
-    On Error GoTo 0
-End Sub
-
-
-' -- An embeddable runtime finds its standard library only through pythonXY._pth. Keep it at Lib
-'    (the folder an unpacked pythonXY.zip becomes, or the zip itself) with site imported, so
-'    pip packages load and virtualenv environments find the same standard library. --
-Sub NormalizeEmbeddedPython(runtimeDir)
-    Dim f, pthFile, stem, wanted, current, ts
-    If Not fso.FolderExists(runtimeDir) Then Exit Sub
-    pthFile = ""
-    On Error Resume Next
-    For Each f In fso.GetFolder(runtimeDir).Files
-        If LCase(fso.GetExtensionName(f.Name)) = "_pth" And InStr(LCase(f.Name), "python3") = 1 Then
-            pthFile = f.Path
-            Exit For
-        End If
-    Next
-    If pthFile = "" Then Exit Sub
-    stem = fso.GetBaseName(pthFile)
-    If fso.FolderExists(runtimeDir & "\" & stem) And Not fso.FolderExists(runtimeDir & "\Lib") Then
-        fso.MoveFolder runtimeDir & "\" & stem, runtimeDir & "\Lib"
-    End If
-    Err.Clear
-    wanted = stem & ".zip" & vbCrLf & "Lib" & vbCrLf & "." & vbCrLf & "import site" & vbCrLf
-    current = ""
-    Set ts = fso.OpenTextFile(pthFile, 1)
-    If Err.Number = 0 Then
-        current = ts.ReadAll
-        ts.Close
-    End If
-    Err.Clear
-    If current <> wanted Then
-        Set ts = fso.OpenTextFile(pthFile, 2, True)
-        If Err.Number = 0 Then
-            ts.Write wanted
-            ts.Close
-        End If
-    End If
-    Err.Clear
     On Error GoTo 0
 End Sub
 

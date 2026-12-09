@@ -68,9 +68,8 @@ cd MCU-Flasher-byNaph
 ```
 
 Run your system's launcher from the clone, for example `LAUNCHER\WINDOWS.exe`
-on Windows or `./LAUNCHER/UBUNTU` on Ubuntu. On Windows, the first launch
-installs the private Python runtime into `src\_python\` with winget or the
-bundled installer. A clone is never updated automatically; run `git pull` to get the
+on Windows or `./LAUNCHER/UBUNTU` on Ubuntu. On Windows, the clone already holds
+the private Python runtime in `src\_python\` (Python's embeddable package). A clone is never updated automatically; run `git pull` to get the
 latest version.
 
 ## First launch
@@ -158,8 +157,8 @@ their own folder without creating a sketch environment.
 To install or retry ESP-IDF from an open workspace, use
 **Settings → MicroPython setup → Install ESP-IDF**. MCU Flasher saves a changed
 sketch, installs the tools in Bootstrap, then reopens the workspace. The installation
-unpacks MicroPython v1.29.0 from `src/micropython-1.29.0.tar.xz` into
-`src/micropython-1.29.0` (a copy without the archive downloads it there), downloads
+unpacks MicroPython v1.29.0 from `installers/micropython-1.29.0.tar.xz` into
+`src/micropython-1.29.0` (a copy without the archive downloads it first), downloads
 ESP-IDF v5.5.2 once, then prepares every board’s
 firmware in turn, each under a header naming the board and its firmware ID, above
 that board’s full build log. ESP-IDF builds the ESP32 family; ESP8266 uses

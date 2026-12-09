@@ -123,6 +123,12 @@ class ReleaseSourceChecks(unittest.TestCase):
         self.assertTrue(include_committed_source('src/desktop/widget.py'))
         self.assertTrue(include_committed_source('direct/audit_notes.md'))
 
+    def test_committed_windows_runtime_is_packed_from_its_folder(self):
+        # windows_runtime_files() adds src/_python with its installed packages; the committed copy is skipped.
+        for name in ('src/_python/', 'src/_python/python.exe', 'src/_python/Lib/os.pyc'):
+            with self.subTest(name=name):
+                self.assertFalse(include_committed_source(name))
+
     def test_unsafe_paths_are_refused_even_in_omitted_trees(self):
         for name in ('/desktop/test.rs', '../desktop/test.rs', 'desktop/../main/app.py',
                      'audit/../../secret'):
@@ -148,7 +154,7 @@ class ReleaseSourceChecks(unittest.TestCase):
         self.assertIn('audit/migration/source-inventory.json', omitted)
         print(f'Committed source selection: {len(included)} included, {len(omitted)} developer files omitted.')
 
-    def test_committed_archive_retains_usb_drivers_and_webview2_only(self):
+    def test_committed_archive_retains_usb_drivers_webview2_and_micropython_only(self):
         payload = subprocess.check_output(
             ['git', 'archive', '--format=tar', 'HEAD', 'installers'], cwd=ROOT,
             env={**os.environ, 'GIT_LFS_SKIP_SMUDGE': '1'}, timeout=30)
@@ -158,8 +164,10 @@ class ReleaseSourceChecks(unittest.TestCase):
         self.assertIn('installers/CH34x/CH341SER.exe', names)
         self.assertIn('installers/CP210x/CP210xVCPInstaller_x64.exe', names)
         self.assertIn('installers/MicrosoftEdgeWebview2Setup.exe', names)
+        self.assertIn('installers/CP210x_Universal_Windows_Driver/silabser.inf', names)
         self.assertEqual({name for name in names if not name.startswith(
-            ('installers/CH34x/', 'installers/CP210x/'))}, {'installers/MicrosoftEdgeWebview2Setup.exe'})
+            ('installers/CH34x/', 'installers/CP210x/', 'installers/CP210x_Universal_Windows_Driver/'))},
+            {'installers/MicrosoftEdgeWebview2Setup.exe', 'installers/micropython-1.29.0.tar.xz'})
 
 
 class ReleaseArchiveChecks(unittest.TestCase):
@@ -188,13 +196,15 @@ class ReleaseArchiveChecks(unittest.TestCase):
                              for name in build_release.REQUIRED_LAUNCHERS})
         self.installer = b'hydrated installer fixture\x00\x01\xff'
         self.installer_path = 'installers/fixture.exe'
-        # MicroPython's release archive in src/ is a Git LFS file like the installers.
-        self.archive, self.archive_path = b'xz release fixture\x00', 'src/micropython-fixture.tar.xz'
+        # MicroPython's release archive is a Git LFS file with the installers.
+        self.archive, self.archive_path = b'xz release fixture\x00', 'installers/micropython-fixture.tar.xz'
         receipt = lambda data: ('version https://git-lfs.github.com/spec/v1\n'
                                 f'oid sha256:{hashlib.sha256(data).hexdigest()}\n'
                                 f'size {len(data)}\n').encode()
         committed = {**self.sources, self.installer_path: receipt(self.installer),
                      self.archive_path: receipt(self.archive),
+                     # Committed like the real runtime; the ZIP takes the folder's copy, once.
+                     'src/_python/Lib/os.pyc': b'committed runtime fixture\n',
                      'desktop/private-preview.rs': b'// developer-only fixture\n',
                      'audit/private-report.json': b'{"fixture": true}\n'}
         for name, data in committed.items():
