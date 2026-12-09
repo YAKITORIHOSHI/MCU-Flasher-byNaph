@@ -1936,7 +1936,7 @@ setup, downloader and editor fixtures. Windows Qt ranges and native Ubuntu at
   Missing/malformed data fails explicitly; rejection never cleans or migrates
   user resources. Older-release fixtures test rejection only. Verify with
   `direct/verify_ubuntu_release.py`; native application checks target supported hosts.
-- Windows 10/11 uses downloaded `src/_python` plus Windows `env`; Ubuntu
+- Windows 10/11 uses the committed `src/_python` (Python's embeddable package) plus Windows `env`; Ubuntu
   24.04 and newer use Bash and `.venv-linux`. Preserve Windows resources
   during Ubuntu work and cleanup. Recover missing runtime files from a known
   working copy without replacing shared source, settings or protected caches.
