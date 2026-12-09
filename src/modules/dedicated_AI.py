@@ -787,6 +787,8 @@ class TerminalServer:
 
     async def ws_handler(self, websocket):
         target_dir = os.path.abspath(self.target_dir)
+        from src.modules.ai_prompt_context import new_slot
+        ai_slot = new_slot()
         with self._pty_lock:
             if not self.is_running or self._browser_connected:
                 return
@@ -816,6 +818,8 @@ class TerminalServer:
                 if npm is not None:
                     environment["PATH"] = str(npm) + os.pathsep + environment.get("PATH", "")
                 environment.update(MCU_ASSISTANT_EXE=self.command, OPENCODE_DISABLE_AUTOUPDATE="1")
+                from src.modules.ai_prompt_context import SLOT_VARIABLE
+                environment[SLOT_VARIABLE] = ai_slot  # The agent and its subagents count as one AI.
                 from main.core.terminal_frames import terminal_environment
                 terminal_environment(environment)
                 cmd = str(Path(environment.get("SystemRoot", "C:\\Windows")) / "System32" / "cmd.exe")
@@ -851,7 +855,8 @@ class TerminalServer:
         input_escape = [False]
         from src.modules.ai_prompt_context import PromptInputTracker, run_identity
         prompt_tracker = PromptInputTracker(target_dir, source="assistant",
-                                            agent=self.agent.id if self.agent is not None else "opencode")
+                                            agent=self.agent.id if self.agent is not None else "opencode",
+                                            slot=ai_slot)
 
         exit_commands = {"/exit"} if self.agent is None or self.agent.id == "opencode" else {"/exit", "/quit"}
 
@@ -980,6 +985,7 @@ class TerminalServer:
                         if codex_watched and codex_launch_failed(data):
                             return
                         output_seen[0] = True
+                        prompt_tracker.saw_output()
                         output_chunks[0] += 1
                         output_bytes[0] += len(data.encode("utf-8", errors="replace"))
                         last_data_ts[0] = time.time()
@@ -1113,6 +1119,7 @@ class TerminalServer:
             if self.is_running and self.owner is not None:
                 self.publish_error(f"{self.agent_name}'s terminal connection failed: {exc}")
         finally:
+            prompt_tracker.finish()
             if self.is_running and self.owner is not None and not self.error and not codex_retry_requested:
                 self.publish_error(f"{self.agent_name}'s terminal view disconnected.")
             self.is_running = False

@@ -40,12 +40,16 @@ them, see the [README](README.md).
   sketch changes the Wi-Fi network, its password or the OTA password, or drops
   ArduinoOTA. The project selector tags OTA sketches, saved or Ghost; any board
   can be chosen for an address, and HTML Preview's View opens its page (HTTP or
-  HTTPS, asking before a self-signed certificate). With an address selected,
-  Serial Monitor connects to the sketch's command server on TCP port 5000, shows
-  what it sends, and Send writes commands to it. There its Logs list takes the
-  baud rate's place: lines the sketch starts with `<LOGS#Name>`, such as
-  `<LOGS#Setup>` or `<LOGS#Sensors>`, show together or one log at a time; over
-  USB each line shows its name.
+  HTTPS, asking before a self-signed certificate). Selecting an address opens its
+  page in View right away, even for a sketch without HTML (Preview is then
+  grayed out), and hides Upload speed, which a Wi-Fi upload does not use. With an
+  address selected, Serial Monitor connects to the sketch's command server on TCP
+  port 5000, shows what it sends, and Send writes commands to it. There its Logs
+  list takes the baud rate's place: messages the sketch puts between two copies
+  of a log's tag, such as `<LOGS#Setup>Wi-Fi up<LOGS#Setup>`, show together or
+  one log at a time, a global log's (`<LOGS#!Status!>`) show in every log, and
+  clicking Logs explains how; over USB each message shows its name. A long log
+  name scrolls in the field and shows whole in its tooltip and the list.
 - **Serial Monitor.** Opening, reconnecting and closing never reset the board, and
   a board that is unplugged and plugged back in is picked up again.
   The baud menu is the Arduino IDE's (300 to 2000000) plus 1500000, and the rate follows the
@@ -66,9 +70,11 @@ them, see the [README](README.md).
   which chooses its folder.
 - **Projects.** Local sketches, new-project templates, temporary Ghost Sketches
   and Cloud sketches with conflict-safe Push and Pull; Recent and Cloud lists tag
-  each sketch Arduino C++ or MicroPython. The Cloud list shows when each sketch's
-  code was last edited (sketches saved before this was recorded show it after
-  their next edit), and **Cloud Auto-Save** in Settings pushes an open cloud
+  each sketch Arduino C++ or MicroPython, and a cloud mark sets a Cloud sketch
+  apart from a local copy of the same name. The Cloud list, its history and Push
+  show the date and time of each update instead of a version number, and when
+  the code was last edited (sketches saved before this was recorded show it after
+  their next edit); **Cloud Auto-Save** in Settings pushes an open cloud
   sketch's saved changes in the background while the app is idle, at most once
   per the seconds typed beside it (5 to 3600, 15 by default). Cloud sign-in offers Forgot password,
   and the account menu changes the password. Each project can open in
@@ -96,13 +102,16 @@ them, see the [README](README.md).
 - **Workbench.** AI Assistant, HTML Preview, and Schematic share the
   collapsible right panel. HTML Preview renders embedded pages from the current
   sketch's source files and unsaved edits. Preview blocks device requests.
-  Live connects to the selected MCU web server and stays connected while you
-  switch workbench tabs. Workbench reuses analysis of
+  Live connects to the selected MCU web server, opens a board address clicked in
+  Serial Monitor, and keeps the page loaded and refreshing while you switch to
+  Preview or another workbench tab. Workbench reuses analysis of
   unchanged source files, and Reload reads the latest HTML before rendering.
 - **Schematic (Beta).** Select a board and configure GPIO to generate a 2D
   wiring diagram from the sketch. Pin comments identify components and series
-  resistors. Choose a ground socket for each component, hover to trace a wire,
-  and save a PNG to MCU Flasher Snapshots in Pictures. Documented board layouts
+  resistors. Every terminal faces the board, ground returns run beside the
+  signals from the ground socket nearest the parts, and the wires are ordered to
+  cross as little as possible. Choose another ground socket for any component,
+  hover to trace a wire, and save a PNG to MCU Flasher Snapshots in Pictures. Documented board layouts
   include the 38-pin ESP32-DevKitC V4 and the 32-pin ESP32-C6-DevKitC-1.
   The diagram browser opens on demand and is released when you leave Schematic.
   Workbench dialogs fit the current monitor and display scaling.
@@ -128,8 +137,12 @@ them, see the [README](README.md).
   Wi-Fi uploads and monitoring, web pages for HTML Preview and the wiring
   comments Schematic draws. Settings sizes
   the assistant's text. Its file edits are
-  highlighted for you to accept or reject, or accepted as they arrive with
-  Settings → AI Assistant → Auto Mode; AI Changes gives each assistant session
+  highlighted for you to accept or reject, with lines added, changed and removed
+  counted in green, blue and red, or accepted as they arrive with Settings → AI
+  Assistant → Auto Mode, also when several arrive at once. One AI works on a
+  sketch at a time: an assistant given a task while another works on the sketch,
+  in the Assistant or a terminal, says so and waits; the subagents an assistant
+  starts count as that assistant. AI Changes gives each assistant session
   its own section, groups its edits by prompt and names the assistant that made
   them, and an edit, a prompt or a whole session can be reverted later. Beside its status, one button returns to the list and
   **Restart** opens a fresh session.
@@ -184,9 +197,8 @@ them, see the [README](README.md).
   earlier versions kept elsewhere moves in at the next start, and its old
   folders are removed. Downloaded boards, libraries and Cloud sketches stay
   yours: they live in `Documents/_MCUFlasherByNaph_src`, or the folder chosen
-  in the Download Manager, which is created again whenever it is missing. An ⓘ beside the sketch name recommends
-  keeping the folder in Program Files (Applications on macOS, and on Linux the
-  copy setup installs) and disappears once it is there. In Program Files,
+  in the Download Manager, which is created again whenever it is missing. On Windows, an ⓘ beside the sketch
+  name recommends keeping the folder in Program Files and disappears once it is there. In Program Files,
   Windows asks once for permission to write to the folder.
 - **Interface.** Liquid Glass in each theme's own material: white frost held by a
   steel edge in Frosted Light (the default), smoked blue glass in Glass Dark and teal

@@ -4,7 +4,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
-from math import ceil, floor, hypot
+from math import ceil, hypot
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainterPath, QPen
@@ -77,24 +77,36 @@ def _board(data):
 
 
 def _size_device(data):
-    ground = data["groundPin"]
-    signal_count = len(data["pins"]) - int(ground is not None)
     width = min(272, max(182, 100 + 6 * max(map(len, data["pins"]), default=0)))
-    rows = max(1, signal_count)
+    rows = max(1, len(data["pins"]))
     height = _FIRST_DEVICE_PIN + (rows - 1) * _PITCH + 12
     return width, height
 
 
 def _place_device(data, x, y, width, height):
-    pads = {}
-    row = 0
-    for name in data["pins"]:
-        if name == data["groundPin"]:
-            pads[name] = Pad(width - 1, _FIRST_DEVICE_PIN, "right")
-        else:
-            pads[name] = Pad(1, _FIRST_DEVICE_PIN + row * _PITCH, "left")
-            row += 1
+    # Every terminal faces the board: the signals, then the ground return below them.
+    ground = data["groundPin"]
+    names = [name for name in data["pins"] if name != ground] + ([ground] if ground in data["pins"] else [])
+    pads = {name: Pad(1, _FIRST_DEVICE_PIN + row * _PITCH, "left") for row, name in enumerate(names)}
     return Part(data, QRectF(x, y, width, height), pads)
+
+
+def _trunk_order(routes):
+    """The nets' trunk columns, nearest the board first. Each net goes where it crosses the fewest
+    wires already placed: its entry from the board crosses the trunks left of it that span that row,
+    and its branches to the parts cross the trunks right of it that span theirs."""
+    def crossings(left, right):
+        _, ends, low, high = routes[left]
+        lead, _, right_low, right_high = routes[right]
+        return (low < lead[-1][1] < high) + sum(right_low < row < right_high for _, row in ends.values())
+
+    order = []
+    for net in routes:
+        costs = [sum(crossings(other, net) for other in order[:at]) + sum(crossings(net, other) for other in order[at:])
+                 for at in range(len(order) + 1)]
+        best = min(costs)
+        order.insert(max(at for at, cost in enumerate(costs) if cost == best), net)  # Ties keep the net order.
+    return order
 
 
 def _point(pad, rect):
@@ -209,11 +221,10 @@ def _paint_device(painter, part, colors):
     _label(painter, QRectF(9, 22, width - 18, 13), subtitle, colors["muted"], size=10)
     paint_component(painter, QRectF((width - 72) / 2, 39, 72, 44), data["type"], data["style"])
     for name, pad in part.pads.items():
-        right = pad.side == "right"
-        text = f"{name} · GND" if right and name != "GND" else name
-        ink = colors["ground"] if right else colors["ink"]
-        _label(painter, QRectF(width / 2 if right else 9, pad.y - 8, width / 2 - 9, 16), text, ink,
-               bold=True, align=Qt.AlignmentFlag.AlignRight if right else Qt.AlignmentFlag.AlignLeft)
+        ground = name == data["groundPin"]
+        text = f"{name} · GND" if ground and name != "GND" else name
+        _label(painter, QRectF(9, pad.y - 8, width - 18, 16), text, colors["ground"] if ground else colors["ink"],
+               bold=True)
 
 
 def _ohms(value):
@@ -273,14 +284,14 @@ class WiringScene:
         self.connected = set(connections) | set(grounds)
         self.nets = {**connections, **grounds}
         board = self.board.rect
-        right_ground_count = sum(self.board.pads[source.split(":", 1)[1]].side == "right" for source in grounds)
-        track_start = board.right() + (right_ground_count + 1) * _PITCH
-        device_left = track_start + len(connections) * _PITCH + (64 if diagram["series"] else 18)
+        # Every net, ground returns too, runs its trunk in the channel between the board and the parts.
+        track_start = board.right() + _PITCH
+        device_left = track_start + len(self.nets) * _PITCH + (64 if diagram["series"] else 18)
         definitions = diagram["parts"][1:]
         sizes = [_size_device(data) for data in definitions]
         heights = [ceil((height + _CLEARANCE) / _PITCH) * _PITCH for _, height in sizes]
         # Horizontal board exits and bypass shelves are on the pitch. Peripheral
-        # terminals are halfway between those rows, including ground branches.
+        # terminals are halfway between those rows, including ground returns.
         top = round((board.height() - sum(heights)) / (2 * _PITCH)) * _PITCH
         devices = []
         for data, (width, height), step in zip(definitions, sizes, heights):
@@ -291,43 +302,34 @@ class WiringScene:
                           for part in self.parts for name, pad in part.pads.items()}
         right = max(part.rect.right() for part in self.parts)
         bottom = max(part.rect.bottom() for part in self.parts)
-        art_top = floor(min(part.rect.top() for part in self.parts) / _PITCH) * _PITCH
-        art_bottom = ceil(bottom / _PITCH) * _PITCH
         upper_shelf = board.top()
         lower_shelf = ceil(board.bottom() / _PITCH) * _PITCH
         left_exit = board.left()
-        right_exit = board.right()
-        for index, (source, targets) in enumerate(self.nets.items()):
-            is_ground = source in grounds
+        routes = {}
+        for source, targets in self.nets.items():
             part, pad = self.endpoints[source]
-            x, y = _point(pad, part.rect)
-            lead = [(x, y)]
+            lead = [_point(pad, part.rect)]
             if pad.side == "left":
                 left_exit -= _PITCH
-                x = left_exit
-                lead.append((x, y))
-            elif is_ground and pad.side == "right":
-                right_exit += _PITCH
-                x = right_exit
-                lead.append((x, y))
-            if pad.side == "top" or (pad.side == "left" and not is_ground):
-                if is_ground:
-                    upper_shelf = min(upper_shelf, art_top)
+                lead.append((left_exit, lead[0][1]))
+            # Signals from the far header or the top pass over the board; grounds there and the bottom, under it.
+            if pad.side == "top" or (pad.side == "left" and source not in grounds):
                 upper_shelf -= _PITCH
-                y = upper_shelf
-            elif is_ground or pad.side == "bottom":
-                if is_ground:
-                    lower_shelf = max(lower_shelf, art_bottom)
+                lead.append((lead[-1][0], upper_shelf))
+            elif pad.side in ("bottom", "left"):
                 lower_shelf += _PITCH
-                y = lower_shelf
-            trunk = right + (index - len(connections) + 1) * _PITCH if is_ground else track_start + index * _PITCH
-            self._wire(source, None, *lead, (x, y), (trunk, y))
+                lead.append((lead[-1][0], lower_shelf))
             ends = {}
             for target in targets:
                 device, terminal = self.endpoints[target]
                 ends[target] = _point(terminal, device.rect)
+            ys = [lead[-1][1], *(end[1] for end in ends.values())]
+            routes[source] = (lead, ends, min(ys), max(ys))
+        for column, source in enumerate(_trunk_order(routes)):
+            lead, ends, low, high = routes[source]
+            trunk, y = track_start + column * _PITCH, lead[-1][1]
+            self._wire(source, None, *lead, (trunk, y))
             ys = [y, *(end[1] for end in ends.values())]
-            low, high = min(ys), max(ys)
             self._wire(source, None, (trunk, low), (trunk, high))
             self.junctions.extend((trunk, row, source) for row in dict.fromkeys(ys) if low < row < high)
             for target, (pin_x, pin_y) in ends.items():

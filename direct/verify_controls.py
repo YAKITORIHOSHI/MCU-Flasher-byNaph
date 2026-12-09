@@ -834,6 +834,19 @@ class ControlChecks(unittest.TestCase):
         self.backend.set_upload_speed.assert_not_called()
         self.backend.set_baud_rate.assert_not_called()
 
+    def test_a_wifi_port_hides_upload_speed(self):
+        from PySide6.QtTest import QTest
+        window = self.own(QMainWindow())
+        controls = ControlsBar(self.backend, window)
+        for port, shown in (("192.168.1.50", False), ("/dev/ttyUSB0", True), ("fe80::1", False)):
+            with self.subTest(port=port):
+                controls.port_combo.addItem(port, port)
+                controls.on_port_selected({"port": port})  # The backend confirms the pick.
+                QTest.qWait(10)
+                self.assertEqual(controls.port_combo.currentData(), port)
+                self.assertEqual(controls.upload_speed_combo.isVisibleTo(controls), shown,
+                                 "A Wi-Fi (OTA) upload has no serial speed")
+
     def test_esp_boards_list_the_six_upload_speeds_and_others_only_their_own(self):
         from main.core import board_catalog
         from main.core.constants import ESP_UPLOAD_SPEEDS

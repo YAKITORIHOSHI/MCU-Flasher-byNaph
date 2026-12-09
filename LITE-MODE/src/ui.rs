@@ -343,6 +343,7 @@ const BOARD_DIALOG: &str = "Choose your board";
 const SPEED_DIALOG: &str = "Upload speed";
 const FIRMWARE_DIALOG: &str = "Flash MicroPython firmware";
 const QUESTION_DIALOG: &str = "Wi-Fi upload";
+const LOGS_GUIDE_DIALOG: &str = "How to use logs";
 const PROJECT_PATH: &str = "lite-project-path";
 const STARTING_TOOLS: &str = "Starting Python tools";
 const FINISHING_START: &str = "Finishing start";
@@ -794,45 +795,55 @@ struct LogLine {
     text: String,
     tone: LogTone,
     progress_key: Option<String>,
-    /// A device line's `<LOGS#Name>` channel ("" untagged), its text then starting `[Name] `;
-    /// None for the app's own lines, which every channel shows.
+    /// A device row's `<LOGS#Name>` log ("" outside messages), its text then starting `[Name] `;
+    /// None for the app's own lines, which every log shows.
     channel: Option<String>,
+    /// A global log's (`<LOGS#!Name!>`) row, which every log shows with its name.
+    shared: bool,
 }
 
 impl LogLine {
-    fn new(text: String, tone: LogTone, progress_key: Option<String>, device: bool) -> Self {
-        let tagged = device
-            .then(|| {
-                log_channel(&text).map(|(name, rest)| (format!("[{name}] {rest}"), name.to_owned()))
-            })
-            .flatten();
-        let (text, channel) = match tagged {
-            Some((text, name)) => (text, Some(name)),
-            None => (text, device.then(String::new)),
-        };
-        Self {
-            text,
-            tone,
-            progress_key,
-            channel,
+    /// A finished line's rows: the app's own line whole; a device line one row per
+    /// `<LOGS#Name>` message, starting `[Name] `, and one per text between messages.
+    fn rows(text: String, tone: LogTone, progress_key: Option<String>, device: bool) -> Vec<Self> {
+        if !device {
+            return vec![Self {
+                text,
+                tone,
+                progress_key,
+                channel: None,
+                shared: false,
+            }];
         }
+        log_messages(&text)
+            .into_iter()
+            .map(|(log, part)| Self {
+                text: log.map_or_else(|| part.to_owned(), |(name, _)| format!("[{name}] {part}")),
+                tone,
+                progress_key: progress_key.clone(),
+                channel: Some(log.map_or("", |(name, _)| name).to_owned()),
+                shared: log.is_some_and(|(_, global)| global),
+            })
+            .collect()
     }
 
-    /// The line as one channel's view shows it: that channel's lines without their name, and
-    /// the app's own lines.
+    /// The line as one log's view shows it: that log's lines without their name, the global
+    /// logs' lines with theirs, and the app's own lines.
     fn in_channel(&self, name: &str) -> Option<&str> {
         match self.channel.as_deref() {
             None => Some(&self.text),
             Some(channel) if channel == name => Some(&self.text[name.len() + 3..]),
+            _ if self.shared => Some(&self.text),
             _ => None,
         }
     }
 }
 
-/// `<LOGS#Name>` (or `<LOGS@9600#Name>`, its number ignored) at a line's start: the name,
-/// 1-24 letters, digits, `_` or `-`, and the text after the tag.
-fn log_channel(line: &str) -> Option<(&str, &str)> {
-    let rest = line.trim_start_matches([' ', '\t']).strip_prefix("<LOGS")?;
+/// `<LOGS#Name>`, or `<LOGS#!Name!>` for a global log (`<LOGS@9600#Name>` also works, its number
+/// ignored), at the start of `text`: the name, 1-24 letters, digits, `_` or `-`, whether it is
+/// global, and the tag's length.
+fn log_tag(text: &str) -> Option<(&str, bool, usize)> {
+    let rest = text.strip_prefix("<LOGS")?;
     let rest = match rest.strip_prefix('@') {
         Some(number) => {
             let digits = number.bytes().take_while(u8::is_ascii_digit).count();
@@ -843,12 +854,54 @@ fn log_channel(line: &str) -> Option<(&str, &str)> {
         }
         None => rest,
     };
-    let (name, text) = rest.strip_prefix('#')?.split_once('>')?;
+    let rest = rest.strip_prefix('#')?;
+    let (inner, _) = rest.split_once('>')?;
+    let (name, global) = match inner.strip_prefix('!').and_then(|name| name.strip_suffix('!')) {
+        Some(name) => (name, true),
+        None => (inner, false),
+    };
     ((1..=24).contains(&name.len())
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
-    .then(|| (name, text.strip_prefix(' ').unwrap_or(text)))
+    .then(|| (name, global, text.len() - rest.len() + inner.len() + 1))
+}
+
+/// A message's log: its name, and whether it is global (`<LOGS#!Name!>`).
+type MessageLog<'a> = Option<(&'a str, bool)>;
+
+/// A device line's parts, as the main app splits them: each message runs from `<LOGS#Name>` to
+/// the same name's tag, another log's tag or the line's end, without the spaces after its tag;
+/// the text between messages has no log (None). Empty parts drop out; a line with none keeps one.
+fn log_messages(line: &str) -> Vec<(MessageLog<'_>, &str)> {
+    fn keep<'a>(parts: &mut Vec<(MessageLog<'a>, &'a str)>, log: MessageLog<'a>, text: &'a str) {
+        let text = match log {
+            Some(_) => text.trim_start_matches([' ', '\t']),
+            None => text,
+        };
+        if !text.is_empty() {
+            parts.push((log, text));
+        }
+    }
+    let mut parts = Vec::new();
+    let (mut open, mut start, mut search): (MessageLog, usize, usize) = (None, 0, 0);
+    while let Some(offset) = line[search..].find('<') {
+        let at = search + offset;
+        match log_tag(&line[at..]) {
+            Some((name, global, length)) => {
+                keep(&mut parts, open, &line[start..at]);
+                open = (open.map(|(open, _)| open) != Some(name)).then_some((name, global));
+                start = at + length;
+                search = start;
+            }
+            None => search = at + 1,
+        }
+    }
+    keep(&mut parts, open, &line[start..]);
+    if parts.is_empty() {
+        parts.push((None, ""));
+    }
+    parts
 }
 
 #[derive(Default)]
@@ -867,7 +920,7 @@ impl Log {
         self.append(text, tag, newline, progress_key, false);
     }
 
-    /// Serial output: the device's own lines (`device`) may start with a `<LOGS#Name>` channel.
+    /// Serial output: the device's own lines (`device`) may hold `<LOGS#Name>` messages.
     fn push_serial(&mut self, text: &str, tag: &str, newline: bool, device: bool) {
         if !device && !self.partial.is_empty() {
             // The app's own line starts a new row after the device's unfinished one.
@@ -902,7 +955,7 @@ impl Log {
         }
         if text.is_empty() && newline && self.partial.is_empty() {
             self.lines
-                .push_back(LogLine::new(String::new(), tone, None, device));
+                .extend(LogLine::rows(String::new(), tone, None, device));
         }
         // Decode split serial lines without turning every incoming chunk into a
         // newline. Bound a device that transmits indefinitely without line ends.
@@ -914,7 +967,7 @@ impl Log {
                 let text = std::mem::take(&mut self.partial)
                     .trim_end_matches('\n')
                     .to_owned();
-                self.lines.push_back(LogLine::new(
+                self.lines.extend(LogLine::rows(
                     text,
                     tone,
                     progress_key.map(str::to_owned),
@@ -924,7 +977,7 @@ impl Log {
         }
         if newline && !self.partial.is_empty() {
             let text = std::mem::take(&mut self.partial);
-            self.lines.push_back(LogLine::new(
+            self.lines.extend(LogLine::rows(
                 text,
                 tone,
                 progress_key.map(str::to_owned),
@@ -945,21 +998,35 @@ impl Log {
             .join("\n")
     }
 
-    /// One channel's lines, as its view shows them.
+    /// One log's lines, as its view shows them.
     fn channel_text(&self, name: &str) -> String {
         self.lines
             .iter()
             .filter_map(|line| line.in_channel(name))
-            .chain(self.channel_partial(name))
+            .map(str::to_owned)
+            .chain(self.partial_view(Some(name)))
             .collect::<Vec<_>>()
             .join("\n")
     }
 
-    /// The unfinished last line, when it already names this channel.
-    fn channel_partial(&self, name: &str) -> Option<&str> {
-        log_channel(&self.partial)
-            .filter(|(channel, _)| *channel == name)
-            .map(|(_, rest)| rest)
+    /// The unfinished last line as a serial view shows it: its messages marked `[Name]`, or
+    /// `channel`'s messages unmarked and the global logs' messages marked.
+    fn partial_view(&self, channel: Option<&str>) -> Option<String> {
+        if self.partial.is_empty() {
+            return None;
+        }
+        let parts: Vec<String> = log_messages(&self.partial)
+            .into_iter()
+            .filter_map(|(log, text)| match (channel, log) {
+                (Some(channel), Some((name, _))) if name == channel => Some(text.to_owned()),
+                (None, Some((name, _))) | (Some(_), Some((name, true))) => {
+                    Some(format!("[{name}] {text}"))
+                }
+                (None, None) => Some(text.to_owned()),
+                (Some(_), _) => None,
+            })
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("  "))
     }
 }
 
@@ -1027,6 +1094,8 @@ pub struct LiteApp {
     monitor_state: String,
     question: Option<Question>,
     question_password: String,
+    /// The Logs list's guide is open.
+    logs_guide: bool,
     serial_tab: bool,
     build_log: Log,
     serial_log: Log,
@@ -1270,6 +1339,7 @@ impl LiteApp {
             monitor_state: String::new(),
             question: None,
             question_password: String::new(),
+            logs_guide: false,
             serial_tab: false,
             build_log: Log::default(),
             serial_log: Log::default(),
@@ -1451,8 +1521,10 @@ impl LiteApp {
                     "Arduino Nano ATmega328 [atmelavr:nanoatmega328]".into(),
                 ];
             }
-            if std::env::args().any(|arg| arg == "--preview-wifi") {
-                // A Wi-Fi (OTA) board's monitor, and the question before a risky Wi-Fi upload.
+            let logs = std::env::args().any(|arg| arg == "--preview-logs");
+            if logs || std::env::args().any(|arg| arg == "--preview-wifi") {
+                // A Wi-Fi (OTA) board's monitor, and the question before a risky Wi-Fi upload
+                // or, with --preview-logs, the guide its Logs list opens.
                 app.ports = vec![Port {
                     device: "192.168.1.50".into(),
                     description: "ESP32-S3 (Wi-Fi OTA)".into(),
@@ -1462,6 +1534,12 @@ impl LiteApp {
                 app.port = "192.168.1.50".into();
                 (app.connected, app.monitor_state) = (true, "connected".into());
                 app.serial_log.push("pong", "", true);
+                app.serial_log.push_serial(
+                    "<LOGS#Setup>Wi-Fi up<LOGS#Setup>\n<LOGS#Sensors>T=24.1 C<LOGS#Sensors>\n",
+                    "",
+                    false,
+                    true,
+                );
                 app.question = Some(Question {
                     id: 1,
                     kind: "confirm".into(),
@@ -1474,6 +1552,9 @@ impl LiteApp {
                         .into(),
                     ..Default::default()
                 });
+                if logs {
+                    (app.question, app.logs_guide) = (None, true);
+                }
             }
             app.phase = "Preview / no devices or tools".into();
             if std::env::args().any(|arg| arg == "--preview-error") {
@@ -1763,6 +1844,7 @@ impl LiteApp {
             (self.speed_question.is_some(), SPEED_DIALOG),
             (self.flash_target.is_some(), FIRMWARE_DIALOG),
             (self.question.is_some(), QUESTION_DIALOG),
+            (self.logs_guide, LOGS_GUIDE_DIALOG),
         ];
         let Some(top) = open
             .iter()
@@ -1800,6 +1882,7 @@ impl LiteApp {
             match top {
                 PROJECT_DIALOG if self.folder_picker.is_none() => self.project_dialog = false,
                 PROJECT_DIALOG => (),
+                LOGS_GUIDE_DIALOG => self.logs_guide = false,
                 _ => self.resources_open = false,
             }
         }
@@ -2962,8 +3045,9 @@ impl LiteApp {
                     self.send(json!({"cmd": "port", "value": self.port}));
                 }
                 ui.add_space(6.0);
-                // MicroPython firmware always flashes at 460800: no speed to choose.
-                if !self.micropython_project {
+                // MicroPython firmware always flashes at 460800, and a Wi-Fi (OTA) upload has
+                // no serial speed: no speed to choose.
+                if !self.micropython_project && !self.network_port() {
                     caption(ui, "Upload speed");
                     let old = self.speed;
                     let fixed = self.fixed_speed;
@@ -3350,20 +3434,36 @@ impl LiteApp {
         });
     }
 
-    /// A Wi-Fi monitor has no baud rate: its list shows one `<LOGS#Name>` channel at a time.
+    /// A Wi-Fi monitor has no baud rate: its list shows one `<LOGS#Name>` log at a time, and
+    /// ends with the guide to naming logs.
     fn log_selector(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
         let shown = if self.log_channel.is_empty() {
             "All logs"
         } else {
             self.log_channel.as_str()
         };
-        let selected = if width >= 132.0 {
-            format!("Logs: {shown}")
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let text_width = |text: &str| {
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        };
+        // "Logs: " only when the whole label fits beside the arrow; a long name is cut at
+        // its end here, and its hover text and the list show it whole.
+        let labelled = format!("Logs: {shown}");
+        let selected = if text_width(&labelled) <= width - 32.0 {
+            labelled
         } else {
             shown.to_owned()
         };
         let mut choice = self.log_channel.clone();
+        let mut guide = false;
         let names = self.log_channels();
+        let list_width = names
+            .iter()
+            .map(|name| text_width(name))
+            .fold(text_width("How to use logs"), f32::max);
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = height;
             let selector = egui::ComboBox::from_id_salt("logs")
@@ -3371,24 +3471,28 @@ impl LiteApp {
                 .truncate()
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
+                    ui.set_min_width(list_width + 24.0);
                     ui.spacing_mut().interact_size.y = 32.0;
                     ui.selectable_value(&mut choice, String::new(), "All logs");
                     for name in names {
                         ui.selectable_value(&mut choice, name.clone(), name);
                     }
+                    ui.separator();
+                    guide = ui.selectable_label(false, "How to use logs").clicked();
                 });
             #[cfg(test)]
             {
                 self.baud_geometry = Some(selector.response.rect);
             }
-            selector
-                .response
-                .on_hover_text("Show one log: the lines the sketch starts with <LOGS#Name>");
+            selector.response.on_hover_text(format!(
+                "{shown}\nShow all logs, or one: the messages the sketch puts between <LOGS#Name> tags"
+            ));
         });
         self.log_channel = choice;
+        self.logs_guide |= guide;
     }
 
-    /// The sketch's `<LOGS#Name>` channels, then any others the board has printed.
+    /// The sketch's `<LOGS#Name>` logs, then any others the board has printed.
     fn log_channels(&self) -> Vec<String> {
         let mut names = self.sketch_channels.clone();
         for line in &self.serial_log.lines {
@@ -3402,7 +3506,7 @@ impl LiteApp {
         names
     }
 
-    /// The `<LOGS#Name>` channel the serial tab shows, or None for every line.
+    /// The `<LOGS#Name>` log the serial tab shows, or None for every line.
     fn channel_filter(&self) -> Option<String> {
         (self.serial_tab && self.network_port() && !self.log_channel.is_empty())
             .then(|| self.log_channel.clone())
@@ -3580,7 +3684,7 @@ impl LiteApp {
                 } else {
                     &self.build_log
                 };
-                // A Wi-Fi monitor may show one `<LOGS#Name>` channel's lines.
+                // A Wi-Fi monitor may show one `<LOGS#Name>` log's messages.
                 let shown: Option<Vec<(&str, LogTone)>> = channel_view.as_deref().map(|name| {
                     log.lines
                         .iter()
@@ -3589,12 +3693,8 @@ impl LiteApp {
                 });
                 let partial: Option<std::borrow::Cow<str>> = if log.partial.is_empty() {
                     None
-                } else if let Some(name) = channel_view.as_deref() {
-                    log.channel_partial(name).map(Into::into)
-                } else if let Some((name, rest)) =
-                    log_channel(&log.partial).filter(|_| self.serial_tab)
-                {
-                    Some(format!("[{name}] {rest}").into())
+                } else if self.serial_tab {
+                    log.partial_view(channel_view.as_deref()).map(Into::into)
                 } else {
                     Some(log.partial.as_str().into())
                 };
@@ -3951,6 +4051,56 @@ impl LiteApp {
         }
         if self.question.is_some() {
             self.upload_question(ctx);
+        }
+        if self.logs_guide {
+            self.logs_guide_window(ctx);
+        }
+    }
+
+    /// The Logs list's guide: how a sketch puts each message in a named log.
+    fn logs_guide_window(&mut self, ctx: &egui::Context) {
+        let example = if self.micropython_project {
+            "print(\"<LOGS#Setup>Wi-Fi up<LOGS#Setup>\")\n\
+             print(\"<LOGS#Sensors>%.1f C<LOGS#Sensors>\" % t)\n\
+             print(\"<LOGS#!Status!>Battery low<LOGS#!Status!>\")"
+        } else {
+            "Serial.println(\"<LOGS#Setup>Wi-Fi up<LOGS#Setup>\");\n\
+             Serial.printf(\"<LOGS#Sensors>%.1f C<LOGS#Sensors>\\n\", t);\n\
+             Serial.println(\"<LOGS#!Status!>Battery low<LOGS#!Status!>\");"
+        };
+        let (mut open, mut close) = (true, false);
+        picker_window(ctx, LOGS_GUIDE_DIALOG, egui::vec2(500.0, 290.0), 0.0)
+            .resizable(false)
+            .open(&mut open)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                ui.label("Put each message between two copies of its log's tag:");
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(example).monospace()).selectable(true));
+                });
+                ui.label(
+                    "On a Wi-Fi board's port, the Logs list shows all logs or one log at a time. \
+                     All logs, and every USB port, shows a message after its name: [Setup] Wi-Fi up.",
+                );
+                ui.label(
+                    "A name between ! marks, as in <LOGS#!Status!>, makes a global log: every log \
+                     shows its messages, after its name.",
+                );
+                ui.label(
+                    "A name has 1 to 24 letters, digits, _ or -. The list offers the names in the \
+                     sketch and any new one the board prints. A message ends at its closing tag or \
+                     the end of its line.",
+                );
+                ui.add_space(6.0);
+                action_row(ui, false, 36.0, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        close = button(ui, "Close", "", Tone::Secondary, egui::vec2(96.0, 36.0))
+                            .clicked();
+                    });
+                });
+            });
+        if !open || close {
+            self.logs_guide = false;
         }
     }
 
@@ -5643,13 +5793,29 @@ mod verification {
     #[test]
     fn a_wifi_monitor_shows_one_log_channel_at_a_time() {
         assert_eq!(
-            log_channel("<LOGS#Setup> Wi-Fi up"),
-            Some(("Setup", "Wi-Fi up"))
+            log_messages("<LOGS#Setup>Wi-Fi up<LOGS#Setup>"),
+            [(Some(("Setup", false)), "Wi-Fi up")]
         );
         assert_eq!(
-            log_channel("  <LOGS@115200#Sensors>T=24"),
-            Some(("Sensors", "T=24"))
+            log_messages("<LOGS#Setup> line start only"),
+            [(Some(("Setup", false)), "line start only")]
         );
+        assert_eq!(
+            log_messages("T=<LOGS@115200#Sensors>24<LOGS#Sensors> ok<LOGS#A>x<LOGS#B>y"),
+            [
+                (None, "T="),
+                (Some(("Sensors", false)), "24"),
+                (None, " ok"),
+                (Some(("A", false)), "x"),
+                (Some(("B", false)), "y")
+            ]
+        );
+        assert_eq!(
+            log_messages("<LOGS@9600#!Status!>low<LOGS#Status> ok"),
+            [(Some(("Status", true)), "low"), (None, " ok")],
+            "A global log's tag, closed by its name"
+        );
+        assert_eq!(log_messages("<LOGS#A><LOGS#A>"), [(None, "")]);
         for plain in [
             "<b>bold</b>",
             "<LOGS@#Setup> x",
@@ -5658,8 +5824,11 @@ mod verification {
             "<LOGS#NameLongerThanTwentyFour5> x",
             "<LOGS#> x",
             "LOGS#Setup> x",
+            "<LOGS#!Setup> x",
+            "<LOGS#Setup!> x",
+            "<LOGS#!!> x",
         ] {
-            assert_eq!(log_channel(plain), None, "{plain}");
+            assert_eq!(log_messages(plain), [(None, plain)], "{plain}");
         }
 
         let ctx = egui::Context::default();
@@ -5692,27 +5861,31 @@ mod verification {
         serial(&mut app, "boot\n<LOGS#Se", true);
         serial(
             &mut app,
-            "tup> Wi-Fi up\n<LOGS@9600#Sensors> T=24.1\n<LOGS#Motor> on\n<LOGS#Sensors> T=2",
+            "tup>Wi-Fi up<LOGS#Setup>\r\n<LOGS@9600#Sensors>T=24.1<LOGS#Sensors>\r\n\
+             <LOGS#Motor>on<LOGS#Motor>\r\n<LOGS#!Status!>Battery low<LOGS#!Status!>\r\n\
+             <LOGS#Sensors>T=2",
             true,
         );
         serial(&mut app, "Disconnected", false);
         assert_eq!(
             app.log_channels(),
-            ["Setup", "Sensors", "Motor"],
-            "The sketch's logs, then one first seen live"
+            ["Setup", "Sensors", "Motor", "Status"],
+            "The sketch's logs, then those first seen live"
         );
         assert_eq!(
             app.serial_log.text(),
-            "boot\n[Setup] Wi-Fi up\n[Sensors] T=24.1\n[Motor] on\n[Sensors] T=2\nDisconnected\n"
+            "boot\n[Setup] Wi-Fi up\n[Sensors] T=24.1\n[Motor] on\n[Status] Battery low\n\
+             [Sensors] T=2\nDisconnected\n"
         );
         app.serial_tab = true;
         app.log_channel = "Sensors".into();
         assert_eq!(app.channel_filter().as_deref(), Some("Sensors"));
         assert_eq!(
             app.serial_log.channel_text("Sensors"),
-            "T=24.1\nT=2\nDisconnected",
-            "A log shows its own lines without their name, and the app's"
+            "T=24.1\n[Status] Battery low\nT=2\nDisconnected",
+            "A log shows its own lines without their name, a global log's with it, and the app's"
         );
+        assert_eq!(app.serial_log.channel_text("Status"), "Battery low\nDisconnected");
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 640.0));
         let frame = |app: &mut LiteApp| {
             for _ in 0..2 {
@@ -5726,7 +5899,7 @@ mod verification {
             }
         };
         frame(&mut app);
-        assert_eq!(app.monitor_rows.len(), 3);
+        assert_eq!(app.monitor_rows.len(), 4);
         select(&mut app, "/dev/ttyUSB0");
         assert_eq!(
             app.channel_filter(),
@@ -5734,7 +5907,42 @@ mod verification {
             "USB shows every line with its log's name"
         );
         frame(&mut app);
-        assert_eq!(app.monitor_rows.len(), 6);
+        assert_eq!(app.monitor_rows.len(), 7);
+        serial(&mut app, "<LOGS#Motor>half", true);
+        assert_eq!(
+            app.serial_log.partial_view(None).as_deref(),
+            Some("[Motor] half")
+        );
+        assert_eq!(
+            app.serial_log.partial_view(Some("Motor")).as_deref(),
+            Some("half")
+        );
+        assert_eq!(app.serial_log.partial_view(Some("Setup")), None);
+        serial(&mut app, "<LOGS#!Status!>low", true);
+        assert_eq!(
+            app.serial_log.partial_view(Some("Setup")).as_deref(),
+            Some("[Status] low"),
+            "An unfinished global message shows in every log"
+        );
+
+        app.logs_guide = true;
+        frame(&mut app);
+        assert!(app.logs_guide, "The logs guide stays open until closed");
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }],
+                ..Default::default()
+            },
+            |ctx| app.update_ui(ctx, None),
+        );
+        assert!(!app.logs_guide, "Escape closes the logs guide");
         app.event(Event {
             event: "project".into(),
             data: json!({"path": "/fixture/Other", "files": ["Other.ino"]}),
@@ -5839,6 +6047,17 @@ mod verification {
             "A stopped upload waits for no answer"
         );
         assert_eq!(app.next_id, sent + 1);
+        app.compact_controls = true;
+        for (port, shown) in [("192.168.1.50", false), ("/dev/ttyUSB0", true)] {
+            select(&mut app, port);
+            app.speed_geometry = None;
+            frame(&mut app, Vec::new());
+            assert_eq!(
+                app.speed_geometry.is_some(),
+                shown,
+                "Upload speed on {port}"
+            );
+        }
     }
 
     #[test]

@@ -37,7 +37,8 @@ class ViewerPane(QWidget):
         self._pages: Sequence[tuple[Path, HtmlPage]] = ()
         self._picked_page = None
         self._source_notice = ""
-        self._suggested = ""
+        self._typed = False  # The address field holds an address someone typed.
+        self._view_state = ("Device web page", _VIEW_EMPTY)  # status, then a message or None for the live page
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 8)
@@ -137,6 +138,8 @@ class ViewerPane(QWidget):
             return
         self._pages, self._source_notice = pages, notice
         self.preview_button.setEnabled(self.has_preview)
+        self.preview_button.setToolTip("Display the HTML from this sketch." if self.has_preview else
+                                       "\n".join(filter(None, (_PREVIEW_EMPTY, notice))))
         selected = 0
         with QSignalBlocker(self.page_picker):
             self.page_picker.clear()
@@ -170,8 +173,9 @@ class ViewerPane(QWidget):
             self._show_empty("Reading sketch HTML…", "")
             return
         if index < 0:
+            # Without sketch HTML Preview is grayed out, and View still opens a board's page.
             self._retire_preview()
-            self._show_empty("No HTML found", _PREVIEW_EMPTY, self._source_notice)
+            self.show_view()
             return
         path, page = self._pages[index]
         self.status.setText(f"Line {page.line} · Sketch preview")
@@ -194,53 +198,73 @@ class ViewerPane(QWidget):
     def _preview_failed(self, surface):
         if self.preview is surface:
             self._retire_preview()
-            self._show_empty("Preview could not load", "Choose Reload to try again.")
+            if self.preview_button.isChecked():
+                self._show_empty("Preview could not load", "Choose Reload to try again.")
 
     def suggest_device(self, host: str):
-        """Fill in the selected Wi-Fi board's page; never replace an address someone typed."""
-        current = self.address.text().strip()
-        if current and current != self._suggested:
+        """The selected Wi-Fi board's page opens in View in the background; an address someone typed stays."""
+        if self._typed and self.address.text().strip():
             return
-        self._suggested = f"http://[{host}]/" if ":" in host else f"http://{host}/"
-        self.address.setText(self._suggested)
+        address = parse_address(f"http://[{host}]/" if ":" in host else f"http://{host}/")
+        if address is None or (self.live is not None and self.live.gate.origin == address.origin
+                                and self._view_state[1] is None):
+            return  # Already open or opening; a failed page tries again.
+        self._typed = False
+        self.address.setText(address.url)
+        self._open_live(address)
 
     def select_device(self, address: Address):
-        self._retire_live()
+        """A device address clicked in Serial Monitor opens in View at once."""
+        self._typed = False
         self.address.setText(address.url)
         self.show_view()
+        self._open_live(address)
 
+    # Both pages stay loaded while the other mode shows; only a new address or sketch replaces them.
     def show_preview(self):
-        self._retire_live()
         self.preview_button.setChecked(True)
         self.controls.setCurrentWidget(self.preview_controls)
         self._render_preview()
 
     def show_view(self):
-        self._retire_preview()
         self.view_button.setChecked(True)
         self.controls.setCurrentWidget(self.view_controls)
-        if self.live is None:
-            self._show_empty("Device web page", _VIEW_EMPTY)
+        self._show_view(*self._view_state)
+
+    def _show_view(self, status, message=None):
+        """View's state, shown now or when View is chosen again: a message, or the live page when None."""
+        self._view_state = (status, message)
+        if not self.view_button.isChecked():
+            return
+        if message is None and self.live is not None:
+            self.status.setText(status)
+            self.status.setToolTip("")
+            self.content.setCurrentWidget(self.live)
+        else:
+            self._show_empty(status, message or _VIEW_EMPTY)
 
     def _address_edited(self, *_):
+        self._typed = True
         self._retire_live()
-        self._show_empty("Device web page", _VIEW_EMPTY)
+        self._show_view("Device web page", _VIEW_EMPTY)
 
     def open_address(self):
         if not self.active or not self.view_button.isChecked():
             return
         address = parse_address(self.address.text().strip())
         if address is None:
-            self._show_empty("Invalid address", "Enter a valid HTTP or HTTPS address.")
+            self._show_view("Invalid address", "Enter a valid HTTP or HTTPS address.")
             self.address.setFocus()
             return
         self.address.setText(address.url)
-        url = QUrl(address.url)
         if not address.device_ip:
             self._retire_live()
-            opened = QDesktopServices.openUrl(url)
-            self._show_empty("Opened in your browser" if opened else "Could not open your browser", _VIEW_EMPTY)
+            opened = QDesktopServices.openUrl(QUrl(address.url))
+            self._show_view("Opened in your browser" if opened else "Could not open your browser", _VIEW_EMPTY)
             return
+        self._open_live(address)
+
+    def _open_live(self, address: Address):
         if self.live is None or self.live.gate.origin != address.origin:
             self._retire_live()
             surface = self.live = BrowserSurface(self.content, origin=address.origin)
@@ -248,10 +272,8 @@ class ViewerPane(QWidget):
             surface.browser_page.loadingChanged.connect(lambda info: self._live_loading(surface, info))
             surface.renderProcessTerminated.connect(lambda *_: self._live_failed(surface, retire=True))
             surface.urlChanged.connect(lambda current: self._live_url(surface, current))
-        self.content.setCurrentWidget(self.live)
-        self.status.setText("Connecting to the device…")
-        self.status.setToolTip("")
-        self.live.load(url)
+        self._show_view("Connecting to the device…")
+        self.live.load(QUrl(address.url))
 
     def _live_url(self, surface, url):
         if self.live is surface and url.scheme() in {"http", "https"} and surface.gate.permits(url, navigation=True, main=True):
@@ -263,10 +285,9 @@ class ViewerPane(QWidget):
         state = QWebEngineLoadingInfo.LoadStatus
         match info.status():
             case state.LoadStartedStatus:
-                self.status.setText("Connecting to the device…")
-                self.content.setCurrentWidget(surface)
+                self._show_view("Connecting to the device…")
             case state.LoadSucceededStatus:
-                self.status.setText("Device controls enabled")
+                self._show_view("Device controls enabled")
             case state.LoadFailedStatus:
                 self._live_failed(surface)
 
@@ -274,7 +295,7 @@ class ViewerPane(QWidget):
         if self.live is surface:
             if retire:
                 self._retire_live()
-            self._show_empty("Connection failed", "Check the device address and network, then open the address again.")
+            self._show_view("Connection failed", "Check the device address and network, then open the address again.")
 
     def reload_current(self):
         if self.view_button.isChecked():
@@ -305,10 +326,12 @@ class ViewerPane(QWidget):
 
     def reset_for_project(self):
         self.address.clear()
-        self._suggested = ""
+        self._typed = False
         self._picked_page = None
         self._preview_ready = False
         self._retire_preview()
+        self._retire_live()
+        self._view_state = ("Device web page", _VIEW_EMPTY)
         self.set_pages(())
         self.show_preview()
 

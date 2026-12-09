@@ -895,6 +895,14 @@ class ShellSession:
         self.resizer = PtyResizer()
         self._prompt_tracker = None
         self._assistant_input_active = False
+        self.ai_slot = None
+
+    def drop_prompt_tracker(self) -> None:
+        """The shell ended or restarts: its agent works no more."""
+        tracker, self._prompt_tracker = self._prompt_tracker, None
+        self._assistant_input_active = False
+        if tracker is not None:
+            tracker.finish()
 
     def append_history(self, data: str) -> None:
         with self.lock:
@@ -1025,8 +1033,9 @@ class ProjectTerminalServer:
             session.stop_event.clear()
             session.history.clear()
             session.history_chars = 0
-            session._prompt_tracker = None
-            session._assistant_input_active = False
+            session.drop_prompt_tracker()
+            from src.modules.ai_prompt_context import new_slot
+            session.ai_slot = new_slot()
             session.thread = threading.Thread(
                 target=self._shell_worker,
                 args=(session, generation),
@@ -1047,8 +1056,7 @@ class ProjectTerminalServer:
             session.stop_event.set()
             pty = session.pty
             session.pty = None
-            session._prompt_tracker = None
-            session._assistant_input_active = False
+            session.drop_prompt_tracker()
         if pty:
             try:
                 pty.close(force=True)
@@ -1105,6 +1113,9 @@ class ProjectTerminalServer:
         started = False
         try:
             shell_env = _build_terminal_env(self.target_dir)
+            if session.ai_slot:
+                from src.modules.ai_prompt_context import SLOT_VARIABLE
+                shell_env[SLOT_VARIABLE] = session.ai_slot  # Its agent and their subagents count as one AI.
             cwd = self.target_dir
             if kind == "cmd":
                 from main.platforms.windows_terminal import CmdProjectDirectory
@@ -1136,6 +1147,9 @@ class ProjectTerminalServer:
                         ready_candidate = time.monotonic()
                     text = decoder.decode(data) if isinstance(data, bytes) else str(data)
                     session.append_history(text)
+                    tracker = session._prompt_tracker
+                    if tracker is not None:
+                        tracker.saw_output()
                     if text:
                         # xterm holds a synchronized redraw (mode 2026) until it ends.
                         self.broadcast({"type": "output", "shell": sid, "data": text}, session)
@@ -1330,7 +1344,8 @@ class ProjectTerminalServer:
                             from src.modules.ai_prompt_context import PromptInputTracker, assistant_process
                             tracker = getattr(session, "_prompt_tracker", None)
                             if tracker is None:
-                                tracker = session._prompt_tracker = PromptInputTracker(self.target_dir, source="cli")
+                                tracker = session._prompt_tracker = PromptInputTracker(
+                                    self.target_dir, source="cli", slot=session.ai_slot)
                             active = getattr(session, "_assistant_input_active", False)
                             if "\r" in clean_data or "\n" in clean_data:
                                 # The terminal names the agent it runs by its executable;

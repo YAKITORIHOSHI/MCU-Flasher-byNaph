@@ -1,13 +1,15 @@
 """Bounded passive prompt observation and identity-checked POSIX PTY teardown."""
 from collections import deque
 import threading
+import time
 
 
 class PromptObserver:
     """Observe input on a worker without delaying or changing native PTY bytes."""
-    def __init__(self, project, *, active=None, source="cli", agent=None):
+    def __init__(self, project, *, active=None, source="cli", agent=None, slot=None):
         from src.modules.ai_prompt_context import PromptInputTracker
-        self._tracker = PromptInputTracker(project, source=source, agent=agent)
+        self._tracker = PromptInputTracker(project, source=source, agent=agent, slot=slot)
+        self._output_noted = 0.0
         self._active = active
         self._known_active = False
         self._condition = threading.Condition()
@@ -29,11 +31,26 @@ class PromptObserver:
                 return
             self._pending.append((data, pid, size))
             self._bytes += size
-            if self._worker is None:
-                worker = threading.Thread(target=self._run, name="MCU_PtyPromptContext", daemon=True)
-                worker.start()
-                self._worker = worker
+            self._start_worker()
             self._condition.notify()
+
+    def _start_worker(self):
+        if self._worker is None:
+            worker = threading.Thread(target=self._run, name="MCU_PtyPromptContext", daemon=True)
+            worker.start()
+            self._worker = worker
+
+    def saw_output(self):
+        """The terminal printed; its agent's working file is refreshed on the worker, not here."""
+        now = time.monotonic()
+        if now - self._output_noted < 2:
+            return
+        self._output_noted = now
+        with self._condition:
+            if not self._closed:
+                self._pending.append((None, 0, 0))
+                self._start_worker()
+                self._condition.notify()
 
     def _run(self):
         from src.modules.ai_prompt_context import assistant_process
@@ -41,12 +58,16 @@ class PromptObserver:
             with self._condition:
                 self._condition.wait_for(lambda: self._closed or self._pending)
                 if self._closed:
+                    self._tracker.finish()
                     return
                 data, pid, size = self._pending.popleft()
                 self._bytes -= size
                 if self._reset:
                     self._tracker.reset()
                     self._reset = False
+            if data is None:
+                self._tracker.saw_output()
+                continue
             try:
                 active = self._active
                 if active is None:

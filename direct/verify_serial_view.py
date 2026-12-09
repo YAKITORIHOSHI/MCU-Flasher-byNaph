@@ -24,7 +24,7 @@ else:
 from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QTimer, Qt
 from PySide6.QtGui import QContextMenuEvent, QTextCursor, QTextOption
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMenu, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QLabel, QMenu, QPlainTextEdit
 from main.core import config
 from main.qt.serial_panel import SerialOutputView, SerialPanel, sanitize_serial_clipboard_text
 from src.modules.runtime_resources import performance_profile
@@ -226,6 +226,38 @@ class SerialViewChecks(unittest.TestCase):
         self.assertTrue(panel.baud_container.isEnabled() and panel._baud_menu.isEnabled() and panel.btn_reset.isEnabled())
         self.assertEqual((panel._lbl_baud.text(), panel.baud_combo.currentText()), ("Baud rate", "115200"))
 
+    def test_log_splitter_reads_wrapped_messages(self):
+        from main.core.log_channels import LogSplitter
+
+        def split(*chunks):
+            splitter, pieces = LogSplitter(), []
+            for chunk in chunks:
+                pieces += splitter.feed(chunk)
+            pieces += splitter.flush()
+            # A global log's pieces read "!Name".
+            return [(text, f"!{log}" if shared else log, True) if label else (text, f"!{log}" if shared else log)
+                    for text, _, log, label, shared in pieces]
+
+        label = lambda name: ("", name, True)
+        cases = {
+            ("<LOGS#Setup>HELLO<LOGS#Setup>\n",): [label("Setup"), ("HELLO", "Setup"), ("\n", "Setup")],
+            ("<LOGS#Se", "tup>Wi-Fi up<LOGS#Setup>", "\nboot\n"):
+                [label("Setup"), ("Wi-Fi up", "Setup"), ("\n", "Setup"), ("boot\n", "")],
+            ("<LOGS@9600#A>x<LOGS#A>more\n",): [label("A"), ("x", "A"), ("\n", "A"), ("more\n", "")],
+            ("<LOGS#A>x<LOGS#B>y<LOGS#B>\n",):
+                [label("A"), ("x", "A"), ("\n", "A"), label("B"), ("y", "B"), ("\n", "B")],
+            ("<LOGS#Setup> line start only\n",): [label("Setup"), ("line start only\n", "Setup")],
+            ("<LOGS#A>one\ntwo<LOGS#A>\n",): [label("A"), ("one\n", "A"), ("two", ""), ("\n", "")],
+            ("<LOGS#A><LOGS#A>\n", "a < b <LOGS#bad name>\n"): [("\n", ""), ("a < b <LOGS#bad name>\n", "")],
+            ("<LOGS#A>cut<LOGS#",): [label("A"), ("cut", "A"), ("<LOGS#", "A"), ("\n", "A")],
+            ("<LOGS#!St", "atus!>low<LOGS#!Status!>\n"): [label("!Status"), ("low", "!Status"), ("\n", "!Status")],
+            ("<LOGS@9600#!Status!>a<LOGS#Status>b\n",): [label("!Status"), ("a", "!Status"), ("\n", "!Status"),
+                                                         ("b\n", "")],
+            ("<LOGS#!Bad> <LOGS#Bad!>\n",): [("<LOGS#!Bad> <LOGS#Bad!>\n", "")],
+        }
+        for chunks, expected in cases.items():
+            self.assertEqual(split(*chunks), expected, chunks)
+
     def test_wifi_monitor_lists_the_sketchs_log_channels_and_shows_one(self):
         import tempfile
         (ROOT / "temp/audit").mkdir(parents=True, exist_ok=True)
@@ -233,35 +265,85 @@ class SerialViewChecks(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         project = Path(scratch.name) / "Sketch"
         project.mkdir()
-        (project / "Sketch.ino").write_text('Serial.println("<LOGS#Setup> Wi-Fi up");\n'
-                                            'log.printf("<LOGS@115200#Sensors> T=%.1f\\n", t);\n', encoding="utf-8")
+        (project / "Sketch.ino").write_text('Serial.println("<LOGS#Setup>Wi-Fi up<LOGS#Setup>");\n'
+                                            'log.printf("<LOGS@115200#Sensors>T=%.1f<LOGS@115200#Sensors>\\n", t);\n'
+                                            'Serial.println("<LOGS#!Status!>ok<LOGS#!Status!>");\n',
+                                            encoding="utf-8")
         panel = SerialPanel(SimpleNamespace(get_project_dir=lambda: str(project), current_baud=9600))
         panel._output.set_timestamp_enabled(False)
         self.addCleanup(panel.deleteLater)
         panel.update_status({"generation": 1, "connected": True, "port": "192.168.1.50"})
         self.assertEqual([panel.baud_combo.itemText(i) for i in range(panel.baud_combo.count())],
-                         ["All logs", "Setup", "Sensors"])
+                         ["All logs", "Setup", "Sensors", "Status"])
         view = panel._output
-        for chunk in ("boot\n<LOGS#Set", "up> Wi-Fi up\n<LOGS#Sensors> T=24", ".1\n<LOGS#Motor> on\n"):
+        # println's line break after a closing tag is the message's own; a chunk may split a tag.
+        for chunk in ("boot\n<LOGS#Set", "up>Wi-Fi up<LOGS#Se", "tup>\r\n<LOGS#Sensors>T=24", ".1<LOGS#Sensors>\r\nT=",
+                      "<LOGS#Motor>on<LOGS#Motor>\r\n"):
             view.append_log({"text": chunk, "newline": False})
         view._flush_queue()
-        self.assertEqual(view.toPlainText(), "boot\n[Setup] Wi-Fi up\n[Sensors] T=24.1\n[Motor] on\n")
-        self.assertEqual(panel.baud_combo.itemText(3), "Motor", "A channel first seen live joins the list")
+        self.assertEqual(view.toPlainText(), "boot\n[Setup] Wi-Fi up\n[Sensors] T=24.1\nT=\n[Motor] on\n")
+        self.assertEqual(panel.baud_combo.itemText(4), "Motor", "A log first seen live joins the list")
         panel.baud_combo.setCurrentText("Sensors")
         self.assertEqual(view.toPlainText(), "T=24.1\n")
         view.append_log({"text": "Disconnected", "newline": True, "stream": False, "tag": "warning"})
-        view.append_log({"text": "<LOGS#Setup> retry\n<LOGS#Sensors> T=24.3\n", "newline": False})
+        view.append_log({"text": "<LOGS#Setup>retry<LOGS#Setup>\r\n<LOGS#Sensors>T=24.3<LOGS#Sensors>\r\n",
+                         "newline": False})
         view._flush_queue()
         self.assertEqual(view.toPlainText(), "T=24.1\nDisconnected\nT=24.3\n")
         self.assertEqual(view.get_content_for_clipboard(False), view.toPlainText())
+        view.append_log({"text": "<LOGS#!Status!>Battery low<LOGS#!Status!>\r\n<LOGS#Pump>on<LOGS#Pump>\r\n",
+                         "newline": False})
+        view._flush_queue()
+        self.assertEqual(view.toPlainText(), "T=24.1\nDisconnected\nT=24.3\n[Status] Battery low\n",
+                         "A global log's message shows in every log, after its name")
+        panel.baud_combo.setCurrentText("Pump")
+        self.assertEqual(view.toPlainText(), "[Status] Battery low\non\n",
+                         "A log first seen later starts with the global messages before it")
+        panel.baud_combo.setCurrentText("Status")
+        self.assertEqual(view.toPlainText(), "Battery low\n", "The global log's own view needs no name")
         panel.baud_combo.setCurrentIndex(0)
         self.assertIn("[Setup] retry\n[Sensors] T=24.3", view.toPlainText())
         view.append_log({"text": "<LOGS#Sen", "newline": False, "stream_end": True})
         view._flush_queue()
-        self.assertTrue(view.toPlainText().endswith("T=24.3\n<LOGS#Sen"), "A stream's unfinished line start still shows")
+        self.assertTrue(view.toPlainText().endswith("[Pump] on\n<LOGS#Sen"), "A stream's unfinished tag still shows")
         panel.update_status({"generation": 2, "connected": True, "port": "/dev/ttyUSB0", "baud": 9600})
         self.assertEqual(panel.baud_combo.currentText(), "9600")
-        self.assertIn("[Setup] Wi-Fi up", view.toPlainText(), "USB shows every line with its channel name")
+        self.assertIn("[Setup] Wi-Fi up", view.toPlainText(), "USB shows every message with its log's name")
+
+    def test_logs_caption_opens_its_guide_only_as_logs(self):
+        panel = self.panel()
+        panel.set_responsive_width(1200)
+        caption = panel._lbl_baud
+        self.assertFalse(caption._clickable or caption.font().underline(), "Baud rate is a plain caption")
+        panel.update_status({"generation": 1, "connected": True, "port": "192.168.1.50"})
+        self.assertTrue(caption._clickable and caption.font().underline())
+        self.assertEqual((caption.text(), caption.toolTip(), caption.focusPolicy()),
+                         ("Logs", "How to use logs", Qt.FocusPolicy.StrongFocus))
+        QTest.mouseClick(caption, Qt.MouseButton.LeftButton)
+        guide = panel._logs_guide
+        self.assertEqual(guide.windowTitle(), "How to use logs")
+        example = guide.findChild(QLabel, "serial-logs-example").text()
+        self.assertIn('Serial.println("<LOGS#Setup>Wi-Fi up<LOGS#Setup>");', example)
+        self.assertIn('Serial.printf("<LOGS#Sensors>%.1f C<LOGS#Sensors>\\n", t);', example)
+        QTest.mouseClick(caption, Qt.MouseButton.LeftButton)
+        self.assertIs(panel._logs_guide, guide, "A second click raises the open guide")
+        guide.reject()
+        self.assertIsNone(panel._logs_guide)
+        caption.setFocus()
+        QTest.keyClick(caption, Qt.Key.Key_Space)
+        self.assertIsNotNone(panel._logs_guide, "Space opens the guide from the keyboard")
+        panel._logs_guide.reject()
+        panel.set_responsive_width(600)
+        self.assertFalse(caption.isVisibleTo(panel), "The narrowest header hides the caption")
+        panel._populate_baud_menu()
+        guide_action = next(action for action in panel._baud_menu.actions() if action.text() == "How to use logs")
+        guide_action.trigger()
+        self.assertIsNotNone(panel._logs_guide, "The Options menu opens the guide where the caption is hidden")
+        panel._logs_guide.reject()
+        panel.update_status({"generation": 2, "connected": True, "port": "/dev/ttyUSB0", "baud": 115200})
+        self.assertFalse(caption._clickable or caption.font().underline())
+        panel._populate_baud_menu()
+        self.assertNotIn("How to use logs", [action.text() for action in panel._baud_menu.actions()])
 
     def test_options_and_context_wrap_choice_save_then_sync(self):
         panel = self.panel()

@@ -8,6 +8,16 @@ description: "Edit a root MCU Flasher sketch and use its live target, build logs
 Open the current project's `AGENTS.md` and work from its sketch root. Preserve unrelated source and existing
 user instructions. MCU Flasher handles Compile, Upload and Reset when the user invokes those actions.
 
+## One AI at a time
+
+Only one AI changes a sketch at a time. Before you change a file, read the JSON files in
+`.mcu_flasher_build_cache/ai_working/` (read-only; none there means no other AI). A file whose `slot` is not your
+`MCU_FLASHER_AI_SLOT` environment variable and whose `busy_until` (Unix seconds) is later than the current time is
+another AI at work on this sketch: its `agent` in MCU Flasher's `where` pane. Then change nothing: tell the user
+which AI is working and ask them to repeat the task when it has finished. You may use other AIs as subagents, such
+as `codex exec` started by Claude: they inherit your `MCU_FLASHER_AI_SLOT` and count as you. Tell a subagent in its
+prompt that it works for you, and pass it the variable if its tool does not pass your environment on.
+
 ## Source files and verification
 
 These skills are shared by multiple projects. Read the current sketch's root `AGENTS.md` and

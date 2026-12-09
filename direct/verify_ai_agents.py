@@ -1191,7 +1191,7 @@ class SketchSkillChecks(Fixture):
         folder = self.root / "WifiSketch"
         folder.mkdir()
         (folder / "WifiSketch.ino").write_text(sketch, encoding="utf-8")
-        self.assertEqual(source_channels(folder), ["Setup", "Sensors"])
+        self.assertEqual(source_channels(folder), ["Setup", "Sensors", "Status"])
         self.assertEqual(extract_pages(sketch, "WifiSketch.ino"), [])
 
     def test_the_application_codebase_is_never_given_sketch_skills(self):

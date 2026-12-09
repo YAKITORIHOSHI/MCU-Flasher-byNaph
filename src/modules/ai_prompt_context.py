@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -14,6 +15,18 @@ AGENT_PROCESSES = {"codex": "codex", "agy": "antigravity", "opencode": "opencode
 # Commands that leave the conversation for a new or an earlier one: what the agent
 # edits afterwards belongs to another session.
 SESSION_COMMANDS = frozenset({"/new", "/clear", "/reset", "/resume"})
+# One AI at a time: each terminal's agent, while it works, keeps a file in the sketch's
+# `.mcu_flasher_build_cache/ai_working/`, named by the slot its terminal gives it in this
+# variable. The agent and the subagents it starts inherit the variable, so they count as one.
+SLOT_VARIABLE = "MCU_FLASHER_AI_SLOT"
+# An agent that got a prompt counts as working until its terminal has printed nothing this long.
+WORK_GRACE = 15
+_SLOT = re.compile(r"[0-9a-f]{16}")
+
+
+def new_slot():
+    """A terminal's slot, the name of its agent's working file."""
+    return uuid4().hex[:16]
 
 
 def assistant_process(pid):
@@ -73,11 +86,15 @@ def assistant_process_active(pid):
 
 
 class PromptInputTracker:
-    def __init__(self, project, *, source="cli", agent=None):
+    def __init__(self, project, *, source="cli", agent=None, slot=None):
         if source not in {"cli", "assistant"}:
             raise ValueError("Prompt source must be cli or assistant")
         self.project = Path(project)
         self.source = source
+        self.slot = slot if isinstance(slot, str) and _SLOT.fullmatch(slot) else None
+        self._prompted = 0.0    # When the agent last got a prompt.
+        self._noted = 0.0       # When its working file was last written.
+        self._working_lock = threading.Lock()
         # Which coding agent received the prompt ("claude", ...), when known.
         self.agent = agent if agent in AGENT_PROCESSES.values() else None
         self.line = ""
@@ -178,5 +195,52 @@ class PromptInputTracker:
         finally:
             try:
                 temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self._prompted = time.time()
+        self._note_working(self._prompted)
+
+    def saw_output(self):
+        """The terminal printed: an agent with a prompt is still working. Writes at most every 2 s."""
+        now = time.time()
+        if self._prompted and now - self._noted >= 2:
+            self._note_working(now)
+
+    def _working_file(self):
+        return self.project / ".mcu_flasher_build_cache" / "ai_working" / f"{self.slot}.json"
+
+    def _note_working(self, now):
+        if self.slot is None or self.agent not in AGENT_PROCESSES.values():
+            return
+        with self._working_lock:
+            self._noted = now
+            target = self._working_file()
+            # Only the actual selected sketch's app-owned container is writable.
+            if not target.parent.parent.is_dir():
+                return
+            temp = target.parent / f".{self.slot}-{uuid4().hex}.tmp"
+            try:
+                target.parent.mkdir(exist_ok=True)
+                payload = {"slot": self.slot, "agent": self.agent,
+                           "where": "AI Assistant" if self.source == "assistant" else "Terminal",
+                           "prompted": round(self._prompted), "busy_until": round(now + WORK_GRACE)}
+                temp.write_text(json.dumps(payload), encoding="utf-8")
+                os.replace(temp, target)
+            except OSError:
+                pass
+            finally:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def finish(self):
+        """The terminal closed: its agent works no more."""
+        if self.slot is None:
+            return
+        with self._working_lock:
+            self._prompted = 0.0
+            try:
+                self._working_file().unlink(missing_ok=True)
             except OSError:
                 pass

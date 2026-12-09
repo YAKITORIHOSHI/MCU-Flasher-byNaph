@@ -19,12 +19,12 @@ from datetime import datetime
 from itertools import chain
 from collections import deque
 
-from PySide6.QtCore import QSignalBlocker, QTimer, Slot, Signal, Qt
+from PySide6.QtCore import QSignalBlocker, QSize, QTimer, Slot, Signal, Qt
 from PySide6.QtGui import QColor, QFont, QKeySequence, QTextCharFormat, QTextCursor, QTextOption, QKeyEvent
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QPlainTextEdit,
     QPushButton, QCheckBox, QLabel, QLineEdit, QComboBox, QFrame,
-    QApplication, QSizePolicy, QToolButton, QDialog,
+    QApplication, QSizePolicy, QToolButton, QDialog, QDialogButtonBox,
 )
 from main.qt.icons import ActionButton as QPushButton, IconLabel
 from main.qt.glass import GlassDialog
@@ -53,7 +53,7 @@ if not callable(getattr(Theme, "active_theme", None)):
     Theme.apply_theme = _compat_apply_theme
 
 from main.core.constants import MONITOR_BAUD_RATES
-from main.core.log_channels import LIMIT as LOG_CHANNEL_LIMIT, LineChannels
+from main.core.log_channels import LIMIT as LOG_CHANNEL_LIMIT, LogSplitter
 
 _BAUD_RATES = [str(rate) for rate in MONITOR_BAUD_RATES]
 _LINE_ENDINGS = [("None", "none"), ("\\n", "nl"), ("\\r", "cr"), ("\\r\\n", "both")]
@@ -200,7 +200,7 @@ class SerialOutputView(QPlainTextEdit):
     copy_started = Signal()
     line_wrap_changed = Signal(bool)
     collapse_noise_changed = Signal(bool)
-    channel_seen = Signal(str)  # a <LOGS#Name> channel's first line
+    channel_seen = Signal(str)  # a <LOGS#Name> log's first message
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -239,9 +239,11 @@ class SerialOutputView(QPlainTextEdit):
         self._timestamp_enabled = bool(cfg.get("timestamp_enabled", False))
         self._entries = LogBuffer(self._history_limit, profile.terminal_scrollback, lambda item: item[0])
         self._scrollback = profile.terminal_scrollback
-        self._channels = LineChannels()
+        self._channels = LogSplitter()
         self._channel = None  # the named channel shown, or None for every line
         self._channel_entries = {}
+        # Global (<LOGS#!Name!>) messages as other logs show them, for a log first seen later.
+        self._shared_entries = LogBuffer(self._history_limit, profile.terminal_scrollback, lambda item: item[0])
         self._queue = LogBuffer(256_000 if profile.constrained else 1_000_000, 2000, lambda item: item[0])
         self._last_autoscroll = 0.0
 
@@ -686,15 +688,15 @@ class SerialOutputView(QPlainTextEdit):
                 if erase_screen and self._ansi_clear_enabled:
                     additions.clear()
                     self._entries.clear()
-                    for journal in self._channel_entries.values():
+                    for journal in (*self._channel_entries.values(), self._shared_entries):
                         journal.clear()
                     self._render_line_start = True
                     self._history_line_start = True
                     cleared = True
                 if clean_text:
-                    # Device lines go to their <LOGS#Name> channel; the app's own lines to every view.
+                    # Device messages go to their <LOGS#Name> log; the app's own lines to every view.
                     pieces = (self._channels.feed(clean_text, (event_tag, event_stamp)) if device
-                              else [(clean_text, (event_tag, event_stamp), None, False)])
+                              else [(clean_text, (event_tag, event_stamp), None, False, False)])
                     for piece in pieces:
                         self._journal(piece, additions)
             if stream_end:
@@ -733,8 +735,22 @@ class SerialOutputView(QPlainTextEdit):
     def set_channel(self, name: str | None) -> None:
         """Show one named log channel, or every line (None)."""
         if name != self._channel:
+            if name is not None:
+                self._channel_journal(name)  # keeps global messages and the app's lines from now on
             self._channel = name
             self._rebuild_document()
+
+    def _channel_journal(self, name: str):
+        """A log's own history, started with the global messages before it; None past the limit."""
+        journal = self._channel_entries.get(name)
+        if journal is None and len(self._channel_entries) < LOG_CHANNEL_LIMIT:
+            from main.qt.log_buffer import LogBuffer
+            journal = self._channel_entries[name] = LogBuffer(self._history_limit, self._scrollback,
+                                                              lambda item: item[0])
+            for entry in self._shared_entries:
+                journal.append(entry)
+            self.channel_seen.emit(name)
+        return journal
 
     def _release_channels(self, additions) -> None:
         for piece in self._channels.flush():
@@ -742,38 +758,51 @@ class SerialOutputView(QPlainTextEdit):
         self._channels.reset()
 
     def _journal(self, piece, additions) -> None:
-        """Every line goes to All; a tagged one also to its channel; channel None: every view."""
-        text, (tag, stamp), channel, label = piece
+        """Everything goes to All; a message also to its log; a global message (shared) and the app's
+        lines (channel None) to every view."""
+        text, (tag, stamp), channel, label, shared = piece
         if label:
-            entry = (f"[{channel}] ", "dim", False, stamp)
-            self._entries.append(entry)
+            # All marks each message with its log's name, on a line of its own; every other log's
+            # view marks a global message too.
+            entries = ([] if self._history_line_start else [("\n", tag, False, stamp)]) + [
+                (f"[{channel}] ", "dim", False, stamp)]
+            for entry in entries:
+                self._entries.append(entry)
             if self._channel is None:
-                additions.append(entry)
+                additions.extend(entries)
+            self._history_line_start = False
+            if shared:
+                self._channel_journal(channel)
+                mark = entries[-1]
+                self._shared_entries.append(mark)
+                for name, journal in self._channel_entries.items():
+                    if name != channel:
+                        journal.append(mark)
+                if self._channel not in (None, channel):
+                    additions.append(mark)
             return
         entry = (text, tag, False, stamp)
         self._entries.append(entry)
         self._history_line_start = text.endswith("\n")
-        if channel is None:
+        if channel is None or shared:
+            if shared:
+                self._channel_journal(channel)
+                self._shared_entries.append(entry)
             journals = self._channel_entries.values()
         elif channel:
-            journal = self._channel_entries.get(channel)
-            if journal is None and len(self._channel_entries) < LOG_CHANNEL_LIMIT:
-                from main.qt.log_buffer import LogBuffer
-                journal = self._channel_entries[channel] = LogBuffer(
-                    self._history_limit, self._scrollback, lambda item: item[0])
-                self.channel_seen.emit(channel)
+            journal = self._channel_journal(channel)
             journals = (journal,) if journal is not None else ()
         else:
             journals = ()
         for journal in journals:
             journal.append(entry)
-        if self._channel is None or channel is None or channel == self._channel:
+        if self._channel is None or channel is None or shared or channel == self._channel:
             additions.append(entry)
 
     @Slot()
     def clear(self) -> None:
         self._entries.clear()
-        for journal in self._channel_entries.values():
+        for journal in (*self._channel_entries.values(), self._shared_entries):
             journal.clear()
         self._channels.reset()
         self._queue.clear()
@@ -788,33 +817,91 @@ class SerialOutputView(QPlainTextEdit):
         self._follow.reset()
 
 
-class ClickableStatusLabel(IconLabel):
-    """Connection status label that responds to mouse click and keyboard trigger when connected."""
+class ClickableLabel(IconLabel):
+    """A label that works as a button while clickable: a left click, or Enter or Space when focused."""
     clicked = Signal()
 
     def __init__(self, text="", parent=None, *, icon_name=""):
         super().__init__(text, parent, icon_name=icon_name)
-        self._is_connected = False
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._clickable = False
 
-    def set_connected(self, connected: bool) -> None:
-        self._is_connected = bool(connected)
-        self.setCursor(Qt.CursorShape.PointingHandCursor if self._is_connected else Qt.CursorShape.ArrowCursor)
-        self.setToolTip("Connected" if self._is_connected else "Disconnected")
+    def set_clickable(self, clickable: bool) -> None:
+        self._clickable = bool(clickable)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if self._clickable else Qt.CursorShape.ArrowCursor)
 
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self._is_connected:
+        if event.button() == Qt.MouseButton.LeftButton and self._clickable:
             self.clicked.emit()
             event.accept()
             return
         super().mousePressEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self._is_connected:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self._clickable:
             self.clicked.emit()
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+class ClickableStatusLabel(ClickableLabel):
+    """Connection status label that responds to mouse click and keyboard trigger when connected."""
+
+    def __init__(self, text="", parent=None, *, icon_name=""):
+        super().__init__(text, parent, icon_name=icon_name)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def set_connected(self, connected: bool) -> None:
+        self.set_clickable(connected)
+        self.setToolTip("Connected" if connected else "Disconnected")
+
+
+_LOGS_EXAMPLES = {
+    False: 'Serial.println("<LOGS#Setup>Wi-Fi up<LOGS#Setup>");\n'
+           'Serial.printf("<LOGS#Sensors>%.1f C<LOGS#Sensors>\\n", t);\n'
+           'Serial.println("<LOGS#!Status!>Battery low<LOGS#!Status!>");',
+    True: 'print("<LOGS#Setup>Wi-Fi up<LOGS#Setup>")\n'
+          'print("<LOGS#Sensors>%.1f C<LOGS#Sensors>" % t)\n'
+          'print("<LOGS#!Status!>Battery low<LOGS#!Status!>")',
+}
+
+
+def open_logs_guide(parent, *, micropython=False):
+    """The Logs caption's card: how a sketch sends each message to a named log."""
+    from main.core.theme import get_palette
+    from main.qt.sketch_tools.wiring_dialogs import WorkbenchDialog, add_text_body
+    from main.qt.theme import glass_tokens
+    dialog = WorkbenchDialog(parent, QSize(500, 260), fit_text=True)
+    dialog.setObjectName("serial-logs-guide")
+    dialog.setWindowTitle("How to use logs")
+    palette, glass = get_palette(Theme.active_theme), glass_tokens(Theme.active_theme)
+    dialog.setStyleSheet(
+        f"QLabel#serial-logs-example {{ font-family: monospace; background: {palette['BG_MID']}; "
+        f"border: 1px solid {glass['rim']}; border-radius: 8px; padding: 8px 10px; }}")
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(18, 16, 18, 14)
+    layout.setSpacing(10)
+    body = add_text_body(layout)
+    for text in ("Put each message between two copies of its log's tag:", None,
+                 "On a Wi-Fi board's port, the Logs list shows all logs or one log at a time. "
+                 "All logs, and every USB port, shows a message after its name: [Setup] Wi-Fi up.",
+                 "A name between ! marks, as in <LOGS#!Status!>, makes a global log: every log shows "
+                 "its messages, after its name.",
+                 "A name has 1 to 24 letters, digits, _ or -. The list offers the names in the sketch "
+                 "and any new one the board prints. A message ends at its closing tag or the end of its line."):
+        label = QLabel(_LOGS_EXAMPLES[micropython] if text is None else text, body.parentWidget())
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        if text is None:
+            label.setObjectName("serial-logs-example")
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        else:
+            label.setWordWrap(True)
+        body.addWidget(label)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, dialog)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    dialog.open()
+    return dialog
 
 
 class SerialDisconnectDialog(GlassDialog):
@@ -1008,13 +1095,17 @@ class SerialPanel(QWidget):
         b_layout.setContentsMargins(0, 0, 0, 0)
         b_layout.setSpacing(6)
 
-        self._lbl_baud = QLabel("Baud rate")
+        self._lbl_baud = ClickableLabel("Baud rate")  # As "Logs", it opens the logs guide.
         self._lbl_baud.setStyleSheet("font-size: 11px; font-weight: 600; background: transparent;")
+        self._lbl_baud.clicked.connect(self._open_logs_guide)
+        self._logs_guide = None
         # The container can stretch; the caption stays beside its field.
         self._lbl_baud.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         b_layout.addWidget(self._lbl_baud)
 
-        self.baud_combo = QComboBox()
+        from main.qt.toolbar import MarqueeComboBox
+        # A long log name slides through the field, its tooltip names it, and the list shows it whole.
+        self.baud_combo = MarqueeComboBox()
         self.baud_combo.addItems(_BAUD_RATES)
         initial_baud = str(getattr(self._backend, "current_baud", 115200) or 115200)
         if self.baud_combo.findText(initial_baud) < 0:
@@ -1268,6 +1359,9 @@ class SerialPanel(QWidget):
             action.setCheckable(True)
             action.setChecked(index == self.baud_combo.currentIndex())
             action.triggered.connect(lambda _checked=False, index=index: self.baud_combo.setCurrentIndex(index))
+        if self._logs_mode:  # The narrowest header hides the Logs caption.
+            self._baud_menu.addSeparator()
+            self._baud_menu.addAction("How to use logs", self._open_logs_guide)
 
     def _reflow_header(self, width: int) -> None:
         h = self._header_layout
@@ -1583,6 +1677,7 @@ class SerialPanel(QWidget):
             self.baud_combo.blockSignals(True)
             self.baud_combo.setCurrentText(confirmed_baud)
             self.baud_combo.blockSignals(False)
+            self.baud_combo.refresh_current_text()
 
         self.btn_reset.setEnabled(is_conn and not network)
         self.btn_reset.setCursor(Qt.CursorShape.PointingHandCursor if is_conn and not network else Qt.CursorShape.ArrowCursor)
@@ -1612,8 +1707,16 @@ class SerialPanel(QWidget):
             return
         self._logs_mode, self._logs_connected = network, connected
         self._baud_menu.setTitle("Logs" if network else "Baud rate")
-        self.baud_combo.setToolTip("Show one log channel: the lines the sketch starts with <LOGS#Name>"
+        self.baud_combo.setToolTip("Show all logs, or one: the messages the sketch puts between <LOGS#Name> tags"
                                    if network else "Serial monitor baud rate")
+        caption = self._lbl_baud
+        caption.set_clickable(network)
+        caption.setFocusPolicy(Qt.FocusPolicy.StrongFocus if network else Qt.FocusPolicy.NoFocus)
+        caption.setToolTip("How to use logs" if network else "")
+        caption.setAccessibleDescription("Opens how to use logs" if network else "")
+        font = caption.font()
+        font.setUnderline(network)
+        caption.setFont(font)
         if network:
             with QSignalBlocker(self.baud_combo):
                 self.baud_combo.clear()  # A channel list starts at All logs, never at a baud rate's name.
@@ -1626,6 +1729,7 @@ class SerialPanel(QWidget):
                 if self.baud_combo.findText(baud) < 0:
                     self.baud_combo.addItem(baud)
                 self.baud_combo.setCurrentText(baud)
+            self.baud_combo.refresh_current_text()
             self._output.set_channel(None)
         self.set_responsive_width(getattr(self, "_current_responsive_width", self.width()))
 
@@ -1643,6 +1747,7 @@ class SerialPanel(QWidget):
             self.baud_combo.addItem("All logs")
             self.baud_combo.addItems(names)
             self.baud_combo.setCurrentIndex(max(0, self.baud_combo.findText(shown)) if shown else 0)
+        self.baud_combo.refresh_current_text()
         self._output.set_channel(self.baud_combo.currentText() if self.baud_combo.currentIndex() > 0 else None)
         self.set_responsive_width(getattr(self, "_current_responsive_width", self.width()))
 
@@ -1684,9 +1789,18 @@ class SerialPanel(QWidget):
         color = colors.get(getattr(self, "_connection_color_tag", "error"), colors["normal"])
         self.lbl_status.setStyleSheet(f"color: {color}; font-size: 12px; font-weight: 600;")
 
+    def _open_logs_guide(self) -> None:
+        if self._logs_guide is not None:
+            self._logs_guide.raise_()
+            self._logs_guide.activateWindow()
+            return
+        self._logs_guide = open_logs_guide(self.window(),
+                                           micropython=getattr(self._backend, "is_micropython", False) is True)
+        self._logs_guide.finished.connect(lambda *_: setattr(self, "_logs_guide", None))
+
     def _on_status_clicked(self) -> None:
         """Open glassmorphism disconnect confirmation modal if actively connected."""
-        if not getattr(self.lbl_status, "_is_connected", False):
+        if not self.lbl_status._clickable:
             return
         if getattr(self, "_disconnect_dialog", None) is not None:
             self._disconnect_dialog.raise_()

@@ -10,6 +10,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.io.encoding.Base64
@@ -31,7 +33,11 @@ internal class CloudSketchFailure(message: String) : IOException(message)
 
 internal data class CloudSketchEntry(
     val id: String, val name: String, val revision: Int, val updatedAt: Long, val fileCount: Int,
-)
+) {
+    /** When the Cloud copy was last updated, in the phone's date and time format. */
+    val updated: String
+        get() = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(updatedAt))
+}
 
 internal interface CloudSketchTransport {
     fun get(path: String, shallow: Boolean = false): JsonElement

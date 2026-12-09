@@ -112,6 +112,8 @@ class PtySession(TerminalInteractionBridge):
         self.prompt_source = "cli"
         self.prompt_agent = None        # The assistant pane names its agent; a terminal finds it.
         self.extra_environment = {}
+        from src.modules.ai_prompt_context import new_slot
+        self.ai_slot = new_slot()       # Its agent and that agent's subagents count as one AI.
 
     @Slot(result=bool)
     def start(self):
@@ -130,6 +132,8 @@ class PtySession(TerminalInteractionBridge):
             if "NO_COLOR" in env:
                 env.pop("FORCE_COLOR", None)
             terminal_environment(env)
+            from src.modules.ai_prompt_context import SLOT_VARIABLE
+            env[SLOT_VARIABLE] = self.ai_slot
             for key, value in self.extra_environment.items():
                 if value is None:
                     env.pop(key, None)      # The session must not inherit this one.
@@ -230,7 +234,8 @@ class PtySession(TerminalInteractionBridge):
             try:
                 if self._prompt_observer is None:
                     self._prompt_observer = PromptObserver(self.cwd, active=self.assistant_active,
-                                                           source=self.prompt_source, agent=self.prompt_agent)
+                                                           source=self.prompt_source, agent=self.prompt_agent,
+                                                           slot=self.ai_slot)
                 self._prompt_observer.feed(data, self.process.pid)
             except Exception:
                 pass
@@ -318,6 +323,8 @@ class PtySession(TerminalInteractionBridge):
                     chunks.append(text)
             else:
                 full = True
+            if chunks and self._prompt_observer is not None:
+                self._prompt_observer.saw_output()
         except (BlockingIOError, InterruptedError):
             # Nonblocking descriptors can become empty after notification.
             pass

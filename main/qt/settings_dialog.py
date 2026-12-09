@@ -1198,6 +1198,8 @@ class SettingsDialog(GlassDialog):
             signals.autosave_settings_changed.emit(as_enabled, as_delay)
         if hasattr(signals, "editor_auto_pairs_changed"):
             signals.editor_auto_pairs_changed.emit(self.cb_auto_pairs.isChecked())
+        if hasattr(signals, "ai_auto_mode_changed"):
+            signals.ai_auto_mode_changed.emit(self.cb_ai_auto_mode.isChecked())
 
         # Apply continuous resizing live to splitters.
         if hasattr(signals, "graphics_accel_changed"):

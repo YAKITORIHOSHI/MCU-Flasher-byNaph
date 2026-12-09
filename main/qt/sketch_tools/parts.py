@@ -54,6 +54,16 @@ def ground_sockets(board):
     return tuple(sockets) or (GroundSocket("GND", "GND (logical)", "right"),)
 
 
+def default_ground_socket(sockets):
+    """The parts sit right of the board: the lowest socket on its right side, else the bottom header's
+    one nearest them, else the first. A ground from there crosses none of their signal rows."""
+    for side in ("right", "bottom"):
+        facing = [socket for socket in sockets if socket.side == side]
+        if facing:
+            return facing[-1]
+    return sockets[0]
+
+
 def _stable_id(prefix, value):
     return prefix + blake2s(value.encode("utf-8"), digest_size=8).hexdigest()
 
@@ -172,7 +182,8 @@ def sketch_diagram(references, board, ground_by_device=None):
         if return_pin:
             part["pins"].append(return_pin)
             socket = ground_by_device.get(part_id)
-            sinks_by_socket[socket if socket in socket_names else sockets[0].pin].append(f"{part_id}:{return_pin}")
+            sinks_by_socket[socket if socket in socket_names else default_ground_socket(sockets).pin].append(
+                f"{part_id}:{return_pin}")
         for terminal in terminals:
             matches = signals[terminal]
             port, resistance = next(iter(matches))

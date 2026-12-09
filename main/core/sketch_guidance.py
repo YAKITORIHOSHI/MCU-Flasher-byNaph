@@ -4,6 +4,7 @@ from __future__ import annotations
 from main.core.constants import (
     AI_PROJECT_STORAGE_DIR, ARDUINO_IDE_BAUD_RATES, MICROPYTHON_REPL_BAUD, PROJECT_BUILD_CACHE_DIR,
 )
+from src.modules.ai_prompt_context import SLOT_VARIABLE
 from src.modules.micropython_tools import BOARDS
 
 
@@ -24,6 +25,14 @@ _PROTECTED = f"""Keep edits at the sketch root. Use project-relative paths. Leav
 Keep `{PROJECT_BUILD_CACHE_DIR}/`, `.pio/`, `.venv/`, `.venv-previous-*/`, `.vscode/`, `.clangd/`, `.opencode/`,
 `.claude/` and `.agents/` under application or tool ownership. Use only the documented read-only state,
 notifications and recovery files when the task needs them."""
+
+_ONE_AI = f"""Only one AI changes a sketch at a time. Before you change a file, read the JSON files in
+`{PROJECT_BUILD_CACHE_DIR}/ai_working/` (read-only; none there means no other AI). A file whose `slot` is not your
+`{SLOT_VARIABLE}` environment variable and whose `busy_until` (Unix seconds) is later than the current time is
+another AI at work on this sketch: its `agent` in MCU Flasher's `where` pane. Then change nothing: tell the user
+which AI is working and ask them to repeat the task when it has finished. You may use other AIs as subagents, such
+as `codex exec` started by Claude: they inherit your `{SLOT_VARIABLE}` and count as you. Tell a subagent in its
+prompt that it works for you, and pass it the variable if its tool does not pass your environment on."""
 
 _ARDUINO_FILES = """- The main sketch is `<folder name>.ino` with one top-level `setup()` and one `loop()`. In a temporary
   Ghost Sketch, keep the existing `.ino` entry point. MCU Flasher aligns its name with the folder on Save.
@@ -87,6 +96,10 @@ The user runs Compile, Upload and Reset in MCU Flasher. Keep assistant work on s
 
 {_PROTECTED}
 
+## One AI at a time
+
+{_ONE_AI}
+
 Use `sketch-workflow` for editing and troubleshooting, `mcu-sketch-target` for board and pin decisions,
 `serial-monitor-output` for diagnostic output, monitor input and log names, `wifi-ota` for Wi-Fi uploads and for
 reading or commanding a board without its USB cable, `html-preview` for web pages the board serves, and
@@ -112,6 +125,10 @@ def sketch_skills(*, micropython: bool | None = False) -> dict[str, str]:
 
 Open the current project's `AGENTS.md` and work from its sketch root. Preserve unrelated source and existing
 user instructions. MCU Flasher handles Compile, Upload and Reset when the user invokes those actions.
+
+## One AI at a time
+
+{_ONE_AI}
 
 ## Source files and verification
 
@@ -187,9 +204,11 @@ family, ESP8266, Arduino UNO R4 WiFi, Raspberry Pi Pico W) and check it with `mc
   `WIFI_PASSWORD`, and keep them out of the page.
 - Print the page address once Wi-Fi is up (see the example above; in access-point mode it is usually
   `http://192.168.4.1`). Clicking a private-network address in **Serial Monitor** opens it in **HTML Preview** ›
-  **View**. The user can also type the IP address there; selecting a Wi-Fi (OTA) board's port fills it in.
-- **View** keeps the board's page connected while the user switches workbench tabs; **Preview** draws the
-  sketch's page again each time it is shown.
+  **View**. The user can also type the IP address there. Selecting a Wi-Fi (OTA) board's port opens its page in
+  **View** at once, even when the open sketch (a Ghost Sketch, for example) has no HTML; **Preview** then stays
+  grayed out.
+- **View** keeps the board's page loaded, and running its own refreshes, while the user switches to **Preview**
+  or to another workbench tab; only a new address replaces it.
 - Check the page in **Preview** after each edit. The user then runs **Compile** and **Upload**. For a board away
   from the computer, `wifi-ota` covers uploading to it and reading its logs over Wi-Fi."""
 
@@ -272,18 +291,25 @@ The tag is `<start-%TYPE%MODE%OPTION#value%-end>`, with any number of options:
 
 ## Separate logs with log names
 
-Start a printed line with `<LOGS#Name>` to file it under a log: 1-24 letters, digits, `_` or `-`, such as
-`<LOGS#Setup>` for start-up and status messages and `<LOGS#Sensors>` for readings.
+Put each message between two copies of its log's tag, `<LOGS#Name>message<LOGS#Name>`, to file it under that
+log: 1-24 letters, digits, `_` or `-`, such as `<LOGS#Setup>` for start-up and status messages and
+`<LOGS#Sensors>` for readings. The tags never show.
 
 - On a Wi-Fi board's port (ESP32 and ESP8266 Arduino sketches, see `wifi-ota`) the monitor's **Logs** list takes
   the place of the baud rate. It names each log written in the sketch's root sources and any the board prints,
-  and shows **All logs**, each line marked `[Name]`, or one log without the marks. Over USB every line shows as
-  `[Name] text`.
+  and shows **All logs**, each message marked `[Name]`, or one log without the marks. Over USB every message
+  shows as `[Name] message`.
+- A message ends at its closing tag and takes its own line; the line break printed right after the closing tag
+  belongs to it. Without a closing tag a message ends with its line, so wrap each line of a longer report. Text
+  outside the tags shows only in **All logs**.
+- A global log puts its name between `!` marks, `<LOGS#!Status!>Battery low<LOGS#!Status!>`: every log's view
+  shows its messages, marked `[Status]`, so warnings and state changes stay in sight whichever log the user
+  watches. Keep global logs few and their messages short, or every view fills with them.
 - A serial port has one baud rate. Never split output across two rates, such as 9600 for setup and 115200 for
   sensors: the monitor reads one rate and the other arrives as garbage. Use log names instead.
   `<LOGS@9600#Setup>` reads as `<LOGS#Setup>`; its number has no effect.
 - Write each tag literally in the source, in the string or in a macro, so the **Logs** list finds it before the
-  board prints it. Put it at the very start of the line, and end that line before printing another log's line."""
+  board prints it."""
 
     wifi = f"""# Wi-Fi boards: upload, monitor and command them without a cable
 
@@ -390,8 +416,10 @@ _ARDUINO_SERIAL = f"""- Use `Serial.begin(rate)` and `Serial.print()` or `Serial
   upload, MCU Flasher follows the sketch's detected baud. Keep the rate explicit. The monitor supports
   {', '.join(map(str, ARDUINO_IDE_BAUD_RATES))}.
 - On AVR, use `F("message")` for fixed diagnostic text when SRAM is limited.
-- Log names (see the last section): `#define LOG_SENSORS "<LOGS#Sensors> "`, then
-  `Serial.print(LOG_SENSORS); Serial.println(celsius, 1);`, or `Serial.println("<LOGS#Setup> Wi-Fi connected");`.
+- Log names (see the last section): `Serial.println("<LOGS#Setup>Wi-Fi connected<LOGS#Setup>");`, or with
+  `#define LOG_SENSORS "<LOGS#Sensors>"`, `Serial.print(LOG_SENSORS); Serial.print(celsius, 1);
+  Serial.println(LOG_SENSORS);`. A global log, which every log shows:
+  `Serial.println("<LOGS#!Status!>Battery low<LOGS#!Status!>");`.
 - On a Wi-Fi (OTA) board's IP address (`hardware.transport` is `wifi_ota`) the monitor connects to TCP port
   5000 on the board, with no baud rate. The sketch must serve that port: see `wifi-ota`.
 
@@ -407,7 +435,8 @@ _MICROPYTHON_SERIAL = rf"""- Use `print()` for the board console. MCU Flasher op
   peripheral can have its own rate and pins.
 - A traceback in **Serial Monitor** reports program execution on the board. Check the referenced source file
   and on-device module availability if a sketch compiled but fails to run.
-- Log names (see the last section): `print("<LOGS#Sensors> T=%.1f C" % celsius)`.
+- Log names (see the last section): `print("<LOGS#Sensors>T=%.1f C<LOGS#Sensors>" % celsius)`, and a global
+  log, which every log shows: `print("<LOGS#!Status!>Battery low<LOGS#!Status!>")`.
 
 ```python
 print("\x1b[32mReady\x1b[0m")
@@ -447,7 +476,7 @@ _ARDUINO_WIFI = r"""**What the board needs, uploaded once over USB**
   show the same output. Keep the last few dozen lines in RAM and replay them to a new connection, so start-up
   messages show without a reset.
 - Read commands from `Serial` and from the client up to `'\n'`, ignore `'\r'`, bound the length, trim, and
-  compare without case. Answer every command with one line that starts with `OK` or `ERR`. Offer `HELP`, and a
+  compare without case. Answer every command with one message that starts with `OK` or `ERR`. Offer `HELP`, and a
   `STATUS` that reports uptime, IP address, signal strength, free heap and the sketch's own readings.
 - Port 5000 and the board's web page have no password: anyone on that network can send commands. Say so, and
   keep commands that move hardware or change settings behind a check the user chooses.
@@ -458,8 +487,9 @@ _ARDUINO_WIFI = r"""**What the board needs, uploaded once over USB**
 #include <WiFi.h>         // ESP8266: <ESP8266WiFi.h>
 #include <ArduinoOTA.h>
 
-#define LOG_SETUP "<LOGS#Setup> "
-#define LOG_SENSORS "<LOGS#Sensors> "
+#define LOG_SETUP "<LOGS#Setup>"         // a message goes between two copies of its log's tag
+#define LOG_SENSORS "<LOGS#Sensors>"
+#define LOG_STATUS "<LOGS#!Status!>"     // a global log: every log's view shows its messages
 const char *WIFI_SSID = "your-network";      // the user fills in both
 const char *WIFI_PASSWORD = "your-password";
 const uint8_t KEPT = 32;                     // recent lines replayed to a new monitor
@@ -508,13 +538,13 @@ void runCommand(String command) {
   command.trim();
   command.toUpperCase();
   if (command == "STATUS") {
-    logOut.printf(LOG_SETUP "OK up %lu s, IP %s, signal %d dBm, free heap %u bytes\n",
+    logOut.printf(LOG_SETUP "OK up %lu s, IP %s, signal %d dBm, free heap %u bytes" LOG_SETUP "\n",
                   (unsigned long)(millis() / 1000), WiFi.localIP().toString().c_str(), (int)WiFi.RSSI(),
                   (unsigned)ESP.getFreeHeap());
   } else if (command == "HELP") {
-    logOut.println(LOG_SETUP "OK commands: STATUS, HELP");
+    logOut.println(LOG_SETUP "OK commands: STATUS, HELP" LOG_SETUP);
   } else if (command.length()) {
-    logOut.printf(LOG_SETUP "ERR unknown command %s\n", command.c_str());
+    logOut.printf(LOG_SETUP "ERR unknown command %s" LOG_SETUP "\n", command.c_str());
   }
 }
 
@@ -535,17 +565,21 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);      // rejoins by itself after a drop
   ArduinoOTA.setHostname("garden-sensor");   // ArduinoOTA.setPassword(...) makes uploads ask for one
-  logOut.println(LOG_SETUP "Joining Wi-Fi");
+  logOut.println(LOG_SETUP "Joining Wi-Fi" LOG_SETUP);
 }
 
 void loop() {
-  static bool online = false;
-  if (!online && WiFi.status() == WL_CONNECTED) {  // start the network services once Wi-Fi is up
+  static bool online = false, linked = false;
+  if (linked != (WiFi.status() == WL_CONNECTED)) {  // Wi-Fi changes stay in sight in every log
+    linked = !linked;
+    logOut.print(linked ? LOG_STATUS "Wi-Fi up at " : LOG_STATUS "Wi-Fi lost, rejoining");
+    if (linked) logOut.print(WiFi.localIP());
+    logOut.println(LOG_STATUS);
+  }
+  if (!online && linked) {                         // start the network services once Wi-Fi is up
     online = true;
     ArduinoOTA.begin();
     monitorServer.begin();
-    logOut.print(LOG_SETUP "Wi-Fi up at ");
-    logOut.println(WiFi.localIP());
   }
   if (online) {
     ArduinoOTA.handle();                           // often, so a Wi-Fi upload is answered
@@ -556,7 +590,7 @@ void loop() {
   static uint32_t lastReading = 0;
   if (millis() - lastReading >= 2000) {            // a timer, never a long delay()
     lastReading = millis();
-    logOut.printf(LOG_SENSORS "signal %d dBm\n", (int)WiFi.RSSI());  // the sketch's sensor readings here
+    logOut.printf(LOG_SENSORS "signal %d dBm" LOG_SENSORS "\n", (int)WiFi.RSSI());  // the sketch's readings here
   }
 }
 ```
@@ -564,15 +598,17 @@ void loop() {
 **Separate logs instead of baud rates**
 
 A Wi-Fi monitor has no baud rate, and a serial port has only one. To keep setup and status apart from sensor
-readings, start each line with a log name, as `LOG_SETUP` and `LOG_SENSORS` do above. On the board's Wi-Fi port
-the monitor's **Logs** list replaces the baud rate and shows **All logs** or one log at a time, named from the
-tags written in the sketch. Over USB each line shows its name, as `[Sensors] signal -61 dBm`. The rules are in
-`serial-monitor-output`."""
+readings, put each message between two copies of its log's tag, as `LOG_SETUP` and `LOG_SENSORS` do above. On the
+board's Wi-Fi port the monitor's **Logs** list replaces the baud rate and shows **All logs** or one log at a
+time, named from the tags written in the sketch. `LOG_STATUS` is a global log, `<LOGS#!Status!>`: whichever log
+the user watches, its Wi-Fi changes show there too. Over USB each message shows its name, as
+`[Sensors] signal -61 dBm`. The rules are in `serial-monitor-output`."""
 
 _MICROPYTHON_WIFI = """Wi-Fi upload and the Wi-Fi Serial Monitor serve ESP32 and ESP8266 **Arduino** sketches: MCU Flasher finds those
 boards through ArduinoOTA. A MicroPython sketch uploads and prints over the USB serial REPL.
 
 - To read a MicroPython board on its own power supply, have the sketch join Wi-Fi (`network.WLAN`) and serve its
   status as a small web page, which the user opens in **HTML Preview** › **View** (see `html-preview`).
-- Name its printed logs with `<LOGS#Name>` line starts (see `serial-monitor-output`); over USB each line shows as
-  `[Name] text`."""
+- Name its printed logs by wrapping each message, `print("<LOGS#Name>message<LOGS#Name>")`, or
+  `<LOGS#!Name!>` for a global log every log shows (see `serial-monitor-output`); over USB each message shows as
+  `[Name] message`."""

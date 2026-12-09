@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -142,11 +142,12 @@ class SourceChecks(OwnedSketch):
         ):
             self.assertEqual(board_choice("ESP32 Dev Module", info).target, generic.target)
 
+        # The default ground is the lowest on the header facing the parts; any other socket can be chosen.
         for model, count, row, left_ground, right_ground in (
             (replace(generic, pin_count=38), 38, 6, 14, 7),
-            (replace(board_choice("ESP32S3 Dev Module", S3_FQBN), pin_count=44), 44, 18, 22, 21),
+            (replace(board_choice("ESP32S3 Dev Module", S3_FQBN), pin_count=44), 44, 18, 22, 22),
             (board_choice("ESP32-C6", {"platform": "espressif32", "board": "esp32-c6-devkitc-1"}),
-             32, 7, 15, 12),
+             32, 7, 15, 15),
         ):
             with self.subTest(model=model.label):
                 self.assertIsNotNone(model.pinout)
@@ -157,9 +158,9 @@ class SourceChecks(OwnedSketch):
                 right = [pin for pin in board["pins"] if board["pinSides"][pin] == "right"]
                 self.assertEqual(diagram["connections"], [[f"mcu:{right[row - 1]}", f"{led['id']}:A"]])
                 self.assertEqual(board["pinNumbers"][right[row - 1]], 21)
-                self.assertEqual(diagram["grounds"][0]["source"], f"mcu:gnd-left-{left_ground}")
-                rerouted = sketch_diagram(analysis.references, model, {led["id"]: f"gnd-right-{right_ground}"})
-                self.assertEqual(rerouted["grounds"][0]["source"], f"mcu:gnd-right-{right_ground}")
+                self.assertEqual(diagram["grounds"][0]["source"], f"mcu:gnd-right-{right_ground}")
+                rerouted = sketch_diagram(analysis.references, model, {led["id"]: f"gnd-left-{left_ground}"})
+                self.assertEqual(rerouted["grounds"][0]["source"], f"mcu:gnd-left-{left_ground}")
         for model, count in ((generic, 32), (board_choice("ESP32-S3", S3), 36)):
             model = replace(model, pin_count=count)
             self.assertIsNone(model.pinout)
@@ -385,6 +386,9 @@ class WorkspaceChecks(OwnedSketch):
         self.assertTrue(dialog.rect().contains(buttons.geometry()))
 
     def test_actual_sidebar_serial_routes_and_gpio_gate(self):
+        from main.qt.sketch_tools.browser import BrowserSurface
+        load = patch.object(BrowserSurface, "load").start()  # no fixture contacts a LAN address
+        self.addCleanup(patch.stopall)
         self.assertEqual(self.window._controls_bar.btn_ai.text(), "Workbench")
         self.assertFalse(self.panel.isVisible())
         serial = self.window._serial_panel._output
@@ -414,7 +418,8 @@ class WorkspaceChecks(OwnedSketch):
         until(lambda: self.panel.isTabEnabled(2), "GPIO tab never enabled")
         viewer = self.panel.viewer
         self.assertTrue(viewer.view_button.isChecked())
-        self.assertIsNone(viewer.live, "Picking a serial address must wait for the user to open it")
+        self.assertIsNotNone(viewer.live, "Picking a serial address opens its page")
+        load.assert_called_once_with(QUrl("http://192.168.4.1/control"))
         self._check_narrow_controls(viewer, viewer.preview_button, viewer.view_button, viewer.address,
                                     viewer.open_button)
         viewer.preview_button.click()
@@ -644,8 +649,9 @@ class WorkspaceChecks(OwnedSketch):
         picker = dialog.pickers[led["id"]]
         picker.setCurrentIndex(picker.findData("GND.2"))
         dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
-        self.assertEqual(viewport.scene.grounds, {"mcu:GND.1", "mcu:GND.2"})
-        self.assertEqual(wiring._drawing_data["grounds"][1]["sinks"], [f"{led['id']}:K"])
+        self.assertEqual(viewport.scene.grounds, {"mcu:GND.2", "mcu:GND.3"}, "Others keep the GND nearest the parts")
+        chosen = next(ground for ground in wiring._drawing_data["grounds"] if ground["source"] == "mcu:GND.2")
+        self.assertEqual(chosen["sinks"], [f"{led['id']}:K"])
         self.assertFalse(viewport.scene.bridges.isEmpty())
         terminal = f"{led['id']}:A"
         wire = next(wire for wire in viewport.scene.segments if wire.target == terminal)
@@ -888,17 +894,36 @@ class WorkspaceChecks(OwnedSketch):
                     notice.close()
                     self.assertEqual(source.read_text(encoding="utf-8"), original)
 
-    def test_wifi_port_fills_view_and_self_signed_https_asks_first(self):
+    def test_wifi_port_opens_view_and_self_signed_https_asks_first(self):
         from main.qt.signals import signals
         from main.qt.sketch_tools.browser import BrowserSurface
-        address = self.panel.viewer.address
+        load = patch.object(BrowserSurface, "load").start()  # no fixture contacts a LAN address
+        self.addCleanup(patch.stopall)
+        self.main_source.write_text(PINS, encoding="utf-8")
+        viewer, address = self.panel.viewer, self.panel.viewer.address
+        self.window._controls_bar.btn_ai.click()
+        until(lambda: self.panel.isVisible() and self.panel._applied == self.panel._revision,
+              "The source scan did not settle")
+        self.assertFalse(self.panel.isTabEnabled(1), "Without sketch HTML or a Wi-Fi port, HTML Preview waits")
         for port, expected in (("192.168.1.50", "http://192.168.1.50/"), ("192.168.1.51", "http://192.168.1.51/"),
-                               ("/dev/ttyUSB0", "http://192.168.1.51/")):
+                               ("192.168.1.51", "http://192.168.1.51/"), ("/dev/ttyUSB0", "http://192.168.1.51/")):
             signals.port_selected.emit({"port": port})
             self.assertEqual(address.text(), expected, "View follows the selected Wi-Fi (OTA) board")
-        address.setText("http://192.168.1.60/status")
+        self.assertEqual(load.call_args_list, [call(QUrl("http://192.168.1.50/")), call(QUrl("http://192.168.1.51/"))],
+                         "Each board's page loads once, in the background")
+        self.assertFalse(self.panel.isTabEnabled(1), "A USB port closes HTML Preview again")
+        signals.port_selected.emit({"port": "192.168.1.51"})
+        self.assertTrue(self.panel.isTabEnabled(1), "A Wi-Fi port opens View without sketch HTML")
+        self.assertEqual(load.call_count, 2, "The open page stays")
+        self.panel.setCurrentIndex(1)
+        until(viewer.view_button.isChecked, "View did not replace Preview")
+        self.assertFalse(viewer.preview_button.isEnabled(), "Preview is grayed out without sketch HTML")
+        self.assertIs(viewer.content.currentWidget(), viewer.live)
+        address.clear()
+        QTest.keyClicks(address, "http://192.168.1.60/status")
         signals.port_selected.emit({"port": "192.168.1.52"})
         self.assertEqual(address.text(), "http://192.168.1.60/status", "A typed address is never replaced")
+        self.assertEqual(load.call_count, 2)
 
         surface = BrowserSurface(self.window, origin=parse_address("https://192.168.4.1/").origin)
         self.addCleanup(surface.deleteLater)
@@ -930,8 +955,10 @@ class WorkspaceChecks(OwnedSketch):
             self.assertEqual(shown, [], "Other hosts and fatal errors are refused without asking")
 
     def test_device_link_opens_view_without_sketch_html(self):
+        from main.qt.sketch_tools.browser import BrowserSurface
         self.main_source.write_text(PINS, encoding="utf-8")
-        with patch.object(QDesktopServices, "openUrl", return_value=True) as opened:
+        with patch.object(QDesktopServices, "openUrl", return_value=True) as opened, \
+                patch.object(BrowserSurface, "load") as load:
             self.window._route_serial_link("http://192.168.4.1/")
             opened.assert_not_called()
         viewer = self.panel.viewer
@@ -941,7 +968,9 @@ class WorkspaceChecks(OwnedSketch):
         self.assertTrue(viewer.address.isVisible())
         self.assertEqual(viewer.address.text(), "http://192.168.4.1/")
         self.assertIsNone(viewer.preview)
-        self.assertIsNone(viewer.live)
+        load.assert_called_once_with(QUrl("http://192.168.4.1/"))
+        self.assertIs(viewer.content.currentWidget(), viewer.live, "A clicked address loads without pressing Enter")
+        self.assertEqual(viewer.status.text(), "Connecting to the device…")
         self.assistant.ensure_started.assert_not_called()
         until(lambda: self.panel._applied == self.panel._revision, "The source scan did not settle")
         self.assertFalse(self.panel.isTabEnabled(1))
@@ -971,7 +1000,9 @@ class WorkspaceChecks(OwnedSketch):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
-                self.wfile.write(b"<button id='toggle' onclick=\"fetch('/gpio',{method:'POST'}).then(()=>this.textContent='LOW')\">HIGH</button>")
+                if self.path == "/":
+                    self.wfile.write(b"<button id='toggle' onclick=\"fetch('/gpio',{method:'POST'}).then(()=>this.textContent='LOW')\">HIGH</button>"
+                                     b"<script>setInterval(()=>fetch('/poll',{cache:'no-store'}),150)</script>")
 
             def do_POST(self):
                 hits.append(self.path)
@@ -1026,6 +1057,16 @@ class WorkspaceChecks(OwnedSketch):
         javascript(live, "document.querySelector('#toggle').click()")
         until(lambda: "/gpio" in hits, "Live did not perform the user's GPIO action")
         until(lambda: javascript(live, "document.querySelector('#toggle').textContent === 'LOW'"), "Live state did not update")
+        polls = hits.count("/poll")
+        viewer.preview_button.click()
+        self.assertIs(viewer.content.currentWidget(), preview, "Preview kept its page while View showed")
+        until(lambda: hits.count("/poll") > polls + 2, "The device page stopped refreshing behind Preview")
+        viewer.view_button.click()
+        self.assertIs(viewer.content.currentWidget(), live, "Preview and back lost the device page")
+        self.assertEqual(viewer.status.text(), "Device controls enabled")
+        self.assertTrue(javascript(live, "document.querySelector('#toggle').textContent === 'LOW'"),
+                        "Preview and back reloaded the device page")
+        self.assertEqual(hits.count("/"), 1)
         self.assertFalse(live.gate.permits(QUrl(f"http://localhost:{server.server_port}/"), navigation=True, main=True))
         self.window._editor_panel.bridge.snapshot_buffer(str(self.main_source), PINS)
         until(lambda: self.panel._applied == self.panel._revision, "The new source snapshot did not settle")

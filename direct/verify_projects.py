@@ -27,6 +27,7 @@ from main.core.config_store import ConfigSnapshot
 from main.core.cloud_sketch_service import CloudSketchService as _REAL_CLOUD_SERVICE
 from main.qt.main_window import MCUMainWindow
 from main.qt.project_dialog import ProjectDialog, QFileDialog, _RECENT_LANGUAGE_ROLE
+from main.qt.sketch_row_delegate import SKETCH_CLOUD_ROLE
 from main.qt.toolbar import PrimaryToolbar
 from main.qt.theme import build_stylesheet, register_fonts
 from main.qt.garbage_collection import install_gui_garbage_collector
@@ -1001,6 +1002,10 @@ class ProjectChecks(unittest.TestCase):
         project = self.folder / "recent-project"
         project.mkdir()
         (project / "recent-project.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+        # A Cloud sketch's working copy: the same name elsewhere is told apart by its cloud mark.
+        (project / ".mcu_cloud_link.json").write_text(json.dumps(
+            {"schema": 1, "uid": "owner", "sketch_id": "sketch1", "revision": 1, "files": ["recent-project.ino"]}),
+            encoding="utf-8")
         python = self.folder / "MicroPython project"
         python.mkdir()
         (python / "main.py").write_text("from machine import Pin\n", encoding="utf-8")
@@ -1018,6 +1023,10 @@ class ProjectChecks(unittest.TestCase):
                 time.sleep(0.01)
             self.assertEqual([recent.item(row).data(_RECENT_LANGUAGE_ROLE) for row in range(2)],
                              [["Arduino C++"], ["MicroPython"]])
+            self.assertEqual([recent.item(row).data(SKETCH_CLOUD_ROLE) for row in range(2)], [True, None])
+            self.assertIn("(Cloud sketch, Arduino C++)", recent.item(0).data(Qt.ItemDataRole.AccessibleTextRole))
+            dialog.show()
+            self.assertFalse(recent.viewport().grab().isNull())  # paints the cloud mark beside the name
             self.assertEqual(recent.item(1).data(Qt.ItemDataRole.UserRole), str(python))
             self.assertTrue(dialog._btn_open_recent.isEnabled())
             dialog._prepare_current_window_switch = lambda target, done, on_wait=None: done(True, "", False)

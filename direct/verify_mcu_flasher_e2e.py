@@ -134,6 +134,21 @@ class BaseE2ETestCase(unittest.TestCase):
         self.addCleanup(dispose)
         return view
 
+    def create_bridge(self):
+        """A backend whose file watcher is closed and destroyed on this thread when the test ends.
+
+        Left to garbage collection, its QFileSystemWatcher can be destroyed from a worker thread, such
+        as the project state writer, which Qt reports and then crashes on (see verify_ai_revert.py).
+        """
+        from main.web_bridge import MCUWebBackendAPI
+        bridge = MCUWebBackendAPI()
+        def dispose(watcher=bridge.ai_watcher):
+            watcher.shutdown()
+            watcher.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.addCleanup(dispose)
+        return bridge
+
     def create_panel(self) -> SerialPanel:
         """Create an isolated SerialPanel with clean defaults."""
         panel = SerialPanel(None)
@@ -381,8 +396,7 @@ class TestTier1_R4_HardwareState_AgentSkills(BaseE2ETestCase):
 
     def test_r4_project_state_contains_port_name_and_port_number(self):
         """project_state.json contains explicit port_name and integer port_number under hardware."""
-        from main.web_bridge import MCUWebBackendAPI
-        bridge = MCUWebBackendAPI()
+        bridge = self.create_bridge()
         bridge.sketch_dir_path = self.temp_path
         bridge.current_port = "/dev/ttyUSB0 (ESP32)"
         bridge.current_board = "ESP32 Dev Module"
@@ -400,8 +414,7 @@ class TestTier1_R4_HardwareState_AgentSkills(BaseE2ETestCase):
 
     def test_r4_board_selection_syncs_to_project_state(self):
         """Selecting a board updates board_selected and board_name in project_state.json."""
-        from main.web_bridge import MCUWebBackendAPI
-        bridge = MCUWebBackendAPI()
+        bridge = self.create_bridge()
         bridge.sketch_dir_path = self.temp_path
         bridge.select_board("Arduino Uno")
         bridge._sync_project_hardware_state(self.temp_path)
@@ -417,8 +430,7 @@ class TestTier1_R4_HardwareState_AgentSkills(BaseE2ETestCase):
 
     def test_r4_port_selection_syncs_to_project_state(self):
         """Selecting a COM port updates mcu_connected and port in project_state.json."""
-        from main.web_bridge import MCUWebBackendAPI
-        bridge = MCUWebBackendAPI()
+        bridge = self.create_bridge()
         bridge.sketch_dir_path = self.temp_path
         bridge.current_port = "COM4"
         bridge._sync_project_hardware_state(self.temp_path)
@@ -711,8 +723,7 @@ class TestTier2_R4_HardwareState_Boundaries(BaseE2ETestCase):
 
     def test_r4_boundary_port_disconnect_clears_hardware_state(self):
         """Disconnecting port resets mcu_connected to False and clears port fields."""
-        from main.web_bridge import MCUWebBackendAPI
-        bridge = MCUWebBackendAPI()
+        bridge = self.create_bridge()
         bridge.sketch_dir_path = self.temp_path
         bridge.current_port = ""
         bridge._sync_project_hardware_state(self.temp_path)
@@ -728,10 +739,9 @@ class TestTier2_R4_HardwareState_Boundaries(BaseE2ETestCase):
 
     def test_r4_boundary_port_number_extraction_com_ports(self):
         """COM port numbers are parsed correctly (COM3 -> 3, COM12 -> 12)."""
-        from main.web_bridge import MCUWebBackendAPI
 
         for port_str, expected_num in [("COM3", 3), ("COM12", 12), ("COM1", None)]: # COM1 is motherboard filter
-            bridge = MCUWebBackendAPI()
+            bridge = self.create_bridge()
             bridge.sketch_dir_path = self.temp_path
             bridge.current_port = port_str
             bridge._sync_project_hardware_state(self.temp_path)
@@ -743,10 +753,9 @@ class TestTier2_R4_HardwareState_Boundaries(BaseE2ETestCase):
 
     def test_r4_boundary_port_number_extraction_linux_tty(self):
         """Linux device paths extract correct numbers (/dev/ttyUSB2 -> 2, /dev/ttyACM0 -> 0)."""
-        from main.web_bridge import MCUWebBackendAPI
 
         for port_str, expected_num in [("/dev/ttyUSB2", 2), ("/dev/ttyACM0", 0)]:
-            bridge = MCUWebBackendAPI()
+            bridge = self.create_bridge()
             bridge.sketch_dir_path = self.temp_path
             bridge.current_port = port_str
             bridge._sync_project_hardware_state(self.temp_path)
@@ -758,8 +767,7 @@ class TestTier2_R4_HardwareState_Boundaries(BaseE2ETestCase):
 
     def test_r4_boundary_port_number_extraction_macos_cu(self):
         """macOS cu.usbserial paths extract correct numeric ID."""
-        from main.web_bridge import MCUWebBackendAPI
-        bridge = MCUWebBackendAPI()
+        bridge = self.create_bridge()
         bridge.sketch_dir_path = self.temp_path
         bridge.current_port = "/dev/cu.usbserial-1420"
         bridge._sync_project_hardware_state(self.temp_path)
@@ -771,8 +779,7 @@ class TestTier2_R4_HardwareState_Boundaries(BaseE2ETestCase):
 
     def test_r4_boundary_port_with_no_digits(self):
         """Port device with no digits returns None for port_number."""
-        from main.web_bridge import MCUWebBackendAPI
-        bridge = MCUWebBackendAPI()
+        bridge = self.create_bridge()
         bridge.sketch_dir_path = self.temp_path
         bridge.current_port = "/dev/nullserial"
         bridge._sync_project_hardware_state(self.temp_path)
@@ -864,8 +871,7 @@ class TestTier3_CrossFeatureCombinations(BaseE2ETestCase):
         sketch_file = self.temp_path / "MySketch.ino"
         sketch_file.write_text("void setup() {} void loop() {}", "utf-8")
 
-        from main.web_bridge import MCUWebBackendAPI
-        bridge = MCUWebBackendAPI()
+        bridge = self.create_bridge()
         bridge.sketch_dir_path = self.temp_path
 
         # Connect Port 1
@@ -1040,8 +1046,7 @@ class TestTier4_RealWorldScenarios(BaseE2ETestCase):
 
     def test_scenario_4_live_hardware_state_port_connect_disconnect(self):
         """Scenario 4: Board and port selection switch during live sketch coding."""
-        from main.web_bridge import MCUWebBackendAPI
-        bridge = MCUWebBackendAPI()
+        bridge = self.create_bridge()
         bridge.sketch_dir_path = self.temp_path
 
         # 1. User selects board

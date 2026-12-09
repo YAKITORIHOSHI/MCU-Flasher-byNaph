@@ -519,7 +519,8 @@ class PrimaryToolbar(QToolBar):
         rc_layout.setContentsMargins(0, 0, _BAR_SHEET_PADDING, 0)
         rc_layout.setSpacing(4)
 
-        # Shown until this copy lives where the system keeps applications (Program Files, …).
+        # Windows only, until this copy lives in Program Files: Ubuntu's setup installs the copy All Apps runs.
+        import sys
         from src.modules.platform_runtime import in_recommended_folder
         self.lbl_folder_info = QLabel()
         self.lbl_folder_info.setPixmap(icon("info").pixmap(16, 16))
@@ -527,7 +528,7 @@ class PrimaryToolbar(QToolBar):
         self.lbl_folder_info.setToolTip("Where to keep this MCU Flasher folder")
         self.lbl_folder_info.setCursor(Qt.CursorShape.PointingHandCursor)
         self.lbl_folder_info.mousePressEvent = lambda e: self._show_folder_advice()
-        self._folder_advice = not in_recommended_folder()
+        self._folder_advice = sys.platform == "win32" and not in_recommended_folder()
         self.lbl_folder_info.setVisible(self._folder_advice)
         rc_layout.addWidget(self.lbl_folder_info)
 
@@ -1208,19 +1209,13 @@ class PrimaryToolbar(QToolBar):
             self.update_sketch_label(self._current_sketch_path)
 
     def _show_folder_advice(self) -> None:
-        import sys
         from src.modules.platform_runtime import APP_ROOT, recommended_folders
-        folder = recommended_folders()[0]
-        advice = {"win32": f"keep this MCU Flasher folder inside Program Files ({folder})",
-                  "darwin": f"keep this MCU Flasher folder inside Applications ({folder})"}.get(
-            sys.platform, f"start MCU Flasher from All Apps, which runs the copy its setup installed in {folder}")
-        permission = ("\n\nIn Program Files, MCU Flasher asks once for permission to write to its own folder."
-                      if sys.platform == "win32" else "")
         QMessageBox.information(
             self.window(), "Where to keep MCU Flasher",
-            f"It is recommended to {advice}.\n\n"
+            f"It is recommended to keep this MCU Flasher folder inside Program Files ({recommended_folders()[0]}).\n\n"
             f"Everything MCU Flasher downloads and saves stays inside its folder:\n{APP_ROOT}\n"
-            f"so moving or deleting the folder takes all of it along.{permission}")
+            "so moving or deleting the folder takes all of it along.\n\n"
+            "In Program Files, MCU Flasher asks once for permission to write to its own folder.")
 
     def apply_theme(self, theme_name: str) -> None:
         for button in self.findChildren(QPushButton):
@@ -2562,6 +2557,12 @@ class ControlsBar(QWidget):
         self.port_combo.blockSignals(previous)
         self.port_combo.refresh_current_text()
         self._update_action_button_states_on_controls()
+        self._controls_reflow_timer.start(0)  # A Wi-Fi port hides Upload speed.
+
+    def _speed_hidden(self, micropython: bool) -> bool:
+        """MicroPython firmware always flashes at 460800, and a Wi-Fi (OTA) upload has no serial speed."""
+        from main.core.ota import is_network_port
+        return micropython or is_network_port(self.port_combo.currentData() or "")
 
     @Slot(bool)
     def on_skip_compile_availability(self, available: bool) -> None:
@@ -2728,9 +2729,9 @@ class ControlsBar(QWidget):
         for index, group in enumerate(groups):
             group.setDirection(QBoxLayout.Direction.LeftToRight if short else QBoxLayout.Direction.TopToBottom)
             self._group_labels[index].setVisible(not short or (index == 2 and getattr(self, "_speed_caption_inline", False)))
-        # MicroPython firmware always flashes at 460800, so it has no Upload speed control.
-        self.upload_speed_combo.setVisible(not micropython)
-        if micropython:
+        no_speed = self._speed_hidden(micropython)
+        self.upload_speed_combo.setVisible(not no_speed)
+        if no_speed:
             self.lbl_spd.setVisible(False)
         self.cb_timestamp.setVisible(not tiny)
         self.cb_skip_compile.setVisible(not tiny and not micropython)
@@ -2832,6 +2833,7 @@ class ControlsBar(QWidget):
             width = min(max(1, int(width)), self.width()) if self.isVisible() else max(1, int(width))
             self._current_width = width
             micropython = getattr(self._backend, "is_micropython", False) is True
+            no_speed = self._speed_hidden(micropython)
             for widget in (self.board_selector, self.port_combo, self.upload_speed_combo,
                            self.cb_timestamp, self.cb_skip_compile):
                 widget.ensurePolished()
@@ -2867,13 +2869,13 @@ class ControlsBar(QWidget):
             # needs its own, so it is the first thing to yield there.
             one_row = tiny or self._short_window
             fields = board_width + port_width + (
-                0 if micropython else speed_width if one_row else max(speed_width, caption))
+                0 if no_speed else speed_width if one_row else max(speed_width, caption))
             compact = tiny or width < fields + workspace + _CONTROLS_CHROME
             compact_workspace = checkboxes + PrimaryToolbar._button_width(
                 self.btn_opt_dropdown, "Options", plain_icon=True) + 6
             abbreviate = compact and width < fields + compact_workspace + _CONTROLS_CHROME
             spare = max(0, width - (fields + (compact_workspace if compact else workspace) + _CONTROLS_CHROME))
-            self._speed_caption_inline = one_row and not tiny and not micropython and spare >= caption + 6
+            self._speed_caption_inline = one_row and not tiny and not no_speed and spare >= caption + 6
             if self._speed_caption_inline:
                 spare -= caption + 6
             if not tiny:
@@ -2881,7 +2883,7 @@ class ControlsBar(QWidget):
                 # monitors, and need no scrolling marquee once they fit.
                 board_width += min(spare // 2, max(0, 420 - board_width))
                 port_width += min(spare // 4, max(0, 320 - port_width))
-            signature = (micropython, detached, width, board_width, port_width, speed_width, fields, workspace,
+            signature = (micropython, no_speed, detached, width, board_width, port_width, speed_width, fields, workspace,
                          compact, abbreviate, self._short_window, self._tiny_window, self._cramped_window,
                          self._speed_caption_inline, self.font().toString())
             previous_signature = getattr(self, "_controls_signature", None)

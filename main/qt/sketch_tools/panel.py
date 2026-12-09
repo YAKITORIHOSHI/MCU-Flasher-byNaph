@@ -89,6 +89,7 @@ class WorkspaceTools(PaneTabs):
         self._backend = backend
         self._editor = editor
         self._project = self._project_path()
+        self._wifi_board = False  # A Wi-Fi (OTA) port is selected: View opens without sketch HTML.
         self._pending_tab = None
         self._tool_notice = None
         self._closed = False
@@ -119,6 +120,7 @@ class WorkspaceTools(PaneTabs):
         self.wiring.source_line_selected.connect(self._go_to_pin_reference)
         self._editor.bridge.source_snapshot_changed.connect(self.invalidate_source)
         self.refresh_board()
+        self.port_changed({"port": getattr(backend, "current_port", "")})
 
     def _project_path(self):
         path = getattr(self._backend, "sketch_dir_path", None)
@@ -137,11 +139,13 @@ class WorkspaceTools(PaneTabs):
         self.invalidate_source()
 
     def port_changed(self, payload=None):
-        """A Wi-Fi (OTA) board's address becomes View's device page, ready to open."""
+        """A Wi-Fi (OTA) board's page opens in View in the background, even without sketch HTML."""
         from main.core.ota import is_network_port
         port = str((payload or {}).get("port") or "")
-        if is_network_port(port):
+        self._wifi_board = is_network_port(port)
+        if self._wifi_board:
             self.viewer.suggest_device(port)
+        self._update_tab_availability()
 
     def refresh_board(self, *_):
         name = getattr(self._backend, "current_board", "")
@@ -223,7 +227,7 @@ class WorkspaceTools(PaneTabs):
         wiring_available = self.wiring.can_open and (not checking_wiring or showing_wiring)
         viewing_device = self._viewing_device()
         available = {
-            self._html_index: self._project is not None and self.viewer.has_preview,
+            self._html_index: self._project is not None and (self.viewer.has_preview or self._wifi_board),
             self._wiring_index: wiring_available,
         }
         if not available.get(self.currentIndex(), True) and not viewing_device:
@@ -240,7 +244,8 @@ class WorkspaceTools(PaneTabs):
                     self._bar.setCurrentIndex(self._html_index)
             else:
                 self._bar.setTabEnabled(self._html_index, html_available)
-        html_reason = "No sketch open" if self._project is None else "No HTML found in this sketch"
+        html_reason = ("No sketch open" if self._project is None else
+                       "No HTML found in this sketch. Select a Wi-Fi (OTA) port to view its board's page.")
         self.setTabToolTip(self._html_index, _TABS[self._html_index][0] if html_available else html_reason)
         wiring_reason = _NO_BOARD
         if board_selected:

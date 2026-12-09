@@ -325,8 +325,8 @@ private fun SketchLibrary(
                     val cloud = session.cloudEntries
                     if (cloud?.isEmpty() == true && error == null) item { EmptySketchList(section) }
                     items(cloud.orEmpty(), key = { it.id }) { entry ->
-                        val detail = if (entry.fileCount == 1) "Revision ${entry.revision}"
-                        else "Revision ${entry.revision} · ${entry.fileCount} files"
+                        val detail = if (entry.fileCount == 1) "Updated ${entry.updated}"
+                        else "Updated ${entry.updated} · ${entry.fileCount} files"
                         SketchRow(entry.name, detail, !busy) { openCloud(entry) }
                     }
                 } else {

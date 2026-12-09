@@ -1155,6 +1155,7 @@
       color: var(--text);
       transform: translateX(-50%);
       width: max-content;
+      min-width: min(calc(100% - 20px), 680px);
       max-width: min(calc(100% - 20px), 1100px);
       box-sizing: border-box;
     }
@@ -1198,9 +1199,9 @@
 
     /* Hairline rules split the strip into what is reviewed and the decision. */
     #ai-diff-banner .review-file {
-      flex: 0 1 190px;
+      flex: 0 4 auto;  /* A long name gives up room before the counts do. */
       min-width: 0;
-      max-width: 190px;
+      max-width: 320px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -1264,14 +1265,20 @@
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: rgba(var(--badge-rgb), .2);
+      box-shadow: inset 0 0 0 1px rgba(var(--badge-rgb), .6);
+      color: var(--badge-text);
       font-size: 11px;
       font-weight: 700;
       font-variant-numeric: tabular-nums;
     }
-    #ai-diff-banner .diff-badge-add { color: var(--diff-add-text); }
-    #ai-diff-banner .diff-badge-remove { color: var(--diff-remove-text); }
-    #ai-diff-banner .diff-badge-modify { color: var(--diff-modify-text); }
-    #ai-diff-banner .diff-badge-label { color: var(--text-dim); font-weight: 500; }
+    /* Green added, blue changed, red removed: the color is the label. */
+    #ai-diff-banner .diff-badge-add { --badge-rgb: var(--diff-add-rgb); --badge-text: var(--diff-add-text); }
+    #ai-diff-banner .diff-badge-modify { --badge-rgb: var(--diff-modify-rgb); --badge-text: var(--diff-modify-text); }
+    #ai-diff-banner .diff-badge-remove { --badge-rgb: var(--diff-remove-rgb); --badge-text: var(--diff-remove-text); }
+    #ai-diff-banner .diff-badge-zero { opacity: .5; }
 
     #ai-diff-banner .review-btn {
       display: inline-flex;
@@ -1367,7 +1374,6 @@
       #ai-diff-banner #ai-review-previous { margin-right: -2px; }
       #ai-diff-banner #ai-review-next { margin-left: -2px; }
       #ai-diff-banner .review-nav-label,
-      #ai-diff-banner .diff-badge-label,
       #ai-diff-banner .review-ai-label {
         display: none;
       }
@@ -1396,7 +1402,7 @@
         max-width: none;
       }
       #ai-diff-banner .review-file {
-        flex: 1 1 140px;
+        flex: 1 4 140px;
         max-width: 190px;
       }
       #ai-diff-banner .review-message {
@@ -1540,9 +1546,9 @@
         <button id="ai-review-previous" class="review-btn" type="button" aria-label="Previous file review" title="Previous file review"><svg class="review-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5"/></svg><span class="review-nav-label">Previous</span></button>
         <span id="ai-review-position" class="review-position"></span>
         <button id="ai-review-next" class="review-btn" type="button" aria-label="Next file review" title="Next file review"><span class="review-nav-label">Next</span><svg class="review-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button>
-        <span id="ai-diff-add-count" class="diff-badge-add">+0<span class="diff-badge-label"> added</span></span>
-        <span id="ai-diff-modify-count" class="diff-badge-modify">~0<span class="diff-badge-label"> changed</span></span>
-        <span id="ai-diff-remove-count" class="diff-badge-remove">-0<span class="diff-badge-label"> removed</span></span>
+        <span id="ai-diff-add-count" class="diff-badge-add" title="0 added">0</span>
+        <span id="ai-diff-modify-count" class="diff-badge-modify" title="0 changed">0</span>
+        <span id="ai-diff-remove-count" class="diff-badge-remove" title="0 removed">0</span>
         <span id="ai-review-message" class="review-message"><svg class="review-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7v4m0-7v.2"/></svg><span class="review-message-text"></span></span>
         <span class="review-actions">
           <button id="ai-review-reject" class="review-btn reject" type="button" aria-label="Reject AI edit" title="Reject AI edit">Reject</button>
@@ -2761,6 +2767,8 @@
       let currentReviewModel = null;
       let renderGeneration = 0;
       let resolvingReview = false;
+      // The review on screen and waiting for a decision: Auto Mode may accept it.
+      let shownReview = null;
       let workspaceReloadScheduled = false;
       let tabInteractionLocked = false;
       let glyphMarginWasEnabled = null;
@@ -3004,13 +3012,12 @@
         position.setAttribute('aria-label', text);
       }
 
-      function setAiDiffBadge(badge, prefix, count, text) {
+      // The chip's color says what the number counts; its title and label say it in words.
+      function setAiDiffBadge(badge, count, text) {
         if (!badge) return;
-        const value = `${prefix}${Number(count) || 0}`;
-        const label = document.createElement('span');
-        label.className = 'diff-badge-label';
-        label.textContent = ` ${text}`;
-        badge.replaceChildren(document.createTextNode(value), label);
+        const value = Number(count) || 0;
+        badge.textContent = String(value);
+        badge.classList.toggle('diff-badge-zero', !value);
         badge.title = `${value} ${text}`;
         badge.setAttribute('aria-label', badge.title);
       }
@@ -3059,9 +3066,9 @@
             if (button) button.style.display = count > 1 ? 'inline-flex' : 'none';
           }
         }
-        setAiDiffBadge(addBadge, '+', diff.added, 'added');
-        setAiDiffBadge(modifyBadge, '~', diff.modified, 'changed');
-        setAiDiffBadge(removeBadge, '-', diff.removed, 'removed');
+        setAiDiffBadge(addBadge, diff.added, 'added');
+        setAiDiffBadge(modifyBadge, diff.modified, 'changed');
+        setAiDiffBadge(removeBadge, diff.removed, 'removed');
         let stateMessage = message || '';
         if (!stateMessage && snapshot.beforeExists === false) stateMessage = 'New file';
         if (!stateMessage && snapshot.afterExists === false) stateMessage = 'File deleted';
@@ -3577,6 +3584,7 @@
             } catch (error) { }
             if (alreadyReloaded) {
               showReviewBanner(snapshot, 'File is outside the open editor tabs');
+              reviewShown = true;  // No tab can show it, and no editor buffer holds it.
               return;
             }
             scheduleWorkspaceReload(snapshot.path);
@@ -3643,14 +3651,24 @@
           if (reviewIsCurrent(snapshot, generation) && !resolvingReview) {
             setReviewButtonsDisabled(false);
           }
-        }
-        // Settings → AI Assistant → Auto Mode presses Accept; a conflict with unsaved
-        // editor changes returned above and still waits for the user.
-        if (reviewShown && reviewIsCurrent(snapshot, generation) && !resolvingReview &&
-            api.ai_auto_mode && await api.ai_auto_mode() && reviewIsCurrent(snapshot, generation)) {
-          await resolveCurrentReview(true);
+          if (reviewShown && reviewIsCurrent(snapshot, generation)) {
+            shownReview = snapshot;
+            setTimeout(autoAcceptShownReview, 0);
+          }
         }
       };
+
+      // Settings → AI Assistant → Auto Mode presses Accept on the review on screen, also
+      // one shown while another decision was crossing the bridge: that decision's end
+      // calls here again. A conflict with unsaved editor changes is never shown this way
+      // and waits for the user; a decision that failed is not retried.
+      async function autoAcceptShownReview() {
+        const api = bridgeApi();
+        if (resolvingReview || !currentReview || shownReview !== currentReview ||
+            !api || !api.ai_auto_mode || !await api.ai_auto_mode()) return;
+        if (!resolvingReview && shownReview === currentReview) await resolveCurrentReview(true);
+      }
+      window.applyAiAutoMode = autoAcceptShownReview;
 
       async function resolveCurrentReview(accept) {
         if (resolvingReview || !currentReview) return;
@@ -3670,6 +3688,7 @@
         }
         renderGeneration += 1;
         resolvingReview = true;
+        shownReview = null;
         // Set once this click's decision is applied. When it was the last pending
         // review, the bar folds into its toggle instead of lingering as history.
         let decided = false;
@@ -3806,6 +3825,8 @@
             // tabs reopens history, and the next AI edit shows the bar again by itself.
             if (decided) window.setAiBannerHidden(true);
             await refreshAiHistoryBanner();
+          } else {
+            await autoAcceptShownReview();
           }
         }
       }

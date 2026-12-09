@@ -1385,6 +1385,8 @@ class MonacoEditorPanel(QWidget):
             sig_bus.autosave_settings_changed.connect(self._on_autosave_settings_changed)
         if hasattr(sig_bus, "editor_auto_pairs_changed"):
             sig_bus.editor_auto_pairs_changed.connect(self.set_auto_pairs)
+        if hasattr(sig_bus, "ai_auto_mode_changed"):
+            sig_bus.ai_auto_mode_changed.connect(self._on_ai_auto_mode_changed)
         if hasattr(sig_bus, "ai_review_requested"):
             sig_bus.ai_review_requested.connect(self.trigger_ai_review)
         if hasattr(sig_bus, "ai_review_resolved"):
@@ -1395,6 +1397,12 @@ class MonacoEditorPanel(QWidget):
     @Slot(bool)
     def set_auto_pairs(self, enabled: bool) -> None:
         self._view.page().runJavaScript(f"window.setEditorAutoPairs?.({json.dumps(enabled)})")
+
+    @Slot(bool)
+    def _on_ai_auto_mode_changed(self, enabled: bool) -> None:
+        """Auto Mode turned on accepts the AI edit already waiting in the review bar."""
+        if enabled:
+            self._view.page().runJavaScript("window.applyAiAutoMode?.()")
 
     @Slot(str)
     def _on_ai_review_resolved(self, _path: str) -> None:

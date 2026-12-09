@@ -184,7 +184,8 @@ class _CloudSketchActionDialog(GlassDialog):
             note.setText(f'A sketch named “{name}” already exists. Replace its cloud sources and keep version history, or save a numbered copy.')
             self.name.hide()
             for row in matches:
-                self.target.addItem(f"{row['name']} · Version {row['revision']}", dict(row))
+                self.target.addItem(f"{row['name']} · Updated {CloudSketchPanel._display_time(row.get('updated_at'))}",
+                                    dict(row))
                 self.target.setItemData(self.target.count() - 1, row['name'], Qt.ItemDataRole.ToolTipRole)
             self.target.setAccessibleName("Existing sketch to replace")
             self.target.setVisible(len(matches) > 1)
@@ -943,8 +944,9 @@ class CloudSketchPanel(QWidget):
         elif kind == "history":
             self._revisions.clear()
             for row in (value or [])[:20]:
-                when = self._display_time(row.get("created_at"))
-                self._revisions.addItem(f"Version {row['revision']}   {when}", row["revision"])
+                # Seconds tell apart two saves in one minute.
+                when = self._display_time(row.get("created_at"), seconds=True)
+                self._revisions.addItem(when or "Unknown time", row["revision"])
             self._history_box.setVisible(bool(self._revisions.count()))
             self._scroll.ensureWidgetVisible(self._history_box, 8, 12)
             self._status.setText("Choose a version to restore.")
@@ -955,7 +957,8 @@ class CloudSketchPanel(QWidget):
         elif kind == "delete_sketch":
             self._status.setText("Cloud sketch deleted. Local sketch files are kept.")
         elif kind == "push":
-            self._status.setText(f"Cloud sketch updated to revision {(value or {}).get('revision', '')}.")
+            when = self._display_time((value or {}).get("updated_at"))
+            self._status.setText(f"Cloud sketch updated {when}." if when else "Cloud sketch updated.")
             refresh_link = getattr(self._backend, "refresh_cloud_project_link", None)
             if callable(refresh_link):
                 refresh_link()
@@ -1086,9 +1089,9 @@ class CloudSketchPanel(QWidget):
                  "op": "cloud_sync" if busy else "", "is_busy": busy, "can_stop": False})
 
     @staticmethod
-    def _display_time(value):
+    def _display_time(value, seconds=False):
         try:
-            return datetime.fromtimestamp(float(value) / 1000).strftime("%b %d, %Y %H:%M")
+            return datetime.fromtimestamp(float(value) / 1000).strftime("%b %d, %Y %H:%M" + (":%S" if seconds else ""))
         except (ValueError, OSError, TypeError):
             return ""
 
@@ -1137,10 +1140,11 @@ class CloudSketchPanel(QWidget):
             target = None
             for row in state["sketches"][:100]:
                 name = row.get("name", "Cloud sketch")
-                detail = f"Version {row.get('revision', '')} · {row.get('file_count', 0)} files"
+                updated = self._display_time(row.get("updated_at"))
+                detail = f"Updated {updated} · {row.get('file_count', 0)} files"
                 # Sketches saved before edit times were recorded show none until their next edit.
                 edited = self._display_time(row.get("edited_at")) if row.get("edited_at") else ""
-                if edited:
+                if edited and edited != updated:
                     detail += f" · Edited {edited}"
                 item = QListWidgetItem(f"{name}\n{detail}")
                 item.setData(Qt.ItemDataRole.UserRole, row)
@@ -1162,7 +1166,11 @@ class CloudSketchPanel(QWidget):
             metadata = next((row for row in self._state.get("sketches", [])
                              if row.get("id") == link.get("sketch_id")), {})
             name = metadata.get("name") or link.get("name") or "Current cloud sketch"
-            self._linked.setText(f"Open sketch: {name}\nVersion {link['revision']} on this computer")
+            # The cloud copy's time when this computer holds that copy; the list may not have loaded yet.
+            updated = self._display_time(metadata.get("updated_at")) if metadata.get("revision") == link["revision"] else ""
+            detail = (f"Updated {updated}" if updated else "A newer copy is in the cloud: Pull gets it"
+                      if metadata.get("revision", 0) > link["revision"] else "")
+            self._linked.setText(f"Open sketch: {name}" + (f"\n{detail}" if detail else ""))
         elif link:
             self._linked.setText("This sketch is linked to another cloud account.\n"
                                  "Sign in with that account to push or pull it.")
@@ -1555,7 +1563,7 @@ class CloudSketchPanel(QWidget):
         if not link or not self._can_change_project():
             return
         root = self._active_root()
-        title = f"Restore revision {revision}" if revision else "Pull latest cloud sketch"
+        title = f"Restore the copy of {self._revisions.currentText()}" if revision else "Pull latest cloud sketch"
         if QMessageBox.question(self, title, "Replace this sketch's linked source files with the cloud version? Unsaved editor changes will be discarded. A recovery copy of saved source files is kept.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return

@@ -89,9 +89,11 @@ fetch("/api/state").then(r => r.json()).then(s => { temp.textContent = s.tempera
   `WIFI_PASSWORD`, and keep them out of the page.
 - Print the page address once Wi-Fi is up (see the example above; in access-point mode it is usually
   `http://192.168.4.1`). Clicking a private-network address in **Serial Monitor** opens it in **HTML Preview** ›
-  **View**. The user can also type the IP address there; selecting a Wi-Fi (OTA) board's port fills it in.
-- **View** keeps the board's page connected while the user switches workbench tabs; **Preview** draws the
-  sketch's page again each time it is shown.
+  **View**. The user can also type the IP address there. Selecting a Wi-Fi (OTA) board's port opens its page in
+  **View** at once, even when the open sketch (a Ghost Sketch, for example) has no HTML; **Preview** then stays
+  grayed out.
+- **View** keeps the board's page loaded, and running its own refreshes, while the user switches to **Preview**
+  or to another workbench tab; only a new address replaces it.
 - Check the page in **Preview** after each edit. The user then runs **Compile** and **Upload**. For a board away
   from the computer, `wifi-ota` covers uploading to it and reading its logs over Wi-Fi.
 

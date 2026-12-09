@@ -217,7 +217,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
             val opened = if (copy != null && (copy.edited || copy.revision >= entry.revision)) local.open(copy.name)
             else local.importCloud(entry.id, entry.revision, cloud.download(entry), copy?.name)
             val kept = copy?.takeIf { it.edited && it.revision < entry.revision }?.let {
-                "This copy has changes made on this device, so Cloud revision ${entry.revision} was not applied."
+                "This copy has changes made on this device, so the Cloud copy updated ${entry.updated} was not applied."
             }
             Triple(opened, local.list(), kept)
         }, { cloudError = it }) { (opened, list, kept) ->

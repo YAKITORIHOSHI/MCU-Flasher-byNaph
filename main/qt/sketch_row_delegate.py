@@ -1,14 +1,17 @@
-"""Shared tag pills (language, OTA) for the project selector's sketch lists."""
+"""Shared tag pills (language, OTA) and the cloud mark for the project selector's sketch lists."""
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtCore import QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
+from main.qt.icons import icon
+
 
 SKETCH_LANGUAGE_ROLE = Qt.ItemDataRole.UserRole + 1
+SKETCH_CLOUD_ROLE = Qt.ItemDataRole.UserRole + 2  # True: a Cloud sketch's working copy
 
 
 class SketchRowDelegate(QStyledItemDelegate):
@@ -23,6 +26,7 @@ class SketchRowDelegate(QStyledItemDelegate):
         self._selected_ink = QColor(palette["TEXT_BRIGHT"])
         self._path_ink = QColor(palette["TEXT_DIM"])
         self._tag_outline = QPen(QColor(palette["CYAN"]))
+        self._cloud = icon("cloud", palette["CYAN"])
 
     def sizeHint(self, option, index):
         if self._recent:
@@ -32,7 +36,8 @@ class SketchRowDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
         tags = index.data(SKETCH_LANGUAGE_ROLE)
         tags = [tags] if isinstance(tags, str) else [tag for tag in tags or () if tag]
-        if not self._recent and not tags:
+        cloud = index.data(SKETCH_CLOUD_ROLE) is True
+        if not self._recent and not tags and not cloud:
             super().paint(painter, option, index)
             return
 
@@ -59,7 +64,8 @@ class SketchRowDelegate(QStyledItemDelegate):
 
         widths = [metrics.horizontalAdvance(tag) + 16 for tag in tags]
         pills_width = sum(widths) + 5 * max(0, len(widths) - 1)
-        name_width = text_rect.width() - (pills_width + 7 if tags else 0)
+        mark = metrics.height() if cloud else 0
+        name_width = text_rect.width() - (mark + 5 if cloud else 0) - (pills_width + 7 if tags else 0)
         name = metrics.elidedText(name, Qt.TextElideMode.ElideRight, max(0, name_width))
         painter.save()
         painter.setClipRect(row.rect, Qt.ClipOperation.IntersectClip)
@@ -68,8 +74,12 @@ class SketchRowDelegate(QStyledItemDelegate):
         name_ink = self._selected_ink if selected else self._name_ink
         painter.setPen(name_ink)
         align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        painter.drawText(text_rect, align, name)
-        x = text_rect.x() + metrics.horizontalAdvance(name) + (7 if name else 0)
+        x = text_rect.x()
+        if cloud:
+            self._cloud.paint(painter, QRect(x, text_rect.y() + (text_rect.height() - mark) // 2, mark, mark))
+            x += mark + 5
+        painter.drawText(text_rect.adjusted(x - text_rect.x(), 0, 0, 0), align, name)
+        x += metrics.horizontalAdvance(name) + (7 if name else 0)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         for tag, width in zip(tags, widths):
             pill = QRectF(x + 0.5, text_rect.y() + 0.5, width - 1, text_rect.height() - 1)

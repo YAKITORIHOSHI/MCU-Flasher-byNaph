@@ -29,10 +29,13 @@ from PySide6.QtWidgets import (
 from main.qt.icons import ActionButton as QPushButton, IconLabel as QLabel, icon
 from main.qt.setup_components import GlassCard
 from main.qt.glass import GlassDialog, WorkspaceTabBar, paint_scene
-from main.qt.sketch_row_delegate import SketchRowDelegate, SKETCH_LANGUAGE_ROLE as _RECENT_LANGUAGE_ROLE
+from main.qt.sketch_row_delegate import (
+    SKETCH_CLOUD_ROLE, SketchRowDelegate, SKETCH_LANGUAGE_ROLE as _RECENT_LANGUAGE_ROLE,
+)
 from main.qt.taskbar import window_hidden, window_shown
 from src.modules.ui_palette import setup_text_palette
 
+from main.core.cloud_sketch_service import read_project_link
 from main.core.constants import is_application_codebase_dir
 from main.core.file_utils import get_project_root_source_files
 from main.core.ghost_sketch import ghost_sketch_title
@@ -80,33 +83,41 @@ def _scan_existing_project_preview(raw_path: str) -> dict:
         return {"error": f"Could not preview this project. {exc}"}
 
 
-def _scan_recent_languages(paths: list[str]) -> dict[str, list[str]]:
-    """Each sketch's tags: its language, plus OTA when it updates over Wi-Fi (saved or Ghost)."""
+def _scan_recent_languages(paths: list[str]) -> dict[str, tuple[list[str], bool]]:
+    """Each sketch's tags (its language, plus OTA when it updates over Wi-Fi) and whether it is a Cloud sketch."""
     languages = {}
     for path in paths:
         folder = Path(path)
         try:
+            cloud = read_project_link(folder) is not None
             result = inspect_sketch_root(folder)
             language = result.get("language")
             if language == MICROPYTHON and not result["success"] and not project_environment_record(folder):
-                continue
-            tags = [_LANGUAGE_LABELS[language]] if language in _LANGUAGE_LABELS else []
-            if language != MICROPYTHON:
-                tags += ota_tags(folder)
-            if tags:
-                languages[path] = tags
+                tags = []
+            else:
+                tags = [_LANGUAGE_LABELS[language]] if language in _LANGUAGE_LABELS else []
+                if language != MICROPYTHON:
+                    tags += ota_tags(folder)
+            if tags or cloud:
+                languages[path] = (tags, cloud)
         except (OSError, ValueError, RecursionError):
             continue
     return languages
 
 
-def _apply_tags(widget: QListWidget, tags: dict[str, list[str]], path_of) -> None:
+def _apply_tags(widget: QListWidget, tags: dict[str, tuple[list[str], bool]], path_of) -> None:
     for row in range(widget.count()):
         item = widget.item(row)
         path = path_of(item)
-        if found := tags.get(path):
+        if path not in tags:
+            continue
+        found, cloud = tags[path]
+        if found:
             item.setData(_RECENT_LANGUAGE_ROLE, found)
-            item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{Path(path).name} ({', '.join(found)}), {path}")
+        if cloud:
+            item.setData(SKETCH_CLOUD_ROLE, True)
+        described = ["Cloud sketch"] * cloud + found
+        item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{Path(path).name} ({', '.join(described)}), {path}")
 
 
 class _ProjectPreviewWorker(QRunnable):
@@ -1335,12 +1346,12 @@ class ProjectDialog(GlassDialog):
         except Exception:
             pass
 
-    def _apply_recent_languages(self, revision: int, languages: dict[str, list[str]]) -> None:
+    def _apply_recent_languages(self, revision: int, languages: dict[str, tuple[list[str], bool]]) -> None:
         if revision != self._recent_languages_revision:
             return
         _apply_tags(self._recent_list, languages, lambda item: item.data(Qt.ItemDataRole.UserRole))
 
-    def _apply_open_project_tags(self, revision: int, tags: dict[str, list[str]]) -> None:
+    def _apply_open_project_tags(self, revision: int, tags: dict[str, tuple[list[str], bool]]) -> None:
         if revision == self._open_tags_revision:
             _apply_tags(self._open_projects_list, tags,
                         lambda item: str((item.data(Qt.ItemDataRole.UserRole) or {}).get("folder", "")))

@@ -49,7 +49,7 @@ If the language is unclear, use the opened root entry point or ask. The language
   show the same output. Keep the last few dozen lines in RAM and replay them to a new connection, so start-up
   messages show without a reset.
 - Read commands from `Serial` and from the client up to `'\n'`, ignore `'\r'`, bound the length, trim, and
-  compare without case. Answer every command with one line that starts with `OK` or `ERR`. Offer `HELP`, and a
+  compare without case. Answer every command with one message that starts with `OK` or `ERR`. Offer `HELP`, and a
   `STATUS` that reports uptime, IP address, signal strength, free heap and the sketch's own readings.
 - Port 5000 and the board's web page have no password: anyone on that network can send commands. Say so, and
   keep commands that move hardware or change settings behind a check the user chooses.
@@ -60,8 +60,9 @@ If the language is unclear, use the opened root entry point or ask. The language
 #include <WiFi.h>         // ESP8266: <ESP8266WiFi.h>
 #include <ArduinoOTA.h>
 
-#define LOG_SETUP "<LOGS#Setup> "
-#define LOG_SENSORS "<LOGS#Sensors> "
+#define LOG_SETUP "<LOGS#Setup>"         // a message goes between two copies of its log's tag
+#define LOG_SENSORS "<LOGS#Sensors>"
+#define LOG_STATUS "<LOGS#!Status!>"     // a global log: every log's view shows its messages
 const char *WIFI_SSID = "your-network";      // the user fills in both
 const char *WIFI_PASSWORD = "your-password";
 const uint8_t KEPT = 32;                     // recent lines replayed to a new monitor
@@ -110,13 +111,13 @@ void runCommand(String command) {
   command.trim();
   command.toUpperCase();
   if (command == "STATUS") {
-    logOut.printf(LOG_SETUP "OK up %lu s, IP %s, signal %d dBm, free heap %u bytes\n",
+    logOut.printf(LOG_SETUP "OK up %lu s, IP %s, signal %d dBm, free heap %u bytes" LOG_SETUP "\n",
                   (unsigned long)(millis() / 1000), WiFi.localIP().toString().c_str(), (int)WiFi.RSSI(),
                   (unsigned)ESP.getFreeHeap());
   } else if (command == "HELP") {
-    logOut.println(LOG_SETUP "OK commands: STATUS, HELP");
+    logOut.println(LOG_SETUP "OK commands: STATUS, HELP" LOG_SETUP);
   } else if (command.length()) {
-    logOut.printf(LOG_SETUP "ERR unknown command %s\n", command.c_str());
+    logOut.printf(LOG_SETUP "ERR unknown command %s" LOG_SETUP "\n", command.c_str());
   }
 }
 
@@ -137,17 +138,21 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);      // rejoins by itself after a drop
   ArduinoOTA.setHostname("garden-sensor");   // ArduinoOTA.setPassword(...) makes uploads ask for one
-  logOut.println(LOG_SETUP "Joining Wi-Fi");
+  logOut.println(LOG_SETUP "Joining Wi-Fi" LOG_SETUP);
 }
 
 void loop() {
-  static bool online = false;
-  if (!online && WiFi.status() == WL_CONNECTED) {  // start the network services once Wi-Fi is up
+  static bool online = false, linked = false;
+  if (linked != (WiFi.status() == WL_CONNECTED)) {  // Wi-Fi changes stay in sight in every log
+    linked = !linked;
+    logOut.print(linked ? LOG_STATUS "Wi-Fi up at " : LOG_STATUS "Wi-Fi lost, rejoining");
+    if (linked) logOut.print(WiFi.localIP());
+    logOut.println(LOG_STATUS);
+  }
+  if (!online && linked) {                         // start the network services once Wi-Fi is up
     online = true;
     ArduinoOTA.begin();
     monitorServer.begin();
-    logOut.print(LOG_SETUP "Wi-Fi up at ");
-    logOut.println(WiFi.localIP());
   }
   if (online) {
     ArduinoOTA.handle();                           // often, so a Wi-Fi upload is answered
@@ -158,7 +163,7 @@ void loop() {
   static uint32_t lastReading = 0;
   if (millis() - lastReading >= 2000) {            // a timer, never a long delay()
     lastReading = millis();
-    logOut.printf(LOG_SENSORS "signal %d dBm\n", (int)WiFi.RSSI());  // the sketch's sensor readings here
+    logOut.printf(LOG_SENSORS "signal %d dBm" LOG_SENSORS "\n", (int)WiFi.RSSI());  // the sketch's readings here
   }
 }
 ```
@@ -166,10 +171,11 @@ void loop() {
 **Separate logs instead of baud rates**
 
 A Wi-Fi monitor has no baud rate, and a serial port has only one. To keep setup and status apart from sensor
-readings, start each line with a log name, as `LOG_SETUP` and `LOG_SENSORS` do above. On the board's Wi-Fi port
-the monitor's **Logs** list replaces the baud rate and shows **All logs** or one log at a time, named from the
-tags written in the sketch. Over USB each line shows its name, as `[Sensors] signal -61 dBm`. The rules are in
-`serial-monitor-output`.
+readings, put each message between two copies of its log's tag, as `LOG_SETUP` and `LOG_SENSORS` do above. On the
+board's Wi-Fi port the monitor's **Logs** list replaces the baud rate and shows **All logs** or one log at a
+time, named from the tags written in the sketch. `LOG_STATUS` is a global log, `<LOGS#!Status!>`: whichever log
+the user watches, its Wi-Fi changes show there too. Over USB each message shows its name, as
+`[Sensors] signal -61 dBm`. The rules are in `serial-monitor-output`.
 
 ### MicroPython
 
@@ -178,8 +184,9 @@ boards through ArduinoOTA. A MicroPython sketch uploads and prints over the USB 
 
 - To read a MicroPython board on its own power supply, have the sketch join Wi-Fi (`network.WLAN`) and serve its
   status as a small web page, which the user opens in **HTML Preview** › **View** (see `html-preview`).
-- Name its printed logs with `<LOGS#Name>` line starts (see `serial-monitor-output`); over USB each line shows as
-  `[Name] text`.
+- Name its printed logs by wrapping each message, `print("<LOGS#Name>message<LOGS#Name>")`, or
+  `<LOGS#!Name!>` for a global log every log shows (see `serial-monitor-output`); over USB each message shows as
+  `[Name] message`.
 
 ---
 *Generated automatically by MCU Flash GUI for MCU Flasher sketch assistants.*

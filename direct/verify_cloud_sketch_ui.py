@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from contextlib import ExitStack, nullcontext
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -137,7 +138,7 @@ class FakeService:
 
     def push_project(self, folder, sketch_id, revision):
         self.record("push", folder, sketch_id, revision)
-        return {"revision": 4}
+        return {"revision": 4, "updated_at": 1791622800000}
 
     def upload_project(self, folder, name=None, **options):
         self.record("upload", folder, name, **options)
@@ -313,7 +314,7 @@ class CloudUIChecks(unittest.TestCase):
                                            ("Python sketch", "MicroPython"), ("Legacy sketch", None))):
             with self.subTest(tag=tag):
                 item = listing.item(row)
-                detail = "Version 3 · 2 files"
+                detail = f"Updated {datetime.fromtimestamp(1791619200).strftime('%b %d, %Y %H:%M')} · 2 files"
                 self.assertEqual(item.text(), f"{name}\n{detail}")
                 self.assertFalse(item.icon().isNull())
                 self.assertEqual(listing.sizeHintForRow(row), listing.sizeHintForRow(2))
@@ -572,7 +573,7 @@ class CloudUIChecks(unittest.TestCase):
         for button in (panel._push_btn, panel._pull_btn, panel._history_btn):
             self.assertTrue(button.isVisible(), button.text())
             self.assertTrue(button.isEnabled(), button.text())
-        self.assertIn("Version", panel._linked.text())
+        self.assertEqual(panel._linked.text(), "Open sketch: Current cloud sketch", "No version number, and no time yet")
 
     def test_cloud_view_explains_push_and_pull_for_an_unlinked_sketch(self):
         dialog = CloudSketchDialog(self.backend)
@@ -590,7 +591,8 @@ class CloudUIChecks(unittest.TestCase):
         panel._refresh()
         self.wait(lambda: not panel._busy)
         self.assertTrue(panel._push_btn.isEnabled())
-        self.assertIn("Sensor sketch", panel._linked.text())
+        self.assertEqual(panel._linked.text(), "Open sketch: Sensor sketch\nUpdated "
+                         + datetime.fromtimestamp(1791619200).strftime("%b %d, %Y %H:%M"))
 
     def test_auth_screens_are_separate_and_sketch_actions_require_sign_in(self):
         self.service.authenticated = False
@@ -833,10 +835,14 @@ class CloudUIChecks(unittest.TestCase):
         self.wait(lambda: not panel._busy)
         call = next(row for row in self.service.calls if row[0] == "push")
         self.assertEqual(call[1], (str(self.local), "fixture", 3))
+        self.assertEqual(panel._status.text(),
+                         f"Cloud sketch updated {datetime.fromtimestamp(1791622800).strftime('%b %d, %Y %H:%M')}.")
         self.backend.refresh_cloud_project_link.assert_called_once_with()
         panel._load_history()
         self.wait(lambda: not panel._busy)
-        self.assertEqual(panel._revisions.count(), 2)
+        self.assertEqual([panel._revisions.itemText(i) for i in range(2)],
+                         [datetime.fromtimestamp(seconds).strftime("%b %d, %Y %H:%M:%S")
+                          for seconds in (1791619200, 1791532800)])
         panel._revisions.setCurrentIndex(1)
         with patch("main.qt.cloud_sketch_panel.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
             panel._restore_revision()

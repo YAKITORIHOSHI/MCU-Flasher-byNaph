@@ -34,14 +34,18 @@ uses the same build tools, boards and libraries. To open and use it, see the
   is the Arduino IDE's (300 to 2000000) plus 1500000. ESP boards upload at
   115200 to 2000000, and 2000000 asks first because some adapters cannot keep
   up; other boards, such as the Arduino UNO, keep their own upload speed.
-  MicroPython sketches have no upload speed: firmware always flashes at 460800.
+  MicroPython sketches have no upload speed: firmware always flashes at 460800,
+  and neither does a Wi-Fi (OTA) port.
 - **Wi-Fi (OTA) boards.** ESP32 and ESP8266 boards running ArduinoOTA join the
   port list by IP address, as in the main app, and Upload sends Arduino sketches
   to them over Wi-Fi, asking first when the sketch changes the board's Wi-Fi or
   OTA settings. Connect then opens the sketch's command server on TCP port 5000:
   the Serial monitor shows what the board sends and Send writes commands to it.
-  Its Logs list replaces the baud rate and shows all of the sketch's
-  `<LOGS#Name>` logs or one at a time.
+  Its Logs list replaces the baud rate and shows all of the sketch's logs or
+  one at a time: messages put between two copies of a log's tag, such as
+  `<LOGS#Setup>Wi-Fi up<LOGS#Setup>`; a global log's (`<LOGS#!Status!>`) show
+  in every log. A long log name shows whole on hover and in the list. Clicking
+  Logs explains how.
 - **Shared tools.** Lite and the main app use one package store, so boards and
   libraries prepared in either are available in both.
 - **Resources.** Lists installed boards and libraries with their example

@@ -232,7 +232,10 @@ BANNER_GEOMETRY = r"""
     content:Array.from(banner.children).filter(visible).map(element => ({id:element.id,rect:rect(element)})),
     title:banner.title,description:banner.getAttribute('aria-description'),
     navLabel:getComputedStyle(document.querySelector('.review-nav-label')).display,
-    badgeLabel:getComputedStyle(document.querySelector('.diff-badge-label')).display,
+    badges:['ai-diff-add-count','ai-diff-modify-count','ai-diff-remove-count'].map(id => {
+      const badge = document.getElementById(id);
+      return {text:badge.textContent, title:badge.title, color:getComputedStyle(badge).backgroundColor};
+    }),
     fileTitle:document.getElementById('ai-review-file').title,
     positionTitle:document.getElementById('ai-review-position').title};
 })()
@@ -607,6 +610,56 @@ class EditorReviewChecks(unittest.TestCase):
         finally:
             self.js("window.__reviewFixture.autoMode = false; true")
 
+    def test_auto_mode_accepts_an_edit_that_arrives_during_another_decision(self):
+        """Two AI edits in a row: the second shows while the first is still being accepted."""
+        self.js("window.__reviewFixture.autoMode = true; true")
+        self.addCleanup(self.js, r"""(() => {const api = window.pywebview.api;
+          if (api.__accept) {api.accept_ai_edit = api.__accept; delete api.__accept;}
+          window.__reviewFixture.autoMode = false; return true;})()""")
+        self.js(r"""(() => {
+          const api = window.pywebview.api;
+          // The proxy traps only get: the descriptor is the fixture's own method.
+          api.__accept = Object.getOwnPropertyDescriptor(api, 'accept_ai_edit').value;
+          window.__acceptGate = new Promise(resolve => {window.__releaseAccept = resolve;});
+          api.accept_ai_edit = async (...args) => {await window.__acceptGate; return api.__accept(...args);};
+          return true;
+        })()""")
+        self.review('auto-first')
+        until(lambda: [c['args'][1] for c in self.snapshot()['calls'] if c['method'] == 'accept_ai_edit'] == ['auto-first'])
+        self.async_js(r"""
+          const f = window.__reviewFixture, helper = f.models.get(window.projectPathKey(f.helperPath));
+          f.reviews.push({...f.reviews[0], path:f.helperPath, fileName:'helper.cpp', revision:'auto-second',
+            content:helper.getValue(), beforeContent:'// before', diff:{}});
+          await window.reloadActiveFileWithDiff(f.helperPath);
+          window.__releaseAccept();
+          return true;
+        """)
+        until(lambda: not self.snapshot()['pending'])
+        calls = [c['args'][1] for c in self.snapshot()['calls'] if c['method'] == 'accept_ai_edit']
+        self.assertEqual(calls, ['auto-first', 'auto-second'])
+
+    def test_auto_mode_switched_on_accepts_the_waiting_edit_and_never_retries_a_failure(self):
+        self.addCleanup(self.js, r"""(() => {const api = window.pywebview.api;
+          if (api.__accept) {api.accept_ai_edit = api.__accept; delete api.__accept;}
+          window.__reviewFixture.autoMode = false; return true;})()""")
+        self.review('waiting')
+        self.assertEqual(self.snapshot()['pending'], ['waiting'])
+        self.js("window.__reviewFixture.autoMode = true; window.applyAiAutoMode(); true")
+        until(lambda: not self.snapshot()['pending'])
+        self.js(r"""(() => {
+          const api = window.pywebview.api;
+          api.__accept = Object.getOwnPropertyDescriptor(api, 'accept_ai_edit').value;
+          api.accept_ai_edit = () => ({success:false, error:'Fixture refuses this one'});
+          return true;
+        })()""")
+        self.review('refused')
+        until(lambda: 'Fixture refuses' in self.js("document.getElementById('ai-review-message').title"))
+        for _ in range(30):
+            APP.processEvents()
+            time.sleep(.01)
+        calls = [c['args'][1] for c in self.snapshot()['calls'] if c['method'] == 'accept_ai_edit']
+        self.assertEqual(calls, ['waiting', 'refused'], "A refused accept waits for the user")
+
     def test_history_hide_remains_hidden_on_new_state_and_reload(self):
         self.js("(() => {const f=window.__reviewFixture; f.history={canUndo:true,canRedo:false,undoDepth:1,redoDepth:0,undo:{path:f.mainPath,fileName:'Sketch.ino',action:'accepted'}};window.resetAiReviewForProject();return true;})()")
         until(lambda: 'History' in self.snapshot()['title'])
@@ -705,10 +758,16 @@ class EditorReviewChecks(unittest.TestCase):
                         self.assertIn('Assistant source', geometry['title'])
                         if geometry['viewport']['width'] <= 900 or geometry['viewport']['height'] <= 420:
                             self.assertEqual(geometry['navLabel'], 'none', geometry)
-                            self.assertEqual(geometry['badgeLabel'], 'none', geometry)
                             self.assertLessEqual(bar['height'], 38, geometry)
+                        self.assertGreaterEqual(bar['width'], min(editor['width'] - 20, 680) - .5, geometry)
                         if mode == 'review':
-                            self.assertIn('+1234567 added', geometry['title'])
+                            # Numbers only: green added, blue changed, red removed say which is which.
+                            badges = geometry['badges']
+                            self.assertEqual([b['text'] for b in badges], ['1234567', '4567890', '7890123'])
+                            self.assertEqual([b['title'] for b in badges],
+                                             ['1234567 added', '4567890 changed', '7890123 removed'])
+                            self.assertEqual(len({b['color'] for b in badges}), 3, badges)
+                            self.assertIn('1234567 added', geometry['title'])
                             self.assertIn('1 of 2', geometry['title'])
                             self.assertEqual(next(c['text'] for c in geometry['controls'] if c['id']=='ai-review-accept'), 'Accept')
                             self.assertEqual(next(c['text'] for c in geometry['controls'] if c['id']=='ai-review-reject'), 'Reject')

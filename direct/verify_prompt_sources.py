@@ -102,6 +102,10 @@ class PromptSourceChecks(unittest.TestCase):
         self.assertEqual(self.payload()["source"], "assistant")
         self.assertEqual(self.payload()["sourceVersion"], 1)
         self.assertEqual(self.payload()["prompt"], PROMPT)
+        from src.modules.ai_prompt_context import SLOT_VARIABLE
+        slot = scope["PtyProcess"].spawn.call_args.kwargs["env"][SLOT_VARIABLE]
+        self.assertRegex(slot, "^[0-9a-f]{16}$", "The Assistant's agent and its subagents share one slot")
+        self.assertFalse((self.cache / "ai_working" / f"{slot}.json").exists(), "A closed Assistant works no more")
 
     def test_each_run_of_an_agent_is_a_session_of_its_own(self):
         import subprocess
@@ -267,10 +271,50 @@ class PromptSourceChecks(unittest.TestCase):
                     if not session._input_bytes:
                         break
                 self.assertEqual(bytes(transmitted), INPUT.encode("utf-8"))
-                create.assert_called_once_with(str(self.root), active=True, source=source, agent=None)
+                create.assert_called_once_with(str(self.root), active=True, source=source, agent=None,
+                                               slot=session.ai_slot)
                 observer.feed.assert_called_once_with(INPUT, 17)
                 session.close()
                 observer.close.assert_called_once()
+
+    def test_a_prompted_agent_keeps_a_working_file_that_closing_removes(self):
+        from src.modules.ai_prompt_context import SLOT_VARIABLE, WORK_GRACE, new_slot
+        folder = self.cache / "ai_working"
+        slot = new_slot()
+        tracker = PromptInputTracker(self.root, source="assistant", agent="claude", slot=slot)
+        tracker.saw_output()
+        self.assertFalse(folder.exists(), "Output before a prompt is no work")
+        started = time.time()
+        tracker.feed("Blink the LED\r")
+        working = folder / f"{slot}.json"
+        record = json.loads(working.read_text(encoding="utf-8"))
+        self.assertEqual({key: record[key] for key in ("slot", "agent", "where")},
+                         {"slot": slot, "agent": "claude", "where": "AI Assistant"})
+        self.assertGreaterEqual(record["busy_until"], int(started) + WORK_GRACE)
+        written = working.stat().st_mtime_ns
+        tracker.saw_output()
+        self.assertEqual(working.stat().st_mtime_ns, written, "Output rewrites the file at most every 2 s")
+        tracker._noted -= 2
+        tracker.saw_output()
+        self.assertGreaterEqual(json.loads(working.read_text(encoding="utf-8"))["busy_until"], record["busy_until"])
+        tracker.finish()
+        self.assertEqual(list(folder.iterdir()), [])
+        # A shell without an agent, and a slot that is no file name, keep no file.
+        PromptInputTracker(self.root, slot=new_slot()).feed("ls -la\r")
+        PromptInputTracker(self.root, agent="codex", slot="../../escape").feed("Fix the sketch\r")
+        self.assertEqual(list(folder.iterdir()), [])
+        # Each Ubuntu terminal gives its agent, and the subagents that agent starts, a slot of its own.
+        session = PtySession(str(self.root), [])
+        self.assertNotEqual(session.ai_slot, PtySession(str(self.root), []).ai_slot)
+        environment = {}
+
+        def spawn(command, **options):
+            environment.update(options["env"])
+            raise OSError("The fixture spawns nothing")
+
+        with patch("main.platforms.ubuntu_pty_process.NativePtyProcess.spawn", side_effect=spawn):
+            self.assertFalse(session.start())
+        self.assertEqual(environment[SLOT_VARIABLE], session.ai_slot)
 
     def test_ubuntu_dedicated_restart_sets_assistant_before_first_input(self):
         with patch.object(posix_ai_panel, "PtySession", FixtureChild):
