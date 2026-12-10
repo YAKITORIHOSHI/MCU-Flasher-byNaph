@@ -196,6 +196,7 @@ class MCUSignals(QObject):
     # Root file operations keep the current workspace and its live PTYs.
     project_files_updated = Signal(dict)
     cloud_project_updated = Signal(dict)
+    cloud_autosave_activity = Signal(dict)
 
     # ── Notifications ────────────────────────────────────────────────────────
     # Payload: {"title": str, "message": str, "type": str}

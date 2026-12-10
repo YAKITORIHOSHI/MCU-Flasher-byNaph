@@ -2862,7 +2862,8 @@
       let aiHistoryBaselinePath = '';
       let aiHistoryBaselineVersion = null;
       let aiBannerHidden = false;
-      let quietAiBanner = false;
+      let reviewAutoMode = null;
+      let reviewModeGeneration = 0;
       try { aiBannerHidden = sessionStorage.getItem('mcu_ai_banner_hidden') === '1'; } catch (error) {}
 
       function hasAiBannerContent() {
@@ -2872,8 +2873,8 @@
       function updateAiBannerVisibility() {
         const banner = document.getElementById('ai-diff-banner');
         const toggle = document.getElementById('ai-banner-toggle');
-        const available = hasAiBannerContent();
-        const visible = available && !aiBannerHidden && !quietAiBanner;
+        const available = reviewAutoMode === false && hasAiBannerContent();
+        const visible = available && !aiBannerHidden;
         if (toggle) {
           toggle.style.display = available ? 'inline-flex' : 'none';
           toggle.setAttribute('aria-expanded', String(visible));
@@ -2910,14 +2911,33 @@
       }
 
       window.setAiBannerHidden = function (hidden) {
-        quietAiBanner = false;
         aiBannerHidden = !!hidden;
         try { sessionStorage.setItem('mcu_ai_banner_hidden', aiBannerHidden ? '1' : '0'); } catch (error) {}
         updateAiBannerVisibility();
       };
       window.toggleAiBanner = function () {
-        window.setAiBannerHidden(!aiBannerHidden && !quietAiBanner);
+        if (reviewAutoMode === false) window.setAiBannerHidden(!aiBannerHidden);
       };
+
+      function setReviewAutoMode(enabled) {
+        const previous = reviewAutoMode;
+        reviewAutoMode = enabled;
+        if (previous !== false && enabled === false && currentReview) {
+          window.setAiBannerHidden(false);
+        } else {
+          updateAiBannerVisibility();
+        }
+      }
+
+      async function readReviewAutoMode() {
+        const api = bridgeApi();
+        if (!api?.ai_auto_mode) return;
+        const generation = ++reviewModeGeneration;
+        const enabled = await api.ai_auto_mode();
+        if (generation === reviewModeGeneration && typeof enabled === 'boolean') {
+          setReviewAutoMode(enabled);
+        }
+      }
 
       function captureAiHistoryBaseline() {
         const model = window.editorInstance && window.editorInstance.getModel
@@ -3095,7 +3115,7 @@
         if (!banner || !snapshot) return;
         // A pending review must never rely on a hidden toggle: the decision
         // controls are part of every AI edit, even after a user hid history.
-        if (!quietAiBanner) {
+        if (reviewAutoMode === false) {
           aiBannerHidden = false;
           try { sessionStorage.setItem('mcu_ai_banner_hidden', '0'); } catch (error) {}
         }
@@ -3134,6 +3154,7 @@
         const api = bridgeApi();
         if (!api || !api.get_ai_history_state) return null;
         try {
+          if (reviewAutoMode === null) await readReviewAutoMode();
           const state = await api.get_ai_history_state();
           if (currentReview || resolvingReview) return state;
           const banner = document.getElementById('ai-diff-banner');
@@ -3611,9 +3632,8 @@
           if (generation !== renderGeneration) return;
           snapshot = await api.consume_ai_edit_snapshot(filePath) || {};
           if (generation !== renderGeneration || !snapshot.path) return;
-          const quiet = Boolean(await api.ai_quiet_auto_mode?.());
+          await readReviewAutoMode();
           if (generation !== renderGeneration) return;
-          quietAiBanner = quiet;
           currentReview = snapshot;
           currentReviewModel = null;
           showReviewBanner(snapshot);
@@ -3656,7 +3676,6 @@
             if (modelHasUnsavedChanges(snapshot.path, model) &&
                 currentText !== String(snapshot.content || '')) {
               currentReviewModel = model;
-              quietAiBanner = false;
               showReviewBanner(
                 snapshot,
                 'Unsaved editor changes conflict; Accept replaces them with the AI edit'
@@ -3691,7 +3710,6 @@
           reviewShown = true;
         } catch (error) {
           console.error('reloadActiveFileWithDiff error:', error);
-          quietAiBanner = false;
           if (currentReview) showReviewBanner(currentReview, `Review error: ${error}`);
         } finally {
           // Safety-net: guarantee readOnly and locked flags are always cleared,
@@ -3716,17 +3734,19 @@
       // calls here again. A conflict with unsaved editor changes is never shown this way
       // and waits for the user; a decision that failed is not retried.
       async function autoAcceptShownReview() {
-        const api = bridgeApi();
         const review = shownReview;
-        if (resolvingReview || !review || review !== currentReview ||
-            !api || !api.ai_auto_mode || !await api.ai_auto_mode()) return;
-        const quiet = Boolean(await api.ai_quiet_auto_mode?.());
-        if (!resolvingReview && review === shownReview && review === currentReview) {
-          quietAiBanner = quiet;
-          await resolveCurrentReview(true, true);
-        }
+        if (reviewAutoMode !== true || resolvingReview || !review || review !== currentReview) return;
+        await resolveCurrentReview(true, true);
       }
-      window.applyAiAutoMode = autoAcceptShownReview;
+      window.applyAiAutoMode = async function (enabled) {
+        if (typeof enabled === 'boolean') {
+          reviewModeGeneration += 1;
+          setReviewAutoMode(enabled);
+        } else {
+          await readReviewAutoMode();
+        }
+        await autoAcceptShownReview();
+      };
 
       // Auto Mode uses the same decision and Undo history as a click on Accept.
       async function resolveCurrentReview(accept, auto = false) {
@@ -3780,7 +3800,6 @@
             if (latest && latest.revision !== reviewAtClick.revision) {
               await window.reloadActiveFileWithDiff(latest.path || reviewAtClick.path);
             } else {
-              quietAiBanner = false;
               showReviewBanner(reviewAtClick, (result && result.error) || 'Review could not be resolved.');
             }
             return;
@@ -3841,7 +3860,6 @@
             normalizePath(currentReview.path) === normalizePath(reviewAtClick.path);
           if (clickedStillCurrent) {
             currentReviewModel = modelAtClick;
-            quietAiBanner = false;
             showReviewBanner(reviewAtClick, `Decision failed: ${error}`);
           } else {
             // A watcher cancellation may have cleared this review while the
@@ -3967,7 +3985,6 @@
         currentReviewModel = null;
         aiHistoryBannerToken = '';
         lastAiHistoryState = null;
-        quietAiBanner = false;
         aiHistoryBaselinePath = '';
         aiHistoryBaselineVersion = null;
         window.clearAiDiffHighlights();

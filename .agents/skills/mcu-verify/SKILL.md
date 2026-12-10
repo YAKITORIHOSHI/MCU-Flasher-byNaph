@@ -75,8 +75,15 @@ and browser retirement after a PNG export completes on a hidden Schematic tab.
 Check the requested initial font and the live font control against real xterm,
 including the grid and retained output. Exercise the Windows picker and Hermes
 installer with a fake launcher. Verify that automatic Windows reviews stay in
-the journal with the editor bar closed. Windows MicroPython fixtures exercise
-isolated IDF script imports, UTF-8 and short compiler junction routing.
+the journal with the editor bar and toggle closed on every desktop OS, including
+unsaved conflicts and refused decisions. Verify the cloud arrow moves during an
+actual Auto-Save push and stops on completion, failure, hide and reduced motion.
+Windows MicroPython fixtures exercise
+isolated IDF script imports, UTF-8, short compiler junction routing, qstr response
+files that exceed the `cmd.exe` limit, and two-board scheduling. Verify update
+fallback through Git when the API is unavailable and refusal when Git cannot
+prove ancestry. A pre-created Python environment must still forget a fresh
+Windows copy's saved Cloud session and login.
 
 File-access checks cover writable shares that reject chmod, complete UTF-8/CRLF
 writes, retained originals on access/storage/replace failures and expected-byte

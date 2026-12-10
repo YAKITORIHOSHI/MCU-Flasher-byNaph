@@ -1252,9 +1252,9 @@ class BootstrapGUI:
         if self._signals:
             self._signals.sig_commit_block.emit()
 
-    def update_platformio_progress_block(self, table_text: str):
+    def update_platformio_progress_block(self, table_text: str, block_type: str = "pio"):
         if self._signals:
-            self._signals.sig_update_block.emit("pio", table_text)
+            self._signals.sig_update_block.emit(block_type, table_text)
         elif table_text.strip():
             self._append(table_text, "dim")
 
@@ -1463,7 +1463,10 @@ class _BootstrapSetupView:
     def progress(self, status):
         from src.modules.bootstrap_micropython import progress_row, status_text
         self._live = True
-        self._post(self._gui.update_platformio_progress_block, progress_row(status))
+        if status.boards:
+            self._post(self._gui.update_platformio_progress_block, progress_row(status), "firmware")
+        else:
+            self._post(self._gui.update_platformio_progress_block, progress_row(status))
         self._post(self._gui.set_status, status_text(status))
         self._post(self._gui.set_progress_percent, status.overall)
 
@@ -9425,19 +9428,24 @@ def _available_application_update(report=None):
             notify(message)
             return None
         outcome = []
+        git_timeout = app_update.GIT_FALLBACK_TIMEOUT_SECONDS if sys.platform == "win32" else 0
         # Name resolution can outlast the request timeout.
         checker = threading.Thread(
             target=lambda: outcome.append(app_update.check_for_update(
-                SCRIPT_DIR, config=config, timeout=app_update.STARTUP_CHECK_TIMEOUT_SECONDS)),
+                SCRIPT_DIR, config=config, timeout=app_update.STARTUP_CHECK_TIMEOUT_SECONDS, git_timeout=git_timeout)),
             name="MCUApplicationUpdateCheck", daemon=True)
         checker.start()
-        checker.join(app_update.STARTUP_CHECK_BUDGET_SECONDS)
+        checker.join(app_update.STARTUP_CHECK_BUDGET_SECONDS + git_timeout)
         if not outcome:
             message = "Application update check exceeded its startup budget; continuing."
             _record_bootstrap_log("UPDATE", message)
             notify(message)
             return None
         checked = outcome[0]
+        if checked.detail and checked.status in ("current", "available"):
+            message = f"Application source {checked.detail}."
+            _record_bootstrap_log("UPDATE", message)
+            notify(message)
         if checked.status == "available":
             message = f"GitHub source update available: {checked.candidate.branch}@{checked.candidate.commit[:12]}"
             _record_bootstrap_log("UPDATE", message)

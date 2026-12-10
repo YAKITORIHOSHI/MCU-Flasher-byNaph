@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+from concurrent.futures.thread import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
@@ -16,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from uuid import uuid4
 
@@ -69,7 +71,7 @@ _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
 # leaves that board to its next upload instead of retrying it at every start.
 _FAILED_MARK = "failed.json"
 # Windows CMake caches the compiler's absolute path; old build attempts used the long SDK path.
-_WINDOWS_BUILD_LAYOUT = 1
+_WINDOWS_BUILD_LAYOUT = 2
 # The release commits: stores set up from Git clones of these tags stay ready.
 _SETUP_RECEIPT = {"schema": 2, "idf": "30aaf64524299d3bde422ca9a2848090d1bc5d0f",
                   "micropython": "0fd6c573ea815774668bbb16b8e197c8822368b2", "chips": list(CHIPS)}
@@ -236,6 +238,7 @@ def run_tool(command, *, cwd: Path, environment=None, report=None, cancelled=Non
     deadline = time.monotonic() + timeout
     quiet_until = time.monotonic() + stall if stall else None
     tail = deque(maxlen=4096 if capture else 100)
+    failure_lines = []
     pending = bytearray()
     last_progress = None
 
@@ -250,6 +253,8 @@ def run_tool(command, *, cwd: Path, environment=None, report=None, cancelled=Non
             if progress is None or capture:
                 # A failure quotes the tail; bare download percentages explain nothing.
                 tail.append(line)
+            if len(failure_lines) < 12 and (failure_lines or line.startswith(("FAILED:", "CMake Error"))):
+                failure_lines.append(line)
             if report:
                 report(line)
 
@@ -278,7 +283,7 @@ def run_tool(command, *, cwd: Path, environment=None, report=None, cancelled=Non
         if pending:
             show(pending)
         if check and process.returncode:
-            detail = "\n".join(list(tail)[-8:])
+            detail = "\n".join(failure_lines or list(tail)[-8:])
             failure = RuntimeError(f"{Path(command[0]).name} exited with code {process.returncode}."
                                    + (f"\n{detail}" if detail else ""))
             failure.returncode = process.returncode
@@ -305,6 +310,7 @@ class SetupStatus:
     item: str
     percent: int | None
     overall: float
+    boards: tuple[tuple[str, str], ...] = ()
 
 
 _TOOL_LIST = re.compile(r"^Installing tools: (.+)$")
@@ -344,6 +350,7 @@ class SetupProgress:
         self._tools = [0, 0, None, 0.0]  # listed, finished, active tool, its fraction
         self._collected = 0
         self._board = None  # index, count, name, largest Ninja step total
+        self._boards = ()
 
     @property
     def stage(self):
@@ -367,6 +374,11 @@ class SetupProgress:
         self._board = [index, count, name, 0]
         self._fraction = max(self._fraction, index / count)
         self._publish(force=True)
+
+    def board_queue(self, rows, fraction, *, force=False):
+        self._boards = tuple(rows)
+        self._fraction = max(self._fraction, min(1.0, fraction))
+        self._publish(force=force)
 
     def finish(self):
         if self._stage is not None:
@@ -445,12 +457,12 @@ class SetupProgress:
             item, percent = f"{name} firmware ({index + 1} of {count})", int(max(0.0, self._fraction * count - index) * 100)
         if self._stage == "python" and not self._collected and percent == 0:
             percent = None  # Creating the environment reports no measurable progress.
-        shown = (self._stage, item, percent)
+        shown = (self._stage, item, percent, self._boards)
         now = self._clock()
         if not force and (shown == self._shown or now - self._last_emit < self.MIN_INTERVAL):
             return
         self._shown, self._last_emit = shown, now
-        self._emit(SetupStatus(phase, item, percent, self.overall()))
+        self._emit(SetupStatus(phase, item, percent, self.overall(), self._boards))
 
 
 def _is_junction(path: Path | os.DirEntry) -> bool:
@@ -936,6 +948,7 @@ def _idf_environment(root: Path) -> dict[str, str]:
         # CMake starts Python scripts of its own. Keep their output in the encoding idf.py reads.
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         # Git writes files marked "text" with Windows' CRLF, so ESP-IDF rejected git components
         # (tinyusb) as corrupted: lock hashes are of the LF files every other system checks out.
         git_child_config(env, ("core.longpaths", "true"), ("core.autocrlf", "false"), ("core.eol", "lf"))
@@ -1290,10 +1303,12 @@ def _idf_export(root, base, env, cancelled):
     return activated
 
 
-def _idf_command(root: Path, board: str, build: Path):
+def _idf_command(root: Path, board: str, build: Path, *, source: Path | None = None):
     base, _, variant = board.partition("-")  # ESP32_GENERIC_S3-SPIRAM_OCT: a board and its variant
+    project_defines = ["-D", f"MICROPY_DIR={source.as_posix()}",
+                       "-D", f"MICROPY_PORT_DIR={(source / 'ports/esp32').as_posix()}"] if source else []
     return idf_script_command(venv_python(root / "python"), root / "esp-idf/tools/idf.py",
-                               "-B", build, "-D", f"MICROPY_BOARD={base}",
+                               "-B", build, *project_defines, "-D", f"MICROPY_BOARD={base}",
                                *(["-D", f"MICROPY_BOARD_VARIANT={variant}"] if variant else []))
 
 
@@ -1425,7 +1440,19 @@ def _firmware_built(root: Path, board: Board) -> bool:
         image = root / "dist" / _ESP8266_RELEASE.name
         return image.is_file() and image.stat().st_size == _ESP8266_RELEASE.size
     build = root / "builds" / board.id / "firmware"
-    return (build / "firmware.bin").is_file() and not _stale_build(build, micropython_source() / "ports/esp32")
+    port = _firmware_project(root, board.id)
+    return (build / "firmware.bin").is_file() and not _stale_build(build, port)
+
+
+def _windows_project(root: Path, board: str) -> Path:
+    return root / "tmp" / "mpy" / board
+
+
+def _firmware_project(root: Path, board: str) -> Path:
+    layout = root / "builds" / board / "windows-build.json"
+    if sys.platform == "win32" and _record(layout).get("layout") == _WINDOWS_BUILD_LAYOUT:
+        return _windows_project(root, board)
+    return micropython_source() / "ports/esp32"
 
 
 def firmware_ready(board: str) -> bool:
@@ -1483,8 +1510,12 @@ def prepare_firmware(*, report, cancelled, progress=None, firmware=None):
 
 
 def _prepare_boards(root: Path, boards, env: dict, report, cancelled, progress, firmware=None) -> list[str]:
-    """Build each board's firmware in order; return the IDs that did not build."""
+    """Prepare firmware, reporting the IDs that did not build."""
     progress.begin("firmware")
+    if sys.platform == "win32" and boards:
+        failed = _prepare_windows_boards(root, boards, env, report, cancelled, progress, firmware)
+        progress.finish()
+        return failed
     failed = []
     for index, board in enumerate(boards):
         if firmware is not None:
@@ -1508,6 +1539,87 @@ def _prepare_boards(root: Path, boards, env: dict, report, cancelled, progress, 
     progress.fraction(1.0)
     progress.finish()
     return failed
+
+
+def _prepare_windows_boards(root, boards, env, report, cancelled, progress, firmware):
+    """Share one compiler budget and give each Windows build its own IDF project."""
+    from main.core.build_resources import get_optimal_compiler_jobs
+
+    budget = get_optimal_compiler_jobs(storage_paths=(root,))
+    workers = min(2, len(boards), budget)
+    jobs = max(1, budget // workers)
+    source = (ensure_micropython_source(root, report=report, cancelled=cancelled)
+              if any(board.chip != "esp8266" for board in boards) else None)
+    env = dict(env, PATH=_windows_gcc_paths(root, env.get("PATH", "")))
+    lock = threading.Lock()
+    stop = threading.Event()
+    states = ["Pending"] * len(boards)
+    fractions = [0.0] * len(boards)
+
+    def stopped():
+        return stop.is_set() or bool(cancelled and cancelled())
+
+    def publish(*, force=False):
+        rows = zip((board.id for board in boards), states)
+        progress.board_queue(rows, sum(fractions) / len(boards), force=force)
+
+    def build_one(index, board):
+        if stopped():
+            raise InterruptedError("MicroPython firmware preparation cancelled.")
+        largest_step_total = 0
+        with lock:
+            states[index] = "Building…"
+            publish(force=True)
+
+        def record(line):
+            nonlocal largest_step_total
+            with lock:
+                report(f"[{board.id}] {line}")
+                match = _NINJA_STEP.match(line)
+                if match and int(match[2]) >= max(1, largest_step_total):
+                    largest_step_total = int(match[2])
+                    fractions[index] = max(fractions[index], min(0.99, int(match[1]) / largest_step_total))
+                    states[index] = line[:128]
+                elif not match and line.startswith(("Building MicroPython", "Executing action:", "Using MicroPython")):
+                    states[index] = line[:128]
+                publish()
+
+        mark = root / "builds" / board.id / _FAILED_MARK
+        ok = False
+        try:
+            _remove_tree(mark.parent / "submodules")
+            _build_firmware(root, board.id, env, report=record, cancelled=stopped, source=source, jobs=jobs)
+            if stopped():
+                raise InterruptedError("MicroPython firmware preparation cancelled.")
+            mark.unlink(missing_ok=True)
+            ok = True
+        except InterruptedError:
+            raise
+        except Exception as error:
+            if stopped():
+                raise InterruptedError("MicroPython firmware preparation cancelled.") from error
+            record(f"Firmware build failed: {error}")
+            _write_record(mark, _firmware_failure_receipt())
+        with lock:
+            if stopped():
+                raise InterruptedError("MicroPython firmware preparation cancelled.")
+            states[index] = "Ready" if ok else "Build failed"
+            fractions[index] = 1.0
+            publish(force=True)
+            if firmware is not None:
+                firmware(board, index, len(boards), ok)
+        return ok
+
+    publish(force=True)
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mcu-micropython-firmware") as pool:
+        futures = [pool.submit(build_one, index, board) for index, board in enumerate(boards)]
+        try:
+            return [board.id for board, future in zip(boards, futures) if not future.result()]
+        except BaseException:
+            stop.set()
+            for future in futures:
+                future.cancel()
+            raise
 
 
 def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
@@ -1633,13 +1745,15 @@ def idf_firmware(board: str, *, report, cancelled):
         if prepared:
             # A rebuild would only reconfigure (online) and confirm the same images.
             chip = next(entry.chip for entry in FIRMWARE_TARGETS if entry.id == board)
+            project = _firmware_project(root, board)
+            source = micropython_source() if project == _windows_project(root, board) else None
             command = [venv_python(root / "python")] if chip == "esp8266" else _idf_command(
-                root, board, root / "builds" / board / "firmware")
+                root, board, root / "builds" / board / "firmware", source=source)
             build = root / "dist" / _ESP8266_RELEASE.name if chip == "esp8266" else root / "builds" / board / "firmware"
             report(f"Using the MicroPython {MICROPYTHON_VERSION} {board} firmware Bootstrap prepared.")
         else:
             command, build = _build_firmware(root, board, env, report=report, cancelled=cancelled)
-        yield command, micropython_source() / "ports/esp32", env, build
+        yield command, _firmware_project(root, board), env, build
 
 
 def _firmware_environment(root: Path, cancelled) -> tuple[Path, dict]:
@@ -1654,7 +1768,7 @@ def _firmware_environment(root: Path, cancelled) -> tuple[Path, dict]:
     return root, _idf_export(root, base, env, cancelled)
 
 
-def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled):
+def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled, source=None, jobs=None):
     """Build ``board`` with ESP-IDF's exported ``env``; return its idf.py command and build folder.
 
     ESP8266 has no ESP-IDF build: its command is the SDK's Python (for esptool)
@@ -1665,27 +1779,42 @@ def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled):
         report(f"Using MicroPython {MICROPYTHON_VERSION}'s official {board} firmware from micropython.org.")
         image = _download(_ESP8266_RELEASE, root / "dist", report=report, cancelled=cancelled)
         return [venv_python(root / "python")], image
-    port = ensure_micropython_source(root, report=report, cancelled=cancelled) / "ports/esp32"
+    if source is None:
+        source = ensure_micropython_source(root, report=report, cancelled=cancelled)
+    port = source / "ports/esp32"
     build = root / "builds" / board / "firmware"
     layout = build.parent / "windows-build.json"
     expected_layout = {"layout": _WINDOWS_BUILD_LAYOUT}
     new_layout = sys.platform == "win32" and _record(layout) != expected_layout
+    if jobs is None:
+        from main.core.build_resources import get_optimal_compiler_jobs
+        jobs = get_optimal_compiler_jobs(storage_paths=(root,))
     if sys.platform == "win32":
+        from src.modules.micropython_windows import prepare_project
+
+        project = _windows_project(root, board)
+        prepare_project(source, project)
+        scratch = project / "scratch"
+        scratch.mkdir(exist_ok=True)
         # Both the configuration and Ninja must inherit the same compiler paths.
-        env = dict(env, PATH=_windows_gcc_paths(root, env.get("PATH", "")))
-    if new_layout or _stale_build(build, port):
+        env = dict(env, PATH=_windows_gcc_paths(root, env.get("PATH", "")),
+                   TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch),
+                   IDF_COMPONENT_CACHE_PATH=str(project / "component-cache"), MCU_FLASHER_QSTR_JOBS=str(jobs))
+    else:
+        project = port
+    if new_layout or _stale_build(build, project):
         _remove_tree(build)
     if new_layout:
         _write_record(layout, expected_layout)
-    _record_release_lockfiles(root, port, env, cancelled)
+    _record_release_lockfiles(root, project, env, cancelled)
     library = _BT_LIBS.get(chip)
     if library and not any((root / "esp-idf" / library).glob("*")):
         run_tool([_git_path(root) or "git", "-c", "protocol.file.allow=never", "submodule", "update", "--init",
                   "--filter=tree:0", "--", library], cwd=root / "esp-idf", environment=env, report=report,
                  cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
-    command = _idf_command(root, board, build)
+    command = _idf_command(root, board, build, source=source if sys.platform == "win32" else None)
     compiler = run_tool([command[0], "-I", "-B", "-c", "from mpy_cross import mpy_cross; print(mpy_cross)"],
-                        cwd=port, environment=env, cancelled=cancelled, capture=True)
+                        cwd=project, environment=env, cancelled=cancelled, capture=True)
     env["MICROPY_MPYCROSS"] = compiler[-1]
     env["MICROPY_MAINTAINER_BUILD"] = "1"
     # The release's own version, whether the store came from Git or a release archive.
@@ -1693,19 +1822,17 @@ def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled):
     env["MICROPY_GIT_HASH"] = _SETUP_RECEIPT["micropython"][:10]
     report(f"Building MicroPython {MICROPYTHON_VERSION} for {board} with ESP-IDF {IDF_VERSION}…")
     # The first configuration of a board downloads its ESP-IDF components.
-    run_tool([*command, "reconfigure"], cwd=port, environment=env, report=report,
+    run_tool([*command, "reconfigure"], cwd=project, environment=env, report=report,
              cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
-    from main.core.build_resources import get_optimal_compiler_jobs
     cmake = shutil.which("cmake", path=env["PATH"])
     if not cmake:
         raise RuntimeError("CMake is missing from the ESP-IDF environment. Run the optional setup again.")
-    jobs = get_optimal_compiler_jobs(storage_paths=(root,))
-    run_tool([cmake, "--build", build, "--parallel", str(jobs)], cwd=port, environment=env,
+    run_tool([cmake, "--build", build, "--parallel", str(jobs)], cwd=project, environment=env,
              report=report, cancelled=cancelled, timeout=1800)
     makeimg = idf_script_command(command[0], port / "makeimg.py", build / "sdkconfig",
                                  build / "bootloader/bootloader.bin", build / "partition_table/partition-table.bin",
                                  build / "micropython.bin", build / "firmware.bin", build / "micropython.uf2")
-    run_tool(makeimg, cwd=port, environment=env, report=report, cancelled=cancelled)
+    run_tool(makeimg, cwd=project, environment=env, report=report, cancelled=cancelled)
     return command, build
 
 

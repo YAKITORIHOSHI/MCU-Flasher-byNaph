@@ -76,14 +76,14 @@ class AIChangesChecks(unittest.TestCase):
             self.assertTrue(self.manager.redo_ai_edit_decision()['success'])
             self.assertEqual(path.read_bytes(), before.encode('utf-8'))
 
-    def test_automatic_windows_acceptance_records_history_without_a_notification(self):
+    def test_automatic_acceptance_records_history_without_a_notification(self):
         from main.qt.editor_panel import EditorBridgeAPI
 
         path = self.queue("Sketch.ino")
         review = self.manager.consume_ai_edit_snapshot(str(path))
         backend = SimpleNamespace(ai_review_manager=self.manager, emit=Mock())
         editor = EditorBridgeAPI(backend)
-        with patch.object(editor, "ai_quiet_auto_mode", return_value=True):
+        with patch("main.core.config.get_ai_auto_mode", return_value=True):
             self.assertTrue(editor.accept_ai_edit(str(path), review["revision"], True)["success"])
         backend.emit.assert_not_called()
         self.assertEqual(self.manager.get_ai_edit_reviews(), [])
@@ -869,11 +869,10 @@ class AIChangesChecks(unittest.TestCase):
         path = self.root / name
         path.write_text("new\n", encoding="utf-8")
         self.manager.queue_ai_edit_snapshot(path, "old\n", "new\n", prompt_context=prompt)
-        with patch("main.web_bridge.sys", SimpleNamespace(platform="win32")):
-            api._on_ai_edit_detected(str(path), "old\n", "new\n", True, True)
+        api._on_ai_edit_detected(str(path), "old\n", "new\n", True, True)
         return path
 
-    def test_windows_auto_mode_routes_edits_to_the_editor_without_a_notice(self):
+    def test_auto_mode_routes_edits_to_the_editor_without_a_notice(self):
         api = self._detected_api(auto=True)
         path = self._detected_edit(api, prompt={"id": "prompt-auto", "prompt": "Add the sensor"})
         api.emit.assert_not_called()

@@ -76,7 +76,8 @@ them, see the [README](README.md).
   the code was last edited (sketches saved before this was recorded show it after
   their next edit); **Cloud Auto-Save** in Settings pushes an open cloud
   sketch's saved changes in the background while the app is idle, at most once
-  per the seconds typed beside it (5 to 3600, 15 by default). Cloud sign-in offers Forgot password,
+  per the seconds typed beside it (5 to 3600, 15 by default). The toolbar cloud
+  arrow rises while Auto-Save pushes the sketch. Cloud sign-in offers Forgot password,
   and the account menu changes the password. Each project can open in
   its own window. **Rename sketch…** in a source tab's menu, **Rename…** on the
   Recent tab and Rename on the Cloud tab rename a sketch's folder and its main
@@ -105,13 +106,14 @@ them, see the [README](README.md).
   Monitor shows its address; Upload and Serial Monitor then work over Wi-Fi, with
   its WebREPL password kept in the credential store. Open With opens any `.py`
   file as a sketch. Right after installing
-  ESP-IDF, setup prepares each board’s firmware in turn under its own header and
-  full build log (ESP8266 uses MicroPython’s official image), and each later start
-  builds any board whose firmware is missing or older than the source, so uploads
-  never wait for it; Settings rebuilds and flashes it.
+  ESP-IDF, setup prepares each board’s firmware. On Windows, up to two boards
+  build at a time in separate temporary CMake projects. Bootstrap shows current
+  and pending boards and labels technical output by board. ESP8266 uses
+  MicroPython’s official image. Later starts prepare missing or outdated firmware.
   On Windows, ESP-IDF scripts use isolated Python with their own module
   directories and UTF-8 output. Short toolchain junctions work around GCC's
-  Windows path limit in both setup and upload-time firmware builds.
+  Windows path limit. qstr generation reads arguments from files in both setup
+  and upload-time firmware builds.
   Skip Compile and Upload speed are hidden for these sketches; firmware always
   flashes at 460800. Clean refreshes the sketch: it
   rebuilds `.venv` with fresh tools and removes Python caches, keeping every
@@ -159,8 +161,9 @@ them, see the [README](README.md).
   Settings sizes the assistant's text live. Its file edits are
   highlighted for you to accept or reject, with lines added, changed and removed
   counted in green, blue and red, or accepted as they arrive with Settings → AI
-  Assistant → Auto Mode, also when several arrive at once. On Windows,
-  successful automatic edits stay in AI Changes with the review bar closed.
+  Assistant → Auto Mode, also when several arrive at once. In Auto Mode the
+  review bar stays hidden on every desktop OS. AI Changes retains the edits,
+  including pending conflicts and failed decisions.
   One AI works on a
   sketch at a time: an assistant given a task while another works on the sketch,
   in the Assistant or a terminal, says so and waits; the subagents an assistant
@@ -200,13 +203,16 @@ them, see the [README](README.md).
   missing and verifies its registration. It finishes its package cleanup before
   opening the workspace. Windows uses a verified virtualenv with a pip seed for
   embeddable Python and keeps PlatformIO's package progress in live rows.
-  The first launch of a fresh Windows copy clears the saved Cloud sign-in.
+  The first launch of a fresh Windows copy clears the saved Cloud sign-in even
+  if a private Python environment has already been prepared.
   Any other board's compiler and uploader
   download the first time you compile for it. Windows components come from winget
   where it offers them, and a normal start asks for no permission. Every Windows
   start opens the Bootstrap window, which checks for an application update, then
   runs and logs every installation check before opening the workspace; a window
-  opened while the workspace already runs opens directly. A repair launch
+  opened while the workspace already runs opens directly. Windows Bootstrap can
+  verify a newer branch revision through Git when the GitHub API is unavailable.
+  A repair launch
   rebuilds anything missing. Windows restores a missing or damaged Qt runtime
   first, with no console window, and the workspace offers that repair when it
   finds Qt broken. A missing Arduino CLI, or one that does not run, is replaced

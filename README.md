@@ -87,8 +87,10 @@ latest version.
 - **Ubuntu, Linux Mint and Fedora:** setup installs the application for your
   account in `~/.local/share/mcu-flasher/application` and adds **MCU Flasher**
   to All Apps (with **MCU Flasher Lite** on Ubuntu and Mint). Start it from there afterwards.
-- **Windows:** sign in to Cloud again after installing a fresh copy. Bootstrap clears
-  the saved Cloud sign-in for the current deployment on first launch.
+- **Windows:** sign in to Cloud again after installing a fresh copy. Setup clears
+  the saved Cloud sign-in for the current deployment on first launch, even with a
+  prepared Python environment. For extracted copies, Bootstrap can verify an
+  update through Git when the GitHub API is unavailable.
 - **macOS:** the app is not notarized. Open a downloaded copy the first time
   with Control-click → **Open** (on macOS 15 or newer: **System Settings →
   Privacy & Security → Open Anyway**).
@@ -167,16 +169,19 @@ To install or retry ESP-IDF from an open workspace, use
 sketch, installs the tools in Bootstrap, then reopens the workspace. The installation
 unpacks MicroPython v1.29.0 from `installers/micropython-1.29.0.tar.xz` into
 `src/micropython-1.29.0` (a copy without the archive downloads it first), downloads
-ESP-IDF v5.5.2 once, then prepares every board’s
-firmware in turn, each under a header naming the board and its firmware ID, above
-that board’s full build log. ESP-IDF builds the ESP32 family; ESP8266 uses
+ESP-IDF v5.5.2 once, then prepares every board’s firmware. On Windows, Bootstrap
+builds up to two boards at a time and shows the current commands and pending
+boards in **Activity summary**. **Technical details** and `setup.log` identify
+the board for each line of output. ESP-IDF builds the ESP32 family. ESP8266 uses
 MicroPython’s official image. Later starts use them offline; Bootstrap builds any
 board whose firmware is missing or older than the source, so an upload never waits for it.
 The SDK, downloads and SDK Python environment live in the application’s hidden
 `src/micropython` on Windows or `src/.micropython` on Linux and macOS. On Windows,
 setup can use short junctions to the SDK and its GCC toolchains when paths get
-too long. Bootstrap and automatic firmware preparation during Upload use the
-same toolchain paths. Setup prepares private Git if it is missing.
+too long. Each Windows board gets its own temporary CMake project, and qstr
+generation reads its compiler flags from files. Bootstrap and automatic firmware
+preparation during Upload use the same build path. Setup prepares private Git
+if it is missing.
 A setup failure leaves Arduino C++ workspaces available. The SDK folder for
 your host and ESP-IDF version contains the latest `setup.log`.
 [MicroPython ESP32 build instructions](https://github.com/micropython/micropython/blob/v1.29.0/ports/esp32/README.md)
@@ -224,13 +229,15 @@ size and shares the Project Terminal's scrollback, clipboard shortcuts and
 clickable links.
 On Windows, **Settings → AI Assistant → Assistant text size** updates the running
 terminal. **Auto Mode** accepts edits quietly and keeps them available to inspect
-or revert in **AI Changes**. Edits that need a decision still open the review bar.
+or revert in **AI Changes**. The review bar stays hidden in Auto Mode. Switch
+Auto Mode off to review pending conflicts or failed decisions.
 
 **Settings** covers the theme, interface size, editor behaviour, compiler
 parallelism and serial options. To auto-save, enable **Auto-Save** and type a
 delay from 500 to 10,000 ms. **Cloud Auto-Save** pushes an open cloud sketch's saved
 changes in the background while the app is idle, at most once per the seconds typed
-beside it (15 by default). **Offline Mode**, for coding without internet, prepares
+beside it (15 by default). The arrow beside the sketch name rises while a cloud
+push is in progress. **Offline Mode**, for coding without internet, prepares
 every default board's tools and MicroPython's firmware and sketch tools in advance,
 then uses local packages only.
 

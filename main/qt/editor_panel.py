@@ -725,6 +725,8 @@ class EditorBridgeAPI(QObject):
     @Slot("QVariant", "QVariant", bool, result="QVariant")
     def accept_ai_edit(self, path: Any, revision: Any = "", automatic: bool = False) -> dict:
         """Accept through the same journal for a manual or automatic decision."""
+        if automatic and not self.ai_auto_mode():
+            return {"success": False, "error": "Auto Mode is off. You can review this edit manually."}
         p_str = str(path or "")
         rev_str = str(revision or "") if revision is not None else ""
         if self._backend and hasattr(self._backend, "ai_review_manager") and self._backend.ai_review_manager:
@@ -737,7 +739,7 @@ class EditorBridgeAPI(QObject):
                     sig_bus.ai_review_resolved.emit(p_str)
                 except Exception:
                     pass
-                if not (automatic and self.ai_quiet_auto_mode()):
+                if not automatic and not self.ai_auto_mode():
                     file_name = Path(p_str).name
                     self._backend.emit("notification", {
                         "title": "AI Edit Accepted",
@@ -763,12 +765,13 @@ class EditorBridgeAPI(QObject):
                     sig_bus.ai_review_resolved.emit(p_str)
                 except Exception:
                     pass
-                file_name = Path(p_str).name
-                self._backend.emit("notification", {
-                    "title": "AI Edit Rejected",
-                    "message": f"Restored original {file_name}",
-                    "type": "warning",
-                })
+                if not self.ai_auto_mode():
+                    file_name = Path(p_str).name
+                    self._backend.emit("notification", {
+                        "title": "AI Edit Rejected",
+                        "message": f"Restored original {file_name}",
+                        "type": "warning",
+                    })
             return res
         return {"success": False, "error": "No backend"}
 
@@ -777,10 +780,6 @@ class EditorBridgeAPI(QObject):
         """Settings → AI Assistant → Auto Mode: the review bar accepts each edit itself."""
         from main.core.config import get_ai_auto_mode
         return get_ai_auto_mode()
-
-    @Slot(result=bool)
-    def ai_quiet_auto_mode(self) -> bool:
-        return sys.platform == "win32" and self.ai_auto_mode()
 
     @Slot("QVariant", result="QVariant")
     def accept_pending_ai_edit(self, path: Any) -> dict:
@@ -1407,9 +1406,8 @@ class MonacoEditorPanel(QWidget):
 
     @Slot(bool)
     def _on_ai_auto_mode_changed(self, enabled: bool) -> None:
-        """Auto Mode turned on accepts the AI edit already waiting in the review bar."""
-        if enabled:
-            self._view.page().runJavaScript("window.applyAiAutoMode?.()")
+        """Apply visibility immediately and accept any eligible waiting edit."""
+        self._view.page().runJavaScript(f"window.applyAiAutoMode?.({json.dumps(enabled)})")
 
     @Slot(str)
     def _on_ai_review_resolved(self, _path: str) -> None:

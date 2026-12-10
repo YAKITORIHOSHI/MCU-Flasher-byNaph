@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QRectF
+from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QRectF, QVariantAnimation
 from PySide6.QtGui import QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget, QAbstractButton, QTabBar
@@ -20,8 +20,12 @@ def icon(name: str, color: str | None = None, *, size: int = 20) -> QIcon:
 
 @lru_cache(maxsize=192)
 def _render_icon(name, color, size):
+    return _render_svg(svg_source(name, color), size)
+
+
+def _render_svg(source, size):
     result = QIcon()
-    renderer = QSvgRenderer(QByteArray(svg_source(name, color).encode()))
+    renderer = QSvgRenderer(QByteArray(source.encode()))
     for ratio in (1, 2):
         pixmap = QPixmap(size * ratio, size * ratio)
         pixmap.setDevicePixelRatio(ratio)
@@ -302,3 +306,69 @@ class IconLabel(QLabel):
             x = max(2, (self.width() - 16) // 2) if not self.text() and self.alignment() & Qt.AlignmentFlag.AlignHCenter else 2
             icon(name, color, size=16).paint(painter, x, max(0, (self.height() - 16) // 2), 16, 16)
             painter.end()
+
+
+_CLOUD_UPLOAD_STEPS = 16
+
+
+@lru_cache(maxsize=96)
+def _cloud_upload_frame(color: str, frame: int) -> QIcon:
+    progress = frame / _CLOUD_UPLOAD_STEPS
+    offset = -4.5 * progress
+    opacity = min(1.0, 5.0 * (1.0 - progress))
+    source = svg_source("cloud", color).replace('id="upload-arrow"',
+                                               f'id="upload-arrow" transform="translate(0 {offset:.3f})" opacity="{opacity:.3f}"')
+    return _render_svg(source, 16)
+
+
+class SketchStatusIcon(IconLabel):
+    """Keep the project glyph fixed while the linked cloud's arrow rises."""
+
+    def __init__(self, parent):
+        super().__init__(parent=parent)
+        self._linked = False
+        self._pushing = False
+        self._animation = QVariantAnimation(self)
+        self._animation.setStartValue(0)
+        self._animation.setEndValue(_CLOUD_UPLOAD_STEPS)
+        self._animation.setDuration(1000)
+        self._animation.setLoopCount(-1)
+        self._animation.valueChanged.connect(self._show_upload_frame)
+        self.refresh_icon()
+
+    def set_cloud_state(self, linked: bool, pushing: bool) -> None:
+        state = linked, linked and pushing
+        if state == (self._linked, self._pushing):
+            return
+        self._linked, self._pushing = state
+        self.setAccessibleDescription("Saving this sketch to the cloud" if self._pushing else "")
+        self._sync_animation()
+
+    def _sync_animation(self) -> None:
+        from main.qt.motion import motion_enabled
+
+        if self._pushing and self.isVisible() and motion_enabled():
+            if self._animation.state() != QVariantAnimation.State.Running:
+                self._animation.start()
+        else:
+            self._animation.stop()
+        self.refresh_icon()
+
+    def _show_upload_frame(self, frame: int) -> None:
+        if self._pushing:
+            self.setPixmap(_cloud_upload_frame(Theme.TEXT, frame).pixmap(16, 16))
+
+    def refresh_icon(self) -> None:
+        if self._pushing:
+            animated = self._animation.state() == QVariantAnimation.State.Running
+            self._show_upload_frame(self._animation.currentValue() if animated else _CLOUD_UPLOAD_STEPS // 2)
+        else:
+            self.setPixmap(icon("cloud" if self._linked else "project").pixmap(16, 16))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_animation()
+
+    def hideEvent(self, event) -> None:
+        self._animation.stop()
+        super().hideEvent(event)

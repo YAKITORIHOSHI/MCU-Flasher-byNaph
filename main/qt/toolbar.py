@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 from main.core.constants import ESP_UPLOAD_SPEEDS, MONITOR_BAUD_RATES
 from main.core.ghost_sketch import ghost_sketch_title
 from main.core.theme import Theme
-from main.qt.icons import ActionButton as QPushButton, icon
+from main.qt.icons import ActionButton as QPushButton, SketchStatusIcon, icon
 from main.qt.theme import shortcut_tip
 
 DEFAULT_BAUD          = 115200
@@ -533,8 +533,7 @@ class PrimaryToolbar(QToolBar):
         rc_layout.addWidget(self.lbl_folder_info)
 
         # Sketch path label
-        self.lbl_sketch_icon = QLabel()
-        self.lbl_sketch_icon.setPixmap(icon("project").pixmap(16, 16))
+        self.lbl_sketch_icon = SketchStatusIcon(self.right_container)
         self.lbl_sketch_icon.setStyleSheet("color: #56cfbf; font-size: 13px; font-family: 'Segoe UI Emoji', sans-serif; background: transparent;")
         self.lbl_sketch_icon.setToolTip(shortcut_tip("Project", "Ctrl+O", "Open a project in this window or a new window"))
         self.lbl_sketch_icon.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -968,7 +967,7 @@ class PrimaryToolbar(QToolBar):
         link = getattr(self._backend, "_cloud_project_link", None)
         link = link if isinstance(link, dict) else None
         temporary = getattr(self._backend, "is_ghost_sketch", False) is True
-        self.lbl_sketch_icon.setPixmap(icon("cloud" if link else "project").pixmap(16, 16))
+        self._refresh_sketch_icon()
         if temporary:
             text = ghost_sketch_title(micropython=self._micropython_project())
         elif link:
@@ -1196,6 +1195,7 @@ class PrimaryToolbar(QToolBar):
         )
         sig_bus.project_updated.connect(self._on_target_selection_changed)
         sig_bus.cloud_project_updated.connect(self._on_cloud_project_updated)
+        sig_bus.cloud_autosave_activity.connect(self._on_cloud_autosave_activity)
         if connect_theme and hasattr(sig_bus, "theme_changed"):
             sig_bus.theme_changed.connect(self.apply_theme)
 
@@ -1207,6 +1207,18 @@ class PrimaryToolbar(QToolBar):
     def _on_cloud_project_updated(self, payload: dict) -> None:
         if payload.get("path") == self._current_sketch_path:
             self.update_sketch_label(self._current_sketch_path)
+
+    @Slot(dict)
+    def _on_cloud_autosave_activity(self, payload: dict) -> None:
+        if payload.get("backend") == id(self._backend):
+            self._refresh_sketch_icon()
+
+    def _refresh_sketch_icon(self) -> None:
+        linked = isinstance(getattr(self._backend, "_cloud_project_link", None), dict)
+        path = str(getattr(self._backend, "sketch_dir_path", "") or "")
+        autosave = getattr(self._backend, "_cloud_autosave", None)
+        pushing = bool(path and path == getattr(autosave, "pushing_path", ""))
+        self.lbl_sketch_icon.set_cloud_state(linked, pushing)
 
     def _show_folder_advice(self) -> None:
         from src.modules.platform_runtime import APP_ROOT, recommended_folders
@@ -1228,7 +1240,7 @@ class PrimaryToolbar(QToolBar):
                 f"color: {glass_inks(Theme.active_theme)['system']}; font-size: 14px; font-weight: 700; font-family: 'Montserrat', 'Segoe UI', sans-serif; background: transparent;"
             )
         if hasattr(self, "lbl_sketch_icon"):
-            self.lbl_sketch_icon.setPixmap(icon("cloud" if isinstance(getattr(self._backend, "_cloud_project_link", None), dict) else "project").pixmap(16, 16))
+            self.lbl_sketch_icon.refresh_icon()
             self.lbl_sketch_icon.setStyleSheet(
                 f"color: {Theme.CYAN}; font-size: 13px; font-family: 'Segoe UI Emoji', sans-serif; background: transparent;"
             )

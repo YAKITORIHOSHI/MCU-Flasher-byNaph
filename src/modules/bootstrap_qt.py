@@ -574,7 +574,8 @@ class BootstrapDialog(GlassDialog):
 
     def _render_package_rows(self):
         rows = self._presentation.rows
-        active = [row for row in rows if row.tone != "ok"]
+        firmware_queue = self._presentation.block_type == "firmware"
+        active = [row for row in rows if row.tone != "ok" and (not firmware_queue or row.tone != "fail")]
         active.sort(key=lambda row: {"fail": 0, "warn": 1, "normal": 2, "dim": 3}.get(row.tone, 2))
         count = 0 if self.height() < 320 else 1 if self.height() < 450 else 3
         visible = active[:count]
@@ -587,7 +588,12 @@ class BootstrapDialog(GlassDialog):
         for widget in self.package_rows[len(visible):]:
             widget.hide()
         complete = len(rows) - len(active)
-        if rows and not active:
+        if firmware_queue and rows:
+            pending = sum(row.tone == "dim" for row in rows)
+            ready = sum(row.tone == "ok" for row in rows)
+            failed = sum(row.tone == "fail" for row in rows)
+            note = f"{ready} ready · {failed} failed · {pending} pending"
+        elif rows and not active:
             note = f"{complete} package{'s' if complete != 1 else ''} complete"
         elif len(active) > len(visible):
             note = (f"{len(active)} packages queued or in progress · Technical details" if not visible else

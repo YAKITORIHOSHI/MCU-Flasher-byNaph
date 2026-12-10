@@ -115,6 +115,16 @@ def parse_package_rows(block_type, text):
     if not content:
         return ()
     rows = []
+    if block_type == "firmware":
+        for line in content[:32]:
+            board, separator, status = line.partition("  ")
+            if not separator or not re.fullmatch(r"[A-Z0-9_-]+", board):
+                continue
+            tone = {"Pending": "dim", "Ready": "ok", "Build failed": "fail"}.get(status, "normal")
+            step = re.match(r"\[(\d+)/(\d+)\] ", status)
+            percent = (min(99, int(step[1]) * 100 // int(step[2])) if step and int(step[2]) else None)
+            rows.append(PackageRow(board, _label(status), percent, tone, status))
+        return tuple(rows)
     if block_type == "pip":
         index = 0
         while index < len(content) and len(rows) < 96:

@@ -553,6 +553,9 @@ class CloudChecks(unittest.TestCase):
         other = "webrepl:fixture"
         self.store.values[other] = {"password": "device-password"}
         root = self.folder / "new-install"
+        # Launchers can prepare the environment before the first account check.
+        (root / "env").mkdir(parents=True)
+        (root / "env/pyvenv.cfg").touch()
         with patch.object(cloud, "CredentialStore", return_value=self.store) as store:
             self.assertTrue(cloud.prepare_windows_account_credentials(root))
             self.assertFalse(cloud.prepare_windows_account_credentials(root))
@@ -563,14 +566,27 @@ class CloudChecks(unittest.TestCase):
     def test_existing_windows_install_preserves_cloud_credentials_through_env_repair(self):
         self.login(save_login=True, remember_me=True)
         root = self.folder / "upgraded-install"
-        config = root / "env" / "pyvenv.cfg"
-        config.parent.mkdir(parents=True)
-        config.touch()
+        marker = root / "src/.user-data/windows/data/cloud" / (".credential-store-" + self.service._scope())
+        marker.parent.mkdir(parents=True)
+        marker.touch()
         with patch.object(cloud, "CredentialStore") as store:
             self.assertFalse(cloud.prepare_windows_account_credentials(root))
-            config.unlink()
+            marker.unlink()
             self.assertFalse(cloud.prepare_windows_account_credentials(root))
         store.assert_not_called()
+
+    def test_direct_windows_launch_resets_vault_before_suggesting_saved_login(self):
+        self.login(save_login=True, remember_me=True)
+        self.http.calls.clear()
+        root = self.folder / "direct-launch"
+        source = root / "main/core/cloud_sketch_service.py"
+        with patch.object(cloud.sys, "platform", "win32"), patch.object(cloud, "__file__", str(source)), \
+                patch.object(cloud, "user_cloud_directory", return_value=root / "cloud"), \
+                patch.object(cloud, "CredentialStore", return_value=self.store):
+            service = cloud.CloudSketchService(transport=self.http)
+            self.assertEqual(service.saved_login(), {})
+            self.assertFalse(service.restore_session())
+        self.assertFalse(self.http.calls)
 
     def test_windows_vault_failure_leaves_reset_pending(self):
         root = self.folder / "new-install"
@@ -686,10 +702,11 @@ class CloudChecks(unittest.TestCase):
     def test_auto_save_pushes_saved_edits_when_idle_and_pauses_on_conflict(self):
         from main.core import cloud_autosave
         meta = self.upload()
+        self.service.push_project(self.local, meta["id"], 1)  # Store hashes in the local link.
         events = []
         backend = SimpleNamespace(sketch_dir_path=self.local, is_busy=False, active_operation=None,
                                   _current_op_phase=None, cloud_sketch_service=self.service,
-                                  emit=lambda kind, payload: events.append(kind))
+                                  emit=lambda kind, payload: events.append((kind, saver.pushing_path)))
         stopped = threading.Event()
         stopped.set()  # No background polls: the test drives each one.
         with patch.object(cloud_autosave, "_cpu_ready", return_value=True), \
@@ -705,12 +722,18 @@ class CloudChecks(unittest.TestCase):
             self.assertEqual(cloud.read_project_link(self.local)["revision"], 2)
             (self.local / "Sketch.ino").write_bytes(b"// typed again\n")
             self.assertEqual(saver.tick(now=1014.0), "waiting", "At most one push per the chosen seconds")
+            with patch.object(self.service, "push_project", side_effect=cloud.CloudError("Fixture offline")), \
+                    self.assertRaisesRegex(cloud.CloudError, "Fixture offline"):
+                saver.tick(now=1030.0)
+            self.assertEqual(saver.pushing_path, "")
             elsewhere = self.service.pull_project(meta["id"], self.folder / "elsewhere")
             (elsewhere / "Sketch.ino").write_bytes(b"// another computer\n")
             self.service.push_project(elsewhere, meta["id"], 2)
             self.assertEqual(saver.tick(now=2000.0), "conflict")
             self.assertEqual(saver.tick(now=3000.0), "paused")
-        self.assertEqual(events, ["notification"])
+        active = ("project:cloud_autosave", str(self.local))
+        idle = ("project:cloud_autosave", "")
+        self.assertEqual(events, [active, idle, active, idle, active, ("notification", str(self.local)), idle])
         self.assertEqual(cloud.read_project_link(self.local)["revision"], 2, "A conflict never overwrites")
 
     def test_readable_cloud_folder_reopens_saved_edits_without_a_pull(self):

@@ -178,9 +178,12 @@ virtualenv and pip seed. Keep routine PlatformIO percentages in live rows and
 record named package installs and actual failures in the log. Windows MicroPython
 uses the same environment creator. Run ESP-IDF scripts with isolated sibling
 imports and UTF-8, and keep CMake and GCC on the short verified toolchain paths
-through Bootstrap and upload-time firmware builds. Verify the first-install
-Cloud reset and legacy evidence in `verify_cloud_sketch_service.py` and the
-MicroPython path and encoding in `verify_micropython.py`.
+through Bootstrap and upload-time firmware builds. Use one temporary CMake
+project per Windows board and up to two build workers sharing the compiler
+budget. Use files for qstr inputs and GCC response files for preprocessing.
+Verify first-install Cloud reset with a pre-created Python environment and with
+a direct workspace launch in `verify_cloud_sketch_service.py`. Verify the
+MicroPython path, qstr arguments and build queue in `verify_micropython.py`.
 
 **Lite.** `LITE-MODE/AGENTS.md` owns its rules: the window reopens as it was left
 (`src/preferences.rs`), the worker's first state gates every request, Resources puts
@@ -247,8 +250,8 @@ through download, install and verification. Run the Hermes vendor installer
 with a clean Python environment, hidden PortableGit extraction and streamed
 output. Verify the launcher before reporting completion and honor cancellation.
 OpenCode discovery prefers the shell command and matches only the actual CLI
-in process inventory. Auto Mode keeps successful acceptances in AI Changes
-with the editor review bar closed. Conflicts and errors still need review.
+in process inventory. On every desktop OS, Auto Mode keeps the review bar and
+its toggle hidden. AI Changes retains decisions and pending conflicts or errors.
 Verify with `verify_ai_agents.py`, `verify_assistant_startup.py`,
 `verify_ai_changes.py` and `verify_editor_review_ui.py`.
 
@@ -2772,6 +2775,8 @@ change; an unchanged push adds no revision. The link stores the cloud revision's
 source hashes for Cloud Auto-Save (`main/core/cloud_autosave.py`), which never holds
 a local save, polls every 5 s and pushes at most once per `shared.cloud_autosave_seconds`
 (Settings field, 5–3600, default 15). A write the published rules refuse retries without `edited_at`.
+Only an actual push animates the toolbar cloud arrow in the owning workspace.
+Clear the activity state on acknowledgement, conflict or failure.
 
 Every start runs `missing_defaults` (stat calls, any Python): deleted default board
 folders, default board tools, or an ESP core without ArduinoOTA are restored in the

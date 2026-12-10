@@ -47,6 +47,8 @@ def firmware_description(boards) -> str:
 
 def progress_row(status) -> str:
     """The Bootstrap live row, in the same form as package downloads."""
+    if status.boards:
+        return "\n".join(f"  {board}  {state}" for board, state in status.boards)
     head = f"  {LABEL}: {status.phase} — {status.item}"
     if status.percent is None:
         return head
@@ -56,6 +58,8 @@ def progress_row(status) -> str:
 
 
 def status_text(status) -> str:
+    if status.boards:
+        return f"Building MicroPython firmware · {status.percent}%"
     text = f"{LABEL} · {status.phase} {status.item}"
     return text + (f" · {status.percent}%" if status.percent is not None else "…")
 
@@ -134,10 +138,11 @@ def _complete_firmware(view, cancelled) -> bool:
         view.result(f"An upload builds its own board's firmware; the full output is in {log}.", "warn")
         return False
     view.end_progress()
-    view.result(f"MicroPython firmware is ready ({_duration(time.monotonic() - started)}).", "ok")
     if failed:
         view.result(f"The {', '.join(failed)} firmware did not build; Settings → MicroPython Firmware builds it again. "
                     f"The full output is in {log}.", "warn")
+    else:
+        view.result(f"MicroPython firmware is ready ({_duration(time.monotonic() - started)}).", "ok")
     return True
 
 

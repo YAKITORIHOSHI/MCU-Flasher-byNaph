@@ -327,6 +327,27 @@ class SourceUpdateChecks(unittest.TestCase):
                 checked, _ = self.bundled_check(comparison=comparison)
                 self.assertEqual(checked.status, "unavailable")
 
+    def test_windows_git_check_recovers_when_the_api_times_out(self):
+        marker = self.install / app_update.BUNDLED_REVISION_FILE
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"commit": "1" * 40}), encoding="utf-8")
+        history = f"{'2' * 40} 1764000000\n{'1' * 40} 1763900000\n".encode()
+        with patch.object(app_update, "_read_remote_commit", side_effect=app_update.ApplicationUpdateError("timeout")), \
+                patch.object(app_update, "_run_git", side_effect=[b"", history]), \
+                patch.object(app_update, "_git_with_progress") as fetch:
+            checked = app_update.check_for_update(self.install, state_base=self.state, git_timeout=10)
+        self.assertEqual(checked.status, "available")
+        self.assertEqual(checked.candidate.commit, "2" * 40)
+        self.assertIn("--filter=tree:0", fetch.call_args.args[0])
+        self.assertIn("refs/heads/main", fetch.call_args.args[0])
+
+    def test_git_fallback_requires_proven_ancestry_for_every_install_record(self):
+        history = f"{'2' * 40} 1764000000\n{'1' * 40} 1763900000\n".encode()
+        with patch.object(app_update, "_run_git", side_effect=[b"", history]), \
+                patch.object(app_update, "_git_with_progress"), \
+                self.assertRaisesRegex(app_update.ApplicationUpdateError, "newer than every installed revision"):
+            app_update._check_git_history("main", ["1" * 40, "3" * 40], timeout=10)
+
     def test_a_record_github_never_saw_is_judged_by_its_own_date(self):
         # What happened: a hand-made v11 ZIP recorded an amended commit GitHub never received.
         # Every comparison answered 404, so those copies silently stopped updating for good.

@@ -29,6 +29,7 @@ class CloudAutoSave:
         self._last_push = None
         self._restored = False
         self._paused = None  # (sketch id, local revision) whose cloud copy moved on elsewhere
+        self.pushing_path = ""
         threading.Thread(target=self._run, name="MCU_CloudAutoSave", daemon=True).start()
 
     def _run(self) -> None:
@@ -67,7 +68,10 @@ class CloudAutoSave:
             return "paused"
         if link.get("sha256") == _source_hashes(_root_snapshot(root)):
             return "saved"
+        activity = {"backend": id(backend)}
+        self.pushing_path = str(root)
         try:
+            backend.emit("project:cloud_autosave", activity)
             meta = service.push_project(root, link["sketch_id"], link["revision"])
         except CloudConflict:
             self._paused = (link["sketch_id"], link["revision"])
@@ -76,6 +80,9 @@ class CloudAutoSave:
                 "message": f"{link.get('name') or 'This sketch'} changed in the cloud. "
                            "Pull it in Cloud Sketches; Auto-Save continues after that."})
             return "conflict"
+        finally:
+            self.pushing_path = ""
+            backend.emit("project:cloud_autosave", activity)
         refresh = getattr(backend, "refresh_cloud_project_link", None)
         if callable(refresh):
             refresh()

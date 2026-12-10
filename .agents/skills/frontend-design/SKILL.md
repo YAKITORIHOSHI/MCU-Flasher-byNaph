@@ -77,7 +77,9 @@ shows its native window. Ready checks native visibility, foreground activation
 requires a successful owned grant, and repeat gestures preserve maximization.
 The main portal is modeless and independent of the workspace's modal ancestry;
 its forms/notices open nonblockingly and block only the portal. Bootstrap's
-button alternates Technical details / Activity summary. Verify real renderer
+button alternates Technical details / Activity summary. The Windows MicroPython
+activity shows the two builds and a pending count with the same progress rows.
+Technical details retains board labels on full build output. Verify real renderer
 captures on owned displays and keep simulated scale evidence distinct.
 
 
@@ -267,9 +269,12 @@ and link behavior.
 On Windows, put the install activity indicator beside progress text under the
 agent list and keep Cancel reachable while work runs. Retire the indicator on
 success, cancellation or failure. Change the running terminal font and grid
-when Settings applies a new size. For successful Auto Mode edits, keep the
-review bar closed and let AI Changes show the decision. Surface conflicts and
-failed decisions in the review bar.
+when Settings applies a new size. On every desktop OS, keep the review bar and
+its toggle hidden throughout Auto Mode, including on conflicts and failed
+decisions. Preserve pending reviews, editor buffers and AI Changes history.
+Keep the toolbar cloud outline fixed while the arrow rises during an actual
+Cloud Auto-Save push. Stop the owned motion when the push ends or the icon is
+hidden, and show a static indicator for reduced motion.
 
 Developer Access has its own neobrutalist identity on Windows and Ubuntu.
 Use solid cream backdrops, white paper cards, thick black borders, hard offset

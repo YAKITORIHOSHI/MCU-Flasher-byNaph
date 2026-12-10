@@ -135,7 +135,6 @@ FIXTURE = r"""
     recovery_complete: () => true,
     get_ai_edit_reviews: () => state.reviews,
     ai_auto_mode: () => !!state.autoMode,
-    ai_quiet_auto_mode: () => !!state.autoMode && !!state.quietAutoMode,
     consume_ai_edit_snapshot: path => state.reviews.find(s => window.projectPathKey(s.path) === window.projectPathKey(path)) || {},
     get_ai_history_state: () => state.history,
     mark_modified: () => true,
@@ -610,23 +609,46 @@ class EditorReviewChecks(unittest.TestCase):
         finally:
             self.js("window.__reviewFixture.autoMode = false; true")
 
-    def test_windows_auto_mode_keeps_the_review_bar_closed_and_history_available(self):
-        self.js("""Object.assign(window.__reviewFixture, {autoMode:true, quietAutoMode:true});
-          window.setAiBannerHidden(false); true""")
-        self.addCleanup(self.js, "Object.assign(window.__reviewFixture, {autoMode:false,quietAutoMode:false}); true")
+    def test_auto_mode_keeps_both_review_and_history_bar_hidden(self):
+        self.js("window.__reviewFixture.autoMode = true; true")
         self.review("quiet-auto")
         self.assertEqual(self.snapshot()["banner"], "none")
         until(lambda: "History" in self.snapshot()["title"] and not self.snapshot()["pending"])
         snap = self.snapshot()
         self.assertEqual(snap["banner"], "none")
         self.assertEqual(snap["calls"][-1]["args"][1:], ["quiet-auto", True])
+        self.assertEqual(snap["toggle"]["display"], "none")
         self.assertEqual(snap["toggle"]["expanded"], "false")
-        self.js("window.toggleAiBanner(); true")
-        self.assertEqual(self.snapshot()["banner"], "flex")
-        self.js("window.__reviewFixture.autoMode = false; true")
+        self.js("window.setAiBannerHidden(false); window.toggleAiBanner(); true")
+        self.assertEqual(self.snapshot()["banner"], "none")
+        self.js("window.__reviewFixture.autoMode = false; window.applyAiAutoMode(false); true")
         self.review("manual-after-auto")
         self.assertEqual(self.snapshot()["banner"], "flex")
         self.assertEqual(self.snapshot()["pending"], ["manual-after-auto"])
+
+    def test_auto_mode_leaves_conflicting_unsaved_text_intact_with_the_review_hidden(self):
+        self.async_js(r"""
+          const f = window.__reviewFixture;
+          f.autoMode = true;
+          await window.applyAiAutoMode(true);
+          const model = f.models.get(window.projectPathKey(f.mainPath));
+          window.activateProjectFile(f.mainPath);
+          model.setValue('// keep this unsaved text');
+          document.querySelector('#tab-bar .tab.active .dirty-dot').style.display = 'inline';
+          f.reviews = [{ path:f.mainPath, fileName:'Sketch.ino', revision:'conflict',
+            beforeExists:true, afterExists:true, content:'// AI text' }];
+          await window.reloadActiveFileWithDiff(f.mainPath);
+          return true;
+        """)
+        snap = self.snapshot()
+        self.assertEqual(snap['banner'], 'none')
+        self.assertEqual(snap['toggle']['display'], 'none')
+        self.assertEqual(snap['pending'], ['conflict'])
+        self.assertFalse([call for call in snap['calls'] if call['method'] == 'accept_ai_edit'])
+        self.assertEqual(self.js('window.editorInstance.getModel().getValue()'), '// keep this unsaved text')
+        self.js('window.__reviewFixture.autoMode = false; window.applyAiAutoMode(false); true')
+        self.assertEqual(self.snapshot()['banner'], 'flex')
+        self.assertIn('Unsaved editor changes conflict', self.js("document.getElementById('ai-review-message').title"))
 
     def test_auto_mode_accepts_an_edit_that_arrives_during_another_decision(self):
         """Two AI edits in a row: the second shows while the first is still being accepted."""
@@ -672,6 +694,8 @@ class EditorReviewChecks(unittest.TestCase):
         })()""")
         self.review('refused')
         until(lambda: 'Fixture refuses' in self.js("document.getElementById('ai-review-message').title"))
+        self.assertEqual(self.snapshot()['banner'], 'none')
+        self.assertEqual(self.snapshot()['toggle']['display'], 'none')
         for _ in range(30):
             APP.processEvents()
             time.sleep(.01)

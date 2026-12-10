@@ -379,6 +379,7 @@ class CloudSketchService:
         self._expires_at = 0.0
         self._remember = False
         self._session_scope = ""
+        self._windows_install_pending = sys.platform == "win32" and credential_store is None and data_dir is None
 
     def _config(self) -> dict:
         cfg = firebase_configuration()
@@ -400,6 +401,14 @@ class CloudSketchService:
 
     def _scope(self) -> str:
         cfg = self._config()
+        if self._windows_install_pending:
+            # Direct workspace launches also have to establish the copy's identity
+            # before reading or writing this deployment's shared Windows vault.
+            try:
+                prepare_windows_account_credentials(Path(__file__).resolve().parents[2])
+            except OSError as error:
+                raise SecureStorageError(f"Windows could not initialize Cloud sign-in: {error}") from None
+            self._windows_install_pending = False
         return self._configuration_scope(cfg)
 
     @property
@@ -1499,9 +1508,9 @@ def prepare_windows_account_credentials(app_root: Path) -> bool:
             return False
         scope = CloudSketchService._configuration_scope(firebase_configuration())
         local_marker = home / "data" / "cloud" / (".credential-store-" + scope)
-        # Older installations identified their own saved login with this marker
-        # or had already prepared env. Packaged releases include neither file.
-        first_launch = not (local_marker.is_file() or (app_root / "env" / "pyvenv.cfg").is_file())
+        # A runtime can be seeded or repaired before Bootstrap gets here. The
+        # copy must already have its own Cloud marker to adopt a legacy sign-in.
+        first_launch = not local_marker.is_file()
         if first_launch:
             store = CredentialStore(platform="win32")
             store.delete("session:" + scope)

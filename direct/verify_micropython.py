@@ -27,6 +27,7 @@ from main.core import python_project_import as importer
 from main.core.project_scaffold import create_project_scaffold
 from src.modules import bootstrap_micropython
 from src.modules import micropython_tools as tools
+from src.modules import micropython_windows
 from src.modules.bootstrap_platformio import extended_windows_path
 
 from PySide6.QtCore import QTimer
@@ -1180,6 +1181,7 @@ class SketchChecks(unittest.TestCase):
 
         def run(command, **options):
             self.assertEqual(options["environment"]["PATH"], "short")
+            self.assertEqual(options["cwd"], tools._windows_project(self.root, board))
             self.assertFalse(previous.exists(), "Old CMake and Ninja files must be retired before building.")
             if command[-1] == "reconfigure":
                 build.mkdir(exist_ok=True)
@@ -1190,6 +1192,8 @@ class SketchChecks(unittest.TestCase):
 
         with patch.object(sys, "platform", "win32"), \
                 patch.object(tools, "_windows_gcc_paths", return_value="short"), \
+                patch.object(micropython_windows, "prepare_project", side_effect=lambda _, project: project.mkdir(
+                    parents=True, exist_ok=True)), \
                 patch.object(tools.shutil, "which", return_value="cmake.exe"), \
                 patch.object(tools, "run_tool", side_effect=run):
             command, folder = tools._build_firmware(self.root, board, env, report=Mock(), cancelled=None)
@@ -1200,6 +1204,59 @@ class SketchChecks(unittest.TestCase):
             with patch.object(tools, "_remove_tree", wraps=tools._remove_tree) as cleanup:
                 tools._build_firmware(self.root, board, env, report=Mock(), cancelled=None)
             self.assertNotIn(build, [call.args[0] for call in cleanup.call_args_list])
+
+    def test_windows_qstr_passes_large_compiler_arguments_in_a_file(self):
+        flags = [f"-Ipath with spaces/{n:03d}/{'a' * 90}" for n in range(128)]
+        flags.append('-DVERSION="two words"')
+        with micropython_windows._response_command(["gcc.exe", *flags], self.root) as command:
+            self.assertEqual(len(command), 2)
+            response = Path(command[1][1:])
+            contents = response.read_text(encoding="utf-8")
+            self.assertGreater(len(contents), 8191)
+            self.assertIn(f'"{flags[0]}"\n', contents)
+            self.assertIn(r'"-DVERSION=\"two words\""', contents)
+        self.assertFalse(response.exists())
+
+    def test_windows_firmware_queue_shares_compiler_jobs_and_keeps_board_results(self):
+        boards = tools.BOARDS[:4]
+        source = self.unpacked_source()
+        first_pair = threading.Barrier(2, timeout=5)
+        entered = set()
+        lock = threading.Lock()
+        maximum = 0
+        events = []
+
+        def build(root, board, env, *, report, cancelled, source, jobs):
+            nonlocal maximum
+            with lock:
+                entered.add(board)
+                maximum = max(maximum, len(entered))
+            self.assertEqual(jobs, 3)
+            self.assertEqual(env["PATH"], "short")
+            self.assertEqual(source, tools.micropython_source())
+            report("[2/30] Building C object driver.c.obj")
+            try:
+                if board in (boards[0].id, boards[1].id):
+                    first_pair.wait()
+                if board == boards[2].id:
+                    raise RuntimeError("fixture compiler failure")
+            finally:
+                with lock:
+                    entered.remove(board)
+
+        progress = tools.SetupProgress(events.append)
+        with patch.object(sys, "platform", "win32"), \
+                patch("main.core.build_resources.get_optimal_compiler_jobs", return_value=6), \
+                patch.object(tools, "ensure_micropython_source", return_value=source) as prepare_source, \
+                patch.object(tools, "_windows_gcc_paths", return_value="short"), \
+                patch.object(tools, "_build_firmware", side_effect=build):
+            failed = tools._prepare_boards(self.root, boards, {}, Mock(), None, progress)
+        prepare_source.assert_called_once()
+        self.assertEqual(maximum, 2)
+        self.assertEqual(failed, [boards[2].id])
+        self.assertTrue(any(dict(status.boards).get(boards[3].id) == "Pending" for status in events))
+        self.assertEqual(dict(events[-1].boards)[boards[2].id], "Build failed")
+        self.assertEqual(dict(events[-1].boards)[boards[3].id], "Ready")
 
     def test_bootstrap_builds_pending_boards_and_remembers_a_failure(self):
         boards = [board for board in tools.BOARDS if board.id in ("ESP32_GENERIC_S3", "ESP32_GENERIC_C3")]
@@ -1237,9 +1294,8 @@ class SketchChecks(unittest.TestCase):
             self.assertTrue(bootstrap_micropython.complete_offer("install", view=view))
         prepare.assert_called_once_with(report=view.detail, cancelled=None, progress=view.progress, firmware=view.firmware)
         view.section.assert_called_once_with(bootstrap_micropython.FIRMWARE_TITLE)
-        (ready, tag), (warning, warning_tag) = (call.args for call in view.result.call_args_list)
-        self.assertEqual((tag, warning_tag), ("ok", "warn"))
-        self.assertIn("MicroPython firmware is ready", ready)
+        (warning, warning_tag), = (call.args for call in view.result.call_args_list)
+        self.assertEqual(warning_tag, "warn")
         self.assertIn("ESP32_GENERIC_C3", warning)
         view = Mock()
         with patch.object(tools, "tool_store", return_value=self.root), patch.object(tools, "idf_ready", return_value=True), \

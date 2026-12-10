@@ -493,8 +493,9 @@ release's commit to `src/dbs/source_revision.json`, and every applied update rew
 so the record travels with the folder. An update never moves a copy backwards: the updater
 asks GitHub how the branch relates to that record and to any per-user applied commit, and
 replaces source only when the branch is newer than all of them (a rewritten branch only if
-its commit is the later one). A failed comparison means no update, and a copy with no record
-is left alone. So publish a public ZIP only through `build_release.py`, which refuses one
+its commit is the later one). When the API is unavailable, Windows Bootstrap can
+fetch a bounded Git history and require every installed record to be an ancestor.
+A copy with no record is left alone. So publish a public ZIP only through `build_release.py`, which refuses one
 without its record: older copies still treat a missing record as older than `main`, and
 went back to two-week-old code that way. `main` is what every installation follows, so keep it
 moving with releases, and remember that pushing it reaches every installation on its next

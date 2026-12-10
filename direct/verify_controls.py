@@ -77,6 +77,34 @@ def bootstrap_fixture(mode="default", cores=4, lite=False):
 
 
 class ControlChecks(unittest.TestCase):
+    def test_cloud_upload_arrow_animates_only_during_a_visible_push(self):
+        from main.qt.icons import SketchStatusIcon
+
+        host = QWidget()
+        self.addCleanup(host.deleteLater)
+        icon = SketchStatusIcon(host)
+        host.show()
+        icon.show()
+        APP.processEvents()
+        icon.set_cloud_state(True, False)
+        resting = icon.pixmap().toImage()
+        with patch("main.qt.motion.motion_enabled", return_value=True):
+            icon.set_cloud_state(True, True)
+            self.assertEqual(icon._animation.state(), icon._animation.State.Running)
+            icon._animation.setCurrentTime(425)
+            self.assertNotEqual(icon.pixmap().toImage(), resting)
+            icon.hide()
+            self.assertEqual(icon._animation.state(), icon._animation.State.Stopped)
+            icon.show()
+            self.assertEqual(icon._animation.state(), icon._animation.State.Running)
+            icon.set_cloud_state(True, False)
+        self.assertEqual(icon._animation.state(), icon._animation.State.Stopped)
+        self.assertEqual(icon.pixmap().toImage(), resting)
+        with patch("main.qt.motion.motion_enabled", return_value=False):
+            icon.set_cloud_state(True, True)
+            self.assertEqual(icon._animation.state(), icon._animation.State.Stopped)
+            self.assertNotEqual(icon.pixmap().toImage(), resting)
+
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)

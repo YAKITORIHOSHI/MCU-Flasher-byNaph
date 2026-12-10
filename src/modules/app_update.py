@@ -75,6 +75,8 @@ ARCHIVE_TIMEOUT_SECONDS = 15 * 60
 # Running out of it only postpones an update to a later launch.
 STARTUP_CHECK_TIMEOUT_SECONDS = 3.0
 STARTUP_CHECK_BUDGET_SECONDS = 6.0
+GIT_FALLBACK_TIMEOUT_SECONDS = 10.0
+GIT_FALLBACK_HISTORY = 128
 # ``urlopen`` applies its timeout to individual socket operations. These bound
 # how far one blocked operation can overrun a deadline, and a stall this long is
 # treated as failure, so an ordinary pause must fit: one second made slow links
@@ -565,16 +567,47 @@ def _branch_offers_newer_source(installed: str, candidate: SourceCandidate, *, t
     return bool(installed_at and candidate.committed_at and candidate.committed_at > installed_at)
 
 
+def _check_git_history(branch: str, known: list[str], timeout: float) -> UpdateCheck:
+    """Check the same upstream when its REST API is unreachable. Fetch commit objects only."""
+    deadline = _network_deadline(timeout, "Git source check")
+    with tempfile.TemporaryDirectory(prefix="mcu-update-check-") as directory:
+        scratch = Path(directory)
+
+        def git(*arguments):
+            return _run_git(list(arguments), cwd=scratch,
+                            timeout=_remaining_network_timeout(deadline, "Git source check", timeout))
+
+        git("init", "--bare", "--template=")
+        _git_with_progress(["-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--filter=tree:0",
+                            f"--depth={GIT_FALLBACK_HISTORY}", REPOSITORY_URL, f"refs/heads/{branch}"],
+                           cwd=scratch, deadline=deadline, progress=None, cancelled=None, operation="check")
+        history = git("log", f"--max-count={GIT_FALLBACK_HISTORY}", "--format=%H %ct", "FETCH_HEAD")
+    try:
+        commits = [line.split() for line in history.decode("ascii").splitlines()]
+        commit, timestamp = commits[0]
+        committed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(timestamp)))
+        candidate = SourceCandidate(commit=commit, branch=branch, committed_at=committed_at)
+    except (UnicodeError, ValueError, IndexError, OSError, OverflowError) as error:
+        raise ApplicationUpdateError("Git returned invalid source update metadata.") from error
+    if not known:
+        return UpdateCheck("unidentified", candidate, "this copy does not record which version it is, so it is left as it is")
+    if candidate.commit in known:
+        return UpdateCheck("current", candidate, "checked through Git after the GitHub API was unavailable")
+    ancestors = {entry[0] for entry in commits if len(entry) == 2}
+    if not all(installed in ancestors for installed in known):
+        raise ApplicationUpdateError("Git could not verify that the branch is newer than every installed revision.")
+    return UpdateCheck("available", candidate, "checked through Git after the GitHub API was unavailable")
+
+
 def check_for_update(root: Path | str, *, config: object | None = None, timeout: float = 3.0,
                      state_base: Path | str | None = None,
-                     opener: Callable[..., Any] = urlopen) -> UpdateCheck:
+                     opener: Callable[..., Any] = urlopen, git_timeout: float = 0) -> UpdateCheck:
     """Check the canonical GitHub branch with a short, bounded startup request."""
     reason = update_skip_reason(root)
     if reason:
         return UpdateCheck("skipped", detail=reason)
     try:
         branch = update_branch(config)
-        candidate = _read_remote_commit(branch=branch, timeout=timeout, opener=opener)
     except ApplicationUpdateError as exc:
         return UpdateCheck("unavailable", detail=str(exc))
 
@@ -582,14 +615,16 @@ def check_for_update(root: Path | str, *, config: object | None = None, timeout:
     state_file = update_state_path(install_root, state_base=state_base)
     state = _read_json(state_file)
     known = _known_commits(install_root, state)
-    if not known:
-        return UpdateCheck(
-            "unidentified", candidate,
-            "this copy does not record which version it is, so it is left as it is")
-    # Replacing needs the branch to be newer than everything this copy might hold.
-    current = candidate.commit in known
-    dates = _known_dates(install_root, state)
+    detail = ""
     try:
+        candidate = _read_remote_commit(branch=branch, timeout=timeout, opener=opener)
+        if not known:
+            return UpdateCheck(
+                "unidentified", candidate,
+                "this copy does not record which version it is, so it is left as it is")
+        # Replacing needs the branch to be newer than everything this copy might hold.
+        current = candidate.commit in known
+        dates = _known_dates(install_root, state)
         for installed in known:
             if current:
                 break
@@ -603,7 +638,17 @@ def check_for_update(root: Path | str, *, config: object | None = None, timeout:
                     raise
                 current = not candidate.committed_at > recorded_at
     except ApplicationUpdateError as exc:
-        return UpdateCheck("unavailable", detail=str(exc))
+        if not git_timeout:
+            return UpdateCheck("unavailable", detail=str(exc))
+        try:
+            checked = _check_git_history(branch, known, git_timeout)
+        except ApplicationUpdateError as fallback:
+            return UpdateCheck("unavailable", detail=f"{exc} Git source check: {fallback}")
+        if checked.status == "unidentified":
+            return checked
+        candidate = checked.candidate
+        current = checked.status == "current"
+        detail = checked.detail
     cached = {
         "schema": STATE_SCHEMA,
         "repository": candidate.repository,
@@ -624,7 +669,7 @@ def check_for_update(root: Path | str, *, config: object | None = None, timeout:
         except ApplicationUpdateError:
             # A read-only per-user state directory must not prevent the app from launching.
             pass
-    return UpdateCheck("current" if current else "available", candidate)
+    return UpdateCheck("current" if current else "available", candidate, detail)
 
 
 def _safe_relative(name: str) -> PurePosixPath:
@@ -962,6 +1007,9 @@ def install_staged_source(root: Path | str, source_root: Path | str, source_name
 
 def _git_environment() -> dict[str, str]:
     environment = os.environ.copy()
+    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE"):
+        environment.pop(key, None)
     environment.update({
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -972,11 +1020,17 @@ def _git_environment() -> dict[str, str]:
         "GIT_LFS_SKIP_SMUDGE": "1",
         "LC_ALL": "C",
     })
+    if sys.platform == "win32":
+        from src.modules.windows_tool_paths import git_child_config
+        git_child_config(environment, ("core.longpaths", "true"))
     return environment
 
 
 def _git_executable() -> str:
     git = shutil.which("git")
+    if not git and sys.platform == "win32":
+        from src.modules.micropython_tools import _git_path, tool_store
+        git = _git_path(tool_store())
     if not git:
         raise _GitUnavailable("Git is not available for the preferred source clone.")
     return git
