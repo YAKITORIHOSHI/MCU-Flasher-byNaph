@@ -5,6 +5,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
 import java.io.ByteArrayOutputStream
+import java.nio.charset.CharacterCodingException
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -25,11 +26,17 @@ internal const val CLOUD_DATABASE = "https://mcu-flasher-c46e3-default-rtdb.asia
 private const val MAX_CLOUD_SKETCHES = 100
 // The desktop's response limit: 4 MiB of source can grow when JSON escapes it.
 private const val MAX_RESPONSE_BYTES = 24 * 1024 * 1024
+// The desktop's history bounds; the published rules keep revisions no older than the newest 20.
+private const val MAX_REVISIONS = 20
+private const val MAX_HISTORY_BYTES = 16 * 1024 * 1024
 private val cloudId = Regex("[A-Za-z0-9_-]{1,128}")
 // PlatformIO's test for the .ino that holds setup() or loop().
 private val mainSketch = Regex("""\bvoid\s+(setup|loop)\s*\(""")
 
-internal class CloudSketchFailure(message: String) : IOException(message)
+internal open class CloudSketchFailure(message: String) : IOException(message)
+
+/** The Cloud sketch a local copy is linked to was deleted, from this or another device. */
+internal class CloudSketchDeleted : CloudSketchFailure("This Cloud sketch was deleted.")
 
 internal data class CloudSketchEntry(
     val id: String, val name: String, val revision: Int, val updatedAt: Long, val fileCount: Int,
@@ -42,6 +49,10 @@ internal data class CloudSketchEntry(
 internal interface CloudSketchTransport {
     fun get(path: String, shallow: Boolean = false): JsonElement
     fun create(path: String, sketch: JsonObject): JsonElement
+    /** The value at [path] and its ETag, which [replace] needs to write it back. */
+    fun record(path: String): Pair<JsonElement, String>
+    /** Writes [sketch] over [path] only while it still has [etag]: a push never overwrites another one. */
+    fun replace(path: String, sketch: JsonObject, etag: String): JsonElement
 }
 
 /** The desktop's cloud sketch schema, scoped to the authenticated Firebase UID. */
@@ -56,13 +67,37 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         return ids.toList()
     }
 
-    suspend fun list(): List<CloudSketchEntry> = withTimeoutOrNull(40_000) {
+    /** The Cloud sketches Android opens: those with an .ino, newest first. */
+    suspend fun list(): List<CloudSketchEntry> = entries(arduinoOnly = true)
+
+    /** Every Cloud sketch's metadata, or only the Arduino ones ([arduino]), newest first. */
+    private suspend fun entries(arduinoOnly: Boolean): List<CloudSketchEntry> = withTimeoutOrNull(40_000) {
         coroutineScope {
             val worker = Dispatchers.IO.limitedParallelism(4)
-            ids().map { id -> async(worker) { metadata(id) } }.awaitAll()
+            ids().map { id -> async(worker) { metadata(id)?.takeIf { !arduinoOnly || arduino(it) } } }.awaitAll()
                 .filterNotNull().sortedByDescending(CloudSketchEntry::updatedAt)
         }
     } ?: throw CloudSketchFailure("Cloud took too long to load. Refresh to try again.")
+
+    /**
+     * Android works with Arduino C++ only: a sketch whose current revision has no .ino, such as a MicroPython
+     * sketch's main.py, stays on the desktop and is not listed. The names are read shallow, without the sources.
+     */
+    private fun arduino(entry: CloudSketchEntry): Boolean {
+        val keys = try {
+            transport.get("cloud_sketches/${entry.id}/versions/r${entry.revision}/files", shallow = true)
+        } catch (_: CloudSketchFailure) {
+            return true // As on the desktop: a row whose names cannot be read is listed, and opening it explains.
+        }
+        if (!keys.isJsonObject) return true
+        return keys.asJsonObject.keySet().any { key -> fileNameOf(key)?.endsWith(".ino", ignoreCase = true) == true }
+    }
+
+    /** The newest revision of Cloud sketch [id]. */
+    fun latest(id: String): CloudSketchEntry {
+        if (!cloudId.matches(id)) invalid()
+        return metadata(id) ?: throw CloudSketchDeleted()
+    }
 
     /** The revision's files, verified, with the primary .ino first and the rest by name. */
     fun download(expected: CloudSketchEntry): List<SketchFile> {
@@ -104,12 +139,8 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         return listOf(primary) + (files - primary).sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 
-    /** Saves [files], the primary .ino first, as a new Cloud sketch named [name]. */
-    suspend fun upload(name: String, files: List<SketchFile>): CloudSketchEntry {
-        val title = name.trim()
-        if (title.isEmpty() || title.length > 100 || title.any { it.code < 32 }) {
-            throw CloudSketchFailure("Enter a Cloud sketch name of up to 100 characters.")
-        }
+    /** The files of a revision, as the desktop writes them: name, content and SHA-256, keyed by the name's Base64. */
+    private fun fileEntries(files: List<SketchFile>): JsonObject {
         val sizes = files.map { it.source.encodeToByteArray() }
         if (files.isEmpty() || files.size > MAX_SKETCH_FILES || files.first().source.isBlank() ||
             sizes.any { it.size > MAX_SKETCH_FILE_BYTES } || sizes.sumOf { it.size } > MAX_SKETCH_BYTES) {
@@ -118,13 +149,80 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         if (files.any { !validFileName(it.name) } || files.map { it.name.lowercase(Locale.ROOT) }.toSet().size != files.size) {
             throw CloudSketchFailure("A file name in this sketch cannot be saved to Cloud.")
         }
-        val entries = list()
+        return JsonObject().apply {
+            files.zip(sizes).forEach { (file, bytes) ->
+                add(fileKey(file.name), JsonObject().apply {
+                    addProperty("name", file.name)
+                    addProperty("content", file.source)
+                    addProperty("sha256", sha256(bytes))
+                })
+            }
+        }
+    }
+
+    /**
+     * Pushes [files] as Cloud sketch [id]'s next revision, as the desktop's Push does: only while the Cloud still holds
+     * [expectedRevision], and only when the files differ from it. The newest 20 revisions stay in its history.
+     */
+    fun push(id: String, expectedRevision: Int, files: List<SketchFile>): CloudSketchEntry {
+        if (!cloudId.matches(id)) invalid()
+        val entries = fileEntries(files)
+        val (value, etag) = transport.record("cloud_sketches/$id")
+        if (value.isJsonNull) throw CloudSketchDeleted()
+        val record = value.objectValue()
+        val schema = record["schema"]
+        if (schema == null || !schema.isJsonPrimitive || !schema.asJsonPrimitive.isNumber || schema.asString != "1") {
+            throw CloudSketchFailure("This Cloud sketch uses an unsupported format.")
+        }
+        val meta = record["meta"]?.objectValue() ?: invalid()
+        val current = parseMetadata(id, meta)
+        if (current.revision != expectedRevision) {
+            throw CloudSketchFailure("This Cloud sketch changed. Pull it before pushing again.")
+        }
+        val versions = record["versions"]?.objectValue() ?: invalid()
+        val latest = versions["r$expectedRevision"]?.objectValue()?.get("files")?.objectValue() ?: invalid()
+        // Files the Cloud already holds add no revision, as on the desktop.
+        if (digests(latest) == digests(entries)) return current
+        val revision = expectedRevision + 1
+        if (revision > 1_000_000_000) throw CloudSketchFailure("This Cloud sketch has reached its revision limit.")
+        meta.addProperty("revision", revision)
+        meta.add("updated_at", serverTime())
+        meta.add("edited_at", serverTime())
+        meta.addProperty("file_count", files.size)
+        versions.add("r$revision", JsonObject().apply {
+            addProperty("revision", revision)
+            add("created_at", serverTime())
+            add("files", entries)
+        })
+        val ordered = versions.keySet().sortedBy { it.drop(1).toLongOrNull() ?: 0 }.toMutableList()
+        while (ordered.size > MAX_REVISIONS || versions.toString().encodeToByteArray().size > MAX_HISTORY_BYTES) {
+            if (ordered.size == 1) throw CloudSketchFailure("These files are too large for the Cloud sketch's history.")
+            versions.remove(ordered.removeAt(0))
+        }
+        val written = transport.replace("cloud_sketches/$id", record, etag).objectValue()
+        return parseMetadata(id, written["meta"]?.objectValue() ?: invalid())
+    }
+
+    private fun digests(files: JsonObject): Map<String, String> =
+        files.entrySet().associate { (_, raw) -> raw.objectValue().let { it.string("name") to it.string("sha256") } }
+
+    private fun serverTime() = JsonObject().apply { addProperty(".sv", "timestamp") }
+
+    /** Saves [files], the primary .ino first, as a new Cloud sketch named [name]. */
+    suspend fun upload(name: String, files: List<SketchFile>): CloudSketchEntry {
+        val title = name.trim()
+        if (title.isEmpty() || title.length > 100 || title.any { it.code < 32 }) {
+            throw CloudSketchFailure("Enter a Cloud sketch name of up to 100 characters.")
+        }
+        val fileEntries = fileEntries(files)
+        // The name and the 100-sketch limit count every Cloud sketch, MicroPython ones included.
+        val entries = entries(arduinoOnly = false)
         if (entries.size >= MAX_CLOUD_SKETCHES) throw CloudSketchFailure("This account already has 100 Cloud sketches.")
         if (entries.any { normalizedName(it.name) == normalizedName(title) }) {
             throw CloudSketchFailure("A Cloud sketch with that name already exists. Choose a different name.")
         }
         val id = UUID.randomUUID().toString().replace("-", "")
-        val timestamp = JsonObject().apply { addProperty(".sv", "timestamp") }
+        val timestamp = serverTime()
         val meta = JsonObject().apply {
             addProperty("id", id)
             addProperty("name", title)
@@ -133,15 +231,6 @@ internal class CloudSketchClient(private val uid: String, private val transport:
             add("created_at", timestamp)
             add("updated_at", timestamp)
             addProperty("file_count", files.size)
-        }
-        val fileEntries = JsonObject().apply {
-            files.zip(sizes).forEach { (file, bytes) ->
-                add(fileKey(file.name), JsonObject().apply {
-                    addProperty("name", file.name)
-                    addProperty("content", file.source)
-                    addProperty("sha256", sha256(bytes))
-                })
-            }
         }
         val revision = JsonObject().apply {
             addProperty("revision", 1)
@@ -177,6 +266,15 @@ internal class CloudSketchClient(private val uid: String, private val transport:
 
     private fun normalizedName(value: String) = value.trim().uppercase(Locale.ROOT).lowercase(Locale.ROOT)
     private fun fileKey(name: String) = Base64.UrlSafe.encode(name.encodeToByteArray()).trimEnd('=')
+
+    /** The file name a [fileKey] stands for, or null when it is not one. */
+    private fun fileNameOf(key: String): String? = try {
+        Base64.UrlSafe.decode(key + "=".repeat((4 - key.length % 4) % 4)).decodeToString(throwOnInvalidSequence = true)
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: CharacterCodingException) {
+        null
+    }
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
         .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
@@ -199,30 +297,45 @@ internal class FirebaseSketchTransport(private val uid: String, token: String) :
         if (!cloudId.matches(uid) || token.isBlank()) throw CloudSketchFailure("Sign in to access Cloud sketches.")
     }
 
-    override fun get(path: String, shallow: Boolean): JsonElement = request(path, shallow, null)
-    override fun create(path: String, sketch: JsonObject): JsonElement = request(path, false, sketch)
+    override fun get(path: String, shallow: Boolean): JsonElement = request(path, shallow, null, null).first
+    override fun create(path: String, sketch: JsonObject): JsonElement = request(path, false, sketch, "null_etag").first
 
-    private fun request(path: String, shallow: Boolean, sketch: JsonObject?): JsonElement {
+    override fun record(path: String): Pair<JsonElement, String> {
+        val (value, etag) = request(path, false, null, null, etag = true)
+        if (etag.isNullOrEmpty()) throw CloudSketchFailure("Cloud did not provide a revision guard. Nothing was changed.")
+        return value to etag
+    }
+
+    override fun replace(path: String, sketch: JsonObject, etag: String): JsonElement = request(path, false, sketch, etag).first
+
+    /** A Database request; a PUT of [sketch] applies only while the value has [ifMatch] ("null_etag": it is new). */
+    private fun request(
+        path: String, shallow: Boolean, sketch: JsonObject?, ifMatch: String?, etag: Boolean = false,
+    ): Pair<JsonElement, String?> {
         val query = if (shallow) "shallow=true&auth=$auth" else "auth=$auth"
         val connection = URL("$CLOUD_DATABASE/users/$uid/$path.json?$query").openConnection() as HttpURLConnection
         connection.instanceFollowRedirects = false
         connection.connectTimeout = 8_000
         connection.readTimeout = 12_000
         connection.setRequestProperty("Accept", "application/json")
+        if (etag) connection.setRequestProperty("X-Firebase-ETag", "true")
         try {
             if (sketch != null) {
                 val bytes = sketch.toString().encodeToByteArray()
                 connection.requestMethod = "PUT"
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                connection.setRequestProperty("If-Match", "null_etag")
+                connection.setRequestProperty("If-Match", ifMatch ?: "null_etag")
                 connection.setFixedLengthStreamingMode(bytes.size)
                 connection.outputStream.use { it.write(bytes) }
             }
             when (val status = connection.responseCode) {
                 200 -> Unit
                 401, 403 -> throw CloudSketchFailure("Cloud access was denied. Sign in again and retry.")
-                412 -> throw CloudSketchFailure("That Cloud sketch already exists. Try saving again.")
+                412 -> throw CloudSketchFailure(
+                    if (ifMatch == "null_etag") "That Cloud sketch already exists. Try saving again."
+                    else "This Cloud sketch changed. Pull it before pushing again.",
+                )
                 else -> throw CloudSketchFailure("Cloud request failed (HTTP $status).")
             }
             val output = ByteArrayOutputStream()
@@ -237,7 +350,7 @@ internal class FirebaseSketchTransport(private val uid: String, token: String) :
                     output.write(buffer, 0, count)
                 }
             }
-            return JsonParser.parseString(output.toString("UTF-8"))
+            return JsonParser.parseString(output.toString("UTF-8")) to connection.getHeaderField("ETag")
         } catch (failure: CloudSketchFailure) {
             throw failure
         } catch (_: JsonParseException) {

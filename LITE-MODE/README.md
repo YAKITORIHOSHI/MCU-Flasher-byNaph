@@ -60,6 +60,14 @@ native executables.
    Click a source filename, such as `MySketch.ino`, to open its original sketch
    directory in Ubuntu Files or Windows Explorer. File-manager launch errors
    appear in Lite; the link never opens the private build snapshot.
+   The dialog's **Cloud** tab signs in to your MCU Flasher Cloud account (**Keep
+   me signed in** lets the system keep the session for Lite and the main app) and
+   lists your Cloud sketches. Choose one to download it into the main app's Cloud
+   folder and open it; a copy without changes of its own takes the newest Cloud
+   revision first, while an edited one opens as it is. **Save to Cloud** copies
+   the open sketch to your Cloud as a new Cloud sketch: when the name is taken,
+   **Replace** adds it as that sketch's newest revision and **Save a copy** keeps
+   both. Create accounts, and edit, push or pull Cloud sketches, in the main app.
 2. **Board** searches the bundled official PlatformIO catalog by board name,
    ID, vendor, platform, MCU or framework. Multiple words match across these
    fields; exact names/IDs rank first, and misspellings offer labeled closest

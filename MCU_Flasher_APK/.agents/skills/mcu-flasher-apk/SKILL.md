@@ -38,7 +38,12 @@ support for a combination only after its physical milestones pass.
   **Clean** deletes `.build` (the shared core archive cache stays).
 - The upload dialog (`sketches/SketchUploadDialog.kt`) shows the board, the USB and Wi-Fi device lists,
   the restart status and this sketch's compile and upload log (`BuildTranscript` of `buildOutput`);
-  controls scroll in at most the upper half. Its **Serial monitor** button opens `SerialMonitorDialog`:
+  controls scroll in at most the upper half. After a verified write the upload view stays for 3 s
+  ("Serial monitor in N s…"), then the Serial monitor opens; `FlashController.upload()` clears
+  `verified`/`writtenBytes`/`uploadBytes` first, so a stopped compile never counts as a write. The Wi-Fi
+  card has **Refresh** and **Add IP manually** (a card with its own IPv4 error). The monitor has
+  **Clear** and, on USB, **RST**/**DTR** (`FlashController.pulse`, any MONITORING session, the post-upload
+  one included): the desktop's `_run_reset_waveform`; a restart resets `BootWatch` and waits for output. Its **Serial monitor** button opens `SerialMonitorDialog`:
   device lists, status, baud menu (USB only), the log and **Send** with a line ending (None/LF/CR/CRLF,
   CRLF by default, pref `line_ending`). The board is read while either dialog is open and the device is
   free (`FlashController.setMonitorOpen`), so the restart status needs no visible log. `BootWatch` counts
@@ -81,7 +86,7 @@ support for a combination only after its physical milestones pass.
   editor text, unsaved changes included. A reply's whole-file blocks (```` ```cpp file=<tab> ````)
   offer Apply: one undo step per tab (`SketchFileDocument.replaceAll`); an unclosed block never
   applies. Stop closes the connection. Replies sit in bubbles beside the app mark (`FlasherMark`); the
-  title's (i) shows the disclaimer adapted from the desktop list's. Under the model, **Thinking level**
+  title's (i) opens the disclaimer, adapted from the desktop list's, as its own card over the assistant. Under the model, **Thinking level**
   (`NimClient.thinkingLevels`, kept per model): gpt-oss `reasoning_effort`; Nemotron 3, Qwen3 (not
   coder/instruct) and GLM `chat_template_kwargs.enable_thinking` (Nemotron 3 Ultra adds
   `medium_effort`); DeepSeek V3.1+ `thinking`. Default sends nothing; a chosen level raises
@@ -101,7 +106,20 @@ support for a combination only after its physical milestones pass.
   order and builds each `.c`/`.cpp` beside the headers.
 - A Cloud sketch has one local copy, linked by `.cloud` (id, revision, file hashes) in its folder:
   opening it again reuses that copy, an unedited copy takes a newer revision in place, and copies older
-  versions made (`Name_2`, `Name_3`) with identical files collapse into it. Save to Cloud links too.
+  versions made (`Name_2`, `Name_3`) with identical files collapse into it.
+- **Files & Cloud** (`sketches/SketchFilesDialog.kt`, editor menu and Files button) replaces Save to
+  Cloud: add, rename and delete files (`sketchFileName`: .ino .cpp .c .h .hpp .txt; renaming the primary
+  .ino renames the sketch and its folder, keeping the AI chat), then **Push**/**Pull**. Push follows the
+  desktop's `push_project`: ETag-guarded PUT (`If-Match`), refused when the Cloud revision moved ("Pull it
+  before pushing again"), nothing written when the files match, at most 20 revisions and 16 MiB, older
+  ones pruned. A deleted Cloud sketch (`CloudSketchDeleted`) unlinks the copy; the next Push makes a new one.
+  Confirmations and file names open as nested cards.
+- The Cloud list shows only sketches with an `.ino` (`CloudSketchClient.list`); MicroPython ones stay
+  hidden, yet a new sketch's name and the 100-sketch limit count them.
+- Layout: the editor's controls are 40 dp (`LocalMinimumInteractiveComponentSize`, `GlassButton(compact)`,
+  `GlassIconButton(size)`), a long sketch name slides (`basicMarquee`), and `GlassSpinner` (Glass.kt) is the
+  only progress mark. The library header (title, Recent/Sketch/Cloud tabs) stays put while the list
+  scrolls in its own rounded container.
 - The editor is Sora Editor's `CodeEditor` in an `AndroidView` (`sketches/SketchCodeEditor.kt`,
   tested in `SketchCodeEditorTest`). Each `SketchFileDocument.content`, a Sora `Content`, keeps the text,
   cursor and undo history across rotation and mirrors into `source` for Compose. Enter keeps the

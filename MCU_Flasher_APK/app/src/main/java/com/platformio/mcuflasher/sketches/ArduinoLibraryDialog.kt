@@ -14,7 +14,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +44,7 @@ import com.platformio.mcuflasher.compiler.LibraryRelease
 import com.platformio.mcuflasher.compiler.libraryUpdates
 import com.platformio.mcuflasher.compiler.searchArduinoLibraries
 import com.platformio.mcuflasher.ui.GlassButton
+import com.platformio.mcuflasher.ui.GlassSpinner
 import com.platformio.mcuflasher.ui.GlassDialog
 import com.platformio.mcuflasher.ui.GlassTabs
 import com.platformio.mcuflasher.ui.glassFieldColors
@@ -80,7 +80,7 @@ internal fun ArduinoLibraryDialog(controller: FlashController, flash: FlashState
         onDismiss = onDismiss,
         expanded = true,
         status = {
-            if (catalog.loading || working) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            if (catalog.loading || working) GlassSpinner(description = "Working")
             Text(
                 catalog.message,
                 color = if (catalog.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,

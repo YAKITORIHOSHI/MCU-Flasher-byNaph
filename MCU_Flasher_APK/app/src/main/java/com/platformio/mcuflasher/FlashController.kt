@@ -190,8 +190,13 @@ internal class FlashController(private val app: FlasherApplication) {
         val boots = BootWatch()
         /** Lines Send queued for the monitor loop to write. */
         val outgoing = ConcurrentLinkedQueue<ByteArray>()
+        /** RST and DTR presses queued for the monitor loop. */
+        val signals = ConcurrentLinkedQueue<ModemSignal>()
         var started = false
     }
+
+    /** The serial monitor's RST (the board's own reset) and DTR (a plain DTR pulse) buttons. */
+    enum class ModemSignal { RESET, DTR }
 
     private val usb = app.getSystemService(UsbManager::class.java)
     private val attempt = FlashAttempt(app)
@@ -687,7 +692,9 @@ internal class FlashController(private val app: FlasherApplication) {
             state.update { it.copy(message = "Enable flash activity notifications to start this USB session.", failed = true) }
             return
         }
-        state.update { it.copy(uploadQueued = true, message = "Preparing the upload…", failed = false) }
+        state.update {
+            it.copy(uploadQueued = true, message = "Preparing the upload…", failed = false, verified = false, writtenBytes = 0, uploadBytes = 0)
+        }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 work?.let(::closeMonitor)
@@ -766,6 +773,15 @@ internal class FlashController(private val app: FlasherApplication) {
             work?.outgoing?.add(bytes) ?: return
         }
         state.update { it.copy(serial = (it.serial + "> $text\n").takeLast(SERIAL_LIMIT)) }
+    }
+
+    /** Empties the serial monitor's log. */
+    fun clearSerial() = state.update { it.copy(serial = "") }
+
+    /** Pulses the USB monitor's modem lines, as the desktop's RST and DTR buttons do; an upload's session monitors too. */
+    fun pulse(signal: ModemSignal) {
+        if (state.value.phase != FlashPhase.MONITORING || state.value.wifiSelected != null) return
+        work?.signals?.add(signal)
     }
 
     fun setLineEnding(ending: LineEnding) {
@@ -1150,6 +1166,7 @@ internal class FlashController(private val app: FlasherApplication) {
                 baud = wanted
             }
             request.outgoing.poll()?.let { port.write(it, 1_000) }
+            request.signals.poll()?.let { pulse(request, port, it) }
             val count = port.read(receive, 150)
             if (count > 0) {
                 pending.put(receive, 0, count).flip()
@@ -1172,6 +1189,45 @@ internal class FlashController(private val app: FlasherApplication) {
             }
         }
         if (batch.isNotEmpty()) recordSerial(request, batch.toString(), tail)
+    }
+
+    /**
+     * The desktop's reset waveforms (main/web_bridge.py `_run_reset_waveform`): ESP boards hold EN low with RTS and
+     * boot from flash; AVR boards reset on the DTR edge. DTR alone is the AVR pulse on any board. Both lines end idle.
+     */
+    private fun pulse(request: Work, port: UsbSerialPort, signal: ModemSignal) {
+        // A DTR pulse restarts AVR boards only; an ESP board's auto-reset circuit ignores DTR alone.
+        val restarts = signal == ModemSignal.RESET || request.board.isAvr
+        try {
+            if (signal == ModemSignal.RESET && !request.board.isAvr) {
+                port.dtr = false
+                port.rts = true
+                Thread.sleep(if (request.bridge.espUsb) 200 else 150)
+                port.rts = false
+            } else {
+                port.rts = false
+                port.dtr = false
+                Thread.sleep(50)
+                port.dtr = true
+                Thread.sleep(100)
+            }
+            port.dtr = false
+            port.rts = false
+            Thread.sleep(50)
+            if (restarts) {
+                // A restart the user asked for is no boot loop: the banners it prints start a new count.
+                request.boots.reset()
+                request.outputDeadline.set(System.nanoTime() + OUTPUT_WAIT_NS)
+            }
+            state.update {
+                it.copy(
+                    serial = (it.serial + if (signal == ModemSignal.RESET) "[RST]\n" else "[DTR]\n").takeLast(SERIAL_LIMIT),
+                    restart = if (restarts) RestartStatus.WAITING_FOR_OUTPUT else it.restart,
+                )
+            }
+        } catch (_: UnsupportedOperationException) {
+            state.update { it.copy(message = "This USB bridge has no RTS or DTR line.", failed = true) }
+        }
     }
 
     private fun recordSerial(request: Work, text: String, priorTail: String): String {

@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 
+from cloud import LiteCloud
 from isolation import adopt_legacy_state, child_setup, environment, protect_original, state_directory
 from preparation import main_core_directory
 from search import BoardSearch, rank_libraries
@@ -400,6 +401,8 @@ class Worker:
                               ORIGINAL / "src" / "gui_config.json.lock") if path is not None))
         if main_download is not None:
             self.protected.append(Path(main_download).resolve())
+        # The Open sketch dialog's Cloud tab: Cloud sketches download into the main app's Cloud folder.
+        self.cloud = LiteCloud(output, main_download or main_download_directory(ORIGINAL), lambda: self.source)
         from main.web_bridge import MCUWebBackendAPI, SUPPORTED_BOARDS
         self.boards = SUPPORTED_BOARDS
         # Official PlatformIO catalog, bundled for offline board selection.
@@ -783,8 +786,11 @@ class Worker:
         from main.core.config import add_recent_project
         add_recent_project(str(source))
         from main.core.log_channels import source_channels
+        from main.core.cloud_sketch_service import read_project_link
         self.output.send("project", {"path": str(source), "name": source.name, "files": files, "language": language,
-                                     "channels": source_channels(source)})
+                                     "channels": source_channels(source),
+                                     # A Cloud sketch's own copy: the main app pushes its edits, so Save to Cloud stays off.
+                                     "cloud": read_project_link(source) is not None})
         self.history(expected_project=str(source))
         self.log(f"Opened {source.name}. {len(files)} root source files captured; originals stay read-only.")
         if self._source_watch is None:
@@ -1370,6 +1376,9 @@ class Worker:
             return True
         if cmd in {"resources", "samples", "sample_source"}:
             self.read_resource(request)
+            return True
+        if cmd == "cloud":
+            self.cloud.request(request)  # On its own thread: a compile or upload may run meanwhile.
             return True
         if self.busy():
             raise RuntimeError("Wait for the current operation to finish")

@@ -44,6 +44,18 @@ class BootWatchTest {
     }
 
     @Test
+    fun restartsTheUserAskedForStartANewCount() {
+        val watch = BootWatch()
+        assertNull(watch.read("", banner, 0))
+        assertNull(watch.read("", banner, second))
+        // The serial monitor's RST: the next banners begin a new count.
+        watch.reset()
+        assertNull(watch.read("", banner, 2 * second))
+        assertNull(watch.read("", banner, 3 * second))
+        assertEquals(RestartStatus.BOOT_LOOP, watch.read("", banner, 4 * second))
+    }
+
+    @Test
     fun aBannerSplitAcrossReadsCountsOnceAndSlowRestartsAreNoLoop() {
         val watch = BootWatch()
         assertNull(watch.read("", "rst:0x1 (POWERON)\r\nrs", 0))

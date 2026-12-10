@@ -15,11 +15,29 @@ internal const val MAX_SKETCH_FILES = 128
 internal const val MAX_SKETCH_FILE_BYTES = 1024 * 1024
 internal const val MAX_SKETCH_BYTES = 4 * 1024 * 1024
 private val sketchFileTypes = setOf("ino", "cpp", "c", "h", "hpp", "py", "txt")
+// Android writes Arduino C++ only: a .py note that came with a desktop sketch is kept, never made here.
+private val newFileTypes = setOf("ino", "cpp", "c", "h", "hpp", "txt")
 private const val CLOUD_LINK = ".cloud"
 
 /** A root file a sketch keeps, as on the desktop: sources, plus .py and .txt notes. */
 internal fun isSketchFileName(name: String) =
     !name.startsWith('.') && name.substringAfterLast('.', "").lowercase(Locale.ROOT) in sketchFileTypes
+
+/**
+ * A file name typed for a new or renamed tab, with [extension] added when none was typed: the desktop's and Cloud's
+ * rule (a root file of up to 240 bytes, no path or reserved characters) and an Arduino C++ or text file type.
+ */
+internal fun sketchFileName(input: String, extension: String = "ino"): String {
+    val trimmed = input.trim()
+    val name = if ('.' in trimmed) trimmed else "$trimmed.$extension"
+    require(trimmed.isNotEmpty()) { "Enter a file name." }
+    require(!name.startsWith('.') && !name.endsWith('.') && name.none { it.code < 32 || it in "/\\:<>\"|?*" } &&
+        name.encodeToByteArray().size in 3..240) { "Use a name without / \\ : < > \" | ? * of up to 240 bytes." }
+    require(name.substringAfterLast('.').lowercase(Locale.ROOT) in newFileTypes) {
+        "Use .ino, .cpp, .c, .h, .hpp or .txt."
+    }
+    return name
+}
 
 @JvmInline
 internal value class SketchName private constructor(val stem: String) {
@@ -55,6 +73,9 @@ internal data class SketchFileSave(val name: String, val expectedSource: String,
 
 /** The local copy of a Cloud sketch; [edited] when its files differ from the revision it holds. */
 internal data class CloudCopy(val name: SketchName, val revision: Int, val edited: Boolean)
+
+/** The Cloud sketch a local sketch holds: [id] at [revision], [edited] when its files differ from that revision. */
+internal data class CloudLinkState(val id: String, val revision: Int, val edited: Boolean)
 
 internal class SketchSaveConflict : IOException("This sketch changed on disk. Reopen it before saving.")
 
@@ -118,6 +139,82 @@ internal class SketchStore(storage: File, accountId: String) {
     fun linkCloud(name: SketchName, id: String, revision: Int, files: List<SketchFile>) = synchronized(fileLock) {
         val folder = File(accountDirectory, name.stem)
         if (File(folder, name.fileName).isFile) writeLink(folder, CloudLink(id, revision, hashes(files)))
+    }
+
+    /** The Cloud sketch [name] is linked to, comparing [files] (the editor's text) with the linked revision. */
+    fun cloudLink(name: SketchName, files: List<SketchFile>): CloudLinkState? = synchronized(fileLock) {
+        readLink(File(accountDirectory, name.stem))?.let { CloudLinkState(it.id, it.revision, hashes(files) != it.hashes) }
+    }
+
+    /** Forgets [name]'s Cloud link, once its Cloud sketch was deleted: the next Push makes a new one. */
+    fun unlinkCloud(name: SketchName) = synchronized(fileLock) {
+        val link = File(File(accountDirectory, name.stem), CLOUD_LINK)
+        if (link.exists() && !link.delete()) throw IOException("Could not unlink the sketch from Cloud.")
+    }
+
+    /** Adds an empty [fileName] beside [name]'s other files. */
+    fun addFile(name: SketchName, fileName: String) = synchronized(fileLock) {
+        val folder = File(accountDirectory, name.stem)
+        val files = readFiles(name)
+        require(files.size < MAX_SKETCH_FILES) { "A sketch holds up to $MAX_SKETCH_FILES files." }
+        require(files.none { it.name.equals(fileName, ignoreCase = true) }) { "$fileName already exists in this sketch." }
+        if (!sketchChild(folder, fileName).createNewFile()) throw IOException("Could not add $fileName.")
+    }
+
+    /**
+     * Renames one of [name]'s files. The primary .ino names the sketch, so renaming it renames the sketch's folder
+     * too; the sketch's name afterwards is returned.
+     */
+    fun renameFile(name: SketchName, from: String, to: String): SketchName = synchronized(fileLock) {
+        if (from == name.fileName) {
+            require(to.endsWith(".ino", ignoreCase = true)) { "The main sketch file keeps the .ino extension." }
+            return@synchronized renameSketch(name, SketchName.parse(to))
+        }
+        val folder = File(accountDirectory, name.stem)
+        val source = sketchChild(folder, from)
+        val target = sketchChild(folder, to)
+        if (!source.isFile) throw IOException("This file is unavailable.")
+        if (from == to) return@synchronized name
+        require(readFiles(name).none { it.name.equals(to, ignoreCase = true) && !it.name.equals(from, ignoreCase = true) }) {
+            "$to already exists in this sketch."
+        }
+        if (!source.renameTo(target)) throw IOException("Could not rename $from.")
+        name
+    }
+
+    /** Deletes one of [name]'s files; the primary .ino stays, since it names the sketch. */
+    fun deleteFile(name: SketchName, fileName: String) = synchronized(fileLock) {
+        require(fileName != name.fileName) { "The main sketch file names the sketch and stays." }
+        val file = sketchChild(File(accountDirectory, name.stem), fileName)
+        if (!file.isFile || !file.delete()) throw IOException("Could not delete $fileName.")
+    }
+
+    /** One of [folder]'s own sketch files by name: never a path into another folder. */
+    private fun sketchChild(folder: File, fileName: String): File {
+        val file = File(folder, fileName)
+        if (!isSketchFileName(fileName) || file.parentFile != folder) throw IOException("This file name cannot be used.")
+        return file
+    }
+
+    /** Renames the sketch: its folder and its primary .ino, which share the name. */
+    fun renameSketch(name: SketchName, to: SketchName): SketchName = synchronized(fileLock) {
+        if (to.stem == name.stem) return@synchronized name
+        val folder = File(accountDirectory, name.stem)
+        val primary = File(folder, name.fileName)
+        if (!primary.isFile) throw IOException("This sketch is unavailable.")
+        require(directories().none { it.name.equals(to.stem, ignoreCase = true) && it.name != name.stem }) {
+            "A sketch with that name already exists."
+        }
+        require(folder.listFiles().orEmpty().none { it.name.equals(to.fileName, ignoreCase = true) && it != primary }) {
+            "${to.fileName} already exists in this sketch."
+        }
+        val renamed = File(folder, to.fileName)
+        if (!primary.renameTo(renamed)) throw IOException("Could not rename the sketch.")
+        if (!folder.renameTo(File(accountDirectory, to.stem))) {
+            renamed.renameTo(primary)
+            throw IOException("Could not rename the sketch.")
+        }
+        to
     }
 
     fun open(name: SketchName): StoredSketch = synchronized(fileLock) {

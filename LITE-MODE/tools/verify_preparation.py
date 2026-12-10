@@ -360,9 +360,13 @@ temporary.replace(path)
             editor_save("pins.h", "#define PIN 2\n")
             deadline = time.monotonic() + 8
             expected_files = {"path": str(source), "files": ["Sketch.ino", "pins.h"]}
-            while ("project:files", expected_files) not in output.events and time.monotonic() < deadline:
+            # The event also names the sketch's log channels (Logs list); only the path and files matter here.
+            def refreshed():
+                return any(event == "project:files" and {key: data.get(key) for key in expected_files} == expected_files
+                           for event, data in output.events)
+            while not refreshed() and time.monotonic() < deadline:
                 time.sleep(.025)
-            check(("project:files", expected_files) in output.events
+            check(refreshed()
                   and (staged / "Sketch.ino").read_text() == idle and (staged / "pins.h").is_file(),
                   "an idle Lite window refreshes its private source bytes and displayed file list after an atomic save")
             staged_before = (staged / "Sketch.ino").stat()

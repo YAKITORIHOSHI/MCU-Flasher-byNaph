@@ -25,6 +25,13 @@ internal class BootWatch {
         return if (looping) cause else null
     }
 
+    /** Starts counting again, after a restart the user asked for. */
+    fun reset() {
+        boots.clear()
+        cause = RestartStatus.BOOT_LOOP
+        looping = false
+    }
+
     companion object {
         private const val WINDOW_NS = 30_000_000_000L
         // The ROM's reset line: ESP32 family "rst:0x1 (POWERON)…", ESP8266 "rst cause:2, boot mode:(3,6)".

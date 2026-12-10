@@ -8,7 +8,7 @@ Sign in or create an account with email and password. The Firebase project for `
 
 **Recent** shows the most recently opened sketches. **Sketches** lists every saved sketch for the signed-in account on this device. Tap **+**, enter a name, and create the sketch. For example, `Blink LED` creates `Blink_LED/Blink_LED.ino` with `void setup()` and `void loop()`. Use **Save** to keep edits and the curved arrows to undo or redo them.
 
-**Cloud** lists sketches from the same Firebase account as desktop MCU Flasher. Tap a single-file Arduino sketch to open a local copy. In the editor, choose **Sketch actions → Save to Cloud** to publish the current buffer as a new snapshot. Cloud snapshots and local copies can be edited independently.
+**Cloud** lists the Arduino sketches (those with an `.ino`) from the same Firebase account as desktop MCU Flasher; tap one to open its local copy. In the editor, **Files & Cloud** adds, renames and deletes the sketch's files and pushes or pulls it: Push adds the next Cloud revision and is refused when the Cloud copy changed since the last pull.
 
 The editor indents like an IDE. **Enter** keeps the line's indent and adds a level after `{`, and a `}` typed on a blank line moves back a level. **Tab** inserts four spaces, or indents every selected line.
 

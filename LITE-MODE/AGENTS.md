@@ -119,6 +119,13 @@ dimmed backdrop, the board picker stays above
 Resources and Escape closes the top one. Dialog action rows use `action_row()`;
 a centered layout given a scrolling window's remaining height would spread its
 buttons across it. Use `picker_window` for the full frame and title-bar budget.
+Open sketch's Cloud tab (`python/cloud.py`) runs the main app's `CloudSketchService` on its
+own thread, one request at a time, each answered by one `cloud` event; `cloud:open` sends the
+downloaded folder through the ordinary `project` path. Its source root is the main app's
+download folder (the engine snapshot names a private one), and only that thread may write
+there, inside `isolation.writable_here`. Open downloads a missing copy and pulls the newest
+revision only into a copy whose sources match its link and no other window has open. Save to
+Cloud uploads the original folder and never writes a link into it.
 Open sketch and Resources share `DIALOG_SIZE`. Resources shows the list on the left
 and the sample code beside it from 760x430 points, else one scrolling column; keep
 column widths whole points so no scrollbar appears with nothing to scroll.

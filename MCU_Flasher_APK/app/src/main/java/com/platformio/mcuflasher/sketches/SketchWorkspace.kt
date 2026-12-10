@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -33,8 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
@@ -51,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
@@ -72,6 +70,7 @@ import com.platformio.mcuflasher.ui.GlassDialog
 import com.platformio.mcuflasher.ui.GlassIconButton
 import com.platformio.mcuflasher.ui.GlassMenu
 import com.platformio.mcuflasher.ui.GlassNotice
+import com.platformio.mcuflasher.ui.GlassSpinner
 import com.platformio.mcuflasher.ui.glassFieldColors
 import com.platformio.mcuflasher.ui.glassSheet
 import kotlinx.coroutines.flow.drop
@@ -289,67 +288,61 @@ private fun SketchLibrary(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.TopCenter,
     ) {
-        Box(Modifier.widthIn(max = 700.dp).fillMaxSize()) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                state = scroll,
-                contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 86.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        LibraryHeader(session.email, busy, signOut)
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "Sketch library", style = MaterialTheme.typography.headlineMedium,
-                                modifier = Modifier.weight(1f).semantics { heading() },
-                            )
-                            if (isCloud) TextButton(onClick = refreshCloud, enabled = !busy) { Text("Refresh") }
+        // The header, title and tabs stay put; only the list below them scrolls, inside its own container.
+        Column(Modifier.widthIn(max = 700.dp).fillMaxSize().padding(horizontal = 16.dp)) {
+            Column(Modifier.padding(top = 8.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LibraryHeader(session.email, busy, signOut)
+                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Sketch library", style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    // A list on screen keeps its place: refreshing it shows this spinner, not one over the rows.
+                    if (busy && listed) GlassSpinner(Modifier.padding(horizontal = 8.dp), description = "Refreshing")
+                    if (isCloud) TextButton(onClick = refreshCloud, enabled = !busy) { Text("Refresh") }
+                }
+                LibraryTabs(section, selectSection)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    // The list's own container: rows scroll under its rounded edge, never over the header.
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)),
+                    state = scroll,
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 86.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (error != null) item {
+                        GlassNotice(error, failed = true)
+                        if (!isCloud) TextButton(onClick = refresh, enabled = !busy) { Text("Refresh sketches") }
+                    }
+                    if (isCloud) {
+                        val cloud = session.cloudEntries
+                        if (cloud?.isEmpty() == true && error == null) item { EmptySketchList(section) }
+                        items(cloud.orEmpty(), key = { it.id }) { entry ->
+                            val detail = if (entry.fileCount == 1) "Updated ${entry.updated}"
+                            else "Updated ${entry.updated} · ${entry.fileCount} files"
+                            SketchRow(entry.name, detail, !busy) { openCloud(entry) }
                         }
-                        Box {
-                            LibraryTabs(section, selectSection)
-                            // A list on screen keeps its place: refreshing it shows this bar, not a spinner over the rows.
-                            if (busy && listed) {
-                                LinearProgressIndicator(
-                                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 18.dp).height(2.dp),
-                                )
+                    } else {
+                        if (entries.isEmpty() && !busy && error == null) item { EmptySketchList(section) }
+                        items(entries, key = { it.name.stem }) { entry ->
+                            val recent = section == SketchSection.RECENT
+                            val time = if (recent) entry.openedAt else entry.savedAt
+                            val relativeTime = DateUtils.getRelativeTimeSpanString(
+                                time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
+                            )
+                            SketchRow(entry.name.fileName, "${if (recent) "Opened" else "Saved"} $relativeTime", !busy) {
+                                open(entry.name)
                             }
                         }
                     }
                 }
-                if (error != null) item {
-                    GlassNotice(error, failed = true)
-                    if (!isCloud) TextButton(onClick = refresh, enabled = !busy) { Text("Refresh sketches") }
-                }
-                if (isCloud) {
-                    val cloud = session.cloudEntries
-                    if (cloud?.isEmpty() == true && error == null) item { EmptySketchList(section) }
-                    items(cloud.orEmpty(), key = { it.id }) { entry ->
-                        val detail = if (entry.fileCount == 1) "Updated ${entry.updated}"
-                        else "Updated ${entry.updated} · ${entry.fileCount} files"
-                        SketchRow(entry.name, detail, !busy) { openCloud(entry) }
-                    }
-                } else {
-                    if (entries.isEmpty() && !busy && error == null) item { EmptySketchList(section) }
-                    items(entries, key = { it.name.stem }) { entry ->
-                        val recent = section == SketchSection.RECENT
-                        val time = if (recent) entry.openedAt else entry.savedAt
-                        val relativeTime = DateUtils.getRelativeTimeSpanString(
-                            time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
-                        )
-                        SketchRow(entry.name.fileName, "${if (recent) "Opened" else "Saved"} $relativeTime", !busy) {
-                            open(entry.name)
-                        }
-                    }
-                }
+                if (busy && !listed) GlassSpinner(Modifier.align(Alignment.Center), size = 28.dp, description = "Loading sketches")
+                GlassButton(
+                    "New sketch", add, Modifier.align(Alignment.BottomEnd).padding(vertical = 16.dp),
+                    enabled = !busy, primary = true, icon = R.drawable.ic_sketch_add, raised = true,
+                )
             }
-            if (busy && !listed) {
-                CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp), strokeWidth = 3.dp)
-            }
-            GlassButton(
-                "New sketch", add, Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                enabled = !busy, primary = true, icon = R.drawable.ic_sketch_add, raised = true,
-            )
         }
     }
 }
@@ -403,7 +396,7 @@ private fun EmptySketchList(section: SketchSection) {
     val (title, message) = when (section) {
         SketchSection.RECENT -> "No recent sketches" to "Open a sketch and it will appear here."
         SketchSection.LOCAL -> "No saved sketches" to "Create a sketch to start writing Arduino code."
-        SketchSection.CLOUD -> "No Cloud sketches" to "Open a local sketch and choose Save to Cloud."
+        SketchSection.CLOUD -> "No Cloud sketches" to "Open a local sketch and push it from Files & Cloud."
     }
     Column(
         Modifier.fillMaxWidth().glassSheet().padding(18.dp),

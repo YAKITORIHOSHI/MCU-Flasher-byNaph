@@ -2,6 +2,7 @@ package com.platformio.mcuflasher.sketches
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,13 +31,14 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +66,6 @@ import com.platformio.mcuflasher.ui.GlassDialog
 import com.platformio.mcuflasher.ui.GlassIconButton
 import com.platformio.mcuflasher.ui.GlassMenu
 import com.platformio.mcuflasher.ui.GlassNotice
-import com.platformio.mcuflasher.ui.glassFieldColors
 import com.platformio.mcuflasher.ui.glassSheet
 import com.platformio.mcuflasher.ui.smokedGlass
 import com.platformio.mcuflasher.ui.theme.BlueInk
@@ -85,7 +86,7 @@ internal fun SketchEditorScreen(
     var showUpload by rememberSaveable { mutableStateOf(false) }
     var showMonitor by rememberSaveable { mutableStateOf(false) }
     var showLibraries by rememberSaveable { mutableStateOf(false) }
-    var showCloudSave by rememberSaveable { mutableStateOf(false) }
+    var showFiles by rememberSaveable { mutableStateOf(false) }
     var showBoards by rememberSaveable { mutableStateOf(false) }
     var showAssistant by rememberSaveable { mutableStateOf(false) }
     val flash by controller.ui.collectAsStateWithLifecycle()
@@ -99,14 +100,16 @@ internal fun SketchEditorScreen(
         }
     }
     DisposableEffect(editor) { onDispose { editor.release() } }
-    // Each tab keeps its own text, cursor and undo history in its Content.
-    val selectFile = { index: Int ->
-        if (index != document.selected) {
-            document.selected = index
-            editor.setText(document.file.content, true, null)
-            caret = document.file.content.cursor.run { leftLine to leftColumn }
+    // Each tab keeps its own text, cursor and undo history in its Content; the editor shows the selected one, also
+    // after the Files & Cloud card adds, renames or deletes a tab.
+    val shown = document.file
+    LaunchedEffect(editor, shown) {
+        if (editor.text !== shown.content) {
+            editor.setText(shown.content, true, null)
+            caret = shown.content.cursor.run { leftLine to leftColumn }
         }
     }
+    val selectFile = { index: Int -> document.selected = index }
     val goBack = {
         val live = controller.ui.value
         if (!session.busy && live.phase != FlashPhase.COMPILING && !live.uploadRunning) {
@@ -167,11 +170,11 @@ internal fun SketchEditorScreen(
             editor.hideSoftInput()
             showLibraries = true
         },
-        saveToCloud = {
-            if (!session.busy && controller.ui.value.phase == FlashPhase.READY) {
+        showFiles = {
+            if (!session.busy) {
                 editor.hideSoftInput()
-                model.clearCloudSave()
-                showCloudSave = true
+                model.readCloudLink(document)
+                showFiles = true
             }
         },
     )
@@ -216,9 +219,12 @@ internal fun SketchEditorScreen(
         }, onDismiss = { showBoards = false })
     }
     if (showAssistant) AssistantDialog(model, document, flash.board, onDismiss = { showAssistant = false })
-    if (showCloudSave) {
-        CloudSaveDialog(document, session, { model.saveToCloud(document, it) }) {
-            if (!session.busy) showCloudSave = false
+    if (showFiles) {
+        SketchFilesDialog(model, session, document, locked = flash.working) {
+            if (!session.busy) {
+                model.clearFilesStatus()
+                showFiles = false
+            }
         }
     }
     if (confirmExit) {
@@ -237,48 +243,6 @@ internal fun SketchEditorScreen(
             Text("${document.name.fileName} has unsaved changes.")
             session.error?.let { GlassNotice(it, failed = true) }
         }
-    }
-}
-
-@Composable
-private fun CloudSaveDialog(
-    document: SketchDocument,
-    session: SketchSession,
-    save: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var name by rememberSaveable { mutableStateOf(document.name.stem) }
-    val result = session.cloudSave
-    val saved = result?.failed == false
-    GlassDialog(
-        title = "Save to Cloud",
-        onDismiss = onDismiss,
-        dismissible = !session.busy,
-        actions = {
-            if (saved) {
-                GlassButton("Close", onDismiss)
-            } else {
-                TextButton(onClick = onDismiss, enabled = !session.busy) { Text("Cancel") }
-                GlassButton(
-                    "Save to Cloud", { save(name) }, enabled = !session.busy && name.isNotBlank(),
-                    primary = true,
-                )
-            }
-        },
-    ) {
-        if (!saved) {
-            Text(
-                if (document.files.size == 1) "Save a snapshot of ${document.name.fileName} to your account."
-                else "Save a snapshot of ${document.name.stem} and its ${document.files.size} files to your account.",
-            )
-            OutlinedTextField(
-                value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(),
-                label = { Text("Cloud sketch name") }, singleLine = true,
-                enabled = !session.busy, colors = glassFieldColors(),
-            )
-        }
-        if (session.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        result?.let { GlassNotice(it.message, it.failed) }
     }
 }
 
@@ -302,111 +266,117 @@ private fun SketchEditorLayout(
     showOutput: () -> Unit,
     showAssistant: () -> Unit,
     addLibrary: () -> Unit,
-    saveToCloud: () -> Unit,
+    showFiles: () -> Unit,
 ) {
     val canSave = document.dirty && !saving
-    BoxWithConstraints(
-        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        val compact = maxHeight < 390.dp
-        val headerOnly = maxHeight < 220.dp
-        Column(
-            Modifier.widthIn(max = 900.dp).fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 10.dp),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp),
+    // Material pads every tappable control to 48 dp; the editor's are 40 dp, to leave the code more room.
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 40.dp) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            Row(
-                Modifier.fillMaxWidth().glassSheet(RoundedCornerShape(18.dp)).padding(horizontal = 3.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            val compact = maxHeight < 390.dp
+            val headerOnly = maxHeight < 220.dp
+            Column(
+                Modifier.widthIn(max = 900.dp).fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp),
             ) {
-                IconButton(onClick = goBack, enabled = !saving) {
-                    Icon(painterResource(R.drawable.ic_sketch_back), contentDescription = "Back to sketches")
-                }
-                Column(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 4.dp)) {
-                    Text(
-                        document.name.fileName,
-                        style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!headerOnly || document.dirty || saving) {
+                Row(
+                    Modifier.fillMaxWidth().glassSheet(RoundedCornerShape(18.dp)).padding(horizontal = 3.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = goBack, enabled = !saving, modifier = Modifier.size(40.dp)) {
+                        Icon(painterResource(R.drawable.ic_sketch_back), contentDescription = "Back to sketches")
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal = 2.dp, vertical = 2.dp)) {
+                        // A name too long for the header slides by, so all of it can be read.
                         Text(
-                            when {
-                                saving -> "Saving…"
-                                document.dirty -> "Unsaved changes"
-                                else -> "Saved on this device"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (document.dirty) FlasherMint else MaterialTheme.colorScheme.onSurfaceVariant,
+                            document.name.fileName,
+                            Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_500, repeatDelayMillis = 2_000),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = FontFamily.Monospace,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!headerOnly || document.dirty || saving) {
+                            Text(
+                                when {
+                                    saving -> "Saving…"
+                                    document.dirty -> "Unsaved changes"
+                                    else -> "Saved on this device"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (document.dirty) FlasherMint else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (headerOnly) TabAction(editor, !saving)
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        GlassIconButton(
+                            R.drawable.ic_glass_console, "Build Console", showOutput,
+                            enabled = flash.buildDocument === document.identity, size = 40.dp,
+                        )
+                        GlassIconButton(R.drawable.ic_glass_ai, "AI assistant", showAssistant, size = 40.dp)
+                        SketchActionsMenu(
+                            flash = flash,
+                            enabled = !saving,
+                            compact = compact,
+                            chooseBoard = chooseBoard,
+                            compile = compile,
+                            upload = upload,
+                            openMonitor = openMonitor,
+                            clean = clean,
+                            addLibrary = addLibrary,
+                            showFiles = showFiles,
+                            editActions = if (headerOnly) {
+                                { close ->
+                                    DropdownMenuItem(text = { Text("Undo") }, enabled = document.file.canUndo && !saving, onClick = {
+                                        close()
+                                        editor.undo()
+                                    })
+                                    DropdownMenuItem(text = { Text("Redo") }, enabled = document.file.canRedo && !saving, onClick = {
+                                        close()
+                                        editor.redo()
+                                    })
+                                    DropdownMenuItem(text = { Text("Save") }, enabled = canSave, onClick = {
+                                        close()
+                                        save()
+                                    })
+                                }
+                            } else null,
                         )
                     }
                 }
-                if (headerOnly) TabAction(editor, !saving)
-                GlassIconButton(
-                    R.drawable.ic_glass_console, "Build Console", showOutput,
-                    enabled = flash.buildDocument === document.identity,
-                )
-                GlassIconButton(R.drawable.ic_glass_ai, "AI assistant", showAssistant)
-                SketchActionsMenu(
-                    flash = flash,
-                    enabled = !saving,
-                    compact = compact,
-                    chooseBoard = chooseBoard,
-                    compile = compile,
-                    upload = upload,
-                    openMonitor = openMonitor,
-                    clean = clean,
-                    addLibrary = addLibrary,
-                    saveToCloud = saveToCloud,
-                    editActions = if (headerOnly) {
-                        { close ->
-                            DropdownMenuItem(text = { Text("Undo") }, enabled = document.file.canUndo && !saving, onClick = {
-                                close()
-                                editor.undo()
-                            })
-                            DropdownMenuItem(text = { Text("Redo") }, enabled = document.file.canRedo && !saving, onClick = {
-                                close()
-                                editor.redo()
-                            })
-                            DropdownMenuItem(text = { Text("Save") }, enabled = canSave, onClick = {
-                                close()
-                                save()
-                            })
-                        }
-                    } else null,
-                )
-            }
-            if (!compact) {
-                SketchBuildActions(flash, !saving, chooseBoard, compile, upload)
-            }
-            (error ?: notice)?.let {
-                Box(Modifier.fillMaxWidth().heightIn(max = 64.dp).verticalScroll(rememberScrollState())) {
-                    GlassNotice(it, failed = error != null)
+                if (!compact) {
+                    SketchBuildActions(flash, !saving, chooseBoard, compile, upload)
                 }
-            }
-            Column(Modifier.weight(1f).fillMaxWidth().smokedGlass()) {
-                if (!headerOnly) {
-                    EditorTools(
-                        editor, document.file.canUndo, document.file.canRedo,
-                        enabled = !saving, canSave = canSave, save = save,
+                (error ?: notice)?.let {
+                    Box(Modifier.fillMaxWidth().heightIn(max = 64.dp).verticalScroll(rememberScrollState())) {
+                        GlassNotice(it, failed = error != null)
+                    }
+                }
+                Column(Modifier.weight(1f).fillMaxWidth().smokedGlass()) {
+                    if (!headerOnly) {
+                        EditorTools(
+                            editor, document.file.canUndo, document.file.canRedo,
+                            enabled = !saving, canSave = canSave, save = save, showFiles = showFiles,
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    if (document.files.size > 1) {
+                        SketchFileTabs(document, selectFile)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    AndroidView(
+                        factory = { editor },
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 3.dp),
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
-                if (document.files.size > 1) {
-                    SketchFileTabs(document, selectFile)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
-                AndroidView(
-                    factory = { editor },
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 5.dp),
-                )
-                if (!headerOnly) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    EditorStatus(document.file.name, caret.first + 1, caret.second + 1)
+                    if (!headerOnly) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        EditorStatus(document.file.name, caret.first + 1, caret.second + 1)
+                    }
                 }
             }
         }
@@ -421,38 +391,36 @@ private fun SketchBuildActions(
     compile: () -> Unit,
     upload: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().glassSheet().padding(8.dp)) {
+    Column(Modifier.fillMaxWidth().glassSheet().padding(6.dp)) {
         BoxWithConstraints {
             val fontScale = LocalDensity.current.fontScale
             val stacked = maxWidth < 560.dp * fontScale
             val showButtonIcons = maxWidth >= 284.dp * fontScale
             FlowRow(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
                     (if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1.6f))
-                        .heightIn(min = 48.dp).smokedGlass(RoundedCornerShape(13.dp))
+                        .heightIn(min = 40.dp).smokedGlass(RoundedCornerShape(12.dp))
                         .clickable(enabled = enabled && !flash.busy, role = Role.Button, onClickLabel = "Choose board", onClick = chooseBoard)
-                        .padding(horizontal = 11.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         painterResource(R.drawable.ic_glass_devices), contentDescription = null,
-                        tint = FlasherMint, modifier = Modifier.size(20.dp),
+                        tint = FlasherMint, modifier = Modifier.size(18.dp),
                     )
-                    Column(Modifier.weight(1f)) {
-                        Text("Board", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            flash.board?.title ?: "Select board",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                    }
+                    Text(
+                        flash.board?.title ?: "Select board",
+                        Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
                     Icon(
                         painterResource(R.drawable.ic_glass_chevron_down), contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp),
@@ -461,12 +429,12 @@ private fun SketchBuildActions(
                 GlassButton(
                     "Compile", compile, Modifier.weight(1f),
                     enabled = enabled && flash.canStartOperation,
-                    icon = R.drawable.ic_glass_compile.takeIf { showButtonIcons },
+                    icon = R.drawable.ic_glass_compile.takeIf { showButtonIcons }, compact = true,
                 )
                 GlassButton(
                     "Upload", upload, Modifier.weight(1f),
                     enabled = enabled && flash.canStartOperation, primary = true,
-                    icon = R.drawable.ic_glass_upload.takeIf { showButtonIcons },
+                    icon = R.drawable.ic_glass_upload.takeIf { showButtonIcons }, compact = true,
                 )
             }
         }
@@ -484,12 +452,12 @@ private fun SketchActionsMenu(
     openMonitor: () -> Unit,
     clean: () -> Unit,
     addLibrary: () -> Unit,
-    saveToCloud: () -> Unit,
+    showFiles: () -> Unit,
     editActions: (@Composable (close: () -> Unit) -> Unit)?,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        GlassIconButton(R.drawable.ic_glass_details, "Sketch actions", { expanded = true })
+        GlassIconButton(R.drawable.ic_glass_details, "Sketch actions", { expanded = true }, size = 40.dp)
         GlassMenu(expanded, { expanded = false }) {
             if (compact) {
                 DropdownMenuItem(
@@ -519,11 +487,12 @@ private fun SketchActionsMenu(
                 },
             )
             DropdownMenuItem(
-                text = { Text("Save to Cloud") },
-                enabled = enabled && !flash.busy,
+                text = { Text("Files & Cloud") },
+                enabled = enabled,
+                leadingIcon = { Icon(painterResource(R.drawable.ic_sketch_code), contentDescription = null) },
                 onClick = {
                     expanded = false
-                    saveToCloud()
+                    showFiles()
                 },
             )
             DropdownMenuItem(
@@ -572,24 +541,31 @@ private fun EditorTools(
     enabled: Boolean,
     canSave: Boolean,
     save: () -> Unit,
+    showFiles: () -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxWidth().background(BlueInk).padding(horizontal = 3.dp, vertical = 3.dp)) {
-        val iconOnlySave = maxWidth < 260.dp * LocalDensity.current.fontScale
+    val tool = Modifier.size(40.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth().background(BlueInk).padding(horizontal = 3.dp, vertical = 2.dp)) {
+        val iconOnly = maxWidth < 300.dp * LocalDensity.current.fontScale
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = editor::undo, enabled = enabled && canUndo) {
-                Icon(painterResource(R.drawable.ic_sketch_undo), contentDescription = "Undo")
+            IconButton(onClick = editor::undo, enabled = enabled && canUndo, modifier = tool) {
+                Icon(painterResource(R.drawable.ic_sketch_undo), contentDescription = "Undo", Modifier.size(20.dp))
             }
-            IconButton(onClick = editor::redo, enabled = enabled && canRedo) {
-                Icon(painterResource(R.drawable.ic_sketch_redo), contentDescription = "Redo")
+            IconButton(onClick = editor::redo, enabled = enabled && canRedo, modifier = tool) {
+                Icon(painterResource(R.drawable.ic_sketch_redo), contentDescription = "Redo", Modifier.size(20.dp))
             }
             TabAction(editor, enabled)
             Spacer(Modifier.weight(1f))
-            if (iconOnlySave) {
-                IconButton(onClick = save, enabled = canSave) {
-                    Icon(painterResource(R.drawable.ic_sketch_save), contentDescription = "Save")
+            if (iconOnly) {
+                IconButton(onClick = showFiles, enabled = enabled, modifier = tool) {
+                    Icon(painterResource(R.drawable.ic_sketch_code), contentDescription = "Files & Cloud", Modifier.size(20.dp))
+                }
+                IconButton(onClick = save, enabled = canSave, modifier = tool) {
+                    Icon(painterResource(R.drawable.ic_sketch_save), contentDescription = "Save", Modifier.size(20.dp))
                 }
             } else {
-                GlassButton("Save", save, Modifier.padding(end = 2.dp), enabled = canSave, icon = R.drawable.ic_sketch_save)
+                GlassButton("Files", showFiles, enabled = enabled, icon = R.drawable.ic_sketch_code, compact = true)
+                Spacer(Modifier.size(6.dp))
+                GlassButton("Save", save, Modifier.padding(end = 2.dp), enabled = canSave, icon = R.drawable.ic_sketch_save, compact = true)
             }
         }
     }
@@ -600,7 +576,7 @@ private fun TabAction(editor: SketchCodeEditor, enabled: Boolean) {
     TextButton(
         onClick = editor::indentOrCommitTab,
         enabled = enabled,
-        modifier = Modifier.heightIn(min = 48.dp),
+        modifier = Modifier.heightIn(min = 40.dp),
         contentPadding = PaddingValues(horizontal = 7.dp),
     ) { Text("Tab") }
 }
@@ -612,16 +588,16 @@ private fun SketchFileTabs(document: SketchDocument, select: (Int) -> Unit) {
     val chip = RoundedCornerShape(10.dp)
     Row(
         Modifier.fillMaxWidth().background(BlueInk).horizontalScroll(rememberScrollState()).selectableGroup()
-            .padding(horizontal = 4.dp, vertical = 3.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         document.files.forEachIndexed { index, file ->
             val selected = index == document.selected
             Box(
-                Modifier.heightIn(min = 48.dp).clip(chip)
+                Modifier.heightIn(min = 36.dp).clip(chip)
                     .background(if (selected) colors.primary else Color.Transparent)
                     .selectable(selected = selected, role = Role.Tab, onClick = { select(index) })
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 11.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -639,13 +615,13 @@ private fun SketchFileTabs(document: SketchDocument, select: (Int) -> Unit) {
 @Composable
 private fun EditorStatus(fileName: String, line: Int, column: Int) {
     Row(
-        Modifier.fillMaxWidth().background(BlueInk).padding(horizontal = 12.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().background(BlueInk).padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val language = when (fileName.substringAfterLast('.').lowercase()) {
             "txt" -> "Text"
-            "py" -> "Python"
+            "py" -> "Python note"
             "h", "hpp" -> "C++ header"
             else -> "Arduino C++"
         }

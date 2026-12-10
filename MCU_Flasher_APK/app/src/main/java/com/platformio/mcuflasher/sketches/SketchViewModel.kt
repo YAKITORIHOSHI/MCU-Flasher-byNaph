@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.toMutableStateList
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.android.gms.tasks.Tasks
@@ -40,7 +41,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** One file of an open sketch: its tab in the editor. */
-internal class SketchFileDocument(val name: String, initial: String) {
+internal class SketchFileDocument(name: String, initial: String) {
+    /** Changes when the file is renamed; the tab keeps its text and undo history. */
+    var name by mutableStateOf(name)
     /** The editor's text as Compose state: dirty checks, builds and saves read it. */
     var source by mutableStateOf(initial)
         private set
@@ -87,7 +90,7 @@ internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
     val identity = Any()
     val name = stored.entry.name
     /** The primary .ino first, then the other files by name: one tab each. */
-    val files = stored.files.map { SketchFileDocument(it.name, it.source) }
+    val files = stored.files.map { SketchFileDocument(it.name, it.source) }.toMutableStateList()
     var selected by mutableIntStateOf(0)
     val file: SketchFileDocument get() = files[selected]
     val dirty: Boolean get() = files.any { it.dirty }
@@ -99,15 +102,35 @@ internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
 
     fun currentFiles(): List<SketchFile> = files.map { SketchFile(it.name, it.source) }
 
+    /** Puts [file] where the store lists it: after the primary .ino, by name. */
+    fun place(file: SketchFileDocument) {
+        files.remove(file)
+        val index = (1 until files.size).firstOrNull { String.CASE_INSENSITIVE_ORDER.compare(files[it].name, file.name) > 0 }
+        files.add(index ?: files.size, file)
+        selected = files.indexOf(file)
+    }
+
     /** This sketch's conversation with the AI assistant, kept while the sketch is open. */
     val assistant = mutableStateListOf<ChatMessage>()
+
+    /** The Cloud sketch this one is linked to; [cloudLinkRead] once the Files & Cloud card has read it. */
+    var cloudLink by mutableStateOf<CloudLinkState?>(null)
+    var cloudLinkRead by mutableStateOf(false)
+
+    /** This sketch reopened as [stored], after a rename or a pull: the AI chat stays. */
+    fun reopened(stored: StoredSketch, buildFolder: File, link: CloudLinkState?) = SketchDocument(stored, buildFolder).also {
+        it.assistant.addAll(assistant)
+        it.cloudLink = link
+        it.cloudLinkRead = true
+    }
 }
 
 internal class SketchSession(val uid: String, val email: String, val store: SketchStore) {
     var entries by mutableStateOf(emptyList<SketchEntry>())
     var cloudEntries by mutableStateOf<List<CloudSketchEntry>?>(null)
     var cloudError by mutableStateOf<String?>(null)
-    var cloudSave by mutableStateOf<CloudSaveResult?>(null)
+    /** The Files & Cloud card's last result. */
+    var filesStatus by mutableStateOf<CardStatus?>(null)
     var document by mutableStateOf<SketchDocument?>(null)
     var busy by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
@@ -119,7 +142,14 @@ internal class SketchSession(val uid: String, val email: String, val store: Sket
     }
 }
 
-internal data class CloudSaveResult(val message: String, val failed: Boolean)
+internal data class CardStatus(val message: String, val failed: Boolean)
+
+/** What a Pull found: the copy already matches, the Cloud sketch is gone, or a revision was brought in. */
+private sealed interface Pulled {
+    data object Current : Pulled
+    data object Deleted : Pulled
+    data class Revision(val latest: CloudSketchEntry, val opened: StoredSketch, val list: List<SketchEntry>) : Pulled
+}
 
 internal class SketchViewModel(application: Application) : AndroidViewModel(application) {
     private val auth = FirebaseAuth.getInstance()
@@ -227,30 +257,182 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun saveToCloud(document: SketchDocument, name: String) {
+    /** Opens the Files & Cloud card: reads whether the sketch is linked to a Cloud sketch. */
+    fun readCloudLink(document: SketchDocument) {
         val active = session ?: return
-        if (active.busy || active.document !== document) return
+        active.filesStatus = null
         val files = document.currentFiles()
-        active.cloudSave = null
-        cloudWork(
-            { cloud, local ->
-                cloud.upload(name, files).also { local.linkCloud(document.name, it.id, it.revision, files) }
-            },
-            { cloudSave = CloudSaveResult(it, failed = true) },
-        ) { saved ->
-            cloudEntries = cloudEntries?.let { listOf(saved) + it }
-            cloudSave = CloudSaveResult("Saved ${saved.name} to Cloud.", failed = false)
+        work("Could not read the sketch's Cloud link.", { it.cloudLink(document.name, files) }, ::failCard) { link ->
+            document.cloudLink = link
+            document.cloudLinkRead = true
         }
     }
 
-    fun clearCloudSave() {
-        session?.let { if (!it.busy) it.cloudSave = null }
+    fun clearFilesStatus() {
+        session?.let { if (!it.busy) it.filesStatus = null }
+    }
+
+    /** Adds an empty file to the open sketch and shows its tab. */
+    fun addFile(document: SketchDocument, input: String) = fileWork(document, "Could not add the file.", { store ->
+        sketchFileName(input).also { store.addFile(document.name, it) }
+    }) { name ->
+        val file = SketchFileDocument(name, "")
+        document.files.add(file)
+        document.place(file)
+        filesStatus = CardStatus("Added $name.", failed = false)
+    }
+
+    /**
+     * Renames one of the open sketch's files. Renaming the primary .ino renames the sketch, as on the desktop: its
+     * files are saved first and it opens again under the new name.
+     */
+    fun renameFile(document: SketchDocument, file: SketchFileDocument, input: String) {
+        val from = file.name
+        if (from == document.name.fileName) {
+            val saves = pendingSaves(document)
+            fileWork(document, "Could not rename the sketch.", { store ->
+                val to = SketchName.parse(input)
+                if (saves.isNotEmpty()) store.save(document.name, saves.map { it.second })
+                val renamed = store.renameFile(document.name, from, to.fileName)
+                store.open(renamed) to store.list()
+            }) { (opened, list) ->
+                saves.forEach { (tab, save) -> tab.saved(save.source) }
+                entries = list
+                // The Cloud keeps the former file name until the next push.
+                this.document = document.reopened(
+                    opened, store.buildFolder(opened.entry.name), document.cloudLink?.copy(edited = true),
+                )
+                filesStatus = CardStatus("Renamed the sketch to ${opened.entry.name.stem}.", failed = false)
+            }
+            return
+        }
+        fileWork(document, "Could not rename the file.", { store ->
+            sketchFileName(input, from.substringAfterLast('.', "h")).also { store.renameFile(document.name, from, it) }
+        }) { name ->
+            file.name = name
+            document.place(file)
+            filesStatus = CardStatus("Renamed $from to $name.", failed = false)
+        }
+    }
+
+    /** Deletes one of the open sketch's files, unsaved changes included; the primary .ino stays. */
+    fun deleteFile(document: SketchDocument, file: SketchFileDocument) =
+        fileWork(document, "Could not delete the file.", { store -> store.deleteFile(document.name, file.name) }) {
+            val index = document.files.indexOf(file)
+            if (index > 0) {
+                if (document.selected >= index) document.selected -= 1
+                document.files.removeAt(index)
+            }
+            filesStatus = CardStatus("Deleted ${file.name}.", failed = false)
+        }
+
+    /**
+     * Saves the open sketch, then pushes it as the desktop's Push does: a new Cloud sketch named [name] when it has no
+     * link, otherwise the linked sketch's next revision, refused when the Cloud changed since the last pull.
+     */
+    fun pushToCloud(document: SketchDocument, name: String) {
+        val active = session ?: return
+        if (active.busy || active.document !== document) return
+        val saves = pendingSaves(document)
+        val files = document.currentFiles()
+        active.filesStatus = null
+        cloudWork({ cloud, local ->
+            if (saves.isNotEmpty()) local.save(document.name, saves.map { it.second })
+            val link = local.cloudLink(document.name, files)
+            val saved = try {
+                if (link == null) cloud.upload(name, files) else cloud.push(link.id, link.revision, files)
+            } catch (_: CloudSketchDeleted) {
+                local.unlinkCloud(document.name)
+                null
+            }
+            saved?.let { local.linkCloud(document.name, it.id, it.revision, files) }
+            Triple(saved, saved != null && link?.revision == saved.revision, local.list())
+        }, ::failCard) { (saved, unchanged, list) ->
+            saves.forEach { (tab, save) -> tab.saved(save.source) }
+            entries = list
+            if (saved == null) {
+                cloudDeleted(document)
+                return@cloudWork
+            }
+            cloudEntries = cloudEntries?.let { rows -> listOf(saved) + rows.filterNot { it.id == saved.id } }
+            document.cloudLink = CloudLinkState(saved.id, saved.revision, edited = false)
+            document.cloudLinkRead = true
+            filesStatus = CardStatus(
+                if (unchanged) "${saved.name} is already up to date in Cloud."
+                else "Pushed ${saved.name} to Cloud as revision ${saved.revision}.",
+                failed = false,
+            )
+        }
+    }
+
+    /** Replaces the open sketch's files with its Cloud sketch's newest revision; changes made here are lost. */
+    fun pullFromCloud(document: SketchDocument) {
+        val active = session ?: return
+        if (active.busy || active.document !== document) return
+        val files = document.currentFiles()
+        val dirty = document.dirty
+        active.filesStatus = null
+        cloudWork({ cloud, local ->
+            val link = local.cloudLink(document.name, files)
+                ?: throw CloudSketchFailure("This sketch is not in Cloud yet. Push it first.")
+            val latest = try {
+                cloud.latest(link.id)
+            } catch (_: CloudSketchDeleted) {
+                local.unlinkCloud(document.name)
+                return@cloudWork Pulled.Deleted
+            }
+            if (latest.revision == link.revision && !link.edited && !dirty) Pulled.Current
+            else Pulled.Revision(latest, local.importCloud(link.id, latest.revision, cloud.download(latest), document.name), local.list())
+        }, ::failCard) { pulled ->
+            when (pulled) {
+                Pulled.Current -> filesStatus = CardStatus("This sketch already matches its Cloud copy.", failed = false)
+                Pulled.Deleted -> cloudDeleted(document)
+                is Pulled.Revision -> showPulled(document, pulled)
+            }
+        }
+    }
+
+    /** The pulled revision replaces the open sketch, which keeps its AI chat. */
+    private fun SketchSession.showPulled(document: SketchDocument, pulled: Pulled.Revision) {
+        val (latest, opened, list) = pulled
+        entries = list
+        this.document = document.reopened(
+            opened, store.buildFolder(opened.entry.name), CloudLinkState(latest.id, latest.revision, edited = false),
+        )
+        cloudEntries = cloudEntries?.map { if (it.id == latest.id) latest else it }
+        filesStatus = CardStatus("Pulled revision ${latest.revision} of ${latest.name}.", failed = false)
+    }
+
+    private fun SketchSession.cloudDeleted(document: SketchDocument) {
+        document.cloudLink = null
+        document.cloudLinkRead = true
+        filesStatus = CardStatus(
+            "Its Cloud sketch was deleted, so this sketch is no longer linked. Push to save it as a new Cloud sketch.",
+            failed = true,
+        )
+    }
+
+    private fun pendingSaves(document: SketchDocument) =
+        document.files.filter { it.dirty }.map { it to SketchFileSave(it.name, it.savedSource, it.source) }
+
+    private fun failCard(session: SketchSession, message: String) {
+        session.filesStatus = CardStatus(message, failed = true)
+    }
+
+    /** A file change on the open sketch; its result and failures show in the Files & Cloud card. */
+    private fun <T> fileWork(document: SketchDocument, failure: String, action: (SketchStore) -> T, done: SketchSession.(T) -> Unit) {
+        val active = session ?: return
+        if (active.busy || active.document !== document) return
+        active.filesStatus = null
+        work(failure, { action(it) }, ::failCard) { result ->
+            if (this.document === document) done(result)
+        }
     }
 
     /** Saves every changed file of the open sketch together. */
     fun save(close: Boolean = false) {
         val open = session?.document ?: return
-        val saves = open.files.filter { it.dirty }.map { it to SketchFileSave(it.name, it.savedSource, it.source) }
+        val saves = pendingSaves(open)
         work("Could not save the sketch.", { store -> store.save(open.name, saves.map { it.second }) }) { entry ->
             updateEntry(entry)
             saves.forEach { (file, save) -> file.saved(save.source) }
@@ -265,6 +447,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         active.document = null
         active.error = null
         active.notice = null
+        active.filesStatus = null
     }
 
     fun clearSketchError() {

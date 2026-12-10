@@ -16,14 +16,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,10 +47,10 @@ import androidx.lifecycle.viewModelScope
 import com.platformio.mcuflasher.sketches.BuildTranscript
 import com.platformio.mcuflasher.ui.FlasherMark
 import com.platformio.mcuflasher.ui.GlassButton
+import com.platformio.mcuflasher.ui.GlassSpinner
 import com.platformio.mcuflasher.ui.glassSheet
 import com.platformio.mcuflasher.ui.theme.FlasherMint
 import com.platformio.mcuflasher.ui.theme.IceBlue
-import com.platformio.mcuflasher.ui.theme.Midnight
 import com.platformio.mcuflasher.ui.theme.Mist
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -351,25 +349,17 @@ private fun SetupProgress(text: String, progress: Float?, tone: SetupTone, @Draw
         SetupTone.WARN -> IceBlue
         SetupTone.FAIL -> MaterialTheme.colorScheme.error
     }
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(icon), contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
-            Text(
-                text,
-                Modifier.weight(1f).then(if (live) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            // A dash stands for an unknown percentage, as on the desktop.
-            Text(progress?.let { "${(it * 100).toInt()}%" } ?: "—", style = MaterialTheme.typography.bodySmall, color = Mist)
-        }
-        LinearProgressIndicator(
-            progress = { progress ?: 0f },
-            modifier = Modifier.fillMaxWidth().height(5.dp),
-            color = ink,
-            trackColor = Midnight,
-            gapSize = 0.dp,
-            drawStopIndicator = {},
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // The app's own small spinner: it turns while working and fills by the percentage when one is known.
+        if (tone == SetupTone.ACTIVE) GlassSpinner(progress = progress, size = 18.dp, color = ink, description = text)
+        else Icon(painterResource(icon), contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
+        Text(
+            text,
+            Modifier.weight(1f).then(if (live) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
         )
+        // A dash stands for an unknown percentage, as on the desktop.
+        Text(progress?.let { "${(it * 100).toInt()}%" } ?: "—", style = MaterialTheme.typography.bodySmall, color = Mist)
     }
 }

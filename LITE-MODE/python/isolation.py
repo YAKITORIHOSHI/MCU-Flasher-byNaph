@@ -1,6 +1,7 @@
 """Lite-only runtime redirection. Never patches files in the original app."""
 from __future__ import annotations
 
+import contextlib
 import json
 import hashlib
 import os
@@ -177,6 +178,21 @@ def child_setup():
             windows._platformio_store_dir = lambda _script_dir: core
 
 
+# Folders one thread may write in spite of the guard below: Lite's Cloud downloads into the main app's Cloud folder.
+_GRANTS = threading.local()
+
+
+@contextlib.contextmanager
+def writable_here(*paths):
+    """Lets the calling thread alone write under paths while the block runs."""
+    previous = getattr(_GRANTS, "paths", ())
+    _GRANTS.paths = previous + tuple(Path(path).resolve() for path in paths)
+    try:
+        yield
+    finally:
+        _GRANTS.paths = previous
+
+
 def protect_original(original, *, writable=()):
     """Audit Python mutations of the source installation and selected sketches.
 
@@ -201,7 +217,7 @@ def protect_original(original, *, writable=()):
             except OSError as exc:
                 raise PermissionError("Cannot verify the directory of a relative mutation") from exc
         target = target.resolve()
-        if any(target.is_relative_to(root) for root in allowed):
+        if any(target.is_relative_to(root) for root in (*allowed, *getattr(_GRANTS, "paths", ()))):
             return
         if (target.is_relative_to(original) and not target.is_relative_to(lite)
                 or any(target.is_relative_to(root) for root in roots[1:])):

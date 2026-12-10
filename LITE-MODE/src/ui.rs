@@ -265,9 +265,7 @@ fn picker_row(
         let width = (rect.width() - 20.0).max(1.0);
         let mut name_width = width;
         if !tag.is_empty() {
-            let galley = ui
-                .painter()
-                .layout_no_wrap(tag.to_owned(), bold(11.0), INK);
+            let galley = ui.painter().layout_no_wrap(tag.to_owned(), bold(11.0), INK);
             let size = galley.size() + egui::vec2(14.0, 6.0);
             let pill = egui::Rect::from_min_size(
                 egui::pos2(rect.right() - 10.0 - size.x, rect.top() + 5.0),
@@ -286,7 +284,13 @@ fn picker_row(
         }
         for (text, font, color, top, width) in [
             (name, bold(14.0), palette.ink, 6.0, name_width),
-            (detail, FontId::proportional(11.0), palette.muted, 28.0, width),
+            (
+                detail,
+                FontId::proportional(11.0),
+                palette.muted,
+                28.0,
+                width,
+            ),
         ] {
             let galley = egui::WidgetText::from(RichText::new(text).font(font).color(color))
                 .into_galley(
@@ -661,7 +665,10 @@ fn firmware_header(ui: &mut egui::Ui, board: &FirmwareBoard) {
                     let done = f32::from(board.percent.unwrap_or(0).min(100)) / 100.0;
                     ui.painter().rect_filled(bar, 0, palette.track);
                     ui.painter().rect_filled(
-                        egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * done, bar.height())),
+                        egui::Rect::from_min_size(
+                            bar.min,
+                            egui::vec2(bar.width() * done, bar.height()),
+                        ),
                         0,
                         YELLOW,
                     );
@@ -757,6 +764,41 @@ struct MicroPythonTools {
     compile_board: bool,
     upload_board: bool,
     firmware_board: String,
+}
+
+/// A Cloud sketch in the Open sketch dialog's Cloud tab.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct CloudSketch {
+    id: String,
+    name: String,
+    revision: u64,
+    detail: String,
+    language: String,
+}
+
+/// Save to Cloud found Cloud sketches with the open sketch's name.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct CloudConflict {
+    name: String,
+    matches: Vec<CloudSketch>,
+}
+
+/// The Cloud tab as the worker last reported it (python/cloud.py).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CloudState {
+    configured: bool,
+    signed_in: bool,
+    email: String,
+    /// The OS keeps saved sessions: "Keep me signed in" is offered.
+    secure: bool,
+    sketches: Vec<CloudSketch>,
+    message: String,
+    failed: bool,
+    busy: bool,
+    conflict: Option<CloudConflict>,
 }
 
 struct FlashTarget {
@@ -856,7 +898,10 @@ fn log_tag(text: &str) -> Option<(&str, bool, usize)> {
     };
     let rest = rest.strip_prefix('#')?;
     let (inner, _) = rest.split_once('>')?;
-    let (name, global) = match inner.strip_prefix('!').and_then(|name| name.strip_suffix('!')) {
+    let (name, global) = match inner
+        .strip_prefix('!')
+        .and_then(|name| name.strip_suffix('!'))
+    {
         Some(name) => (name, true),
         None => (inner, false),
     };
@@ -1067,6 +1112,16 @@ pub struct LiteApp {
     project_focus: bool,
     /// Sketch folders open in other Lite windows.
     open_elsewhere: Vec<String>,
+    /// The Open sketch dialog shows the Cloud tab instead of recent sketches.
+    cloud_tab: bool,
+    cloud: CloudState,
+    /// The worker was asked for the account and its Cloud sketches.
+    cloud_asked: bool,
+    cloud_email: String,
+    cloud_password: String,
+    cloud_remember: bool,
+    /// The open sketch is a Cloud sketch's own copy.
+    source_in_cloud: bool,
     board: String,
     platform: String,
     board_dialog: bool,
@@ -1162,6 +1217,8 @@ pub struct LiteApp {
     tool_geometry: Option<egui::Rect>,
     #[cfg(test)]
     baud_geometry: Option<egui::Rect>,
+    #[cfg(test)]
+    logs_geometry: Option<egui::Rect>,
     #[cfg(test)]
     speed_geometry: Option<egui::Rect>,
     #[cfg(test)]
@@ -1316,6 +1373,13 @@ impl LiteApp {
             sketch_offered: false,
             project_focus: false,
             open_elsewhere: Vec::new(),
+            cloud_tab: false,
+            cloud: CloudState::default(),
+            cloud_asked: false,
+            cloud_email: String::new(),
+            cloud_password: String::new(),
+            cloud_remember: false,
+            source_in_cloud: false,
             board: String::new(),
             platform: String::new(),
             board_dialog: false,
@@ -1408,6 +1472,8 @@ impl LiteApp {
             #[cfg(test)]
             baud_geometry: None,
             #[cfg(test)]
+            logs_geometry: None,
+            #[cfg(test)]
             speed_geometry: None,
             #[cfg(test)]
             speed_dialog_geometry: None,
@@ -1481,7 +1547,9 @@ impl LiteApp {
                     percent: Some(42),
                 });
                 for step in 430..=454 {
-                    let line = format!("[{step}/1047] Building C object esp-idf/main/CMakeFiles/__idf_main.dir/main.c.obj");
+                    let line = format!(
+                        "[{step}/1047] Building C object esp-idf/main/CMakeFiles/__idf_main.dir/main.c.obj"
+                    );
                     app.build_log.push(&line, "dim", true);
                 }
             }
@@ -1493,10 +1561,15 @@ impl LiteApp {
                     ("ESP32-S3", "espressif32", "esp32s3", "ESP32_GENERIC_S3"),
                     ("ESP32-C3", "espressif32", "esp32c3", "ESP32_GENERIC_C3"),
                     ("ESP8266", "espressif8266", "esp8266", "ESP8266_GENERIC"),
-                ].map(|(name, platform, mcu, tag)| Board {
-                    name: name.into(), platform: platform.into(), mcu: mcu.into(), tag: tag.into(),
+                ]
+                .map(|(name, platform, mcu, tag)| Board {
+                    name: name.into(),
+                    platform: platform.into(),
+                    mcu: mcu.into(),
+                    tag: tag.into(),
                     ..Default::default()
-                }).to_vec();
+                })
+                .to_vec();
                 app.board_total = app.boards.len();
                 app.open_board_picker();
             } else if app.board_dialog {
@@ -1997,7 +2070,20 @@ impl LiteApp {
                 self.sketch_channels =
                     serde_json::from_value(data["channels"].clone()).unwrap_or_default();
                 self.log_channel.clear();
+                self.source_in_cloud = data["cloud"].as_bool().unwrap_or(false);
                 self.project_dialog = false;
+            }
+            "cloud" => {
+                self.cloud = serde_json::from_value(data).unwrap_or_default();
+                if self.cloud.signed_in {
+                    self.cloud_password.clear();
+                }
+            }
+            // A Cloud sketch is on this computer: it opens as a recent sketch would. Busy, it waits in the path field.
+            "cloud:open" => {
+                let path = text("path");
+                self.project_input = path.clone();
+                self.open_project(path);
             }
             "project:files" if data["path"].as_str() == Some(self.source.as_str()) => {
                 if let Ok(files) = serde_json::from_value(data["files"].clone()) {
@@ -2116,6 +2202,7 @@ impl LiteApp {
                     self.stop_enabled = false;
                     self.stop_reason = "Python tools are unavailable".into();
                     self.phase = "Tools unavailable".into();
+                    self.cloud.busy = false;
                 }
                 self.build_log.push(&self.error, "error", true);
             }
@@ -2173,6 +2260,17 @@ impl LiteApp {
                 }
                 let mut submit =
                     can_open && path.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let tab_width = |label: &str| {
+                    ui.painter()
+                        .layout_no_wrap(label.to_owned(), bold(14.0), palette.ink)
+                        .size()
+                        .x
+                        + 26.0
+                };
+                let gap = ui.spacing().item_spacing.x;
+                // Browse, Open sketch and the Recently opened and Cloud tabs share one row when it fits.
+                let one_row = ui.available_width()
+                    >= 116.0 + 144.0 + tab_width("Recently opened") + tab_width("Cloud") + 4.0 * gap;
                 let actions = action_row(ui, false, 36.0, |ui| {
                     browse = button(
                         ui,
@@ -2192,6 +2290,17 @@ impl LiteApp {
                         )
                         .clicked();
                     });
+                    if one_row {
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            // Right to left: Cloud first, so the pair reads Recently opened, Cloud.
+                            if tab(ui, self.cloud_tab, "Cloud").clicked() {
+                                self.cloud_tab = true;
+                            }
+                            if tab(ui, !self.cloud_tab, "Recently opened").clicked() {
+                                self.cloud_tab = false;
+                            }
+                        });
+                    }
                 });
                 #[cfg(test)]
                 {
@@ -2210,25 +2319,38 @@ impl LiteApp {
                 }
                 let mut selected = None;
                 if ui.available_height() >= 36.0 {
-                    caption(ui, "Recently opened");
-                    let height = (ui.available_height() - 2.0).max(1.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("recent-projects-picker")
-                        .auto_shrink([false, false])
-                        .min_scrolled_height(height)
-                        .max_height(height)
-                        .show(ui, |ui| {
-                            if self.recent_projects.is_empty() {
-                                ui.label("Opened sketches will appear here.");
+                    if !one_row {
+                        ui.horizontal(|ui| {
+                            if tab(ui, !self.cloud_tab, "Recently opened").clicked() {
+                                self.cloud_tab = false;
                             }
-                            ui.add_enabled_ui(ready, |ui| {
-                                for path in &self.recent_projects {
-                                    if recent_sketch(ui, path, &self.open_elsewhere) {
-                                        selected = Some(path.clone());
-                                    }
-                                }
-                            });
+                            if tab(ui, self.cloud_tab, "Cloud").clicked() {
+                                self.cloud_tab = true;
+                            }
                         });
+                    }
+                    let height = (ui.available_height() - 2.0).max(1.0);
+                    if self.cloud_tab {
+                        self.cloud_section(ui, height);
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("recent-projects-picker")
+                            .auto_shrink([false, false])
+                            .min_scrolled_height(height)
+                            .max_height(height)
+                            .show(ui, |ui| {
+                                if self.recent_projects.is_empty() {
+                                    ui.label("Opened sketches will appear here.");
+                                }
+                                ui.add_enabled_ui(ready, |ui| {
+                                    for path in &self.recent_projects {
+                                        if recent_sketch(ui, path, &self.open_elsewhere) {
+                                            selected = Some(path.clone());
+                                        }
+                                    }
+                                });
+                            });
+                    }
                 }
                 if let Some(path) = selected.or_else(|| submit.then(|| self.project_input.clone()))
                 {
@@ -2243,6 +2365,260 @@ impl LiteApp {
         let _ = window;
         self.project_dialog = open;
         browse && open
+    }
+
+    /// Sends one Cloud request; the worker answers each with one "cloud" event.
+    fn cloud_request(&mut self, mut request: Value, working: &str) {
+        if self.cloud.busy || self.bridge.is_none() {
+            return;
+        }
+        request["cmd"] = json!("cloud");
+        self.cloud.busy = true;
+        self.cloud.failed = false;
+        self.cloud.conflict = None;
+        self.cloud.message = working.to_owned();
+        self.send(request);
+        if !self.awaiting.contains(&self.next_id) {
+            // It never reached the worker; send() said why in the dialog's error line.
+            self.cloud.busy = false;
+            self.cloud.message.clear();
+        }
+    }
+
+    /// The Open sketch dialog's Cloud tab (python/cloud.py): sign in, open a Cloud sketch to compile and upload,
+    /// or save the open sketch to Cloud. Creating accounts and editing sketches stay in the main app.
+    fn cloud_section(&mut self, ui: &mut egui::Ui, height: f32) {
+        let palette = Palette::from_context(ui.ctx());
+        let ready = self.ready && !self.starting_up();
+        if !self.cloud_asked && ready && self.bridge.is_some() {
+            self.cloud_asked = true;
+            self.cloud_request(json!({"action": "state"}), "Checking your Cloud account…");
+        }
+        let status = if !self.cloud.message.is_empty() {
+            self.cloud.message.clone()
+        } else if self.cloud.signed_in || self.cloud.busy {
+            String::new()
+        } else if self.bridge.is_none() {
+            "Cloud needs Lite's Python tools.".into()
+        } else if !self.cloud_asked {
+            "Cloud opens once Lite is ready.".into()
+        } else if !self.cloud.configured {
+            "The built-in Cloud connection is unavailable.".into()
+        } else {
+            "Sign in to open your Cloud sketches here.".into()
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("cloud-sketches-picker")
+            .auto_shrink([false, false])
+            .min_scrolled_height(height)
+            .max_height(height)
+            .show(ui, |ui| {
+                if !status.is_empty() {
+                    ui.horizontal(|ui| {
+                        if self.cloud.busy {
+                            ui.add(egui::Spinner::new().size(14.0));
+                        }
+                        let color = if self.cloud.failed {
+                            palette.log_color(LogTone::Error)
+                        } else {
+                            palette.muted
+                        };
+                        ui.add(egui::Label::new(RichText::new(&status).color(color)).wrap());
+                    });
+                }
+                if self.cloud.signed_in {
+                    self.cloud_account(ui);
+                    self.cloud_conflict(ui);
+                    self.cloud_list(ui, ready);
+                } else if self.cloud_asked && self.cloud.configured && !self.cloud.busy {
+                    self.cloud_sign_in(ui);
+                }
+            });
+    }
+
+    fn cloud_sign_in(&mut self, ui: &mut egui::Ui) {
+        ui.add(
+            egui::TextEdit::singleline(&mut self.cloud_email)
+                .hint_text("Email address")
+                .margin(egui::vec2(6.0, 6.0))
+                .desired_width(f32::INFINITY),
+        );
+        let password = ui.add(
+            egui::TextEdit::singleline(&mut self.cloud_password)
+                .password(true)
+                .hint_text("Password")
+                .margin(egui::vec2(6.0, 6.0))
+                .desired_width(f32::INFINITY),
+        );
+        if self.cloud.secure {
+            ui.checkbox(&mut self.cloud_remember, "Keep me signed in")
+                .on_hover_text(
+                    "Your system keeps the session, so Lite and MCU Flasher sign in by themselves.",
+                );
+        }
+        let filled = !self.cloud_email.trim().is_empty() && !self.cloud_password.is_empty();
+        let mut submit =
+            filled && password.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        action_row(ui, false, 36.0, |ui| {
+            ui.add_enabled_ui(filled, |ui| {
+                submit |=
+                    button(ui, "Sign in", "", Tone::Primary, egui::vec2(116.0, 36.0)).clicked();
+            });
+        });
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "No account yet? Create one in MCU Flasher's Cloud tab or in the Android app.",
+                )
+                .color(Palette::from_context(ui.ctx()).muted),
+            )
+            .wrap(),
+        );
+        if submit {
+            let request = json!({
+                "action": "sign_in",
+                "email": self.cloud_email.trim(),
+                "password": self.cloud_password,
+                "remember": self.cloud_remember && self.cloud.secure,
+            });
+            self.cloud_request(request, "Signing in…");
+        }
+    }
+
+    /// The account row: who is signed in, Refresh, Sign out and Save to Cloud.
+    fn cloud_account(&mut self, ui: &mut egui::Ui) {
+        let idle = !self.cloud.busy;
+        let can_save = idle && !self.source.is_empty() && !self.source_in_cloud;
+        let hint = if self.source.is_empty() {
+            "Open a sketch first: Save to Cloud copies the open sketch to your Cloud."
+        } else if self.source_in_cloud {
+            "The open sketch is a Cloud sketch already: MCU Flasher pushes its changes."
+        } else {
+            "Copy the open sketch to your Cloud as a new Cloud sketch."
+        };
+        let narrow = ui.available_width() < 430.0;
+        let (mut refresh, mut sign_out, mut save) = (false, false, false);
+        let save_button = |ui: &mut egui::Ui| {
+            ui.add_enabled_ui(can_save, |ui| {
+                button(
+                    ui,
+                    "Save to Cloud",
+                    "upload",
+                    Tone::Secondary,
+                    egui::vec2(150.0, 36.0),
+                )
+            })
+            .inner
+            .on_hover_text(hint)
+            .on_disabled_hover_text(hint)
+            .clicked()
+        };
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 36.0),
+            egui::Layout::right_to_left(Align::Center),
+            |ui| {
+                ui.add_enabled_ui(idle, |ui| {
+                    sign_out = button(ui, "Sign out", "", Tone::Secondary, egui::vec2(104.0, 36.0))
+                        .clicked();
+                    refresh = button(
+                        ui,
+                        "Refresh",
+                        "refresh",
+                        Tone::Secondary,
+                        egui::vec2(120.0, 36.0),
+                    )
+                    .clicked();
+                });
+                if !narrow {
+                    save = save_button(ui);
+                }
+                ui.add(egui::Label::new(RichText::new(&self.cloud.email).strong()).truncate())
+                    .on_hover_text(&self.cloud.email);
+            },
+        );
+        if narrow {
+            action_row(ui, false, 36.0, |ui| save = save_button(ui));
+        }
+        if sign_out {
+            self.cloud_request(json!({"action": "sign_out"}), "Signing out…");
+        } else if refresh {
+            self.cloud_request(json!({"action": "list"}), "Loading your Cloud sketches…");
+        } else if save {
+            self.cloud_request(json!({"action": "upload"}), "Saving to Cloud…");
+        }
+    }
+
+    /// Save to Cloud met Cloud sketches of the same name: replace the one, or save a numbered copy.
+    fn cloud_conflict(&mut self, ui: &mut egui::Ui) {
+        let Some(conflict) = self.cloud.conflict.clone() else {
+            return;
+        };
+        let palette = Palette::from_context(ui.ctx());
+        let only = (conflict.matches.len() == 1).then(|| conflict.matches[0].clone());
+        let text = if only.is_some() {
+            format!(
+                "A Cloud sketch named “{}” already exists. Replace adds the open sketch as its newest revision and \
+                 keeps its history; Save a copy makes a new Cloud sketch with a numbered name.",
+                conflict.name
+            )
+        } else {
+            format!(
+                "Cloud sketches named “{}” already exist. Save a copy makes a new Cloud sketch with a numbered name.",
+                conflict.name
+            )
+        };
+        let mut choice = None;
+        let mut cancel = false;
+        egui::Frame::new()
+            .fill(palette.surface)
+            .stroke(Stroke::new(2.0_f32, palette.border))
+            .inner_margin(8)
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(text).wrap());
+                let stacked = ui.available_width() < 350.0;
+                action_row(ui, stacked, 36.0, |ui| {
+                    if let Some(row) = &only
+                        && button(ui, "Replace", "", Tone::Secondary, egui::vec2(110.0, 36.0)).clicked()
+                    {
+                        choice = Some(json!({"action": "upload", "replace": row.id, "revision": row.revision}));
+                    }
+                    if button(ui, "Save a copy", "", Tone::Primary, egui::vec2(130.0, 36.0)).clicked() {
+                        choice = Some(json!({"action": "upload", "copy": true}));
+                    }
+                    cancel = button(ui, "Cancel", "", Tone::Secondary, egui::vec2(96.0, 36.0)).clicked();
+                });
+            });
+        if let Some(request) = choice {
+            self.cloud_request(request, "Saving to Cloud…");
+        } else if cancel {
+            self.cloud.conflict = None;
+            self.cloud.failed = false;
+            self.cloud.message = "Nothing was saved to Cloud.".into();
+        }
+    }
+
+    fn cloud_list(&mut self, ui: &mut egui::Ui, ready: bool) {
+        if self.cloud.sketches.is_empty() {
+            if !self.cloud.busy {
+                ui.label("No Cloud sketches yet. Save to Cloud copies the open sketch there.");
+            }
+            return;
+        }
+        let mut chosen = None;
+        ui.add_enabled_ui(ready && !self.cloud.busy, |ui| {
+            for sketch in &self.cloud.sketches {
+                if picker_row(ui, &sketch.name, &sketch.detail, &sketch.language, false).clicked() {
+                    chosen = Some((sketch.id.clone(), sketch.name.clone()));
+                }
+            }
+        });
+        if let Some((id, name)) = chosen {
+            self.cloud_request(
+                // "id" is the protocol's own request number (send()): the sketch goes as "sketch".
+                json!({"action": "open", "sketch": id}),
+                &format!("Opening {name}…"),
+            );
+        }
     }
 
     fn board_picker(&mut self, ctx: &egui::Context) {
@@ -3400,9 +3776,6 @@ impl LiteApp {
 
     /// The serial monitor's own speed, as tall as the status boxes beside it.
     fn baud_selector(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
-        if self.network_port() {
-            return self.log_selector(ui, width, height);
-        }
         ui.add_enabled_ui(self.idle(), |ui| {
             ui.spacing_mut().interact_size.y = height;
             let old = self.baud;
@@ -3434,8 +3807,8 @@ impl LiteApp {
         });
     }
 
-    /// A Wi-Fi monitor has no baud rate: its list shows one `<LOGS#Name>` log at a time, and
-    /// ends with the guide to naming logs.
+    /// The serial monitor shows one `<LOGS#Name>` log at a time, or all of them, on every port
+    /// (beside the baud rate on USB); the list ends with the guide to naming logs.
     fn log_selector(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
         let shown = if self.log_channel.is_empty() {
             "All logs"
@@ -3482,7 +3855,7 @@ impl LiteApp {
                 });
             #[cfg(test)]
             {
-                self.baud_geometry = Some(selector.response.rect);
+                self.logs_geometry = Some(selector.response.rect);
             }
             selector.response.on_hover_text(format!(
                 "{shown}\nShow all logs, or one: the messages the sketch puts between <LOGS#Name> tags"
@@ -3508,8 +3881,7 @@ impl LiteApp {
 
     /// The `<LOGS#Name>` log the serial tab shows, or None for every line.
     fn channel_filter(&self) -> Option<String> {
-        (self.serial_tab && self.network_port() && !self.log_channel.is_empty())
-            .then(|| self.log_channel.clone())
+        (self.serial_tab && !self.log_channel.is_empty()).then(|| self.log_channel.clone())
     }
 
     fn monitor_tools(&mut self, ui: &mut egui::Ui) {
@@ -3609,29 +3981,43 @@ impl LiteApp {
             format!("{} / {} baud", self.port, self.baud)
         };
         let gap = ui.spacing().item_spacing.x;
-        let baud_width = if self.serial_tab {
-            (ui.available_width() * 0.26).clamp(96.0, 168.0)
-        } else {
-            0.0
+        let available = ui.available_width();
+        // The serial monitor lists logs on every port; USB adds its baud rate, Wi-Fi has none.
+        let selectors = match (self.serial_tab, network) {
+            (false, _) => 0.0,
+            (true, true) => 1.0,
+            (true, false) => 2.0,
         };
-        let status_width = (ui.available_width()
-            - gap
-            - if self.serial_tab {
-                baud_width + gap
-            } else {
-                0.0
-            })
-            * 0.5;
+        let selector_width = if selectors > 1.0 {
+            (available * 0.19).clamp(90.0, 150.0)
+        } else {
+            (available * 0.26).clamp(96.0, 168.0)
+        };
+        let lists = selectors * (selector_width + gap);
+        // One row in both tabs, so the monitor never moves: when the two lists leave the status
+        // boxes too little room, the serial tab keeps only its port's connection box.
+        let both = selectors < 2.0 || (available - gap - lists) * 0.5 >= 140.0;
+        let status_width = if both {
+            (available - gap - lists) * 0.5
+        } else {
+            available - lists
+        };
+        let port_label = if network { "WI-FI PORT" } else { "USB PORT" };
         ui.horizontal(|ui| {
-            let status = status_box(ui, "STATUS", &self.phase, status_width);
-            status_box(
-                ui,
-                if network { "WI-FI PORT" } else { "USB PORT" },
-                &port,
-                status_width,
-            );
+            let status = if both {
+                status_box(ui, "STATUS", &self.phase, status_width)
+            } else {
+                status_box(ui, port_label, &port, status_width)
+            };
+            if both {
+                status_box(ui, port_label, &port, status_width);
+            }
             if self.serial_tab {
-                self.baud_selector(ui, baud_width, status.rect.height());
+                let height = status.rect.height();
+                if !network {
+                    self.baud_selector(ui, selector_width, height);
+                }
+                self.log_selector(ui, selector_width, height);
             }
         });
         if narrow && !short {
@@ -4754,7 +5140,8 @@ mod verification {
     #[test]
     fn pickers_and_resources_fit_short_portrait_and_scaled_desktops() {
         for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
-            for kind in 0..4 {
+            // 4 and 5: the Open sketch dialog's Cloud tab, signed in with a name conflict, then signed out.
+            for kind in 0..6 {
                 let ctx = egui::Context::default();
                 let mut app = LiteApp::with_context(&ctx, true);
                 ctx.set_pixels_per_point(scale);
@@ -4763,6 +5150,12 @@ mod verification {
                 app.project_dialog = true;
                 app.resources_open = true;
                 app.resource_tab = kind == 3;
+                if kind >= 4 {
+                    app.cloud_tab = true;
+                    app.cloud_asked = true;
+                    app.source = "/preview/Sketch".into();
+                    app.event(cloud_fixture(kind == 4));
+                }
                 let board = app.boards[0].name.clone();
                 let path = "/preview/Sketch with a long folder name/Sketch.ino";
                 app.board_candidate = board.clone();
@@ -4783,7 +5176,7 @@ mod verification {
                             },
                             |ctx| match kind {
                                 0 => app.board_picker(ctx),
-                                1 => {
+                                1 | 4 | 5 => {
                                     app.project_picker(ctx);
                                 }
                                 _ => app.resources(ctx),
@@ -4792,7 +5185,7 @@ mod verification {
                     }
                     let window = match kind {
                         0 => app.board_geometry,
-                        1 => app.project_geometry,
+                        1 | 4 | 5 => app.project_geometry,
                         _ => app.resource_geometry,
                     }
                     .unwrap();
@@ -4800,7 +5193,7 @@ mod verification {
                         screen.expand(1.0).contains_rect(window),
                         "Dialog {kind} exceeds {size:?}/{scale}: {window:?}"
                     );
-                    if kind <= 1 {
+                    if kind <= 1 || kind >= 4 {
                         let (actions, clip) = app.picker_actions.unwrap();
                         assert!(
                             window.contains_rect(actions) && clip.contains_rect(actions),
@@ -4812,6 +5205,65 @@ mod verification {
                 }
             }
         }
+    }
+
+    /// The worker's "cloud" event: signed in with one sketch and a Save to Cloud name conflict, or signed out.
+    fn cloud_fixture(signed_in: bool) -> Event {
+        let rover = json!({"id": "s1", "name": "Rover", "revision": 3,
+                           "detail": "Updated Dec 10, 2026 10:00 · 2 files", "language": "Arduino C++"});
+        Event {
+            event: "cloud".into(),
+            data: if signed_in {
+                json!({"configured": true, "signed_in": true, "email": "maker@example.com", "secure": true,
+                       "sketches": [rover.clone()], "message": "A Cloud sketch with this name already exists.",
+                       "failed": true, "busy": false, "conflict": {"name": "Rover", "matches": [rover]}})
+            } else {
+                json!({"configured": true, "signed_in": false, "secure": true, "message": "", "busy": false})
+            },
+        }
+    }
+
+    #[test]
+    fn the_cloud_tab_follows_the_worker_and_opens_sketches_as_recent_ones_do() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.project_dialog = true;
+        app.cloud_tab = true;
+        app.cloud_password = "typed".into();
+        app.event(cloud_fixture(true));
+        assert!(
+            app.cloud.signed_in && app.cloud.sketches.len() == 1 && app.cloud.conflict.is_some()
+        );
+        assert!(
+            app.cloud_password.is_empty(),
+            "A signed-in window keeps no password"
+        );
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.project_picker(ctx);
+        });
+        // A Cloud sketch now on this computer opens through the path field, as a recent sketch would.
+        app.event(Event {
+            event: "cloud:open".into(),
+            data: json!({"path": "/Cloud/Rover"}),
+        });
+        assert_eq!(app.project_input, "/Cloud/Rover");
+        // A Cloud sketch's own copy offers no Save to Cloud; a local sketch does.
+        let project = |cloud| Event {
+            event: "project".into(),
+            data: json!({"path": "/Cloud/Rover", "files": ["Rover.ino"], "language": "arduino",
+                         "channels": [], "cloud": cloud}),
+        };
+        app.event(project(true));
+        assert!(app.source_in_cloud && !app.project_dialog);
+        app.event(project(false));
+        assert!(!app.source_in_cloud);
+        // A worker that stops leaves no Cloud request spinning.
+        app.cloud.busy = true;
+        app.event(Event {
+            event: "fatal".into(),
+            data: json!({"message": "gone"}),
+        });
+        assert!(!app.cloud.busy);
     }
 
     #[test]
@@ -4968,6 +5420,17 @@ mod verification {
                 assert!(
                     screen.contains_rect(baud) && baud.width() >= 90.0 && baud.height() >= 28.0,
                     "Baud is clipped at {size:?}/{scale}: {baud:?}"
+                );
+                // USB lists the logs beside its baud rate.
+                let logs = app
+                    .logs_geometry
+                    .expect("The USB serial monitor lists its logs");
+                assert!(
+                    screen.contains_rect(logs)
+                        && logs.width() >= 90.0
+                        && logs.left() >= baud.right()
+                        && (logs.center().y - baud.center().y).abs() < 1.0,
+                    "Logs are clipped or not beside the baud at {size:?}/{scale}: {logs:?}"
                 );
                 app.compact_controls = true;
                 app.speed_geometry = None;
@@ -5791,7 +6254,7 @@ mod verification {
     }
 
     #[test]
-    fn a_wifi_monitor_shows_one_log_channel_at_a_time() {
+    fn the_monitor_shows_one_log_channel_at_a_time() {
         assert_eq!(
             log_messages("<LOGS#Setup>Wi-Fi up<LOGS#Setup>"),
             [(Some(("Setup", false)), "Wi-Fi up")]
@@ -5885,7 +6348,10 @@ mod verification {
             "T=24.1\n[Status] Battery low\nT=2\nDisconnected",
             "A log shows its own lines without their name, a global log's with it, and the app's"
         );
-        assert_eq!(app.serial_log.channel_text("Status"), "Battery low\nDisconnected");
+        assert_eq!(
+            app.serial_log.channel_text("Status"),
+            "Battery low\nDisconnected"
+        );
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 640.0));
         let frame = |app: &mut LiteApp| {
             for _ in 0..2 {
@@ -5902,9 +6368,15 @@ mod verification {
         assert_eq!(app.monitor_rows.len(), 4);
         select(&mut app, "/dev/ttyUSB0");
         assert_eq!(
+            app.channel_filter().as_deref(),
+            Some("Sensors"),
+            "USB lists the logs too"
+        );
+        app.log_channel.clear();
+        assert_eq!(
             app.channel_filter(),
             None,
-            "USB shows every line with its log's name"
+            "All logs shows every line with its log's name"
         );
         frame(&mut app);
         assert_eq!(app.monitor_rows.len(), 7);
@@ -6156,9 +6628,13 @@ mod verification {
             data: json!({"name": "ESP32-S3", "tag": "ESP32_GENERIC_S3", "step": "Board 3 of 10",
                          "detail": "MicroPython 1.29.0", "percent": 42}),
         });
-        assert_eq!(app.firmware.as_ref().and_then(|board| board.percent), Some(42));
+        assert_eq!(
+            app.firmware.as_ref().and_then(|board| board.percent),
+            Some(42)
+        );
         for step in 0..40 {
-            app.build_log.push(&format!("[{step}/40] Building C object"), "dim", true);
+            app.build_log
+                .push(&format!("[{step}/40] Building C object"), "dim", true);
         }
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(778.0, 500.0));
         for _ in 0..3 {
@@ -6173,7 +6649,11 @@ mod verification {
             );
         }
         // The header stays a few lines high, so the board's log remains readable below it.
-        assert!(app.monitor_rows.len() >= 8, "{} log rows visible", app.monitor_rows.len());
+        assert!(
+            app.monitor_rows.len() >= 8,
+            "{} log rows visible",
+            app.monitor_rows.len()
+        );
         app.event(Event {
             event: "firmware".into(),
             data: Value::Null,
@@ -6193,7 +6673,10 @@ mod verification {
         assert_eq!(app.action_problem(true), Some("Choose a board first"));
         app.micropython.idf_ready = true;
         app.board = "Arduino Uno".into();
-        assert_eq!(app.action_problem(false), Some("Choose a MicroPython board"));
+        assert_eq!(
+            app.action_problem(false),
+            Some("Choose a MicroPython board")
+        );
         assert_eq!(app.action_problem(true), Some("Choose a MicroPython board"));
         app.event(Event {
             event: "state".into(),

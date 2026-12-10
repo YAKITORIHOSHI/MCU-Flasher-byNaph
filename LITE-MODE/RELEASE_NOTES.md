@@ -15,6 +15,13 @@ uses the same build tools, boards and libraries. To open and use it, see the
   the sketch. Each sketch has its own workspace window. Lite refreshes the open sketch as you save
   changes in your editor. A tag above the sketch shows whether it is Arduino C++
   or MicroPython.
+- **Cloud sketches.** The Open sketch dialog's Cloud tab signs in to your MCU
+  Flasher Cloud account, or stays signed in when the main app or Lite kept the
+  session, and lists your Cloud sketches. Choosing one downloads it into the main
+  app's Cloud folder and opens it to compile and upload; a copy that has no
+  changes of its own takes the newest Cloud revision first. **Save to Cloud**
+  copies the open sketch to your Cloud, asking before it replaces a Cloud sketch
+  of the same name. Accounts are created, and Cloud sketches edited, in the main app.
 - **Boards.** Searches the official PlatformIO board catalog by name, ID, vendor,
   platform, MCU or framework, ranks exact matches first and suggests close
   matches for typos. Each board is listed once, with its platform, MCU and ID.
@@ -41,8 +48,9 @@ uses the same build tools, boards and libraries. To open and use it, see the
   to them over Wi-Fi, asking first when the sketch changes the board's Wi-Fi or
   OTA settings. Connect then opens the sketch's command server on TCP port 5000:
   the Serial monitor shows what the board sends and Send writes commands to it.
-  Its Logs list replaces the baud rate and shows all of the sketch's logs or
-  one at a time: messages put between two copies of a log's tag, such as
+- **Logs on every port.** The Serial monitor's Logs list shows all of the
+  sketch's logs or one at a time, beside the baud rate on USB and in its place
+  on Wi-Fi: messages put between two copies of a log's tag, such as
   `<LOGS#Setup>Wi-Fi up<LOGS#Setup>`; a global log's (`<LOGS#!Status!>`) show
   in every log. A long log name shows whole on hover and in the list. Clicking
   Logs explains how.

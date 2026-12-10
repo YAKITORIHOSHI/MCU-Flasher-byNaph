@@ -12,6 +12,7 @@ import androidx.annotation.RequiresApi
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,9 +37,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
@@ -50,8 +48,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -81,10 +81,12 @@ import com.platformio.mcuflasher.ui.GlassDialog
 import com.platformio.mcuflasher.ui.GlassMenu
 import com.platformio.mcuflasher.ui.GlassMenuOption
 import com.platformio.mcuflasher.ui.GlassNotice
+import com.platformio.mcuflasher.ui.GlassSpinner
 import com.platformio.mcuflasher.ui.glassFieldColors
 import com.platformio.mcuflasher.ui.glassSheet
 import com.platformio.mcuflasher.ui.smokedGlass
 import com.platformio.mcuflasher.ui.theme.FlasherMint
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun BuildOutputDialog(state: FlashState, stale: Boolean, cancelCompile: () -> Unit, onDismiss: () -> Unit) {
@@ -111,9 +113,11 @@ internal fun BuildOutputDialog(state: FlashState, stale: Boolean, cancelCompile:
             }
         },
     ) {
-        GlassNotice(if (stale) "Sketch changed. Compile again." else state.buildMessage, state.buildFailed)
-        Box(Modifier.fillMaxWidth().height(4.dp)) {
-            if (compiling) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (compiling) GlassSpinner(description = "Compiling")
+            Box(Modifier.weight(1f)) {
+                GlassNotice(if (stale) "Sketch changed. Compile again." else state.buildMessage, state.buildFailed)
+            }
         }
         BuildTranscript(state.buildOutput, Modifier.weight(1f).fillMaxWidth())
     }
@@ -171,11 +175,37 @@ internal fun SketchUploadDialog(
         onDispose { controller.setMonitorOpen(false) }
     }
     val compiling = state.uploadQueued && state.phase == FlashPhase.COMPILING
+    // After a successful upload the upload log stays for 3 s, then the Serial monitor opens; Close stays here.
+    val latest by rememberUpdatedState(state)
+    var wasRunning by remember { mutableStateOf(state.uploadRunning) }
+    var opensIn by remember { mutableIntStateOf(0) }
+    LaunchedEffect(state.uploadRunning) {
+        val now = latest
+        if (now.uploadRunning) opensIn = 0
+        else if (wasRunning && !now.failed && (now.verified || now.uploadBytes in 1..now.writtenBytes)) opensIn = 3
+        wasRunning = now.uploadRunning
+    }
+    LaunchedEffect(opensIn) {
+        if (opensIn > 0) {
+            delay(1_000)
+            opensIn -= 1
+            if (opensIn == 0 && latest.attached && !latest.uploadRunning) openMonitor()
+        }
+    }
     GlassDialog(
         title = "Upload sketch",
         onDismiss = onDismiss,
         expanded = true,
         dismissible = !state.uploadRunning,
+        status = if (opensIn > 0) {
+            {
+                GlassSpinner(progress = (3 - opensIn + 1) / 3f, description = "Opening the Serial monitor")
+                Text(
+                    "Serial monitor in $opensIn s…", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else null,
         actions = {
             if (state.attached && !state.uploadRunning) {
                 TextButton(onClick = openMonitor) { Text("Serial monitor") }
@@ -205,7 +235,7 @@ internal fun SketchUploadDialog(
                     Modifier.fillMaxWidth().heightIn(max = controlsHeight).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    UploadContent(state, compiling, notifications, enableNotifications, controller)
+                    UploadContent(state, compiling, notifications, enableNotifications, controller, holding = opensIn > 0)
                 }
                 BuildTranscript(log, Modifier.weight(1f).fillMaxWidth(), placeholder = "Compile and upload messages appear here.")
             }
@@ -261,9 +291,12 @@ private fun UploadContent(
     notifications: Boolean,
     enableNotifications: () -> Unit,
     controller: FlashController,
+    /** The upload just succeeded: its view stays as it was until the Serial monitor opens. */
+    holding: Boolean,
 ) {
     val board = state.board ?: return
     val wifi = state.wifiSelected
+    val settled = !state.uploadRunning && !holding
     Row(
         Modifier.fillMaxWidth().glassSheet(RoundedCornerShape(14.dp)).padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -286,7 +319,7 @@ private fun UploadContent(
     if (state.interrupted) {
         GlassNotice("The previous upload may be incomplete. Reconnect the board and upload again.", failed = true)
     }
-    if (!state.uploadRunning) {
+    if (settled) {
         if (board.buildBoard == "AVR_PRO" && wifi == null) {
             GlassNotice("Use a USB-serial adapter that matches the board's voltage, with DTR connected for automatic reset.")
         }
@@ -295,23 +328,25 @@ private fun UploadContent(
             GlassButton("Enable upload notifications", enableNotifications)
         }
     }
-    if (compiling) {
-        GlassNotice(state.buildMessage)
-        LinearProgressIndicator(Modifier.fillMaxWidth())
-    } else {
-        GlassNotice(state.message, state.failed)
+    val progress = state.uploadBytes.takeIf { state.phase == FlashPhase.FLASHING && it > 0 }
+        ?.let { (state.writtenBytes.toFloat() / it).coerceIn(0f, 1f) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (compiling || state.phase == FlashPhase.CONNECTING || progress != null) {
+            GlassSpinner(progress = progress, size = 18.dp, description = if (compiling) "Compiling" else "Uploading")
+        }
+        Box(Modifier.weight(1f)) {
+            if (compiling) GlassNotice(state.buildMessage) else GlassNotice(state.message, state.failed)
+        }
     }
-    if (!state.uploadRunning) {
+    if (settled) {
         val (status, alarming) = restartStatus(state)
         GlassNotice(status, alarming)
     }
-    if (state.phase == FlashPhase.CONNECTING) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (state.phase == FlashPhase.FLASHING && state.uploadBytes > 0) {
-        LinearProgressIndicator(
-            progress = { (state.writtenBytes.toFloat() / state.uploadBytes).coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth(),
+    if (progress != null) {
+        Text(
+            "${(progress * 100).toInt()}%  ·  ${state.writtenBytes} of ${state.uploadBytes} bytes",
+            style = MaterialTheme.typography.bodySmall,
         )
-        Text("${state.writtenBytes} of ${state.uploadBytes} bytes", style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -393,8 +428,7 @@ private fun UsbDevices(state: FlashState, select: (UsbBridge) -> Unit, grantAcce
 @Composable
 private fun WifiBoards(state: FlashState, controller: FlashController) {
     val choosable = !state.uploadRunning && (state.phase == FlashPhase.READY || state.phase == FlashPhase.MONITORING)
-    var address by remember { mutableStateOf("") }
-    val add = { if (controller.addWifiBoard(address)) address = "" }
+    var addingAddress by rememberSaveable { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().glassSheet(RoundedCornerShape(16.dp)).padding(11.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -403,9 +437,9 @@ private fun WifiBoards(state: FlashState, controller: FlashController) {
             Icon(painterResource(R.drawable.ic_glass_wifi), contentDescription = null, tint = FlasherMint, modifier = Modifier.size(18.dp))
             Text("Wi-Fi (OTA)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             if (state.wifiSearching) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                GlassSpinner(Modifier.padding(horizontal = 12.dp), description = "Looking for boards")
             } else {
-                TextButton(onClick = { controller.findWifiBoards() }, enabled = choosable) { Text("Search") }
+                TextButton(onClick = { controller.findWifiBoards() }, enabled = choosable) { Text("Refresh") }
             }
         }
         if (!state.localNetwork && Build.VERSION.SDK_INT >= 37) {
@@ -432,20 +466,46 @@ private fun WifiBoards(state: FlashState, controller: FlashController) {
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = address,
-                onValueChange = { address = it },
-                modifier = Modifier.weight(1f),
-                label = { Text("Board IP address") },
-                singleLine = true,
-                enabled = choosable,
-                colors = glassFieldColors(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { add() }),
-            )
-            GlassButton("Add", add, enabled = choosable && address.isNotBlank())
-        }
+        TextButton(onClick = { addingAddress = true }, enabled = choosable) { Text("Add IP manually") }
+    }
+    if (addingAddress) WifiAddressDialog(controller) { addingAddress = false }
+}
+
+/** A board that mDNS does not find, typed by its IPv4 address. */
+@Composable
+private fun WifiAddressDialog(controller: FlashController, onDismiss: () -> Unit) {
+    var address by rememberSaveable { mutableStateOf("") }
+    var refused by rememberSaveable { mutableStateOf(false) }
+    val add = { if (controller.addWifiBoard(address)) onDismiss() else refused = true }
+    GlassDialog(
+        title = "Add IP manually",
+        onDismiss = onDismiss,
+        actions = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+            GlassButton("Add", add, enabled = address.isNotBlank(), primary = true, compact = true)
+        },
+    ) {
+        OutlinedTextField(
+            value = address,
+            onValueChange = {
+                address = it
+                refused = false
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Board IP address") },
+            placeholder = { Text("192.168.1.50") },
+            supportingText = {
+                Text(
+                    if (refused) "Enter the board's IPv4 address, such as 192.168.1.50."
+                    else "The board must share this Wi-Fi network and run a sketch with ArduinoOTA.",
+                )
+            },
+            isError = refused,
+            singleLine = true,
+            colors = glassFieldColors(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { add() }),
+        )
     }
 }
 
@@ -533,7 +593,7 @@ private fun SerialMonitor(state: FlashState, controller: FlashController, modifi
             // A Wi-Fi link has no baud rate.
             if (!wifi) {
                 Box {
-                    GlassButton("${state.monitorBaud} baud", { choosingBaud = true }, icon = R.drawable.ic_glass_chevron_down)
+                    GlassButton("${state.monitorBaud} baud", { choosingBaud = true }, icon = R.drawable.ic_glass_chevron_down, compact = true)
                     GlassMenu(choosingBaud, { choosingBaud = false }) {
                         for (baud in FlashController.MONITOR_BAUDS) {
                             GlassMenuOption(
@@ -546,6 +606,19 @@ private fun SerialMonitor(state: FlashState, controller: FlashController, modifi
                         }
                     }
                 }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlassButton("Clear", controller::clearSerial, enabled = state.serial.isNotEmpty(), compact = true)
+            // The modem lines exist only on a USB connection.
+            if (!wifi) {
+                val live = state.phase == FlashPhase.MONITORING
+                GlassButton("RST", { controller.pulse(FlashController.ModemSignal.RESET) }, enabled = live, compact = true)
+                GlassButton("DTR", { controller.pulse(FlashController.ModemSignal.DTR) }, enabled = live, compact = true)
             }
         }
         BuildTranscript(state.serial, Modifier.weight(1f).fillMaxWidth(), placeholder = "No serial output yet.")
@@ -561,7 +634,7 @@ private fun SerialMonitor(state: FlashState, controller: FlashController, modifi
                 keyboardActions = KeyboardActions(onSend = { send() }),
             )
             Box {
-                GlassButton(state.lineEnding.label, { choosingEnding = true })
+                GlassButton(state.lineEnding.label, { choosingEnding = true }, compact = true)
                 GlassMenu(choosingEnding, { choosingEnding = false }) {
                     for (ending in LineEnding.entries) {
                         GlassMenuOption(
@@ -574,7 +647,7 @@ private fun SerialMonitor(state: FlashState, controller: FlashController, modifi
                     }
                 }
             }
-            GlassButton("Send", send, enabled = state.canSend && command.isNotEmpty(), primary = true)
+            GlassButton("Send", send, enabled = state.canSend && command.isNotEmpty(), primary = true, compact = true)
         }
     }
 }

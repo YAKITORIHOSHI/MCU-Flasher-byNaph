@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -66,6 +65,7 @@ import com.platformio.mcuflasher.ui.GlassDialog
 import com.platformio.mcuflasher.ui.GlassIconButton
 import com.platformio.mcuflasher.ui.GlassMenu
 import com.platformio.mcuflasher.ui.GlassMenuOption
+import com.platformio.mcuflasher.ui.GlassSpinner
 import com.platformio.mcuflasher.ui.glassFieldColors
 import com.platformio.mcuflasher.ui.glassSheet
 import com.platformio.mcuflasher.ui.smokedGlass
@@ -85,7 +85,7 @@ internal fun AssistantDialog(model: SketchViewModel, document: SketchDocument, b
         // The key form is a small card; the chat and model list take the full height.
         expanded = model.assistantKeySaved,
         status = {
-            if (model.assistantBusy || model.assistantLoadingModels) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            if (model.assistantBusy || model.assistantLoadingModels) GlassSpinner(description = "Working")
             model.assistantStatus?.let { status ->
                 Text(
                     status,
@@ -106,15 +106,22 @@ internal fun AssistantDialog(model: SketchViewModel, document: SketchDocument, b
             GlassButton("Close", onDismiss)
         },
         titleAction = {
-            GlassIconButton(R.drawable.ic_glass_info, "About these AI models", { showDisclaimer = !showDisclaimer })
+            GlassIconButton(R.drawable.ic_glass_info, "About these AI models", { showDisclaimer = true }, size = 40.dp)
         },
     ) {
-        if (showDisclaimer) Disclaimer()
         when {
             !model.assistantKeySaved -> KeySetup(model::saveAssistantKey)
             choosingModel -> ModelChooser(model) { choosingModel = false }
             else -> AssistantChat(model, document, board) { choosingModel = true }
         }
+    }
+    // The notice opens as a card over the chat, which keeps its place.
+    if (showDisclaimer) {
+        GlassDialog(
+            title = "About these AI models",
+            onDismiss = { showDisclaimer = false },
+            actions = { GlassButton("OK", { showDisclaimer = false }, primary = true, compact = true) },
+        ) { Disclaimer() }
     }
 }
 

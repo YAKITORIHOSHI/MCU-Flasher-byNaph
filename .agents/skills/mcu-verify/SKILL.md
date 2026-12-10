@@ -164,6 +164,8 @@ or actual parent PIDs. Keep missing-resume and unrelated-owner refusal cases.
   verify_developer.py with the private runtime. Cover silent/dripping child Stop,
   absolute deadlines, exited-parent descendants, unrelated sibling preservation,
   failed Job assignment, late-result suppression and exactly-once upload handoff.
+  tools/verify.py also covers the Cloud tab against a stand-in account (requests carry the
+  window's numeric `id`, as in the protocol) and the per-thread write grant.
 - The helper fixture must install the borrowed Windows hide hook and check actual
   native visibility before Ready. Keep owned foreground grants and preserved
   maximization. Main owner_tickets checks actual workspace input while portal

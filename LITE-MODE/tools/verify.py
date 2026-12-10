@@ -29,6 +29,84 @@ class Recorder:
         self.events.append((event, data))
 
 
+def verify_cloud(check, worker, base):
+    """The Open sketch dialog's Cloud tab, worker side, against a stand-in account: no network or keyring."""
+    import cloud as lite_cloud
+    from main.core.cloud_sketch_service import LINK_NAME, CloudNameConflict, _root_snapshot, _source_hashes
+    downloads = base / "cloud-downloads"
+    working = downloads / "Cloud" / "Rover"
+    pulls, uploads = [], []
+
+    class Account:
+        configured = True
+        is_authenticated = True
+        account_info = {"uid": "u1", "email": "maker@example.com"}
+        secure_storage_status = (False, "fixture vault")
+
+        def list_sketches(self):
+            return [{"id": "s1", "name": "Rover", "revision": 2, "updated_at": 1765360800000, "file_count": 1,
+                     "language": "Arduino C++"}]
+
+        def working_directory(self, sketch_id, name):
+            working.mkdir(parents=True, exist_ok=True)
+            return working
+
+        def pull_project(self, sketch_id, destination=None):
+            pulls.append(Path(destination))
+            (Path(destination) / "Rover.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+            return Path(destination)
+
+        def upload_project(self, root, **options):
+            uploads.append(options)
+            if not options.get("duplicate"):
+                raise CloudNameConflict(root, "Rover", [{"id": "s1", "name": "Rover", "revision": 2}])
+            return {"name": "Rover (1)"}
+
+    output = Recorder()
+    source = [None]
+    tab = lite_cloud.LiteCloud(output, downloads, lambda: source[0], service=Account())
+
+    def ask(**request):
+        output.events.clear()
+        tab.request({**request, "id": 41})  # The window numbers every request in "id", as send() does.
+        deadline = time.monotonic() + 10
+        while not any(event == "cloud" for event, _ in output.events) and time.monotonic() < deadline:
+            time.sleep(.01)
+        return dict(output.events)
+
+    with patch.object(worker.cloud, "request") as routed:
+        worker.api.is_busy = True
+        worker.dispatch({"cmd": "cloud", "action": "list"})
+        worker.api.is_busy = False
+    check(routed.call_count == 1, "Cloud requests reach their own thread even while an action runs")
+    listed = ask(action="state")["cloud"]
+    check(listed["signed_in"] and [row["name"] for row in listed["sketches"]] == ["Rover"]
+          and listed["sketches"][0]["detail"].endswith("· 1 file"), "the Cloud tab lists the account's sketches")
+    opened = ask(action="open", sketch="s1")
+    check(pulls == [working] and opened.get("cloud:open") == {"path": str(working)},
+          "a Cloud sketch without a copy here downloads into the main app's Cloud folder and opens")
+    link = {"schema": 1, "uid": "u1", "sketch_id": "s1", "provider": "fixture", "revision": 1, "files": ["Rover.ino"],
+            "sha256": _source_hashes(_root_snapshot(working))}
+    (working / LINK_NAME).write_text(json.dumps(link), encoding="utf-8")
+    with patch.object(lite_cloud, "_open_in_another_window", return_value=False):
+        ask(action="open", sketch="s1")
+        check(len(pulls) == 2, "an unedited copy behind the Cloud takes the newest revision before it opens")
+        (working / "Rover.ino").write_text("void setup() { /* edited here */ }\nvoid loop() {}\n", encoding="utf-8")
+        edited = ask(action="open", sketch="s1")
+    check(len(pulls) == 2 and "changes that are not in Cloud" in edited["cloud"]["message"]
+          and edited.get("cloud:open") == {"path": str(working)}, "an edited copy opens as it is and is never pulled over")
+    refused = ask(action="upload")["cloud"]
+    check(refused["failed"] and "Open a sketch first" in refused["message"] and not uploads,
+          "Save to Cloud needs an open sketch")
+    source[0] = working
+    conflict = ask(action="upload")["cloud"]
+    check(conflict["conflict"]["name"] == "Rover" and conflict["conflict"]["matches"][0]["id"] == "s1",
+          "Save to Cloud asks before it replaces a Cloud sketch of the same name")
+    saved = ask(action="upload", copy=True)["cloud"]
+    check(not saved["failed"] and saved["message"] == "Saved Rover (1) to Cloud." and uploads[-1] == {"duplicate": True},
+          "Save a copy keeps both Cloud sketches")
+
+
 def verify_wifi_board(check, worker, output, uno, esp32):
     """A Wi-Fi (OTA) board: its address is a port, Upload uses ArduinoOTA, the monitor a TCP command server."""
     import socket
@@ -297,6 +375,24 @@ def main():
                                 env=dict(os.environ, MCU_LITE_STATE=str(state)), capture_output=True, text=True, timeout=30)
         check(result.returncode == 0 and result.stdout.strip() == "refused" and (state / "settings.json").is_file(),
               "the read-only guard lets Lite write its state inside the app folder and nothing else there")
+        # The Cloud tab's thread alone may write the shared download folder, and only while it downloads.
+        downloads = Path(folder) / "downloads"
+        downloads.mkdir()
+        probe = ("import sys, threading; sys.path.insert(0, sys.argv[1]); from pathlib import Path; "
+                 "from isolation import protect_original, writable_here\n"
+                 "protect_original(sys.argv[2]).append(Path(sys.argv[3]).resolve())\n"
+                 "def write(name, results):\n"
+                 "    try:\n        Path(sys.argv[3], name).write_text('x'); results.append('wrote')\n"
+                 "    except PermissionError:\n        results.append('refused')\n"
+                 "results = []\n"
+                 "with writable_here(sys.argv[3]):\n"
+                 "    write('granted', results)\n"
+                 "    other = threading.Thread(target=write, args=('other', results)); other.start(); other.join()\n"
+                 "write('after', results)\nprint(' '.join(results))")
+        result = subprocess.run([sys.executable, "-B", "-c", probe, str(ROOT / "python"), str(app), str(downloads)],
+                                env=dict(os.environ, MCU_LITE_STATE=str(state)), capture_output=True, text=True, timeout=30)
+        check(result.returncode == 0 and result.stdout.split() == ["wrote", "refused", "refused"],
+              "a write grant covers only its own thread and only while it lasts")
     with patch("sys.platform", "linux"), patch("platform.freedesktop_os_release", return_value={"ID": "ubuntu", "VERSION_ID": "24.04"}), patch("psutil.cpu_count", return_value=4):
         host_check()
         check(True, "Ubuntu 24.04 is admitted by explicit host policy")
@@ -692,6 +788,7 @@ def main():
                   "a failed portal launch reports its error and frees the portal lock")
             probe.close()
             verify_micropython(check, worker, base, multi_name, uno, refusal)
+            verify_cloud(check, worker, base)
             worker.close()
             child_state = base / "protocol-state"
             program = (

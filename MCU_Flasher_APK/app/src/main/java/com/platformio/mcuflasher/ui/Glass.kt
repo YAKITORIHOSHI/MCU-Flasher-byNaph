@@ -1,8 +1,15 @@
 package com.platformio.mcuflasher.ui
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +44,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -46,13 +55,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
@@ -140,33 +154,39 @@ internal fun GlassButton(
     primary: Boolean = false,
     @DrawableRes icon: Int? = null,
     raised: Boolean = false,
+    /** 40 dp instead of 48, for screens that need the room, such as the sketch editor. */
+    compact: Boolean = false,
 ) {
     val painted = when {
         !enabled -> Modifier.background(DeepNavy.copy(alpha = 0.66f), buttonShape).border(1.dp, dimRim, buttonShape)
         primary -> Modifier.background(accentLight, buttonShape).border(1.dp, accentRim, buttonShape)
         else -> Modifier.glassSheet(buttonShape)
     }
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .then(if (raised) Modifier.shadow(8.dp, buttonShape, clip = false) else Modifier)
-            .then(painted),
-        shape = buttonShape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = Color.Transparent,
-            contentColor = if (primary) DeepNavy else Frost,
-            disabledContainerColor = Color.Transparent,
-            disabledContentColor = Mist.copy(alpha = 0.65f),
-        ),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        if (icon != null) {
-            Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(7.dp))
+    // Material pads every tappable control to 48 dp; a compact button is 40 dp all round.
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides if (compact) 40.dp else 48.dp) {
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier
+                .heightIn(min = if (compact) 40.dp else 48.dp)
+                .then(if (raised) Modifier.shadow(8.dp, buttonShape, clip = false) else Modifier)
+                .then(painted),
+            shape = buttonShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color.Transparent,
+                contentColor = if (primary) DeepNavy else Frost,
+                disabledContainerColor = Color.Transparent,
+                disabledContentColor = Mist.copy(alpha = 0.65f),
+            ),
+            contentPadding = if (compact) PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            else PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            if (icon != null) {
+                Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
+                Spacer(Modifier.width(if (compact) 5.dp else 7.dp))
+            }
+            Text(label, style = if (compact) MaterialTheme.typography.labelLarge else LocalTextStyle.current)
         }
-        Text(label)
     }
 }
 
@@ -176,9 +196,46 @@ internal fun GlassIconButton(
     description: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
+    size: Dp = 48.dp,
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp).glassSheet(CircleShape)) {
-        Icon(painterResource(icon), contentDescription = description, modifier = Modifier.size(22.dp))
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides minOf(size, 48.dp)) {
+        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(size).glassSheet(CircleShape)) {
+            Icon(painterResource(icon), contentDescription = description, modifier = Modifier.size(size * 0.46f))
+        }
+    }
+}
+
+/**
+ * The desktop's CircularSpinner (main/qt/circular_spinner.py) at its smallest: a 100° arc that turns over a faint
+ * track. With [progress] the arc grows from the top instead, so a known total still reads at a glance.
+ */
+@Composable
+internal fun GlassSpinner(
+    modifier: Modifier = Modifier,
+    progress: Float? = null,
+    size: Dp = 16.dp,
+    color: Color = FlasherMint,
+    description: String = "Working",
+) {
+    // The desktop turns 8° every 20 ms: one turn in 0.9 s.
+    val turn = if (progress == null) {
+        rememberInfiniteTransition(label = "spinner")
+            .animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn")
+    } else null
+    val shown = progress?.coerceIn(0f, 1f)
+    Canvas(
+        modifier.size(size).then(
+            if (shown != null) Modifier.progressSemantics(shown)
+            else Modifier.progressSemantics().semantics { contentDescription = description },
+        ),
+    ) {
+        val stroke = Stroke(width = (size * 0.125f).toPx().coerceAtLeast(1.5f), cap = StrokeCap.Round)
+        val inset = stroke.width / 2
+        val box = Size(this.size.width - stroke.width, this.size.height - stroke.width)
+        val corner = Offset(inset, inset)
+        drawArc(color.copy(alpha = 0.16f), 0f, 360f, false, corner, box, style = stroke)
+        if (shown != null) drawArc(color, -90f, 360f * shown, false, corner, box, style = stroke)
+        else drawArc(color, (turn?.value ?: 0f) - 90f, 100f, false, corner, box, style = stroke)
     }
 }
 

@@ -1,6 +1,6 @@
 ---
 name: mcu-flash-gui-dev
-description: "Maintain unplug-safe serial ports, one row per board, the AI Assistant's agent list (one-click start, Uninstall, disclaimer panel), per-session AI Changes and reverts of AI edits, the Windows Start menu entry, logs that keep following through resizes, prompt-free Windows setup with winget, expandable notification and device cards, skills for every installed assistant, compile-only code checks, Lite's remembered window, fitted Lite pickers, owned folder browsing, validated sketch routing, aligned ticket dashboards, SMB-safe saves and release packaging, automatic Lite board targets, readable Auto-Save fields, safe renderer lifetimes, console-free Bootstrap and one shared main/Lite tool store, conservative duplicate cleanup, compact progress, Bootstrap preparation, installed resources, native sample viewing and laptop Developer Access. Maintain multi-window Lite with serial ports shared safely with the main app, modal Lite dialogs, responsive Lite controls, visible Stop, native Windows Developer Access and modeless portals alongside MCU Flasher's shipping PySide6 GUI, native keyboard ownership, overload/include/library navigation, glass popovers and menus with snapshot entrance motion, compact tab reveal, pairing and atomic saves, Developer Access draft creation and cross-device ticket deletion, persistent Ubuntu setup, forward-only source updates, complete nobuild uploads with monitor-captured restarts, passive serial monitoring, clickable self-closing terminals, GUI-thread stall profiling, session-scoped AI review, restartable interface size, incremental source updates with visible progress, installed-file reuse and one update at a time, Ubuntu's Bootstrap window on first runs too, quick Bootstrap with first-compile board tools, updates without questions, toolbar group spacing and platform verification. Retire project sessions before Ghost Sketch Save and keep Windows helper, UNC and Bootstrap lifetimes bounded. Present native POSIX Assistant frames and terminal interactions."
+description: "Maintain unplug-safe serial ports, one row per board, the AI Assistant's agent list (one-click start, Uninstall, disclaimer panel), per-session AI Changes and reverts of AI edits, the Windows Start menu entry, logs that keep following through resizes, prompt-free Windows setup with winget, expandable notification and device cards, skills for every installed assistant, compile-only code checks, Lite's remembered window, fitted Lite pickers, owned folder browsing, validated sketch routing, aligned ticket dashboards, SMB-safe saves and release packaging, automatic Lite board targets, Lite's Cloud tab and Logs on every port, readable Auto-Save fields, safe renderer lifetimes, console-free Bootstrap and one shared main/Lite tool store, conservative duplicate cleanup, compact progress, Bootstrap preparation, installed resources, native sample viewing and laptop Developer Access. Maintain multi-window Lite with serial ports shared safely with the main app, modal Lite dialogs, responsive Lite controls, visible Stop, native Windows Developer Access and modeless portals alongside MCU Flasher's shipping PySide6 GUI, native keyboard ownership, overload/include/library navigation, glass popovers and menus with snapshot entrance motion, compact tab reveal, pairing and atomic saves, Developer Access draft creation and cross-device ticket deletion, persistent Ubuntu setup, forward-only source updates, complete nobuild uploads with monitor-captured restarts, passive serial monitoring, clickable self-closing terminals, GUI-thread stall profiling, session-scoped AI review, restartable interface size, incremental source updates with visible progress, installed-file reuse and one update at a time, Ubuntu's Bootstrap window on first runs too, quick Bootstrap with first-compile board tools, updates without questions, toolbar group spacing and platform verification. Retire project sessions before Ghost Sketch Save and keep Windows helper, UNC and Bootstrap lifetimes bounded. Present native POSIX Assistant frames and terminal interactions."
 ---
 
 # MCU Flash GUI Development & Maintenance Skill
@@ -55,6 +55,20 @@ python.exe/pythonw.exe relay whose parent owns the slot. Keep this dependency-fr
 before setup. Early child exit runs real slot cleanup; recovery creates an absent
 slot exclusively and never overwrites an unrelated owner. Verify the real child
 path on real Windows with Python 3.11/3.14 (its workflow is gone), with app_update fixtures locally.
+
+## December 10: Lite's Cloud tab and Logs on every port
+
+Lite's Open sketch dialog has **Recently opened** and **Cloud** tabs, on Browse/Open sketch's row
+when it fits. `LITE-MODE/python/cloud.py` runs the main app's `CloudSketchService` on one thread
+(one request at a time, one `cloud` event each): sign in (remember me), list with language tags,
+open, Save to Cloud (Replace / Save a copy on a name conflict). Its source root must be the main
+app's download folder (Lite's engine snapshot names a private one), and only that thread writes
+there, inside `isolation.writable_here`. Open downloads a missing copy, pulls the newest revision
+only into a copy whose sources match its link and no other window has open, then `cloud:open`
+goes through the ordinary `project` path. The window numbers every request in `id` (`send()`), so
+request fields never use `id` (the sketch goes as `sketch`). The `project` event's `cloud` flag
+turns Save to Cloud off for a Cloud copy. Lite's Logs list sits beside the baud on USB and in its
+place on Wi-Fi.
 
 ## December 6: terminal zoom, Codex without its daemon, Auto-Save, Cloud passwords, sketch skills
 

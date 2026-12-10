@@ -72,6 +72,31 @@ class SketchStoreTest {
     }
 
     @Test
+    fun filesAreAddedRenamedAndDeletedAndTheMainFileRenamesTheSketch() {
+        store.importCloud("abc", 1, revision1)
+        store.addFile(cris, sketchFileName("motor"))
+        assertEquals(listOf("CRIS.ino", "motor.ino", "pins.h"), store.open(cris).files.map { it.name })
+        assertThrows(IllegalArgumentException::class.java) { store.addFile(cris, "PINS.h") }
+        assertThrows(IllegalArgumentException::class.java) { sketchFileName("main.py") }
+        assertEquals(cris, store.renameFile(cris, "pins.h", "board.hpp"))
+        store.deleteFile(cris, "motor.ino")
+        assertThrows(IllegalArgumentException::class.java) { store.deleteFile(cris, "CRIS.ino") }
+        val renamed = store.renameFile(cris, "CRIS.ino", "Rover.ino")
+        assertEquals(SketchName.parse("Rover"), renamed)
+        assertEquals(listOf("Rover.ino", "board.hpp"), store.open(renamed).files.map { it.name })
+        assertEquals(listOf("Rover"), stems())
+        // The Cloud link moves with the folder; the renamed files differ from the linked revision.
+        assertEquals(CloudLinkState("abc", 1, edited = true), store.cloudLink(renamed, store.open(renamed).files))
+        // A path is never a file name.
+        assertThrows(java.io.IOException::class.java) { store.addFile(renamed, "../escape.h") }
+        assertThrows(java.io.IOException::class.java) { store.deleteFile(renamed, "../Rover/board.hpp") }
+        // Once its Cloud sketch is deleted, the copy is unlinked and the next Push creates a new one.
+        store.unlinkCloud(renamed)
+        assertEquals(null, store.cloudLink(renamed, store.open(renamed).files))
+        assertEquals(null, store.cloudCopy("abc"))
+    }
+
+    @Test
     fun anotherSketchWithTheNameKeepsItsFolder() {
         store.create(cris)
         val opened = store.importCloud("abc", 1, revision1)
