@@ -1,8 +1,8 @@
 # MCU Flasher by Naph — Release Notes
 
 **Downloads:**
-[`MCU_Flasher.zip`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher.zip) (desktop) ·
-[`MCU_Flasher.apk`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher.apk) (Android)
+[`MCU_Flasher.zip`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher.zip) (Desktop) ·
+[`MCU_Flasher.apk`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher.apk) (APK)
 
 **Platforms:** Windows 10/11 (AMD64) · Ubuntu 24.04+ (amd64, ARM64) ·
 Linux Mint 22.x/23.x (amd64) · Fedora 44+ (x86_64, aarch64) · macOS 14+ (Intel, Apple Silicon) ·
