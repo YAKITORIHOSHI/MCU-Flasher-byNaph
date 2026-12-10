@@ -441,6 +441,7 @@ private fun WifiBoards(state: FlashState, controller: FlashController) {
             } else {
                 TextButton(onClick = { controller.findWifiBoards() }, enabled = choosable) { Text("Refresh") }
             }
+            GlassButton("Manual", { addingAddress = true }, enabled = choosable, compact = true)
         }
         if (!state.localNetwork && Build.VERSION.SDK_INT >= 37) {
             LocalNetworkAccess(controller)
@@ -466,7 +467,6 @@ private fun WifiBoards(state: FlashState, controller: FlashController) {
                 }
             }
         }
-        TextButton(onClick = { addingAddress = true }, enabled = choosable) { Text("Add IP manually") }
     }
     if (addingAddress) WifiAddressDialog(controller) { addingAddress = false }
 }

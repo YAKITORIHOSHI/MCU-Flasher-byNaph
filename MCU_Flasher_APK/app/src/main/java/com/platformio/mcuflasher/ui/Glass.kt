@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -316,6 +317,8 @@ internal fun GlassDialog(
         properties = DialogProperties(
             usePlatformDefaultWidth = false, windowTitle = title,
             dismissOnBackPress = dismissible, dismissOnClickOutside = dismissible,
+            // A full-height dialog that fits the system windows shakes while the keyboard is up; it pads for it instead.
+            decorFitsSystemWindows = !expanded,
         ),
     ) {
         GlassDialogPanel(title, actions, status, titleAction, expanded, content)
@@ -331,7 +334,7 @@ private fun GlassDialogPanel(
     expanded: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val panel = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+    val panel = (if (expanded) Modifier.safeDrawingPadding() else Modifier).padding(horizontal = 16.dp, vertical = 12.dp)
         .widthIn(max = if (expanded) 1000.dp else 540.dp).fillMaxWidth()
     GlassScene(
         (if (expanded) panel.fillMaxHeight() else panel).clip(sheetShape),

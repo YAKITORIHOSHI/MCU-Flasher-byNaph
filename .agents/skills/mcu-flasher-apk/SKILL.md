@@ -38,10 +38,10 @@ support for a combination only after its physical milestones pass.
   **Clean** deletes `.build` (the shared core archive cache stays).
 - The upload dialog (`sketches/SketchUploadDialog.kt`) shows the board, the USB and Wi-Fi device lists,
   the restart status and this sketch's compile and upload log (`BuildTranscript` of `buildOutput`);
-  controls scroll in at most the upper half. After a verified write the upload view stays for 3 s
+  controls scroll in at most the upper half. Expanded `GlassDialog`s draw edge to edge (`decorFitsSystemWindows = false`) with `safeDrawingPadding()`, so the keyboard never shakes the monitor. After a verified write the upload view stays for 3 s
   ("Serial monitor in N s…"), then the Serial monitor opens; `FlashController.upload()` clears
   `verified`/`writtenBytes`/`uploadBytes` first, so a stopped compile never counts as a write. The Wi-Fi
-  card has **Refresh** and **Add IP manually** (a card with its own IPv4 error). The monitor has
+  card has **Refresh** and, beside it, a compact **Manual** that opens "Add IP manually" (a card with its own IPv4 error). The monitor has
   **Clear** and, on USB, **RST**/**DTR** (`FlashController.pulse`, any MONITORING session, the post-upload
   one included): the desktop's `_run_reset_waveform`; a restart resets `BootWatch` and waits for output. Its **Serial monitor** button opens `SerialMonitorDialog`:
   device lists, status, baud menu (USB only), the log and **Send** with a line ending (None/LF/CR/CRLF,
