@@ -1,6 +1,6 @@
 ---
 name: mcu-flash-gui-dev
-description: "Maintain unplug-safe serial ports, one row per board, the AI Assistant's agent list (one-click start, Uninstall, disclaimer panel), per-session AI Changes and reverts of AI edits, the Windows Start menu entry, logs that keep following through resizes, prompt-free Windows setup with winget, expandable notification and device cards, skills for every installed assistant, compile-only code checks, Lite's remembered window, fitted Lite pickers, owned folder browsing, validated sketch routing, aligned ticket dashboards, SMB-safe saves and release packaging, automatic Lite board targets, Lite's Cloud tab and Logs on every port, readable Auto-Save fields, safe renderer lifetimes, console-free Bootstrap and one shared main/Lite tool store, conservative duplicate cleanup, compact progress, Bootstrap preparation, installed resources, native sample viewing and laptop Developer Access. Maintain multi-window Lite with serial ports shared safely with the main app, modal Lite dialogs, responsive Lite controls, visible Stop, native Windows Developer Access and modeless portals alongside MCU Flasher's shipping PySide6 GUI, native keyboard ownership, overload/include/library navigation, glass popovers and menus with snapshot entrance motion, compact tab reveal, pairing and atomic saves, Developer Access draft creation and cross-device ticket deletion, persistent Ubuntu setup, forward-only source updates, complete nobuild uploads with monitor-captured restarts, passive serial monitoring, clickable self-closing terminals, GUI-thread stall profiling, session-scoped AI review, restartable interface size, incremental source updates with visible progress, installed-file reuse and one update at a time, Ubuntu's Bootstrap window on first runs too, quick Bootstrap with first-compile board tools, updates without questions, toolbar group spacing and platform verification. Retire project sessions before Ghost Sketch Save and keep Windows helper, UNC and Bootstrap lifetimes bounded. Present native POSIX Assistant frames and terminal interactions."
+description: "Maintain unplug-safe serial ports, one row per board, the AI Assistant's agent list (one-click start, Uninstall, disclaimer panel), per-session AI Changes and reverts of AI edits, the Windows Start menu entry, logs that keep following through resizes, prompt-free Windows setup with winget, expandable notification and device cards, skills for every installed assistant, compile-only code checks, Lite's remembered window, fitted Lite pickers, owned folder browsing, validated sketch routing, aligned ticket dashboards, SMB-safe saves and release packaging, automatic Lite board targets, Lite's Cloud tab and Logs on every port, readable Auto-Save fields, safe renderer lifetimes, console-free Bootstrap and one shared main/Lite tool store, conservative duplicate cleanup, compact progress, Bootstrap preparation, installed resources, native sample viewing and laptop Developer Access. Maintain multi-window Lite with serial ports shared safely with the main app, modal Lite dialogs, responsive Lite controls, visible Stop, native Windows Developer Access and modeless portals alongside MCU Flasher's shipping PySide6 GUI, native keyboard ownership, overload/include/library navigation, glass popovers and menus with snapshot entrance motion, compact tab reveal, pairing and atomic saves, Developer Access draft creation and cross-device ticket deletion, persistent Ubuntu setup, forward-only source updates, complete nobuild uploads with monitor-captured restarts, passive serial monitoring, clickable self-closing terminals, GUI-thread stall profiling, session-scoped AI review, restartable interface size, incremental source updates with visible progress, installed-file reuse and one update at a time, Ubuntu's Bootstrap window on first runs too, quick Bootstrap with first-compile board tools, updates without questions, toolbar group spacing and platform verification. Retire project sessions before Ghost Sketch Save and keep Windows helper, UNC and Bootstrap lifetimes bounded. Present native POSIX Assistant frames and terminal interactions. Prepare Windows Python, Cloud sign-in and MicroPython toolchains, with live Assistant setup status and sizing."
 ---
 
 # MCU Flash GUI Development & Maintenance Skill
@@ -173,6 +173,15 @@ per component and installer; setup or repair asks again on purpose. Every start
 runs the full checks, and a normal one repeats no settled question.
 Verify `verify_windows_components.py`, `verify_bootstrap_updates.py`.
 
+Embeddable Python goes straight to `windows_virtualenv.py` with its verified
+virtualenv and pip seed. Keep routine PlatformIO percentages in live rows and
+record named package installs and actual failures in the log. Windows MicroPython
+uses the same environment creator. Run ESP-IDF scripts with isolated sibling
+imports and UTF-8, and keep CMake and GCC on the short verified toolchain paths
+through Bootstrap and upload-time firmware builds. Verify the first-install
+Cloud reset and legacy evidence in `verify_cloud_sketch_service.py` and the
+MicroPython path and encoding in `verify_micropython.py`.
+
 **Lite.** `LITE-MODE/AGENTS.md` owns its rules: the window reopens as it was left
 (`src/preferences.rs`), the worker's first state gates every request, Resources puts
 sample code beside its list, Open sketch is as large, the monitor baud sits in the
@@ -221,14 +230,27 @@ assistant pane names it). Verify `verify_ai_changes.py`, `verify_ai_revert.py` a
 `verify_prompt_sources.py`.
 
 **Assistant text size, serial colors, Frost White.** Settings › AI Assistant stores
-`shared.ai_assistant_scale` (75–200 %); Ubuntu applies it live
-(`ai_assistant_scale_changed`, `PosixAIPanel.assistant_font_size`), Windows when the
-assistant starts (`dedicated_AI._assistant_font_size`). The Serial Monitor paints the 16
+`shared.ai_assistant_scale` (75–200 %). Both platforms apply it live
+(`ai_assistant_scale_changed`). Windows puts the computed font size in the owned
+tool session directory before the helper starts and sends later changes to xterm
+as WebSocket controls. Fit once at the new size without restarting the PTY.
+Post native view sizing and visibility together without activation.
+The Serial Monitor paints the 16
 system colors from `ansi_sgr.DEVICE_PALETTE` (`styled_format(..., device=True)`), so
 normal/bright and black/white backgrounds stay distinct; the Build Console keeps the
 theme's semantic inks. `main.core.theme.DEFAULT_THEME` is Frost White (`"light"`) until a
 theme is saved, in the workspace, Settings' Reset and the Bootstrap, downloader,
 terminal and Windows assistant windows. Verify `verify_ansi_styles.py` and `verify_controls.py`.
+
+On Windows, the agent chooser keeps an activity indicator below the list
+through download, install and verification. Run the Hermes vendor installer
+with a clean Python environment, hidden PortableGit extraction and streamed
+output. Verify the launcher before reporting completion and honor cancellation.
+OpenCode discovery prefers the shell command and matches only the actual CLI
+in process inventory. Auto Mode keeps successful acceptances in AI Changes
+with the editor review bar closed. Conflicts and errors still need review.
+Verify with `verify_ai_agents.py`, `verify_assistant_startup.py`,
+`verify_ai_changes.py` and `verify_editor_review_ui.py`.
 
 **Each theme's own glass and outlined buttons.** `main.core.theme.glass_material(mode)` gives a
 theme's `tint`, `spec` (caught light), `edge`, `shadow` and `caustic` (its CYAN). Sheets

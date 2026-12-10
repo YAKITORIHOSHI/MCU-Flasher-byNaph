@@ -147,7 +147,7 @@ class DetectionChecks(Fixture):
         self.assertEqual(ai_agents.candidates("hermes"), [place.data / "hermes-agent/.hermes/bin/hermes"])
         launcher = self.program(place.data / "hermes-agent/.hermes/bin/hermes")
         self.assertEqual(ai_agents.find_agent("hermes"), str(launcher))
-        interpreter = self.program(place.data / "tools/python-3.14/bin/python3")
+        interpreter = self.program(place.data / "tools/private Python/bin/python3")
         launcher.write_text(f"#!/bin/sh\nexec {shlex.quote(str(interpreter))} -I -c 'import sys\nsys.exit(0)'\n", encoding="utf-8")
         self.assertIn("'", launcher.read_text(encoding="utf-8").splitlines()[1].split(" -I")[0], "The fixture path needs quoting")
         self.assertEqual(ai_agents.find_agent("hermes"), str(launcher))
@@ -225,6 +225,23 @@ class DetectionChecks(Fixture):
 
 
 class WindowsDetectionChecks(Fixture):
+    def test_opencode_pty_process_is_not_a_cli_and_shell_command_wins(self):
+        from src.modules import opencode_npm
+
+        helper = self.root / "opencode-pty.exe"
+        helper.write_bytes(b"MZ" + bytes(2048))
+        cli = self.root / "opencode.exe"
+        cli.write_bytes(helper.read_bytes())
+        process = SimpleNamespace(info={"name": helper.name, "exe": str(helper), "cmdline": [str(helper)]})
+        with patch("psutil.process_iter", return_value=[process]):
+            self.assertIsNone(opencode_npm.running_executable())
+        with patch.object(opencode_npm.sys, "platform", "win32"), \
+             patch.object(opencode_npm.shutil, "which", return_value=str(cli)):
+            running = Mock(return_value=str(helper))
+            self.assertEqual(ai_agents.find_agent("opencode"), str(cli))
+            self.assertEqual(opencode_npm.find_cli(running=running), str(cli))
+            running.assert_not_called()
+
     def test_npm_shims_executables_and_placeholders(self):
         npm = self.root / "AppData/npm"
         real = npm / "node_modules/@openai/codex/bin/codex.js"
@@ -245,7 +262,7 @@ class WindowsDetectionChecks(Fixture):
 class DownloadChecks(Fixture):
     def opener(self, data, url="https://claude.ai/install.sh"):
         stream = io.BytesIO(data)
-        response = SimpleNamespace(read=stream.read, geturl=lambda: url, __enter__=None)
+        response = SimpleNamespace(read=stream.read, geturl=lambda: url, headers={})
 
         class Context:
             def __enter__(self_inner):
@@ -360,7 +377,37 @@ class DownloadChecks(Fixture):
                 agent_setup.install("hermes", fetch=lambda *_a, **_k: b"# installer\n" + start, run=run)
         self.assertEqual(seen, [b'# installer\n$sfx = [System.Diagnostics.Process]::Start((New-Object '
                                 b'System.Diagnostics.ProcessStartInfo -Property @{FileName = $sfxPath; '
-                                b'Arguments = "-o`"$extractDir`" -y"; UseShellExecute = $true; WindowStyle = "Hidden"}))\n'])
+                                b'Arguments = "-o`"$extractDir`" -y"; UseShellExecute = $false; '
+                                b'CreateNoWindow = $true; WindowStyle = "Hidden"}))\n'])
+
+    def test_windows_hermes_uses_its_own_python_and_verifies_the_command(self):
+        launcher = str(self.root / "hermes.cmd")
+        lines, commands = [], []
+
+        def run(command, *, env, on_line, **options):
+            commands.append(command)
+            self.assertNotIn("VIRTUAL_ENV", env)
+            self.assertNotIn("UV_PROJECT_ENVIRONMENT", env)
+            if "-File" in command:
+                self.assertIn("-Verbose", command)
+                self.assertIn("-NonInteractive", command)
+                on_line("+-------------------+")
+                on_line("[OK] dependencies installed")
+                return 0, []
+            self.assertEqual(env["MCU_HERMES_LAUNCHER"], launcher)
+            self.assertIn("--version", command[-1])
+            self.assertEqual(options["timeout"], 60)
+            return 1, ["ModuleNotFoundError: fixture"]
+
+        with patch.object(agent_setup.sys, "platform", "win32"), \
+             patch.dict(os.environ, {"VIRTUAL_ENV": "app-env", "UV_PROJECT_ENVIRONMENT": "app-env"}), \
+             patch.object(ai_agents, "find_agent", side_effect=[None, launcher, launcher]):
+            with self.assertRaisesRegex(agent_setup.AgentSetupError, "ModuleNotFoundError"):
+                agent_setup.install("hermes", fetch=lambda *_a, **_k: b"# fixture script", run=run, on_line=lines.append)
+        self.assertEqual(len(commands), 2)
+        self.assertIn("Python dependencies installed. Preparing the Hermes command…", lines)
+        self.assertIn("Verifying the Hermes command…", lines)
+        self.assertNotIn("+-------------------+", lines)
 
     @unittest.skipIf(sys.platform == "win32", "POSIX shells")
     def test_failures_say_why_and_leave_no_script_behind(self):
@@ -468,6 +515,18 @@ class ChooserChecks(unittest.TestCase):
         widget.set_installed({name: "x" for name in found})
         APP.processEvents()
         return widget
+
+    def test_windows_install_indicator_follows_the_job(self):
+        widget = self.chooser()
+        with patch.object(sys, "platform", "win32"):
+            widget.show_progress("hermes", "Verifying the Hermes command…")
+            self.assertEqual(widget.detail.text(), "Verifying the Hermes command…")
+            self.assertTrue(widget._install_spinner.isVisible())
+            self.assertTrue(widget.cancel_button.isVisible())
+            widget.show_message("Hermes is downloaded. Click it to start.")
+            self.assertFalse(widget._install_spinner.is_busy())
+            self.assertTrue(widget._install_spinner.isHidden())
+            self.assertTrue(widget.cancel_button.isHidden())
 
     def test_names_built_in_and_italic_green_downloaded(self):
         widget = self.chooser()
@@ -881,6 +940,23 @@ class PickerChecks(unittest.TestCase):
         network = patch.object(ai_agents, "internet_available", side_effect=lambda *a, **k: self.online)
         network.start()
         self.addCleanup(network.stop)
+
+    def test_cancel_wins_over_an_installers_late_return(self):
+        returned = threading.Event()
+        downloaded = []
+        self.picker.downloaded.connect(downloaded.append)
+
+        def install(_agent, *, on_line, cancelled):
+            returned.wait(5)
+            return "fixture"
+
+        with patch.object(agent_setup, "install", side_effect=install):
+            self.picker.download("hermes")
+            self.picker.cancel()
+            returned.set()
+            until(lambda: not self.picker.downloading, "late installer return")
+        self.assertEqual(downloaded, [])
+        self.assertEqual(self.widget.detail.text(), "The download was cancelled.")
 
     def test_offline_the_list_gives_way_to_a_notice_that_brings_it_back(self):
         self.online = False

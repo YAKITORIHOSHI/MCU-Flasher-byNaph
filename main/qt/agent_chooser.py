@@ -10,6 +10,7 @@ from functools import lru_cache
 import math
 from pathlib import Path
 import re
+import sys
 import time
 
 from PySide6.QtCore import QByteArray, QEvent, QPointF, QRectF, QSize, Qt, Signal
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QButtonGroup, Q
 
 from main.core.ai_agents import AGENTS, DEFAULT_AGENT, agent, install_plan, isolation
 from main.core.theme import get_palette, glass_material
+from main.qt.circular_spinner import CircularSpinner
 from main.qt.glass import paint_cover
 from main.qt.icons import ActionButton
 from main.qt.log_colors import themed_log_colors
@@ -769,7 +771,14 @@ class AgentChooser(QFrame):
         self.detail.setMinimumWidth(1)
         self.detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        column.addWidget(self.detail)
+        status_row = QHBoxLayout()
+        status_row.setSpacing(6)
+        self._install_spinner = CircularSpinner(host, size=14, line_width=1.5)
+        self._install_spinner.setAccessibleName("Assistant setup in progress")
+        self._install_spinner.hide()
+        status_row.addWidget(self._install_spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        status_row.addWidget(self.detail, 1)
+        column.addLayout(status_row)
         actions = QHBoxLayout()
         actions.setSpacing(8)
         actions.addStretch(1)
@@ -871,6 +880,11 @@ class AgentChooser(QFrame):
         self._show_detail(text)
         self._refresh_actions()
 
+    def tick_progress(self, text: str) -> None:
+        """The passing of time on the stage already shown: only the words move."""
+        if self._busy:
+            self._show_detail(text)
+
     def show_message(self, text, *, error=False) -> None:
         """It stays until another row is chosen or the list is offered again; the owner's next
         look at the files keeps it."""
@@ -917,6 +931,7 @@ class AgentChooser(QFrame):
     def _refresh_actions(self) -> None:
         row = self.row(self.selected)
         offer = not self._busy and self._downloadable(row)
+        self._install_spinner.set_busy(sys.platform == "win32" and bool(self._busy))
         self.cancel_button.setVisible(bool(self._busy) and self._cancellable)
         self.download_button.setVisible(offer)
         if offer:
@@ -1050,6 +1065,7 @@ class AgentChooser(QFrame):
         self.retry_button.setStyleSheet(liquid_button_sheet(mode, "glass", radius=15))
         self.download_button.setStyleSheet(liquid_button_sheet(mode, "accent", radius=15))
         self.cancel_button.setStyleSheet(liquid_button_sheet(mode, "glass", radius=15))
+        self._install_spinner.set_color(palette["CYAN"])
         self.package.set_inks(self._inks)
         # The disclaimer: a near-solid sheet of the theme's surface over a veil, so the list
         # under it never shows through its text; its heading in the theme's readable red.

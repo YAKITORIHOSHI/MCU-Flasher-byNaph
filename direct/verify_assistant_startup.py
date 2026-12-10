@@ -14,6 +14,7 @@ from contextlib import contextmanager
 import asyncio
 import json
 import os
+import queue
 from pathlib import Path
 import re
 import shlex
@@ -402,8 +403,8 @@ class WindowsPageChecks(PageFixture):
         if start:
             self.start_terminal()
 
-    def start_terminal(self, viewport=(0, 0)):
-        command = json.dumps({"type": "start", "viewport": viewport})
+    def start_terminal(self, viewport=(0, 0), **settings):
+        command = json.dumps({"type": "start", "viewport": viewport, **settings})
         self.js(f"fixtureSocket.onmessage({{data: {json.dumps(command)}}}); true")
         wait_for(lambda: self.sent("client_ready"), "The page did not send its terminal dimensions")
 
@@ -417,6 +418,20 @@ class WindowsPageChecks(PageFixture):
 
     def sent(self, kind):
         return [item for item in self.state("return fixtureSent;") if item.get("type") == kind]
+
+    def test_windows_assistant_uses_saved_and_live_font_sizes(self):
+        self.load_page(windows_page(embedded=True), start=False)
+        self.start_terminal(fontSize=12)
+        self.assertEqual(self.js("fixtureTerminal.options.fontSize"), 12)
+        starting_cols = self.sent("client_ready")[-1]["cols"]
+        self.feed("This output survives a font change.\r\n")
+        self.js("""fixtureSocket.onmessage({data: new TextEncoder().encode(
+            JSON.stringify({type:'font',size:24})).buffer}); true""")
+        wait_for(lambda: self.sent("resize") and self.sent("resize")[-1]["cols"] < starting_cols,
+                 "A live font change never sent the new grid to ConPTY")
+        self.assertEqual(self.js("fixtureTerminal.options.fontSize"), 24)
+        self.assertIn("survives", self.js("fixtureTerminal.buffer.active.getLine(0).translateToString(true)"))
+        self.assertEqual(len(self.sent("client_ready")), 1)
 
     def test_embedded_page_defers_the_reveal_to_the_workspace_loader(self):
         self.load_page(windows_page(inline=True, embedded=True))
@@ -647,14 +662,16 @@ class WindowsServerChecks(unittest.TestCase):
                       and target.id in {"_RESTART_SEQUENCE", "_CODEX_FAILED"} for target in node.targets))]
         self.pty = SimpleNamespace(write=Mock(), close=Mock(), read=Mock(return_value=""))
         self.scope = dict(os=os, sys=sys, json=json, re=re, time=time, asyncio=asyncio, Path=Path, threading=threading,
-                          PtyProcess=SimpleNamespace(spawn=Mock(return_value=self.pty)))
+                          queue=queue, PtyProcess=SimpleNamespace(spawn=Mock(return_value=self.pty)))
         exec(compile(ast.Module(body=wanted, type_ignores=[]), "<dedicated-server-fixture>", "exec"), self.scope)
         self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode")
 
-    def run_socket(self, *messages, socket=None, read_output=False):
+    def run_socket(self, *messages, socket=None, read_output=False, write_async=False):
         if socket is None:
             socket = _Socket(self.marker, *(messages or (dict(type="client_ready"),)))
         started = []
+        writer_threads = []
+        thread_class = threading.Thread
 
         class Recorder:
             def __init__(self, target=None, **_):
@@ -664,19 +681,41 @@ class WindowsServerChecks(unittest.TestCase):
             def start(self):
                 if read_output and self.target.__name__ == "pty_read_loop":
                     self.target()
+                elif write_async and self.target.__name__ == "pty_write_loop":
+                    writer = thread_class(target=self.target, daemon=True)
+                    writer.start()
+                    writer_threads.append(writer)
 
         with patch.object(threading, "Thread", Recorder), \
              patch("src.modules.ai_prompt_context.PromptInputTracker._publish"), \
              patch("src.modules.ai_prompt_context.assistant_process_active", return_value=False):
             asyncio.run(self.server.ws_handler(socket))
+        for writer in writer_threads:
+            writer.join(timeout=2)
         return socket, started
 
     def test_supervisor_line_is_not_echoed_between_sessions(self):
         command = self.server._supervised_opencode_command()
         self.assertIn("do @(", command, "cmd.exe would echo the loop body as text before every session")
         self.assertIn("cls", command)
-        self.assertIn('"%MCU_ASSISTANT_EXE%" "%MCU_TERMINAL_PROJECT%"', command)
+        # The project comes from the supervisor's working directory: a positional
+        # path is rejected as an unknown subcommand by OpenCode's helper binary.
+        self.assertNotIn("%MCU_TERMINAL_PROJECT%", command)
         self.assertNotIn(str(self.root), command)
+
+    def test_three_failed_starts_end_the_supervisor(self):
+        command = self.server._supervised_opencode_command()
+        self.assertEqual(command.count('"%MCU_ASSISTANT_EXE%"'), 3,
+                         "A failing launch must not respawn the failing command forever")
+        self.assertIn("& exit 1", command)
+        self.assertIn("& timeout /t 1 /nobreak >nul", command)
+        # Agent arguments stay literal, separate tokens on every attempt.
+        from main.core.ai_agents import agent
+        server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode",
+                                              agent=agent("antigravity"))
+        command = server._supervised_opencode_command()
+        self.assertEqual(command.count("--dangerously-skip-permissions"), 3)
+        self.assertNotIn("%MCU_TERMINAL_PROJECT%", command)
 
     def test_other_assistants_run_without_the_project_argument_and_may_quit(self):
         from main.core.ai_agents import agent
@@ -687,12 +726,11 @@ class WindowsServerChecks(unittest.TestCase):
         self.assertEqual(spawn.call_args.kwargs["env"]["MCU_ASSISTANT_EXE"], "C:/fixture path/claude.exe")
         self.assertEqual(spawn.call_args.kwargs["env"]["MCU_TERMINAL_CWD"], str(self.root))
         command = self.pty.write.call_args.args[0]
-        self.assertIn('"%MCU_ASSISTANT_EXE%" & timeout', command)
+        self.assertEqual(command.count('"%MCU_ASSISTANT_EXE%"'), 3)
         self.assertNotIn("%MCU_TERMINAL_PROJECT%", command)
         self.assertEqual(self.server.agent_name, "Claude")
         server = self.scope["TerminalServer"](target_dir=str(self.root), command="C:/fixture path/agy.exe", agent=agent("antigravity"))
-        self.assertIn('"%MCU_ASSISTANT_EXE%" --dangerously-skip-permissions & timeout',
-                      server._supervised_opencode_command())
+        self.assertEqual(server._supervised_opencode_command().count("--dangerously-skip-permissions"), 3)
 
     def test_codex_failed_exit_publishes_retry_and_cannot_be_overwritten_by_paint(self):
         from main.core.ai_agents import agent
@@ -741,6 +779,7 @@ class WindowsServerChecks(unittest.TestCase):
 
     def test_owned_browser_starts_at_the_attached_size(self):
         self.server.owner = self.root
+        (self.root / "font-size").write_text("18", encoding="ascii")
         spawn = self.scope["PtyProcess"].spawn
         root = self.root
         states = []
@@ -792,12 +831,53 @@ class WindowsServerChecks(unittest.TestCase):
         socket, _ = self.run_socket(socket=AttachedSocket(self.marker))
         self.assertFalse(socket.started_before_valid_viewport)
         self.assertFalse(socket.started_before_attach)
-        self.assertEqual(json.loads(socket.sent[0]), {"type": "start", "viewport": [600, 360]})
+        self.assertEqual(json.loads(socket.sent[0]), {"type": "start", "viewport": [600, 360], "fontSize": 18})
         self.assertEqual(socket.sent[1:], ["\x1b]7337;restart\x07"])
         self.assertFalse(socket.reset_before_cover, "The old terminal must remain painted until the loader covers it")
         self.assertEqual(states, ["page", "painted", "ready", "loading", "painted", "ready"])
         self.assertEqual(spawn.call_args.kwargs["dimensions"], (21, 73))
         self.assertIn("terminal view disconnected", (root / "error.txt").read_text(encoding="utf-8"))
+
+    def test_running_helper_relays_only_changed_font_sizes(self):
+        self.server.owner = self.root
+        requested = self.root / "font-size"
+        requested.write_text("24", encoding="ascii")
+        sent = []
+
+        async def send(frame):
+            sent.append(frame)
+            self.server.is_running = False
+
+        asyncio.run(asyncio.wait_for(self.server._watch_font_size(SimpleNamespace(send=send), 12), 2))
+        self.assertEqual([json.loads(frame) for frame in sent], [{"type": "font", "size": 24}])
+        self.assertIsInstance(sent[0], bytes)
+
+    def test_a_blocked_conpty_write_keeps_websocket_messages_moving(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def write(data):
+            if data == "prompt\r":
+                entered.set()
+                release.wait(2)
+
+        self.pty.write.side_effect = write
+
+        class BusySocket(_Socket):
+            async def _run(self):
+                yield json.dumps({"type": "client_ready", "readiness": True})
+                yield json.dumps({"type": "input", "data": "prompt\r"})
+                try:
+                    for _ in range(100):
+                        if entered.is_set():
+                            break
+                        await asyncio.sleep(.01)
+                    self.read_while_blocked = entered.is_set() and not release.is_set()
+                    yield json.dumps({"type": "ack", "chars": 10})
+                finally:
+                    release.set()
+
+        socket, _ = self.run_socket(socket=BusySocket(self.marker), write_async=True)
+        self.assertTrue(socket.read_while_blocked)
 
     def test_ready_monitor_never_publishes_from_timing_for_a_reporting_page(self):
         socket, started = self.run_socket(dict(type="client_ready", readiness=True))
@@ -872,7 +952,7 @@ class WindowsPanelChecks(unittest.TestCase):
             "WS_MINIMIZEBOX", "WS_MAXIMIZEBOX", "WS_SYSMENU", "WS_POPUP", "WS_BORDER",
             "WS_CHILD", "WS_EX_DLGMODALFRAME", "WS_EX_APPWINDOW", "WS_EX_WINDOWEDGE",
             "WS_EX_CLIENTEDGE", "WS_EX_LAYERED", "WS_EX_TOOLWINDOW", "SWP_FRAMECHANGED",
-            "SWP_NOZORDER", "SWP_NOACTIVATE", "SWP_HIDEWINDOW", "SW_SHOWNA",
+            "SWP_NOZORDER", "SWP_NOACTIVATE", "SWP_HIDEWINDOW", "SWP_SHOWWINDOW",
         ))})
         for name, value in (("win32gui", native), ("win32con", constants)):
             patched = patch.object(self.module, name, value)
@@ -921,7 +1001,12 @@ class WindowsPanelChecks(unittest.TestCase):
     def test_owned_page_attaches_while_the_badge_stays_loading(self):
         panel = self.panel
         native, constants = self.owned_panel()
-        native.ShowWindow.side_effect = lambda *_: setattr(native.IsWindowVisible, "return_value", True)
+
+        def apply_posted_position(_hwnd, _after, _x, _y, _w, _h, flags):
+            if flags & constants.SWP_SHOWWINDOW:
+                native.IsWindowVisible.return_value = True
+
+        native.SetWindowPos.side_effect = apply_posted_position
         with patch("src.modules.windows_tool_session.owned_tool_window", return_value=99) as lookup:
             panel._poll_for_ai_window()
             lookup.assert_not_called()
@@ -940,9 +1025,18 @@ class WindowsPanelChecks(unittest.TestCase):
             self.assertTrue(panel._embed_container.isVisible(), "The fitted terminal must render behind the card")
             self.assertEqual(json.loads((self.root / "embedded").read_text(encoding="utf-8")), [600, 360])
             self.assertEqual(panel._status_badge.text(), badge)
-        native.ShowWindow.assert_called_once_with(99, constants.SW_SHOWNA)
+        native.ShowWindow.assert_not_called()
+        self.assertTrue(any(call.args[-1] & constants.SWP_SHOWWINDOW and call.args[-1] & 0x4000
+                            for call in native.SetWindowPos.call_args_list))
         native.EnumChildWindows.assert_not_called()
 
+    def test_settings_publish_a_font_update_to_the_owned_session(self):
+        panel = self.panel
+        self.owned_panel()
+        panel.set_font_size(16)
+        panel.set_assistant_scale(150)
+        self.assertEqual((self.root / "font-size").read_text(encoding="ascii"), "24")
+        self.assertTrue(panel._is_active)
     def test_slow_output_uses_the_same_workspace_loader(self):
         panel = self.panel
         native, _ = self.owned_panel()

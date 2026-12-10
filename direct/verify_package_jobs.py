@@ -516,6 +516,34 @@ class PackageJobChecks(unittest.TestCase):
         self.assertEqual(calls[-1], 'after-repair')
         gui.show_error.assert_not_called()
 
+    def test_embeddable_windows_bootstrap_creates_env_without_builtin_venv(self):
+        root = self.folder / 'env'
+        interpreter = root / 'Scripts/python.exe'
+
+        def adjust(namespace, gui):
+            namespace['sys'].executable = str(self.folder / 'src/_python/python.exe')
+            namespace['_activate_bootstrap_venv'] = Mock(return_value=True)
+            namespace['_clear_editor_config_after_new_environment'] = Mock(return_value=False)
+
+            def create(path):
+                self.assertEqual(path, root)
+                interpreter.parent.mkdir(parents=True)
+                interpreter.touch()
+                (root / 'pyvenv.cfg').touch()
+                return True
+
+            namespace['_create_env_with_virtualenv'] = Mock(side_effect=create)
+
+        with patch('src.modules.windows_virtualenv.embeddable_python', return_value=True), \
+                patch('venv.create') as builtin:
+            namespace, gui, calls = self.windows_setup_worker(adjust=adjust)
+        builtin.assert_not_called()
+        namespace['_ensure_runtime_virtualenv'].assert_called_once_with()
+        namespace['_create_env_with_virtualenv'].assert_called_once_with(root)
+        namespace['_activate_bootstrap_venv'].assert_called_once_with(root, interpreter)
+        self.assertEqual(calls[-1], 'after-repair')
+        gui.log_warn.assert_not_called()
+
     def test_windows_hands_qt_it_loaded_to_one_fresh_bootstrap(self):
         def adjust(namespace, gui):
             gui._app, namespace['sys'].modules = None, {'PySide6': object()}

@@ -1,6 +1,6 @@
 ---
 name: mcu-flash-project-hygiene
-description: "Maintain hidden AI edit history and its reverts, per-user Windows components with remembered permission prompts, SMB-safe source saves and release packaging, automatic Lite board targets, one shared main/Lite package store, verified duplicate consolidation and read-only resource discovery. Maintain MCU Flasher metadata, protected caches/journals, atomic source saves, sync-lock handling, persistent per-user Ubuntu installation, Ghost Sketch ownership, account ticket deletion, dated source-revision records, package publication, isolated Lite process lifecycles, complete Bootstrap source inventories and public release integrity and Windows installer selection. Preserve Ghost Sketch sources through session retirement and share owned Windows terminal drive mappings."
+description: "Maintain hidden AI edit history and its reverts, per-user Windows components with remembered permission prompts, SMB-safe source saves and release packaging, automatic Lite board targets, one shared main/Lite package store, verified duplicate consolidation and read-only resource discovery. Maintain MCU Flasher metadata, protected caches/journals, atomic source saves, sync-lock handling, persistent per-user Ubuntu installation, Ghost Sketch ownership, account ticket deletion, dated source-revision records, package publication, isolated Lite process lifecycles, complete Bootstrap source inventories and public release integrity and Windows installer selection. Preserve Ghost Sketch sources through session retirement and share owned Windows terminal drive mappings. Reset a fresh Windows copy’s saved Cloud sign-in and verify its private Python seed."
 ---
 
 # MCU Flasher Project Hygiene
@@ -19,6 +19,13 @@ by `main/core/ota_network.py` over mDNS on every OS.
 Windows permission prompts are remembered per component and installer bytes
 (`PromptLedger`, per user). Component archives are checked against their publisher's
 checksum, unpacked inside their own staging folder and replaced file by file.
+
+Windows Bootstrap uses a verified portable virtualenv and its pip seed for the
+embeddable runtime. Keep the seed with the runtime and its cache inside app data.
+Before adopting legacy state on a fresh copy, clear the current deployment's
+saved Cloud login and session from the user's vault and record completion in
+the copy. Respect existing local installation evidence. Exercise the reset with
+a fake vault and an owned application root.
 
 Release packaging may run from an SMB/GVfs checkout. Only an unsupported host
 chmod on its owned scratch ZIP is optional; ZIP entry permissions, every byte

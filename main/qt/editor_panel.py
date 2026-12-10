@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable, Optional, TYPE_CHECKING
@@ -721,8 +722,9 @@ class EditorBridgeAPI(QObject):
 
     @Slot("QVariant", result="QVariant")
     @Slot("QVariant", "QVariant", result="QVariant")
-    def accept_ai_edit(self, path: Any, revision: Any = "") -> dict:
-        """User clicked Accept on the AI review bar."""
+    @Slot("QVariant", "QVariant", bool, result="QVariant")
+    def accept_ai_edit(self, path: Any, revision: Any = "", automatic: bool = False) -> dict:
+        """Accept through the same journal for a manual or automatic decision."""
         p_str = str(path or "")
         rev_str = str(revision or "") if revision is not None else ""
         if self._backend and hasattr(self._backend, "ai_review_manager") and self._backend.ai_review_manager:
@@ -735,12 +737,13 @@ class EditorBridgeAPI(QObject):
                     sig_bus.ai_review_resolved.emit(p_str)
                 except Exception:
                     pass
-                file_name = Path(p_str).name
-                self._backend.emit("notification", {
-                    "title": "AI Edit Accepted",
-                    "message": f"Applied changes to {file_name}",
-                    "type": "success",
-                })
+                if not (automatic and self.ai_quiet_auto_mode()):
+                    file_name = Path(p_str).name
+                    self._backend.emit("notification", {
+                        "title": "AI Edit Accepted",
+                        "message": f"Applied changes to {file_name}",
+                        "type": "success",
+                    })
             return res
         return {"success": False, "error": "No backend"}
 
@@ -774,6 +777,10 @@ class EditorBridgeAPI(QObject):
         """Settings → AI Assistant → Auto Mode: the review bar accepts each edit itself."""
         from main.core.config import get_ai_auto_mode
         return get_ai_auto_mode()
+
+    @Slot(result=bool)
+    def ai_quiet_auto_mode(self) -> bool:
+        return sys.platform == "win32" and self.ai_auto_mode()
 
     @Slot("QVariant", result="QVariant")
     def accept_pending_ai_edit(self, path: Any) -> dict:

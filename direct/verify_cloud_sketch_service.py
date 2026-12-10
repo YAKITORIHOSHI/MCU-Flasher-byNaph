@@ -547,6 +547,39 @@ class CloudChecks(unittest.TestCase):
         self.service.sign_out(forget_saved=True)
         self.assertFalse(marker.exists())
 
+    def test_new_windows_install_forgets_cloud_sign_in_once(self):
+        self.login(save_login=True, remember_me=True)
+        self.http.calls.clear()
+        other = "webrepl:fixture"
+        self.store.values[other] = {"password": "device-password"}
+        root = self.folder / "new-install"
+        with patch.object(cloud, "CredentialStore", return_value=self.store) as store:
+            self.assertTrue(cloud.prepare_windows_account_credentials(root))
+            self.assertFalse(cloud.prepare_windows_account_credentials(root))
+        store.assert_called_once_with(platform="win32")
+        self.assertEqual(set(self.store.values), {other})
+        self.assertFalse(self.http.calls)
+
+    def test_existing_windows_install_preserves_cloud_credentials_through_env_repair(self):
+        self.login(save_login=True, remember_me=True)
+        root = self.folder / "upgraded-install"
+        config = root / "env" / "pyvenv.cfg"
+        config.parent.mkdir(parents=True)
+        config.touch()
+        with patch.object(cloud, "CredentialStore") as store:
+            self.assertFalse(cloud.prepare_windows_account_credentials(root))
+            config.unlink()
+            self.assertFalse(cloud.prepare_windows_account_credentials(root))
+        store.assert_not_called()
+
+    def test_windows_vault_failure_leaves_reset_pending(self):
+        root = self.folder / "new-install"
+        with patch.object(cloud, "CredentialStore", return_value=self.store):
+            with patch.object(self.store, "delete", side_effect=SecureStorageError("Fixture vault locked")):
+                with self.assertRaisesRegex(SecureStorageError, "locked"):
+                    cloud.prepare_windows_account_credentials(root)
+            self.assertTrue(cloud.prepare_windows_account_credentials(root))
+
     def test_error_never_exposes_credential_url_or_arbitrary_remote_message(self):
         original = self.http.__call__
         def malicious(request, **kwargs):

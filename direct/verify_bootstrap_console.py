@@ -135,6 +135,50 @@ from src.modules import bootstrap_console
         self.assertTrue(any(".whl.metadata" in text for text, _tag in gui._native_window.snapshot()),
                         "Raw details must still reach the Qt window")
 
+    def test_interleaved_prefetch_output_reads_coherently_in_the_console(self):
+        """Package phase lines from ~6 parallel workers form one coherent story."""
+        import random
+        from src.modules.bootstrap_output import PackageOutput
+
+        gui, _ = self.own()
+
+        def worker(index):
+            writes = ["Downloading 0%"]
+            writes += [f" {n}%" for n in range(10, 101, 10)]
+            writes.append("\nUnpacking 0%")
+            writes += [f" {n}%" for n in range(10, 101, 10)]
+            writes.append("\nPackage files: Copying 100%\nPackage files: Verifying 100%\n")
+            return writes
+
+        pending = [worker(index) for index in range(6)]
+        rng = random.Random(0)
+        pieces = []
+        while any(pending):
+            choice = rng.choice([index for index, item in enumerate(pending) if item])
+            pieces.append(pending[choice].pop(0))
+        completed = "Tool Manager: framework-arduino-avr @ 3.0.0 has been installed!"
+        stream = "".join(pieces) + "\n" + completed + "\n"
+        events = []
+        output = PackageOutput(lambda *event: events.append(event))
+        for start in range(0, len(stream), 512):
+            output.feed(stream[start:start + 512])
+        output.finish(succeeded=True)
+        for kind, text in events:
+            if kind == "progress":
+                gui.update_platformio_progress_block(text)
+                gui.set_status(text.splitlines()[0].strip())
+            elif kind == "clear":
+                gui.clear_platformio_progress_block()
+            elif kind == "status":
+                gui.set_status(text)
+            else:
+                getattr(gui, "log_" + kind)(text)
+        gui.pump()
+        console = self.output()
+        self.assertEqual(console.count(completed), 1)
+        self.assertNotIn("interrupted", console)
+        self.assertNotIn("ended", console)
+
     def test_repeated_status_prints_once_and_long_status_stays_readable(self):
         gui, _ = self.own()
         for _ in range(5):

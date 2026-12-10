@@ -9,7 +9,7 @@ import os
 import shutil
 import stat
 import subprocess
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sys
 import tempfile
 import threading
@@ -60,6 +60,16 @@ class SketchChecks(unittest.TestCase):
         tag.parent.mkdir(parents=True)
         tag.touch()
         return source
+
+    def directory_alias(self, target):
+        alias = self.root / "aliases" / target.name
+        if os.name == "nt":
+            from src.modules import windows_tool_paths as paths
+            with patch.object(paths, "drive_tool_folder", return_value=alias):
+                return paths.esp_idf_installation_alias(target)
+        alias.parent.mkdir(exist_ok=True)
+        alias.symlink_to(target, target_is_directory=True)
+        return alias
 
     def test_clean_project_removes_only_python_caches_and_interrupted_venv_copies(self):
         project = self.root / "Sketch"
@@ -726,6 +736,93 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(result, ["15%", "16%", "Done."])
         self.assertEqual([event.args[0] for event in report.call_args_list], result)
 
+    def toolchain_fixture(self, name="xtensa-esp-elf", version="esp-14.2.0_20251107",
+                          multilibs=("", "esp32", "esp32s3/no-rtti")):
+        """A minimal installed toolchain in the real on-disk layout."""
+        folder = self.root / "tools" / name / version
+        sysroot = folder / name / name
+        gcc = folder / name / "lib/gcc" / name / "14.2.0"
+        for multilib in multilibs:
+            base = gcc / multilib if multilib else gcc
+            base.mkdir(parents=True, exist_ok=True)
+            (base / "libgcc.a").touch()
+            headers = sysroot / "include/c++/14.2.0" / name
+            if multilib:
+                headers = headers / multilib
+            headers.mkdir(parents=True, exist_ok=True)
+            (headers / "bits").mkdir(exist_ok=True)
+            for sentinel in tools._CPP_SENTINELS:
+                (headers / sentinel).touch()
+        return folder
+
+    def test_windows_idf_runner_restores_script_imports_and_uses_utf8(self):
+        tools_dir = self.root / "ESP-IDF with spaces" / "tools"
+        tools_dir.mkdir(parents=True)
+        (tools_dir / "python_version_checker.py").write_text("marker = 'sibling'\n", encoding="utf-8")
+        script = tools_dir / "idf_tools.py"
+        script.write_text("import sys, python_version_checker\n"
+                          "print(__name__, python_version_checker.marker, sys.flags.utf8_mode)\n"
+                          "print(sys.argv[0])\nprint(*sys.argv[1:])\nprint('\u0393')\n", encoding="utf-8")
+        with patch.object(sys, "platform", "win32"):
+            command = tools.idf_script_command(sys.executable, script, "export", "one argument")
+        lines = tools.run_tool(command, cwd=self.root, capture=True,
+                               environment=dict(tools._environment(), PYTHONIOENCODING="ascii", PYTHONUTF8="0"))
+        self.assertEqual(lines, ["__main__ sibling 1", str(script), "export one argument", "\u0393"])
+
+    def test_windows_idf_export_uses_the_script_runner(self):
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(tools, "run_tool", return_value=["PATH=exported"]) as run:
+            env = tools._idf_export(self.root, sys.executable, {"PATH": "original"}, None)
+        command = run.call_args.args[0]
+        self.assertEqual(command[1:8], ["-I", "-B", "-u", "-X", "utf8", "-c", tools._IDF_SCRIPT_RUNNER])
+        self.assertEqual(command[8], self.root / "esp-idf/tools/idf_tools.py")
+        self.assertEqual(command[-3:], ["export", "--format", "key-value"])
+        self.assertEqual(env["PATH"], os.pathsep.join((str(self.root / "python/Scripts"), "exported")))
+
+    def test_windows_gcc_paths_shorten_the_bundle_and_keep_other_tools(self):
+        from src.modules import windows_tool_paths as paths
+        root = self.root / "SDK with spaces"
+        xtensa = root / "tools/xtensa-esp-elf/esp-14.2.0_20251107/xtensa-esp-elf/bin"
+        riscv = root / "tools/riscv32-esp-elf/esp-14.2.0_20251107/riscv32-esp-elf/bin"
+        untouched = root / "tools/ninja/1.0/ninja/bin"
+        outside = self.root / "other/riscv32-esp-elf/bin"
+        for directory in (xtensa, riscv):
+            directory.mkdir(parents=True)
+        aliases = [PureWindowsPath(r"C:\.mcuflasher-app\gcc-0123456789ab"),
+                   PureWindowsPath(r"C:\.mcuflasher-app\gcc-fedcba987654")]
+        with patch.object(tools.os, "pathsep", ";"), \
+                patch.object(paths, "esp_idf_installation_alias", side_effect=aliases) as junction:
+            path = tools._windows_gcc_paths(root, ";".join(map(str, (xtensa, untouched, riscv, outside))))
+        self.assertEqual(path.split(";"), [str(aliases[0] / "bin"), str(untouched),
+                                          str(aliases[1] / "bin"), str(outside)])
+        self.assertEqual([call.args for call in junction.call_args_list],
+                         [(xtensa.parent.resolve(), "gcc"), (riscv.parent.resolve(), "gcc")])
+
+    def test_windows_toolchain_repair_keeps_other_versions_and_replaces_missing_headers(self):
+        name, version = "xtensa-esp-elf", "esp-14.2.0_20251107"
+        folder = self.toolchain_fixture(name, version)
+        previous = self.toolchain_fixture(name, "esp-older")
+        header = folder / f"{name}/{name}/include/c++/14.2.0/{name}/esp32s3/no-rtti/bits/cpu_defines.h"
+        header.unlink()
+        tools._write_record(self.root / "build-tools.json", {"tools": [
+            {"name": name, "versions": [{"name": version, "status": "recommended"}]}
+        ]})
+
+        def install(command, **_options):
+            self.assertEqual(command[-2:], ["install", f"{name}@{version}"])
+            self.assertFalse(folder.exists())
+            self.assertTrue(previous.is_dir())
+            self.toolchain_fixture(name, version)
+
+        with patch.object(tools, "_install_idf_tools", side_effect=install) as installed:
+            tools._repair_windows_toolchains(["python"], root=self.root, cwd=self.root,
+                                             env={}, report=Mock(), cancelled=None)
+            tools._repair_windows_toolchains(["python"], root=self.root, cwd=self.root,
+                                             env={}, report=Mock(), cancelled=None)
+        installed.assert_called_once()
+        self.assertTrue(header.is_file())
+        self.assertTrue(previous.is_dir())
+
     def test_download_runs_while_it_moves_and_stops_when_silent(self):
         # Output keeps a slow download alive past the stall limit; silence ends it.
         moving = "import sys, time\nfor n in range(8):\n    print(n, flush=True); time.sleep(0.25)"
@@ -773,8 +870,7 @@ class SketchChecks(unittest.TestCase):
         python = application / "runtime/python"
         python.parent.mkdir(parents=True)
         python.touch()
-        alias = self.root / "alias"
-        alias.symlink_to(application, target_is_directory=True)
+        alias = self.directory_alias(application)
         self._ready_store(alias / "runtime/python")
         with patch.object(tools, "tool_store", return_value=self.root), \
                 patch.object(tools, "private_python", return_value=python):
@@ -1046,7 +1142,8 @@ class SketchChecks(unittest.TestCase):
         self.built_firmware("ESP32_GENERIC", port)
         # Built before the source moved out of the SDK folder: CMake would refuse it.
         self.built_firmware("ESP32_GENERIC_S3", self.root / "micropython/ports/esp32")
-        tools._write_record(self.root / "builds/ESP32_GENERIC_C5" / tools._FAILED_MARK, {"source": str(port)})
+        tools._write_record(self.root / "builds/ESP32_GENERIC_C5" / tools._FAILED_MARK,
+                            tools._firmware_failure_receipt())
         tools._write_record(self.root / "builds/ESP32_GENERIC_C6" / tools._FAILED_MARK, {"source": "/earlier/release"})
         image = self.root / "dist" / tools._ESP8266_RELEASE.name
         image.parent.mkdir()
@@ -1059,6 +1156,50 @@ class SketchChecks(unittest.TestCase):
             self.assertEqual(bootstrap_micropython.firmware_pending(["--new-window"]), [])
         with patch.object(tools, "tool_store", return_value=self.root), patch.object(tools, "idf_ready", return_value=False):
             self.assertEqual(tools.firmware_pending(), [], "Without ESP-IDF, setup is offered instead.")
+
+    def test_windows_retries_firmware_failures_from_before_the_short_compiler_paths(self):
+        board = next(board for board in tools.BOARDS if board.chip == "esp32s3")
+        mark = self.root / "builds" / board.id / tools._FAILED_MARK
+        tools._write_record(mark, {"source": str(tools.micropython_source() / "ports/esp32")})
+        with patch.object(sys, "platform", "win32"), patch.object(tools, "idf_ready", return_value=True), \
+                patch.object(tools, "tool_store", return_value=self.root), \
+                patch.object(tools, "_firmware_built", side_effect=lambda _root, item: item != board):
+            self.assertEqual(tools.firmware_pending(), [board])
+            tools._write_record(mark, tools._firmware_failure_receipt())
+            self.assertEqual(tools.firmware_pending(), [])
+
+    def test_windows_firmware_reconfigures_once_and_builds_with_the_same_paths(self):
+        self.unpacked_source()
+        board = "ESP32_GENERIC_S3-SPIRAM_OCT"
+        build = self.root / "builds" / board / "firmware"
+        build.mkdir(parents=True)
+        previous = build / "long-compiler-path"
+        previous.touch()
+        new_object = build / "short-compiler-path"
+        env = {"PATH": "original"}
+
+        def run(command, **options):
+            self.assertEqual(options["environment"]["PATH"], "short")
+            self.assertFalse(previous.exists(), "Old CMake and Ninja files must be retired before building.")
+            if command[-1] == "reconfigure":
+                build.mkdir(exist_ok=True)
+            elif "--build" in command:
+                new_object.touch()
+            elif options.get("capture"):
+                return ["mpy-cross"]
+
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(tools, "_windows_gcc_paths", return_value="short"), \
+                patch.object(tools.shutil, "which", return_value="cmake.exe"), \
+                patch.object(tools, "run_tool", side_effect=run):
+            command, folder = tools._build_firmware(self.root, board, env, report=Mock(), cancelled=None)
+            self.assertEqual(command[-2:], ["-D", "MICROPY_BOARD_VARIANT=SPIRAM_OCT"])
+            self.assertEqual(folder, build)
+            self.assertEqual(env["PATH"], "original")
+            self.assertTrue(new_object.is_file())
+            with patch.object(tools, "_remove_tree", wraps=tools._remove_tree) as cleanup:
+                tools._build_firmware(self.root, board, env, report=Mock(), cancelled=None)
+            self.assertNotIn(build, [call.args[0] for call in cleanup.call_args_list])
 
     def test_bootstrap_builds_pending_boards_and_remembers_a_failure(self):
         boards = [board for board in tools.BOARDS if board.id in ("ESP32_GENERIC_S3", "ESP32_GENERIC_C3")]
@@ -1079,7 +1220,7 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual((built, failed), (["ESP32_GENERIC_S3", "ESP32_GENERIC_C3"], ["ESP32_GENERIC_C3"]))
         self.assertFalse((self.root / "builds/ESP32_GENERIC_S3" / tools._FAILED_MARK).exists())
         self.assertEqual(tools._record(self.root / "builds/ESP32_GENERIC_C3" / tools._FAILED_MARK),
-                         {"source": str(tools.micropython_source() / "ports/esp32")})
+                         tools._firmware_failure_receipt())
         self.assertEqual([call.args for call in firmware.call_args_list],
                          [(boards[0], 0, 2, None), (boards[0], 0, 2, True), (boards[1], 1, 2, None), (boards[1], 1, 2, False)])
         self.assertEqual(statuses[0].overall, 0.0, "The bar counts only the boards.")
@@ -1143,9 +1284,8 @@ class SketchChecks(unittest.TestCase):
         cache.write_text(f"CMAKE_CACHEFILE_DIR:INTERNAL={build.as_posix()}\n"
                          f"CMAKE_HOME_DIRECTORY:INTERNAL={port.as_posix()}\n", encoding="utf-8")
         self.assertFalse(tools._stale_build(build, port))
-        link = self.root / "link"
-        link.symlink_to(self.root, target_is_directory=True)
-        cache.write_text(f"CMAKE_CACHEFILE_DIR:INTERNAL={(link / 'builds/ESP32_GENERIC/firmware').as_posix()}\n",
+        link = self.directory_alias(build)
+        cache.write_text(f"CMAKE_CACHEFILE_DIR:INTERNAL={link.as_posix()}\n",
                          encoding="utf-8")
         self.assertFalse(tools._stale_build(build, port), "Another spelling of the same folder is the same build.")
         cache.write_text("CMAKE_CACHEFILE_DIR:INTERNAL=/gone/builds/ESP32_GENERIC/firmware\n", encoding="utf-8")
@@ -1158,14 +1298,22 @@ class SketchChecks(unittest.TestCase):
         self.assertTrue(tools._stale_build(build, port))
 
     def test_a_runtime_without_venv_creates_environments_with_virtualenv(self):
-        # Windows' embeddable Python has neither venv nor ensurepip.
         for probe, tool in ((0, ["venv", "--without-pip"]), (1, ["virtualenv", "--no-periodic-update"])):
-            with patch.object(tools, "run_tool", side_effect=[probe, 0]) as run:
+            with patch("src.modules.windows_virtualenv.embeddable_python", return_value=False), \
+                    patch.object(tools, "run_tool", side_effect=[probe, 0]) as run:
                 tools._create_venv(Path(sys.executable), self.root / "env", copies=True, cwd=self.root, timeout=1)
             self.assertIn("import venv, ensurepip", run.call_args_list[0].args[0])
             command = [str(part) for part in run.call_args.args[0]]
             self.assertEqual(command[4:6], tool)
             self.assertEqual(command[-2:], ["--copies", str(self.root / "env")])
+
+        base, target = self.root / "python.exe", self.root / "env"
+        with patch("src.modules.windows_virtualenv.embeddable_python", return_value=True), \
+                patch("src.modules.windows_virtualenv.virtualenv_arguments", return_value=["-c", "fixture"]) as args, \
+                patch.object(tools, "run_tool") as run:
+            tools._create_venv(base, target, copies=True, cwd=self.root, timeout=1)
+        args.assert_called_once_with(base, target, copies=True)
+        run.assert_called_once_with([base, "-I", "-B", "-c", "fixture"], cwd=self.root, timeout=1)
 
     def test_private_git_is_only_prepared_when_missing(self):
         with patch.object(sys, "platform", "win32"), patch.object(tools, "_git_path", return_value=None), \
@@ -1612,10 +1760,19 @@ class _FakeWebRepl:
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(4)
         self.port = self.listener.getsockname()[1]
-        threading.Thread(target=self._serve, daemon=True).start()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
 
     def close(self):
+        import socket
+
+        try:
+            # Closing a socket alone can leave an in-flight accept alive on Linux.
+            self.listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # Windows closes its pending accept with the socket.
         self.listener.close()
+        self.thread.join(timeout=2)
 
     @staticmethod
     def _send(sock, data):
@@ -1643,7 +1800,13 @@ class _FakeWebRepl:
                 return
             request = b""
             while b"\r\n\r\n" not in request:
-                request += sock.recv(1024)
+                chunk = sock.recv(1024)
+                if not chunk:
+                    break
+                request += chunk
+            if b"\r\n\r\n" not in request:
+                sock.close()
+                continue
             if b"Sec-WebSocket-Key: " not in request:
                 sock.sendall(b'HTTP/1.0 200 OK\r\n\r\n<script src="webrepl_content.js"></script>\r\n')
                 sock.close()

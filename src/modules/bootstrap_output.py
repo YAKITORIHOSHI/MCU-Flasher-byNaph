@@ -42,6 +42,7 @@ class PackageOutput:
         self._line = []
         self._shortened = False
         self._escape = 0
+        self._phase_progress = {}
 
     def feed(self, chunk):
         for char in chunk:
@@ -80,7 +81,7 @@ class PackageOutput:
                 text = text[:3000 - len(suffix)] + suffix
             self._record(text)
 
-    def _finish_phase(self, *, completed=False, interrupted=False):
+    def _finish_phase(self, *, log_completion=False, interrupted=False):
         if not self.phase:
             return
         self.emit("clear", "")
@@ -88,23 +89,24 @@ class PackageOutput:
             detail = f" at {self.percent}%" if self.percent is not None else ""
             self.emit("warn", f"{self.phase} {self.item} interrupted{detail}")
             self.emit("status", f"{self.phase} interrupted{detail}")
-        elif completed or self.percent == 100:
+            self._phase_progress.clear()
+        elif log_completion:
             past = {"Downloading": "Downloaded", "Unpacking": "Unpacked",
                     "Copying": "Copied", "Verifying": "Verified"}.get(self.phase, self.phase)
             self.emit("ok", f"{past} {self.item} — 100%")
-        else:
-            detail = f" at {self.percent}%" if self.percent is not None else ""
-            self.emit("dim", f"{self.phase} {self.item} ended{detail}")
         self.phase, self.percent = None, None
 
     def _progress(self, phase, percent):
-        if self.phase and (phase != self.phase or (
-            percent is not None and self.percent is not None and percent < self.percent
-        )):
-            self._finish_phase(interrupted=phase == self.phase)
-        self.phase = phase
         if percent is not None:
-            self.percent = max(0, min(100, percent))
+            percent = max(0, min(100, percent))
+            key = (self.item, phase)
+            previous = self._phase_progress.get(key)
+            if previous is not None and percent < previous:
+                return
+            self._phase_progress[key] = percent
+        if phase == self.phase and (percent is None or (self.percent is not None and percent <= self.percent)):
+            return  # Parallel downloads can report earlier percentages out of order.
+        self.phase, self.percent = phase, percent
         label = f"  {phase} — {self.item}"
         if self.percent is not None:
             width = 30
@@ -120,21 +122,27 @@ class PackageOutput:
         if files := re.fullmatch(r"Package files: (Copying|Verifying) (\d+)%", text):
             self._progress(files[1], int(files[2]))
             return
+        if archives := re.fullmatch(r"Preloaded package archives: \d+/\d+ \((\d+)%\)", text):
+            self._progress("Downloading", int(archives[1]))
+            return
         manager = re.match(r"(?:Tool|Platform|Library) Manager:\s*(.*)", text, re.I)
         body = manager[1] if manager else text
         if re.match(r"Warning\b|Warning!", body, re.I):
-            self._finish_phase(interrupted=True)
+            if manager and re.search(r"\bPackage Mirror:", body, re.I):
+                self._finish_phase(interrupted=True)
             self.emit("warn", text)
         elif re.match(r"(?:Error\b|Offline bootstrap failed:|Traceback\b)", body, re.I):
             self._finish_phase(interrupted=True)
             self.emit("fail", text)
             self.emit("status", "Package preparation error — see setup log")
         elif manager and re.fullmatch(r".+\s+has been installed!?", body, re.I):
-            self._finish_phase(completed=True)
+            self._finish_phase()
             self.emit("ok", text)
+            self.item = "PlatformIO package"
         elif re.match(r"Successfully (?:installed|built)\b", body, re.I):
-            self._finish_phase(completed=True)
+            self._finish_phase()
             self.emit("ok", text)
+            self.item = "PlatformIO package"
         elif body.startswith(("Preparing builder ", "Still preparing builder ", "Preparing Zephyr Git modules")):
             self.emit("dim", text)
             self.emit("status", text)
@@ -152,6 +160,7 @@ class PackageOutput:
         else:
             self.emit("dim", text)
 
-    def finish(self):
+    def finish(self, *, succeeded=False):
         self._flush_line()
-        self._finish_phase(interrupted=self.percent != 100)
+        self._finish_phase(log_completion=succeeded and self.percent == 100,
+                           interrupted=not succeeded and self.percent != 100)

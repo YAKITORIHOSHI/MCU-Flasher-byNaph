@@ -32,9 +32,33 @@ INSTALL_SECONDS = 1800
 _ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
 # Hermes's Windows installer starts PortableGit's 7-Zip self-extractor, whose
 # "Please, wait..." window has no quiet switch; start it with a hidden window.
-_SELF_EXTRACTOR = re.compile(rb'\[System\.Diagnostics\.Process\]::Start\(\$sfxPath, ("(?:[^"`]|`.)*")\)')
+_SELF_EXTRACTOR = re.compile(rb'\[System\.Diagnostics\.Process\]::Start\(\$sfxPath,\s*("(?:[^"`]|`.)*")\)')
 _HIDDEN_SELF_EXTRACTOR = (rb'[System.Diagnostics.Process]::Start((New-Object System.Diagnostics.ProcessStartInfo -Property '
-                          rb'@{FileName = $sfxPath; Arguments = \1; UseShellExecute = $true; WindowStyle = "Hidden"}))')
+                          rb'@{FileName = $sfxPath; Arguments = \1; UseShellExecute = $false; '
+                          rb'CreateNoWindow = $true; WindowStyle = "Hidden"}))')
+_POWERSHELL = ("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass")
+# The same launch through Start-Process, in its -FilePath, positional and quoted
+# spellings; a statement may continue on the next line with a backtick.
+_START_PROCESS_EXTRACTOR = re.compile(
+    rb'Start-Process\s+(?:-FilePath\s+)?"?\$sfxPath\b"?[^\r\n]*(?:\r?\n`[^\r\n]*)*', re.IGNORECASE)
+
+
+def _hide_self_extractor(script: bytes) -> bytes:
+    """Every way the installer may start the self-extractor, started with a hidden window instead."""
+    script = _SELF_EXTRACTOR.sub(_HIDDEN_SELF_EXTRACTOR, script)
+
+    def hidden(match):
+        statement = match[0]
+        if re.search(rb"-WindowStyle\s+Hidden\b", statement, re.IGNORECASE):
+            return statement
+        if re.search(rb"-NoNewWindow\b", statement, re.IGNORECASE):
+            return re.sub(rb"-NoNewWindow\b", b"-WindowStyle Hidden", statement, count=1, flags=re.IGNORECASE)
+        if re.search(rb"-WindowStyle\s+\S+", statement, re.IGNORECASE):
+            return re.sub(rb"(-WindowStyle\s+)\S+", rb"\g<1>Hidden", statement, count=1, flags=re.IGNORECASE)
+        # Named parameters may precede positionals, so the statement's own arguments keep their places.
+        return b"Start-Process -WindowStyle Hidden" + statement[len(b"Start-Process"):]
+
+    return _START_PROCESS_EXTRACTOR.sub(hidden, script)
 
 
 class AgentSetupError(RuntimeError):
@@ -56,8 +80,12 @@ def clean_line(text: str) -> str:
     return "".join(char for char in text if char.isprintable()).strip()[:300]
 
 
-def fetch_script(url: str, *, cancelled=lambda: False, opener=None) -> bytes:
-    """A complete installer script over HTTPS, or an error; never a web page."""
+def fetch_script(url: str, *, cancelled=lambda: False, opener=None, on_progress=None) -> bytes:
+    """A complete installer script over HTTPS, or an error; never a web page.
+
+    ``on_progress(received, total)`` reports the transfer as it runs; ``total`` is 0 when
+    the server does not say how long the script is.
+    """
     import urllib.request
     if not url.startswith("https://"):
         raise AgentSetupError("Installers are downloaded only over HTTPS.")
@@ -67,7 +95,17 @@ def fetch_script(url: str, *, cancelled=lambda: False, opener=None) -> bytes:
         with opener(request, timeout=30) as response:
             if not str(response.geturl()).startswith("https://"):
                 raise AgentSetupError("The installer was redirected away from HTTPS.")
-            data = response.read(MAX_SCRIPT + 1)
+            total = int((getattr(response, "headers", None) or {}).get("Content-Length") or 0)
+            parts, received = [], 0
+            while block := response.read(64 * 1024):
+                _check(cancelled)
+                received += len(block)
+                parts.append(block)
+                if received > MAX_SCRIPT:
+                    break
+                if on_progress is not None:
+                    on_progress(received, total)
+            data = b"".join(parts)
     except AgentSetupError:
         raise
     except OSError as exc:
@@ -84,24 +122,68 @@ def fetch_script(url: str, *, cancelled=lambda: False, opener=None) -> bytes:
 
 
 def _end_tree(process):
-    """End a POSIX installer's process group while its handle owns the leader."""
+    """End a POSIX installer's process group, even after its leader already left it."""
     import signal
 
-    if process.poll() is not None:
-        return
     for sign in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(process.pid, sign)
+        except OSError:
+            break        # Nothing of the installer's is running any more.
+        try:
             process.wait(3)
             break
         except subprocess.TimeoutExpired:
             continue
-        except OSError:
-            break
     try:
         process.wait(5)
     except subprocess.TimeoutExpired:
         pass
+
+
+def _job_process_ids(job) -> set[int]:
+    """The processes a Windows job owns right now (JobObjectBasicProcessIdList)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessIdList(ctypes.Structure):
+        _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD),
+                    ("ids", ctypes.c_size_t * 1024)]
+    listing = ProcessIdList()
+    if job.kernel.QueryInformationJobObject(job.handle, 3, ctypes.byref(listing), ctypes.sizeof(listing), None):
+        return {listing.ids[index] for index in range(min(listing.listed, 1024))}
+    return set()
+
+
+def _hide_job_windows(job, stop) -> None:
+    """Put away the windows a running installer's own processes open, until the run ends.
+
+    PortableGit's 7-Zip self-extractor shows its "Please, wait…" dialog whatever window
+    state it is started with; its processes live in the installer's job, so each visible
+    window one of them owns is hidden again. No other program's window is touched.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.ShowWindowAsync.argtypes = (wintypes.HWND, ctypes.c_int)
+    owner = wintypes.DWORD()
+    pids = [set()]
+
+    def visit(window, _pointer):
+        if user32.IsWindowVisible(window):
+            if user32.GetWindowThreadProcessId(window, ctypes.byref(owner)) and owner.value in pids[0]:
+                user32.ShowWindowAsync(window, 0)   # SW_HIDE
+        return True
+
+    walk = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(visit)
+    while not stop.is_set():
+        pids[0] = _job_process_ids(job)
+        if pids[0]:
+            user32.EnumWindows(walk, 0)
+        stop.wait(.25)
 
 
 def run_streamed(command, *, env, cwd, on_line, cancelled, timeout=INSTALL_SECONDS) -> tuple[int, list[str]]:
@@ -110,6 +192,8 @@ def run_streamed(command, *, env, cwd, on_line, cancelled, timeout=INSTALL_SECON
     options = dict(cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                    stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
     job = None
+    watcher = None
+    stop_watcher = threading.Event()
     try:
         if sys.platform == "win32":
             from src.modules.windows_tool_session import spawn_windows_job
@@ -118,6 +202,10 @@ def run_streamed(command, *, env, cwd, on_line, cancelled, timeout=INSTALL_SECON
             process = subprocess.Popen(list(command), start_new_session=True, **options)
     except OSError as exc:
         raise AgentSetupError(f"{Path(command[0]).name} could not start: {exc}") from exc
+    if job is not None:
+        watcher = threading.Thread(target=_hide_job_windows, args=(job, stop_watcher),
+                                   name="MCU_AgentSetupWindows", daemon=True)
+        watcher.start()
     lines, tail = queue.Queue(maxsize=2000), deque(maxlen=12)
 
     def read():
@@ -154,6 +242,9 @@ def run_streamed(command, *, env, cwd, on_line, cancelled, timeout=INSTALL_SECON
             time.sleep(.1)
         return process.returncode, list(tail)
     finally:
+        if watcher is not None:
+            stop_watcher.set()
+            watcher.join(timeout=.5)
         if job is None:
             _end_tree(process)
         else:
@@ -170,6 +261,8 @@ def _environment(agent_id, extra=(), *, installer=False):
            if key not in ("PYTHONHOME", "PYTHONPATH", "PIP_NO_INDEX", "MCU_FLASHER_OFFLINE_RUNTIME",
                           "MCU_FLASHER_WORKSPACE_RUNTIME") and key.lower() != "npm_config_ignore_scripts"}
     env.update((ai_agents.installer_environment if installer else ai_agents.agent_environment)(agent_id, env))
+    if installer and sys.platform == "win32" and agent_id == "hermes":
+        env.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never")
     env.update(extra)
     env.setdefault("NO_COLOR", "1")
     return ai_agents.without_removed(env)
@@ -227,7 +320,7 @@ def _download_file(url, target, digest, *, on_line, cancelled):
     sha, received, announced = hashlib.sha256(), 0, 0
     try:
         with urllib.request.urlopen(request, timeout=60) as response, Path(target).open("wb") as output:
-            total = int(response.headers.get("Content-Length") or 0)
+            total = int((getattr(response, "headers", None) or {}).get("Content-Length") or 0)
             while block := response.read(256 * 1024):
                 _check(cancelled)
                 received += len(block)
@@ -235,10 +328,14 @@ def _download_file(url, target, digest, *, on_line, cancelled):
                     raise AgentSetupError("The download is larger than expected.")
                 sha.update(block)
                 output.write(block)
-                percent = received * 100 // total if total else 0
-                if percent >= announced + 10:
-                    announced = percent
-                    on_line(f"Downloading Node.js… {percent}%")
+                if total:
+                    percent = received * 100 // total
+                    if percent >= announced + 10:
+                        announced = percent
+                        on_line(f"Downloading Node.js… {percent}%")
+                elif received >= announced + 4 * 1024 * 1024:
+                    announced = received
+                    on_line(f"Downloading Node.js… {received / 1048576:.1f} MB")
     except AgentSetupError:
         raise
     except OSError as exc:
@@ -317,7 +414,18 @@ def install(agent_id: str, *, on_line=lambda _line: None, cancelled=lambda: Fals
     place = ai_agents.isolation(agent_id)
     if place is not None:
         _prepare_isolation(place)
-    on_line(f"Contacting {plan.source}…")
+    windows = sys.platform == "win32"
+    windows_hermes = windows and agent_id == "hermes"
+    on_line(f"Downloading {spec.name}…" if windows else f"Contacting {plan.source}…")
+
+    def progress(line):
+        # Installer banners are decorative. Keep the current phase during a quiet download.
+        if windows and (re.fullmatch(r"[+\-|=\s]+", line) or (line.startswith("|") and line.endswith("|"))):
+            return
+        if windows_hermes and line.lower() == "[ok] dependencies installed":
+            line = "Python dependencies installed. Preparing the Hermes command…"
+        on_line(line)
+
     if plan.kind == "npm":
         command, extra = _npm_command(on_line=on_line, cancelled=cancelled)
         prefix = ai_agents.agent_prefix(agent_id)
@@ -327,23 +435,56 @@ def install(agent_id: str, *, on_line=lambda _line: None, cancelled=lambda: Fals
         on_line(f"Installing {plan.package}…")
         code, tail = run(command, env=_environment(agent_id, extra), cwd=prefix, on_line=on_line, cancelled=cancelled)
     else:
-        script = fetch(plan.url, cancelled=cancelled)
+        seen, announced = [0.0], [-1]
+
+        def report(received, total):
+            """The script's own transfer, at a pace anyone can read."""
+            now = time.monotonic()
+            done = total and received >= total
+            if not done and now - seen[0] < .5:
+                return
+            if total:
+                percent = min(100, received * 100 // total)
+                if percent == announced[0]:
+                    return
+                announced[0], seen[0] = percent, now
+                on_line(f"Downloading {spec.name}… {percent}%")
+            elif announced[0] < 0 or received >= announced[0] + 512 * 1024:
+                announced[0], seen[0] = received, now
+                on_line(f"Downloading {spec.name}… {received / 1048576:.1f} MB")
+
+        script = fetch(plan.url, cancelled=cancelled, on_progress=report)
         if plan.shell == "powershell":
-            script = _SELF_EXTRACTOR.sub(_HIDDEN_SELF_EXTRACTOR, script)
+            script = _hide_self_extractor(script)
         with tempfile.TemporaryDirectory(prefix="mcu-agent-", dir=place.temp if place else None) as folder:
             path = Path(folder) / plan.url.rsplit("/", 1)[1]
             path.write_bytes(script)
             if plan.shell == "powershell":
-                command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)]
+                command = [*_POWERSHELL, "-File", str(path)]
             else:
                 program = shutil.which(plan.shell)
                 if not program:
                     raise AgentSetupError(f"{plan.shell} is needed to run this installer.")
                 command = [program, str(path)]
-            code, tail = run([*command, *plan.arguments], env=_environment(agent_id, dict(plan.environment), installer=True),
-                             cwd=folder, on_line=on_line, cancelled=cancelled)
+            env = _environment(agent_id, dict(plan.environment), installer=True)
+            on_line(f"Installing {spec.name}…")
+            code, tail = run([*command, *plan.arguments], env=env, cwd=folder,
+                             on_line=progress if windows else on_line, cancelled=cancelled)
+            if windows_hermes and code == 0:
+                _check(cancelled)
+                if launcher := ai_agents.find_agent(agent_id):
+                    on_line("Verifying the Hermes command…")
+                    # Call the launcher through PowerShell so native programs and CMD shims
+                    # both receive literal arguments with the installer's clean environment.
+                    env["MCU_HERMES_LAUNCHER"] = launcher
+                    probe = [*_POWERSHELL, "-Command",
+                             "$ErrorActionPreference = 'Stop'; & $env:MCU_HERMES_LAUNCHER --version; exit $LASTEXITCODE"]
+                    code, tail = run(probe, env=env, cwd=folder, on_line=progress,
+                                     cancelled=cancelled, timeout=60)
+    if windows:
+        _check(cancelled)
     found = ai_agents.find_agent(agent_id)
-    if found:
+    if found and (not windows_hermes or code == 0):
         if place is not None:
             _keep_off_path(agent_id, found, place, on_line=on_line, cancelled=cancelled, run=run)
         try:

@@ -1,6 +1,6 @@
 ---
 name: mcu-verify
-description: "Verify serial unplug and replug, one row per board, the assistant list, AI edit reverts, Windows component sources, release installer selection and prompts, Lite's remembered window, picker action visibility through resize, sketch routing, ticket field alignment, settled native editor viewports, SMB release packaging and source saves, automatic Lite board targets, editable Auto-Save geometry, portable native fixtures, deleted-view cleanup, Bootstrap console encoding and shared main/Lite packages, conservative cleanup, progress replacement, Bootstrap routing, resources, sample viewing and short ticket dashboards. Run MCU Flasher hardware-free and isolated native checks, including Lite multi-window/port-sharing, modal dialog, renderer/cancellation/visibility gates, keyboard routing, semantic navigation, pairing, save races, cross-device ticket deletion and installation; distinguish regressions from baseline failures and preserve Windows 11 verification limits. Verify the quick Bootstrap board stage and first-compile board tools without downloads. Verify Ghost Sketch session retirement, Windows startup diagnostics, shared UNC drive cleanup, and real POSIX Assistant startup frames."
+description: "Verify serial unplug and replug, one row per board, the assistant list, AI edit reverts, Windows component sources, release installer selection and prompts, Lite's remembered window, picker action visibility through resize, sketch routing, ticket field alignment, settled native editor viewports, SMB release packaging and source saves, automatic Lite board targets, editable Auto-Save geometry, portable native fixtures, deleted-view cleanup, Bootstrap console encoding and shared main/Lite packages, conservative cleanup, progress replacement, Bootstrap routing, resources, sample viewing and short ticket dashboards. Run MCU Flasher hardware-free and isolated native checks, including Lite multi-window/port-sharing, modal dialog, renderer/cancellation/visibility gates, keyboard routing, semantic navigation, pairing, save races, cross-device ticket deletion and installation; distinguish regressions from baseline failures and preserve Windows 11 verification limits. Verify the quick Bootstrap board stage and first-compile board tools without downloads. Verify Ghost Sketch session retirement, Windows startup diagnostics, shared UNC drive cleanup, and real POSIX Assistant startup frames. Verify Windows Bootstrap progress, first-run Cloud credential reset, MicroPython paths and live Assistant settings."
 ---
 
 # Verify MCU Flasher changes
@@ -72,6 +72,11 @@ The owned Windows page has no loading card. Verify that the Qt card survives
 attachment and can reveal startup output without changing readiness. For
 Workbench, check split-source GPIO after edits, one navigation on HTML Reload,
 and browser retirement after a PNG export completes on a hidden Schematic tab.
+Check the requested initial font and the live font control against real xterm,
+including the grid and retained output. Exercise the Windows picker and Hermes
+installer with a fake launcher. Verify that automatic Windows reviews stay in
+the journal with the editor bar closed. Windows MicroPython fixtures exercise
+isolated IDF script imports, UTF-8 and short compiler junction routing.
 
 File-access checks cover writable shares that reject chmod, complete UTF-8/CRLF
 writes, retained originals on access/storage/replace failures and expected-byte

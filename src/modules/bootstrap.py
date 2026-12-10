@@ -9761,6 +9761,27 @@ def _run_start_in_thread(gui: BootstrapGUI, check_update: bool, update_settled: 
 
     # Reset after the queued update heading, which advances the step counter.
     gui.root.after(0, reset_setup_progress)
+    if sys.platform == "win32":
+        from main.core.cloud_sketch_service import prepare_windows_account_credentials
+        from main.core.credential_store import SecureStorageError
+
+        # Old versions may have kept state outside this copy. Decide whether
+        # this is a new install before adopting that saved state.
+        try:
+            if prepare_windows_account_credentials(SCRIPT_DIR):
+                gui.root.after(0, lambda: gui.log_ok("Cloud sign-in reset for this new installation."))
+        except (OSError, SecureStorageError) as exc:
+            detail = f"Could not reset the Cloud sign-in for this installation. {exc}"
+            _record_bootstrap_log("ERROR", detail)
+
+            def cloud_reset_failed():
+                gui.log_fail(detail)
+                gui.stop_spinner("Setup failed", ok=False)
+                gui.show_error("MCU Flasher by Naph — Setup Error", detail)
+                gui.close_after_delay()
+
+            gui.root.after(0, cloud_reset_failed)
+            return
     try:
         from src.modules.platform_runtime import reclaim_outside_data
         reclaim_outside_data(report=lambda text: gui.root.after(0, lambda: gui.log_status(text)))
@@ -10101,42 +10122,48 @@ def _run_private_python(*arguments, timeout):
 
 
 def _ensure_runtime_virtualenv() -> bool:
-    """Windows' embeddable runtime has no venv or ensurepip: virtualenv, installed into the
-    runtime, creates env, each MicroPython sketch's .venv and ESP-IDF's Python environment."""
-    try:
-        if (_run_private_python("-c", "import venv, ensurepip", timeout=60).returncode == 0
-                or _run_private_python("-c", "import virtualenv", timeout=60).returncode == 0):
-            return True
-        if not ensure_pip(SCRIPT_DIR / "src" / "_python" / "python.exe"):
-            return False
-        result = _run_private_python("-m", "pip", "install", "--disable-pip-version-check", "--no-input",
-                                     "virtualenv", timeout=600)
-        if result.returncode:
-            warn("virtualenv could not be installed:\n" + result.stdout[-1200:])
-            return False
+    """Prepare the standalone virtualenv and its pip seed for embeddable Python."""
+    from src.modules.windows_virtualenv import (
+        VIRTUALENV_SHA256, VIRTUALENV_SIZE, VIRTUALENV_URL, embeddable_python, verified_zipapp,
+    )
+
+    base = SCRIPT_DIR / "src" / "_python" / "python.exe"
+    archive = base.parent / "virtualenv.pyz"
+    if not embeddable_python(base) or verified_zipapp(archive):
         return True
-    except (OSError, subprocess.SubprocessError) as error:
-        warn(f"virtualenv could not run: {error}")
+    try:
+        # Keep using a working virtualenv from earlier releases without a download.
+        previous = base.parent / "Lib" / "site-packages" / "virtualenv"
+        if (previous.is_dir()
+                and _run_private_python("-c", "import virtualenv.__main__", timeout=15).returncode == 0):
+            return True
+        if archive.is_symlink():
+            warn("The private virtualenv archive points outside the runtime.")
+            return False
+        section("Preparing Python Environment Tools")
+        _download_file(VIRTUALENV_URL, archive, expected_sha256=VIRTUALENV_SHA256,
+                       expected_size=VIRTUALENV_SIZE)
+        return True
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        warn(f"Could not prepare the private virtualenv: {error}")
         return False
 
 
 def _create_env_with_virtualenv(venv_dir: Path) -> bool:
-    from src.modules.platform_runtime import app_cache_dir
+    from src.modules.windows_virtualenv import virtualenv_arguments
 
-    if not _ensure_runtime_virtualenv():
-        return False
+    base = SCRIPT_DIR / "src" / "_python" / "python.exe"
     try:
-        # Its seed wheels and interpreter cache stay with this copy, not in %LOCALAPPDATA%.
-        result = _run_private_python("-m", "virtualenv", "--no-periodic-update", "--app-data",
-                                     str(app_cache_dir() / "virtualenv"), str(venv_dir), timeout=600)
+        result = _run_private_python(*virtualenv_arguments(base, venv_dir), timeout=180)
     except (OSError, subprocess.SubprocessError) as error:
         warn(f"virtualenv could not run: {error}")
-        return False
-    if result.returncode:
+    else:
+        if (result.returncode == 0 and (venv_dir / "pyvenv.cfg").is_file()
+                and (venv_dir / "Scripts" / "python.exe").is_file()):
+            return True
         warn("virtualenv could not create env:\n" + result.stdout[-1200:])
-        shutil.rmtree(venv_dir, ignore_errors=True)
-        return False
-    return (venv_dir / "Scripts" / "python.exe").is_file()
+    shutil.rmtree(venv_dir, ignore_errors=True)
+    return False
 
 
 def _activate_bootstrap_venv(venv_dir: Path, venv_python: Path) -> bool:
@@ -10425,7 +10452,7 @@ def _stream_offline_setup_output(gui, process, *, completion_timeout=10, drain_t
                 job = getattr(process, "_mcu_setup_job", None)
                 if job is not None and job.active_count():
                     raise RuntimeError("Board preparation exited while an owned Windows worker was still running.")
-                output.finish()
+                output.finish(succeeded=code == 0)
                 complete = True
                 return process.wait(timeout=completion_timeout)
             if stream_done and now - eof_time >= completion_timeout:
@@ -10571,9 +10598,10 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 return False
             if not ensure_python_system_environment():
                 gui.root.after(0, lambda: gui.log_warn("Could not permanently update System environment variables."))
-            if not _ensure_runtime_virtualenv():
+            virtualenv_ready = _ensure_runtime_virtualenv()
+            if not virtualenv_ready:
                 gui.root.after(0, lambda: gui.log_warn(
-                    "virtualenv is missing from the private runtime; MicroPython sketches need it."))
+                    "MicroPython needs the private virtualenv; retry Bootstrap to prepare it."))
 
         # ── Venv setup ────────────────────────────────────────────────
         venv_dir = SCRIPT_DIR / "env"
@@ -10606,6 +10634,8 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 ))
 
         if not is_in_venv:
+            from src.modules.windows_virtualenv import embeddable_python
+
             is_portable = ((SCRIPT_DIR / "src" / "_python").resolve() in current_python.parents or (SCRIPT_DIR / "_python").resolve() in current_python.parents)
 
             gui.root.after(0, lambda: gui.log_section("Setting up Python Environment"))
@@ -10620,38 +10650,27 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 except Exception:
                     pass
 
-            venv_created = False
-            try:
-                import venv as _venv
-                gui.root.after(0, lambda: gui.log_status("Creating virtual environment in 'env'…"))
-
-                # Create skeleton first with with_pip=False (fast ~100ms, avoids ensurepip hangs on Windows/Python 3.14)
-                _venv.create(str(venv_dir), with_pip=False, clear=True,
-                             symlinks=sys.platform != "win32")
-
-                # Pre-seed all packages from base Python site-packages into target venv (~0.1s)
-                try:
-                    _preseed_venv_site_packages(venv_dir)
-                except Exception:
-                    pass
-
-                gui.root.after(0, lambda: gui.log_ok("Virtual environment created."))
-                venv_created = True
-            except Exception as venv_error:
-                gui.root.after(0, lambda venv_error=venv_error: gui.log_warn(
-                    f"Built-in venv setup failed ({venv_error}); trying the Python command fallback."
-                ))
-                # Clean up partial/broken env before the subprocess attempt
-                try:
-                    shutil.rmtree(venv_dir, ignore_errors=True)
-                except Exception:
-                    pass
-                if is_portable and sys.platform == "win32" and _create_env_with_virtualenv(venv_dir):
-                    gui.root.after(0, lambda: gui.log_ok("Virtual environment created with virtualenv."))
-                    venv_created = True
-                elif is_portable:
-                    gui.root.after(0, lambda: gui.log_status("Embeddable Python — installing directly…"))
+            if is_portable and sys.platform == "win32" and embeddable_python(current_python):
+                gui.root.after(0, lambda: gui.log_status("Creating the private Python environment…"))
+                venv_created = virtualenv_ready and _create_env_with_virtualenv(venv_dir)
+                if venv_created:
+                    gui.root.after(0, lambda: gui.log_ok("Private Python environment created."))
                 else:
+                    gui.root.after(0, lambda: gui.log_warn(
+                        "Could not create the private environment. Trying the base runtime for this launch."))
+            else:
+                venv_created = False
+                try:
+                    import venv as _venv
+                    gui.root.after(0, lambda: gui.log_status("Creating virtual environment in 'env'…"))
+                    _venv.create(str(venv_dir), with_pip=False, clear=True,
+                                 symlinks=sys.platform != "win32")
+                    gui.root.after(0, lambda: gui.log_ok("Virtual environment created."))
+                    venv_created = True
+                except Exception as venv_error:
+                    gui.root.after(0, lambda venv_error=venv_error: gui.log_warn(
+                        f"Built-in venv setup failed ({venv_error}); trying a separate Python process."))
+                    shutil.rmtree(venv_dir, ignore_errors=True)
                     try:
                         gui.root.after(0, lambda: gui.log_status("Creating venv via subprocess…"))
                         subprocess.run(
@@ -10665,10 +10684,6 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                         )
                         gui.root.after(0, lambda: gui.log_ok("Virtual environment created (subprocess fallback)."))
                         venv_created = True
-                        try:
-                            _preseed_venv_site_packages(venv_dir)
-                        except Exception:
-                            pass
                     except Exception:
                         gui.root.after(0, lambda: gui.log_fail("Could not create virtual environment."))
                         if not is_portable:

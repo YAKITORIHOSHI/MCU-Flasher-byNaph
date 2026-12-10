@@ -78,7 +78,8 @@ latest version.
 2. **Bootstrap** prepares a private Python runtime, the required packages, the
    board list and the default boards' tools (Arduino Uno, NodeMCU, ESP32 Dev
    Module), plus the CP210x and CH34x USB drivers on Windows, in its own setup window. Linux may ask for your password to install system packages; Windows asks for permission once, for the USB drivers.
-   **Technical details** shows the installer output.
+   **Technical details** shows the installer output. Windows seeds pip when it creates the private
+   environment and shows live PlatformIO package progress in **Activity summary**.
 3. Choose or create a project, then select a board and serial port in the
    **Controls** bar. On Linux and macOS, the first **Compile** for any other
    board downloads that board's compiler and uploader once.
@@ -86,6 +87,8 @@ latest version.
 - **Ubuntu, Linux Mint and Fedora:** setup installs the application for your
   account in `~/.local/share/mcu-flasher/application` and adds **MCU Flasher**
   to All Apps (with **MCU Flasher Lite** on Ubuntu and Mint). Start it from there afterwards.
+- **Windows:** sign in to Cloud again after installing a fresh copy. Bootstrap clears
+  the saved Cloud sign-in for the current deployment on first launch.
 - **macOS:** the app is not notarized. Open a downloaded copy the first time
   with Control-click → **Open** (on macOS 15 or newer: **System Settings →
   Privacy & Security → Open Anyway**).
@@ -171,8 +174,9 @@ MicroPython’s official image. Later starts use them offline; Bootstrap builds 
 board whose firmware is missing or older than the source, so an upload never waits for it.
 The SDK, downloads and SDK Python environment live in the application’s hidden
 `src/micropython` on Windows or `src/.micropython` on Linux and macOS. On Windows,
-setup can shorten tool paths with a link, holding no files, at the root of the same
-drive, and prepare private Git if it is missing.
+setup can use short junctions to the SDK and its GCC toolchains when paths get
+too long. Bootstrap and automatic firmware preparation during Upload use the
+same toolchain paths. Setup prepares private Git if it is missing.
 A setup failure leaves Arduino C++ workspaces available. The SDK folder for
 your host and ESP-IDF version contains the latest `setup.log`.
 [MicroPython ESP32 build instructions](https://github.com/micropython/micropython/blob/v1.29.0/ports/esp32/README.md)
@@ -187,7 +191,7 @@ window is shown as in use in the others.
 
 **AI Assistant** keeps one themed loading card until the agent starts drawing
 its interface. For a slow start, choose **Show startup output** on the card.
-In the agent list, move the pointer over a row to highlight it.
+The Windows agent list shows progress while it downloads and verifies an assistant.
 
 **HTML Preview** displays HTML from the current sketch, including unsaved edits
 and Ghost Sketches. **Reload** reads the latest source before refreshing the page.
@@ -218,6 +222,9 @@ or restarting that window also warns about sessions it will end.
 colors and any animation the agent draws. It starts the agent at the pane's
 size and shares the Project Terminal's scrollback, clipboard shortcuts and
 clickable links.
+On Windows, **Settings → AI Assistant → Assistant text size** updates the running
+terminal. **Auto Mode** accepts edits quietly and keeps them available to inspect
+or revert in **AI Changes**. Edits that need a decision still open the review bar.
 
 **Settings** covers the theme, interface size, editor behaviour, compiler
 parallelism and serial options. To auto-save, enable **Auto-Save** and type a

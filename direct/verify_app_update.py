@@ -1150,6 +1150,8 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
                     patch.object(bootstrap, "_restart_after_application_update", side_effect=SystemExit(0)) as restart, \
                     patch.object(bootstrap, "_recover_stale_update_processes", return_value=0), \
                     patch.object(bootstrap, "_record_bootstrap_log") as record, \
+                    patch("main.core.cloud_sketch_service.prepare_windows_account_credentials",
+                          return_value=False) as reset_cloud, \
                     patch.object(bootstrap, "_run_setup_in_thread") as setup:
                 with self.assertRaises(SystemExit) as finished:
                     bootstrap.main()
@@ -1166,10 +1168,12 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
                 else:
                     install.assert_not_called()
                 if installed:
+                    reset_cloud.assert_not_called()
                     restart.assert_called_once_with()
                     self.assertEqual(window.calls[2:], [("close_after_delay", 0.25)])
                     setup.assert_not_called()
                 else:
+                    reset_cloud.assert_called_once_with(bootstrap.SCRIPT_DIR)
                     restart.assert_not_called()
                     setup.assert_called_once_with(window)
                     self.assertEqual((window.TOTAL_STEPS, window._step_index), (Window.TOTAL_STEPS, 0))
@@ -1343,6 +1347,7 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
         with patch.object(bootstrap, "_run_setup_in_thread") as setup, \
                 patch.object(bootstrap, "_recover_stale_update_processes", side_effect=OSError("fixture scan")), \
                 patch.object(bootstrap, "_record_bootstrap_exception") as recorded, \
+                patch("main.core.cloud_sketch_service.prepare_windows_account_credentials", return_value=False), \
                 patch.object(bootstrap, "_record_bootstrap_log"):
             bootstrap._run_start_in_thread(window, False, threading.Event())
         setup.assert_called_once_with(window)
@@ -1358,6 +1363,7 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
                 patch.object(bootstrap, "_recover_stale_update_processes", return_value=0), \
                 patch.object(bootstrap, "_spawn_main_gui") as workspace, \
                 patch.object(bootstrap, "_record_bootstrap_log"), \
+                patch("main.core.cloud_sketch_service.prepare_windows_account_credentials", return_value=False), \
                 patch.object(sys, "argv", ["bootstrap.py", "--install-esp-idf"]):
             bootstrap._run_start_in_thread(window, False, threading.Event())
             self.assertIn("--install-esp-idf", sys.argv)

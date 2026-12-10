@@ -109,6 +109,9 @@ them, see the [README](README.md).
   full build log (ESP8266 uses MicroPython’s official image), and each later start
   builds any board whose firmware is missing or older than the source, so uploads
   never wait for it; Settings rebuilds and flashes it.
+  On Windows, ESP-IDF scripts use isolated Python with their own module
+  directories and UTF-8 output. Short toolchain junctions work around GCC's
+  Windows path limit in both setup and upload-time firmware builds.
   Skip Compile and Upload speed are hidden for these sketches; firmware always
   flashes at 460800. Clean refreshes the sketch: it
   rebuilds `.venv` with fresh tools and removes Python caches, keeping every
@@ -150,12 +153,15 @@ them, see the [README](README.md).
   folder. Each assistant gets Arduino C++ or MicroPython guidance for the sketch's
   entry point, selected target, build results, Serial Monitor and its log names,
   Wi-Fi uploads and monitoring, web pages for HTML Preview and the wiring
-  comments Schematic draws. Settings sizes
-  the assistant's text. Its file edits are
+  comments Schematic draws. The Windows agent list shows installer progress.
+  Hermes uses its own Python dependencies and its launcher is checked before the
+  download is marked complete. OpenCode uses the installed CLI command.
+  Settings sizes the assistant's text live. Its file edits are
   highlighted for you to accept or reject, with lines added, changed and removed
   counted in green, blue and red, or accepted as they arrive with Settings → AI
-  Assistant → Auto Mode, also when several arrive at once; the review bar then
-  says which file it accepted and offers Undo. One AI works on a
+  Assistant → Auto Mode, also when several arrive at once. On Windows,
+  successful automatic edits stay in AI Changes with the review bar closed.
+  One AI works on a
   sketch at a time: an assistant given a task while another works on the sketch,
   in the Assistant or a terminal, says so and waits; the subagents an assistant
   starts count as that assistant. AI Changes gives each assistant session
@@ -192,7 +198,10 @@ them, see the [README](README.md).
   Windows, in its own setup window, and adds MCU Flasher and MCU Flasher Lite to
   the Windows Start menu so Windows Search finds them. Windows Bootstrap installs WebView2 when it is
   missing and verifies its registration. It finishes its package cleanup before
-  opening the workspace. Any other board's compiler and uploader
+  opening the workspace. Windows uses a verified virtualenv with a pip seed for
+  embeddable Python and keeps PlatformIO's package progress in live rows.
+  The first launch of a fresh Windows copy clears the saved Cloud sign-in.
+  Any other board's compiler and uploader
   download the first time you compile for it. Windows components come from winget
   where it offers them, and a normal start asks for no permission. Every Windows
   start opens the Bootstrap window, which checks for an application update, then

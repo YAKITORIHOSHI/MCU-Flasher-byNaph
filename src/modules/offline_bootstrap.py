@@ -640,29 +640,43 @@ def prefetch_package_archives(core, specs, *, log=print, workers=6):
     if not pending:
         return 0
     log(f"Downloading {len(pending)} missing package archives together...")
-
-    def fetch(spec):
-        manager = ToolPackageManager(store)
-        manager.set_log_level(logging.WARNING)  # Silent: no interleaved progress.
-        package = manager.fetch_registry_package(spec)
-        version = manager.pick_best_registry_version(package["versions"], spec)
-        archive = manager.pick_compatible_pkg_file(version["files"]) if version else None
-        if not archive:
-            return False
-        for url, checksum in RegistryFileMirrorIterator(archive["download_url"]):
-            manager.download(url, checksum or archive["checksum"]["sha256"])
-            return True
-        return False
-
-    def attempt(spec):
-        try:
-            return fetch(spec)
-        except Exception as exc:  # pylint: disable=broad-except
-            log(f"Concurrent download skipped for {spec.humanize()}: {exc}")
+    # All managers of one PlatformIO class share one named logger; the workers
+    # silence it, and it must be back at its own level before the serial
+    # install loop below prints its per-package lines.
+    logger = existing.log
+    restore_level = logger.level
+    try:
+        def fetch(spec):
+            manager = ToolPackageManager(store)
+            manager.set_log_level(logging.WARNING)  # Silent: no interleaved progress.
+            package = manager.fetch_registry_package(spec)
+            version = manager.pick_best_registry_version(package["versions"], spec)
+            archive = manager.pick_compatible_pkg_file(version["files"]) if version else None
+            if not archive:
+                return False
+            for url, checksum in RegistryFileMirrorIterator(archive["download_url"]):
+                manager.download(url, checksum or archive["checksum"]["sha256"])
+                return True
             return False
 
-    with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="mcu-package-download") as executor:
-        return sum(1 for done in executor.map(attempt, pending) if done)
+        def attempt(spec):
+            try:
+                return fetch(spec)
+            except Exception as exc:  # pylint: disable=broad-except
+                log(f"Concurrent download skipped for {spec.humanize()}: {exc}")
+                return False
+
+        preloaded = 0
+        with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="mcu-package-download") as executor:
+            for done in executor.map(attempt, pending):
+                if not done:
+                    continue  # Its own skipped line explains the miss.
+                preloaded += 1
+                percent = preloaded * 100 // len(pending)
+                log(f"Preloaded package archives: {preloaded}/{len(pending)} ({percent}%)")
+        return preloaded
+    finally:
+        logger.setLevel(restore_level)
 
 
 def prepare(core, plan=None, log=print, jobs=None, event=None, requested_targets=None, board_sources=()):

@@ -68,6 +68,8 @@ _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
 # builds/<board>/failed.json: the source a board's firmware did not build from. Bootstrap
 # leaves that board to its next upload instead of retrying it at every start.
 _FAILED_MARK = "failed.json"
+# Windows CMake caches the compiler's absolute path; old build attempts used the long SDK path.
+_WINDOWS_BUILD_LAYOUT = 1
 # The release commits: stores set up from Git clones of these tags stay ready.
 _SETUP_RECEIPT = {"schema": 2, "idf": "30aaf64524299d3bde422ca9a2848090d1bc5d0f",
                   "micropython": "0fd6c573ea815774668bbb16b8e197c8822368b2", "chips": list(CHIPS)}
@@ -115,6 +117,16 @@ _DOWNLOAD_STALL = 600
 # Windows stops at 259 characters, and the deepest toolchain file (RISC-V, for the S3's ULP)
 # is 182 below <store>\tools\: tools run through a store spelling of at most 70.
 _IDF_ROOT_LIMIT = 70
+# GCC probes include files through uncollapsed bin/../lib/gcc/... paths. Reserve room
+# for the longest paths observed in the pinned archives, including the multilib suffix.
+_WINDOWS_GCC_PROBE_LENGTH = {"xtensa-esp-elf": 175, "riscv32-esp-elf": 188}
+_IDF_SCRIPT_RUNNER = """\
+import os, runpy, sys
+sys.argv[:] = sys.argv[1:]
+script = sys.argv[0]
+sys.path.insert(0, os.path.dirname(os.path.abspath(script)))
+runpy.run_path(script, run_name="__main__")
+"""
 
 # Keep Espressif's versions and hashes. This app uses neither GDB nor JTAG/DFU
 # to build or flash these boards. S3 may still need the RISC-V ULP toolchain.
@@ -155,14 +167,18 @@ def venv_python(root: Path) -> Path:
 
 
 def _create_venv(base: Path, root: Path, *, copies: bool = False, **options) -> None:
-    """Create ``root`` from ``base`` without pip. Windows' embeddable Python has neither venv nor
-    ensurepip: there virtualenv, which Bootstrap installs into it, creates ``root`` with its own pip."""
+    """Create a managed environment with Bootstrap's virtualenv on embeddable Windows Python."""
+    from src.modules.windows_virtualenv import embeddable_python, virtualenv_arguments
+
     copy = ["--copies"] if copies else []
-    if run_tool([base, "-I", "-c", "import venv, ensurepip"], cwd=base.parent, check=False):
-        run_tool([base, "-I", "-B", "-m", "virtualenv", "--no-periodic-update",
-                  "--app-data", app_cache_dir() / "virtualenv", *copy, root], **options)
+    if embeddable_python(base):
+        arguments = virtualenv_arguments(base, root, copies=copies)
+    elif run_tool([base, "-I", "-c", "import venv, ensurepip"], cwd=base.parent, check=False):
+        arguments = ["-m", "virtualenv", "--no-periodic-update", "--app-data",
+                     app_cache_dir() / "virtualenv", *copy, root]
     else:
-        run_tool([base, "-I", "-B", "-m", "venv", "--without-pip", *copy, root], **options)
+        arguments = ["-m", "venv", "--without-pip", *copy, root]
+    run_tool([base, "-I", "-B", *arguments], **options)
 
 
 def _record(path: Path) -> dict:
@@ -917,6 +933,9 @@ def _idf_environment(root: Path) -> dict[str, str]:
         # Select native Windows paths even when starting from MSYS/Git Bash.
         for name in ("MSYSTEM", "MSYSTEM_PREFIX", "MSYS"):
             env.pop(name, None)
+        # CMake starts Python scripts of its own. Keep their output in the encoding idf.py reads.
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
         # Git writes files marked "text" with Windows' CRLF, so ESP-IDF rejected git components
         # (tinyusb) as corrupted: lock hashes are of the LF files every other system checks out.
         git_child_config(env, ("core.longpaths", "true"), ("core.autocrlf", "false"), ("core.eol", "lf"))
@@ -1116,6 +1135,108 @@ def _remove_tree(path: Path) -> None:
             shutil.rmtree(path, onerror=writable)
 
 
+# A toolchain is only usable once its per-multilib C++ headers exist; executables alone
+# answer --version from a half-extracted tree.
+_CPP_SENTINELS = ("bits/c++config.h", "bits/cpu_defines.h")
+# lib/gcc folders that are never multilibs (a multilib folder holds a libgcc.a).
+_GCC_ONLY_DIRS = ("include", "include-fixed", "install-tools", "plugin")
+
+
+def _subdirs(folder: Path) -> list[Path]:
+    """Real subfolders of ``folder`` (never links), sorted; empty when it is missing."""
+    try:
+        return [folder / name for name in sorted(os.listdir(folder))
+                if not (folder / name).is_symlink() and (folder / name).is_dir()]
+    except OSError:
+        return []
+
+
+def _gcc_multilibs(gcc: Path) -> tuple[str, ...]:
+    """Relative paths of every multilib a GCC release provides, '' for the default."""
+    found = []
+
+    def walk(folder: Path, relative: str) -> None:
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return
+        if any(entry.name == "libgcc.a" and entry.is_file() for entry in entries):
+            found.append(relative)
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False) and entry.name not in _GCC_ONLY_DIRS:
+                walk(Path(entry.path), f"{relative}/{entry.name}" if relative else entry.name)
+
+    if gcc.is_dir():
+        walk(gcc, "")
+    return tuple(sorted(found)) if found else ("",)
+
+
+def _toolchain_complete(folder: Path) -> bool:
+    """Whether a toolchain's every C++ header set is really on disk.
+
+    GCC installs one set of configured headers per multilib — ``bits/c++config.h`` and
+    ``bits/cpu_defines.h`` under ``include/c++/<gcc>/<triple>[/<multilib>]`` for each
+    multilib that has a libgcc.a. An interrupted extraction can leave executables that
+    answer --version next to missing headers, which otherwise only shows up as a build
+    failure (bits/c++config.h: No such file or directory).
+    """
+    sysroots = list(_toolchain_sysroots(folder))
+    for prefix, sysroot in sysroots:
+        headers = sysroot / "include/c++"
+        for version in _subdirs(headers):
+            triple = headers / version.name / sysroot.name
+            gcc = prefix / "lib/gcc" / sysroot.name / version.name
+            for multilib in _gcc_multilibs(gcc):
+                base = triple / multilib if multilib else triple
+                if not all((base / sentinel).is_file() for sentinel in _CPP_SENTINELS):
+                    return False
+    return bool(sysroots)
+
+
+def _toolchain_sysroots(folder: Path):
+    """``(prefix, sysroot)`` pairs holding C++ headers in one toolchain version folder."""
+    for prefix in _subdirs(folder):
+        for sysroot in _subdirs(prefix):
+            if (sysroot / "include/c++").is_dir():
+                yield prefix, sysroot
+
+
+def _repair_windows_toolchains(command, *, root, cwd, env, report, cancelled):
+    """Replace only pinned compiler versions with a missing configured header."""
+    tools = root / "tools"
+    manifest = _record(root / "build-tools.json")
+    for tool in manifest.get("tools", ()):
+        name = tool.get("name")
+        if name not in _WINDOWS_GCC_PROBE_LENGTH:
+            continue
+        for release in tool.get("versions", ()):
+            version = release.get("name", "")
+            if release.get("status") != "recommended" or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]*", version):
+                continue
+            folder = tools / name / version
+            if not folder.is_dir() or folder.resolve() != tools.resolve() / name / version:
+                continue
+            if _toolchain_complete(folder):
+                continue
+            report(f"The {name}@{version} toolchain has missing C++ headers. Reinstalling it…")
+            staged = Path(tempfile.mkdtemp(prefix=".toolchain-repair-", dir=root))
+            backup = staged / version
+            _rename_into_place(folder, backup, cancelled=cancelled)
+            try:
+                _install_idf_tools([*command, "install", f"{name}@{version}"], cwd=cwd,
+                                   env=env, report=report, cancelled=cancelled)
+                if not folder.is_dir() or not _toolchain_complete(folder):
+                    raise RuntimeError(f"The replacement {name}@{version} toolchain is incomplete.")
+            except BaseException:
+                if not folder.exists():
+                    _rename_into_place(backup, folder)
+                    staged.rmdir()
+                else:
+                    report(f"The earlier tool files were retained at {backup}.")
+                raise
+            _remove_tree(staged)
+
+
 def _rename_into_place(source: Path, destination: Path, *, cancelled=None, attempts=None, delay=0.5) -> None:
     """Publish a finished download; Windows antivirus and indexers briefly lock new folders."""
     from src.modules.file_access import rename_exclusive
@@ -1146,10 +1267,19 @@ def _install_idf_tools(command, *, cwd, env, report, cancelled):
         run_tool(command, cwd=cwd, environment=mirror, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
 
 
+def idf_script_command(python, script, *arguments, unbuffered=False):
+    """Run an ESP-IDF script with its sibling imports and platform encoding."""
+    if sys.platform == "win32":
+        # The embeddable runtime's ._pth suppresses the script directory. IDF imports siblings.
+        # Select UTF-8 explicitly because isolated mode ignores PYTHONUTF8.
+        return [python, "-I", "-B", "-u", "-X", "utf8", "-c", _IDF_SCRIPT_RUNNER, script, *arguments]
+    return [python, "-E", "-s", "-B", *(["-u"] if unbuffered else []), script, *arguments]
+
+
 def _idf_export(root, base, env, cancelled):
     idf = root / "esp-idf/tools/idf_tools.py"
-    lines = run_tool([base, "-E", "-s", "-B", idf, "--tools-json", root / "build-tools.json", "export", "--format", "key-value"],
-                     cwd=root, environment=env, cancelled=cancelled, capture=True)
+    command = idf_script_command(base, idf, "--tools-json", root / "build-tools.json", "export", "--format", "key-value")
+    lines = run_tool(command, cwd=root, environment=env, cancelled=cancelled, capture=True)
     activated = dict(env)
     for line in lines:
         name, separator, value = line.partition("=")
@@ -1162,8 +1292,43 @@ def _idf_export(root, base, env, cancelled):
 
 def _idf_command(root: Path, board: str, build: Path):
     base, _, variant = board.partition("-")  # ESP32_GENERIC_S3-SPIRAM_OCT: a board and its variant
-    return [venv_python(root / "python"), "-E", "-s", "-B", root / "esp-idf/tools/idf.py",
-            "-B", build, "-D", f"MICROPY_BOARD={base}", *(["-D", f"MICROPY_BOARD_VARIANT={variant}"] if variant else [])]
+    return idf_script_command(venv_python(root / "python"), root / "esp-idf/tools/idf.py",
+                               "-B", build, "-D", f"MICROPY_BOARD={base}",
+                               *(["-D", f"MICROPY_BOARD_VARIANT={variant}"] if variant else []))
+
+
+def _windows_gcc_paths(root: Path, path: str) -> str:
+    """Keep CMake and GCC on a short junction to each installed compiler bundle."""
+    from src.modules.windows_tool_paths import esp_idf_installation_alias, esp_idf_path_ok
+
+    sdk_tools = root / "tools"
+    entries = path.split(os.pathsep)
+    for index, entry in enumerate(entries):
+        bin_dir = Path(entry)
+        if not bin_dir.is_relative_to(sdk_tools):
+            continue
+        parts = bin_dir.relative_to(sdk_tools).parts
+        if len(parts) != 4 or parts[0] != parts[2] or parts[3] != "bin":
+            continue
+        reserve = _WINDOWS_GCC_PROBE_LENGTH.get(parts[0])
+        if reserve is None:
+            continue
+        try:
+            bundle = bin_dir.parent.resolve(strict=True)
+            if not bundle.is_relative_to(root.resolve(strict=True) / "tools"):
+                raise ValueError("The compiler bundle is outside the MCU Flasher SDK.")
+            # CMake can expand DOS short names. Use the physical length to decide when
+            # it needs a junction directly to the bundle, below the SDK and version folders.
+            limit = 259 - reserve
+            if esp_idf_path_ok(bundle, limit):
+                continue
+            alias = esp_idf_installation_alias(bundle, "gcc")
+            if not esp_idf_path_ok(alias, limit):
+                raise ValueError("The compiler junction is too long for GCC.")
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise RuntimeError(f"ESP-IDF could not prepare the short Windows path for {parts[0]}. {error}") from error
+        entries[index] = str(alias / "bin")
+    return os.pathsep.join(entries)
 
 
 def firmware_for_chip(board: str, port: str, *, report, cancelled) -> str:
@@ -1270,14 +1435,22 @@ def firmware_ready(board: str) -> bool:
     return entry is not None and _firmware_built(tool_store(), entry)
 
 
+def _firmware_failure_receipt() -> dict:
+    receipt = {"source": str(micropython_source() / "ports/esp32")}
+    if sys.platform == "win32":
+        receipt["layout"] = _WINDOWS_BUILD_LAYOUT
+    return receipt
+
+
 def firmware_pending() -> list[Board]:
     """Boards Bootstrap prepares: ESP-IDF is ready, but their firmware is missing or was built from
     an earlier source, and their last build from this source did not fail."""
     if not idf_ready():
         return []
-    root, port = tool_store(), str(micropython_source() / "ports/esp32")
+    root = tool_store()
+    failure = _firmware_failure_receipt()
     return [board for board in FIRMWARE_TARGETS if not _firmware_built(root, board)
-            and _record(root / "builds" / board.id / _FAILED_MARK).get("source") != port]
+            and _record(root / "builds" / board.id / _FAILED_MARK) != failure]
 
 
 def prepare_firmware(*, report, cancelled, progress=None, firmware=None):
@@ -1329,7 +1502,7 @@ def _prepare_boards(root: Path, boards, env: dict, report, cancelled, progress, 
             # The other boards stay usable, and using this one builds it again.
             report(f"MicroPython firmware for {board.id} did not build: {error}")
             failed.append(board.id)
-            _write_record(mark, {"source": str(micropython_source() / "ports/esp32")})
+            _write_record(mark, _firmware_failure_receipt())
         if firmware is not None:
             firmware(board, index, len(boards), board.id not in failed)
     progress.fraction(1.0)
@@ -1376,10 +1549,13 @@ def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
     report(f"Installing ESP-IDF tools for {', '.join(chips[:-1])} and {chips[-1]}…")
     progress.begin("tools")
     build_tools = _idf_build_tools(root)
-    tools = [base, "-E", "-s", "-B", "-u", idf / "tools/idf_tools.py", "--tools-json", build_tools]
+    tools = idf_script_command(base, idf / "tools/idf_tools.py", "--tools-json", build_tools, unbuffered=True)
     _install_idf_tools([*tools, "install", "--targets", ",".join(CHIPS)], cwd=idf, env=env,
                        report=report, cancelled=cancelled)
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        _repair_windows_toolchains(tools, root=root, cwd=idf, env=env,
+                                   report=report, cancelled=cancelled)
+    else:
         _install_idf_tools([*tools, "install", "--targets", ",".join(CHIPS), "cmake", "ninja"], cwd=idf,
                            env=env, report=report, cancelled=cancelled)
     report("Preparing ESP-IDF’s private Python environment…")
@@ -1403,7 +1579,7 @@ def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
     report("Keeping the sketch tools' wheels, so new sketches get mpy-cross and mpremote offline…")
     prepare_tool_wheels(python, cwd=root, report=report, cancelled=cancelled, environment=env)
     activated = _idf_export(root, base, env, cancelled)
-    version = run_tool([python, "-E", "-s", "-B", idf / "tools/idf.py", "--version"],
+    version = run_tool(idf_script_command(python, idf / "tools/idf.py", "--version"),
                        cwd=root, environment=activated, cancelled=cancelled, capture=True)
     if not any(IDF_VERSION in line for line in version):
         raise RuntimeError(f"ESP-IDF did not report {IDF_VERSION}.")
@@ -1491,8 +1667,16 @@ def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled):
         return [venv_python(root / "python")], image
     port = ensure_micropython_source(root, report=report, cancelled=cancelled) / "ports/esp32"
     build = root / "builds" / board / "firmware"
-    if _stale_build(build, port):
+    layout = build.parent / "windows-build.json"
+    expected_layout = {"layout": _WINDOWS_BUILD_LAYOUT}
+    new_layout = sys.platform == "win32" and _record(layout) != expected_layout
+    if sys.platform == "win32":
+        # Both the configuration and Ninja must inherit the same compiler paths.
+        env = dict(env, PATH=_windows_gcc_paths(root, env.get("PATH", "")))
+    if new_layout or _stale_build(build, port):
         _remove_tree(build)
+    if new_layout:
+        _write_record(layout, expected_layout)
     _record_release_lockfiles(root, port, env, cancelled)
     library = _BT_LIBS.get(chip)
     if library and not any((root / "esp-idf" / library).glob("*")):
@@ -1518,11 +1702,10 @@ def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled):
     jobs = get_optimal_compiler_jobs(storage_paths=(root,))
     run_tool([cmake, "--build", build, "--parallel", str(jobs)], cwd=port, environment=env,
              report=report, cancelled=cancelled, timeout=1800)
-    run_tool([command[0], "-E", "-s", "-B", port / "makeimg.py",
-              build / "sdkconfig", build / "bootloader/bootloader.bin",
-              build / "partition_table/partition-table.bin", build / "micropython.bin",
-              build / "firmware.bin", build / "micropython.uf2"],
-             cwd=port, environment=env, report=report, cancelled=cancelled)
+    makeimg = idf_script_command(command[0], port / "makeimg.py", build / "sdkconfig",
+                                 build / "bootloader/bootloader.bin", build / "partition_table/partition-table.bin",
+                                 build / "micropython.bin", build / "firmware.bin", build / "micropython.uf2")
+    run_tool(makeimg, cwd=port, environment=env, report=report, cancelled=cancelled)
     return command, build
 
 

@@ -660,6 +660,10 @@ class MCUWebBackendAPI:
         sig_bus = self._get_qt_signals()
         if sig_bus and hasattr(sig_bus, "ai_review_requested"):
             sig_bus.ai_review_requested.emit(path)
+        if sys.platform == "win32":
+            from main.core.config import get_ai_auto_mode
+            if get_ai_auto_mode():
+                return  # The edit is still recorded and its model still refreshes.
         # Also post system notification
         self.emit("notification", {
             "title": "AI Edit Detected",

@@ -1483,3 +1483,28 @@ class CloudSketchService:
                 finally:
                     guard.close()
             return root
+
+
+def prepare_windows_account_credentials(app_root: Path) -> bool:
+    """Forget this deployment's saved Cloud account on the first launch of a new copy."""
+    from main.core.config_store import config_lock
+    from src.modules.platform_runtime import app_home
+
+    home = app_home(app_root, system="win32")
+    receipt = home / "state" / "cloud-account-initialized"
+    if receipt.is_file():
+        return False
+    with config_lock(receipt):
+        if receipt.is_file():
+            return False
+        scope = CloudSketchService._configuration_scope(firebase_configuration())
+        local_marker = home / "data" / "cloud" / (".credential-store-" + scope)
+        # Older installations identified their own saved login with this marker
+        # or had already prepared env. Packaged releases include neither file.
+        first_launch = not (local_marker.is_file() or (app_root / "env" / "pyvenv.cfg").is_file())
+        if first_launch:
+            store = CredentialStore(platform="win32")
+            store.delete("session:" + scope)
+            store.delete("login:" + scope)
+        receipt.touch(exist_ok=False)
+    return first_launch

@@ -765,7 +765,7 @@ class OfflineChecks(unittest.TestCase):
         return scope["_stream_offline_setup_output"]
 
     @staticmethod
-    def _completed_output_process(source):
+    def _completed_output_process(source, *, code=0):
         """Finite output-only child; no external PID or installer is involved."""
         if hasattr(source, "close"):
             stream = source
@@ -776,7 +776,7 @@ class OfflineChecks(unittest.TestCase):
                 def close(self):
                     pass
             stream = FiniteLines()
-        return SimpleNamespace(stdout=stream, poll=lambda: 0, wait=Mock(return_value=0))
+        return SimpleNamespace(stdout=stream, poll=lambda: code, wait=Mock(return_value=code))
 
     def test_bootstrap_output_burst_retains_early_errors_and_warnings(self):
         import io
@@ -822,7 +822,7 @@ class OfflineChecks(unittest.TestCase):
         self.assertFalse(any(kind in {"warn", "fail", "clear"} for kind, _ in events))
         output.feed("Tool Manager: fixture has been installed!\n")
         output.finish()
-        self.assertIn(("ok", "Unpacked fixture — 100%"), events)
+        self.assertIn(("ok", "Tool Manager: fixture has been installed!"), events)
         self.assertFalse(any("interrupted" in text for _, text in events))
 
     def test_bootstrap_known_uf2_notice_matches_only_complete_standalone_records(self):
@@ -993,7 +993,7 @@ class OfflineChecks(unittest.TestCase):
             process.stdin.flush()
             for chunk in chunks:
                 output.feed(chunk)
-            output.finish()
+            output.finish(succeeded=True)
             self.assertEqual(process.wait(timeout=5), 0)
             self.assertIn(("ok", "Unpacked PlatformIO package — 100%"), events)
         finally:
@@ -1018,6 +1018,54 @@ class OfflineChecks(unittest.TestCase):
         self.assertTrue(any(kind == "ok" and "Builder ready:" in text for kind, text in events))
         self.assertFalse(any("interrupted" in text for _, text in events))
 
+    def test_parallel_prefetch_output_never_contradicts_itself(self):
+        """Six workers share the child's stdout; state stays monotonic per phase."""
+        import random
+        from src.modules.bootstrap_output import PackageOutput
+
+        def worker(index, named):
+            writes = []
+            if index == 0 and named:
+                writes.append("Tool Manager: Installing framework-arduino-avr @ 3.0.0\n")
+            writes.append("Downloading 0%")
+            writes += [f" {n}%" for n in range(10, 101, 10)]
+            writes.append("\nUnpacking 0%")
+            writes += [f" {n}%" for n in range(10, 101, 10)]
+            writes.append("\nPackage files: Copying 100%\nPackage files: Verifying 100%\n")
+            if index == 0 and named:
+                writes.append("Tool Manager: framework-arduino-avr @ 3.0.0 has been installed!\n")
+            return writes
+
+        for named in (True, False):
+            for seed in range(6):
+                pending = [worker(index, named) for index in range(6)]
+                rng = random.Random(seed)
+                pieces = []
+                while any(pending):
+                    choice = rng.choice([index for index, item in enumerate(pending) if item])
+                    pieces.append(pending[choice].pop(0))
+                stream = "".join(pieces)
+                events = []
+                output = PackageOutput(lambda *event: events.append(event))
+                for start in range(0, len(stream), 512):
+                    output.feed(stream[start:start + 512])
+                output.finish(succeeded=True)
+                with self.subTest(named=named, seed=seed):
+                    # Ordinary parallel progress is neither an interruption nor
+                    # an abandoned phase, and numbers never move backwards.
+                    self.assertFalse(any("interrupted" in text for _, text in events), events)
+                    self.assertFalse(any("ended" in text for _, text in events), events)
+                    seen = {}
+                    for kind, text in events:
+                        if kind == "progress" and "%" in text:
+                            label = tuple(text.splitlines()[0].strip().split(" — ", 1))
+                            percent = int(text.rstrip("% ").rsplit(" ", 1)[-1])
+                            self.assertGreaterEqual(percent, seen.get(label, 0), (label, percent, seen))
+                            seen[label] = percent
+                    completions = [text for kind, text in events
+                                   if kind == "ok" and text.endswith("— 100%")]
+                    self.assertEqual(len(completions), len(set(completions)), completions)
+
     def test_bootstrap_interrupted_unpack_and_mirror_retry_remain_truthful(self):
         from src.modules.bootstrap_output import PackageOutput
         events = []
@@ -1035,7 +1083,7 @@ class OfflineChecks(unittest.TestCase):
         output.feed("\x1b[3")
         output.feed("2mTool Manager: framework-arduino-avr-megacore@3.1.0 has been installed!\x1b[0m\n")
         output.finish()
-        self.assertEqual(sum(kind == "ok" and text.startswith("Unpacked") for kind, text in events), 1)
+        self.assertEqual(sum(kind == "ok" for kind, _ in events), 1)
         self.assertTrue(any(kind == "ok" and text.endswith("has been installed!") for kind, text in events))
         self.assertFalse(any("50%Unpacking" in text or "\x1b" in text for _, text in events))
         errors = []
@@ -1044,6 +1092,24 @@ class OfflineChecks(unittest.TestCase):
         failed.finish()
         self.assertIn(("fail", "Offline bootstrap failed: extraction failed"), errors)
         self.assertFalse(any(kind == "ok" for kind, _ in errors))
+
+    def test_successful_package_transitions_leave_one_named_completion(self):
+        from src.modules.bootstrap_output import PackageOutput
+        from src.modules.bootstrap_presentation import parse_package_rows
+        events = []
+        output = PackageOutput(lambda *event: events.append(event))
+        output.feed("Tool Manager: Installing fixture @ 1.0\n"
+                    "Downloading\nUnpacking 90%\nPackage files: Copying 100%\n"
+                    "Package files: Verifying 100%\nTool Manager: fixture@1.0 has been installed!\n"
+                    "Downloading\nUnpacking 40%\nUnpacking 20%\n")
+        output.finish(succeeded=True)
+        self.assertIn(("ok", "Tool Manager: fixture@1.0 has been installed!"), events)
+        self.assertEqual(sum(kind == "ok" for kind, _ in events), 1)
+        self.assertFalse(any(kind == "warn" or "ended" in text for kind, text in events))
+        self.assertEqual(events[-1], ("clear", ""))
+        rows = [parse_package_rows("pio", text)[0] for kind, text in events if kind == "progress"]
+        self.assertIn(("Copying", "fixture @ 1.0", 100), [(row.status, row.name, row.percent) for row in rows])
+        self.assertIn(("Verifying", "fixture @ 1.0", 100), [(row.status, row.name, row.percent) for row in rows])
 
     def test_bootstrap_output_decodes_split_unicode_and_bounds_lines(self):
         from src.modules.bootstrap_output import output_chunks, PackageOutput
@@ -1067,7 +1133,7 @@ class OfflineChecks(unittest.TestCase):
                               log_dim=Mock(), log_warn=Mock(), log_ok=Mock(), set_status=Mock(),
                               update_platformio_progress_block=Mock(), clear_platformio_progress_block=Mock())
         frames = "Tool Manager: Installing toolkit\nUnpacking 0%" + "".join(f" {i / 100:.2f}%" for i in range(10000))
-        self._isolated_setup_output()(gui, self._completed_output_process(io.StringIO(frames)))
+        self._isolated_setup_output()(gui, self._completed_output_process(io.StringIO(frames), code=1))
         self.assertEqual(len(callbacks), 1)
         callbacks.pop()()
         gui.update_platformio_progress_block.assert_called_once()

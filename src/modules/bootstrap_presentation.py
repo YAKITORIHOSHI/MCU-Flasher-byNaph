@@ -19,7 +19,7 @@ _PREFIX = re.compile(r"^[\s▸▹►▶\u2714\u2713\u26a0\u2716\u2715×↑\u2b07
 _BAR = re.compile(r"^[\s▰▱█░▓▒■□▮▯#=\[\]>|]+")
 _PHASE = re.compile(
     r"^(?:(?P<label>.+?):\s*)?"
-    r"(?P<phase>Downloading|Unpacking|Extracting|Installing|Preparing|Importing)"
+    r"(?P<phase>Downloading|Unpacking|Extracting|Copying|Verifying|Installing|Preparing|Importing)"
     r"(?:\s+[—–-]\s*|\s+)?(?P<name>.*)$", re.I)
 _RAW_PIP = re.compile(
     r"^(?:Collecting\b|Downloading\s+.*(?:\.whl|\.tar\.|\.zip|\.metadata)\b|"
@@ -295,7 +295,7 @@ class BootstrapPresentation:
                 meaningful = re.match(
                     r"(?:Detailed run log:|(?:Tool|Platform|Library) Manager:\s*Installing\b|"
                     r"Preparing (?:builder|Zephyr Git modules)\b|Still preparing builder\b|"
-                    r"Builder ready:|(?:Downloading|Unpacking) .+ (?:ended|interrupted)\b)", message, re.I)
+                    r"Builder ready:)", message, re.I)
                 missing = re.search(r"\b(?:missing|unavailable|not found|absent|unsupported)\b", message, re.I)
                 if meaningful or missing or self._failure_remaining:
                     self._append(message, "dim", accepted)

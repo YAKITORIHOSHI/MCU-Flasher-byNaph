@@ -10,6 +10,7 @@ import re
 import sys
 import json
 import time
+import queue
 import socket
 import asyncio
 import ctypes
@@ -520,6 +521,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
         const wsPort = parseInt(window.location.port || "80") + 1;
         const wsUrl = `ws://${window.location.hostname}:${wsPort}/ws`;
         const socket = new WebSocket(wsUrl);
+        socket.binaryType = 'arraybuffer';
         let startRequested = false;
         let started = false;
         let expectedViewport = null;
@@ -537,6 +539,16 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             if (!fitAddon || container.offsetWidth < 50 || container.offsetHeight < 50) return false;
             fitAddon.fit();
             return true;
+        }
+
+        function setFontSize(size) {
+            if (!Number.isInteger(size) || size < 6 || size > 96) return;
+            if (term && term.options.fontSize !== size) {
+                term.options.fontSize = size;
+                scheduleFit();
+            } else if (!term) {
+                fallbackContainer.style.fontSize = `${size}px`;
+            }
         }
 
         function startTerminal() {
@@ -569,6 +581,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                 if (command.type !== 'start') return;
                 expectedViewport = command.viewport;
                 startRequested = true;
+                setFontSize(command.fontSize);
                 // Fit after WebView2 receives the native resize. Hidden panes and
                 // mixed-DPI transitions can delay it or report a different scale.
                 requestAnimationFrame(startWhenViewportFits);
@@ -576,6 +589,11 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                     viewportWaitElapsed = true;
                     startWhenViewportFits();
                 }, 400);
+                return;
+            }
+            if (event.data instanceof ArrayBuffer) {
+                const command = JSON.parse(new TextDecoder().decode(event.data));
+                if (command.type === 'font') setFontSize(command.size);
                 return;
             }
             if (term) {
@@ -718,28 +736,33 @@ class TerminalServer:
             _ensure_opencode_config()
 
     def _supervised_opencode_command(self):
-        """Run the assistant under a persistent CMD supervisor.
+        """Start the CLI in the CMD supervisor's project directory.
 
-        Its ``/exit`` exits the child CLI, not the container.  The infinite
-        CMD loop immediately launches a fresh session in the same PTY after
-        that command or any unexpected child termination.
+        A normal exit launches a new session in the same PTY. Stop after three
+        consecutive failures. The Codex-specific watch handles its own retry.
         """
         invocation = '"%MCU_ASSISTANT_EXE%"'
         if self.agent is not None and self.agent.arguments:
             invocation = " ".join((invocation, *self.agent.arguments))
-        if self.agent is None or self.agent.takes_project:
-            invocation += ' "%MCU_TERMINAL_PROJECT%"'
         if self.codex_no_daemon:
             invocation += " --no-daemon"
-        failed = ""
         if self.owner is not None and self.agent is not None and self.agent.id == "codex":
             after_failure = " & exit /b 1" if self.codex_no_daemon else ""
-            failed = f"if errorlevel 1 (echo {_CODEX_FAILED}{after_failure}) & "
+            session = (f"{invocation} & "
+                       f"if errorlevel 1 (echo {_CODEX_FAILED}{after_failure}) & "
+                       "timeout /t 1 /nobreak >nul")
+        else:
+            session = (
+                f'{invocation} & '
+                f'if errorlevel 1 ( {invocation} & '
+                f'if errorlevel 1 ( {invocation} & '
+                'if errorlevel 1 (echo [MCU Flasher] The assistant failed to start. & exit 1) ) ) '
+                '& timeout /t 1 /nobreak >nul'
+            )
         return (
             'cls && '
             # The @ stops cmd.exe echoing this supervisor line before each session.
-            f'for /L %i in (0,0,1) do @( {invocation} & '
-            f'{failed}timeout /t 1 /nobreak >nul )\r\n'
+            f'for /L %i in (0,0,1) do @( {session} )\r\n'
         )
 
     def _write_view_state(self, phase, reason=""):
@@ -749,8 +772,28 @@ class TerminalServer:
             (self.owner / "view.json").write_text(
                 json.dumps({"phase": phase, "reason": reason}), encoding="utf-8")
 
+    def _requested_font_size(self):
+        if self.owner is not None:
+            try:
+                size = int((self.owner / "font-size").read_text(encoding="ascii"))
+                if 6 <= size <= 96:
+                    return size
+            except (OSError, ValueError):
+                pass  # A write in progress is retried on the next poll.
+        return None
+
+    async def _watch_font_size(self, websocket, current):
+        while self.is_running:
+            await asyncio.sleep(.25)
+            size = self._requested_font_size()
+            if size is not None and size != current:
+                # Binary frames carry controls. Text frames remain raw terminal output.
+                await websocket.send(json.dumps({"type": "font", "size": size}).encode("ascii"))
+                current = size
+
     async def _start_browser(self, websocket, messages):
         page = json.loads(await asyncio.wait_for(anext(messages), timeout=10))
+        font_size = self._requested_font_size()
         if page.get("type") == "page_ready":
             viewport = [0, 0]
             if self.owner is not None:
@@ -768,7 +811,12 @@ class TerminalServer:
                     except (OSError, ValueError):
                         pass
                     await asyncio.sleep(.025)
-            await websocket.send(json.dumps({"type": "start", "viewport": viewport}))
+            # Settings can be saved while the native view is attaching.
+            font_size = self._requested_font_size()
+            start = {"type": "start", "viewport": viewport}
+            if font_size is not None:
+                start["fontSize"] = font_size
+            await websocket.send(json.dumps(start))
             try:
                 page = json.loads(await asyncio.wait_for(anext(messages), timeout=10))
             except TimeoutError as exc:
@@ -777,7 +825,7 @@ class TerminalServer:
             raise RuntimeError("The Assistant's terminal page could not prepare its view.")
         if page.get("type") != "client_ready":
             raise RuntimeError("The Assistant's terminal page did not report its size.")
-        return page
+        return page, font_size
 
     @staticmethod
     def _dimensions(message):
@@ -798,7 +846,7 @@ class TerminalServer:
         messages = aiter(websocket)
         from main.core.ai_agents import codex_daemon_start_failed
         try:
-            page = await self._start_browser(websocket, messages)
+            page, font_size = await self._start_browser(websocket, messages)
         except Exception as exc:
             if self.is_running:
                 self.publish_error(f"{self.agent_name} could not connect its terminal view: {exc}")
@@ -855,10 +903,54 @@ class TerminalServer:
         generation = 0
         input_line = [""]
         input_escape = [False]
+        # PTY chunks cross to the websocket loop through one bounded queue; the
+        # pump below is their only sender, so the page always sees one order.
+        output_queue = asyncio.Queue(maxsize=64)
         from src.modules.ai_prompt_context import PromptInputTracker, run_identity
         prompt_tracker = PromptInputTracker(target_dir, source="assistant",
                                             agent=self.agent.id if self.agent is not None else "opencode",
                                             slot=ai_slot)
+
+        # PTY writes and session bookkeeping run on their own daemon workers.
+        # A ConPTY write waits while the child stops reading input, and psutil
+        # process scans plus prompt-file writes (possibly over a network
+        # share) must never run on the websocket loop that feeds the page.
+        write_queue = queue.SimpleQueue()
+
+        def pty_write_loop():
+            while True:
+                item = write_queue.get()
+                if item is None or not self.is_running:
+                    return
+                with self._pty_lock:
+                    pty = self.pty
+                if pty is None:
+                    continue
+                try:
+                    pty.write(item)
+                except Exception:
+                    return  # A closed PTY takes no more input; the reader reports the loss.
+
+        tracker_queue = queue.SimpleQueue()
+
+        def tracker_worker():
+            while True:
+                item = tracker_queue.get()
+                if item is None:
+                    prompt_tracker.finish()
+                    return
+                kind, value = item
+                try:
+                    if kind == "input":
+                        if "\r" in value or "\n" in value:
+                            with self._pty_lock:
+                                pty = self.pty
+                            prompt_tracker.follow_run(run_identity(getattr(pty, "pid", 0)))
+                        prompt_tracker.feed(value)
+                    elif kind == "session":
+                        prompt_tracker.new_session()
+                except Exception:
+                    pass
 
         exit_commands = {"/exit"} if self.agent is None or self.agent.id == "opencode" else {"/exit", "/quit"}
 
@@ -966,11 +1058,27 @@ class TerminalServer:
             nonlocal pending_output
             while output_acknowledged and pending_output >= 128_000 and self.is_running:
                 output_progress.clear()
+                # An acknowledgement can land between the check above and this
+                # clear; re-check so the terminal is never parked on a lost
+                # wakeup with the page waiting for exactly this chunk.
+                if pending_output < 128_000 or not self.is_running:
+                    break
                 await output_progress.wait()
             if self.is_running:
                 if output_acknowledged:
                     pending_output += len(data.encode("utf-16-le", errors="surrogatepass")) // 2
                 await websocket.send(data)
+
+        async def pump_output():
+            """The one sender of PTY chunks: strict order, and the loop stays free."""
+            while self.is_running:
+                data = await output_queue.get()
+                if not self.is_running:
+                    return
+                try:
+                    await send_output(data)
+                except Exception:
+                    return  # The page or connection is gone; the handler's cleanup stops the session.
 
         def pty_read_loop():
             edit_kw = ["Applied edit", "Applied patch", "Updating file", "Writing to", "Wrote ", "Created ", "Edited ", "[edit]", "[write]", "[create]", "File saved"]
@@ -1008,8 +1116,20 @@ class TerminalServer:
                         # xterm holds a synchronized redraw (mode 2026) until it ends.
                         shown = data.replace(_CODEX_FAILED, "")
                         if shown and self.loop and self.loop.is_running():
-                            delivery = asyncio.run_coroutine_threadsafe(send_output(shown), self.loop)
-                            delivery.result()
+                            # Hand the chunk to the websocket loop through a bounded
+                            # queue, waiting only for queue space. Waiting for the
+                            # page itself here would stop reading ConPTY while the
+                            # loop may wait on this reader, freezing the terminal.
+                            delivery = asyncio.run_coroutine_threadsafe(
+                                output_queue.put(shown), self.loop)
+                            while self.is_running:
+                                try:
+                                    delivery.result(timeout=.25)
+                                    break
+                                except TimeoutError:
+                                    continue
+                            else:
+                                delivery.cancel()
                 except Exception as err:
                     if self.is_running:
                         self.publish_error(f"{self.agent_name} lost its Windows terminal: {err}")
@@ -1052,10 +1172,15 @@ class TerminalServer:
         if self.pty:
             threading.Thread(target=pty_read_loop, daemon=True).start()
             threading.Thread(target=ready_monitor, daemon=True).start()
+            threading.Thread(target=pty_write_loop, daemon=True).start()
+            threading.Thread(target=tracker_worker, daemon=True).start()
+        output_pump = asyncio.create_task(pump_output())
 
         # Handle WebSocket -> PTY
         from src.modules.project_terminal import PtyResizer, _open_web_link, sanitize_terminal_input
         resizer = PtyResizer()
+        font_updates = (asyncio.create_task(self._watch_font_size(websocket, font_size))
+                        if self.owner is not None else None)
         try:
             if self.owner is not None and not page_reports_ready:
                 # The fallback has no painted-frame event. It can show output
@@ -1091,27 +1216,19 @@ class TerminalServer:
                     input_data = sanitize_terminal_input(msg.get('data', ''))
                     if not input_data:
                         continue
-                    try:
-                        if "\r" in input_data or "\n" in input_data:
-                            # The loop starts the agent again after it ends: each run
-                            # is a session of its own in AI Changes.
-                            with self._pty_lock:
-                                current_pty = self.pty
-                            prompt_tracker.follow_run(run_identity(getattr(current_pty, "pid", 0)))
-                        prompt_tracker.feed(input_data)
-                    except Exception:
-                        pass
+                    if write_queue.qsize() >= 64 or tracker_queue.qsize() >= 64:
+                        raise RuntimeError("The Windows terminal input queue is full. Restart the Assistant.")
+                    # Session bookkeeping (process identity, prompt file) belongs
+                    # to its worker; the websocket loop only routes bytes.
+                    tracker_queue.put(("input", input_data))
                     if input_requests_exit(input_data):
                         # Let OpenCode receive /exit normally.  The CMD
                         # supervisor above observes its termination and starts
                         # the next session in the same container.
                         await notify_container_restart()
                         # Its edits from then on belong to that next session.
-                        prompt_tracker.new_session()
-                    with self._pty_lock:
-                        current_pty = self.pty
-                    if current_pty:
-                        current_pty.write(input_data)
+                        tracker_queue.put(("session", None))
+                    write_queue.put(input_data)
                 elif self.pty and msg.get('type') == 'resize':
                     with self._pty_lock:
                         current_pty = self.pty
@@ -1121,11 +1238,20 @@ class TerminalServer:
             if self.is_running and self.owner is not None:
                 self.publish_error(f"{self.agent_name}'s terminal connection failed: {exc}")
         finally:
-            prompt_tracker.finish()
             if self.is_running and self.owner is not None and not self.error and not codex_retry_requested:
                 self.publish_error(f"{self.agent_name}'s terminal view disconnected.")
             self.is_running = False
             output_progress.set()
+            # The workers drain their queues in order, then retire the session
+            # bookkeeping; a blocked reader is released when the loop cancels
+            # its pending queue hand-off.
+            tracker_queue.put(None)
+            write_queue.put(None)
+            output_pump.cancel()
+            if font_updates is not None:
+                font_updates.cancel()
+            tasks = (output_pump,) if font_updates is None else (output_pump, font_updates)
+            await asyncio.gather(*tasks, return_exceptions=True)
             self.stop()
 
     def run_http_server(self):

@@ -47,6 +47,12 @@ class AgentPicker(QObject):
         self._recheck.timeout.connect(self.refresh)
         self._line.connect(self._show_line, Qt.ConnectionType.QueuedConnection)
         self._finished.connect(self._finish, Qt.ConnectionType.QueuedConnection)
+        # While a download runs, its newest stage is restated with its age every second, so a
+        # long quiet installer (big downloads print nothing to a pipe) never reads as a freeze.
+        self._stage, self._stage_at = "", 0.0
+        self._beat = QTimer(self)
+        self._beat.setInterval(1000)
+        self._beat.timeout.connect(self._tick)
 
     @property
     def downloading(self) -> bool:
@@ -97,7 +103,9 @@ class AgentPicker(QObject):
         job, stopped = self._job, threading.Event()
         self._cancel = stopped
         name = ai_agents.agent(agent_id).name
-        self._chooser.show_progress(agent_id, f"Preparing {name}…")
+        self._stage, self._stage_at = f"Preparing {name}…", time.monotonic()
+        self._chooser.show_progress(agent_id, self._stage)
+        self._beat.start()
 
         def work():
             from src.modules import agent_setup
@@ -127,12 +135,27 @@ class AgentPicker(QObject):
 
     def _show_line(self, job, text) -> None:
         if job == self._job and self._cancel is not None and not self._cancel.is_set():
+            self._stage, self._stage_at = text, time.monotonic()
             self._chooser.show_progress(self._chooser.busy or self._chooser.selected, text)
+
+    def _tick(self) -> None:
+        if self._closed or self._cancel is None or self._cancel.is_set():
+            self._beat.stop()
+            return
+        seconds = int(time.monotonic() - self._stage_at)
+        if seconds < 1:
+            return
+        age = f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+        self._chooser.tick_progress(f"{self._stage} · {age}")
 
     def _finish(self, job, agent_id, error) -> None:
         if job != self._job or self._closed:
             return
+        if self._cancel is not None and self._cancel.is_set():
+            error = "The download was cancelled."
         self._cancel = None
+        self._beat.stop()
+        self._stage = ""
         name = ai_agents.agent(agent_id).name
         if error:
             plan = ai_agents.install_plan(agent_id)
@@ -259,5 +282,6 @@ class AgentPicker(QObject):
         """The owner is closing: end the download with it."""
         self._closed = True
         self._recheck.stop()
+        self._beat.stop()
         if self._cancel is not None:
             self._cancel.set()

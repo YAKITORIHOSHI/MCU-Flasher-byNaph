@@ -429,32 +429,49 @@ class CP210xChecks(Fixture):
 
 
 class EmbeddablePythonChecks(Fixture):
-    """Python's embeddable runtime has no venv or ensurepip: Bootstrap puts virtualenv into it."""
+    def setUp(self):
+        super().setUp()
+        self.runtime = self.root / "src" / "_python"
+        self.runtime.mkdir(parents=True)
+        self.probe = Mock(return_value=SimpleNamespace(returncode=0))
+        self.download = Mock()
+        self.scope = bootstrap_functions({"_ensure_runtime_virtualenv"}, {
+            "SCRIPT_DIR": self.root, "subprocess": subprocess, "_run_private_python": self.probe,
+            "_download_file": self.download, "section": Mock(), "warn": Mock()})
 
-    def ensure(self, results):
-        calls, pip = [], Mock(return_value=True)
+    def ensure(self):
+        from src.modules import windows_virtualenv
+        with patch.object(windows_virtualenv, "sys", SimpleNamespace(platform="win32")):
+            return self.scope["_ensure_runtime_virtualenv"]()
 
-        def run(*arguments, timeout):
-            calls.append(arguments)
-            return SimpleNamespace(returncode=results.pop(0), stdout="")
-        scope = bootstrap_functions({"_ensure_runtime_virtualenv"}, {
-            "SCRIPT_DIR": self.root, "subprocess": subprocess, "_run_private_python": run,
-            "ensure_pip": pip, "warn": Mock()})
-        return scope["_ensure_runtime_virtualenv"](), calls, pip
+    def test_embedded_first_run_prepares_pinned_zipapp_without_bootstrapping_pip(self):
+        from src.modules import windows_virtualenv
+        (self.runtime / "python314._pth").touch()
+        self.assertTrue(self.ensure())
+        self.probe.assert_not_called()
+        self.download.assert_called_once_with(
+            windows_virtualenv.VIRTUALENV_URL, self.runtime / "virtualenv.pyz",
+            expected_sha256=windows_virtualenv.VIRTUALENV_SHA256,
+            expected_size=windows_virtualenv.VIRTUALENV_SIZE)
 
-    def test_only_a_runtime_without_venv_installs_virtualenv_into_itself(self):
-        ready, calls, pip = self.ensure([0])  # A full runtime: venv and ensurepip import.
-        self.assertTrue(ready)
-        self.assertEqual(calls, [("-c", "import venv, ensurepip")])
-        pip.assert_not_called()
-        ready, calls, pip = self.ensure([1, 1, 0])
-        self.assertTrue(ready)
-        pip.assert_called_once_with(self.root / "src" / "_python" / "python.exe")
-        self.assertEqual((calls[-1][:3], calls[-1][-1]), (("-m", "pip", "install"), "virtualenv"))
-        ready, calls, pip = self.ensure([1, 0])  # Installed on an earlier start.
-        self.assertTrue(ready)
-        self.assertEqual(len(calls), 2)
-        pip.assert_not_called()
+    def test_full_runtime_and_existing_virtualenv_do_not_download(self):
+        self.assertTrue(self.ensure())
+        self.probe.assert_not_called()
+        (self.runtime / "python314._pth").touch()
+        (self.runtime / "Lib" / "site-packages" / "virtualenv").mkdir(parents=True)
+        self.assertTrue(self.ensure())
+        self.probe.assert_called_once_with("-c", "import virtualenv.__main__", timeout=15)
+        self.download.assert_not_called()
+
+    def test_invalid_zipapp_is_never_run(self):
+        from src.modules import windows_virtualenv
+        archive = self.runtime / "virtualenv.pyz"
+        archive.write_bytes(b"malformed fixture archive")
+        base = self.runtime / "python.exe"
+        with patch.object(windows_virtualenv, "VIRTUALENV_SIZE", archive.stat().st_size):
+            self.assertFalse(windows_virtualenv.verified_zipapp(archive))
+            arguments = windows_virtualenv.virtualenv_arguments(base, self.root / "env")
+        self.assertEqual(arguments[:2], ["-m", "virtualenv"])
 
 
 if __name__ == "__main__":

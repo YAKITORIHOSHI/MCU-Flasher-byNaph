@@ -76,6 +76,22 @@ class AIChangesChecks(unittest.TestCase):
             self.assertTrue(self.manager.redo_ai_edit_decision()['success'])
             self.assertEqual(path.read_bytes(), before.encode('utf-8'))
 
+    def test_automatic_windows_acceptance_records_history_without_a_notification(self):
+        from main.qt.editor_panel import EditorBridgeAPI
+
+        path = self.queue("Sketch.ino")
+        review = self.manager.consume_ai_edit_snapshot(str(path))
+        backend = SimpleNamespace(ai_review_manager=self.manager, emit=Mock())
+        editor = EditorBridgeAPI(backend)
+        with patch.object(editor, "ai_quiet_auto_mode", return_value=True):
+            self.assertTrue(editor.accept_ai_edit(str(path), review["revision"], True)["success"])
+        backend.emit.assert_not_called()
+        self.assertEqual(self.manager.get_ai_edit_reviews(), [])
+        self.assertEqual([(item["path"], item["status"]) for item in self.manager.get_ai_changes()],
+                         [(str(path), "accepted")])
+        self.assertTrue(self.manager.undo_ai_edit_decision()["success"])
+        self.assertEqual(path.read_text(encoding="utf-8"), "old\n")
+
     def test_prompt_groups_per_file_decisions_persist_and_history_clear_preserves_review(self):
         first = {"id": "prompt-1", "prompt": "Update the sensor and header"}
         a = self.queue("Sensor.ino", prompt=first)
@@ -830,6 +846,48 @@ class AIChangesChecks(unittest.TestCase):
             panel.close()
             panel.deleteLater()
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+    def _detected_api(self, auto: bool):
+        """A minimal workspace backend wired to this manager, like the live one."""
+        from main import web_bridge
+        api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        api.sketch_dir_path = self.root
+        api.is_busy = False
+        api.ai_review_manager = self.manager
+        api.ai_watcher = self.watcher()
+        api.modified_files = {}
+        api._qt_signals = Mock()
+        api.emit = Mock()
+        patcher = patch("main.core.config.get_ai_auto_mode", return_value=auto)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return api
+
+    def _detected_edit(self, api, name="Sensor.ino", prompt=None):
+        """Queue one observed AI edit and deliver its detection to the backend."""
+        path = self.root / name
+        path.write_text("new\n", encoding="utf-8")
+        self.manager.queue_ai_edit_snapshot(path, "old\n", "new\n", prompt_context=prompt)
+        with patch("main.web_bridge.sys", SimpleNamespace(platform="win32")):
+            api._on_ai_edit_detected(str(path), "old\n", "new\n", True, True)
+        return path
+
+    def test_windows_auto_mode_routes_edits_to_the_editor_without_a_notice(self):
+        api = self._detected_api(auto=True)
+        path = self._detected_edit(api, prompt={"id": "prompt-auto", "prompt": "Add the sensor"})
+        api.emit.assert_not_called()
+        api._qt_signals.ai_review_requested.emit.assert_called_once_with(str(path))
+        self.assertTrue(self.manager.has_pending_ai_edit(str(path)))
+        self.assertEqual(self.manager.get_ai_changes()[-1]["groupId"], "prompt-auto")
+
+    def test_manual_mode_keeps_the_bar_and_the_notice(self):
+        api = self._detected_api(auto=False)
+        path = self._detected_edit(api)
+        self.assertTrue(self.manager.has_pending_ai_edit(str(path)))
+        api.emit.assert_called_once()
+        api._qt_signals.ai_review_requested.emit.assert_called_once_with(str(path))
+        self.assertEqual(self.manager.get_ai_changes()[-1]["status"], "pending")
 
 
 if __name__ == "__main__":

@@ -80,6 +80,10 @@ AGENTS = (
 DEFAULT_AGENT = "opencode"
 _BY_ID = {agent.id: agent for agent in AGENTS}
 _WINDOWS_SUFFIXES = (".cmd", ".exe", ".bat")
+_HERMES_PYTHON_VARIABLES = frozenset({
+    "PYTHONHOME", "PYTHONPATH", "PYTHONPYCACHEPREFIX", "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__",
+    "VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT", "UV_PROJECT_ENVIRONMENT", "UV_PYTHON", "UV_PYTHON_INSTALL_DIR", "UV_NO_SYNC",
+})
 
 
 def agent(agent_id) -> Agent:
@@ -343,7 +347,7 @@ def find_agent(agent_id: str) -> str | None:
     spec = agent(agent_id)
     if spec.id == "opencode":
         if sys.platform == "win32":
-            from src.modules.dedicated_AI import find_opencode_cli
+            from src.modules.opencode_npm import find_cli as find_opencode_cli
         else:
             from main.platforms.ubuntu_opencode import find_opencode_cli
         return find_opencode_cli()
@@ -437,6 +441,9 @@ def agent_environment(agent_id: str, base=None) -> dict[str, str | None]:
     base = os.environ if base is None else base
     spec = agent(agent_id)
     additions: dict[str, str | None] = {"OPENCODE_DISABLE_AUTOUPDATE": "1"} if spec.id == "opencode" else {}
+    if sys.platform == "win32" and spec.id == "hermes":
+        # The vendor's package manager and launcher use a separate Python environment.
+        additions.update(dict.fromkeys(key for key in base if key.upper() in _HERMES_PYTHON_VARIABLES))
     place = isolation(spec.id)
     if place is not None:
         additions.update(_isolated_variables(spec.id, place))
@@ -512,7 +519,7 @@ def install_plan(agent_id: str) -> InstallPlan | None:
                            "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash" +
                            (f" -s -- --hermes-home {shlex.quote(str(place.data))}" if place else ""),
                            url=f"https://hermes-agent.nousresearch.com/install.{suffix}", shell=shell,
-                           arguments=("-NonInteractive", "-SkipBrowser", "-SkipComputerUse") if windows else
+                           arguments=("-NonInteractive", "-Verbose", "-SkipBrowser", "-SkipComputerUse") if windows else
                            ("--non-interactive", "--skip-browser", "--skip-computer-use", *inside))
     return None
 

@@ -135,6 +135,7 @@ FIXTURE = r"""
     recovery_complete: () => true,
     get_ai_edit_reviews: () => state.reviews,
     ai_auto_mode: () => !!state.autoMode,
+    ai_quiet_auto_mode: () => !!state.autoMode && !!state.quietAutoMode,
     consume_ai_edit_snapshot: path => state.reviews.find(s => window.projectPathKey(s.path) === window.projectPathKey(path)) || {},
     get_ai_history_state: () => state.history,
     mark_modified: () => true,
@@ -608,6 +609,24 @@ class EditorReviewChecks(unittest.TestCase):
             self.assertEqual([call['args'][1] for call in calls], ['auto-accepted'])
         finally:
             self.js("window.__reviewFixture.autoMode = false; true")
+
+    def test_windows_auto_mode_keeps_the_review_bar_closed_and_history_available(self):
+        self.js("""Object.assign(window.__reviewFixture, {autoMode:true, quietAutoMode:true});
+          window.setAiBannerHidden(false); true""")
+        self.addCleanup(self.js, "Object.assign(window.__reviewFixture, {autoMode:false,quietAutoMode:false}); true")
+        self.review("quiet-auto")
+        self.assertEqual(self.snapshot()["banner"], "none")
+        until(lambda: "History" in self.snapshot()["title"] and not self.snapshot()["pending"])
+        snap = self.snapshot()
+        self.assertEqual(snap["banner"], "none")
+        self.assertEqual(snap["calls"][-1]["args"][1:], ["quiet-auto", True])
+        self.assertEqual(snap["toggle"]["expanded"], "false")
+        self.js("window.toggleAiBanner(); true")
+        self.assertEqual(self.snapshot()["banner"], "flex")
+        self.js("window.__reviewFixture.autoMode = false; true")
+        self.review("manual-after-auto")
+        self.assertEqual(self.snapshot()["banner"], "flex")
+        self.assertEqual(self.snapshot()["pending"], ["manual-after-auto"])
 
     def test_auto_mode_accepts_an_edit_that_arrives_during_another_decision(self):
         """Two AI edits in a row: the second shows while the first is still being accepted."""

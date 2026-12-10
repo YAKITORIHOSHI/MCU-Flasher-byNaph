@@ -77,6 +77,9 @@ class AIPanel(QWidget):
 
     def __init__(self, backend=None, parent: Optional[QWidget] = None):
         super().__init__(parent)
+        from main.core.config import get_ai_assistant_scale, get_monitor_font_size
+        from main.qt.signals import signals
+
         self._backend = backend
         self._tool_session = None
         self._retiring = []
@@ -91,6 +94,10 @@ class AIPanel(QWidget):
         self._codex_no_daemon = False
         self._session_project = None
         self._badge = ("info", "Ready", "TEXT_DIM")
+        self._font_size = get_monitor_font_size()
+        self._font_scale = get_ai_assistant_scale()
+        signals.font_size_changed.connect(self.set_font_size)
+        signals.ai_assistant_scale_changed.connect(self.set_assistant_scale)
 
         self._embed_poll_timer = QTimer(self)
         self._embed_poll_timer.setInterval(60)
@@ -334,6 +341,23 @@ class AIPanel(QWidget):
         return [str(get_private_python_exe()), str(_project_root / "src/modules/dedicated_AI.py"),
                 "--launch-ai", target_dir, "--agent", self._agent.id]
 
+    def set_font_size(self, size: int) -> None:
+        self._font_size = size
+        self._publish_font_size()
+
+    def set_assistant_scale(self, scale: int) -> None:
+        self._font_scale = scale
+        self._publish_font_size()
+
+    def _publish_font_size(self) -> None:
+        if self._tool_session is None:
+            return
+        size = max(6, min(96, round(self._font_size * self._font_scale / 100)))
+        try:
+            (self._tool_session.directory / "font-size").write_text(str(size), encoding="ascii")
+        except OSError:
+            pass  # The helper can still use the saved preference at startup.
+
     def _start_ai(self, project_dir=None, *, check_network=True, codex_no_daemon=False) -> None:
         if check_network and not self._check_internet():
             reply = QMessageBox.question(
@@ -386,6 +410,7 @@ class AIPanel(QWidget):
             if sys.platform == "win32":
                 from src.modules.windows_tool_session import WindowsToolSession
                 self._tool_session = WindowsToolSession()
+                self._publish_font_size()
                 self._proc = self._tool_session.start(cmd, cwd=str(_project_root))
             else:
                 self._proc = subprocess.Popen(cmd, cwd=str(_project_root))
@@ -637,15 +662,13 @@ class AIPanel(QWidget):
             flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE | 0x4000  # SWP_ASYNCWINDOWPOS
             if applied is None:
                 flags |= win32con.SWP_FRAMECHANGED  # Once after embedding, for the new window styles.
-            if not should_show:
-                flags |= win32con.SWP_HIDEWINDOW
+            if visible != should_show:
+                flags |= win32con.SWP_SHOWWINDOW if should_show else win32con.SWP_HIDEWINDOW
 
             # WinForms lays out its docked WebView2 control after the form is
             # resized. Chromium owns the sizes of its descendant windows.
             win32gui.SetWindowPos(hwnd, 0, 0, 0, w, h, flags)
             self._native_size = (w, h)
-            if should_show and not visible:
-                win32gui.ShowWindow(hwnd, win32con.SW_SHOWNA)
             return w, h
         except Exception:
             return None

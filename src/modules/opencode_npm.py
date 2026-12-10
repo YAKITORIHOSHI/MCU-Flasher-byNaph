@@ -75,19 +75,17 @@ def shim_usable(shim: Path | str, heal: Optional[Callable[[Path], bool]] = None)
 
 
 def running_executable() -> Optional[str]:
-    """Return the executable of a running OpenCode process, when psutil can see one."""
+    """Return a running OpenCode CLI, excluding subprocesses such as opencode-pty."""
     try:
         import psutil
-        for proc in psutil.process_iter(["name", "exe", "cmdline"]):
+        for proc in psutil.process_iter(["name", "exe"]):
             try:
                 name = (proc.info.get("name") or "").lower()
                 exe = proc.info.get("exe") or ""
-                if name in ("opencode.exe", "opencode") and exe and Path(exe).is_file():
-                    return str(Path(exe).resolve())
-                for arg in proc.info.get("cmdline") or []:
-                    if "opencode" in str(arg).lower() and str(arg).lower().endswith((".exe", ".cmd")) \
-                            and Path(arg).is_file():
-                        return str(Path(arg).resolve())
+                if name in ("opencode.exe", "opencode") and exe:
+                    path = Path(exe).resolve()
+                    if path.name.lower() in ("opencode.exe", "opencode") and path.is_file():
+                        return str(path)
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
     except Exception:
@@ -106,16 +104,23 @@ def _launchable(path: Path, heal: Optional[Callable[[Path], bool]]) -> bool:
 
 def find_cli(*, heal: Optional[Callable[[Path], bool]] = None,
              running: Optional[Callable[[], Optional[str]]] = None) -> Optional[str]:
-    """Return the OpenCode to start: a running one, then PATH, then its usual Windows folders.
+    """Find the OpenCode command the user's shell would start, then known installations.
 
     Only Bootstrap passes ``heal``, which reruns a skipped postinstall; without it nothing changes.
     """
-    found = (running or running_executable)()
-    if found and (not found.lower().endswith(".exe") or is_valid_pe_binary(found)):
-        return found
+    # Match CMD's normal executable resolution before looking at process inventory.
+    if sys.platform == "win32":
+        found = shutil.which("opencode")
+        if found and _launchable(Path(found), heal):
+            return found
     for name in ("opencode.cmd", "opencode.exe", "opencode"):
         found = shutil.which(name)
         if found and _launchable(Path(found), heal):
+            return found
+    found = (running or running_executable)()
+    if found:
+        path = Path(found)
+        if path.name.lower() in ("opencode.exe", *SHIM_NAMES) and _launchable(path, heal):
             return found
     if sys.platform != "win32":
         return None
