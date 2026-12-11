@@ -7440,12 +7440,12 @@ def _component_installer(component: str) -> str:
     """The installer a permission question would be about."""
     from src.modules.windows_components import installer_fingerprint
     if component == "cp210x":
-        return installer_fingerprint(_cp210x_installer())
-    if component == "cp210x_inf":
-        return installer_fingerprint(_cp210x_universal_driver() / "silabser.inf")
+        package = _cp210x_universal_driver()
+        return "|".join(installer_fingerprint(package / name)
+                        for name in ("silabser.inf", "silabser.cat", "UpdateParameters.reg"))
     if component == "ch34x":
         installer = _ch34x_installer()
-        return installer_fingerprint(installer) if installer is not None else ""
+        return "interactive:" + installer_fingerprint(installer) if installer is not None else ""
     return ""       # One question for Arduino CLI and Node.js, whatever their version.
 
 
@@ -7639,8 +7639,18 @@ def _shell_execute_elevated_wait(exe: str, args: list[str], timeout: float = 300
     sei.nShow = SW_HIDE
     sei.hInstApp = None
 
-    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
-        err = ctypes.windll.kernel32.GetLastError()
+    shell = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    shell.ShellExecuteExW.argtypes = (ctypes.POINTER(SHELLEXECUTEINFO),)
+    shell.ShellExecuteExW.restype = wintypes.BOOL
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    if not shell.ShellExecuteExW(ctypes.byref(sei)):
+        err = ctypes.get_last_error()
         ERROR_CANCELLED = 1223
         if err == ERROR_CANCELLED:
             if ledger is not None:
@@ -7652,18 +7662,24 @@ def _shell_execute_elevated_wait(exe: str, args: list[str], timeout: float = 300
             ledger.record(component, "failed", installer)
         raise OSError(f"ShellExecuteEx failed to launch {exe} (Win32 error {err}).")
 
-    WAIT_TIMEOUT = 0x00000102
-    result = ctypes.windll.kernel32.WaitForSingleObject(sei.hProcess, int(timeout * 1000))
-    if result == WAIT_TIMEOUT:
-        ctypes.windll.kernel32.TerminateProcess(sei.hProcess, 1)
-        ctypes.windll.kernel32.CloseHandle(sei.hProcess)
+    try:
+        if not sei.hProcess:
+            raise OSError(f"Windows did not return an installer process for {exe}.")
+        result = kernel.WaitForSingleObject(sei.hProcess, int(timeout * 1000))
+        if result == 0x102:  # WAIT_TIMEOUT
+            if kernel.TerminateProcess(sei.hProcess, 1):
+                kernel.WaitForSingleObject(sei.hProcess, 5000)
+            raise TimeoutError(f"{exe} did not finish within {int(timeout)} seconds.")
+        exit_code = wintypes.DWORD()
+        if result != 0 or not kernel.GetExitCodeProcess(sei.hProcess, ctypes.byref(exit_code)):
+            raise OSError(f"Could not wait for {exe} (Win32 error {ctypes.get_last_error()}).")
+    except OSError:
         if ledger is not None:
             ledger.record(component, "failed", installer)
-        return 1
-
-    exit_code = wintypes.DWORD()
-    ctypes.windll.kernel32.GetExitCodeProcess(sei.hProcess, ctypes.byref(exit_code))
-    ctypes.windll.kernel32.CloseHandle(sei.hProcess)
+        raise
+    finally:
+        if sei.hProcess:
+            kernel.CloseHandle(sei.hProcess)
     if ledger is not None:
         # An installer that answered is not run again by itself: the component
         # check decides whether it worked, and repair is the way to repeat it.
@@ -7837,474 +7853,112 @@ def ensure_arduino_cli() -> bool:
         return False
 
 
-# ── 5. CP210x Driver ─────────────────────────────────────────
-_CP210X_SENTINEL = SCRIPT_DIR / "logs" / ".cp210x_installed"
-
-
-def _get_machine_id() -> str:
-    """Return a stable identifier for the current machine so sentinel files
-    written on one device are not mistakenly accepted on another when the
-    project folder is copied/deployed across machines."""
-    import platform
-    return platform.node()
-
-
-def _cp210x_sentinel_valid() -> bool:
-    """Return True only if the sentinel file exists AND was written on this
-    same machine (checked via hostname stored inside the file)."""
-    try:
-        if not _CP210X_SENTINEL.exists():
-            return False
-        content = _CP210X_SENTINEL.read_text(encoding="utf-8", errors="replace")
-        # The sentinel's first line is "machine:<hostname>"
-        for line in content.splitlines():
-            if line.startswith("machine:"):
-                return line.split(":", 1)[1].strip() == _get_machine_id()
-        # Legacy sentinel without a machine line — treat as invalid so the
-        # check runs properly on this device.
-        return False
-    except Exception:
-        return False
-
-
-def _cp210x_driver_in_store() -> bool:
-    """Check if a CP210x driver package is staged in the Windows Driver Store.
-    DPInst-based installers stage the .inf into the store; the actual .sys
-    is only extracted into System32\\drivers when a matching device is
-    plugged in and the OS loads the driver. So this check covers the
-    'installed but no device connected yet' case."""
-    try:
-        import winreg
-        # Walk HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\PnpLockdownFiles
-        # and the OEM*.inf files in %SystemRoot%\INF for 'silabser'
-        windir = os.environ.get("SystemRoot", "C:\\Windows")
-        inf_dir = Path(windir) / "INF"
-        if inf_dir.is_dir():
-            for inf in inf_dir.glob("oem*.inf"):
-                try:
-                    text = inf.read_text(encoding="utf-8", errors="replace")
-                    if "silabser" in text.lower():
-                        return True
-                except Exception:
-                    continue
-    except Exception:
-        pass
-    return False
-
-
+# ── Windows USB serial drivers ────────────────────────────
 def check_cp210x_driver() -> bool:
-    """Check if the Silicon Labs CP210x VCP driver is installed, staged, or
-    was previously installed successfully by this bootstrap."""
-    if sys.platform != "win32":
-        return True
-
-    # Fast path: a previous bootstrap run on *this machine* confirmed the install
-    if _cp210x_sentinel_valid():
-        return True
-
-    try:
-        import winreg
-        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\silabser")
-
-        # Check if the service is marked for deletion
-        try:
-            delete_flag, _ = winreg.QueryValueEx(key, "DeleteFlag")
-            if delete_flag == 1:
-                winreg.CloseKey(key)
-                return False
-        except FileNotFoundError:
-            pass
-
-        try:
-            driver_delete, _ = winreg.QueryValueEx(key, "DriverDelete")
-            if driver_delete == 1:
-                winreg.CloseKey(key)
-                return False
-        except FileNotFoundError:
-            pass
-
-        # Check if the driver binary file actually exists on disk
-        sys_file_exists = False
-        try:
-            image_path, _ = winreg.QueryValueEx(key, "ImagePath")
-            winreg.CloseKey(key)
-
-            if image_path:
-                resolved_path = image_path
-                if resolved_path.lower().startswith(r"\systemroot"):
-                    windir = os.environ.get("SystemRoot", "C:\\Windows")
-                    resolved_path = resolved_path.replace(r"\SystemRoot", windir).replace(r"\systemroot", windir)
-                elif resolved_path.lower().startswith("system32"):
-                    windir = os.environ.get("SystemRoot", "C:\\Windows")
-                    resolved_path = os.path.join(windir, resolved_path)
-
-                resolved_path = os.path.expandvars(resolved_path)
-                sys_file_exists = os.path.exists(resolved_path)
-        except Exception:
-            windir = os.environ.get("SystemRoot", "C:\\Windows")
-            default_sys_file = os.path.join(windir, "System32", "drivers", "silabser.sys")
-            sys_file_exists = os.path.exists(default_sys_file)
-
-        if sys_file_exists:
-            return True
-
-        # Registry key exists but .sys is missing — this is normal when the
-        # driver package was staged by DPInst but no CP210x device has been
-        # connected yet (Windows only copies the .sys on first device plug).
-        # Check the Driver Store for a staged .inf package.
-        if _cp210x_driver_in_store():
-            return True
-
-        return False
-    except FileNotFoundError:
-        # Windows creates the service key with the first connected device, so a
-        # staged or Windows Update driver can be present without one.
-        return _cp210x_driver_in_store()
-
-
-def _cp210x_installer() -> Path:
-    import platform
-    is_64bit = platform.machine().endswith("64") or sys.maxsize > 2**32
-    return _find_installer_dir("CP210x") / ("CP210xVCPInstaller_x64.exe" if is_64bit else "CP210xVCPInstaller_x86.exe")
+    from src.modules.windows_components import serial_driver_staged
+    return sys.platform != "win32" or serial_driver_staged("silabser.inf", "slabvcp.inf")
 
 
 def _cp210x_universal_driver() -> Path:
     return _find_installer_dir("CP210x_Universal_Windows_Driver")
 
 
-def _install_cp210x_inf() -> int:
-    """Install Silicon Labs' universal driver package directly, then UpdateParam.bat's parameters.
+def _cp210x_package_available(package: Path) -> bool:
+    return all((package / name).is_file() for name in ("silabser.inf", "silabser.cat", "UpdateParameters.reg"))
 
-    One elevated PowerShell runs pnputil and imports UpdateParameters.reg (what UpdateParam.bat
-    hands to regedit), so a single Windows prompt covers both and regedit shows no dialogs.
-    """
-    import base64
 
-    package = _cp210x_universal_driver()
-    inf, parameters = package / "silabser.inf", package / "UpdateParameters.reg"
-    if not inf.is_file() or not parameters.is_file():
-        raise FileNotFoundError(f"The CP210x universal driver package is incomplete: {package}")
-
-    def quoted(path: Path) -> str:
-        return "'" + str(path).replace("'", "''") + "'"
-
-    script = (f'& "$env:SystemRoot\\System32\\pnputil.exe" /add-driver {quoted(inf)} /install\n'
-              "$driver = $LASTEXITCODE\n"
-              f'& "$env:SystemRoot\\System32\\reg.exe" import {quoted(parameters)}\n'
-              "if ($LASTEXITCODE -ne 0) { exit 2 }\n"
-              # 259: the package was added but no connected device needed it; 3010: reboot pending.
-              "if ($driver -in 0, 259, 3010) { exit 0 } else { exit 1 }\n")
-    powershell = Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    return _shell_execute_elevated_wait(
-        str(powershell), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
-                          "-EncodedCommand", base64.b64encode(script.encode("utf-16-le")).decode("ascii")],
-        component="cp210x_inf")
+def _installer_diagnostics(tool: str, output: str) -> None:
+    if not output or not output.strip():
+        return
+    message = f"{tool}:\n{output.rstrip()}"
+    if _gui:
+        _gui._append(message, "detail")
+    else:
+        _record_bootstrap_log("DETAIL", message)
 
 
 def ensure_cp210x() -> bool:
-    """Make sure Silicon Labs CP210x VCP driver is installed."""
+    """Stage the bundled universal driver and apply its vendor-supplied parameters."""
+    from src.modules.windows_components import serial_driver_staged
+
     if check_cp210x_driver():
-        ok("CP210x driver is already installed")
+        ok("CP210x driver is already installed or staged.")
         return True
 
-    section("Installing CP210x Driver")
-    installer = _cp210x_installer()
-
-    try:
-        exit_code = None
-        if sys.platform == "win32":
-            installed = False
-            if _is_valid_exe(installer):
-                status("Launching CP210x driver installer...")
-                try:
-                    # Run DPInst elevated and silently. Suppress dialogs using /q /se
-                    exit_code = _shell_execute_elevated_wait(str(installer), ["/q", "/se"], component="cp210x")
-                    # DPInst's bitfield return code sets bit 31 on failure; other bits count installed
-                    # (1, 2) or copied (256) packages, and 3010 asks for a reboot.
-                    installed = (exit_code in (0, 3010) or (exit_code & 0x80000000) == 0) and _cp210x_driver_in_store()
-                    if not installed:
-                        warn(f"CP210x installer exited with code {exit_code} without staging the driver.")
-                except PermissionError as exc:
-                    if "(failed)" not in str(exc):
-                        raise  # The prompt was declined or left open: ask nothing more.
-                    warn(f"CP210x installer failed on an earlier start: {exc}")
-                except OSError as exc:  # Some Windows versions refuse to start DPInst at all.
-                    warn(f"CP210x installer could not run: {exc}")
-            else:
-                warn(f"CP210x driver installer is missing or invalid: {installer}")
-            if not installed:
-                status("Installing the CP210x universal driver package (silabser.inf) directly...")
-                exit_code = _install_cp210x_inf()
-                if exit_code or not _cp210x_driver_in_store():
-                    fail("The CP210x universal driver could not be installed "
-                         + ("(its UpdateParameters.reg import failed)." if exit_code == 2
-                            else f"(pnputil exit code {exit_code})."))
-                    return False
-        else:
-            proc = subprocess.run([str(installer)], check=True)
-            exit_code = proc.returncode
-
-        # Write sentinel so future bootstrap runs skip the installer.
-        # DPInst stages the driver package into the Driver Store; the actual
-        # .sys is only copied into System32\drivers when a CP210x device is
-        # first plugged in, so check_cp210x_driver() may still return False
-        # even after a fully successful install.
-        try:
-            _CP210X_SENTINEL.parent.mkdir(parents=True, exist_ok=True)
-            _CP210X_SENTINEL.write_text(
-                f"machine:{_get_machine_id()}\n"
-                f"CP210x driver installer completed successfully (exit code {exit_code}).\n",
-                encoding="utf-8",
-            )
-        except Exception:
-            pass
-
-        if check_cp210x_driver():
-            ok("CP210x driver installed successfully")
-            return True
-        else:
-            # Sentinel was written — next run will skip. Inform the user.
-            ok("CP210x driver package staged successfully")
-            status("The driver will activate automatically when a CP210x device is connected.")
-            return True
-    except Exception as e:
-        fail(f"Failed to run CP210x driver installer: {e}")
+    package = _cp210x_universal_driver()
+    if not _cp210x_package_available(package):
+        warn(f"The bundled CP210x universal driver package is incomplete: {package}")
         return False
 
-
-# ── 6. CH34x (WCH) Driver ─────────────────────────────────────
-_CH34X_SENTINEL = SCRIPT_DIR / "logs" / ".ch34x_installed"
-
-
-def _ch34x_sentinel_valid() -> bool:
-    """Return True only if the sentinel file exists AND was written on this
-    same machine (checked via hostname stored inside the file)."""
-    try:
-        if not _CH34X_SENTINEL.exists():
-            return False
-        content = _CH34X_SENTINEL.read_text(encoding="utf-8", errors="replace")
-        for line in content.splitlines():
-            if line.startswith("machine:"):
-                return line.split(":", 1)[1].strip() == _get_machine_id()
+    section("Installing the CP210x USB serial driver")
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                   text=True, errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
+    driver = subprocess.run(
+        [str(system / "pnputil.exe"), "/add-driver", str(package / "silabser.inf"), "/install"],
+        timeout=120, **options,
+    )
+    _installer_diagnostics("CP210x PnPUtil", driver.stdout)
+    if driver.returncode not in (0, 259, 3010):
+        warn(f"PnPUtil could not install the CP210x driver (exit {driver.returncode}).")
         return False
-    except Exception:
+    if not serial_driver_staged("silabser.inf"):
+        warn("Windows did not publish the CP210x universal driver.")
         return False
 
+    parameters = subprocess.run(
+        [str(system / "reg.exe"), "import", str(package / "UpdateParameters.reg")],
+        timeout=30, **options,
+    )
+    _installer_diagnostics("CP210x parameter import", parameters.stdout)
+    if parameters.returncode:
+        warn(f"The CP210x driver was staged, but its parameter import failed (exit {parameters.returncode}).")
+        return False
 
-def _ch34x_driver_in_store() -> bool:
-    """Check if a CH34x driver package is staged in the Windows Driver Store.
-    The WCH installer stages the .inf into the store; the actual .sys
-    is only extracted into System32\\drivers when a matching device is
-    plugged in and the OS loads the driver."""
-    try:
-        windir = os.environ.get("SystemRoot", "C:\\Windows")
-        inf_dir = Path(windir) / "INF"
-        if inf_dir.is_dir():
-            for inf in inf_dir.glob("oem*.inf"):
-                try:
-                    text = inf.read_text(encoding="utf-8", errors="replace").lower()
-                    if "ch341ser" in text or "wch" in text:
-                        return True
-                except Exception:
-                    continue
-    except Exception:
-        pass
-    return False
+    ok("CP210x driver is installed or staged, and its parameters were applied.")
+    if driver.returncode == 3010:
+        status("Restart Windows to finish installing the CP210x driver.")
+    return True
 
 
 def check_ch34x_driver() -> bool:
-    """Check if the WCH CH34x USB-serial driver is installed, staged, or
-    was previously installed successfully by this bootstrap."""
-    if sys.platform != "win32":
-        return True
-
-    # Fast path: a previous bootstrap run on *this machine* confirmed the install
-    if _ch34x_sentinel_valid():
-        return True
-
-    try:
-        import winreg
-        # The WCH driver registers as CH341SER in the services registry
-        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\CH341SER")
-
-        # Check if the service is marked for deletion
-        try:
-            delete_flag, _ = winreg.QueryValueEx(key, "DeleteFlag")
-            if delete_flag == 1:
-                winreg.CloseKey(key)
-                return False
-        except FileNotFoundError:
-            pass
-
-        try:
-            driver_delete, _ = winreg.QueryValueEx(key, "DriverDelete")
-            if driver_delete == 1:
-                winreg.CloseKey(key)
-                return False
-        except FileNotFoundError:
-            pass
-
-        # Check if the driver binary file actually exists on disk
-        sys_file_exists = False
-        try:
-            image_path, _ = winreg.QueryValueEx(key, "ImagePath")
-            winreg.CloseKey(key)
-
-            if image_path:
-                resolved_path = image_path
-                if resolved_path.lower().startswith(r"\systemroot"):
-                    windir = os.environ.get("SystemRoot", "C:\\Windows")
-                    resolved_path = resolved_path.replace(r"\SystemRoot", windir).replace(r"\systemroot", windir)
-                elif resolved_path.lower().startswith("system32"):
-                    windir = os.environ.get("SystemRoot", "C:\\Windows")
-                    resolved_path = os.path.join(windir, resolved_path)
-
-                resolved_path = os.path.expandvars(resolved_path)
-                sys_file_exists = os.path.exists(resolved_path)
-        except Exception:
-            windir = os.environ.get("SystemRoot", "C:\\Windows")
-            default_sys_file = os.path.join(windir, "System32", "drivers", "ch341ser.sys")
-            sys_file_exists = os.path.exists(default_sys_file)
-
-        if sys_file_exists:
-            return True
-
-        # Registry key exists but .sys is missing — check Driver Store
-        if _ch34x_driver_in_store():
-            return True
-
-        return False
-    except FileNotFoundError:
-        pass
-
-    # Some WCH driver versions register under a different service name
-    try:
-        import winreg
-        for alt_svc in ("CH341S64", "CH343SER", "CH341SER_A64", "CH343SER_A64", "WCHseries"):
-            try:
-                key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{alt_svc}")
-                winreg.CloseKey(key)
-                return True
-            except FileNotFoundError:
-                continue
-    except Exception:
-        pass
-
-    # Final fallback: check driver store even without a service key
-    if _ch34x_driver_in_store():
-        return True
-
-    return False
+    from src.modules.windows_components import serial_driver_staged
+    return sys.platform != "win32" or serial_driver_staged("ch341ser.inf")
 
 
 def _ch34x_installer() -> Path | None:
-    """The bundled CH34x installer, whatever its spelling, or None."""
-    driver_dir = _find_installer_dir("CH34x")
-    if not driver_dir.is_dir():
-        return None
-    for path in (driver_dir / "CH341SER.EXE", driver_dir / "ch341ser.exe", *sorted(driver_dir.glob("*.exe"))):
-        if _is_valid_exe(path):
-            return path
-    return None
-
-
-def _ch34x_installer_available() -> bool:
-    """Return True if a valid CH34x installer EXE is bundled with this deployment."""
-    return _ch34x_installer() is not None
+    """Return the bundled WCH installer when its executable is available."""
+    installer = _find_installer_dir("CH34x") / "CH341SER.exe"
+    return installer if _is_valid_exe(installer) else None
 
 
 def ensure_ch34x() -> bool:
-    """Make sure WCH CH34x USB-serial driver is installed.
+    """Wait for the WCH installer to publish a usable driver package."""
+    from src.modules.windows_components import run_ch34x_installer
 
-    Gracefully skips when the ``installers/CH34x/`` directory is absent from
-    this deployment (e.g. redistributed copy without the bundled installer).
-    """
     if check_ch34x_driver():
-        ok("CH34x driver is already installed")
+        ok("CH34x driver is already installed or staged.")
         return True
-
-    # If the installer directory itself doesn't exist, we can't do anything —
-    # skip silently so bootstrap doesn't error on redistributed copies.
-    driver_dir = _find_installer_dir("CH34x")
-    if not driver_dir.is_dir():
-        status(
-            "CH34x installer directory not found in this deployment — skipping."
-            " (Place CH341SER.EXE in installers/CH34x/ to enable auto-install.)"
-        )
-        return True  # non-fatal: driver may already be installed system-wide
-
-    section("Installing CH34x (WCH) Driver")
-
-    # The official WCH installer is a single EXE that covers all CH34x chips
     installer = _ch34x_installer()
-
     if installer is None:
-        warn(f"CH34x driver installer is missing or invalid in: {driver_dir}")
-        status("Download CH341SER.EXE from http://www.wch-ic.com/downloads/CH341SER_EXE.html")
-        status(f"and place it in: {driver_dir}")
+        warn("The bundled CH34x installer is unavailable.")
         return False
 
-    status("Launching CH34x driver installer (silent)...")
-    try:
-        exit_code = None
-        if sys.platform == "win32":
-            # WCH installer supports /s for silent mode
-            exit_code = _shell_execute_elevated_wait(str(installer), ["/s"], component="ch34x")
-            # WCH installer typically returns 0 on success
-            if exit_code not in (0, 3010, None):
-                fail(f"CH34x installer exited with code {exit_code}.")
-                return False
-        else:
-            proc = subprocess.run([str(installer)], check=True)
-            exit_code = proc.returncode
-
-        # Write sentinel so future bootstrap runs skip the installer.
-        try:
-            _CH34X_SENTINEL.parent.mkdir(parents=True, exist_ok=True)
-            _CH34X_SENTINEL.write_text(
-                f"machine:{_get_machine_id()}\n"
-                f"CH34x driver installer completed successfully (exit code {exit_code}).\n",
-                encoding="utf-8",
-            )
-        except Exception:
-            pass
-
-        if check_ch34x_driver():
-            ok("CH34x driver installed successfully")
-            return True
-        else:
-            ok("CH34x driver package staged successfully")
-            status("The driver will activate automatically when a CH34x device is connected.")
-            return True
-    except Exception as e:
-        fail(f"Failed to run CH34x driver installer: {e}")
+    section("Waiting for the CH34x USB serial driver")
+    status("Click Install in the WCH driver window. Setup resumes when Windows verifies the driver.")
+    if _gui:
+        _gui.set_status("Waiting for the CH34x driver. Click Install in the WCH window.")
+        _gui.set_progress_percent(None)
+    if not run_ch34x_installer(installer, check_ch34x_driver):
+        warn("The WCH installer closed before Windows published the CH34x driver.")
         return False
 
-
-def _ch34x_driver_status_message(
-    driver_available: bool,
-    bootstrap_is_elevated: bool,
-    direct_result: bool,
-    privileged_setup_ok: bool,
-) -> tuple[bool, str]:
-    """Describe the CH34x result so the bootstrap step always has output."""
-    if driver_available:
-        return True, "CH34x USB serial driver is installed or staged in the Windows Driver Store."
-    if bootstrap_is_elevated:
-        detail = (
-            "The bundled CH34x installer was run but Windows did not stage the driver."
-            if not direct_result
-            else "The bundled CH34x package was staged; Windows will activate it when a matching device is connected."
-        )
-    elif not privileged_setup_ok:
-        detail = "Administrator setup did not complete, so the bundled CH34x installer could not be run."
-    else:
-        detail = "The bundled CH34x installer completed but Windows has not reported the driver yet."
-    return False, f"CH34x driver is not yet available. {detail}"
+    ok("Windows verified the CH34x driver.")
+    return True
 
 
 def _ensure_bundled_windows_installers(
-    *, machine_only_arduino: bool = False
+    *, drivers: Sequence[str], machine_only_arduino: bool = False
 ) -> dict[str, bool]:
     """Install every Windows prerequisite intentionally bundled with the app.
 
@@ -8317,21 +7971,25 @@ def _ensure_bundled_windows_installers(
 
     results: dict[str, bool] = {}
     installers = (
+        ("ch34x", "CH34x USB serial driver", ensure_ch34x),
+        ("cp210x", "CP210x USB serial driver", ensure_cp210x),
         ("webview2", "Microsoft Edge WebView2 Runtime", ensure_webview2_runtime),
         (
             "arduino_cli",
             "Arduino-CLI",
             _install_arduino_cli_machine_only if machine_only_arduino else ensure_arduino_cli,
         ),
-        ("cp210x", "CP210x USB serial driver", ensure_cp210x),
-        ("ch34x", "CH34x USB serial driver", ensure_ch34x),
     )
     for key, label, install in installers:
+        if key in ("ch34x", "cp210x") and key not in drivers:
+            continue
         try:
             results[key] = bool(install())
         except Exception as exc:
             results[key] = False
             warn(f"Bundled {label} installer could not run: {exc}")
+        if key == "ch34x" and not results[key]:
+            break
     return results
 
 
@@ -8605,191 +8263,76 @@ def _find_usable_npm_cmd() -> Optional[str]:
     return None
 
 
-def _find_winget_cmd() -> Optional[str]:
-    winget_bin = shutil.which("winget") or shutil.which("winget.exe")
-    if winget_bin:
-        return winget_bin
-    if sys.platform == "win32":
-        local_app = os.environ.get("LOCALAPPDATA", "")
-        if local_app:
-            w_candidate = Path(local_app) / "Microsoft" / "WindowsApps" / "winget.exe"
-            if w_candidate.exists():
-                return str(w_candidate)
-    return None
-
-
 def _install_nodejs_lts_with_winget() -> bool:
-    winget_bin = _find_winget_cmd()
-    if not winget_bin:
-        warn("winget is unavailable; falling back to direct installer.")
-        return False
+    from src.modules import windows_components
 
-    try:
-        cmd = [
-            winget_bin, "install", "-e", "--id", "OpenJS.NodeJS.LTS",
-            "--accept-source-agreements", "--accept-package-agreements",
-            "--silent", "--disable-interactivity", "--no-upgrade",
-        ]
-        status("Running: winget install -e --id OpenJS.NodeJS.LTS...")
-        # Use Popen with explicit timeout kill guard instead of subprocess.run
-        # to prevent winget from hanging indefinitely on MSIX registration.
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=_hidden_subprocess_flags(),
-        )
-        try:
-            stdout, stderr = proc.communicate(timeout=90)
-        except subprocess.TimeoutExpired:
-            warn("winget Node.js install timed out after 90s; terminating...")
-            try:
-                proc.kill()
-                proc.wait(timeout=5)
-            except Exception:
-                pass
-            _refresh_node_npm_path()
-            return _find_usable_npm_cmd() is not None
-
-        _refresh_node_npm_path()
-        # Check if npm is usable *before* inspecting the return code.
-        # winget returns 0x8A150061 (PACKAGE_ALREADY_INSTALLED) when
-        # Node.js is already present — that's a non-zero code but means
-        # Node *is* installed.  Checking npm first avoids a false
-        # negative that would waste time falling through to the MSI.
-        if _find_usable_npm_cmd():
-            if proc.returncode == 0:
-                ok("Node.js LTS installed successfully via winget.")
-            else:
-                ok("Node.js LTS is already present (winget confirmed).")
-            return True
-        output = "\n".join(part.strip() for part in (stdout or "", stderr or "") if part and part.strip())
-        if output:
-            warn(f"winget Node.js install exited with code {proc.returncode}: {output[:400]}")
-        else:
-            warn(f"winget Node.js install exited with code {proc.returncode}.")
-    except Exception as e:
-        warn(f"winget execution failed or timed out: {e}")
-    return _find_usable_npm_cmd() is not None
-
-
-def _resolve_node_lts_msi_url() -> str:
-    """Pick the correct Node.js LTS MSI URL for this machine's architecture.
-
-    Queries the official Node.js release index to find the current LTS
-    version.  Falls back to a hardcoded version if the query fails.
-    Selects x64 or arm64 based on ``platform.machine()``.
-    """
-    import platform as _platform
-    import urllib.request
-
-    # ── Architecture mapping (x64-only project, arm64 for native perf) ──
-    machine = _platform.machine().lower()
-    if machine in ("aarch64", "arm64"):
-        arch = "arm64"
-    else:
-        arch = "x64"
-
-    # ── Dynamic version discovery ───────────────────────────────────
-    fallback_version = "v22.16.0"
-    version = fallback_version
-    try:
-        req = urllib.request.Request(
-            "https://nodejs.org/dist/index.json",
-            headers={"User-Agent": "MCU-Flash-GUI-Bootstrap/1.0"},
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            entries = json.loads(resp.read().decode("utf-8"))
-        for entry in entries:
-            if entry.get("lts"):
-                version = entry["version"]   # e.g. "v22.16.0"
-                break
-    except Exception:
-        pass  # network down / timeout — use fallback
-
-    return f"https://nodejs.org/dist/{version}/node-{version}-{arch}.msi"
+    section("Installing Node.js LTS with winget")
+    if _gui:
+        _gui.set_progress_percent(None)
+    installed, detail = windows_components.winget_install(
+        "node", timeout=90, on_output=lambda output: _installer_diagnostics("Node.js winget output", output),
+    )
+    if _gui:
+        _gui.set_status("Checking Node.js and npm…")
+    if _find_usable_npm_cmd():
+        ok("Node.js and npm are ready.")
+        return True
+    reason = "npm is unavailable after installation" if installed else detail
+    warn(f"Could not prepare Node.js with winget ({reason}).")
+    return False
 
 
 def _install_nodejs_lts_direct() -> bool:
-    """Fallback installer: download official Node.js LTS MSI and install silently."""
+    """Install the official Node.js LTS MSI if the per-user archive cannot be used."""
     if sys.platform != "win32":
         return False
 
-    import tempfile
-    import urllib.request
-
-    msi_url = _resolve_node_lts_msi_url()
-    status(f"Downloading Node.js LTS installer ({msi_url.rsplit('/', 1)[-1]})...")
-    temp_dir = Path(tempfile.gettempdir()) / "mcu_flash_node_install"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    msi_path = temp_dir / "node_lts.msi"
+    import platform
+    from src.modules.windows_components import NODE_DIST, _fetch_text, node_lts_release, published_sha256
 
     try:
-        req = urllib.request.Request(
-            msi_url,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-        )
-        response = urllib.request.urlopen(req, timeout=60)
+        section("Downloading the Node.js LTS installer")
         try:
-            total = int(response.headers.get("Content-Length", 0) or 0)
-            if total:
-                status(f"Downloading Node.js LTS ({total / 1048576:.1f} MB)...")
-            downloaded = 0
-            chunk_size = 256 * 1024  # 256 KB
-            with open(msi_path, "wb") as out_file:
-                while True:
-                    chunk = response.read(chunk_size)
-                    if not chunk:
-                        break
-                    out_file.write(chunk)
-                    downloaded += len(chunk)
-                    if total and _gui:
-                        pct = min(int(downloaded * 100 / total), 100)
-                        _gui.root.after(0, lambda p=pct: _gui.set_status(
-                            f"Downloading Node.js LTS... {p}%"
-                        ) if hasattr(_gui, 'set_status') else None)
-        finally:
-            response.close()
-
-        if not msi_path.exists() or msi_path.stat().st_size < 1000000:
-            warn("Downloaded Node.js installer appears incomplete.")
+            version = node_lts_release()
+        except (OSError, ValueError):
+            version = "v22.16.0"
+        arch = "arm64" if platform.machine().lower() in ("aarch64", "arm64") else "x64"
+        filename = f"node-{version}-{arch}.msi"
+        base = f"{NODE_DIST}/{version}"
+        digest = published_sha256(_fetch_text(f"{base}/SHASUMS256.txt"), filename)
+        if not digest:
+            warn(f"Node.js publishes no checksum for {filename}.")
             return False
 
-        # Use ShellExecuteEx/runas for msiexec so Windows shows the UAC
-        # consent dialog.  A plain subprocess.run() with CREATE_NO_WINDOW
-        # cannot trigger UAC — the install silently fails with Access
-        # Denied (exit 5) or hangs indefinitely on standard-user PCs.
-        status("Installing Node.js LTS via msiexec (may request Administrator)...")
-        msi_args = ["/i", str(msi_path), "/qn", "/norestart"]
-        try:
-            exit_code = _shell_execute_elevated_wait("msiexec", msi_args, timeout=180, component="node")
-        except PermissionError:
-            warn("Administrator permission was declined for Node.js MSI install.")
-            return _find_usable_npm_cmd() is not None
-        except Exception as msi_exc:
-            warn(f"Could not launch Node.js MSI installer: {msi_exc}")
-            return _find_usable_npm_cmd() is not None
+        with tempfile.TemporaryDirectory(prefix="mcu-flasher-node-") as folder:
+            msi = Path(folder) / filename
+            _download_file(f"{base}/{filename}", msi, expected_sha256=digest)
+            if not _is_valid_msi(msi):
+                warn("The Node.js download is not a valid Windows Installer package.")
+                return False
 
-        _refresh_node_npm_path()
-        if exit_code == 0 and _find_usable_npm_cmd():
-            ok("Node.js LTS installed successfully via MSI.")
-            return True
-        else:
-            warn(f"msiexec exited with code {exit_code}.")
+            section("Installing Node.js LTS with Windows Installer")
+            if _gui:
+                _gui.set_progress_percent(None)
+            exit_code = _shell_execute_elevated_wait(
+                "msiexec", ["/i", str(msi), "/qn", "/norestart"], timeout=180, component="node",
+            )
+
+        if _gui:
+            _gui.set_status("Checking Node.js and npm…")
+        if exit_code not in (0, 3010):
+            warn(f"Windows Installer could not install Node.js (exit {exit_code}).")
+        elif exit_code == 3010:
+            status("Windows Installer requested a restart to finish installing Node.js.")
+    except PermissionError as exc:
+        warn(f"Node.js Windows Installer setup could not proceed: {exc}")
     except Exception as exc:
         warn(f"Direct Node.js MSI installation failed: {exc}")
-    finally:
-        try:
-            if msi_path.exists():
-                msi_path.unlink()
-        except Exception:
-            pass
 
-    return _find_usable_npm_cmd() is not None
+    if _find_usable_npm_cmd():
+        ok("Node.js and npm are ready.")
+        return True
+    return False
 
 
 def _install_nodejs_for_user() -> bool:
@@ -8798,13 +8341,14 @@ def _install_nodejs_for_user() -> bool:
         return False
     from src.modules import windows_components
     try:
-        status("Installing Node.js LTS for this account...")
+        section("Installing Node.js LTS for this account")
         windows_components.install_node_for_user(
             download=lambda url, target, digest: _download_file(url, target, expected_sha256=digest))
     except Exception as exc:
         warn(f"Node.js could not be installed for this account: {exc}")
         return False
-    _refresh_node_npm_path()
+    if _gui:
+        _gui.set_status("Checking Node.js and npm…")
     if _find_usable_npm_cmd():
         ok("Node.js LTS installed for this account.")
         return True
@@ -8815,7 +8359,7 @@ def _install_nodejs_lts() -> bool:
     """winget while Setup has permission, this account's own copy otherwise, then the MSI."""
     if _is_process_elevated() and _install_nodejs_lts_with_winget():
         return True
-    if not _is_process_elevated() and _install_nodejs_for_user():
+    if _install_nodejs_for_user():
         return True
     status("Trying direct Node.js installer fallback...")
     return _install_nodejs_lts_direct()
@@ -8926,6 +8470,8 @@ def _repair_damaged_opencode(npm_cmd: str, damage, save_failure) -> bool:
         status(f"Removed {len(removed)} leftover OpenCode shim(s).")
 
     status("Verifying the npm cache...")
+    if _gui:
+        _gui.set_status("Verifying the npm cache…")
     command = [npm_cmd, "cache", "verify"]
     result = opencode_npm.run_npm(command, timeout=900)
     if result.timed_out:
@@ -8937,6 +8483,8 @@ def _repair_damaged_opencode(npm_cmd: str, damage, save_failure) -> bool:
         warn(f"npm cache verify reported a problem (exit {result.returncode}); continuing.")
 
     status(f"Installing {opencode_npm.INSTALL_SPEC} (this may take a few minutes)...")
+    if _gui:
+        _gui.set_status("Installing OpenCode AI Assistant…")
     command = _opencode_install_command(npm_cmd, opencode_npm.INSTALL_SPEC)
     result = opencode_npm.run_npm(command, timeout=_OPENCODE_INSTALL_TIMEOUT)
     _FAILED_OPENCODE_HEALS.clear()
@@ -9010,13 +8558,7 @@ def ensure_opencode_cli() -> bool:
 
     if not npm_cmd:
         status("Node.js / npm not usable. Installing Node.js LTS...")
-        if _gui:
-            _gui.start_busy()
-        try:
-            _install_nodejs_lts()
-        finally:
-            if _gui:
-                _gui.stop_busy(restore_step=True)
+        _install_nodejs_lts()
         npm_cmd = _find_usable_npm_cmd()
 
     if not npm_cmd:
@@ -9037,6 +8579,7 @@ def ensure_opencode_cli() -> bool:
             pass
 
     if _gui:
+        _gui.set_status("Preparing OpenCode AI Assistant…")
         _gui.start_busy()
 
     try:
@@ -9054,6 +8597,8 @@ def ensure_opencode_cli() -> bool:
         # package or mid-postinstall, which left shims launching a placeholder.
         install_cmd = _opencode_install_command(npm_cmd, "opencode-ai")
         status("Installing OpenCode AI Assistant (this may take a few minutes)...")
+        if _gui:
+            _gui.set_status("Installing OpenCode AI Assistant…")
         install_res = opencode_npm.run_npm(install_cmd, timeout=_OPENCODE_INSTALL_TIMEOUT)
         _FAILED_OPENCODE_HEALS.clear()
 
@@ -9085,6 +8630,8 @@ def ensure_opencode_cli() -> bool:
                 user_npm_dir = Path(appdata) / "npm"
                 user_npm_dir.mkdir(parents=True, exist_ok=True)
                 status("Retrying OpenCode installation with user prefix...")
+                if _gui:
+                    _gui.set_status("Installing OpenCode for this account…")
                 user_install_cmd = _opencode_install_command(
                     npm_cmd, "opencode-ai", f"--prefix={user_npm_dir}")
                 user_install_res = opencode_npm.run_npm(user_install_cmd, timeout=_OPENCODE_INSTALL_TIMEOUT)
@@ -9973,48 +9520,31 @@ def _install_arduino_cli_machine_only() -> bool:
     return find_arduino_cli() is not None
 
 
-def _run_privileged_first_run_tasks() -> bool:
-    """Run machine-level first-run installers under one elevated process.
-
-    This compatibility entry point remains for older launchers.  The current
-    VBS/Python launch chain elevates before bootstrap starts, so normal setup
-    already runs under the same token and does not need this helper.
-    """
+def _run_privileged_first_run_tasks(drivers: Sequence[str]) -> bool:
+    """Run the requested machine-level installers under one elevated process."""
     global _gui
     if sys.platform != "win32":
         return True
     if not _is_process_elevated():
         return False
 
-    # The helper is commonly launched with pythonw.exe, where stdout/stderr may
-    # not exist.  Route bootstrap logging/progress calls to a no-op sink instead
-    # of allowing print() fallbacks to crash the hidden elevated process.
-    class _SilentPrivilegedGUI:
+    # The pythonw.exe helper has no console or Qt window. Keep its installer
+    # diagnostics in its own setup log.
+    class _PrivilegedSetupLog:
         _closed = False
-        def __getattr__(self, _name):
+
+        def _append(self, text, tag):
+            _record_bootstrap_log(tag.upper(), text)
+
+        def __getattr__(self, name):
+            if name.startswith("log_"):
+                return lambda text: self._append(text, name.removeprefix("log_"))
             return lambda *args, **kwargs: None
 
-    _gui = _SilentPrivilegedGUI()
-    critical_ok = True
-
-    # Install the complete Windows set once while this helper owns the elevated
-    # token: winget where it packages the component, the bundled installer otherwise.
-    installer_results = _ensure_bundled_windows_installers(
-        machine_only_arduino=True
-    )
-    critical_ok = bool(installer_results.get("arduino_cli", False))
-
-    # Best effort: if Node/npm is absent, let the already-elevated helper
-    # install Node LTS now (winget first, then direct MSI fallback).  OpenCode
-    # itself is still installed later by the NORMAL user process so npm -g
-    # targets that user's APPDATA.
-    try:
-        if not _find_usable_npm_cmd():
-            _install_nodejs_lts()
-    except Exception:
-        pass
-
-    return critical_ok
+    _gui = _PrivilegedSetupLog()
+    results = _ensure_bundled_windows_installers(machine_only_arduino=True, drivers=drivers)
+    # Node.js and npm belong to the interactive Bootstrap account.
+    return bool(results.get("arduino_cli"))
 
 
 def _missing_machine_components() -> list[str]:
@@ -10024,48 +9554,56 @@ def _missing_machine_components() -> list[str]:
     so only the USB drivers decide whether Windows is asked at all.
     """
     missing = []
-    if not check_cp210x_driver() and _is_valid_exe(_cp210x_installer()):
-        missing.append("cp210x")
-    # Skip CH34x when its installer is not bundled with this deployment.
-    if not check_ch34x_driver() and _ch34x_installer_available():
+    if _ch34x_installer() is not None and not check_ch34x_driver():
         missing.append("ch34x")
+    if _cp210x_package_available(_cp210x_universal_driver()) and not check_cp210x_driver():
+        missing.append("cp210x")
     return missing
+
+
+def _machine_install_attempts(ledger, missing: Sequence[str]) -> dict[str, str]:
+    if _explicit_setup_requested():
+        ledger.forget()
+    installers = {name: _component_installer(name) for name in missing}
+    return {name: fingerprint for name, fingerprint in installers.items() if not ledger.settled(name, fingerprint)}
 
 
 def _request_first_run_privileged_setup(gui: Optional[BootstrapGUI] = None) -> bool:
     """Request at most one UAC consent prompt for first-run system installers.
 
-    The normal launcher requests elevation before bootstrap starts.  This
-    function remains defensive for direct bootstrap invocation and avoids
-    spawning a second elevated helper when the current process already owns
-    the Administrator token.
+    Windows starts Bootstrap with the current user's token. The helper
+    runs only the driver attempts approved by this pass.
     """
     if sys.platform != "win32":
         return True
     if _is_process_elevated():
-        # The VBS launcher or an administrator shortcut already supplied a
-        # full token. Spawning this helper again only duplicates installer
-        # work and can make concurrent MSI logging fail.
         status("Setup is already running as Administrator; no extra elevation helper is needed.")
         return True
 
     ledger = _prompt_ledger()
-    if _explicit_setup_requested():
-        ledger.forget()
     missing = _missing_machine_components()
+    asking = _machine_install_attempts(ledger, missing)
     if not missing:
         return True
-    asking = [name for name in missing if not ledger.settled(name, _component_installer(name))]
+    if "ch34x" in missing and "ch34x" not in asking:
+        status("Run Setup with --repair to reopen the CH34x installer.")
+        return False
     if not asking:
         status("System components without permission stay as they are: " + ", ".join(missing)
                + ". Run Setup with --repair to be asked again.")
         return True
-    for name in missing:
-        ledger.record(name, "asked", _component_installer(name))
+    for name, fingerprint in asking.items():
+        ledger.record(name, "asked", fingerprint)
 
+    waiting_for_ch34x = "ch34x" in asking
     if gui:
-        gui.set_status("Requesting Administrator permission once for first-run system components...")
-        gui.start_busy(start_pct=5, cap_pct=92)
+        if waiting_for_ch34x:
+            gui.log_status("Approve Administrator permission, then click Install in the WCH driver window.")
+            gui.set_status("Preparing USB drivers. Click Install when the WCH window opens.")
+            gui.set_progress_percent(None)
+        else:
+            gui.set_status("Requesting Administrator permission for the CP210x driver…")
+            gui.start_busy(start_pct=5, cap_pct=92)
     status("First run: requesting Administrator permission once for system components...")
 
     try:
@@ -10076,12 +9614,17 @@ def _request_first_run_privileged_setup(gui: Optional[BootstrapGUI] = None) -> b
         helper_script = str(Path(__file__).resolve())
         exit_code = _shell_execute_elevated_wait(
             helper_python,
-            [helper_script, "--privileged-first-run"],
+            [helper_script, "--privileged-first-run", *asking],
             timeout=1200,
         )
         still_missing = _missing_machine_components()
-        for name in missing:
-            ledger.record(name, "failed" if name in still_missing else "done", _component_installer(name))
+        ch34x_failed = waiting_for_ch34x and "ch34x" in still_missing
+        for name, fingerprint in asking.items():
+            # The helper stopped before CP210x if the WCH install was closed or failed.
+            attempted = name == "ch34x" or not ch34x_failed
+            ledger.record(name, "failed" if attempted and name in still_missing else "done", fingerprint)
+        if waiting_for_ch34x and not ch34x_failed:
+            ok("Windows verified the CH34x driver.")
         if exit_code == 0 and not still_missing:
             ok("First-run system components prepared with one Administrator approval.")
             return True
@@ -10089,18 +9632,20 @@ def _request_first_run_privileged_setup(gui: Optional[BootstrapGUI] = None) -> b
              f"(helper exit {exit_code}). They are not asked for again until Setup runs with --repair.")
         return False
     except PermissionError:
-        for name in missing:
-            ledger.record(name, "declined", _component_installer(name))
+        for name, fingerprint in asking.items():
+            ledger.record(name, "declined", fingerprint)
         warn("Administrator permission was declined. It is not asked for again until Setup runs with --repair.")
         return False
     except Exception as exc:
-        for name in missing:
-            ledger.record(name, "failed", _component_installer(name))
+        for name, fingerprint in asking.items():
+            ledger.record(name, "failed", fingerprint)
         warn(f"Could not complete one-time elevated setup: {exc}")
         return False
     finally:
         if gui:
             gui.stop_busy(restore_step=True)
+            if waiting_for_ch34x:
+                gui.set_progress_percent(0)
 
 
 def _prepare_bundled_windows_installers(
@@ -10116,10 +9661,24 @@ def _prepare_bundled_windows_installers(
         return False, True, {}
 
     already_elevated = _is_process_elevated()
-    privileged_setup_ok = _request_first_run_privileged_setup(gui)
-    direct_results = (
-        _ensure_bundled_windows_installers() if already_elevated else {}
-    )
+    direct_results = {}
+    if already_elevated:
+        ledger = _prompt_ledger()
+        missing = _missing_machine_components()
+        attempts = _machine_install_attempts(ledger, missing)
+        if "ch34x" in missing and "ch34x" not in attempts:
+            return True, False, {"ch34x": False}
+        for name, fingerprint in attempts.items():
+            ledger.record(name, "asked", fingerprint)
+        direct_results = _ensure_bundled_windows_installers(drivers=tuple(attempts))
+        for name, fingerprint in attempts.items():
+            ledger.record(name, "failed" if direct_results.get(name) is False else "done", fingerprint)
+        privileged_setup_ok = True
+    else:
+        privileged_setup_ok = _request_first_run_privileged_setup(gui)
+
+    if _ch34x_installer() is not None:
+        direct_results["ch34x"] = check_ch34x_driver()
     return already_elevated, privileged_setup_ok, direct_results
 
 
@@ -10765,10 +10324,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 gui.close()
                 return
 
-        # On Windows, batch machine-level installs (WebView2, Arduino CLI,
-        # CP210x, Node LTS) into one elevated helper. If the VBS launcher was
-        # already run as Administrator, install the bundled Windows set right
-        # here with the existing token instead of spawning a second helper.
+        # Use one Administrator approval for the bundled Windows USB drivers.
         (
             bootstrap_is_elevated,
             privileged_setup_ok,
@@ -10789,6 +10345,13 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 gui.show_error("MCU Flasher by Naph — Setup Error", err_msg)
                 gui.close_after_delay()
             gui.root.after(0, _on_gui)
+
+        if bundled_installer_results.get("ch34x") is False:
+            _fail_and_exit(
+                "CH34x USB serial driver",
+                "Windows has not verified the driver. Run Setup with --repair and click Install in the WCH window.",
+            )
+            return
 
         # ── pip & Python Dependencies (Multithreaded Parallel Install) ─────
         gui.root.after(0, lambda: gui.log_section("Checking pip & Python Dependencies"))
@@ -11603,7 +11166,8 @@ if __name__ == "__main__":
     # It deliberately bypasses the normal launcher/bootstrap lock and GUI.
     if "--privileged-first-run" in sys.argv:
         _record_bootstrap_log("START", "Elevated first-run installer helper started.")
-        helper_ok = _run_privileged_first_run_tasks()
+        drivers = sys.argv[sys.argv.index("--privileged-first-run") + 1:]
+        helper_ok = _run_privileged_first_run_tasks(drivers or _missing_machine_components())
         _record_bootstrap_log(
             "FINISH",
             "Elevated first-run installer helper completed successfully."

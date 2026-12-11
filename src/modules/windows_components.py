@@ -31,6 +31,7 @@ WINGET_IDS = {
 }
 # Installed already, or nothing newer to install: the component check decides.
 WINGET_ALREADY = frozenset((0x8A150061, 0x8A15002B, 0x8A15010D))
+WINGET_PINNED_CERTIFICATE_MISMATCH = 0x8A15005E
 ARDUINO_RELEASES = "https://github.com/arduino/arduino-cli/releases/download"
 NODE_DIST = "https://nodejs.org/dist"
 LEDGER_NAME = "machine_setup.json"
@@ -122,6 +123,8 @@ def winget_path() -> str | None:
 def winget_command(winget: str, component: str, *, override: str = "", scope: str = "", version: str = "") -> list[str]:
     command = [winget, "install", "--exact", "--id", WINGET_IDS[component], "--source", "winget", "--silent",
                "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"]
+    if component == "node":
+        command.append("--no-upgrade")
     if scope:
         command += ["--scope", scope]
     if version:
@@ -132,7 +135,7 @@ def winget_command(winget: str, component: str, *, override: str = "", scope: st
 
 
 def winget_install(component: str, *, timeout: float = 600, winget: str | None = None, run=subprocess.run,
-                   override: str = "", scope: str = "", version: str = "") -> tuple[bool, str]:
+                   override: str = "", scope: str = "", version: str = "", on_output=None) -> tuple[bool, str]:
     """Run winget for one known package; callers still verify the component itself."""
     if component not in WINGET_IDS:
         raise ValueError(f"No winget package is known for {component}")
@@ -144,14 +147,130 @@ def winget_install(component: str, *, timeout: float = 600, winget: str | None =
                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                      encoding="utf-8", errors="replace", timeout=timeout,
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        if on_output is not None and exc.output:
+            output = exc.output.decode("utf-8", errors="replace") if isinstance(exc.output, bytes) else exc.output
+            on_output(output)
         return False, f"winget did not finish within {int(timeout)} seconds"
     except OSError as exc:
         return False, f"winget could not start: {exc}"
-    if result.returncode == 0 or result.returncode & 0xFFFFFFFF in WINGET_ALREADY:
+    output = result.stdout or ""
+    if on_output is not None and output:
+        on_output(output)
+    code = result.returncode & 0xFFFFFFFF
+    if code == 0 or code in WINGET_ALREADY:
         return True, ""
-    lines = [line.strip() for line in (result.stdout or "").splitlines() if len(line.strip()) > 3]
-    return False, f"winget exit {result.returncode & 0xFFFFFFFF:#010x}" + (f": {lines[-1][:200]}" if lines else "")
+    if code == WINGET_PINNED_CERTIFICATE_MISMATCH:
+        return False, f"winget rejected the server certificate ({code:#010x})"
+    message = f"winget exit {code:#010x}"
+    if on_output is None:
+        lines = [line.strip() for line in output.splitlines() if len(line.strip()) > 3]
+        if lines:
+            message += f": {lines[-1][:200]}"
+    return False, message
+
+
+def serial_driver_staged(*inf_names: str) -> bool:
+    """Check for an exact, published OEM package, including when no device is attached."""
+    import ctypes
+    from ctypes import wintypes
+
+    windows = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    store = windows / "System32" / "DriverStore" / "FileRepository"
+    get_published = ctypes.WinDLL("setupapi").SetupGetInfPublishedNameW
+    get_published.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    get_published.restype = wintypes.BOOL
+    published = ctypes.create_unicode_buffer(260)  # SetupAPI declares MAX_PATH for this result.
+    try:
+        for folder in store.iterdir():
+            stem, separator, _ = folder.name.casefold().partition(".inf_")
+            inf_name = stem + ".inf"
+            if separator and inf_name in inf_names:
+                inf = folder / inf_name
+                if (inf.is_file() and get_published(str(inf), published, len(published), None)
+                        and Path(published.value).is_file()):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def _close_installer_windows(job) -> None:
+    """Ask visible windows of this installer and its owned children to close."""
+    ctypes, wintypes, kernel = job.ctypes, job.wintypes, job.kernel
+    user = ctypes.WinDLL("user32")
+    window_callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.EnumWindows.argtypes = (window_callback, wintypes.LPARAM)
+    user.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user.IsWindowEnabled.argtypes = (wintypes.HWND,)
+    user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
+
+    @window_callback
+    def visit(window, _reserved):
+        if not user.IsWindowVisible(window) or not user.IsWindowEnabled(window):
+            return True
+        pid = wintypes.DWORD()
+        if not user.GetWindowThreadProcessId(window, ctypes.byref(pid)):
+            return True
+        process = kernel.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if process:
+            try:
+                owned = wintypes.BOOL()
+                if kernel.IsProcessInJob(process, job.handle, ctypes.byref(owned)) and owned.value:
+                    current = wintypes.DWORD()
+                    if user.GetWindowThreadProcessId(window, ctypes.byref(current)) and current.value == pid.value:
+                        user.PostMessageW(window, 0x0010, 0, 0)  # WM_CLOSE
+            finally:
+                kernel.CloseHandle(process)
+        return True
+
+    user.EnumWindows(visit, 0)
+
+
+def run_ch34x_installer(installer: Path, driver_ready, *, timeout: float = 600) -> bool:
+    """Run the WCH window from the elevated setup worker and wait for Windows to publish the driver."""
+    from src.modules.windows_tool_session import spawn_windows_job
+
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = 1  # SW_SHOWNORMAL
+    process, job = spawn_windows_job(
+        [str(installer)], cwd=installer.parent, startupinfo=startup,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    deadline = time.monotonic() + timeout
+    try:
+        while job.active_count():
+            if driver_ready():
+                # WCH can stay open on its result dialog. Give it a chance to exit normally.
+                close_deadline = time.monotonic() + 3
+                while job.active_count() and time.monotonic() < close_deadline:
+                    _close_installer_windows(job)
+                    time.sleep(0.5)
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Timed out waiting for Windows to publish the CH34x driver.")
+            time.sleep(1)
+    finally:
+        try:
+            if job.active_count():
+                job.stop()
+            process.wait(timeout=2)
+        finally:
+            job.close()
+
+    # Windows may publish a driver just after the vendor process exits.
+    settle_deadline = min(deadline, time.monotonic() + 3)
+    while not driver_ready():
+        if time.monotonic() >= settle_deadline:
+            return False
+        time.sleep(0.5)
+    return True
 
 
 def _fetch_text(url: str, *, limit: int = 4 * 1024 * 1024) -> str:

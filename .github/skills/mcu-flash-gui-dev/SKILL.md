@@ -1,6 +1,6 @@
 ---
 name: mcu-flash-gui-dev
-description: "Develop MCU Flasher's shipping PySide6 GUI, the Workbench's HTML Preview and Schematic, readable Auto-Save fields, native keyboard ownership, overload/include/library navigation, glass popovers and menus with entrance motion, compact tab reveal, pairing and atomic saves, Developer Access tickets, persistent Ubuntu setup, forward-only source updates, passive serial monitoring and platform verification."
+description: "Develop MCU Flasher's shipping PySide6 GUI, the Workbench's HTML Preview and Schematic, readable Auto-Save fields, native keyboard ownership, overload/include/library navigation, glass popovers and menus with entrance motion, compact tab reveal, pairing and atomic saves, Developer Access tickets, persistent Ubuntu setup, forward-only source updates, passive serial monitoring, Windows Bootstrap driver monitoring and Node.js progress, and platform verification."
 ---
 
 # MCU Flash GUI Development & Maintenance Skill

@@ -199,8 +199,13 @@ them, see the [README](README.md).
   required packages, the board list and the default boards' tools (Arduino
   Uno, NodeMCU and ESP32 Dev Module), plus the CP210x and CH34x USB drivers on
   Windows, in its own setup window, and adds MCU Flasher and MCU Flasher Lite to
-  the Windows Start menu so Windows Search finds them. Windows Bootstrap installs WebView2 when it is
-  missing and verifies its registration. It finishes its package cleanup before
+  the Windows Start menu so Windows Search finds them. Bootstrap waits for the
+  interactive WCH CH34x install and closes its window once Windows verifies the
+  driver. CP210x setup stages Silicon Labs' universal INF and applies its
+  parameters. The **Activity summary** shows the current Node.js and OpenCode
+  stage. **Technical details** shows WinGet output.
+  Windows Bootstrap installs WebView2 when it is missing and verifies its
+  registration. It finishes its package cleanup before
   opening the workspace. Windows uses a verified virtualenv with a pip seed for
   embeddable Python and keeps PlatformIO's package progress in live rows.
   The first launch of a fresh Windows copy clears the saved Cloud sign-in even

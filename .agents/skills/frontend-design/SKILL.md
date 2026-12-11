@@ -81,6 +81,10 @@ button alternates Technical details / Activity summary. The Windows MicroPython
 activity shows the two builds and a pending count with the same progress rows.
 Technical details retains board labels on full build output. Verify real renderer
 captures on owned displays and keep simulated scale evidence distinct.
+On Windows, keep WinGet spinner and download lines in Technical details.
+Show the real setup phase in the footer through the Node.js download, installer
+and npm check, then show OpenCode while its install runs. While WCH setup waits
+for a user action, keep the instruction visible with an indeterminate bar.
 
 
 ## Lite Windows interactions

@@ -127,6 +127,54 @@ class WingetChecks(Fixture):
         with patch.object(components, "winget_path", return_value=None):
             self.assertEqual(components.winget_install("node"), (False, "winget is not available on this PC"))
 
+    def test_node_certificate_failure_has_one_summary_and_keeps_the_raw_output(self):
+        from src.modules.bootstrap_presentation import BootstrapPresentation
+
+        raw = "-\r|\r██████░░░░  1024 KB / 3.97 MB\rUnexpected failure\n"
+        run = Mock(return_value=SimpleNamespace(returncode=2316632158, stdout=raw))
+        winget_install = components.winget_install
+        gui = Mock()
+        summary = BootstrapPresentation()
+        gui._append.side_effect = lambda text, tag: summary.summaries(text, tag)
+        scope = bootstrap_functions({"_install_nodejs_lts_with_winget", "_installer_diagnostics"}, {
+            "_gui": gui, "section": Mock(), "ok": Mock(),
+            "warn": lambda text: summary.summaries(text, "warn"), "_find_usable_npm_cmd": lambda: None,
+        })
+        with patch.object(components, "winget_install",
+                          side_effect=lambda name, **options: winget_install(name, winget="winget", run=run, **options)):
+            self.assertFalse(scope["_install_nodejs_lts_with_winget"]())
+        details, tag = gui._append.call_args.args
+        self.assertEqual(tag, "detail")
+        self.assertIn("1024 KB / 3.97 MB", details)
+        self.assertEqual(len(summary.events), 1)
+        self.assertIn("rejected the server certificate (0x8a15005e)", summary.events[0].text)
+        self.assertNotIn("1024 KB", summary.events[0].text)
+        self.assertIn("--no-upgrade", run.call_args.args[0])
+
+    def test_node_msi_progress_switches_from_download_to_install_to_check(self):
+        gui = Mock()
+        transitions = []
+        gui.set_status.side_effect = transitions.append
+        launch = Mock(return_value=0)
+        digest = "a" * 64
+        download = Mock(side_effect=lambda *args, **options: gui.set_status("Downloading Node.js… 100%"))
+        scratch = SimpleNamespace(TemporaryDirectory=lambda **options: tempfile.TemporaryDirectory(dir=self.root, **options))
+        scope = bootstrap_functions({"_install_nodejs_lts_direct"}, {
+            "Path": Path, "tempfile": scratch,
+            "sys": SimpleNamespace(platform="win32"), "_gui": gui, "section": transitions.append,
+            "warn": Mock(), "status": Mock(), "ok": Mock(), "_download_file": download,
+            "_is_valid_msi": lambda path: True, "_shell_execute_elevated_wait": launch,
+            "_find_usable_npm_cmd": lambda: "C:/fixture/npm.cmd",
+        })
+        listing = f"{digest}  node-v22.16.0-x64.msi\n{digest}  node-v22.16.0-arm64.msi\n"
+        with patch.object(components, "node_lts_release", return_value="v22.16.0"), \
+                patch.object(components, "_fetch_text", return_value=listing):
+            self.assertTrue(scope["_install_nodejs_lts_direct"]())
+        self.assertEqual(transitions, ["Downloading the Node.js LTS installer", "Downloading Node.js… 100%",
+                                       "Installing Node.js LTS with Windows Installer", "Checking Node.js and npm…"])
+        self.assertEqual(download.call_args.kwargs["expected_sha256"], digest)
+        self.assertEqual(launch.call_args.args[0], "msiexec")
+
     def test_windows_launcher_restores_python_only_from_the_committed_runtime(self):
         text = (ROOT / "direct/windows/run.vbs").read_text(encoding="utf-8")
         for gone in ("winget", "handsoff", "TargetDir="):
@@ -305,15 +353,16 @@ class PromptChecks(Fixture):
         }
         self.explicit = False
 
-    def request(self, elevated):
+    def request(self, elevated, gui=None):
         self.scope["_shell_execute_elevated_wait"] = elevated
-        return bootstrap_functions({"_request_first_run_privileged_setup"}, self.scope)["_request_first_run_privileged_setup"]()
+        scope = bootstrap_functions({"_request_first_run_privileged_setup", "_machine_install_attempts"}, self.scope)
+        return scope["_request_first_run_privileged_setup"](gui)
 
     def test_declined_setup_is_asked_once_until_repair(self):
         elevated = Mock(side_effect=PermissionError("UAC_DECLINED: fixture"))
         self.assertFalse(self.request(elevated))
-        self.assertTrue(self.request(elevated), "A settled question lets the start continue")
-        self.assertTrue(self.request(elevated))
+        self.assertFalse(self.request(elevated), "Setup still needs a verified CH34x driver")
+        self.assertFalse(self.request(elevated))
         elevated.assert_called_once()
         self.explicit = True
         self.assertFalse(self.request(elevated))
@@ -323,11 +372,22 @@ class PromptChecks(Fixture):
         elevated = Mock(return_value=0)
         self.assertFalse(self.request(elevated))
         for _ in range(3):
-            self.assertTrue(self.request(elevated))
+            self.assertFalse(self.request(elevated))
         elevated.assert_called_once()
         self.missing = ["ch34x", "cp210x"]
+        self.assertFalse(self.request(elevated))
+        elevated.assert_called_once()
+        self.missing = ["cp210x"]  # The user installed CH34x outside Setup.
         self.request(elevated)
         self.assertEqual(elevated.call_count, 2, "A component never asked about is a new question")
+        self.assertEqual(elevated.call_args.args[1][1:], ["--privileged-first-run", "cp210x"])
+
+    def test_ch34x_wait_tells_the_user_to_use_the_vendor_window(self):
+        gui = Mock()
+        self.assertFalse(self.request(Mock(return_value=1), gui))
+        self.assertIn("click Install", gui.log_status.call_args.args[0])
+        self.assertEqual([call.args for call in gui.set_progress_percent.call_args_list], [(None,), (0,)])
+        gui.start_busy.assert_not_called()
 
     def test_success_leaves_nothing_to_ask(self):
         def elevated(*_args, **_options):
@@ -343,26 +403,34 @@ class PromptChecks(Fixture):
         called = {ast.unparse(call.func) for call in ast.walk(node) if isinstance(call, ast.Call)}
         self.assertEqual(called & {"find_arduino_cli", "check_webview2_runtime", "_find_usable_npm_cmd"}, set())
         scope = bootstrap_functions({"_missing_machine_components"}, {
-            "check_cp210x_driver": lambda: False, "check_ch34x_driver": lambda: False, "_is_valid_exe": lambda path: True,
-            "_cp210x_installer": lambda: Path("x"), "_ch34x_installer_available": lambda: False})
+            "check_cp210x_driver": lambda: False, "check_ch34x_driver": lambda: False,
+            "_cp210x_universal_driver": lambda: Path("CP210x Universal"), "_cp210x_package_available": lambda path: True,
+            "_ch34x_installer": lambda: None})
         self.assertEqual(scope["_missing_machine_components"](), ["cp210x"])
 
     def test_every_named_prompt_is_gated_and_records_its_answer(self):
+        def launch(info):
+            info._obj.hProcess = 137
+            return True
+
         shell = SimpleNamespace(ShellExecuteExW=Mock(return_value=0))
-        kernel = SimpleNamespace(GetLastError=lambda: 1223, WaitForSingleObject=Mock(return_value=0), CloseHandle=Mock(),
-                                 GetExitCodeProcess=Mock(), TerminateProcess=Mock())
+        kernel = SimpleNamespace(WaitForSingleObject=Mock(return_value=0), CloseHandle=Mock(),
+                                 GetExitCodeProcess=Mock(return_value=True), TerminateProcess=Mock())
         scope = bootstrap_functions({"_shell_execute_elevated_wait"}, dict(self.scope))
         run = scope["_shell_execute_elevated_wait"]
-        with patch.object(ctypes, "windll", SimpleNamespace(shell32=shell, kernel32=kernel), create=True):
+        modules = {"shell32": shell, "kernel32": kernel}
+        with patch.object(ctypes, "WinDLL", side_effect=lambda name, **options: modules[name], create=True), \
+                patch.object(ctypes, "get_last_error", return_value=1223, create=True):
             with self.assertRaisesRegex(PermissionError, "UAC_DECLINED"):
-                run("installer.exe", ["/s"], component="ch34x")
+                run("installer.exe", [], component="ch34x")
             with self.assertRaisesRegex(PermissionError, "UAC_SETTLED"):
-                run("installer.exe", ["/s"], component="ch34x")
+                run("installer.exe", [], component="ch34x")
             shell.ShellExecuteExW.assert_called_once()
-            shell.ShellExecuteExW.return_value = 1
-            self.assertEqual(run("installer.exe", ["/s"], component="cp210x"), 0)
-            self.assertEqual(self.ledger.settled("cp210x", "cp210x-installer"), "")
+            shell.ShellExecuteExW.side_effect = launch
+            self.assertEqual(run("msiexec.exe", [], component="node"), 0)
+            self.assertEqual(self.ledger.settled("node", "node-installer"), "")
             run("helper.exe", [])           # The first-run helper keeps its own record.
+            kernel.CloseHandle.assert_called_with(137)
         source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
         calls = [call for call in ast.walk(ast.parse(source)) if isinstance(call, ast.Call)
                  and ast.unparse(call.func) == "_shell_execute_elevated_wait"]
@@ -383,49 +451,173 @@ class PromptChecks(Fixture):
         self.assertTrue(scope["_heal_private_python_runtime"]())
 
 
+class PublishedDriverChecks(Fixture):
+    def test_requires_an_exact_published_package(self):
+        store = self.root / "System32/DriverStore/FileRepository"
+        unregistered = store / "ch341ser.inf_amd64_partial" / "ch341ser.inf"
+        different = store / "wch-network.inf_amd64_fixture" / "wch-network.inf"
+        for inf in (unregistered, different):
+            inf.parent.mkdir(parents=True)
+            inf.touch()
+        published = self.root / "INF/oem13.inf"
+        published.parent.mkdir()
+
+        def find(inf, output, _size, _needed):
+            if Path(inf) != unregistered:
+                return False
+            output.value = str(published)
+            return True
+
+        setup = SimpleNamespace(SetupGetInfPublishedNameW=Mock(side_effect=find))
+        with patch.dict(os.environ, {"SystemRoot": str(self.root)}), \
+                patch.object(ctypes, "WinDLL", return_value=setup, create=True):
+            self.assertFalse(components.serial_driver_staged("ch341ser.inf"))
+            published.touch()
+            self.assertTrue(components.serial_driver_staged("ch341ser.inf"))
+        self.assertTrue(all(Path(call.args[0]) == unregistered for call in setup.SetupGetInfPublishedNameW.call_args_list))
+
+
+class CH34xChecks(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.installer = self.root / "CH341SER.exe"
+        self.job = Mock()
+        self.process = Mock()
+        self.second = 0
+        self.close_at = []
+        self.stopped = False
+
+    def sleep(self, seconds):
+        self.second += seconds
+
+    def close_windows(self, job):
+        self.assertIs(job, self.job)
+        self.close_at.append(self.second)
+        self.stopped = True
+
+    def stop(self):
+        self.stopped = True
+
+    def run_installer(self, driver_ready, *, timeout=600, open_until=600):
+        from src.modules import windows_tool_session
+        self.job.active_count.side_effect = lambda: not self.stopped and self.second < open_until
+        self.job.stop.side_effect = self.stop
+        clock = SimpleNamespace(monotonic=lambda: self.second, sleep=self.sleep)
+        windows = SimpleNamespace(STARTUPINFO=lambda: SimpleNamespace(dwFlags=0), STARTF_USESHOWWINDOW=1,
+                                  CREATE_NO_WINDOW=0x08000000, DEVNULL=subprocess.DEVNULL)
+        with patch.object(windows_tool_session, "spawn_windows_job", return_value=(self.process, self.job)) as launch, \
+                patch.object(components, "_close_installer_windows", side_effect=self.close_windows), \
+                patch.object(components, "subprocess", windows), patch.object(components, "time", clock):
+            try:
+                return components.run_ch34x_installer(self.installer, driver_ready, timeout=timeout)
+            finally:
+                self.assertEqual(launch.call_args.args[0], [str(self.installer)])
+                self.assertEqual(launch.call_args.kwargs["startupinfo"].wShowWindow, 1)
+                self.process.wait.assert_called_once_with(timeout=2)
+                self.job.close.assert_called_once()
+
+    def test_waits_for_the_published_driver_and_then_closes_the_installer(self):
+        self.assertTrue(self.run_installer(lambda: self.second >= 2))
+        self.assertEqual(self.close_at, [2])
+        self.job.stop.assert_not_called()
+
+    def test_closed_installer_without_a_driver_cannot_report_success(self):
+        self.process.wait.return_value = 0
+        self.assertFalse(self.run_installer(lambda: False, open_until=3))
+        self.assertGreaterEqual(self.second, 3)
+        self.assertEqual(self.close_at, [])
+        self.job.stop.assert_not_called()
+
+    def test_windows_can_publish_the_package_just_after_the_installer_exits(self):
+        self.assertTrue(self.run_installer(lambda: self.second >= 4, open_until=3))
+        self.assertEqual(self.close_at, [])
+        self.job.stop.assert_not_called()
+
+    def test_timeout_retires_the_owned_installer(self):
+        with self.assertRaises(TimeoutError):
+            self.run_installer(lambda: False, timeout=4)
+        self.assertEqual(self.second, 4)
+        self.job.stop.assert_called_once()
+
+    def test_closes_only_visible_windows_owned_by_the_installer_job(self):
+        def get_pid(window, result):
+            result._obj.value = window + 100
+            return 1
+
+        def in_job(process, job, result):
+            result._obj.value = process == 110 and job == 12
+            return True
+
+        user = SimpleNamespace(
+            EnumWindows=Mock(side_effect=lambda visit, _: [visit(window, 0) for window in (10, 20, 30, 40)]),
+            IsWindowVisible=Mock(side_effect=lambda window: window != 30),
+            IsWindowEnabled=Mock(side_effect=lambda window: window != 40),
+            GetWindowThreadProcessId=Mock(side_effect=get_pid), PostMessageW=Mock(),
+        )
+        kernel = SimpleNamespace(
+            OpenProcess=Mock(side_effect=lambda _access, _inherit, pid: pid),
+            IsProcessInJob=Mock(side_effect=in_job), CloseHandle=Mock(),
+        )
+        from ctypes import wintypes
+        job = SimpleNamespace(ctypes=ctypes, wintypes=wintypes, kernel=kernel, handle=12)
+        with patch.object(ctypes, "WinDLL", return_value=user, create=True), \
+                patch.object(ctypes, "WINFUNCTYPE", side_effect=lambda *args: lambda visit: visit, create=True):
+            components._close_installer_windows(job)
+        user.PostMessageW.assert_called_once_with(10, 0x0010, 0, 0)
+        self.assertEqual([call.args for call in kernel.CloseHandle.call_args_list], [(110,), (120,)])
+
+
 class CP210xChecks(Fixture):
-    """A refused DPInst falls back to the universal INF and UpdateParam.bat's registry values."""
+    def setUp(self):
+        super().setUp()
+        self.package = self.root / "installers/CP210x Universal Windows Driver"
+        self.package.mkdir(parents=True)
+        for name in ("silabser.inf", "silabser.cat", "UpdateParameters.reg"):
+            (self.package / name).touch()
+        self.run = Mock()
+        self.ready = Mock(side_effect=[False, True])
+        self.scope = bootstrap_functions({"ensure_cp210x", "check_cp210x_driver", "_cp210x_package_available"}, {
+            "Path": Path, "os": os, "sys": SimpleNamespace(platform="win32"),
+            "subprocess": SimpleNamespace(run=self.run, CREATE_NO_WINDOW=0x08000000,
+                                          PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT, DEVNULL=subprocess.DEVNULL),
+            "_cp210x_universal_driver": lambda: self.package, "section": Mock(), "warn": Mock(),
+            "ok": Mock(), "status": Mock(), "_installer_diagnostics": Mock(),
+        })
 
-    def run_setup(self, elevated, staged):
-        package = self.root / "installers/CP210x_Universal_Windows_Driver"
-        package.mkdir(parents=True)
-        for name in ("silabser.inf", "UpdateParameters.reg"):
-            (package / name).write_text("fixture", encoding="utf-8")
-        log = []
-        scope = bootstrap_functions({"ensure_cp210x", "_install_cp210x_inf", "_cp210x_universal_driver"}, {
-            "Path": Path, "os": os, "sys": SimpleNamespace(platform="win32"), "subprocess": subprocess,
-            "check_cp210x_driver": lambda: staged[0], "_cp210x_driver_in_store": lambda: staged[0],
-            "_cp210x_installer": lambda: self.root / "installers/CP210x/CP210xVCPInstaller_x64.exe",
-            "_is_valid_exe": lambda path: True, "_find_installer_dir": lambda name: self.root / "installers" / name,
-            "_shell_execute_elevated_wait": elevated, "_CP210X_SENTINEL": self.root / "logs/.cp210x_installed",
-            "_get_machine_id": lambda: "fixture-pc", **{name: (lambda text, name=name: log.append((name, text)))
-                                                         for name in ("section", "status", "ok", "warn", "fail")}})
-        return scope["ensure_cp210x"](), log
+    def ensure(self, *codes):
+        self.run.side_effect = [SimpleNamespace(returncode=code, stdout="fixture output") for code in codes]
+        with patch.object(components, "serial_driver_staged", self.ready):
+            return self.scope["ensure_cp210x"]()
 
-    def test_a_failed_installer_installs_the_inf_and_its_parameters_with_one_prompt(self):
-        import base64
-        staged = [False]
+    def test_inf_only_installs_with_parameters_after_driver_publication(self):
+        self.assertTrue(self.ensure(3010, 0))
+        inf, reg = [call.args[0] for call in self.run.call_args_list]
+        self.assertEqual(Path(inf[0]).name, "pnputil.exe")
+        self.assertEqual(inf[1:], ["/add-driver", str(self.package / "silabser.inf"), "/install"])
+        self.assertEqual(Path(reg[0]).name, "reg.exe")
+        self.assertEqual(reg[1:], ["import", str(self.package / "UpdateParameters.reg")])
+        self.assertIn("Restart Windows", self.scope["status"].call_args.args[0])
 
-        def elevated(exe, args, **options):
-            if exe.endswith("powershell.exe"):
-                staged[0] = True
-                return 0
-            return 0x80010000  # DPInst: the package could not be installed.
-        elevated = Mock(side_effect=elevated)
-        installed, log = self.run_setup(elevated, staged)
-        self.assertTrue(installed, log)
-        self.assertEqual([call.kwargs["component"] for call in elevated.call_args_list], ["cp210x", "cp210x_inf"])
-        script = base64.b64decode(elevated.call_args.args[1][-1]).decode("utf-16-le")
-        package = self.root / "installers/CP210x_Universal_Windows_Driver"
-        self.assertIn(f"pnputil.exe\" /add-driver '{package / 'silabser.inf'}' /install", script)
-        self.assertIn(f"reg.exe\" import '{package / 'UpdateParameters.reg'}'", script)
-        self.assertTrue((self.root / "logs/.cp210x_installed").is_file())
+    def test_failed_staging_does_not_apply_parameters(self):
+        self.assertFalse(self.ensure(5))
+        self.run.assert_called_once()
+        self.scope["ok"].assert_not_called()
 
-    def test_a_declined_prompt_asks_nothing_more(self):
-        elevated = Mock(side_effect=PermissionError("UAC_DECLINED: the elevation (Administrator) prompt was declined."))
-        installed, log = self.run_setup(elevated, [False])
-        self.assertFalse(installed)
-        elevated.assert_called_once()
+    def test_no_matching_device_still_requires_a_published_driver(self):
+        self.ready.side_effect = [False, False]
+        self.assertFalse(self.ensure(259))
+        self.run.assert_called_once()
+
+    def test_parameter_import_failure_is_reported(self):
+        self.assertFalse(self.ensure(259, 1))
+        self.assertEqual(self.run.call_count, 2)
+        self.assertIn("parameter import failed", self.scope["warn"].call_args.args[0])
+
+    def test_existing_driver_skips_installs_and_parameter_changes(self):
+        self.ready.side_effect = None
+        self.ready.return_value = True
+        self.assertTrue(self.ensure())
+        self.run.assert_not_called()
 
 
 class EmbeddablePythonChecks(Fixture):

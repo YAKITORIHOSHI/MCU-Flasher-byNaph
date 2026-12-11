@@ -77,9 +77,15 @@ latest version.
 1. Open the `LAUNCHER` folder and run the entry for your system (table above).
 2. **Bootstrap** prepares a private Python runtime, the required packages, the
    board list and the default boards' tools (Arduino Uno, NodeMCU, ESP32 Dev
-   Module), plus the CP210x and CH34x USB drivers on Windows, in its own setup window. Linux may ask for your password to install system packages; Windows asks for permission once, for the USB drivers.
-   **Technical details** shows the installer output. Windows seeds pip when it creates the private
-   environment and shows live PlatformIO package progress in **Activity summary**.
+   Module), plus the CP210x and CH34x USB drivers on Windows, in its own setup
+   window. Linux may ask for your password to install system packages. Windows
+   asks once for Administrator permission when it needs to install the bundled
+   USB drivers. If the WCH driver window opens, click **Install**. Bootstrap
+   closes it once Windows confirms the CH34x driver and then continues. It
+   stages CP210x from the bundled Silicon Labs INF and applies its parameters.
+   Windows seeds pip when it creates the private Python environment.
+   **Technical details** shows installer output. **Activity summary**
+   shows the current setup phase and live PlatformIO package progress.
 3. Choose or create a project, then select a board and serial port in the
    **Controls** bar. On Linux and macOS, the first **Compile** for any other
    board downloads that board's compiler and uploader once.

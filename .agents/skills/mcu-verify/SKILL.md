@@ -1,6 +1,6 @@
 ---
 name: mcu-verify
-description: "Verify serial unplug and replug, one row per board, the assistant list, AI edit reverts, Windows component sources, release installer selection and prompts, Lite's remembered window, picker action visibility through resize, sketch routing, ticket field alignment, settled native editor viewports, SMB release packaging and source saves, automatic Lite board targets, editable Auto-Save geometry, portable native fixtures, deleted-view cleanup, Bootstrap console encoding and shared main/Lite packages, conservative cleanup, progress replacement, Bootstrap routing, resources, sample viewing and short ticket dashboards. Run MCU Flasher hardware-free and isolated native checks, including Lite multi-window/port-sharing, modal dialog, renderer/cancellation/visibility gates, keyboard routing, semantic navigation, pairing, save races, cross-device ticket deletion and installation; distinguish regressions from baseline failures and preserve Windows 11 verification limits. Verify the quick Bootstrap board stage and first-compile board tools without downloads. Verify Ghost Sketch session retirement, Windows startup diagnostics, shared UNC drive cleanup, and real POSIX Assistant startup frames. Verify Windows Bootstrap progress, first-run Cloud credential reset, MicroPython paths and live Assistant settings."
+description: "Verify serial unplug and replug, one row per board, the assistant list, AI edit reverts, Windows component sources, CH34x window ownership, CP210x INF and parameter staging, Node.js setup progress, release installer selection and prompts, Lite's remembered window, picker action visibility through resize, sketch routing, ticket field alignment, settled native editor viewports, SMB release packaging and source saves, automatic Lite board targets, editable Auto-Save geometry, portable native fixtures, deleted-view cleanup, Bootstrap console encoding and shared main/Lite packages, conservative cleanup, progress replacement, Bootstrap routing, resources, sample viewing and short ticket dashboards. Run MCU Flasher hardware-free and isolated native checks, including Lite multi-window/port-sharing, modal dialog, renderer/cancellation/visibility gates, keyboard routing, semantic navigation, pairing, save races, cross-device ticket deletion and installation; distinguish regressions from baseline failures and preserve Windows 11 verification limits. Verify the quick Bootstrap board stage and first-compile board tools without downloads. Verify Ghost Sketch session retirement, Windows startup diagnostics, shared UNC drive cleanup, and real POSIX Assistant startup frames. Verify Windows Bootstrap progress, first-run Cloud credential reset, MicroPython paths and live Assistant settings."
 ---
 
 # Verify MCU Flasher changes
@@ -78,6 +78,12 @@ installer with a fake launcher. Verify that automatic Windows reviews stay in
 the journal with the editor bar and toggle closed on every desktop OS, including
 unsaved conflicts and refused decisions. Verify the cloud arrow moves during an
 actual Auto-Save push and stops on completion, failure, hide and reduced motion.
+Windows driver fixtures cover driver publication, first-run wait, owned WCH
+windows, cancellation, timeout and the CP210x INF and parameter sequence.
+Keep WinGet's raw progress in Technical details and check the Node.js footer
+through installation and the transition to OpenCode. Actual UAC, vendor
+windows and USB driver activation require an isolated Windows installation.
+
 Windows MicroPython fixtures exercise
 isolated IDF script imports, UTF-8, short compiler junction routing, qstr response
 files that exceed the `cmd.exe` limit, and two-board scheduling. Verify update

@@ -516,6 +516,15 @@ class PackageJobChecks(unittest.TestCase):
         self.assertEqual(calls[-1], 'after-repair')
         gui.show_error.assert_not_called()
 
+    def test_windows_setup_stops_before_dependencies_if_ch34x_is_unverified(self):
+        def adjust(namespace, gui):
+            namespace["_prepare_bundled_windows_installers"].return_value = (False, False, {"ch34x": False})
+        namespace, gui, calls = self.windows_setup_worker(adjust=adjust)
+        self.assertIn("Windows has not verified the driver", gui.show_error.call_args.args[1])
+        namespace["ensure_pip_packages_parallel"].assert_not_called()
+        namespace["_spawn_main_gui"].assert_not_called()
+        self.assertNotIn("ensure_arduino_cli", calls)
+
     def test_embeddable_windows_bootstrap_creates_env_without_builtin_venv(self):
         root = self.folder / 'env'
         interpreter = root / 'Scripts/python.exe'

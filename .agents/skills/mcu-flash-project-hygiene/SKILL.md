@@ -1,6 +1,6 @@
 ---
 name: mcu-flash-project-hygiene
-description: "Maintain hidden AI edit history and its reverts, per-user Windows components with remembered permission prompts, SMB-safe source saves and release packaging, automatic Lite board targets, one shared main/Lite package store, verified duplicate consolidation and read-only resource discovery. Maintain MCU Flasher metadata, protected caches/journals, atomic source saves, sync-lock handling, persistent per-user Ubuntu installation, Ghost Sketch ownership, account ticket deletion, dated source-revision records, package publication, isolated Lite process lifecycles, complete Bootstrap source inventories and public release integrity and Windows installer selection. Preserve Ghost Sketch sources through session retirement and share owned Windows terminal drive mappings. Reset a fresh Windows copy’s saved Cloud sign-in and verify its private Python seed."
+description: "Maintain hidden AI edit history and its reverts, per-user Windows components with remembered permission prompts and verified CH34x and CP210x staging, SMB-safe source saves and release packaging, automatic Lite board targets, one shared main/Lite package store, verified duplicate consolidation and read-only resource discovery. Maintain MCU Flasher metadata, protected caches/journals, atomic source saves, sync-lock handling, persistent per-user Ubuntu installation, Ghost Sketch ownership, account ticket deletion, dated source-revision records, package publication, isolated Lite process lifecycles, complete Bootstrap source inventories and public release integrity and Windows installer selection. Preserve Ghost Sketch sources through session retirement and share owned Windows terminal drive mappings. Reset a fresh Windows copy’s saved Cloud sign-in and verify its private Python seed."
 ---
 
 # MCU Flasher Project Hygiene
@@ -19,6 +19,10 @@ by `main/core/ota_network.py` over mDNS on every OS.
 Windows permission prompts are remembered per component and installer bytes
 (`PromptLedger`, per user). Component archives are checked against their publisher's
 checksum, unpacked inside their own staging folder and replaced file by file.
+The interactive WCH installer and the bundled CP210x INF have separate
+permission records. Check Windows' published packages to decide driver
+readiness. Keep the WCH window and its children in one owned job, and finish
+the CP210x parameter import only after staging succeeds.
 
 Windows Bootstrap uses a verified portable virtualenv and its pip seed for the
 embeddable runtime. Keep the seed with the runtime and its cache inside app data.
