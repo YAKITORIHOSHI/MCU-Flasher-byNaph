@@ -199,6 +199,9 @@ class RuntimeChecks(unittest.TestCase):
             self.assertEqual(toolchain._resource_safe_worker_count("MAX", 6, 0.4, physical_cpus=6), 1)
             self.assertEqual(toolchain._resource_safe_worker_count("MAX", 8, 8, physical_cpus=4), 2)
             self.assertEqual(toolchain._resource_safe_worker_count("MAX", 12, 8, physical_cpus=6), 4)
+            # An ESP32 compile job can hold about 0.7 GB, so memory, not the
+            # core count, limits a many-core PC with modest RAM.
+            self.assertEqual(toolchain._resource_safe_worker_count("MAX", 32, 8.0, physical_cpus=32), 10)
         api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
         with patch.object(web_bridge, "load_gui_config", return_value={"compiler_jobs": 99}), patch.object(web_bridge, "get_optimal_compiler_jobs", return_value=2):
             self.assertEqual(api._get_jobs(), 2)

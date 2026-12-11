@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import errno
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -70,6 +71,15 @@ CLONE_TIMEOUT_SECONDS = 15 * 60
 SOURCE_CACHE_DIRECTORY = "source-cache"
 MAX_SOURCE_CACHE_BYTES = 512 * 1024 * 1024
 ARCHIVE_TIMEOUT_SECONDS = 15 * 60
+# GitHub's archive arrives without a size, so the bar measures it against the size of
+# the last archive this copy downloaded, or this estimate before the first one.
+ARCHIVE_SIZE_ESTIMATE_BYTES = 44 * 1024 * 1024
+# How much of one update's bar each stage fills. Unpacking and installing take seconds
+# to minutes and were silent, which left the download's last numbers standing still.
+CLONE_STAGE_SHARE = (0.0, 85.0)
+ARCHIVE_STAGE_SHARES = {"download": (0.0, 70.0), "unpack": (70.0, 82.0)}
+INSTALL_STAGE_SHARE = (85.0, 100.0)
+ARCHIVE_INSTALL_STAGE_SHARE = (82.0, 100.0)
 # Each startup request gets this long. A launch normally makes two, and a window
 # appears only afterwards, so the launcher's whole check is bounded by the budget.
 # Running out of it only postpones an update to a later launch.
@@ -186,11 +196,70 @@ class TransferProgress:
         return " · ".join(parts)
 
 
-def progress_bar(percent: float | None, width: int = 24, *, ascii_only: bool = False) -> str:
-    """A fixed-width text bar; an unknown amount shows as an empty bar."""
+def progress_bar(percent: float | None, width: int = 24, *, ascii_only: bool = False,
+                 elapsed: float | None = None) -> str:
+    """A fixed-width text bar. An unknown amount is empty, or with ``elapsed`` a short
+    segment that moves across it, so a running step never looks frozen."""
     full, empty = ("#", "-") if ascii_only else ("█", "░")
+    if percent is None and elapsed is not None and width > 0:
+        segment = max(1, width // 4)
+        travel = width - segment
+        step = int(max(0.0, float(elapsed)) * 8) % max(1, 2 * travel)
+        start = step if step <= travel else 2 * travel - step
+        return f"[{empty * start}{full * segment}{empty * (width - segment - start)}]"
     filled = 0 if percent is None else max(0, min(width, round(width * float(percent) / 100.0)))
     return f"[{full * filled}{empty * (width - filled)}]"
+
+
+def estimated_percent(received: int, expected: int | None) -> float | None:
+    """How much of a download whose size is only estimated has arrived.
+
+    Up to 90% this is the plain fraction. Past that the bar keeps creeping towards
+    99% however far the estimate was off, instead of standing at a cap."""
+    if not expected or expected <= 0:
+        return None
+    fraction = max(0.0, float(received)) / float(expected)
+    if fraction <= 0.9:
+        return fraction * 100.0
+    return 90.0 + 9.0 * (1.0 - math.exp(-(fraction - 0.9) / 0.2))
+
+
+def _stage_progress(progress: Callable[[TransferProgress], None] | None, share: tuple[float, float],
+                    began: float) -> Callable[[TransferProgress], None] | None:
+    """Spread one stage's 0-100% over its share of the update's single bar.
+
+    The elapsed time is the whole update's, so the clock keeps running from one
+    stage to the next instead of restarting or freezing between them."""
+    if progress is None:
+        return None
+    low, high = share
+
+    def send(update: TransferProgress) -> None:
+        percent = None if update.percent is None else (
+            low + (high - low) * max(0.0, min(100.0, float(update.percent))) / 100.0)
+        progress(TransferProgress(update.phase, percent, update.detail, time.monotonic() - began))
+    return send
+
+
+def _counted_progress(progress: Callable[[TransferProgress], None] | None, phase: str,
+                      unit: str = "files") -> Callable[..., None]:
+    """Report a counted step at most every PROGRESS_INTERVAL_SECONDS (and on request)."""
+    started = time.monotonic()
+    last_sent = [-1.0]
+
+    def send(done: int, total: int, force: bool = False) -> None:
+        if progress is None:
+            return
+        now = time.monotonic()
+        if not force and now - last_sent[0] < PROGRESS_INTERVAL_SECONDS:
+            return
+        last_sent[0] = now
+        percent = 100.0 if total <= 0 else min(100.0, done * 100.0 / total)
+        try:
+            progress(TransferProgress(phase, percent, f"{done}/{total} {unit}", now - started))
+        except Exception:
+            pass  # A display failure must not stop or fail the update itself.
+    return send
 
 
 def parse_git_progress(line: str) -> tuple[str, float | None, str] | None:
@@ -896,7 +965,9 @@ def install_staged_source(root: Path | str, source_root: Path | str, source_name
                           candidate: SourceCandidate, *, strategy: str,
                           report: Callable[[str], None] | None = None,
                           state_base: Path | str | None = None,
-                          cancelled: Callable[[], bool] | None = None) -> InstalledUpdate:
+                          cancelled: Callable[[], bool] | None = None,
+                          progress: Callable[[TransferProgress], None] | None = None,
+                          archive_bytes: int | None = None) -> InstalledUpdate:
     """Apply a pre-validated staged source tree; public for isolated verification."""
     reason = update_skip_reason(root)
     if reason:
@@ -926,7 +997,11 @@ def install_staged_source(root: Path | str, source_root: Path | str, source_name
         if cancelled is not None and cancelled():
             raise ApplicationUpdateError("Application update skipped before installation.")
         report("Verifying and refreshing application source files…")
-        for relative in selected:
+        # Comparing every file takes a while on Windows, where each read is scanned.
+        installing = _counted_progress(progress, "Installing application files")
+        installing(0, len(selected), force=True)
+        for index, relative in enumerate(selected, 1):
+            installing(index, len(selected))
             source = _safe_file_below(staged_root, relative)
             destination = _safe_destination(install_root, relative)
             existed = destination.exists() or destination.is_symlink()
@@ -941,6 +1016,7 @@ def install_staged_source(root: Path | str, source_root: Path | str, source_name
             operations.append(_Operation(relative, existed))
             changed += 1
 
+        installing(len(selected), len(selected), force=True)
         for relative in stale:
             destination = _safe_destination(install_root, relative)
             if not (destination.exists() or destination.is_symlink()):
@@ -985,6 +1061,10 @@ def install_staged_source(root: Path | str, source_root: Path | str, source_name
             "strategy": strategy,
             "managed_files": [relative.as_posix() for relative in selected],
         }
+        recorded_size = archive_bytes or previous_state.get("archive_bytes")
+        if isinstance(recorded_size, int) and 0 < recorded_size <= MAX_ARCHIVE_BYTES:
+            # The next archive download measures its progress against this size.
+            next_state["archive_bytes"] = recorded_size
         _write_json_atomically(state_file, next_state)
         report("GitHub source update verified. Restarting MCU Flasher…")
         return InstalledUpdate(candidate, changed, preserved, strategy)
@@ -1613,7 +1693,9 @@ def _prepare_git_source(stage: Path, candidate: SourceCandidate,
 def _download_source_archive(candidate: SourceCandidate, archive: Path, *, report: Callable[[str], None],
                              opener: Callable[..., Any] = urlopen,
                              progress: Callable[[TransferProgress], None] | None = None,
-                             cancelled: Callable[[], bool] | None = None) -> None:
+                             cancelled: Callable[[], bool] | None = None,
+                             expected_bytes: int | None = None) -> int:
+    """Download the archive and return its size in bytes."""
     report("Git is unavailable; downloading the same verified GitHub source revision…")
     operation = "GitHub source download"
     deadline = _network_deadline(ARCHIVE_TIMEOUT_SECONDS, operation)
@@ -1628,11 +1710,20 @@ def _download_source_archive(candidate: SourceCandidate, archive: Path, *, repor
         last_sent = now
         megabytes = received / (1024 * 1024)
         rate = megabytes / max(0.001, now - started)
-        # codeload streams without a length, so the amount received is what moves.
-        percent = min(100.0, received * 100.0 / total) if total else None
+        if total:
+            percent = min(100.0, received * 100.0 / total)
+            amount = f"{megabytes:.2f} of {total / (1024 * 1024):.2f} MiB"
+        else:
+            # codeload streams without a length: measure against the expected size.
+            percent = estimated_percent(received, expected_bytes)
+            amount = f"{megabytes:.2f} MiB"
+            if expected_bytes and received < expected_bytes:
+                amount = f"{megabytes:.2f} of about {expected_bytes / (1024 * 1024):.0f} MiB"
+        if force and received and total is None and expected_bytes:
+            percent = 100.0  # The stream has ended: whatever arrived is the whole archive.
         try:
             progress(TransferProgress("Downloading the source archive", percent,
-                                      f"{megabytes:.2f} MiB | {rate:.2f} MiB/s", now - started))
+                                      f"{amount} | {rate:.2f} MiB/s", now - started))
         except Exception:
             pass
     request = Request(
@@ -1668,6 +1759,7 @@ def _download_source_archive(candidate: SourceCandidate, archive: Path, *, repor
                     stream.write(chunk)
                     send(total)
             send(total, force=True)
+            return received
     except HTTPError as exc:
         raise ApplicationUpdateError(f"GitHub could not download the source update ({exc.code}).") from exc
     except (URLError, OSError, TimeoutError) as exc:
@@ -1676,7 +1768,9 @@ def _download_source_archive(candidate: SourceCandidate, archive: Path, *, repor
         raise ApplicationUpdateError("GitHub returned an empty source archive.")
 
 
-def _extract_source_archive(archive: Path, destination: Path) -> tuple[Path, list[str]]:
+def _extract_source_archive(archive: Path, destination: Path, *,
+                            progress: Callable[[TransferProgress], None] | None = None,
+                            ) -> tuple[Path, list[str]]:
     """Extract one GitHub checkout wrapper, rejecting links and path escapes."""
     try:
         with zipfile.ZipFile(archive) as bundle:
@@ -1721,7 +1815,9 @@ def _extract_source_archive(archive: Path, destination: Path) -> tuple[Path, lis
                 raise ApplicationUpdateError("The GitHub source archive is empty.")
             source_root = destination / "source"
             source_root.mkdir()
-            for relative, info in files:
+            unpacking = _counted_progress(progress, "Unpacking the source archive")
+            for index, (relative, info) in enumerate(files, 1):
+                unpacking(index, len(files))
                 if _preserve_local_path(relative):
                     continue  # Never installed (installers/, say): long or large paths stay out of staging.
                 output = _safe_destination(source_root, relative)
@@ -1733,6 +1829,7 @@ def _extract_source_archive(archive: Path, destination: Path) -> tuple[Path, lis
                         os.chmod(output, stat.S_IMODE(mode))
                     except OSError:
                         pass
+            unpacking(len(files), len(files), force=True)
     except (OSError, zipfile.BadZipFile) as exc:
         raise ApplicationUpdateError(f"The GitHub source archive could not be extracted safely: {exc}") from exc
     return source_root, [relative.as_posix() for relative, _info in files]
@@ -1841,22 +1938,35 @@ def _apply_source_update_locked(install_root: Path, candidate: SourceCandidate, 
 
     cache = state_file.parent / SOURCE_CACHE_DIRECTORY
     verified_checkout: Path | None = None
+    began = time.monotonic()
+    archive_bytes: int | None = None
+    install_share = INSTALL_STAGE_SHARE
     try:
         try:
-            source_root, names = _prepare_git_source(stage, candidate, report, progress, cancelled, cache,
-                                                     installed=install_root)
+            source_root, names = _prepare_git_source(stage, candidate, report,
+                                                     _stage_progress(progress, CLONE_STAGE_SHARE, began),
+                                                     cancelled, cache, installed=install_root)
             strategy = "git-clone"
             if source_root.name == "repository":
                 verified_checkout = source_root
         except _GitUnavailable:
             report("Clone unavailable; using GitHub's immutable source archive instead…")
             archive = stage / "source.zip"
-            _download_source_archive(candidate, archive, report=report, opener=opener,
-                                     progress=progress, cancelled=cancelled)
-            source_root, names = _extract_source_archive(archive, stage)
+            recorded = _read_json(state_file).get("archive_bytes")
+            expected = recorded if isinstance(recorded, int) and 0 < recorded <= MAX_ARCHIVE_BYTES \
+                else ARCHIVE_SIZE_ESTIMATE_BYTES
+            archive_bytes = _download_source_archive(
+                candidate, archive, report=report, opener=opener, cancelled=cancelled,
+                progress=_stage_progress(progress, ARCHIVE_STAGE_SHARES["download"], began),
+                expected_bytes=expected)
+            source_root, names = _extract_source_archive(
+                archive, stage, progress=_stage_progress(progress, ARCHIVE_STAGE_SHARES["unpack"], began))
             strategy = "github-source-archive"
+            install_share = ARCHIVE_INSTALL_STAGE_SHARE
         return install_staged_source(install_root, source_root, names, candidate, strategy=strategy,
-                                     report=report, state_base=state_base, cancelled=cancelled)
+                                     report=report, state_base=state_base, cancelled=cancelled,
+                                     progress=_stage_progress(progress, install_share, began),
+                                     archive_bytes=archive_bytes)
     finally:
         # A checkout verified at the exact commit is kept even if installing failed
         # (a locked file, say), so the retry needs no second download. Every use
