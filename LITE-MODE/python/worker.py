@@ -357,7 +357,7 @@ class Output:
 
 
 # The actions "Clear on action" clears the build monitor before, as in the main window.
-_CLEARING_ACTIONS = frozenset({"compile", "upload", "clean", "micropython_flash"})
+_CLEARING_ACTIONS = frozenset({"compile", "upload", "clean"})
 
 class Worker:
     def __init__(self, state, output, *, main_core=None, main_download=None, session=None):
@@ -916,26 +916,6 @@ class Worker:
         if owner:
             raise ValueError(f"{self.api.current_port} is selected in {owner}. Release it there first.")
 
-    def run_micropython_firmware(self, request):
-        from main.core.micropython_backend import firmware_board
-
-        if self.source is None or not self.api.is_micropython:
-            raise ValueError("Open a MicroPython sketch first")
-        if not self.micropython_tools.idf_ready():
-            raise ValueError("Install ESP-IDF in Resources → MicroPython")
-        firmware = firmware_board(self.api._resolve_board_info())
-        if not firmware:
-            raise ValueError("Select a MicroPython board for firmware")
-        if (request.get("source"), request.get("board"), request.get("port"), request.get("firmware")) != (
-                str(self.source), self.api.current_board, self.api.current_port, firmware):
-            raise ValueError("The sketch, board or port changed. Confirm the firmware target again.")
-        self.require_connected_port("Flash Firmware")
-        from main.core.ota import is_network_port
-        if is_network_port(self.api.current_port):
-            raise ValueError("Firmware flashing uses the board's USB port. Select it in Connection.")
-        # Setup built the firmware; this brings the build up to date before flashing it.
-        self.api.build_micropython_firmware(flash=True, erase=request.get("erase") is True)
-
     def pio_environment(self):
         core = self.inventory.core
         env = dict(os.environ)
@@ -1444,10 +1424,6 @@ class Worker:
             else:
                 # Lite's private copy: a MicroPython sketch's caches and .venv, or the Arduino build cache.
                 self.api.clean_cache()
-        elif cmd == "micropython_flash":
-            if self.micropython_tools is None:
-                raise ValueError(MICROPYTHON_UPDATE_REQUIRED)
-            self.run_micropython_firmware(request)
         elif cmd == "micropython_install":
             if self.micropython_tools is None:
                 raise ValueError(MICROPYTHON_UPDATE_REQUIRED)

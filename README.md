@@ -81,7 +81,8 @@ latest version.
    window. Linux may ask for your password to install system packages. Windows
    asks once for Administrator permission when it needs to install the bundled
    USB drivers. If the WCH driver window opens, click **Install**. Bootstrap
-   closes it once Windows confirms the CH34x driver and then continues. It
+   closes it once Windows confirms the CH34x driver (also when Windows 11 names
+   the installed driver package only by its short name) and then continues. It
    stages CP210x from the bundled Silicon Labs INF and applies its parameters.
    Windows seeds pip when it creates the private Python environment.
    **Technical details** shows installer output. **Activity summary**
@@ -158,12 +159,17 @@ to start the imported file.
   [Upstream MicroPython firmware catalog](https://micropython.org/download/)
 - **Upload** copies the saved Python files to the selected board over its
   MicroPython serial REPL, then restarts the interpreter to run `main.py`.
+  A sketch that keeps running, or a board still in `boot.py` waiting for Wi-Fi,
+  gets Ctrl-C round after round; if it still does not stop, MCU Flasher restarts
+  the board the way esptool does and stops it while it starts.
   A board that does not run MicroPython, such as one still running an Arduino
   sketch, first gets the selected board's MicroPython firmware (an ESP32-S3 with
   octal PSRAM gets the Octal-SPIRAM build). Select the board and serial port in **Controls**.
 - **Upload over Wi-Fi**: upload once by USB with a `boot.py` that joins Wi-Fi and
-  runs `webrepl.start(password="...")`. When Serial Monitor shows its address, the
-  board appears in the port list as **MicroPython board (Wi-Fi WebREPL)**; pick it to
+  runs `webrepl.start(password="...")`. The board appears in the port list as
+  **MicroPython board (Wi-Fi WebREPL)** without a cable: MCU Flasher and MCU Lite
+  look for WebREPL on this computer's local network, and Serial Monitor's printed
+  address or a board found before also count; pick it to
   upload and watch its output without a cable. MCU Flasher tries the saved
   password, then the sketch's, then its own, and asks for the WebREPL password
   only when the board accepts none of them. WebREPL serves one session at a

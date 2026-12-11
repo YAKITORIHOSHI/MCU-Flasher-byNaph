@@ -208,8 +208,9 @@ for _ in range(100):  # Up to 10 s
 webrepl.start(password="your-pass")  # the user sets it: 4 to 9 characters
 ```
 
-- Serial Monitor sees a printed address (`webrepl.start` prints `WebREPL server started on http://<address>:8266/`
-  when Wi-Fi is already up), and the port list then shows the board as **MicroPython board (Wi-Fi WebREPL)**;
+- The port list shows the board as **MicroPython board (Wi-Fi WebREPL)** without a cable: MCU Flasher and MCU
+  Lite sweep this computer's private /24 networks for port 8266 (`webrepl.find_on_lan`), and a printed address
+  (`webrepl.start` prints `WebREPL server started on http://<address>:8266/`) or a remembered board also counts;
   select it and Upload. MCU Flasher tries the password it saved for that board, then the one the sketch's
   files set, then its own `boot.py` password, and asks only when the board refuses them all; the one that works
   is kept in the computer's credential store.
@@ -225,7 +226,8 @@ webrepl.start(password="your-pass")  # the user sets it: 4 to 9 characters
   closes MCU Flasher's connection before asking for the password. MCU Flasher closes its own Serial Monitor
   before an upload; for anything else, close that session or press the board's Reset button.
 - Upload stops the sketch with Ctrl-C over WebREPL as over USB: keep the main loop short and interruptible (see
-  `serial-monitor-output`), or Wi-Fi uploads never get in.
+  `serial-monitor-output`), or Wi-Fi uploads never get in. Over USB it repeats Ctrl-C and, if needed,
+  restarts the board as esptool does (RTS on EN) to stop it while `boot.py` runs.
 - Firmware flashing (**MicroPython Firmware**) always uses the USB port.
 - Keep the Wi-Fi credentials and WebREPL password in `boot.py` (or a `secrets.py` it imports), never in printed
   output. A board whose `boot.py` joins Wi-Fi still answers when `main.py` crashes.

@@ -401,7 +401,6 @@ const PROJECT_DIALOG: &str = "Open sketch";
 const RESOURCES_DIALOG: &str = "Resources";
 const BOARD_DIALOG: &str = "Choose your board";
 const SPEED_DIALOG: &str = "Upload speed";
-const FIRMWARE_DIALOG: &str = "Flash MicroPython firmware";
 const QUESTION_DIALOG: &str = "Wi-Fi upload";
 const LOGS_GUIDE_DIALOG: &str = "How to use logs";
 const PROJECT_PATH: &str = "lite-project-path";
@@ -857,14 +856,6 @@ struct CloudState {
     conflict: Option<CloudConflict>,
 }
 
-struct FlashTarget {
-    source: String,
-    board: String,
-    port: String,
-    firmware: String,
-    erase: bool,
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum LogTone {
     Info,
@@ -1169,7 +1160,6 @@ pub struct LiteApp {
     micropython_project: bool,
     micropython: MicroPythonTools,
     firmware: Option<FirmwareBoard>,
-    flash_target: Option<FlashTarget>,
     recent_projects: Vec<String>,
     recent_boards: Vec<String>,
     files: Vec<String>,
@@ -1432,7 +1422,6 @@ impl LiteApp {
             micropython_project: false,
             micropython: MicroPythonTools::default(),
             firmware: None,
-            flash_target: None,
             recent_projects: vec![],
             recent_boards: vec![],
             files: vec![],
@@ -1985,7 +1974,6 @@ impl LiteApp {
             (self.resources_open, RESOURCES_DIALOG),
             (self.board_dialog, BOARD_DIALOG),
             (self.speed_question.is_some(), SPEED_DIALOG),
-            (self.flash_target.is_some(), FIRMWARE_DIALOG),
             (self.question.is_some(), QUESTION_DIALOG),
             (self.logs_guide, LOGS_GUIDE_DIALOG),
         ];
@@ -2013,7 +2001,6 @@ impl LiteApp {
         // The board picker and confirmations handle their own Escape and Enter keys.
         if top != BOARD_DIALOG
             && top != SPEED_DIALOG
-            && top != FIRMWARE_DIALOG
             && top != QUESTION_DIALOG
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
@@ -2995,7 +2982,7 @@ impl LiteApp {
         }
     }
 
-    /// ESP-IDF and firmware actions, above the MicroPython samples.
+    /// ESP-IDF setup, above the MicroPython samples.
     fn micropython_tools(&mut self, ui: &mut egui::Ui) {
         if self.micropython.idf_version.is_empty() {
             ui.label("Close the other Lite windows and reopen Lite to update MicroPython support.");
@@ -3023,39 +3010,6 @@ impl LiteApp {
             "ESP-IDF {} is ready.",
             self.micropython.idf_version
         ));
-        if !self.micropython_project {
-            ui.label("Open a MicroPython sketch to flash firmware.");
-            return;
-        }
-        let firmware_board = !self.micropython.firmware_board.is_empty();
-        if !firmware_board {
-            ui.label("Choose a MicroPython board to flash firmware.");
-        }
-        // ESP-IDF setup builds every board's firmware; flashing brings it up to date first.
-        let width = ui.available_width().min(148.0);
-        action_row(ui, false, 36.0, |ui| {
-            let problem = self.action_problem(true);
-            ui.add_enabled_ui(firmware_board && problem.is_none(), |ui| {
-                if button(
-                    ui,
-                    "Flash firmware",
-                    "",
-                    Tone::Primary,
-                    egui::vec2(width, 36.0),
-                )
-                .on_disabled_hover_text(problem.unwrap_or("Choose a firmware target"))
-                .clicked()
-                {
-                    self.flash_target = Some(FlashTarget {
-                        source: self.source.clone(),
-                        board: self.board.clone(),
-                        port: self.port.clone(),
-                        firmware: self.micropython.firmware_board.clone(),
-                        erase: false,
-                    });
-                }
-            });
-        });
     }
 
     fn show_build_monitor(&mut self) {
@@ -4504,9 +4458,6 @@ impl LiteApp {
         if self.speed_question.is_some() {
             self.speed_question(ctx);
         }
-        if self.flash_target.is_some() {
-            self.flash_confirmation(ctx);
-        }
         if self.question.is_some() {
             self.upload_question(ctx);
         }
@@ -4631,64 +4582,6 @@ impl LiteApp {
             self.question = None;
             self.question_password.clear();
             self.send(json!({"cmd": "answer", "id": question.id, "value": value}));
-        }
-    }
-
-    fn flash_confirmation(&mut self, ctx: &egui::Context) {
-        let Some(mut target) = self.flash_target.take() else {
-            return;
-        };
-        let can_flash = self.action_problem(true).is_none()
-            && self.micropython_project
-            && self.micropython.idf_ready
-            && target.source == self.source
-            && target.board == self.board
-            && target.port == self.port
-            && target.firmware == self.micropython.firmware_board;
-        let mut open = true;
-        let mut confirm = false;
-        let mut cancel = false;
-        picker_window(ctx, FIRMWARE_DIALOG, egui::vec2(460.0, 205.0), 0.0)
-            .resizable(false)
-            .open(&mut open)
-            .vscroll(true)
-            .show(ctx, |ui| {
-                ui.label(format!(
-                    "Replace the firmware on {} at {} with {}?",
-                    target.board, target.port, target.firmware
-                ));
-                ui.checkbox(
-                    &mut target.erase,
-                    "Erase the board's existing flash data first",
-                );
-                ui.add_space(8.0);
-                let width = ui.available_width().min(148.0);
-                let stacked = ui.available_width() < width * 2.0 + ui.spacing().item_spacing.x;
-                action_row(ui, stacked, 36.0, |ui| {
-                    cancel = button(ui, "Cancel", "", Tone::Secondary, egui::vec2(width, 36.0))
-                        .clicked();
-                    ui.add_enabled_ui(can_flash, |ui| {
-                        confirm = button(
-                            ui,
-                            "Flash firmware",
-                            "",
-                            Tone::Primary,
-                            egui::vec2(width, 36.0),
-                        )
-                        .on_disabled_hover_text("Check the selected board and port before flashing")
-                        .clicked();
-                    });
-                });
-                cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
-            });
-        if confirm && can_flash && open && !cancel {
-            self.show_build_monitor();
-            self.error.clear();
-            self.send(json!({"cmd": "micropython_flash", "source": target.source, "board": target.board,
-                             "port": target.port, "firmware": target.firmware, "erase": target.erase,
-                             "clear_build": self.clear_build, "clear_serial": self.clear_serial}));
-        } else if open && !cancel {
-            self.flash_target = Some(target);
         }
     }
 

@@ -91,7 +91,8 @@ Main's MicroPython boards (`micropython_backend.boards()`, tagged with firmware 
 Compile and REPL Upload need one, and Upload a claimed, connected port. Reuse
 Main's source compiler and uploader. Resources offers ESP-IDF only on request and
 reuses Main's prepared SDK and receipt when its private runtime is available.
-Require explicit confirmation of the sketch, board and port for firmware flashing.
+Resources has no Flash firmware action; the only firmware write is Main's Upload
+fallback for a board that does not answer as a MicroPython REPL.
 
 Several Lite windows may share one state directory. Each worker holds
 workers/<pid>.lock for life and keeps scratch under sessions/<pid>; refresh the

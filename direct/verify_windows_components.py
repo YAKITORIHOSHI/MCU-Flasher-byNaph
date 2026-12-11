@@ -476,6 +476,26 @@ class PublishedDriverChecks(Fixture):
             self.assertTrue(components.serial_driver_staged("ch341ser.inf"))
         self.assertTrue(all(Path(call.args[0]) == unregistered for call in setup.SetupGetInfPublishedNameW.call_args_list))
 
+    def test_a_bare_published_name_is_found_in_the_inf_folder(self):
+        # Windows 11 answers SetupGetInfPublishedNameW with "oem2.inf", not its path: an installed
+        # CH34x driver was read as missing and Setup stopped on it.
+        inf = self.root / "System32/DriverStore/FileRepository/ch341ser.inf_amd64_12fd7c1278610ffb/ch341ser.inf"
+        inf.parent.mkdir(parents=True)
+        inf.touch()
+        published = self.root / "INF/oem2.inf"
+        published.parent.mkdir()
+
+        def find(_inf, output, _size, _needed):
+            output.value = "oem2.inf"
+            return True
+
+        setup = SimpleNamespace(SetupGetInfPublishedNameW=Mock(side_effect=find))
+        with patch.dict(os.environ, {"SystemRoot": str(self.root)}), \
+                patch.object(ctypes, "WinDLL", return_value=setup, create=True):
+            self.assertFalse(components.serial_driver_staged("ch341ser.inf"), "Only a package Windows published")
+            published.touch()
+            self.assertTrue(components.serial_driver_staged("ch341ser.inf"))
+
 
 class CH34xChecks(Fixture):
     def setUp(self):

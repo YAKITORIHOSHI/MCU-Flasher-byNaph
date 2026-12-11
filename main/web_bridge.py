@@ -1179,7 +1179,7 @@ class MCUWebBackendAPI:
             except Exception:
                 found = []
             try:
-                found = found + self._webrepl_boards()
+                found = found + self._webrepl_boards(lan=thorough)
             except Exception:
                 pass
             try:
@@ -1191,18 +1191,23 @@ class MCUWebBackendAPI:
                    and time.monotonic() < deadline):
                 self._network_scan.wait(0.5)
 
-    def _webrepl_boards(self) -> list[dict]:
-        """MicroPython boards serving WebREPL at an address this sketch printed or one used before."""
+    def _webrepl_boards(self, *, lan: bool = False) -> list[dict]:
+        """MicroPython boards serving WebREPL at an address this sketch printed or one used before,
+        and, with ``lan``, any on this computer's network (see ``webrepl.find_on_lan``)."""
         if not self.is_micropython:
             return []
         from concurrent.futures import ThreadPoolExecutor
         from main.core import webrepl
         from main.core.config import get_webrepl_hosts, remember_webrepl_host
         hosts = list(dict.fromkeys([*sorted(self._webrepl_hosts), *get_webrepl_hosts()]))[:12]
-        if not hosts:
-            return []
-        with ThreadPoolExecutor(max_workers=min(8, len(hosts))) as pool:
-            answered = [host for host, served in zip(hosts, pool.map(webrepl.answers, hosts)) if served]
+        answered = []
+        if hosts:
+            with ThreadPoolExecutor(max_workers=min(8, len(hosts))) as pool:
+                answered = [host for host, served in zip(hosts, pool.map(webrepl.answers, hosts)) if served]
+        if lan:
+            # A board whose sketch printed nothing here (uploaded from MCU Lite, the other app, or over
+            # USB elsewhere) is found on the network, without its USB cable.
+            answered += [host for host in webrepl.find_on_lan() if host not in answered]
         for host in answered:
             remember_webrepl_host(host)
         return [{"device": host, "board": "", "hostname": "", "webrepl": True, "gone": False} for host in answered]
