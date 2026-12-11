@@ -24,6 +24,7 @@ const TERMINAL: Color32 = Color32::from_rgb(26, 30, 28);
 const LIMIT: usize = 4000;
 
 fn log_columns(text: &str) -> usize {
+    let text = crate::ansi::strip(text);
     text.split('\t').map(UnicodeWidthStr::width).sum::<usize>() + text.matches('\t').count() * 4
 }
 
@@ -110,6 +111,61 @@ impl Palette {
             (true, LogTone::Warning) => YELLOW,
             (_, LogTone::Dim) => self.muted,
             _ => self.ink,
+        }
+    }
+
+    /// The 16 ANSI system colors a device's escape sequences pick, in this theme's tones.
+    fn ansi_colors(self) -> crate::ansi::Colors {
+        let (blue, magenta, cyan) = if self.dark {
+            (
+                Color32::from_rgb(130, 170, 255),
+                Color32::from_rgb(220, 150, 230),
+                Color32::from_rgb(110, 210, 210),
+            )
+        } else {
+            (
+                Color32::from_rgb(30, 70, 170),
+                Color32::from_rgb(130, 40, 130),
+                Color32::from_rgb(0, 110, 120),
+            )
+        };
+        let normal = [
+            self.muted,
+            self.log_color(LogTone::Error),
+            self.log_color(LogTone::Success),
+            self.log_color(LogTone::Warning),
+            blue,
+            magenta,
+            cyan,
+            self.ink,
+        ];
+        // The bright eight lean toward the ink, so they stand out from the normal eight.
+        let toward = if self.dark {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
+        let lean = |color: Color32| {
+            let blend = |a: u8, b: u8| ((a as u16 * 3 + b as u16) / 4) as u8;
+            Color32::from_rgb(
+                blend(color.r(), toward.r()),
+                blend(color.g(), toward.g()),
+                blend(color.b(), toward.b()),
+            )
+        };
+        let mut system = [self.ink; 16];
+        for (index, color) in normal.into_iter().enumerate() {
+            system[index] = color;
+            system[index + 8] = if index == 0 || index == 7 {
+                color
+            } else {
+                lean(color)
+            };
+        }
+        crate::ansi::Colors {
+            ink: self.ink,
+            background: self.terminal,
+            system,
         }
     }
 }
@@ -967,6 +1023,16 @@ impl Log {
 
     /// Serial output: the device's own lines (`device`) may hold `<LOGS#Name>` messages.
     fn push_serial(&mut self, text: &str, tag: &str, newline: bool, device: bool) {
+        // A device that clears its screen (ESC[2J and the like) starts the view over.
+        let text = match crate::ansi::after_clear(text).filter(|_| device) {
+            Some(rest) => {
+                self.lines.clear();
+                self.partial.clear();
+                self.max_columns = 0;
+                rest
+            }
+            None => text,
+        };
         if !device && !self.partial.is_empty() {
             // The app's own line starts a new row after the device's unfinished one.
             self.append("", "", true, None, true);
@@ -1035,23 +1101,27 @@ impl Log {
     }
 
     fn text(&self) -> String {
-        self.lines
+        let text = self
+            .lines
             .iter()
             .map(|line| line.text.as_str())
             .chain(std::iter::once(self.partial.as_str()))
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n");
+        crate::ansi::strip(&text).into_owned()
     }
 
     /// One log's lines, as its view shows them.
     fn channel_text(&self, name: &str) -> String {
-        self.lines
+        let text = self
+            .lines
             .iter()
             .filter_map(|line| line.in_channel(name))
             .map(str::to_owned)
             .chain(self.partial_view(Some(name)))
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n");
+        crate::ansi::strip(&text).into_owned()
     }
 
     /// The unfinished last line as a serial view shows it: its messages marked `[Name]`, or
@@ -1481,7 +1551,7 @@ impl LiteApp {
             resource_columns: None,
         };
         app.build_log.push(
-            "MCU Flasher / Lite\nOpen an Arduino or MicroPython sketch. Select its board and port to upload.",
+            "MCU Lite\nOpen an Arduino or MicroPython sketch. Select its board and port to upload.",
             "info",
             true,
         );
@@ -1764,10 +1834,10 @@ impl LiteApp {
             && (self.port.is_empty() || !self.ports.iter().any(|port| port.device == self.port))
         {
             Some("Select a connected serial port before Upload")
-        } else if upload && self.network_port() && self.micropython_project {
-            Some("MicroPython uses the board's USB port")
         } else if upload
             && self.network_port()
+            // A MicroPython board on Wi-Fi takes uploads through its WebREPL.
+            && !self.micropython_project
             && (!matches!(self.platform.as_str(), "espressif32" | "espressif8266")
                 || self.framework != "arduino")
         {
@@ -3593,8 +3663,6 @@ impl LiteApp {
                                 Some("Wait for the current operation")
                             } else if self.source.is_empty() {
                                 Some("Open a sketch folder first")
-                            } else if self.micropython_project {
-                                Some("MicroPython compile output is temporary")
                             } else {
                                 None
                             },
@@ -4142,13 +4210,21 @@ impl LiteApp {
                                 egui::vec2(content_width, row_height),
                                 egui::Layout::left_to_right(Align::Center),
                                 |ui| {
-                                    ui.add(
+                                    // A device's ANSI colors and styles paint the row; other
+                                    // escape sequences stay hidden.
+                                    let label = if text.contains('\x1b') {
+                                        egui::Label::new(crate::ansi::layout(
+                                            text,
+                                            FontId::monospace(13.0),
+                                            color,
+                                            &palette.ansi_colors(),
+                                        ))
+                                    } else {
                                         egui::Label::new(
                                             RichText::new(text).monospace().size(13.0).color(color),
                                         )
-                                        .selectable(true)
-                                        .extend(),
-                                    )
+                                    };
+                                    ui.add(label.selectable(true).extend())
                                 },
                             );
                             #[cfg(test)]
@@ -4323,13 +4399,9 @@ impl LiteApp {
                     logo_button(ui, &mut self.logo_gesture, Instant::now());
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new(if compact {
-                                "MCU / Lite"
-                            } else {
-                                "MCU Flasher / Lite"
-                            })
-                            .size(if compact { 20.0 } else { 22.0 })
-                            .family(FontFamily::Name("bold".into())),
+                            RichText::new("MCU Lite")
+                                .size(if compact { 20.0 } else { 22.0 })
+                                .family(FontFamily::Name("bold".into())),
                         );
                         ui.label(
                             RichText::new(if self.offline_preview {

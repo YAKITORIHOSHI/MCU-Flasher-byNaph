@@ -1770,6 +1770,15 @@ class SketchChecks(unittest.TestCase):
             store.status = (False, "no vault")
             self.assertEqual(webrepl.app_password(), "")
 
+    def test_hard_reset_reinstalls_micropython_after_erasing_flash(self):
+        backend = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        backend.project_language = "micropython"
+        backend.current_board, backend.current_port = "ESP32-S3", "COM99"
+        backend.active_operation = None
+        with patch.object(micropython_backend, "start") as start:
+            backend.hard_reset()
+        start.assert_called_once_with(backend, "flash", erase=True)
+
     def test_firmware_flash_ignores_the_arduino_upload_speed(self):
         # MicroPython has no Upload speed control; firmware always flashes at 460800.
         with patch.object(micropython_backend, "idf_firmware", side_effect=RuntimeError("fixture stops the build")):
@@ -1812,6 +1821,8 @@ class _FakeWebRepl:
     def __init__(self, password="mcu1234"):
         import socket
         self.password = password
+        self.reply = lambda payload: b"echo:" + payload
+        self.busy = False  # Another WebREPL session holds the board: it closes after the handshake.
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(4)
@@ -1870,6 +1881,9 @@ class _FakeWebRepl:
             key = request.split(b"Sec-WebSocket-Key: ")[1].split(b"\r\n")[0]
             accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
             sock.sendall(b"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+            if self.busy:
+                sock.close()
+                continue
             self._send(sock, b"Password: ")
             frames = self._frames(sock)
             if next(frames, b"").rstrip(b"\r") != self.password.encode():
@@ -1881,7 +1895,7 @@ class _FakeWebRepl:
                 if payload == b"bye":
                     sock.sendall(bytes([0x88, 0]))
                     break
-                self._send(sock, b"echo:" + payload)
+                self._send(sock, self.reply(payload))
             sock.close()
 
 
@@ -1915,6 +1929,76 @@ class WebReplChecks(unittest.TestCase):
             link.in_waiting  # Serial Monitor's reader reconnects instead.
         self.board.close()
         self.assertFalse(self.webrepl.answers("127.0.0.1", timeout=0.5))
+
+    def test_a_board_in_another_session_is_named_busy_not_refused(self):
+        self.board.busy = True
+        with self.assertRaisesRegex(self.webrepl.SessionBusy, "already in another WebREPL session"):
+            self.webrepl.WebReplLink("127.0.0.1", "mcu1234", timeout=2)
+        self.assertFalse(issubclass(self.webrepl.SessionBusy, self.webrepl.AccessDenied),
+                         "A busy board never counts as a wrong password")
+
+    def test_upload_waits_for_the_boards_raw_paste_reply(self):
+        import io
+        import time
+        from contextlib import closing, redirect_stdout
+
+        try:
+            from src.modules.micropython_serial import WebReplTransport
+        except ModuleNotFoundError as error:
+            if error.name == "mpremote":
+                self.skipTest("mpremote is installed with the MicroPython sketch tools")
+            raise
+
+        def reply(payload):
+            if payload == b"\r\x03":
+                return b""
+            if payload == b"\r\x01":
+                return b"\r\nraw REPL; CTRL-B to exit\r\n>"
+            if payload == b"\x05A\x01":
+                time.sleep(1.2)
+                return b"R\x01\x80\x00\x01"
+            if payload == b"\x04":
+                return b"\x04123\r\n\x04\x04>"
+            self.assertEqual(payload, b"print(123)")
+            return b""
+
+        self.board.reply = reply
+        output = io.StringIO()
+        with closing(WebReplTransport("127.0.0.1", "mcu1234")) as transport, redirect_stdout(output):
+            transport.enter_raw_repl(soft_reset=False)
+            self.assertEqual(transport.exec("print(123)"), b"123\r\n")
+        self.assertEqual(output.getvalue(), "")
+
+    def test_upload_skips_what_the_board_prints_before_its_replies(self):
+        import io
+        from contextlib import closing, redirect_stdout
+
+        try:
+            from src.modules.micropython_serial import WebReplTransport
+        except ModuleNotFoundError as error:
+            if error.name == "mpremote":
+                self.skipTest("mpremote is installed with the MicroPython sketch tools")
+            raise
+
+        def reply(payload):
+            # A WebREPL session that just ended prints dupterm's notice, and a running
+            # sketch prints its own lines, ahead of the board's protocol replies.
+            if payload == b"\r\x03":
+                return b"tick 1\r\n"
+            if payload == b"\r\x01":
+                return b"tick 2\r\n\r\nraw REPL; CTRL-B to exit\r\n>"
+            if payload == b"\x05A\x01":
+                return b"dupterm: EOF received, deactivating\r\nR\x01\x80\x00\x01"
+            if payload == b"\x04":
+                return b"\x04OK\r\n\x04\x04>"
+            return b""
+
+        self.board.reply = reply
+        output = io.StringIO()
+        with closing(WebReplTransport("127.0.0.1", "mcu1234")) as transport, redirect_stdout(output):
+            transport.enter_raw_repl(soft_reset=False)
+            self.assertEqual(transport.exec("print('OK')"), b"OK\r\n")
+        self.assertNotIn("dupterm", output.getvalue())
 
     def test_the_sketch_names_its_password_and_serial_output_names_its_address(self):
         folder = Path(tempfile.mkdtemp(dir=ROOT / "temp/audit"))

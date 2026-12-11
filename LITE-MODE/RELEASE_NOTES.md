@@ -1,8 +1,8 @@
-# MCU Flasher Lite 0.1.0 — Release Notes
+# MCU Lite 0.1.0 — Release Notes
 
 **Platforms:** Ubuntu 24.04+ (x64; ARM64 with a native build) · Windows 10/11 (x64)
 
-MCU Flasher Lite is a lightweight native workbench for compiling, uploading and
+MCU Lite is a lightweight native workbench for compiling, uploading and
 monitoring sketches you edit in your own editor. It ships inside MCU Flasher and
 uses the same build tools, boards and libraries. To open and use it, see the
 [Lite guide](README.md).
@@ -33,7 +33,12 @@ uses the same build tools, boards and libraries. To open and use it, see the
   Missing tools are prepared automatically before the first build. After tool
   preparation, Lite reads the latest saved source bytes. Upload reuses firmware
   when the saved build for that board still verifies against those bytes.
+  Clean works for MicroPython sketches too, clearing Lite's private copy's
+  compiled files and rebuilding its sketch environment.
 - **Monitors.** Separate Build and Serial monitors with Follow, Copy and Clear.
+  The Serial monitor shows a device's ANSI colors and styles in the theme's tones,
+  hides other escape sequences, and clears its view when the device clears the
+  screen; Copy never includes the escapes.
   With Serial on success checked, a successful upload or firmware flash opens the
   Serial monitor; a failed build stays on the Build monitor.
   Connecting never resets the board. The Serial monitor holds its baud rate; the
@@ -46,7 +51,8 @@ uses the same build tools, boards and libraries. To open and use it, see the
 - **Wi-Fi (OTA) boards.** ESP32 and ESP8266 boards running ArduinoOTA join the
   port list by IP address, as in the main app, and Upload sends Arduino sketches
   to them over Wi-Fi, asking first when the sketch changes the board's Wi-Fi or
-  OTA settings. Connect then opens the sketch's command server on TCP port 5000:
+  OTA settings. A MicroPython board on Wi-Fi takes uploads through its WebREPL,
+  and Lite asks for its WebREPL password when the board accepts no saved one. Connect then opens the sketch's command server on TCP port 5000:
   the Serial monitor shows what the board sends and Send writes commands to it.
 - **Logs on every port.** The Serial monitor's Logs list shows all of the
   sketch's logs or one at a time, beside the baud rate on USB and in its place

@@ -10616,7 +10616,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
         if sys.platform == "win32":
             # Start and Windows Search then find the app by name wherever its folder is;
             # each run writes it again, so a moved folder is followed. Never a reason to stop.
-            for lite in (False, True):  # The app, then MCU Flasher Lite.
+            for lite in (False, True):  # The app, then MCU Lite.
                 try:
                     from src.modules.start_menu import ensure_entry
                     entry_ok, entry_message = ensure_entry(SCRIPT_DIR, lite=lite)

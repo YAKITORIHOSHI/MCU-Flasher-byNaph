@@ -437,7 +437,7 @@ PIDs that hold a port, directly, so it is cheap on the GUI thread; raw
 refusal restores the backend's real selection or none (`setCurrentIndex(-1)`),
 never row 0, then regrays the list.
 
-Ubuntu All Apps also lists MCU Flasher Lite (`install_desktop.lite_desktop_entry`,
+Ubuntu All Apps also lists MCU Lite (`install_desktop.lite_desktop_entry`,
 file `dev.naph.mcuflasher.lite.desktop` matching Lite's Wayland app ID, icon
 `mcu-flasher-lite`). `register_completed_installation` writes it after setup;
 `launch.py` calls `refresh_registered_lite` on normal launches so earlier

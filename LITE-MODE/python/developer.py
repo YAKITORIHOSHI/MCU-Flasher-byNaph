@@ -51,7 +51,7 @@ def create_dialog(state, *, service_factory=None):
     # stays visible without activation; Lite grants focus to the verified PID
     # before sending the explicit activate command.
     dialog.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-    dialog.setWindowTitle("Developer Access / MCU Flasher Lite")
+    dialog.setWindowTitle("Developer Access / MCU Lite")
     dialog.setWindowIcon(QIcon(str(LITE / "assets/lite.ico")))
     return dialog
 
@@ -73,7 +73,7 @@ def main():
     app = QApplication.instance() or QApplication([])
     install_gui_garbage_collector(app)
     app.setStyle("Fusion")
-    app.setApplicationName("MCU Flasher Lite Developer Access")
+    app.setApplicationName("MCU Lite Developer Access")
     app.setDesktopFileName("dev.naph.mcuflasher.lite")
     dialog = create_dialog(state)
     # This portal normally belongs to the main workspace. As a standalone

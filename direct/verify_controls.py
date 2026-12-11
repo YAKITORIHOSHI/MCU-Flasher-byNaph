@@ -677,6 +677,31 @@ class ControlChecks(unittest.TestCase):
             self.backend.soft_reset.assert_not_called()
             self.backend.hard_reset.assert_not_called()
 
+    def test_micropython_hard_reset_is_available_only_for_a_prepared_usb_target(self):
+        from main.core.micropython_backend import board_info
+
+        self.backend.is_micropython = True
+        self.backend.current_board = "ESP32-S3"
+        self.info = board_info("ESP32-S3")
+        with patch("src.modules.micropython_tools.idf_ready", return_value=True):
+            self.backend.current_port = "192.0.2.1"
+            wifi = self.settings()
+            self.assertFalse(wifi.btn_hard_reset.isEnabled())
+            wifi._run_hard_reset()
+            self.question.assert_not_called()
+            self.backend.hard_reset.assert_not_called()
+            self.backend.current_port = "COM99"
+            usb = self.settings()
+            self.assertFalse(usb.btn_hard_reset.parentWidget().isHidden())
+            self.assertFalse(usb.btn_hard_reset.isHidden())
+            self.assertTrue(usb.btn_hard_reset.isEnabled())
+            self.assertTrue(usb.btn_soft_reset.isHidden())
+            usb._run_hard_reset()
+            self.assertIn("reinstall MicroPython firmware", self.question.call_args.args[2])
+            self.backend.hard_reset.assert_called_once_with(erase_flash=True)
+        with patch("src.modules.micropython_tools.idf_ready", return_value=False):
+            self.assertFalse(self.settings().btn_hard_reset.isEnabled())
+
     def test_editor_save_waits_for_ack_and_rejects_failed_disk_write(self):
         from main.qt.editor_panel import EditorBridgeAPI, MonacoEditorPanel
         for fail in (False, True):
@@ -1281,7 +1306,7 @@ class ControlChecks(unittest.TestCase):
             self.assertEqual(pal["T_BG_MID"], paper)
             self.assertFalse(dialog.findChildren(GlassCard))
             self.assertEqual(len(dialog.findChildren(bootstrap_paper.PaperCard)), 3)
-            self.assertEqual(dialog.title_lbl.text(), "MCU Flasher / Lite")
+            self.assertEqual(dialog.title_lbl.text(), "MCU Lite")
             for key in ("T_TEXT", "T_TEXT_DIM", "T_GREEN", "T_RED", "T_YELLOW", "T_CYAN", "T_MAGENTA"):
                 for surface in ("T_BG_LIGHT", "T_BG_MID", "T_BG_HOVER"):
                     self.assertGreaterEqual(contrast_ratio(pal[key], pal[surface]), 4.5, (dark, key, surface))

@@ -447,6 +447,15 @@ class UploadWorkerChecks(unittest.TestCase):
         self.assertFalse(self.api._last_fast_upload_write_started)
         self.assert_terminal_connection()
 
+    def test_missing_recovery_writer_does_not_log_a_connection_attempt(self):
+        self.ns["subprocess"].Popen = Mock(side_effect=FileNotFoundError("Uploader executable is missing"))
+        bins = dict(self.bins, recovery_only=True)
+        ok, error, attempts = self.api._soft_reset_esptool_write(bins, "COM99")
+        self.assertFalse(ok)
+        self.assertIn("Uploader executable is missing", error)
+        self.assertEqual(attempts, 1)
+        self.assertNotIn(self.api._upload_status_key("connection"), self.retained_status_rows())
+
     def test_connection_watchdog_finalizes_polling(self):
         self.prime_polling()
         self.outputs = [(2, "") for _ in range(10)]

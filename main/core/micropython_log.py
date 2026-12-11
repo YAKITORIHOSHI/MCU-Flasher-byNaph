@@ -106,6 +106,8 @@ class MicroPythonBuildLog:
         if line.startswith("SERIAL "):
             self.api.emit("serial:log", {"text": line[7:], "tag": "serial", "newline": True, "stream": False})
             return
+        if line.startswith(("MicroPython upload failed. ", "MicroPython upload paused. ")):
+            return  # The workspace reports the reason once, in its failure or recovery line.
         if line.startswith(("BOARD ", "MEMORY ", "PROGRESS ")):
             kind, _, value = line.partition(" ")
             try:

@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod ansi;
 mod bridge;
 mod desktop;
 mod preferences;
@@ -34,7 +35,7 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("MCU Flasher / Lite")
+            .with_title("MCU Lite")
             .with_app_id("dev.naph.mcuflasher.lite")
             .with_inner_size(size)
             .with_maximized(left.maximized)
@@ -45,7 +46,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "MCU Flasher Lite",
+        "MCU Lite",
         options,
         Box::new(move |cc| Ok(Box::new(ui::LiteApp::new(cc, startup_error)))),
     )

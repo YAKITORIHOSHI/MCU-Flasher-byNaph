@@ -397,11 +397,11 @@ class ConnectionLossChecks(unittest.TestCase):
         controls = SimpleNamespace(port_combo=combo, _backend=backend, _refresh_ports=Mock(),
                                    _update_action_button_states_on_controls=Mock())
         combo.setCurrentIndex(0)  # The user picks the held port before the list was marked.
-        with patch("main.core.config.port_owner_window", return_value="MCU Flasher Lite (PID 38737)"):
+        with patch("main.core.config.port_owner_window", return_value="MCU Lite (PID 38737)"):
             namespace["_on_port_changed"](controls, 0)
         backend.select_port.assert_not_called()
         self.assertEqual(combo.currentIndex(), -1, "The refused port is never shown as selected")
-        self.assertIn("MCU Flasher Lite (PID 38737)", backend.emit.call_args.args[1]["message"])
+        self.assertIn("MCU Lite (PID 38737)", backend.emit.call_args.args[1]["message"])
         controls._refresh_ports.assert_called_once_with()
 
     def test_controls_retain_only_a_declared_pending_handoff(self):

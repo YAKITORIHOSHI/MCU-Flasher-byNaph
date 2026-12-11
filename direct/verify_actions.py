@@ -295,6 +295,7 @@ class ActionChecks(unittest.TestCase):
         self.run_worker()
         self.ns["subprocess"].Popen.assert_not_called()
         self.api._soft_reset_esptool_write.assert_not_called()
+        self.api._emit_boot_connection_progress.assert_not_called()
         self.assertTrue(self.api._operation_connection_loss)
         self.assertFalse(self.api.is_busy)
 
@@ -311,6 +312,24 @@ class ActionChecks(unittest.TestCase):
         self.api.hard_reset()
         self.run_worker()
         self.api._soft_reset_esptool_write.assert_not_called()
+        self.api._emit_boot_connection_progress.assert_not_called()
+
+    def test_hard_reset_connection_logs_follow_programmer_output(self):
+        from unittest.mock import call
+
+        for platform, board, attempt, reply in (
+            ("espressif32", "esp32dev", "Connecting...\nA fatal error occurred: Failed to connect\n", None),
+            ("espressif8266", "nodemcuv2", "Connecting...\nChip is ESP8266EX\n", True),
+        ):
+            with self.subTest(platform=platform):
+                self.info = dict(self.info, platform=platform, board=board)
+                self.prepare_hard(erase_code=1)
+                self.process.stdout = io.StringIO(attempt)
+                self.api.hard_reset()
+                self.run_worker()
+                final = call(3, connected=True) if reply else call(3, failed=True)
+                self.assertEqual(self.api._emit_boot_connection_progress.call_args_list, [call(3), final])
+
 
     def test_failed_recovery_does_not_report_success(self):
         self.prepare_hard(write_ok=False)

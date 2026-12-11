@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import sys
 import time
 from uuid import uuid4
@@ -74,7 +75,135 @@ def _facts(device, code: str) -> dict:
             else item for key, item in value.items()}
 
 
-class PassiveTransport(SerialTransport):
+# How long one raw REPL reply may take: a board on Wi-Fi answers later than one on USB.
+_REPLY_SECONDS = 10.0
+# MicroPython prints this on its REPL when a WebREPL session ends (Serial Monitor's or a browser's).
+# It can arrive in the middle of an upload; it is a note about that session, never a reply.
+_DUPTERM_EOF = b"dupterm: EOF received, deactivating\r\n"
+
+
+class _ReplReplies:
+    """mpremote's raw REPL exchanges, found by their markers instead of by fixed-size reads.
+
+    mpremote reads exactly two bytes after asking for raw-paste mode. A reply that came late
+    (WebREPL on a busy network) or text that came first (MicroPython's note that a WebREPL
+    session ended) made it print the reply, ``b'R\\x01\\x80\\x00\\x01'``, and stop with
+    "could not enter raw repl", although the board had accepted the request. Here every reply
+    is searched for in what arrives within ``_REPLY_SECONDS``, and text in front of it is the
+    board's own output, kept as SERIAL lines.
+    """
+
+    def _byte(self, deadline: float, what: str) -> bytes:
+        while True:
+            try:
+                waiting = self.serial.inWaiting()
+            except ConnectionError as error:
+                raise TransportError(f"{self.device_name} closed its connection before it would {what}.") from error
+            # A pseudo-terminal does not report waiting bytes; its read waits up to the port's timeout.
+            if waiting or self.is_pty:
+                data = self.serial.read(1)
+                if data:
+                    return data
+            if getattr(self.serial, "ended", False):
+                raise TransportError(f"{self.device_name} closed its connection before it would {what}.")
+            if time.monotonic() >= deadline:
+                raise TransportError(f"{self.device_name} did not {what} in time.")
+            time.sleep(0.002)
+
+    def _wait_for(self, markers: tuple[bytes, ...], what: str, *, echo: bool = True,
+                  seconds: float = _REPLY_SECONDS) -> bytes:
+        """Read until one of ``markers`` arrives and return it; earlier text is the board's output."""
+        deadline = time.monotonic() + seconds
+        data = bytearray()
+        try:
+            while True:
+                data += self._byte(deadline, what)
+                for marker in markers:
+                    if data.endswith(marker):
+                        del data[-len(marker):]
+                        return marker
+        finally:
+            if echo:
+                self._echo(bytes(data))
+
+    @staticmethod
+    def _echo(data: bytes) -> None:
+        # Protocol bytes (a late raw-paste window grant, say) are not output.
+        text = data.replace(_DUPTERM_EOF, b"").translate(None, bytes(range(1, 7))).decode("utf-8", "replace")
+        for line in text.splitlines():
+            if line.strip():
+                print("SERIAL " + line, flush=True)
+
+    def enter_raw_repl(self, soft_reset=True, timeout_overall=_REPLY_SECONDS):
+        if soft_reset:
+            return super().enter_raw_repl(soft_reset, timeout_overall)
+        # A sketch that catches the first Ctrl-C gets a second request.
+        for attempt in range(2):
+            self.serial.write(b"\r\x03")
+            time.sleep(0.05)
+            while self.serial.inWaiting():
+                self.serial.read(self.serial.inWaiting())
+            self.serial.write(b"\r\x01")
+            try:
+                self._wait_for((b"raw REPL; CTRL-B to exit\r\n",), "stop its sketch and open the raw REPL",
+                               echo=False, seconds=timeout_overall / 2)
+            except TransportError:
+                if attempt:
+                    raise
+                continue
+            self.in_raw_repl = True
+            return
+
+    def exec_raw_no_follow(self, command):
+        command_bytes = command if isinstance(command, bytes) else bytes(command, encoding="utf8")
+        self._wait_for((b">",), "show the raw REPL prompt")
+        if self.use_raw_paste:
+            self.serial.write(b"\x05A\x01")
+            reply = self._wait_for((b"R\x01", b"R\x00", b"w REPL; CTRL-B to exit\r\n>"),
+                                   "answer the raw-paste request")
+            if reply == b"R\x01":
+                return self.raw_paste_write(command_bytes)
+            # The board's MicroPython has no raw-paste mode: the plain raw REPL takes the command.
+            self.use_raw_paste = False
+        for start in range(0, len(command_bytes), 256):
+            self.serial.write(command_bytes[start:start + 256])
+            time.sleep(0.01)
+        self.serial.write(b"\x04")
+        self._wait_for((b"OK",), "accept the command")
+
+    def raw_paste_write(self, command_bytes):
+        deadline = time.monotonic() + _REPLY_SECONDS
+        header = self._byte(deadline, "send its raw-paste window") + self._byte(deadline, "send its raw-paste window")
+        window = struct.unpack("<H", header)[0]
+        remain, sent, stray = window, 0, bytearray()
+        try:
+            while sent < len(command_bytes):
+                deadline = time.monotonic() + _REPLY_SECONDS
+                while remain == 0 or self.serial.inWaiting():
+                    byte = self._byte(deadline, "accept more of the command")
+                    if byte == b"\x01":
+                        remain += window
+                    elif byte == b"\x04":
+                        # The board ended the paste early (an error it reports in the command's output).
+                        self.serial.write(b"\x04")
+                        return
+                    else:
+                        stray += byte
+                block = command_bytes[sent:sent + remain]
+                self.serial.write(block)
+                remain -= len(block)
+                sent += len(block)
+            self.serial.write(b"\x04")
+            self._wait_for((b"\x04",), "confirm the end of the command")
+        finally:
+            self._echo(bytes(stray))
+
+    def follow(self, timeout, data_consumer=None):
+        data, error = super().follow(timeout, data_consumer)
+        return data.replace(_DUPTERM_EOF, b""), error
+
+
+class PassiveTransport(_ReplReplies, SerialTransport):
     """Use mpremote's protocol with the app's idle DTR/RTS open and close."""
 
     def __init__(self, port: str):
@@ -88,7 +217,24 @@ class PassiveTransport(SerialTransport):
         self.serial.close()
 
 
-class WebReplTransport(SerialTransport):
+class _UploadWebReplLink(WebReplLink):
+    """Give mpremote complete protocol reads and report a lost connection immediately."""
+
+    def inWaiting(self) -> int:
+        return self.in_waiting
+
+    def read(self, size: int = 1) -> bytes:
+        data = super().read(size)
+        if len(data) == size:
+            return data
+        closed = self.ended
+        self.close()
+        if closed:
+            raise WebReplError("The board closed its WebREPL session mid-reply.")
+        raise WebReplError(f"Timed out waiting for a complete WebREPL reply from {self.port}.")
+
+
+class WebReplTransport(_ReplReplies, SerialTransport):
     """mpremote's protocol over WebREPL, so a board on Wi-Fi takes the same uploads."""
 
     def __init__(self, host: str, password: str):
@@ -96,7 +242,9 @@ class WebReplTransport(SerialTransport):
         self.in_raw_repl = self.mounted = False
         self.use_raw_paste = True
         self.is_pty = False
-        self.serial = WebReplLink(host, password)
+        # A late raw-paste acknowledgement must stay in the same request.
+        # mpremote interprets a short read as an unsupported raw-paste command.
+        self.serial = _UploadWebReplLink(host, password, timeout=10)
 
     def close(self):
         self.serial.close()
@@ -111,15 +259,17 @@ def _network(port: str) -> bool:
 
 
 def _webrepl(host: str) -> WebReplTransport:
-    for attempt in range(3):
+    # A session that just closed (Serial Monitor's) holds the board's one WebREPL until the board
+    # notices; that takes a few seconds on a busy sketch.
+    deadline = time.monotonic() + 8
+    while True:
         try:
             device = WebReplTransport(host, os.environ.get("MCU_WEBREPL_PASSWORD", ""))
             break
         except AccessDenied:
             raise
         except WebReplError:
-            # A session that just closed (Serial Monitor's) can hold the board's one WebREPL a moment longer.
-            if attempt == 2:
+            if time.monotonic() >= deadline:
                 raise
             time.sleep(1.0)
         except OSError as error:
@@ -232,7 +382,7 @@ def upload(port: str, chip: str, files: list[Path], *, wait: float = 0, check_bu
             for line in output.decode("utf-8", "replace").splitlines():
                 print("SERIAL " + line)
     finally:
-        if device.in_raw_repl:
+        if device.in_raw_repl and device.serial.is_open:
             try:
                 if staged:
                     removals = "\n".join(
@@ -254,9 +404,9 @@ if __name__ == "__main__":
         # Right after flashing, the build was chosen from the chip's eFuses: it is not checked twice.
         upload(port, chip, [Path(name) for name in names], wait=30 if after_flash else 0,
                check_build=not after_flash)
-    except AccessDenied as error:
-        print(f"MicroPython upload failed. {error}", file=sys.stderr)
-        raise SystemExit(4)  # 4 asks the workspace for the WebREPL password again.
+    except AccessDenied:
+        # 4 has the workspace try its next WebREPL password, or ask for one: not a failure yet.
+        raise SystemExit(4)
     except WrongBuild as error:
         print(f"MicroPython upload paused. {error}", file=sys.stderr)
         raise SystemExit(5)  # 5 asks the workspace to write the build for the chip's PSRAM, then upload.

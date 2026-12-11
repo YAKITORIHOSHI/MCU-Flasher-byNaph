@@ -78,6 +78,14 @@ A Wi-Fi (OTA) port is an IP address from main's mDNS loop, which only `main()` s
 sketches through main's `ota_upload`; its confirm and password questions become
 `question` events answered by the `answer` command, accepted while busy. Connect
 opens main's TCP monitor on port 5000; the Rust UI disables the baud for it.
+A MicroPython sketch uploads over a Wi-Fi port through main's WebREPL upload; its
+password question carries `webrepl` and is titled WebREPL. Clean runs main's
+`clean_cache` for both languages, on Lite's private copy only.
+The Serial monitor renders ANSI SGR through `src/ansi.rs` (theme-toned system
+colors, 256 and 24-bit colors, styles), hides other escapes, empties on a device
+screen clear, and keeps escapes out of Copy and column widths. The product is
+named MCU Lite; the executables keep their file names (WINDOWS.exe, UBUNTU,
+UBUNTU_ARM64) and the desktop ID dev.naph.mcuflasher.lite.
 
 Run the scoped verifier with a private interpreter and without display variables,
 including tools/verify_preparation.py for external saves during idle, preparation

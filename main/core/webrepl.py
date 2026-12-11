@@ -28,6 +28,10 @@ class AccessDenied(WebReplError):
     pass
 
 
+class SessionBusy(WebReplError):
+    """The board closed the connection before its password prompt: another WebREPL session holds it."""
+
+
 def answers(host: str, timeout: float = 1.0) -> bool:
     """Whether ``host`` serves WebREPL; the board prints nothing and an open session stays."""
     try:
@@ -144,7 +148,17 @@ class WebReplLink:
             if b" 101 " not in head.split(b"\r\n", 1)[0] + b" ":
                 raise WebReplError(f"{host}:{PORT} answered, but not as WebREPL.")
             self._raw += rest
-            self._expect(_PROMPT, connect_timeout, "did not ask for its WebREPL password")
+            try:
+                self._expect(_PROMPT, connect_timeout, "did not ask for its WebREPL password")
+            except WebReplError:
+                if not self._closed:
+                    raise
+                # MicroPython's webrepl serves one session: it completes the handshake, then
+                # closes a second connection without asking for a password.
+                raise SessionBusy(f"{host} is already in another WebREPL session (Serial Monitor on Wi-Fi, a "
+                                  "browser tab, or a session that is still closing), and it serves one at a "
+                                  "time. Close that session or press the board's Reset button, then try "
+                                  "again.") from None
             self.write(password.encode() + b"\r")
             reply = self._expect((_CONNECTED, _DENIED), connect_timeout, "did not finish the WebREPL login")
             if reply.endswith(_DENIED):

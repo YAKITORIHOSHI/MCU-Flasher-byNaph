@@ -104,7 +104,13 @@ them, see the [README](README.md).
   flash at every start. A board whose `boot.py` joins Wi-Fi and starts WebREPL
   appears in the port list as **MicroPython board (Wi-Fi WebREPL)** once Serial
   Monitor shows its address; Upload and Serial Monitor then work over Wi-Fi, with
-  its WebREPL password kept in the credential store. Open With opens any `.py`
+  its WebREPL password kept in the credential store. Upload tries the saved, the
+  sketch's and the app's WebREPL password in turn and asks only when the board
+  takes none, and it names a board that is busy with another WebREPL session.
+  Uploads over USB and Wi-Fi wait for a board that answers slowly and skip what
+  a running sketch prints, so they finish where they used to stop with "could
+  not enter raw repl". **Settings → Hard Reset (Erase Flash)** erases a
+  MicroPython board and reinstalls its firmware over USB. Open With opens any `.py`
   file as a sketch. Right after installing
   ESP-IDF, setup prepares each board’s firmware. On Windows, up to two boards
   build at a time in separate temporary CMake projects. Bootstrap shows current
@@ -198,7 +204,7 @@ them, see the [README](README.md).
 - **Setup and repair.** The first launch prepares a private Python runtime, the
   required packages, the board list and the default boards' tools (Arduino
   Uno, NodeMCU and ESP32 Dev Module), plus the CP210x and CH34x USB drivers on
-  Windows, in its own setup window, and adds MCU Flasher and MCU Flasher Lite to
+  Windows, in its own setup window, and adds MCU Flasher and MCU Lite to
   the Windows Start menu so Windows Search finds them. Bootstrap waits for the
   interactive WCH CH34x install and closes its window once Windows verifies the
   driver. CP210x setup stages Silicon Labs' universal INF and applies its
@@ -250,7 +256,7 @@ them, see the [README](README.md).
   F3 / Shift+F3, and the Terminal tab's zoom keys. Also an
   automatic interface size, and layouts that fit monitors from 800×600 to 8K,
   including half-screen tiling.
-- **MCU Flasher Lite.** A separate lightweight workbench for Ubuntu and Windows
+- **MCU Lite.** A separate lightweight workbench for Ubuntu and Windows
   that shares the prepared tools, boards and libraries with the main app.
   Open sketches refresh after external saves. Upload checks the latest saved
   source bytes after tool preparation before reusing a build.
@@ -285,7 +291,7 @@ them, see the [README](README.md).
 | `mcu_flash_gui.py`, `main/`, `src/` | The application, its offline editor, fonts, icons and themes |
 | `src/_python/`, `src/python-runtime/` | The private Windows Python runtime (Python's embeddable package) with its packages, and the copy that restores it, so Windows needs no system Python |
 | `installers/` | Windows CP210x (with Silicon Labs' universal driver) and CH34x USB drivers, the Microsoft WebView2 installer and MicroPython's official release, which ESP-IDF setup unpacks into `src/micropython-1.29.0/` |
-| `LITE-MODE/` | MCU Flasher Lite for Ubuntu and Windows |
+| `LITE-MODE/` | MCU Lite for Ubuntu and Windows |
 | `soft_reset/` | Recovery sketches for ESP32, ESP8266, AVR, STM32, RP2040, SAMD, nRF52, Renesas and Teensy boards |
 | `index_json/` | Board package catalogs |
 | `direct/` | Platform setup, launch and repair scripts, and hardware-free checks |

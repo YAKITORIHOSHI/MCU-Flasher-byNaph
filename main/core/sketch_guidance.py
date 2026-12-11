@@ -321,12 +321,14 @@ Use this when a board runs away from the computer, for example on its own power 
 update it, read its status or logs, or send it commands. A board on its USB cable needs none of this: see
 `serial-monitor-output`.
 
+{_OTA_PASSWORD}
+
 {_language_sections(micropython, _ARDUINO_WIFI, _MICROPYTHON_WIFI)}"""
     return {
         "sketch-workflow": _skill("sketch-workflow", "Edit a root MCU Flasher sketch and use its live target, build logs and AI Changes history; start here for any firmware task or a failed Compile or Upload.", workflow),
         "mcu-sketch-target": _skill("mcu-sketch-target", "Resolve the selected MCU, framework and serial transport before choosing GPIO, libraries or wiring for this sketch.", target),
         "serial-monitor-output": _skill("serial-monitor-output", "Write and troubleshoot sketch output in MCU Flasher Serial Monitor, including baud, line endings, ANSI colors and <LOGS#Name> log names.", serial),
-        "wifi-ota": _skill("wifi-ota", "Upload to an ESP32 or ESP8266 over Wi-Fi (ArduinoOTA, or WebREPL for MicroPython), read its logs and send it commands from Serial Monitor over Wi-Fi, and split its output into <LOGS#Name> logs; use when a board runs away from the computer, such as on its own power supply.", wifi),
+        "wifi-ota": _skill("wifi-ota", "Upload to an ESP32 or ESP8266 over Wi-Fi (ArduinoOTA, or WebREPL for MicroPython), always with an upload password, read its logs and send it commands from Serial Monitor over Wi-Fi, and split its output into <LOGS#Name> logs; use when a board runs away from the computer, such as on its own power supply.", wifi),
         "html-preview": _skill("html-preview", "Write an ESP web page (web server, dashboard, Wi-Fi control page) that MCU Flasher's HTML Preview shows before upload and the board serves; open the running page in View.", html),
         "sketch-schematic": _skill("sketch-schematic", "Add wiring comments to pin declarations so MCU Flasher's Schematic tab draws the circuit; use whenever a sketch adds or changes LEDs, buttons, sensors, displays, motors or other wiring.", schematic),
     }
@@ -473,12 +475,20 @@ def read_command():  # A line from Serial Monitor's Send, or None at once
   (`sock.settimeout(0.05)`). A sketch that ignores Ctrl-C looks like a board without MicroPython: Upload then
   writes the firmware again over USB."""
 
+_OTA_PASSWORD = """**A Wi-Fi (OTA) sketch always has an upload password, in both languages.** Whenever a sketch takes
+uploads over Wi-Fi, give it one: `ArduinoOTA.setPassword()` in an Arduino sketch, `webrepl.start(password=...)`
+or a `webrepl_cfg.py` with `PASS = "..."` in a MicroPython sketch. Without one, anyone on the network can replace
+the firmware, and MicroPython does not start WebREPL at all. Never invent it: leave a placeholder the user fills
+in, and keep the same password in every later sketch, because MCU Flasher saves it for that board after the
+first upload and asks again only when the board refuses it."""
+
+
 _ARDUINO_WIFI = r"""**What the board needs, uploaded once over USB**
 
 - An ESP32-family or ESP8266 board with an Arduino sketch. Use the board core's own `WiFi.h` (`ESP8266WiFi.h` on
   ESP8266) and `ArduinoOTA.h`: a downloaded ArduinoOTA 1.x or WiFiEspAT library shadows them and breaks the build.
 - Join the user's 2.4 GHz network in `setup()`. Never invent credentials: leave placeholders the user fills in.
-- Call `ArduinoOTA.setHostname()` (and `ArduinoOTA.setPassword()` if the user wants uploads to ask for one), then
+- Call `ArduinoOTA.setHostname()` and `ArduinoOTA.setPassword()` (always: see the password rule above), then
   `ArduinoOTA.begin()` once Wi-Fi is up and `ArduinoOTA.handle()` on every `loop()` pass. Keep the loop free of
   long `delay()` calls: time work with `millis()`.
 - Keep a partition scheme with two app slots (the default ones have them). "Huge APP / No OTA" cannot take a
@@ -523,6 +533,7 @@ _ARDUINO_WIFI = r"""**What the board needs, uploaded once over USB**
 #define LOG_STATUS "<LOGS#!Status!>"     // a global log: every log's view shows its messages
 const char *WIFI_SSID = "your-network";      // the user fills in both
 const char *WIFI_PASSWORD = "your-password";
+const char *OTA_PASSWORD = "your-ota-password";  // Wi-Fi uploads ask for it: the user sets it
 const uint8_t KEPT = 32;                     // recent lines replayed to a new monitor
 
 WiFiServer monitorServer(5000);              // MCU Flasher's Wi-Fi Serial Monitor connects here
@@ -595,7 +606,8 @@ void setup() {
   Serial.begin(115200);
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);      // rejoins by itself after a drop
-  ArduinoOTA.setHostname("garden-sensor");   // ArduinoOTA.setPassword(...) makes uploads ask for one
+  ArduinoOTA.setHostname("garden-sensor");
+  ArduinoOTA.setPassword(OTA_PASSWORD);      // every Wi-Fi upload needs it
   logOut.println(LOG_SETUP "Joining Wi-Fi" LOG_SETUP);
 }
 
@@ -652,13 +664,14 @@ for _ in range(100):  # Up to 10 s
     if wlan.isconnected():
         break
     time.sleep_ms(100)
-webrepl.start(password="mcu1234")  # 4 to 9 characters
+webrepl.start(password="your-pass")  # the user sets it: 4 to 9 characters
 ```
 
 - Serial Monitor sees a printed address (`webrepl.start` prints `WebREPL server started on http://<address>:8266/`
   when Wi-Fi is already up), and the port list then shows the board as **MicroPython board (Wi-Fi WebREPL)**;
-  select it and Upload. A password the sketch's files set is used; otherwise MCU Flasher asks once and keeps it
-  in the computer's credential store.
+  select it and Upload. MCU Flasher tries the password it saved for that board, then the one the sketch's
+  files set, then its own `boot.py` password, and asks only when the board refuses them all; the one that works
+  is kept in the computer's credential store.
 - MCU Flasher's `boot.py` password belongs to one computer. For Wi-Fi uploads from several computers, give the
   sketch a `webrepl_cfg.py` with `PASS = "..."` (4 to 9 characters): every computer's `boot.py` then uses it.
 - **How MCU Flasher talks to the board over Wi-Fi:** one TCP connection to WebREPL on port 8266 carries the
@@ -667,7 +680,9 @@ webrepl.start(password="mcu1234")  # 4 to 9 characters
   the sketch needs no server of its own for this (`read_command()` in `serial-monitor-output`). Its own servers,
   such as a web page on port 80, use other ports, never 8266.
 - With that port selected the monitor has no baud rate; its **Logs** list works as over USB (see `serial-monitor-output`).
-  WebREPL serves one session at a time: a browser's WebREPL page keeps MCU Flasher out until it closes.
+  WebREPL serves one session at a time: while a browser's WebREPL page or another tool holds it, the board
+  closes MCU Flasher's connection before asking for the password. MCU Flasher closes its own Serial Monitor
+  before an upload; for anything else, close that session or press the board's Reset button.
 - Upload stops the sketch with Ctrl-C over WebREPL as over USB: keep the main loop short and interruptible (see
   `serial-monitor-output`), or Wi-Fi uploads never get in.
 - Firmware flashing (**MicroPython Firmware**) always uses the USB port.

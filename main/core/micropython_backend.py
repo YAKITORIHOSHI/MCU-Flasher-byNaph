@@ -90,28 +90,65 @@ def _flash_recipe(build: Path, chip: str, *, external_bridge: bool):
 _DENIED = 4  # micropython_serial: the board refused the WebREPL password.
 
 
+def _run_upload(command, **options) -> None:
+    """Run micropython_serial.py. Its failure reads as its own sentence: the lines it printed
+    before (board facts, progress) are already in the console in their readable form."""
+    try:
+        run_tool(command, **options)
+    except RuntimeError as error:
+        returncode = getattr(error, "returncode", None)
+        if returncode is None:
+            raise
+        reason = ""
+        for line in reversed(str(error).splitlines()[1:]):
+            for lead in ("MicroPython upload failed. ", "MicroPython upload paused. "):
+                if line.startswith(lead):
+                    reason = line[len(lead):]
+                    break
+            if reason:
+                break
+        failure = RuntimeError(reason or f"The MicroPython uploader stopped (exit code {returncode}).")
+        failure.returncode = returncode
+        raise failure from None
+
+
 def _webrepl_upload(api, command, staging: Path, log, project, host: str) -> None:
     """Upload over Wi-Fi (WebREPL) with the board's password: saved, the sketch's, or asked for."""
     from main.core.ota_upload import _ask
     from main.core.webrepl import app_password, keep_password, saved_password, sketch_password
     from src.modules.micropython_tools import _environment
 
-    candidates = [value for value in dict.fromkeys((saved_password(host), sketch_password(project), app_password()))
-                  if value]
-    failed = False
+    # Each password MCU Flasher knows is tried once, quietly: only the last one's refusal is news.
+    sources = (("the password saved on this computer", saved_password(host)),
+               ("the password in the sketch", sketch_password(project)),
+               ("MCU Flasher's WebREPL password", app_password()))
+    candidates, seen = [], set()
+    for label, value in sources:
+        if value and value not in seen:
+            seen.add(value)
+            candidates.append((label, value))
+    failed, label = False, ""
     while True:
-        password = candidates.pop(0) if candidates else _ask(api, "ota_password:requested", {
-            "address": host, "hostname": "", "failed": failed, "webrepl": True})
+        if candidates:
+            label, password = candidates.pop(0)
+        else:
+            if label:
+                log.write(f"  The board did not accept {label}. Enter its WebREPL password to continue.", "warning")
+            password = _ask(api, "ota_password:requested", {
+                "address": host, "hostname": "", "failed": failed, "webrepl": True})
+            label = "that password"
         if not password:
             raise InterruptedError("The Wi-Fi upload needs the board's WebREPL password.")
         try:
-            run_tool(command, cwd=staging, environment=dict(_environment(), MCU_WEBREPL_PASSWORD=password),
-                     report=log.report, timeout=240)
+            _run_upload(command, cwd=staging, environment=dict(_environment(), MCU_WEBREPL_PASSWORD=password),
+                        report=log.report, timeout=240)
         except RuntimeError as error:
             if getattr(error, "returncode", None) != _DENIED:
                 raise
             failed = True
-            log.write("  The board refused that WebREPL password.", "warning")
+            if candidates:
+                log.write(f"  The board uses another WebREPL password than {label}; trying "
+                          f"{candidates[0][0]}…", "dim")
             continue
         keep_password(host, password)
         return
@@ -273,8 +310,8 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                         else:
                             log.write("  Connecting to the MicroPython REPL…", "magenta")
                             try:
-                                run_tool([python, "-I", "-B", "-u", script, port, chip, *files],
-                                         cwd=Path(staging), report=log.report, timeout=240)
+                                _run_upload([python, "-I", "-B", "-u", script, port, chip, *files],
+                                            cwd=Path(staging), report=log.report, timeout=240)
                             except RuntimeError as error:
                                 if getattr(error, "returncode", None) not in (_NO_REPL, _WRONG_BUILD):
                                     raise
@@ -290,8 +327,8 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                                 # the port lost: the uploader waits for it instead.
                                 api._stop_serial_monitor()
                                 log.write("  Connecting to the new MicroPython REPL…", "magenta")
-                                run_tool([python, "-I", "-B", "-u", script, "--after-flash", port, chip, *files],
-                                         cwd=Path(staging), report=log.report, timeout=240)
+                                _run_upload([python, "-I", "-B", "-u", script, "--after-flash", port, chip, *files],
+                                            cwd=Path(staging), report=log.report, timeout=240)
                         log.uploaded(upload_started, files=len(files))
             if cancelled():
                 raise InterruptedError("MicroPython operation cancelled.")

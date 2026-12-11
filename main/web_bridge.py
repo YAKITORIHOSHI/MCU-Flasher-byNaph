@@ -6927,6 +6927,7 @@ class MCUWebBackendAPI:
         DTR/RTS reset pulse for physical BOOT button boards. Returns (ok, err_msg, attempts_used).
         """
         esptool_cmd_base = self._get_esptool_cmd()
+        recovery_only = bool(fast_bins.get("recovery_only"))
         board_name = fast_bins.get("board_name") or self.current_board or ""
         board_info = dict(fast_bins.get("board_info") or self._resolve_board_info(board_name) or {})
         self._check_write_connection(port, board_info)
@@ -7045,6 +7046,10 @@ class MCUWebBackendAPI:
             if connected_bar_flipped:
                 return
             connected_bar_flipped = True
+            # Hard Reset's recovery write follows its erase, which already reached the chip: it only
+            # reports a connection when esptool had to look for the bootloader again.
+            if recovery_only and not getattr(self, "_upload_connection_pending", False):
+                return
             self._append_connecting_progress(
                 connection_poll_count[0], _MAX_CONNECT_RETRIES, connected=True
             )
@@ -7107,7 +7112,7 @@ class MCUWebBackendAPI:
             if match:
                 chip_info["Flash Size"] = match.group(1).strip()
 
-            if "connecting" in low:
+            if low.lstrip().startswith("connecting") or (not recovery_only and "connecting" in low):
                 _set_fast_phase("Connecting")
                 self._append_connecting_progress(
                     connection_poll_count[0], _MAX_CONNECT_RETRIES
@@ -7151,7 +7156,8 @@ class MCUWebBackendAPI:
             if "hard resetting" in low:
                 _set_fast_phase("Resetting")
 
-        self._append_connecting_progress(start_attempt, _MAX_CONNECT_RETRIES)
+        if not recovery_only:
+            self._append_connecting_progress(start_attempt, _MAX_CONNECT_RETRIES)
 
         flash_retry_used = False  # True after the first post-connect retry at the chosen baud
         while True:
@@ -7342,9 +7348,10 @@ class MCUWebBackendAPI:
                             and not getattr(self, "_stop_requested", False)):
                         _connect_retry_count += 1
                         connection_poll_count[0] = _connect_retry_count + 1
-                        self._append_connecting_progress(
-                            connection_poll_count[0], _MAX_CONNECT_RETRIES
-                        )
+                        if not recovery_only:
+                            self._append_connecting_progress(
+                                connection_poll_count[0], _MAX_CONNECT_RETRIES
+                            )
                         port_reenumerating = any(
                             token in joined for token in (
                                 "no more data to read from the serial port",
@@ -9815,13 +9822,17 @@ class MCUWebBackendAPI:
 
     def hard_reset(self, erase_flash: bool = False):
         """Perform a board-specific hard reset."""
-        if self.is_micropython:
-            return {"success": False, "error": "Use MicroPython Firmware in Settings to replace the board firmware."}
         if self.is_busy or self.active_operation:
             self.emit("console:log", {"text": "Busy — wait for the current operation before resetting.", "tag": "warning", "newline": True})
             return
         if not self._check_target("Hard reset", usb=True):
             return
+        if self.is_micropython:
+            if not self.current_port:
+                self.emit("console:log", {"text": "Select the board's USB port to hard reset it.",
+                                          "tag": "warning", "newline": True})
+                return
+            return self.build_micropython_firmware(flash=True, erase=True)
 
         cfg = load_gui_config()
         if getattr(self, "clear_console_on_action", cfg.get("clear_console_on_action", True)):
@@ -9890,7 +9901,6 @@ class MCUWebBackendAPI:
                 self.emit("console:log", {"text": "=" * 50, "tag": "header", "newline": True})
                 self.emit("console:log", {"text": f"  Port  : {port}", "tag": "info", "newline": True})
                 self.emit("console:log", {"text": f"  Board : {board_name}", "tag": "dim", "newline": True})
-                self.emit("console:log", {"text": "  Press and HOLD the BOOT button when prompted below.", "tag": "warning", "newline": True})
                 self.emit("console:log", {"text": "", "newline": True})
 
                 if reset_strategy == "avr_bootloader":
@@ -9944,7 +9954,6 @@ class MCUWebBackendAPI:
 
                 elif reset_strategy == "esp8266_erase":
                     self._check_write_connection(port, binfo)
-                    self._emit_boot_connection_progress(0)
                     self.emit("console:progress", {"action": "Erasing flash"})
                     erase_cmd = self._get_esptool_cmd() + [
                         "--chip", "esp8266",
@@ -9974,7 +9983,7 @@ class MCUWebBackendAPI:
                     )
                     self._active_process = proc
                     connected = False
-                    connection_step = 0
+                    connection_step = None
                     if proc.stdout:
                         for raw in self._iter_hardware_output(proc, port, binfo):
                             line = raw.strip()
@@ -9982,13 +9991,14 @@ class MCUWebBackendAPI:
                                 continue
                             low = line.lower()
                             if low.startswith("connecting"):
-                                connection_step = max(connection_step, line.count("."))
+                                connection_step = max(connection_step or 0, line.count("."))
                                 self._emit_boot_connection_progress(connection_step)
                                 continue
                             if "connected to " in low or "chip is" in low:
                                 if not connected:
                                     connected = True
-                                    self._emit_boot_connection_progress(connection_step, connected=True)
+                                    if connection_step is not None:
+                                        self._emit_boot_connection_progress(connection_step, connected=True)
                             if "erasing flash" in low:
                                 self.emit("console:log", {"text": "  Erasing entire ESP8266 flash memory...", "tag": "warning", "newline": True})
                             elif "erased successfully" in low:
@@ -9998,7 +10008,8 @@ class MCUWebBackendAPI:
                     proc.wait()
                     self._active_process = None
                     if proc.returncode != 0:
-                        self._emit_boot_connection_progress(connection_step, failed=True)
+                        if connection_step is not None and not connected:
+                            self._emit_boot_connection_progress(connection_step, failed=True)
                         self.emit("console:log", {"text": f"  ESP8266 flash erase failed (exit code {proc.returncode}).", "tag": "error", "newline": True})
                         return
                     self.emit("console:log", {"text": "  ESP8266 full flash erase completed successfully.", "tag": "success", "newline": True})
@@ -10024,15 +10035,10 @@ class MCUWebBackendAPI:
                                          bootloader_addr=boot_address, recovery_only=True,
                                          board_name=board_name, board_info=binfo,
                                          upload_speed=getattr(self, "upload_speed", "460800"))
-                    self.emit("console:progress", {"action": "Connecting to ESP32"})
                     is_native = bool(self._is_native_usb_port(port))
                     before_reset = "usb-reset" if is_native else "default-reset"
                     if is_native:
                         self.emit("console:log", {"text": "  Native USB detected — using usb-reset strategy.", "tag": "dim", "newline": True})
-                    else:
-                        self.emit("console:log", {"text": "  Hold BOOT button now if your board requires manual download mode.", "tag": "info", "newline": True})
-                    self._emit_boot_connection_progress(0)
-
                     target_mcu, _ = self._esptool_target(board_name, binfo)
                     target_mcu = target_mcu or "esp32"
                     baud_rate = getattr(self, "upload_speed", "460800") or "460800"
@@ -10067,7 +10073,7 @@ class MCUWebBackendAPI:
                     self._active_process = proc
 
                     connected = False
-                    connection_step = 0
+                    connection_step = None
                     erase_started = False
                     erase_completed = False
 
@@ -10078,14 +10084,16 @@ class MCUWebBackendAPI:
                             return
                         low = line.lower()
                         if low.startswith("connecting"):
-                            connection_step = max(connection_step, line.count("."))
+                            if connection_step is None:
+                                self.emit("console:progress", {"action": "Connecting to ESP32"})
+                            connection_step = max(connection_step or 0, line.count("."))
                             self._emit_boot_connection_progress(connection_step)
                             return
                         if "connected to " in low or "uploading stub" in low or "stub flasher running" in low:
                             if not connected:
                                 connected = True
-                                self._emit_boot_connection_progress(connection_step, connected=True)
-                                self.emit("console:log", {"text": "  ESP32 connected — release the BOOT button now.", "tag": "success", "newline": True})
+                                if connection_step is not None:
+                                    self._emit_boot_connection_progress(connection_step, connected=True)
                         if "erasing flash" in low or "chip erase" in low:
                             erase_started = True
                             self.emit("console:progress", {"action": "Erasing flash"})
@@ -10113,7 +10121,7 @@ class MCUWebBackendAPI:
                     proc.wait()
                     self._active_process = None
                     if proc.returncode != 0:
-                        if not connected:
+                        if connection_step is not None and not connected:
                             self._emit_boot_connection_progress(connection_step, failed=True)
                         self.emit("console:log", {"text": f"  Hard Reset failed with code {proc.returncode}.", "tag": "error", "newline": True})
                         return

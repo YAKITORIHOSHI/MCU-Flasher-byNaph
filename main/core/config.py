@@ -943,7 +943,7 @@ def _peer_instances():
 
 # How port owners are named in messages. Lite swaps these two names.
 _OWN_PRODUCT_WINDOW = "another project window"
-_PEER_PRODUCT_WINDOW = "MCU Flasher Lite"
+_PEER_PRODUCT_WINDOW = "MCU Lite"
 
 
 def _port_claims():
@@ -967,7 +967,7 @@ def _port_claims():
 
 
 def port_owner_window(port: str | None) -> str | None:
-    """Name the other window holding `port` (e.g. "MCU Flasher Lite (PID 42)"), or None."""
+    """Name the other window holding `port` (e.g. "MCU Lite (PID 42)"), or None."""
     if not port or str(port).startswith("─"):
         return None
     target = _port_device(port)
