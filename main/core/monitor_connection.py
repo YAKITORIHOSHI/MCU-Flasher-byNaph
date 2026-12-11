@@ -35,7 +35,6 @@ class WifiMonitorLink:
         self.port, self.baudrate, self.write_timeout = host, baudrate, write_timeout
         self._sock = socket.create_connection((host, COMMAND_PORT), timeout=connect_timeout)
         for level, name, value in ((socket.SOL_SOCKET, "SO_KEEPALIVE", 1), (socket.IPPROTO_TCP, "TCP_KEEPIDLE", 5),
-                                   (socket.IPPROTO_TCP, "TCP_KEEPALIVE", 5),  # macOS's name for the idle time
                                    (socket.IPPROTO_TCP, "TCP_KEEPINTVL", 2), (socket.IPPROTO_TCP, "TCP_KEEPCNT", 3)):
             with suppress(AttributeError, OSError):
                 self._sock.setsockopt(level, getattr(socket, name), value)

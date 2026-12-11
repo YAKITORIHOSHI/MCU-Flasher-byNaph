@@ -1,15 +1,14 @@
 """Recoverable deletion: a deleted sketch file moves into the project's hidden ``bak`` folder.
 
 Nothing is removed. The folder is named exactly ``bak`` and hidden the way each desktop
-hides a folder without renaming it: the hidden attribute on Windows, ``UF_HIDDEN`` on
-macOS, and the project's ``.hidden`` list, which Linux file managers (GNOME Files, Nemo,
-Caja, Dolphin, Thunar) read. A folder name already used by a file, a link or anything
+hides a folder without renaming it: the hidden attribute on Windows, and the project's
+``.hidden`` list, which Linux file managers (GNOME Files, Nemo, Caja, Dolphin, Thunar)
+read. A folder name already used by a file, a link or anything
 that is not a plain folder is never adopted or replaced.
 """
 from __future__ import annotations
 
 import os
-import stat
 import sys
 import uuid
 from pathlib import Path
@@ -74,13 +73,6 @@ def hide_bak_directory(project: Path, bak: Path) -> None:
     if sys.platform == "win32":
         from main.core.file_utils import hide_hidden_attribute
         hide_hidden_attribute(bak)
-    elif sys.platform == "darwin":
-        try:
-            flags = os.lstat(bak).st_flags
-            if not flags & stat.UF_HIDDEN:
-                os.chflags(bak, flags | stat.UF_HIDDEN, follow_symlinks=False)
-        except (AttributeError, OSError):
-            pass
     else:
         _hide_on_linux(project)
 

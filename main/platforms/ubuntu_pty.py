@@ -111,7 +111,7 @@ def close_pty_tree(process):
             if process.isalive():
                 raise
     # Verify tools captured before HUP, including ones reparented as their
-    # immediate parent exited on macOS.
+    # immediate parent exited.
     for child in reversed(children):
         try:
             if child.is_running() and child.status() != psutil.STATUS_ZOMBIE:

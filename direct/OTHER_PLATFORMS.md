@@ -1,16 +1,15 @@
-# Linux Mint, Fedora and macOS
+# Linux Mint and Fedora
 
 These systems run the real application through their own adapters. Ubuntu's guide is
 [UBUNTU.md](UBUNTU.md); [the verification record](../audit/PLATFORM_VERIFICATION.md) says
 exactly what has been tested on each system. In short, compile and the workspace are
 tested in hosted CI, and flashing a real board over USB has not been tested on these
-three systems yet.
+systems yet. macOS is not supported.
 
 | System | CPU | Entry in `LAUNCHER/` | Packages installed by |
 | --- | --- | --- | --- |
 | Linux Mint 22.x / 23.x | amd64 | `LINUX_MINT` | `apt-get`, using its Ubuntu 24.04 / 26.04 base names |
 | Fedora 44 or newer | x86_64, aarch64 | `FEDORA`, `FEDORA_ARM64` | `dnf` |
-| macOS 14 or newer | Intel, Apple Silicon | `MacOS.command` | Nothing system-wide |
 
 Allow about 10 GB of free space, and 20 GB to be comfortable. At least four CPU cores
 are required.
@@ -47,36 +46,3 @@ those packages. To install them yourself, `--check` prints the exact command.
 - **USB serial:** the same `dialout` step as Mint applies.
 - **ARM64:** PyQt5 has no Linux ARM64 wheels, so the sample viewer uses Fedora's
   `python3-qt5` and `python3-qscintilla-qt5`.
-
-## macOS
-
-Open `LAUNCHER/MacOS.command`. Terminal shows first-run progress, then the workspace opens
-and keeps running after you close that window.
-
-The first launch downloads a private Python (about 27 MB, verified by SHA-256) into the
-application folder, so it needs no administrator rights, Homebrew or Xcode. If you plan
-to use libraries from Git, macOS offers to install its command line tools the first time
-Git is needed.
-
-The application is not notarized. On the first open, Control-click the file and choose
-**Open**. On macOS 15 or newer, use **System Settings > Privacy & Security > Open Anyway**.
-You can also clear the quarantine mark on the extracted folder:
-
-```bash
-xattr -dr com.apple.quarantine "/path/to/the/application folder"
-```
-
-```bash
-bash direct/macos/run.sh --check    # read-only diagnosis
-bash direct/macos/run.sh --repair   # rebuild the private runtime
-```
-
-Known limits on macOS:
-
-- Run it natively, not through **Open using Rosetta**, which is refused.
-- A tool that fully detaches from the built-in terminal keeps running after the session
-  closes, because macOS has no equivalent of Linux's process subreaper.
-- Some vendors publish no Apple Silicon toolchain. PlatformIO then selects its Intel build,
-  which needs Rosetta 2: `softwareupdate --install-rosetta`.
-- There is no cleaner entry yet. To reset, delete `.venv-macos` and `.macos-tools` from the
-  application folder, plus `~/.local/share/mcu-flasher` for the toolchains.

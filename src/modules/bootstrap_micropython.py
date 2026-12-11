@@ -1,7 +1,7 @@
 """Optional ESP-IDF setup shared by the existing Bootstrap launch paths.
 
 Every launcher shows this setup in its own Bootstrap view: the Windows Qt window,
-the Linux and macOS Bootstrap window, or a terminal when no window can open. The
+the Linux Bootstrap window, or a terminal when no window can open. The
 view gets one section title, one replace-in-place progress line and one result.
 The installer's full output goes to Technical details and the SDK's setup.log.
 While firmware is prepared, ``firmware`` starts each board's header (a window
@@ -199,7 +199,7 @@ class TerminalSetupView:
 
 
 class WindowSetupView:
-    """The Linux and macOS Bootstrap window, fed through its launcher pipe."""
+    """The Linux Bootstrap window, fed through its launcher pipe."""
 
     def __init__(self, window):
         self._window = window

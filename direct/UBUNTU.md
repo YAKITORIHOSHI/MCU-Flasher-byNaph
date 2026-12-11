@@ -20,7 +20,7 @@ unknown destination is refused. `--check` remains read-only.
 Launch **MCU Flasher** from All Apps after setup. The optional
 `--install-shortcut` command explicitly registers the folder it is run from;
 that movable-folder feature remains separate from automatic installation.
-Mint, Fedora and macOS keep their own existing setup policies.
+Mint and Fedora keep their own existing setup policies.
 
 Windows 10/11 keeps its downloaded Python in `src/_python` and its dependencies
 in `env`. Ubuntu 24.04/26.04 uses native Linux launchers and its separately
@@ -57,7 +57,7 @@ Ubuntu Bootstrap path. `WINDOWS.exe` is the matching Windows GUI entry. No
 `.desktop` file is required in `LAUNCHER`; retain Unix executable permissions
 when copying. The older root entries and optional menu shortcut remain
 compatible. See [the launcher guide](../LAUNCHER/README.md) and
-[exact verification](../audit/LAUNCHER_EXECUTABLES.json). Linux Mint, Fedora and macOS
+[exact verification](../audit/LAUNCHER_EXECUTABLES.json). Linux Mint and Fedora
 now have their own paths; see [their guide](OTHER_PLATFORMS.md).
 
 ## Native launcher correction — 2026-10-16

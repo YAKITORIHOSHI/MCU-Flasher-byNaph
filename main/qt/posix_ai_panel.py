@@ -1,4 +1,4 @@
-"""Dedicated, workspace-owned AI assistant view for Linux and macOS desktops."""
+"""Dedicated, workspace-owned AI assistant view for Linux desktops."""
 from __future__ import annotations
 
 import json

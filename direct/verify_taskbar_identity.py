@@ -293,18 +293,12 @@ class WiringChecks(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         from src.modules import app_identity
-        for platform, expected in (("linux", [app_identity.DESKTOP_FILE]), ("win32", []), ("darwin", [])):
+        for platform, expected in (("linux", [app_identity.DESKTOP_FILE]), ("win32", [])):
             app = SimpleNamespace(setApplicationName=Mock(), setDesktopFileName=Mock())
-            with patch("sys.platform", platform), patch.object(app_identity, "_share_dock_icon") as dock:
+            with patch("sys.platform", platform):
                 app_identity.claim_application(app)
             app.setApplicationName.assert_called_once_with(app_identity.APPLICATION_NAME)
             self.assertEqual([call.args[0] for call in app.setDesktopFileName.call_args_list], expected)
-            self.assertEqual(dock.called, platform == "darwin")
-        with patch("sys.platform", "darwin"), patch.dict("os.environ", {}, clear=False):
-            import os
-            os.environ.pop("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", None)
-            app_identity.claim_process()
-            self.assertEqual(os.environ["QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM"], "1")
 
     def test_process_and_window_ids_cannot_split_the_group(self):
         pattern = re.compile(r'SetCurrentProcessExplicitAppUserModelID\("([^"]+)"\)')

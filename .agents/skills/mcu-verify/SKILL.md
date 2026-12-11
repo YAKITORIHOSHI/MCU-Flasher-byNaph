@@ -17,7 +17,7 @@ real hardware. See `mcu-flasher-apk` for the exact evidence.
 runs on push or pull request, so verify locally, one verifier at a time, and never add a
 workflow back. Mentions of CI runs, runners or `.yml` files below are history. What only
 those runners did stays unverified until tried on a real machine: a GUI first launch under
-Xvfb, native Windows, macOS and ARM64 hosts, and the `--native` modes, which still refuse to
+Xvfb, native Windows and ARM64 hosts, and the `--native` modes, which still refuse to
 run outside an isolated Actions runner so that they never open windows on a desktop.
 
 New in the sweep: `verify_port_replug` (hotplug, handle ownership and noise),
@@ -318,9 +318,9 @@ failure pre-existing. Name fragments select verifiers by file name.
   and post-prompt revalidation use `bootstrap_updates` and source policy `app_update`.
   CMD/UNC changes: `cmd_directory` on native Windows and `terminal` for ConPTY.
   The SMB fixture owns its share and skips explicitly if the runner cannot create it.
-- Host admission or setup: `ubuntu_release linux_distributions macos_adapter launcher_folder`.
+- Host admission or setup: `ubuntu_release linux_distributions launcher_folder`.
   `direct/verify_ubuntu_first_run.py --execute` is the real cold-start proof on any POSIX
-  host; run it on a real Fedora, Mint or macOS machine, since no CI does any more.
+  host; run it on a real Fedora or Mint machine, since no CI does any more.
 - Editor changes: `editor` plus the JavaScript `direct/verify_editor_*.js` checks.
 
 ## Reading results
@@ -330,7 +330,7 @@ failure pre-existing. Name fragments select verifiers by file name.
 - A timeout under parallel load is not a failure until it repeats alone. Rerun
   with `--jobs 1 <name>`.
 - No verifier may open a port, install anything, touch live caches or open a real
-  window. Windows, macOS, Fedora, Mint and ARM results need their own hosts; a pass
+  window. Windows, Fedora, Mint and ARM results need their own hosts; a pass
   here does not qualify them. `verify_terminal_startup` is Windows-only.
 - `verify_ubuntu_launcher` needs the root launcher built first with
   `direct/ubuntu/build_launcher.sh`; remove it afterward.

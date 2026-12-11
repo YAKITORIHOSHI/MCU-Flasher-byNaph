@@ -1196,7 +1196,7 @@ class MCUWebBackendAPI:
         and, with ``lan``, any on this computer's network (see ``webrepl.find_on_lan``)."""
         if not self.is_micropython:
             return []
-        from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures.thread import ThreadPoolExecutor
         from main.core import webrepl
         from main.core.config import get_webrepl_hosts, remember_webrepl_host
         hosts = list(dict.fromkeys([*sorted(self._webrepl_hosts), *get_webrepl_hosts()]))[:12]
@@ -3489,7 +3489,7 @@ class MCUWebBackendAPI:
         """Open the active sketch directory in the native file manager."""
         if sys.platform != "win32" and self.sketch_dir_path.exists():
             try:
-                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(self.sketch_dir_path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.Popen(["xdg-open", str(self.sketch_dir_path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError as exc:
                 self.emit("notification", {"title": "Could not open folder", "message": str(exc), "type": "error"})
             return

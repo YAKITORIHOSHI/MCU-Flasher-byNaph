@@ -191,7 +191,7 @@ class PackageJobChecks(unittest.TestCase):
                                        encoding='utf-8')
         self.assertEqual([path.name for path, _ in jobs._live_leases(leases)], ['live.json'])
         self.assertFalse((leases / 'stale.json').exists())
-        # Records from before start marks: on Windows and macOS a writer started before it wrote.
+        # Records from before start marks: on Windows a writer started before it wrote.
         with patch.object(jobs.sys, 'platform', 'win32'), \
                 patch.object(jobs, 'start_mark', return_value=time.time() - 5):
             self.assertFalse(jobs.process_alive(os.getpid(), None, time.time() - 3600))

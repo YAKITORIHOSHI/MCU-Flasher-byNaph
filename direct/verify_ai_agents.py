@@ -90,7 +90,7 @@ class RegistryChecks(unittest.TestCase):
 
     def test_download_sources_are_the_makers_own_over_https(self):
         hosts = {"antigravity": "antigravity.google", "codex": "chatgpt.com", "claude": "claude.ai", "hermes": "hermes-agent.nousresearch.com"}
-        for platform in ("linux", "darwin", "win32"):
+        for platform in ("linux", "win32"):
             with patch.object(ai_agents.sys, "platform", platform):
                 self.assertIsNone(ai_agents.install_plan("opencode"), "Setup provides the built-in assistant")
                 for agent_id, host in hosts.items():
@@ -1222,7 +1222,7 @@ class SketchSkillChecks(Fixture):
         self.assertIn("Mine.", mine.read_text(encoding="utf-8"), "and is never overwritten")
         self.assertEqual(self.skills(sketch / ".agents"), sorted(self.NAMES))
 
-    @unittest.skipIf(sys.platform == "win32", "Hermes is isolated on Linux and macOS")
+    @unittest.skipIf(sys.platform == "win32", "Hermes is isolated on Linux")
     def test_isolated_hermes_gets_them_in_its_own_home(self):
         from main.core.project_scaffold import create_project_scaffold
 

@@ -85,7 +85,7 @@ class TargetResolutionChecks(unittest.TestCase):
         }))
         self.stack.enter_context(patch.object(package_jobs, "package_core_directory", return_value=self.sandbox / "core"))
         if sys.platform != "win32":
-            # Compile's first-use tool preparation (Linux/macOS) must never read or
+            # Compile's first-use tool preparation (Linux) must never read or
             # stamp this account's store; Windows keeps Bootstrap's preparation.
             self.stack.enter_context(patch.object(web_bridge, "_get_safe_platformio_core_dir",
                                                   return_value=str(self.sandbox / "core")))

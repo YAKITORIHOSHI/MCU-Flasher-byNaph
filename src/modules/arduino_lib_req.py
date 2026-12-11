@@ -360,7 +360,7 @@ def _find_code_viewer_python(cancel=None) -> Optional[str]:
                      for name in ("pythonw.exe", "python.exe")]
     else:
         prepared = [Path(SCRIPT_DIR) / directory / "bin" / "python"
-                    for directory in (".venv-macos" if sys.platform == "darwin" else ".venv-linux", "env")]
+                    for directory in (".venv-linux", "env")]
     candidates = [Path(sys.executable), *prepared]
     seen = set()
     for cand in candidates:
@@ -1247,7 +1247,7 @@ def _open_fallback_editor(file_path: str, report=None, reason: Optional[str] = N
         if sys.platform == "win32":
             subprocess.Popen(["notepad.exe", file_path])
         else:
-            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", file_path])
+            subprocess.Popen(["xdg-open", file_path])
         return True
     except Exception:
         pass

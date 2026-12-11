@@ -11,7 +11,6 @@ import re
 import sys
 
 _LINUX_NODES = ("ttyUSB", "ttyACM", "ttyAMA", "ttyXRUSB", "ttySAC", "ttyGS", "ttyAP", "ttyS", "rfcomm")
-_MAC_NODES = ("cu.", "tty.")
 _USB_ID = re.compile(r"VID:PID=([0-9A-F]{4}:[0-9A-F]{4})", re.IGNORECASE)
 _USB_SERIAL = re.compile(r"SER=(\S+)", re.IGNORECASE)
 
@@ -39,7 +38,7 @@ def signature(platform: str | None = None):
                         break
                     entries.append((str(name), str(value)))
             return tuple(sorted(entries))
-        prefixes = _MAC_NODES if platform == "darwin" else _LINUX_NODES
+        prefixes = _LINUX_NODES
         entries = []
         with os.scandir("/dev") as nodes:
             for node in nodes:

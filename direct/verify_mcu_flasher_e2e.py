@@ -951,7 +951,7 @@ class TestTier3_CrossFeatureCombinations(BaseE2ETestCase):
         # Protected dirs must not be in packaging excluded list of deletables
         self.assertTrue(".mcu_ai_edits" in PROTECTED)
         self.assertTrue(".git" in EXCLUDED)
-        self.assertTrue(len(REQUIRED_LAUNCHERS) >= 8)
+        self.assertTrue(len(REQUIRED_LAUNCHERS) >= 7)
 
 
 # ==============================================================================
@@ -1090,7 +1090,7 @@ class TestTier4_RealWorldScenarios(BaseE2ETestCase):
         # Verify launchers and runtime files declared in release packaging
         self.assertIn("LAUNCHER/WINDOWS.exe", REQUIRED_LAUNCHERS)
         self.assertIn("LAUNCHER/UBUNTU", REQUIRED_LAUNCHERS)
-        self.assertIn("LAUNCHER/MacOS.command", REQUIRED_LAUNCHERS)
+        self.assertNotIn("LAUNCHER/MacOS.command", REQUIRED_LAUNCHERS)  # macOS is not supported
         self.assertIn("python.exe", REQUIRED_RUNTIME)
 
 

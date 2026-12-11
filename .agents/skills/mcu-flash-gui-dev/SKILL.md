@@ -21,7 +21,7 @@ by `main/core/ota_network.py` over mDNS on every OS.
 runs on push or pull request, so verify locally, one verifier at a time, and never add a
 workflow back. Mentions of CI runs, runners or `.yml` files below are history. What only
 those runners did stays unverified until tried on a real machine: a GUI first launch under
-Xvfb, native Windows, macOS and ARM64 hosts, and the `--native` modes, which still refuse to
+Xvfb, native Windows and ARM64 hosts, and the `--native` modes, which still refuse to
 run outside an isolated Actions runner so that they never open windows on a desktop.
 
 Ghost Sketch publication handles SMB/GVfs refusing rename over an existing empty
@@ -79,8 +79,7 @@ project-terminal page zooms all its shells itself (`setFontSize`); Ctrl+0 return
 Zoom is kept in memory only. Verify with `verify_terminal_scroll.py` and `verify_posix_terminal_state.py`.
 
 **Codex `--no-daemon`.**
-- A sketch on network storage (`is_network_storage`: UNC paths, mapped drives, Linux SMB/NFS/GVfs/SSHFS; not
-  macOS) starts Codex with `--no-daemon`.
+- A sketch on network storage (`is_network_storage`: UNC paths, mapped drives, Linux SMB/NFS/GVfs/SSHFS) starts Codex with `--no-daemon`.
 - An unexpected Codex exit relaunches once with it when either Codex never showed its interface, or its output
   names a background-server failure (`codex_daemon_start_failed`, which knows Codex 0.174's own phrases).
   This is `OpenCodeSession._ended` on POSIX, and `codex_launch_failed` → `codex-daemon-failed` on Windows.
@@ -144,7 +143,7 @@ and `verify_assistant_startup.py`.
 
 **Hermes stays inside the app.** Its installer brings its own Python, Node.js, npm, pnpm, uv,
 ripgrep and ffmpeg plus caches, about 3 GB. `Agent.isolated` makes `ai_agents.isolation()` keep it
-in git-ignored `.ai-agents/<host_namespace>/hermes` on Linux and macOS: `data` is `HERMES_HOME`
+in git-ignored `.ai-agents/<host_namespace>/hermes` on Linux: `data` is `HERMES_HOME`
 (program, tools, caches, settings, sign-ins), `home` stands in for HOME and the XDG folders
 while the installer runs (`installer_environment`), so its `~/.local/bin` launchers, shell
 profile lines and uv's own caches land there, and `tmp` holds temporary files. Only that copy
@@ -595,7 +594,7 @@ fallback when that fails; a forwarded terminal launch keeps `--bootstrap-window`
 `owned_installation_elsewhere`, `BootstrapWindow.open`, `.adopt` and
 `open_first_run_window`: this account has a real installation.
 
-Quick board stage (Linux and macOS): setup passes `offline_bootstrap.py --auto`,
+Quick board stage (Linux): setup passes `offline_bootstrap.py --auto`,
 which decides in the private runtime (system Python cannot import PlatformIO, so
 its old `ready()` check was always false and every repair re-ran the complete
 preparation). Without Offline Mode or an explicit plan it runs `--catalog-only`:
@@ -701,7 +700,7 @@ stores `interface_scale_auto` when Automatic is saved, and sets
 `interface_restart_requested` when the effective size differs from the started
 one. The toolbar then offers Restart now → `MCUMainWindow.restart_to_apply_interface_size`
 → `_restart_through_bootstrap(repair=False)` → `restart_workspace.py --reopen`
-(normal launcher, `--desktop` on Ubuntu, macOS run.sh; other windows never block).
+(normal launcher, `--desktop` on Ubuntu; other windows never block).
 Verify with ai_changes, notification_writes, projects, controls, interface_size
 and offline_mode. Restart now lives in `ControlsBar`, which has no `_is_busy`: leave
 the busy refusal to the window's restart, which says why it cancelled.
@@ -964,7 +963,7 @@ Read `audit/PLATFORM_VERIFICATION.md` for the shipping Python platform matrix.
 `LAUNCHER/` forwards to the existing Windows AMD64 / Ubuntu AMD64/ARM64 entries;
 use native `WINDOWS.exe`, `UBUNTU` and `UBUNTU_ARM64` executable entries, without
 `.desktop` shortcuts. `FEDORA` / `FEDORA_ARM64` and `LINUX_MINT` are native
-availability notices; `MacOS.command` remains an executable macOS notice.
+availability notices. There is no macOS entry: macOS is not supported.
 Rebuild matching host binaries with `direct/build_launcher_folder.py`; source
 is `src/launcher_folder_linux.c` / `src/launcher_folder_windows.cs`. The Windows
 GUI entry sends literal arguments through child-only environment fields to the
@@ -979,7 +978,7 @@ workflow: finish private-runtime integrity checks before removing native runtime
 dependencies, then package the intended committed revision. Preserve the complete
 private Windows runtime and local settings. A source push or launcher binary does
 not establish that the packaged application has passed on every named OS.
-Fedora, Mint and macOS entries run the real application through their own adapters
+Fedora and Mint entries run the real application through their own adapters
 and Windows ARM refuses. `audit/PLATFORM_VERIFICATION.md` records what each host has
 been tested on; keep that distinction explicit. Native editor component checks do not
 qualify application startup, setup, tools, drivers or USB. Current Windows ARM
@@ -1352,12 +1351,13 @@ The editor-review capture guard accepts only resolved checkout `temp/` or
 `audit/migration/captures/` descendants; preserve root and nested-symlink escape
 refusals when adding CI capture paths.
 
-## Linux Mint, Fedora and macOS
+## Linux Mint and Fedora (no macOS)
 
 The admission policy is `src/modules/ubuntu_release.py`, mirrored in shell builtins by
 `direct/ubuntu/release_guard.sh`. Change both together. Each distribution is explicit:
-Ubuntu 24.04+, Mint 22.x whose `UBUNTU_CODENAME` is `noble`, Fedora 44+ and macOS 14+
-(the floor comes from PySide6's `macosx_14_0` wheel tag). `ID_LIKE` never admits a host.
+Ubuntu 24.04+, Mint 22.x whose `UBUNTU_CODENAME` is `noble` and Fedora 44+. `ID_LIKE` never
+admits a host. macOS support was dropped: `require_supported_ubuntu` and
+`get_platform_backend` refuse `darwin`, and there is no macOS launcher, adapter or runtime.
 Mint behaves as its Ubuntu base; LMDE has no such base and stays refused. Adding a release
 means its own verified package tables and CI row, not a looser check.
 
@@ -1365,14 +1365,9 @@ means its own verified package tables and CI row, not a looser check.
   because many do not follow from the library name. Confirm changes against Fedora's
   repository metadata. `system_setup.py` runs `dnf` or `apt-get` from the same allowlisted
   flow; Atomic desktops get `rpm-ostree` guidance rather than a failing `dnf`.
-- macOS has no system Python to rely on: `direct/macos/run.sh` (bash 3.2 syntax only) fetches
-  a pinned, hash-verified private Python into `.macos-tools`, then `direct/macos/setup.py`
-  creates `.venv-macos`. `elf_matches_host` checks Mach-O there, including universal
-  binaries. `sys.platform != "win32"` is the native POSIX gate; `startswith("linux")` remains
-  only for what is truly Linux: `/proc` mount data, `renameat2`, `prctl`, UNO Q link paths.
-- macOS has no subreaper, so a tool that fully detaches outlives its terminal session.
-- Verify with `direct/verify_ubuntu_release.py`, `direct/verify_linux_distributions.py` and
-  `direct/verify_macos_adapter.py`. The cold first launch on real userlands needs a
+- `elf_matches_host` accepts only ELF64 for this CPU; `MACH_O_MAGICS` stays only so a copied
+  Mach-O binary is recognized as an executable that is not native.
+- Verify with `direct/verify_ubuntu_release.py` and `direct/verify_linux_distributions.py`. The cold first launch on real userlands needs a
   real machine now that CI is gone. A container has no physical desktop or USB, so that remains separately open.
 
 ## Library and Board Browser

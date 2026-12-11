@@ -27,9 +27,6 @@ def restart(parent_pid, project="", reopen=False, *, install_esp_idf=False):
         system = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/wscript.exe"
         command = [str(system), str(ROOT / "direct/windows/run.vbs")]
         options = {"creationflags": subprocess.CREATE_NO_WINDOW}
-    elif sys.platform == "darwin":
-        command = ["bash", str(ROOT / "direct/macos/run.sh")]
-        options = {"start_new_session": True}
     else:
         # A relaunch from the desktop shows refusals the way its menu entry does.
         command = ["bash", str(ROOT / "direct/ubuntu/run.sh")]

@@ -63,7 +63,7 @@ def find_on_lan(timeout: float = 0.3, *, networks: int = 2, interfaces=None) -> 
     neighbour's port 8266. A board then shows up whichever app uploaded its sketch (MCU
     Flasher or MCU Lite) and without its USB cable, as an Arduino sketch's ArduinoOTA does.
     """
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures.thread import ThreadPoolExecutor
     from ipaddress import ip_address, ip_network
     if interfaces is None:
         from main.core.ota_network import _interfaces

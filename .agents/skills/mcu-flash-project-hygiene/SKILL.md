@@ -323,8 +323,8 @@ Classify paths before changing attributes or deleting anything:
   unlink targets only when their destination belongs to this checkout's exact
   Windows store or modules. Revalidate markers, receipts and reviewed targets
   after confirmation. Refuse unknown envs, linked roots and changed plans.
-- macOS keeps `.venv-macos` and `.macos-tools` beside the Linux folders, excluded from
-  Git, release ZIPs and source updates; it has no cleaner entry yet.
+- macOS is not supported. `.venv-macos` and `.macos-tools` stay excluded from Git,
+  release ZIPs and source updates only so a leftover copy is never shipped.
 - Ubuntu uses system Python to remove its validated `.venv-linux`; Runtime also
   handles receipt-authenticated native tools/extras. Removing the shared XDG
   store needs `--include-native-store` and a current Linux/architecture receipt.
@@ -445,14 +445,14 @@ platform and preview limits. Build the ZIP from the intended committed revision,
 verify every archived file and retain its SHA-256 manifest before distribution.
 
 The public `LAUNCHER/` folder contains `WINDOWS.exe`, `UBUNTU`, `UBUNTU_ARM64`,
-`FEDORA`, `FEDORA_ARM64`, `LINUX_MINT`, `MacOS.command` and `README.md`, without
+`FEDORA`, `FEDORA_ARM64`, `LINUX_MINT` and `README.md`, without
 `.desktop` entries. Preserve Unix executable modes and matching ELF CPUs/Windows
-GUI PE headers. Fedora and Mint entries dispatch to the same guarded `run.sh`, and
-`MacOS.command` to `direct/macos/run.sh`; keep it `#!/bin/bash` and bash 3.2 compatible.
+GUI PE headers. Fedora and Mint entries dispatch to the same guarded `run.sh`. There
+is no macOS entry.
 Rebuild every Linux entry on its native CPU from the same source and commit those
 bytes together. Windows
 ARM64 stays refused. Record per-host evidence in `audit/PLATFORM_VERIFICATION.md`;
-USB upload on Mint, Fedora and macOS is unqualified. The shipping GUI
+USB upload on Mint and Fedora is unqualified. The shipping GUI
 is Python/PySide6; native Rust preview receipts do not expand shipping support.
 Use `direct/verify_launcher_folder.py` and `direct/verify_release_sources.py` for
 isolated launcher and archive-selection checks before Fresh removes their runtime.
@@ -473,7 +473,7 @@ path references, and fallback logic in the same operation.
 Bootstrap source updates stage their clone/rollback material and commit record
 in the copy's own state, `src/.user-data/<system>/state`, which updates never
 replace (`_PROTECTED_PREFIXES`). Everything a copy writes stays in its
-`src/.user-data/<windows|linux|macos>`; Bootstrap and the launchers move what
+`src/.user-data/<windows|linux>`; Bootstrap and the launchers move what
 earlier versions kept outside (`reclaim_outside_data`). The exception is the
 download folder (Boards, Libs, Cloud): it stays in `Documents/_MCUFlasherByNaph_src`
 or the user's chosen folder, is recreated there when missing, and a copy an earlier

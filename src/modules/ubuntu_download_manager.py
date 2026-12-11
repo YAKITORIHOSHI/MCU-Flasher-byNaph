@@ -9,8 +9,6 @@ import signal
 import socket
 import struct
 import subprocess
-import sys
-import tempfile
 import threading
 import time
 
@@ -21,20 +19,12 @@ class AlreadyRunning(RuntimeError):
 
 def _address(root) -> str:
     identity = hashlib.sha256(os.fsencode(str(Path(root).resolve()))).hexdigest()[:24]
-    if sys.platform == "darwin":
-        # macOS has no abstract sockets. Its per-user temporary folder is private
-        # to this account and short enough for a socket path.
-        return os.path.join(tempfile.gettempdir(), f"mcu-dm-{identity}.sock")
     # Abstract sockets vanish with their process: no stale PID, lock or socket
     # file can accidentally identify a later process or block a moved checkout.
     return f"\0mcu-flasher-downloader-{os.getuid()}-{identity}"
 
 
 def _same_user(connection: socket.socket) -> bool:
-    if sys.platform == "darwin":
-        # SOL_LOCAL / LOCAL_PEERCRED from <sys/un.h>: a struct xucred, whose second field is the uid.
-        credentials = connection.getsockopt(0, 1, 76)
-        return struct.unpack_from("II", credentials)[1] == os.getuid()
     credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
     return struct.unpack("3i", credentials)[1] == os.getuid()
 
@@ -93,10 +83,7 @@ class DownloadManagerChannel:
     def __init__(self, root):
         self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._clients = {}
-        self._path = _address(root) if sys.platform == "darwin" else None
         try:
-            if self._path and os.path.exists(self._path) and not request(root, "wake"):
-                os.unlink(self._path)  # A crashed owner's socket file, not a live manager.
             self._socket.bind(_address(root))
             self._socket.listen(16)
             self._socket.setblocking(False)
@@ -154,11 +141,6 @@ class DownloadManagerChannel:
             connection.close()
         self._clients.clear()
         self._socket.close()
-        if self._path:
-            try:
-                os.unlink(self._path)
-            except OSError:
-                pass
 
 
 _CHILDREN = {}

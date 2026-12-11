@@ -63,7 +63,7 @@ def install_no_focus_lines(app=None) -> bool:
             return super().polish(target)
 
     # The stylesheet draws nearly every control, and each native style measures and fills
-    # in the rest differently: macOS clipped checkbox labels, and Windows 11 drew plain frame
+    # in the rest differently: Windows 11 drew plain frame
     # lines in the text color across two rows. One base style means one result on every host.
     app.setStyle(NoFocusLineStyle("Fusion"))
     # Qt's tooltip fade and roll effects draw an opaque copy of the tip, black where its corners are clear.
@@ -132,7 +132,7 @@ def shortcut_tip(action: str, keys: str, detail: str = "") -> str:
 
     The caps are a neutral translucent fill over the tooltip's own glass, so they read on
     every theme and stay right after a theme switch (a tip set once is not rebuilt). Keys
-    are Qt shortcut text, shown in the platform's form (Cmd on macOS).
+    are Qt shortcut text, shown in the platform's form.
     """
     from html import escape
     from PySide6.QtGui import QKeySequence

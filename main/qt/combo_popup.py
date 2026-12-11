@@ -243,9 +243,9 @@ class GlassMenu(QMenu):
         super().showEvent(event)
         from main.qt.motion import motion_enabled
         from PySide6.QtGui import QGuiApplication
-        # Window opacity exists on Windows, X11 compositors and macOS; elsewhere
+        # Window opacity exists on Windows and X11 compositors; elsewhere
         # (Wayland, offscreen) Qt warns on every frame, so the menu simply appears.
-        if motion_enabled() and QGuiApplication.platformName() in ("windows", "xcb", "cocoa"):
+        if motion_enabled() and QGuiApplication.platformName() in ("windows", "xcb"):
             from PySide6.QtCore import QEasingCurve, QVariantAnimation
             self.setWindowOpacity(0.0)
             fade = QVariantAnimation(self)

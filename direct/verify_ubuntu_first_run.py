@@ -5,7 +5,7 @@
 creates an empty private Python environment through the native launcher, opens
 the actual workspace under the supplied display, and clicks Compile afterwards.
 It does not authenticate with a package manager, open a serial device, or change
-live settings. It runs on every native POSIX host: Ubuntu, Linux Mint, Fedora and macOS.
+live settings. It runs on every supported native Linux host: Ubuntu, Linux Mint and Fedora.
 """
 from __future__ import annotations
 
@@ -204,7 +204,7 @@ def _environment(fixture: Path) -> dict[str, str]:
     # Pip subprocesses do not import the fixture's src package. Prevent a user's
     # pip configuration from redirecting private installs outside this fixture.
     env["PIP_CONFIG_FILE"] = os.devnull
-    env["QT_QPA_PLATFORM"] = "cocoa" if sys.platform == "darwin" else "xcb"
+    env["QT_QPA_PLATFORM"] = "xcb"
     env.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
     return env
 
@@ -274,8 +274,6 @@ def _gui_result(fixture: Path, sketch: Path, runtime: Path) -> dict:
 
 def _host_launcher(app: Path, architecture: str) -> list[str]:
     """The real entry a user of this host opens, chosen from admitted release data."""
-    if sys.platform == "darwin":
-        return ["/bin/bash", str(app / "LAUNCHER/MacOS.command")]
     from src.modules.ubuntu_architecture import elf_matches_host
     from src.modules.ubuntu_release import linux_distribution
     name = {"ubuntu": "UBUNTU", "fedora": "FEDORA", "linuxmint": "LINUX_MINT"}[linux_distribution().family]
@@ -289,18 +287,6 @@ def _host_launcher(app: Path, architecture: str) -> list[str]:
     return [str(launcher)]
 
 
-def _detached_gui_result(fixture: Path, seconds: float) -> None:
-    """macOS's launcher detaches from Terminal, so its exit does not end the GUI."""
-    if sys.platform != "darwin":
-        return
-    deadline = time.monotonic() + seconds
-    while not (fixture / "gui-result.json").is_file():
-        if time.monotonic() >= deadline:
-            raise RuntimeError("The detached macOS workspace reported no result; see the macos-launch log in the app's logs folder")
-        time.sleep(0.5)
-    time.sleep(2)  # The result is written just before the window closes.
-
-
 def execute(fixture: Path, timeout: int, *, allow_small_runner=False) -> dict:
     from src.modules.ubuntu_architecture import host_architecture
 
@@ -311,8 +297,7 @@ def execute(fixture: Path, timeout: int, *, allow_small_runner=False) -> dict:
     _copy_source(app)
     architecture = host_architecture()
     launcher = _host_launcher(app, architecture)
-    # On a terminal, macOS's entry waits for Enter after a failure. Nobody is typing here.
-    tty = sys.platform != "darwin"
+    tty = True
     env = _environment(fixture)
     if allow_small_runner:
         env["MCU_FIRST_RUN_ALLOW_SMALL_RUNNER"] = "1"
@@ -326,7 +311,7 @@ def execute(fixture: Path, timeout: int, *, allow_small_runner=False) -> dict:
         # Ubuntu, Linux Mint and Fedora each install per user (user_install.persistent_setup_root).
         if linux_distribution().family in ('ubuntu', 'linuxmint', 'fedora'):
             installed = fixture / 'data/mcu-flasher/application'
-    runtime = installed / (".venv-macos" if sys.platform == "darwin" else ".venv-linux")
+    runtime = installed / ".venv-linux"
     if core.exists() or runtime.exists():
         raise RuntimeError("First run must start without native packages or a private runtime")
     report = {"success": False, "fixture": str(fixture), "host_machine": platform.machine(),
@@ -362,7 +347,6 @@ def execute(fixture: Path, timeout: int, *, allow_small_runner=False) -> dict:
                       portable_source_preserved=portable_app.is_dir())
         app = installed
         launcher = _host_launcher(app, architecture)
-    _detached_gui_result(fixture, 90)
     gui_result = _gui_result(fixture, sketch, runtime)
     shutil.copy2(fixture / "gui-result.json", fixture / "cold-gui-result.json")
     shutil.copy2(fixture / "workspace.png", fixture / "cold-workspace.png")
@@ -399,7 +383,6 @@ def execute(fixture: Path, timeout: int, *, allow_small_runner=False) -> dict:
     warm_text = warm_log.read_text(encoding="utf-8", errors="replace")
     if warm or "private runtime." in warm_text:
         raise RuntimeError(f"Prepared launch unexpectedly failed or repeated Bootstrap; see {warm_log}")
-    _detached_gui_result(fixture, 90)
     warm_gui_result = _gui_result(fixture, sketch, runtime)
     print("Prepared launcher opened the actual workspace without Bootstrap: OK", flush=True)
     compile_fixture = app / "temp/audit/first-compile"
@@ -457,15 +440,14 @@ def main(argv=None) -> int:
         parser.print_help()
         return 0
     if sys.platform == "win32":
-        parser.error("First-launch integration requires native Linux or macOS")
-    if sys.platform != "darwin" and not os.environ.get("DISPLAY"):
+        parser.error("First-launch integration requires native Linux")
+    if not os.environ.get("DISPLAY"):
         parser.error("Supply a desktop/Xvfb DISPLAY for the actual native workspace")
     if args.timeout < 60:
         parser.error("--timeout must be at least 60 seconds")
     sys.path.insert(0, str(ROOT))
-    if sys.platform != "darwin":
-        from direct.ubuntu.preflight import host_preflight
-        host_preflight(require_display=True)  # Fail before cloning; never invoke a package manager during this probe.
+    from direct.ubuntu.preflight import host_preflight
+    host_preflight(require_display=True)  # Fail before cloning; never invoke a package manager during this probe.
     parent = ROOT / "temp/audit/ubuntu-first-run"
     parent.mkdir(parents=True, exist_ok=True)
     fixture = args.fixture.resolve() if args.fixture else parent / (time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")

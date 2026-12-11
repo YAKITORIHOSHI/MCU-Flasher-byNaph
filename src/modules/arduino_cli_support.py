@@ -50,7 +50,7 @@ def _missing_cli_message():
     if sys.platform != "win32":
         from src.modules.platform_runtime import repair_command
         from src.modules.ubuntu_release import linux_label
-        label = "macOS" if sys.platform == "darwin" else linux_label()
+        label = linux_label()
         return (f"Native Arduino CLI is unavailable. Prepare it in {label} Bootstrap while online: "
                 f"{repair_command()}. Then choose Prepare board support again")
     return "Arduino CLI is unavailable. Repair Bootstrap, then choose Prepare board support again"

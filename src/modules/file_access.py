@@ -19,10 +19,7 @@ def rename_exclusive(source: Path, destination: Path) -> None:
     import ctypes
     native = ctypes.CDLL(None, use_errno=True)
     source_bytes, destination_bytes = os.fsencode(source), os.fsencode(destination)
-    if sys.platform == "darwin":
-        result = native.renamex_np(source_bytes, destination_bytes, 0x4)  # RENAME_EXCL
-    else:
-        result = native.renameat2(-100, source_bytes, -100, destination_bytes, 1)  # RENAME_NOREPLACE
+    result = native.renameat2(-100, source_bytes, -100, destination_bytes, 1)  # RENAME_NOREPLACE
     if result:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), str(destination))

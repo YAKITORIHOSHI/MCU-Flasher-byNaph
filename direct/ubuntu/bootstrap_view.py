@@ -40,7 +40,7 @@ _STAGE = re.compile(r"^(?:──|--) \[(\d+)/(\d+)\] (.+?) (?:──|--)$")
 
 
 def _has_display() -> bool:
-    return sys.platform == "darwin" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
 def qt_runtime_present(root: Path) -> bool:
@@ -79,8 +79,7 @@ class BootstrapWindow:
             folder = root / "logs"
             folder.mkdir(parents=True, exist_ok=True)
             # Only the window's own diagnostics: setup output has its own run log.
-            log_name = "macos-bootstrap-window.log" if sys.platform == "darwin" else "ubuntu-bootstrap-window.log"
-            errors = open(folder / log_name, "wb")
+            errors = open(folder / "ubuntu-bootstrap-window.log", "wb")
         except OSError:
             errors = subprocess.DEVNULL
         environment = dict(env)

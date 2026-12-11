@@ -158,7 +158,7 @@ class UbuntuEventFilterChecks(unittest.TestCase):
         owner = self.widget()
         view = self.widget(QPlainTextEdit, owner)
         with patch.object(self.app, "installEventFilter") as install:
-            for platform in ("linux", "win32", "darwin"):
+            for platform in ("linux", "win32"):
                 with patch("sys.platform", platform):
                     WorkspacePointerGuard(owner)
                     LogFollow(view)
