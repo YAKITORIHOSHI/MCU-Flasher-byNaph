@@ -56,7 +56,7 @@ def _listens(host: str, timeout: float) -> bool:
         return False
 
 
-def find_on_lan(timeout: float = 0.3, *, networks: int = 4, interfaces=None) -> list[str]:
+def find_on_lan(timeout: float = 0.3, *, networks: int = 2, interfaces=None) -> list[str]:
     """Addresses on this computer's private /24 networks that serve WebREPL.
 
     A MicroPython board advertises nothing on the network, so the port list asks each
@@ -83,7 +83,8 @@ def find_on_lan(timeout: float = 0.3, *, networks: int = 4, interfaces=None) -> 
     hosts = [str(host) for subnet in subnets for host in subnet.hosts() if str(host) not in own]
     if not hosts:
         return []
-    with ThreadPoolExecutor(max_workers=64) as pool:
+    # 32 connections at a time: a wider burst loads some network drivers and firewalls.
+    with ThreadPoolExecutor(max_workers=32) as pool:
         listening = [host for host, open_ in zip(hosts, pool.map(lambda h: _listens(h, timeout), hosts)) if open_]
         if not listening:
             return []

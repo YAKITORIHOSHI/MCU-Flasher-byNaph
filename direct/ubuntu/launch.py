@@ -97,7 +97,9 @@ class TerminalProgress:
         try:
             if self._live:
                 columns = shutil.get_terminal_size((100, 24)).columns
-                line = f"  {self._app_update.progress_bar(progress.percent, 24, ascii_only=self._ascii)} {text}"
+                bar = self._app_update.progress_bar(progress.percent, 24, ascii_only=self._ascii,
+                                                    elapsed=progress.elapsed)
+                line = f"  {bar} {text}"
                 line = line[:max(20, columns - 1)]
                 self._stream.write("\r" + line + " " * max(0, self._width - len(line)))
                 self._stream.flush()

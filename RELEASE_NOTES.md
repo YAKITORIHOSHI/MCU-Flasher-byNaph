@@ -227,6 +227,8 @@ them, see the [README](README.md).
   runs and logs every installation check before opening the workspace; a window
   opened while the workspace already runs opens directly. Windows Bootstrap can
   verify a newer branch revision through Git when the GitHub API is unavailable.
+  The update bar fills with real progress while it downloads, unpacks and
+  installs a new version, and its clock keeps running through every stage.
   A repair launch
   rebuilds anything missing. Windows restores a missing or damaged Qt runtime
   first, with no console window, and the workspace offers that repair when it
@@ -238,6 +240,11 @@ them, see the [README](README.md).
   Manager), the next start stops what it left running, returns the boards and tools
   to the last safe point and continues, resuming partial downloads; a failed board
   step is retried once the same way.
+- **Memory and CPU.** Builds run as many compilers at once as the computer's
+  cores and memory allow, counting about 0.7 GB for each, so a PC with many
+  cores and modest memory is not pushed into swapping. The search for
+  WebREPL boards on the local network runs at most once a minute, 32 checks at
+  a time; boards found before are still checked on every pass.
 - **Everything in one folder.** Settings, caches, board tools, accounts and
   Lite's state stay inside the app folder, in `src/.user-data`, with a separate
   set for each system, so one folder can serve Windows and Linux. Data that

@@ -9,6 +9,7 @@ an install failure.
 from __future__ import annotations
 
 import ast
+import io
 import json
 import os
 from pathlib import Path
@@ -237,6 +238,55 @@ class SourceUpdateChecks(unittest.TestCase):
             result = app_update.apply_source_update(self.install, self.candidate, state_base=self.state)
         self.assertEqual(result.strategy, "github-source-archive")
         self._assert_required_marker(self.install, "staged")
+
+    def test_archive_update_fills_one_moving_bar_through_download_unpack_and_install(self):
+        # The download used to report a size-less bar and then nothing while the archive
+        # was unpacked and every file compared: the window stood still on its last numbers.
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as bundle:
+            bundle.writestr("MCU-Flasher-fixture/", b"")
+            bundle.writestr("MCU-Flasher-fixture/src/", b"")
+            for relative in self._source_names():
+                bundle.writestr("MCU-Flasher-fixture/" + relative, (self.source / relative).read_bytes())
+        archive = payload.getvalue()
+        url = "https://codeload.github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/zip/" + self.candidate.commit
+        updates = []
+        with patch.object(app_update, "_prepare_git_source", side_effect=app_update._GitUnavailable("no git")), \
+                patch.object(app_update, "PROGRESS_INTERVAL_SECONDS", 0.0), \
+                patch.object(app_update, "DOWNLOAD_CHUNK_BYTES", max(1, len(archive) // 8)):
+            result = app_update.apply_source_update(
+                self.install, self.candidate, state_base=self.state, progress=updates.append,
+                opener=lambda *_args, **_kwargs: _Response(archive, url))  # codeload sends no size
+        self.assertEqual(result.strategy, "github-source-archive")
+        phases = list(dict.fromkeys(update.phase for update in updates))
+        self.assertEqual(phases, ["Downloading the source archive", "Unpacking the source archive",
+                                  "Installing application files"])
+        percents = [update.percent for update in updates]
+        self.assertNotIn(None, percents, "Every stage reports how far it has come")
+        self.assertEqual(percents, sorted(percents), "The bar never runs backwards")
+        self.assertEqual(percents[-1], 100.0)
+        by_phase = {phase: [u.percent for u in updates if u.phase == phase] for phase in phases}
+        self.assertLessEqual(max(by_phase["Downloading the source archive"]), 70.0)
+        self.assertTrue(all(70.0 <= value <= 82.0 for value in by_phase["Unpacking the source archive"]))
+        self.assertTrue(all(82.0 <= value <= 100.0 for value in by_phase["Installing application files"]))
+        elapsed = [update.elapsed for update in updates]
+        self.assertEqual(elapsed, sorted(elapsed), "One clock runs through every stage")
+        self.assertIn("of about 44 MiB", updates[1].detail)
+        state = json.loads(app_update.update_state_path(self.install, state_base=self.state).read_text())
+        self.assertEqual(state["archive_bytes"], len(archive), "The next download measures against this one")
+
+        # Measured against the recorded size, half the archive is half the download.
+        halves = []
+        response = _Response(archive, url)
+        with patch.object(app_update, "PROGRESS_INTERVAL_SECONDS", 0.0), \
+                patch.object(app_update, "DOWNLOAD_CHUNK_BYTES", max(1, len(archive) // 2)):
+            size = app_update._download_source_archive(
+                self.candidate, self.fixture / "again.zip", report=lambda _message: None,
+                opener=lambda *_args, **_kwargs: response, progress=halves.append,
+                expected_bytes=len(archive))
+        self.assertEqual(size, len(archive))
+        self.assertAlmostEqual(halves[1].percent, 100.0 * (len(archive) // 2) / len(archive))
+        self.assertEqual(halves[-1].percent, 100.0)
 
     def test_commit_check_is_current_without_rewriting_unchanged_state(self):
         state_file = app_update.update_state_path(self.install, state_base=self.state)
@@ -741,6 +791,14 @@ class CloneProgressChecks(unittest.TestCase):
         self.assertIsNone(parse("Cloning into 'repository'..."))
         self.assertEqual(app_update.progress_bar(50, 10, ascii_only=True), "[#####-----]")
         self.assertEqual(app_update.progress_bar(None, 4, ascii_only=True), "[----]")
+        # An unknown amount with a running clock is a segment that moves, not an empty bar.
+        moving = [app_update.progress_bar(None, 8, ascii_only=True, elapsed=tick / 8) for tick in range(16)]
+        self.assertGreater(len(set(moving)), 4)
+        self.assertTrue(all(len(bar) == 10 and bar.count("#") == 2 for bar in moving), moving)
+        self.assertEqual(app_update.estimated_percent(40, 100), 40.0)
+        self.assertLess(app_update.estimated_percent(95, 100), app_update.estimated_percent(300, 100))
+        self.assertLessEqual(app_update.estimated_percent(10 ** 9, 100), 99.0)
+        self.assertIsNone(app_update.estimated_percent(5, None))
         text = app_update.TransferProgress("Receiving objects", 42.4, "3.20 MiB | 1.10 MiB/s", 75).describe()
         self.assertEqual(text, "Receiving objects · 42% · 3.20 MiB | 1.10 MiB/s · 1:15 elapsed")
 

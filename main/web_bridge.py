@@ -1204,9 +1204,11 @@ class MCUWebBackendAPI:
         if hosts:
             with ThreadPoolExecutor(max_workers=min(8, len(hosts))) as pool:
                 answered = [host for host, served in zip(hosts, pool.map(webrepl.answers, hosts)) if served]
-        if lan:
+        if lan and time.monotonic() - getattr(self, "_lan_swept_at", float("-inf")) >= 60.0:
             # A board whose sketch printed nothing here (uploaded from MCU Lite, the other app, or over
-            # USB elsewhere) is found on the network, without its USB cable.
+            # USB elsewhere) is found on the network, without its USB cable. The sweep asks every
+            # neighbour, so it runs at most once a minute; boards it found are asked on every pass.
+            self._lan_swept_at = time.monotonic()
             answered += [host for host in webrepl.find_on_lan() if host not in answered]
         for host in answered:
             remember_webrepl_host(host)

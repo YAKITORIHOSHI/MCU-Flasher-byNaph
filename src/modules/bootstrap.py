@@ -9042,7 +9042,7 @@ def _install_application_update(candidate, gui: BootstrapGUI) -> bool:
         # A live row with the phase, the transfer rate and the elapsed time: a clone can take
         # minutes on a slow link and must never look frozen. The window draws its own bars, which
         # glide while GitHub sends no size; the text bar below serves the console and the log.
-        row = f"{update.describe()}\n  {app_update.progress_bar(update.percent, 28)}"
+        row = f"{update.describe()}\n  {app_update.progress_bar(update.percent, 28, elapsed=update.elapsed)}"
         showing["block"] = True
         gui.update_platformio_progress_block(row)
         gui.set_status(f"Application update · {update.describe()}")

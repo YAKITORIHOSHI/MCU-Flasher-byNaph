@@ -38,10 +38,9 @@ pub fn safe_worker_count(input: WorkerBudget<'_>) -> Result<u32, InvalidMemoryMe
             1
         } else if memory < 2.0 {
             (((memory - 0.25) / 0.45) as u32).clamp(1, 2)
-        } else if memory < 4.0 {
-            (((memory - 0.5) / 0.35) as u32).max(1)
         } else {
-            (((memory - 0.5) / 0.28) as u32).max(1)
+            // 0.7 GB a compiler job, as in build_resources.py.
+            (((memory - 0.6) / 0.7) as u32).max(1)
         };
         budget = budget.min(memory_budget);
     }

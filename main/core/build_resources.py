@@ -49,11 +49,12 @@ def _resource_safe_worker_count(mode: str = "HIGH", total_cpus: int | None = Non
             memory_budget = 1
         elif memory_gb < 2.0:
             memory_budget = max(1, min(2, int((memory_gb - 0.25) / 0.45)))
-        elif memory_gb < 4.0:
-            memory_budget = max(1, int((memory_gb - 0.5) / 0.35))
         else:
-            # Ample RAM available (>=4GB free): aggressively scale workers with low per-job floor
-            memory_budget = max(1, int((memory_gb - 0.5) / 0.28))
+            # An ESP32 C++ compile often takes 0.5-1 GB and its link more, so each job is
+            # budgeted 0.7 GB of the memory that is free now. The earlier 0.28 GB let a
+            # 16 GB PC start two dozen compilers, and running out of memory mid-build
+            # stalls the whole PC and leaves its drivers short of memory.
+            memory_budget = max(1, int((memory_gb - 0.6) / 0.7))
         cpu_budget = min(cpu_budget, memory_budget)
 
     # CPU/RAM are not the only bottleneck: bound random I/O on HDD, removable
