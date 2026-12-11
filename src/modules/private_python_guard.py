@@ -44,11 +44,10 @@ RUNTIME_SOURCE = _PROJECT_ROOT / "src" / "python-runtime"
 
 ENV_PYTHON_DIR = _PROJECT_ROOT / "env"
 LINUX_ENV_DIR = _PROJECT_ROOT / ".venv-linux"
-MACOS_ENV_DIR = _PROJECT_ROOT / ".venv-macos"
 
 
 def _native_env_dir() -> Path:
-    return MACOS_ENV_DIR if sys.platform == "darwin" else LINUX_ENV_DIR
+    return LINUX_ENV_DIR
 
 
 def is_running_private_python() -> bool:

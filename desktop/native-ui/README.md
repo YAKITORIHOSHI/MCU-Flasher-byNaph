@@ -6,7 +6,7 @@ application. It does not change either entry point.
 
 The [required replacement platform matrix](../../audit/migration/PLATFORM_SUPPORT.md)
 now includes Windows 10/11 AMD64/ARM64, Ubuntu 24.04/26.04 LTS AMD64/ARM64,
-macOS Intel/Apple Silicon, Fedora x86_64/aarch64 and Linux Mint AMD64.
+Fedora x86_64/aarch64 and Linux Mint AMD64; macOS is not supported.
 The current preview has only GTK/Linux and Win32 adapters; macOS exits with
 an unsupported-host diagnostic. Windows ARM64, Fedora and Mint have no recorded
 native execution here. Existing Windows Server AMD64 / Ubuntu 24.04 hosted

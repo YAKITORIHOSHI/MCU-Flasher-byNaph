@@ -330,8 +330,6 @@ def _detect_system_theme() -> str:
                     return "default" if scheme == Qt.ColorScheme.Dark else "light"
         except (ImportError, AttributeError):
             pass
-        if sys.platform == "darwin":
-            return DEFAULT_THEME  # Qt reports the macOS appearance above; there is no GNOME setting.
         try:
             import subprocess
             result = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],

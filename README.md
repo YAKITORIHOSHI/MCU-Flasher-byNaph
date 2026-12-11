@@ -4,13 +4,13 @@ A desktop workspace for writing, compiling, flashing and monitoring
 microcontroller firmware, with a code editor, serial monitor, terminals and an
 optional AI assistant in one window.
 
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Ubuntu%20%7C%20Mint%20%7C%20Fedora%20%7C%20macOS-blue)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Ubuntu%20%7C%20Mint%20%7C%20Fedora-blue)
 ![Toolchain](https://img.shields.io/badge/toolchain-PlatformIO%20%2B%20Arduino%20CLI-orange)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 [Release notes](RELEASE_NOTES.md) (what it does and contains) ·
 [Launcher guide](LAUNCHER/README.md) · [Ubuntu guide](direct/UBUNTU.md) ·
-[Mint, Fedora and macOS](direct/OTHER_PLATFORMS.md) · [Lite](LITE-MODE/README.md)
+[Mint and Fedora](direct/OTHER_PLATFORMS.md) · [Lite](LITE-MODE/README.md)
 
 ---
 
@@ -22,7 +22,6 @@ optional AI assistant in one window.
 | Ubuntu 24.04 or newer | amd64, ARM64 (incl. Raspberry Pi 4/5) | `LAUNCHER/UBUNTU`, `LAUNCHER/UBUNTU_ARM64` |
 | Linux Mint 22.x / 23.x | amd64 | `LAUNCHER/LINUX_MINT` |
 | Fedora 44 or newer | x86_64, aarch64 | `LAUNCHER/FEDORA`, `LAUNCHER/FEDORA_ARM64` |
-| macOS 14 or newer | Intel, Apple Silicon | `LAUNCHER/MacOS.command` |
 
 You need:
 
@@ -30,18 +29,19 @@ You need:
 - Free disk space for the default AVR / ESP32 / ESP8266 setup: about 10 GB on
   Linux or 15 GB on Windows; 20 GB is recommended.
 - An internet connection for the first setup.
-- No system Python on Windows or macOS. Linux uses the distribution's own
+- No system Python on Windows. Linux uses the distribution's own
   Python 3.10 or newer.
 
-Windows on ARM is not supported. USB upload on Linux Mint, Fedora and macOS
-has not yet been verified on physical hardware.
+MCU Flasher runs on Windows and Linux only; macOS is not supported. Windows on
+ARM is not supported. USB upload on Linux Mint and Fedora has not yet been
+verified on physical hardware.
 
 ## Download
 
 1. Download `MCU_Flasher.zip` from the
    [latest release](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest).
 2. Extract it and keep the folder together. Program Files is recommended on
-   Windows (Applications on macOS); there, MCU Flasher asks once for permission
+   Windows; there, MCU Flasher asks once for permission
    to write to its own folder. Settings, caches and tools stay inside the
    folder, in `src/.user-data`; boards, libraries and Cloud sketches go to
    `Documents/_MCUFlasherByNaph_src`, or the folder you choose in the Download Manager.
@@ -88,7 +88,7 @@ latest version.
    **Technical details** shows installer output. **Activity summary**
    shows the current setup phase and live PlatformIO package progress.
 3. Choose or create a project, then select a board and serial port in the
-   **Controls** bar. On Linux and macOS, the first **Compile** for any other
+   **Controls** bar. On Linux, the first **Compile** for any other
    board downloads that board's compiler and uploader once.
 
 - **Ubuntu, Linux Mint and Fedora:** setup installs the application for your
@@ -98,9 +98,6 @@ latest version.
   the saved Cloud sign-in for the current deployment on first launch, even with a
   prepared Python environment. For extracted copies, Bootstrap can verify an
   update through Git when the GitHub API is unavailable.
-- **macOS:** the app is not notarized. Open a downloaded copy the first time
-  with Control-click → **Open** (on macOS 15 or newer: **System Settings →
-  Privacy & Security → Open Anyway**).
 
 ## Using MCU Flasher
 
@@ -138,7 +135,7 @@ the project selector offers to download it before creating or opening a MicroPyt
 To open an existing MicroPython sketch, select the folder containing `main.py`. Keep additional
 Python modules beside it. MCU Flasher creates a private `.venv` in each sketch
 using `src/_python` on Windows and the application's native private Python on
-Linux and macOS. The environment gets `mpy-cross` and `mpremote` on first use.
+Linux. The environment gets `mpy-cross` and `mpremote` on first use.
 **Clean** refreshes the sketch: after asking, it rebuilds `.venv` with fresh tools
 (this needs internet access) and removes Python caches (`__pycache__`). Every other
 file stays, including AI assistant files and `.git`.
@@ -194,7 +191,7 @@ the board for each line of output. ESP-IDF builds the ESP32 family. ESP8266 uses
 MicroPython’s official image. Later starts use them offline; Bootstrap builds any
 board whose firmware is missing or older than the source, so an upload never waits for it.
 The SDK, downloads and SDK Python environment live in the application’s hidden
-`src/micropython` on Windows or `src/.micropython` on Linux and macOS. On Windows,
+`src/micropython` on Windows or `src/.micropython` on Linux. On Windows,
 setup can use short junctions to the SDK and its GCC toolchains when paths get
 too long. Each Windows board gets its own temporary CMake project, and qstr
 generation reads its compiler flags from files. Bootstrap and automatic firmware

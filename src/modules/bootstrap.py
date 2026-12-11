@@ -8861,8 +8861,7 @@ _STARTUP_REQUIRED_PACKAGE_DIRS = ("serial", "psutil", "shiboken6", "PySide6", "p
                                   "setuptools", "future", "past")
 from src.modules.mbed_compat import REQUIRED_FILES as _MBED_STARTUP_FILES
 _STARTUP_REQUIRED_PACKAGE_FILES = (*_MBED_STARTUP_FILES, "clang/cindex.py",
-    "clang/native/" + ("libclang.dll" if sys.platform == "win32" else
-                       "libclang.dylib" if sys.platform == "darwin" else "libclang.so"))
+    "clang/native/" + ("libclang.dll" if sys.platform == "win32" else "libclang.so"))
 
 
 def _startup_installation_identity() -> str:

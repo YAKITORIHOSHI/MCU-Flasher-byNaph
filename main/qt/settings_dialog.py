@@ -416,7 +416,7 @@ class SettingsDialog(GlassDialog):
         scale_row.addStretch()
         av.addLayout(scale_row)
         scale_note = QLabel("Scales the AI Assistant's text relative to the monitor font size. It applies right away "
-                            "on Linux and macOS, and when the assistant next starts on Windows.")
+                            "on Linux, and when the assistant next starts on Windows.")
         scale_note.setProperty("role", "dim")
         scale_note.setWordWrap(True)
         av.addWidget(scale_note)

@@ -28,7 +28,7 @@ class NativePtyProcess:
     @classmethod
     def spawn(cls, command, *, cwd, env, dimensions):
         if sys.platform == "win32":
-            raise OSError("Native PTYs require Linux or macOS")
+            raise OSError("Native PTYs require Linux")
         master, slave = os.openpty()
         try:
             cls._set_dimensions(master, *dimensions)

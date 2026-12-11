@@ -185,7 +185,7 @@ def _avahi(timeout: float) -> list[dict]:
 def discover(timeout: float = 1.5, *, thorough: bool = True) -> list[dict]:
     """OTA boards on this computer's networks, on every OS.
 
-    Windows and macOS accept the boards' direct answers to the question. On Linux a
+    Windows accepts the boards' direct answers to the question. On Linux a
     firewall can drop them, so a ``thorough`` look also asks the desktop's avahi daemon
     when nothing answered.
     """

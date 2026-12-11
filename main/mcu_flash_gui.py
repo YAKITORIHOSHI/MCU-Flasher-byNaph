@@ -216,8 +216,7 @@ def main() -> int:
                 return 1
             msg = (
                 "MCU Flasher error: PySide6 is not installed.\n\n"
-                + ("Run bash direct/macos/run.sh --repair to repair dependencies." if sys.platform == "darwin" else
-                   "Run python3 direct/ubuntu/setup.py to repair dependencies.")
+                + "Run python3 direct/ubuntu/setup.py to repair dependencies."
             )
             print(msg, file=sys.stderr)
             return 1

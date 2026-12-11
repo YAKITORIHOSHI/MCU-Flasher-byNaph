@@ -3,7 +3,7 @@
 Makers' installers are fetched over HTTPS into a private folder and run as files, so
 a transfer that breaks off never runs half of one; they verify their own payloads.
 npm agents use npm 10+ from the system, or a private Node.js checked against the
-publisher's checksums. An isolated agent (Hermes on Linux and macOS) installs whole
+publisher's checksums. An isolated agent (Hermes on Linux) installs whole
 into this app's folder: its installer runs with a stand-in home there. Detection
 afterwards is by files, in main/core/ai_agents.py.
 """
@@ -350,7 +350,7 @@ def node_archive_name(version: str) -> str:
     arch = "arm64" if machine in ("arm64", "aarch64") else "x64"
     if sys.platform == "win32":
         return f"node-{version}-win-{arch}.zip"
-    return f"node-{version}-{'darwin' if sys.platform == 'darwin' else 'linux'}-{arch}.tar.{'gz' if sys.platform == 'darwin' else 'xz'}"
+    return f"node-{version}-linux-{arch}.tar.xz"
 
 
 def ensure_private_node(*, on_line, cancelled, fetch=_fetch_text, download=_download_file) -> Path:

@@ -36,7 +36,7 @@ class ReleaseSourceChecks(unittest.TestCase):
     def launcher_entries(self):
         return {name: ((ROOT / name).read_bytes(), 0o644 if name.endswith(('.exe', '.md')) else 0o755)
                 for name in ('LAUNCHER/WINDOWS.exe', 'LAUNCHER/UBUNTU', 'LAUNCHER/UBUNTU_ARM64',
-                             'LAUNCHER/MacOS.command', 'LAUNCHER/FEDORA', 'LAUNCHER/FEDORA_ARM64',
+                             'LAUNCHER/FEDORA', 'LAUNCHER/FEDORA_ARM64',
                              'LAUNCHER/LINUX_MINT', 'LAUNCHER/README.md')}
 
     def test_release_preserves_complete_launcher_folder_and_native_permissions(self):

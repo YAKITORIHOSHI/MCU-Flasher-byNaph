@@ -42,9 +42,9 @@ class PlatformChecks(unittest.TestCase):
             self.assertEqual(get_platform_backend("win32"), "main.platforms.windows")
             importer.assert_called_once_with("main.platforms.windows")
             importer.reset_mock()
-            # macOS shares the native POSIX backend; its differences stay in the modules that have them.
-            self.assertEqual(get_platform_backend("darwin"), "main.platforms.ubuntu")
-            importer.assert_called_once_with("main.platforms.ubuntu")
+            # macOS is not supported: it gets no backend at all.
+            with self.assertRaisesRegex(RuntimeError, "Use Windows or Linux"):
+                get_platform_backend("darwin")
             with self.assertRaises(RuntimeError):
                 get_platform_backend("freebsd14")
 

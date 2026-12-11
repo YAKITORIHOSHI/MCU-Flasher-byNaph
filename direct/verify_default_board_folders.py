@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linux and macOS setup fills Resources with the default cores and survives a failure."""
+"""Linux setup fills Resources with the default cores and survives a failure."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -15,10 +15,9 @@ from src.modules import default_board_folders as folders
 
 
 class DefaultBoardFolderChecks(unittest.TestCase):
-    def test_both_native_setups_prepare_the_folders_after_the_toolchains(self):
-        for name in ("ubuntu", "macos"):
-            source = (ROOT / "direct" / name / "setup.py").read_text(encoding="utf-8")
-            self.assertLess(source.index("finish_bootstrap(core)\n"), source.index("prepare_default_board_folders(python"))
+    def test_native_setup_prepares_the_folders_after_the_toolchains(self):
+        source = (ROOT / "direct/ubuntu/setup.py").read_text(encoding="utf-8")
+        self.assertLess(source.index("finish_bootstrap(core)\n"), source.index("prepare_default_board_folders(python"))
 
     def test_failed_download_warns_without_stopping_setup(self):
         for result in (subprocess.CompletedProcess([], 1), OSError("no runtime")):

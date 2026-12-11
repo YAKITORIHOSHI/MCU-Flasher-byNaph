@@ -485,8 +485,7 @@ class RestartChecks(unittest.TestCase):
 
     def test_host_restart_helper_waits_for_parent_before_bootstrap_and_preserves_project(self):
         import psutil
-        for host, script in (("win32", "direct/windows/run.vbs"), ("linux", "direct/ubuntu/run.sh"),
-                             ("darwin", "direct/macos/run.sh")):
+        for host, script in (("win32", "direct/windows/run.vbs"), ("linux", "direct/ubuntu/run.sh")):
             helper = self.helper()
             helper.sys = SimpleNamespace(platform=host)
             events = []
@@ -583,8 +582,7 @@ class RestartChecks(unittest.TestCase):
 
     def test_restart_helper_reopen_relaunches_normally_on_each_host(self):
         import psutil
-        for host, script in (("win32", "direct/windows/run.vbs"), ("linux", "direct/ubuntu/run.sh"),
-                             ("darwin", "direct/macos/run.sh")):
+        for host, script in (("win32", "direct/windows/run.vbs"), ("linux", "direct/ubuntu/run.sh")):
             helper = self.helper()
             helper.sys = SimpleNamespace(platform=host)
             parent = SimpleNamespace(wait=Mock())

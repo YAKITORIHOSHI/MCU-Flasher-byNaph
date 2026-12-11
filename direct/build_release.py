@@ -61,7 +61,7 @@ def debug_only_runtime_file(name: str) -> bool:
     lowered = name.lower()
     return lowered.endswith(('.pdb', '.debug.pak', '.debug.bin', '.obj'))
 REQUIRED_LAUNCHERS = ('LAUNCHER/WINDOWS.exe', 'LAUNCHER/UBUNTU', 'LAUNCHER/UBUNTU_ARM64',
-                      'LAUNCHER/MacOS.command', 'LAUNCHER/FEDORA', 'LAUNCHER/FEDORA_ARM64',
+                      'LAUNCHER/FEDORA', 'LAUNCHER/FEDORA_ARM64',
                       'LAUNCHER/LINUX_MINT', 'LAUNCHER/README.md')
 REQUIRED_LITE_ENTRIES = ('LITE-MODE/UBUNTU', 'LITE-MODE/UBUNTU_ARM64', 'LITE-MODE/run.sh')
 
@@ -93,8 +93,6 @@ def validate_launcher_entries(entries):
             or int.from_bytes(windows[offset + 24:offset + 26], 'little') != 0x10b
             or int.from_bytes(windows[offset + 92:offset + 94], 'little') != 2):
         raise RuntimeError('Invalid Windows GUI launcher executable.')
-    if not entries['LAUNCHER/MacOS.command'][0].startswith(b'#!/bin/bash\n'):
-        raise RuntimeError('Invalid executable macOS launcher entry.')
 
 
 def validate_lite_entries(entries):

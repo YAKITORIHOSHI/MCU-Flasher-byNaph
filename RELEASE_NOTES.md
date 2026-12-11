@@ -5,7 +5,7 @@
 [`MCU_Flasher.apk`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher.apk) (APK)
 
 **Platforms:** Windows 10/11 (AMD64) · Ubuntu 24.04+ (amd64, ARM64) ·
-Linux Mint 22.x/23.x (amd64) · Fedora 44+ (x86_64, aarch64) · macOS 14+ (Intel, Apple Silicon) ·
+Linux Mint 22.x/23.x (amd64) · Fedora 44+ (x86_64, aarch64) ·
 Android 7.0+ (arm64, USB host)
 
 MCU Flasher is a desktop workspace for writing, compiling, flashing and
@@ -34,8 +34,8 @@ them, see the [README](README.md).
   on an ESP32, is named in the Build Console with what to use instead. Letting
   go of a log's scrollbar after a build leaves the view where you dropped it.
 - **Wi-Fi (OTA) uploads.** ESP32 and ESP8266 boards running ArduinoOTA appear in
-  the port list by IP address, with a Wi-Fi icon, found over mDNS on Windows,
-  Linux and macOS. Upload sends the build over Wi-Fi with the OTA password from
+  the port list by IP address, with a Wi-Fi icon, found over mDNS on Windows
+  and Linux. Upload sends the build over Wi-Fi with the OTA password from
   the system credential store, the sketch or a prompt, and first warns when the
   sketch changes the Wi-Fi network, its password or the OTA password, or drops
   ArduinoOTA. The project selector tags OTA sketches, saved or Ghost; any board
@@ -160,7 +160,7 @@ them, see the [README](README.md).
   or after a failed start, and shows a `--no-daemon` badge. Both run VS Code's
   terminal engine (xterm.js 6.1, drawn with WebGL where the graphics allow) and
   paint each redraw whole, so animations such as Claude Code's stay smooth. On
-  Linux and macOS,
+  Linux,
   Hermes and the tools it brings (about 3 GB) stay inside the app's `.ai-agents`
   folder. Each assistant gets Arduino C++ or MicroPython guidance for the sketch's
   entry point, selected target, build results, Serial Monitor and its log names,
@@ -298,7 +298,7 @@ them, see the [README](README.md).
 
 | Path | Contents |
 | --- | --- |
-| `LAUNCHER/` | One launcher per system: `WINDOWS.exe`, `UBUNTU`, `UBUNTU_ARM64`, `LINUX_MINT`, `FEDORA`, `FEDORA_ARM64` and `MacOS.command` |
+| `LAUNCHER/` | One launcher per system: `WINDOWS.exe`, `UBUNTU`, `UBUNTU_ARM64`, `LINUX_MINT`, `FEDORA` and `FEDORA_ARM64` |
 | `mcu_flash_gui.py`, `main/`, `src/` | The application, its offline editor, fonts, icons and themes |
 | `src/_python/`, `src/python-runtime/` | The private Windows Python runtime (Python's embeddable package) with its packages, and the copy that restores it, so Windows needs no system Python |
 | `installers/` | Windows CP210x (with Silicon Labs' universal driver) and CH34x USB drivers, the Microsoft WebView2 installer and MicroPython's official release, which ESP-IDF setup unpacks into `src/micropython-1.29.0/` |
@@ -331,11 +331,11 @@ launcher permissions inside the ZIP.
 - The Android app runs on arm64 phones only.
 - Claude, Codex and Antigravity, and Hermes on Windows, install where their
   makers' installers put them, outside the app folder.
-- USB upload on Linux Mint, Fedora and macOS has not yet been verified on
+- USB upload on Linux Mint and Fedora has not yet been verified on
   physical hardware.
 - Wi-Fi (OTA and WebREPL) upload and Serial Monitor over Wi-Fi, on the desktop and Android,
   have been verified against simulated boards, not yet physical ones. The board connects back to the
   computer, so the firewall must allow MCU Flasher's Python on private networks.
-- macOS builds are not notarized; the first open needs Control-click → Open.
+- macOS is not supported: MCU Flasher runs on Windows and Linux only.
 - Keyboard handoff on native Windows 11 has so far been verified only on hosted
   Windows test runners, not yet on a Windows 11 PC.

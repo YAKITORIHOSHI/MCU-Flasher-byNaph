@@ -23,7 +23,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHERS = ROOT / "LAUNCHER"
-EXPECTED = {"WINDOWS.exe", "UBUNTU", "UBUNTU_ARM64", "MacOS.command",
+EXPECTED = {"WINDOWS.exe", "UBUNTU", "UBUNTU_ARM64",
             "FEDORA", "FEDORA_ARM64", "LINUX_MINT", "README.md"}
 
 
@@ -279,15 +279,10 @@ class UbuntuDispatchChecks(OwnedFixture):
             with self.subTest(name=name):
                 self.assert_dispatch(self.invoke(arguments, name=name), arguments)
 
-    def test_macos_entry_reports_the_wrong_host_without_starting_anything(self):
-        # On Linux the real entry must refuse before any setup, leaving no state.
-        before = sorted(path.name for path in self.sandbox.iterdir())
-        result = subprocess.run(["/bin/bash", str(self.project / "LAUNCHER/MacOS.command")],
-                                cwd=self.sandbox, env=self.env, capture_output=True, timeout=10, check=False)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(b"direct/macos/run.sh", result.stdout + result.stderr)
-        self.assertNotIn(b"\0", result.stdout + result.stderr)
-        self.assertEqual(sorted(path.name for path in self.sandbox.iterdir()), before)
+    def test_no_macos_entry_or_adapter_ships(self):
+        # macOS is not supported: no launcher, adapter or verifier for it remains.
+        for path in ("LAUNCHER/MacOS.command", "direct/macos", "direct/verify_macos_adapter.py"):
+            self.assertFalse((ROOT / path).exists(), path)
 
 
 @unittest.skipUnless(os.name == "nt", "Native Windows Script Host is required")

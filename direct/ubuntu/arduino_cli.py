@@ -30,13 +30,6 @@ ARCHIVE_SHA256 = "28a8e119c498a25607821c36cb2dc49e8463941b261a0d99091baa7bc692dd
 ARM64_ARCHIVE_NAME = f"arduino-cli_{VERSION}_Linux_ARM64.tar.gz"
 ARM64_ARCHIVE_URL = f"https://github.com/arduino/arduino-cli/releases/download/v{VERSION}/{ARM64_ARCHIVE_NAME}"
 ARM64_ARCHIVE_SHA256 = "1e69e077479f300614d4551334e0a33f08ee40b04315d83b8e7e0e94f0d0ee62"
-# macOS assets of the same release, from its official 1.5.1-checksums.txt.
-MACOS_ARCHIVES = {
-    "amd64": (f"arduino-cli_{VERSION}_macOS_64bit.tar.gz",
-              "c982e940027996bea9901050e95fae99c59c1dcfee54beedecaf28141e7bf2e7"),
-    "arm64": (f"arduino-cli_{VERSION}_macOS_ARM64.tar.gz",
-              "cb952e8c1621c95ef5f1d17831c945e3d0ec5973f89c557a7ec8feb9c4f7d4c9"),
-}
 OWNER = "mcu-flasher-ubuntu-arduino-cli"
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 MAX_EXECUTABLE_BYTES = 128 * 1024 * 1024
@@ -51,9 +44,6 @@ def _sha256(path: Path) -> str:
 
 
 def _archive_spec() -> tuple[str, str]:
-    if sys.platform == "darwin":
-        name, digest = MACOS_ARCHIVES[host_architecture()]
-        return f"https://github.com/arduino/arduino-cli/releases/download/v{VERSION}/{name}", digest
     if host_architecture() == "arm64":
         return ARM64_ARCHIVE_URL, ARM64_ARCHIVE_SHA256
     return ARCHIVE_URL, ARCHIVE_SHA256
@@ -120,8 +110,7 @@ def _extract_executable(archive: Path, destination: Path) -> None:
         with source, destination.open("xb") as output:
             shutil.copyfileobj(source, output, length=1024 * 1024)
     if not elf_matches_host(destination):
-        host = "macOS" if sys.platform == "darwin" else "Linux"
-        raise RuntimeError(f"Arduino CLI archive executable is not native {host} {host_architecture()}.")
+        raise RuntimeError(f"Arduino CLI archive executable is not native Linux {host_architecture()}.")
     destination.chmod(0o755)
 
 

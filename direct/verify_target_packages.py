@@ -234,7 +234,7 @@ class QuickBootstrapChecks(unittest.TestCase):
 
     def test_setup_lets_the_private_runtime_choose_the_mode(self):
         # System Python cannot import PlatformIO, so it must never decide readiness itself.
-        for path in ("direct/ubuntu/setup.py", "direct/macos/setup.py"):
+        for path in ("direct/ubuntu/setup.py",):
             text = (ROOT / path).read_text(encoding="utf-8")
             self.assertIn('command += ["--auto"]', text, path)
             self.assertNotIn("ready(core, load_plan", text, path)

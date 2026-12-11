@@ -122,7 +122,7 @@ class HermesGatewayLeftovers(unittest.TestCase):
 
 
 
-@unittest.skipUnless(POSIX, "The makers' Linux and macOS layouts, in a stand-in home folder")
+@unittest.skipUnless(POSIX, "The makers' Linux layouts, in a stand-in home folder")
 class AgentRemoval(unittest.TestCase):
     """What Uninstall removes, keeps and refuses, on the layouts each maker's installer writes."""
 

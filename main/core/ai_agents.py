@@ -93,7 +93,7 @@ def agent(agent_id) -> Agent:
 def agents_root() -> Path:
     """Where this app keeps agents it downloaded itself; other installs stay where they are.
 
-    Linux and macOS keep them in this app's own folder. Windows keeps its per-user data
+    Linux keeps them in this app's own folder. Windows keeps its per-user data
     folder: an agent's deepest files already approach the 260-character path limit there.
     """
     if sys.platform == "win32":
@@ -115,7 +115,7 @@ def isolation(agent_id: str) -> Isolation | None:
 
 
 # The longest socket path connect() accepts, without its closing NUL: sun_path is
-# 108 bytes on Linux and 104 on macOS and the BSDs.
+# 108 bytes on Linux and 104 on the BSDs.
 _SUN_PATH_BYTES = 107 if sys.platform.startswith("linux") else 103
 
 

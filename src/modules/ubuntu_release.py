@@ -14,15 +14,13 @@ import sys
 
 MINIMUM_UBUNTU = (24, 4)
 MINIMUM_FEDORA = 44
-# PySide6's macOS wheels are tagged macosx_14_0, so nothing older can run the GUI.
-MINIMUM_MACOS = (14, 0)
 # A Mint release is defined by its Ubuntu base. Debian-based LMDE has no
 # UBUNTU_CODENAME and stays refused until it has its own qualification.
 MINT_UBUNTU_BASES = {22: ("noble", (24, 4)), 23: ("resolute", (26, 4))}
 REQUIREMENT = "MCU Flasher requires Ubuntu 24.04 or newer."
 MINT_REQUIREMENT = "MCU Flasher requires Linux Mint 22.x or 23.x, based on Ubuntu 24.04 or 26.04."
 FEDORA_REQUIREMENT = "MCU Flasher requires Fedora 44 or newer."
-MACOS_REQUIREMENT = "MCU Flasher requires macOS 14 or newer."
+UNSUPPORTED_HOST = "MCU Flasher runs on Windows and Linux; macOS is not supported."
 ANY_LINUX_REQUIREMENT = "MCU Flasher requires Ubuntu 24.04 or newer, Linux Mint 22.x/23.x or Fedora 44 or newer."
 
 
@@ -91,23 +89,14 @@ def package_manager() -> str:
         return "apt"
 
 
-def require_supported_macos() -> tuple[int, ...]:
-    version = _numeric_version(platform.mac_ver()[0], r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,2}")
-    if version is None:
-        raise RuntimeError("The installed macOS version is missing or malformed. " + MACOS_REQUIREMENT)
-    if version[:2] < MINIMUM_MACOS:
-        raise RuntimeError(MACOS_REQUIREMENT)
-    return version
-
-
 def require_supported_ubuntu() -> tuple[int, ...] | None:
-    """Leave Windows unchanged; fail closed for unknown Linux or macOS release data.
+    """Leave Windows unchanged; fail closed for unknown Linux release data and for macOS.
 
     Returns the Ubuntu-compatible version where one exists, so a caller comparing
     Ubuntu releases treats Linux Mint as its Ubuntu base.
     """
     if sys.platform == "darwin":
-        return require_supported_macos()
+        raise RuntimeError(UNSUPPORTED_HOST)
     if not sys.platform.startswith("linux"):
         return None
     distribution = linux_distribution()

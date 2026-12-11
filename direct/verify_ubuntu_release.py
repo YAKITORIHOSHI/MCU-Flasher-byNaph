@@ -122,20 +122,12 @@ class ReleaseChecks(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Cannot identify"):
                     release.require_supported_ubuntu()
 
-    def test_macos_has_its_own_minimum_from_the_gui_wheels(self):
-        for value, supported in (("13.7.4", False), ("14.0", True), ("15.7.1", True), ("26.1", True)):
+    def test_macos_is_refused_whatever_its_version(self):
+        for value in ("13.7.4", "15.7.1", "26.1", ""):
             with self.subTest(value=value), patch.object(release.sys, "platform", "darwin"), \
                     patch.object(release.platform, "mac_ver", return_value=(value, ("", "", ""), "")), \
                     patch.object(release.platform, "freedesktop_os_release", side_effect=AssertionError("OS read")):
-                if supported:
-                    self.assertEqual(release.require_supported_ubuntu(), tuple(map(int, value.split("."))))
-                else:
-                    with self.assertRaisesRegex(RuntimeError, "^MCU Flasher requires macOS 14 or newer\\.$"):
-                        release.require_supported_ubuntu()
-        for value in ("", "fifteen", "15.x"):
-            with self.subTest(value=value), patch.object(release.sys, "platform", "darwin"), \
-                    patch.object(release.platform, "mac_ver", return_value=(value, ("", "", ""), "")):
-                with self.assertRaisesRegex(RuntimeError, "missing or malformed"):
+                with self.assertRaisesRegex(RuntimeError, "^MCU Flasher runs on Windows and Linux; macOS is not supported\\.$"):
                     release.require_supported_ubuntu()
 
     def test_linux_labels_and_tables_select_the_distribution_adapter(self):

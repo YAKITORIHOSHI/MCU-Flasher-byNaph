@@ -36,18 +36,16 @@ def host_info() -> dict[str, str | bool]:
 
 def native_env_name() -> str:
     """This host's private environment folder; each OS keeps its own."""
-    return ".venv-macos" if sys.platform == "darwin" else ".venv-linux"
+    return ".venv-linux"
 
 
 def native_tools_name() -> str:
     """This host's app-owned CLI tool folder; receipts name the exact OS and CPU."""
-    return ".macos-tools" if sys.platform == "darwin" else ".ubuntu-tools"
+    return ".ubuntu-tools"
 
 
 def repair_command() -> str:
     """The entry that repairs this host's runtime, for messages that name it."""
-    if sys.platform == "darwin":
-        return "bash direct/macos/run.sh --repair"
     if sys.platform.startswith("linux"):
         return "bash direct/ubuntu/run.sh --repair"
     return "direct/windows/run.vbs --repair"
@@ -67,7 +65,7 @@ def app_home(root: Path | str | None = None, *, system: str | None = None) -> Pa
     Each operating system keeps its own folder: Windows and Ubuntu can run one copy from a network share.
     """
     system = sys.platform if system is None else system
-    name = "windows" if system == "win32" else "macos" if system == "darwin" else "linux"
+    name = "windows" if system == "win32" else "linux"
     return Path(root or APP_ROOT) / "src" / ".user-data" / name
 
 
@@ -329,12 +327,10 @@ def _reclaim(report) -> None:
 
 
 def recommended_folders() -> list[Path]:
-    """Where this system keeps applications: Program Files, Applications, or on Linux the folder its setup installs."""
+    """Where this system keeps applications: Program Files, or on Linux the folder its setup installs."""
     if sys.platform == "win32":
         names = ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")
         return [Path(os.environ[name]) for name in names if os.environ.get(name)] or [Path(r"C:\Program Files")]
-    if sys.platform == "darwin":
-        return [Path("/Applications"), Path.home() / "Applications"]
     # Not /opt: the app never runs as root, so it could not write its own folder there.
     return [_native_xdg_base("XDG_DATA_HOME", Path.home() / ".local/share") / "mcu-flasher" / "application"]
 
