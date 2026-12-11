@@ -48,6 +48,48 @@ def answers(host: str, timeout: float = 1.0) -> bool:
     return reply.startswith(b"HTTP/1.0 200") and b"webrepl" in reply.lower()
 
 
+def _listens(host: str, timeout: float) -> bool:
+    try:
+        with socket.create_connection((host, PORT), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def find_on_lan(timeout: float = 0.3, *, networks: int = 4, interfaces=None) -> list[str]:
+    """Addresses on this computer's private /24 networks that serve WebREPL.
+
+    A MicroPython board advertises nothing on the network, so the port list asks each
+    neighbour's port 8266. A board then shows up whichever app uploaded its sketch (MCU
+    Flasher or MCU Lite) and without its USB cable, as an Arduino sketch's ArduinoOTA does.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from ipaddress import ip_address, ip_network
+    if interfaces is None:
+        from main.core.ota_network import _interfaces
+        interfaces = _interfaces()
+    own, subnets = set(), []
+    for address in interfaces:
+        try:
+            ip = ip_address(address)
+        except ValueError:
+            continue
+        if ip.version != 4 or not ip.is_private or ip.is_loopback or ip.is_link_local:
+            continue
+        own.add(address)
+        subnet = ip_network(f"{address}/24", strict=False)
+        if subnet not in subnets and len(subnets) < networks:
+            subnets.append(subnet)
+    hosts = [str(host) for subnet in subnets for host in subnet.hosts() if str(host) not in own]
+    if not hosts:
+        return []
+    with ThreadPoolExecutor(max_workers=64) as pool:
+        listening = [host for host, open_ in zip(hosts, pool.map(lambda h: _listens(h, timeout), hosts)) if open_]
+        if not listening:
+            return []
+        return [host for host, served in zip(listening, pool.map(answers, listening)) if served]
+
+
 def saved_password(host: str) -> str | None:
     """The password this computer's credential store keeps for the board at ``host``."""
     try:

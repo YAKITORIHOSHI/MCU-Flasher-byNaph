@@ -187,9 +187,14 @@ def serial_driver_staged(*inf_names: str) -> bool:
             inf_name = stem + ".inf"
             if separator and inf_name in inf_names:
                 inf = folder / inf_name
-                if (inf.is_file() and get_published(str(inf), published, len(published), None)
-                        and Path(published.value).is_file()):
-                    return True
+                if inf.is_file() and get_published(str(inf), published, len(published), None):
+                    # Windows 11 answers with the bare published name (oem2.inf), not its path:
+                    # published packages live in %SystemRoot%\INF.
+                    published_inf = Path(published.value)
+                    if not published_inf.is_absolute():
+                        published_inf = windows / "INF" / published_inf.name
+                    if published_inf.is_file():
+                        return True
     except OSError:
         pass
     return False

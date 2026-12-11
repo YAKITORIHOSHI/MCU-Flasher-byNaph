@@ -77,6 +77,12 @@ def _facts(device, code: str) -> dict:
 
 # How long one raw REPL reply may take: a board on Wi-Fi answers later than one on USB.
 _REPLY_SECONDS = 10.0
+# Over USB an upload interrupts a running sketch for _STOP_SECONDS; if it does not stop, the board
+# is restarted and interrupted for _BOOT_SECONDS while boot.py (often waiting for Wi-Fi) and main.py
+# start. Each round waits _ROUND_SECONDS for the raw REPL banner.
+_STOP_SECONDS = 5.0
+_BOOT_SECONDS = 15.0
+_ROUND_SECONDS = 0.7
 # MicroPython prints this on its REPL when a WebREPL session ends (Serial Monitor's or a browser's).
 # It can arrive in the middle of an upload; it is a note about that session, never a reply.
 _DUPTERM_EOF = b"dupterm: EOF received, deactivating\r\n"
@@ -216,6 +222,38 @@ class PassiveTransport(_ReplReplies, SerialTransport):
     def close(self):
         self.serial.close()
 
+    def stop_sketch(self, seconds: float) -> None:
+        """Interrupt round after round until the raw REPL opens, for up to ``seconds``.
+
+        One or two Ctrl-C are not enough over USB: a board that is still starting (or that the
+        port just restarted) may be in boot.py, where a sketch often waits for Wi-Fi. A Ctrl-C
+        there ends boot.py and main.py starts right after it, so the next round stops main.py.
+        """
+        deadline = time.monotonic() + seconds
+        while True:
+            self.serial.write(b"\r\x03")
+            time.sleep(0.1)
+            while self.serial.inWaiting():
+                self.serial.read(self.serial.inWaiting())
+            self.serial.write(b"\r\x01")
+            try:
+                self._wait_for((b"raw REPL; CTRL-B to exit\r\n",), "stop its sketch and open the raw REPL",
+                               echo=False, seconds=_ROUND_SECONDS)
+            except TransportError:
+                if time.monotonic() >= deadline:
+                    raise
+                continue
+            self.in_raw_repl = True
+            return
+
+    def hard_reset(self) -> None:
+        """Restart the board the way esptool's hard reset does: RTS holds EN low while DTR keeps
+        GPIO0 high, so it boots its own firmware again. A board without a reset circuit ignores it."""
+        self.serial.dtr = False
+        self.serial.rts = True
+        time.sleep(0.1)
+        self.serial.rts = False
+
 
 class _UploadWebReplLink(WebReplLink):
     """Give mpremote complete protocol reads and report a lost connection immediately."""
@@ -296,7 +334,17 @@ def _raw_repl(port: str, wait: float) -> PassiveTransport:
             time.sleep(0.5)
             continue
         try:
-            device.enter_raw_repl(soft_reset=False)
+            try:
+                device.stop_sketch(_STOP_SECONDS)
+            except TransportError:
+                if device.is_pty:
+                    raise
+                # Restart the board as esptool does and keep interrupting while it boots, so the
+                # upload reaches the REPL before main.py takes the port's input over.
+                print("The sketch did not stop for the REPL; restarting the board to reach it while it starts.",
+                      flush=True)
+                device.hard_reset()
+                device.stop_sketch(_BOOT_SECONDS)
             return device
         except TransportError as error:
             device.close()

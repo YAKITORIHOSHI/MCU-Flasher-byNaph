@@ -348,14 +348,11 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
         with (patch.object(worker.api, "build_micropython_firmware") as firmware,
               patch.object(worker.api, "_scan_ports", return_value=[{"device": "fixture-port"}])):
             check("Unknown Lite command" in refusal({"cmd": "micropython_firmware"}) and not firmware.called,
-                  "Lite only flashes firmware: ESP-IDF setup already built it")
-            flash = {"cmd": "micropython_flash", "source": str(project), "board": esp,
-                     "port": "fixture-port", "firmware": "ESP32_GENERIC"}
-            check("changed" in refusal(dict(flash, port="other-port")) and not firmware.called,
-                  "Lite rejects a confirmation for a different port")
-            worker.dispatch(flash)
-            check(firmware.call_args.kwargs == {"flash": True, "erase": False},
-                  "confirmed firmware flashing keeps erase off by default")
+                  "Lite does not build firmware: ESP-IDF setup already built it")
+            check("Unknown Lite command" in refusal({"cmd": "micropython_flash", "source": str(project),
+                                                    "board": esp, "port": "fixture-port",
+                                                    "firmware": "ESP32_GENERIC"})
+                  and not firmware.called, "Lite has no Flash firmware action")
     check((project / "main.py").read_bytes() == code and not (project / ".venv").exists(),
           "every MicroPython operation preserves the original sketch and its runtime")
     worker.protected.remove(project)

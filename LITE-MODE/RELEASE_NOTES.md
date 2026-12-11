@@ -66,7 +66,7 @@ uses the same build tools, boards and libraries. To open and use it, see the
   sketches and source files, including those inside ZIPs, beside a read-only code
   viewer with syntax colors, copy and find. **Find more** searches and installs
   from the PlatformIO registry. For MicroPython sketches it holds only the ESP-IDF
-  and firmware actions and 27 MicroPython samples beside their code: digital
+  setup and 27 MicroPython samples beside their code: digital
   and analog read and write, buttons and interrupts, servos, imports, functions,
   classes, data types, timers, asyncio, deep sleep, UART, I2C, SPI, sensors,
   NeoPixels, touch, Wi-Fi, a web server, and files with JSON.

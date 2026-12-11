@@ -137,8 +137,9 @@ project.
 If setup is required, choose **Resources → MicroPython → Install ESP-IDF**.
 Lite shares the main application’s codebase-local SDK. Setup prepares each board’s
 firmware in turn: the Build monitor shows the board, its firmware ID and progress
-above that board’s full log. With a board selected, open that same page to flash
-its firmware to the selected port.
+above that board’s full log. Resources has no Flash firmware action: **Upload**
+writes MicroPython firmware first only when the board does not answer as a
+MicroPython REPL, even after Lite restarts it the way esptool does.
 
 The board picker follows the main app with equal-height, left-aligned rows, a
 Recent boards group without duplicate entries, and a separate **Select Board**

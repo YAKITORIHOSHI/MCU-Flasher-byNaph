@@ -102,14 +102,18 @@ them, see the [README](README.md).
   without MicroPython gets the firmware Bootstrap prepared first, and an ESP32-S3 with octal PSRAM (R8, R16V) gets the
   Octal-SPIRAM build its eFuses call for. MicroPython sizes its filesystem from the
   flash at every start. A board whose `boot.py` joins Wi-Fi and starts WebREPL
-  appears in the port list as **MicroPython board (Wi-Fi WebREPL)** once Serial
-  Monitor shows its address; Upload and Serial Monitor then work over Wi-Fi, with
+  appears in the port list as **MicroPython board (Wi-Fi WebREPL)** without a
+  cable: MCU Flasher and MCU Lite find WebREPL on the local network, so a board
+  uploaded from either app shows up in the other. Upload and Serial Monitor then work over Wi-Fi, with
   its WebREPL password kept in the credential store. Upload tries the saved, the
   sketch's and the app's WebREPL password in turn and asks only when the board
   takes none, and it names a board that is busy with another WebREPL session.
   Uploads over USB and Wi-Fi wait for a board that answers slowly and skip what
   a running sketch prints, so they finish where they used to stop with "could
-  not enter raw repl". **Settings → Hard Reset (Erase Flash)** erases a
+  not enter raw repl". Over USB, Upload interrupts a running sketch round after
+  round and, if it still does not stop, restarts the board as esptool does and
+  stops it while `boot.py` starts, instead of rewriting MicroPython's firmware.
+  **Settings → Hard Reset (Erase Flash)** erases a
   MicroPython board and reinstalls its firmware over USB. Open With opens any `.py`
   file as a sketch. Right after installing
   ESP-IDF, setup prepares each board’s firmware. On Windows, up to two boards
@@ -207,7 +211,7 @@ them, see the [README](README.md).
   Windows, in its own setup window, and adds MCU Flasher and MCU Lite to
   the Windows Start menu so Windows Search finds them. Bootstrap waits for the
   interactive WCH CH34x install and closes its window once Windows verifies the
-  driver. CP210x setup stages Silicon Labs' universal INF and applies its
+  driver, which Windows 11 reports by the driver package's short name. CP210x setup stages Silicon Labs' universal INF and applies its
   parameters. The **Activity summary** shows the current Node.js and OpenCode
   stage. **Technical details** shows WinGet output.
   Windows Bootstrap installs WebView2 when it is missing and verifies its

@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import importlib
-from contextlib import contextmanager, nullcontext
+import io
+from contextlib import contextmanager, nullcontext, redirect_stdout
 import json
 import os
 import shutil
@@ -1469,15 +1470,77 @@ class SketchChecks(unittest.TestCase):
         device.fs_writefile.assert_not_called()
         device.close.assert_called_once()
         # A board running other firmware never answers as a REPL: the workspace writes MicroPython then.
-        silent, ready = Mock(), Mock()
-        silent.enter_raw_repl.side_effect = transport.TransportError("could not enter raw repl")
-        with patch.object(protocol, "PassiveTransport", return_value=silent), self.assertRaises(protocol.NoRepl):
+        silent, ready = Mock(is_pty=False), Mock()
+        silent.stop_sketch.side_effect = transport.TransportError("could not enter raw repl")
+        with patch.object(protocol, "PassiveTransport", return_value=silent), self.assertRaises(protocol.NoRepl), \
+                redirect_stdout(io.StringIO()) as notes:
             protocol._raw_repl("fixture-port", 0)
+        # Before it gives up, the board is restarted the way esptool does and interrupted while it boots.
+        silent.hard_reset.assert_called_once()
+        self.assertEqual([call.args for call in silent.stop_sketch.call_args_list],
+                         [(protocol._STOP_SECONDS,), (protocol._BOOT_SECONDS,)])
+        self.assertIn("restarting the board", notes.getvalue())
         silent.close.assert_called_once()
+        # A sketch that stops for the interrupts is never restarted.
+        calm = Mock(is_pty=False)
+        with patch.object(protocol, "PassiveTransport", return_value=calm):
+            self.assertIs(protocol._raw_repl("fixture-port", 0), calm)
+        calm.hard_reset.assert_not_called()
         # Freshly written firmware gets time to start MicroPython.
         with patch.object(protocol, "PassiveTransport", side_effect=[silent, ready]), \
-                patch.object(protocol.time, "sleep"):
+                patch.object(protocol.time, "sleep"), redirect_stdout(io.StringIO()):
             self.assertIs(protocol._raw_repl("fixture-port", 30), ready)
+
+    def test_usb_interrupts_until_boot_py_and_main_py_have_both_stopped(self):
+        mpremote = ModuleType("mpremote")
+        transport = ModuleType("mpremote.transport_serial")
+        transport.SerialTransport = object
+        transport.TransportError = type("TransportError", (Exception,), {})
+        sys.modules.pop("src.modules.micropython_serial", None)
+        with patch.dict(sys.modules, {"mpremote": mpremote, "mpremote.transport_serial": transport}):
+            protocol = importlib.import_module("src.modules.micropython_serial")
+        self.addCleanup(sys.modules.pop, "src.modules.micropython_serial", None)
+        PassiveTransport = protocol.PassiveTransport
+
+        class Booting:
+            """A board in boot.py's Wi-Fi wait: the first Ctrl-C ends boot.py, main.py starts,
+            and only the third reaches the REPL."""
+
+            def __init__(self):
+                self.pending, self.interrupts, self.lines = bytearray(), 0, []
+
+            def write(self, data):
+                if data == b"\r\x03":
+                    self.interrupts += 1
+                    self.pending += b"Running standalone | Wi-Fi connecting\r\n"
+                elif data == b"\r\x01" and self.interrupts >= 3:
+                    self.pending += b"\r\n>>> \r\nraw REPL; CTRL-B to exit\r\n>"
+
+            def inWaiting(self):
+                return len(self.pending)
+
+            def read(self, size=1):
+                data = bytes(self.pending[:size])
+                del self.pending[:size]
+                return data
+
+            def __setattr__(self, name, value):
+                if name in ("dtr", "rts"):
+                    self.lines.append((name, value))
+                object.__setattr__(self, name, value)
+
+        board = Booting()
+        device = PassiveTransport.__new__(PassiveTransport)
+        device.device_name, device.serial, device.is_pty = "fixture-port", board, False
+        device.in_raw_repl = False
+        device.stop_sketch(5)
+        self.assertTrue(device.in_raw_repl)
+        self.assertEqual(board.interrupts, 3)
+        self.assertEqual(board.pending, bytearray(b">"))
+        # esptool's hard reset: EN pulled low by RTS while DTR leaves GPIO0 high, then released.
+        with patch.object(protocol.time, "sleep"):
+            device.hard_reset()
+        self.assertEqual(board.lines, [("dtr", False), ("rts", True), ("rts", False)])
 
     def test_compile_routes_around_platformio_and_only_micropython_boards_are_targets(self):
         backend = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
@@ -2024,9 +2087,34 @@ class WebReplChecks(unittest.TestCase):
         with patch("main.core.config.get_remembered_board_for_port", return_value=""):
             entry = port_entry(boards[0], 1.0)
         self.assertEqual(entry["description"], "MicroPython board (Wi-Fi WebREPL)")
+        with patch.object(self.webrepl, "answers", return_value=False), \
+                patch.object(self.webrepl, "find_on_lan", return_value=["192.168.18.77"]) as sweep, \
+                patch("main.core.config.get_webrepl_hosts", return_value=[]), \
+                patch("main.core.config.remember_webrepl_host") as remember:
+            self.assertEqual(api._webrepl_boards(), [], "Only thorough looks sweep the network")
+            sweep.assert_not_called()
+            boards = api._webrepl_boards(lan=True)
+        self.assertEqual([board["device"] for board in boards], ["192.168.18.77"],
+                         "A board that printed nothing here (uploaded from the other app) is found on the network")
+        remember.assert_called_once_with("192.168.18.77")
         api.project_language = "arduino"
         api._note_board_addresses("IP 192.168.18.70")
-        self.assertEqual(api._webrepl_boards(), [], "Arduino sketches keep ArduinoOTA's ports only")
+        self.assertEqual(api._webrepl_boards(lan=True), [], "Arduino sketches keep ArduinoOTA's ports only")
+
+    def test_the_network_sweep_asks_private_neighbours_only(self):
+        asked = []
+
+        def listens(host, _timeout):
+            asked.append(host)
+            return host in ("192.168.18.64", "192.168.18.80")
+
+        with patch.object(self.webrepl, "_listens", side_effect=listens), \
+                patch.object(self.webrepl, "answers", side_effect=lambda host: host == "192.168.18.64"):
+            found = self.webrepl.find_on_lan(interfaces=["192.168.18.194", "8.8.8.8", "127.0.0.1", "169.254.3.4"])
+        self.assertEqual(found, ["192.168.18.64"], "A port 8266 that is not WebREPL is not a board")
+        self.assertEqual(len(asked), 253, "Every neighbour on the /24 but this computer")
+        self.assertNotIn("192.168.18.194", asked)
+        self.assertTrue(all(host.startswith("192.168.18.") for host in asked), "Public and link-local networks are left alone")
 
     def test_wifi_upload_tries_saved_sketch_and_app_passwords_then_asks(self):
         attempts, asked = [], []
