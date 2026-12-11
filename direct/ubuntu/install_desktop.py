@@ -113,7 +113,7 @@ def lite_desktop_entry(root: Path) -> str:
     lite = root / "LITE-MODE"
     return "\n".join((
         "[Desktop Entry]", "Version=1.0", "Type=Application",
-        "Name=MCU Flasher Lite", "GenericName=MCU Lite",
+        "Name=MCU Lite", "GenericName=MCU Workbench",
         "Comment=Lightweight compile, upload and serial monitor workbench",
         "Exec=/bin/bash " + exec_argument(str(lite / "run.sh")),
         "Path=" + string_value(str(lite)), "Icon=" + LITE_ICON,

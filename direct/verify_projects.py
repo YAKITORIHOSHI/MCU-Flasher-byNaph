@@ -437,7 +437,7 @@ class ProjectChecks(unittest.TestCase):
                                       encoding="utf-8")
         with patch.object(config, "_INSTANCE_ID", "202"):
             self.assertEqual(config.port_owner_window("COM999 - Fixture"), "another project window (PID 101)")
-            self.assertEqual(config.port_owner_window("com997"), "MCU Flasher Lite (PID 303)")
+            self.assertEqual(config.port_owner_window("com997"), "MCU Lite (PID 303)")
             self.assertFalse(config.claim_serial_port("COM997"), "A Lite window's port is refused in main")
             marked = config.annotate_port_owners([{"device": "COM999"}, {"device": "COM997"}, {"device": "COM996"}])
             self.assertEqual([port["occupied"] for port in marked], [True, True, False])

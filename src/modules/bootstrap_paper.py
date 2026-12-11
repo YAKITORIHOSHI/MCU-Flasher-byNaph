@@ -180,5 +180,5 @@ def logo(parent, size: int = 36) -> QLabel | None:
     label = QLabel(parent)
     label.setPixmap(pixmap)
     label.setFixedSize(size, size)
-    label.setAccessibleName("MCU Flasher Lite")
+    label.setAccessibleName("MCU Lite")
     return label

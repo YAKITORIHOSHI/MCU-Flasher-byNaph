@@ -49,7 +49,7 @@ class LiteLaunchChecks(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "recorded exec"):
                 launch.launch_workspace(["--lite", "--project", self.project], {}, desktop=False, window=window)
         self.assertEqual(execute.call_args.args[1], [str(self.root / "LITE-MODE/UBUNTU"), "--from-bootstrap", "--project", self.project])
-        window.finish.assert_called_once_with(True, "Opening MCU Flasher Lite…")
+        window.finish.assert_called_once_with(True, "Opening MCU Lite…")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Ubuntu coordinator fixture")
     def test_missing_runtime_repairs_then_keeps_lite_as_the_requested_workspace(self):

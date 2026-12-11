@@ -656,7 +656,8 @@ class Worker:
                                           "message": str(data.get("message", ""))[:4096]})
         else:
             self.output.send("question", {"id": ident, "kind": kind, "failed": data.get("failed") is True,
-                                          "title": f"OTA password for {data.get('hostname') or data.get('address')}"[:200]})
+                                          "title": (f"{'WebREPL' if data.get('webrepl') else 'OTA'} password for "
+                                                    f"{data.get('hostname') or data.get('address')}")[:200]})
 
     def answer(self, request):
         with self._question_lock:
@@ -1441,8 +1442,7 @@ class Worker:
                 preparation = "micropython_source" if is_python else "board_install"
                 self.resources({"cmd": preparation}, after=cmd)
             else:
-                if is_python:
-                    raise ValueError("MicroPython compile output is temporary")
+                # Lite's private copy: a MicroPython sketch's caches and .venv, or the Arduino build cache.
                 self.api.clean_cache()
         elif cmd == "micropython_flash":
             if self.micropython_tools is None:

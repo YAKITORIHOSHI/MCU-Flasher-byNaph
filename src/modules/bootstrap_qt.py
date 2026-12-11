@@ -409,7 +409,7 @@ class BootstrapDialog(GlassDialog):
         header_layout.addWidget((self._lite and paper.logo(header)) or VectorGlyph("brand", header, cyan, 32))
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
-        self.title_lbl = QLabel("MCU Flasher / Lite" if self._lite else "MCU Flasher by Naph", header)
+        self.title_lbl = QLabel("MCU Lite" if self._lite else "MCU Flasher by Naph", header)
         self.title_lbl.setObjectName("titleLabel")
         self.title_lbl.setWordWrap(True)
         self.sub_lbl = QLabel("Runtime setup · Prepare your workspace", header)

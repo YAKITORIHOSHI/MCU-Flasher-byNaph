@@ -189,7 +189,7 @@ class UserInstallChecks(unittest.TestCase):
         self.assertFalse(entry.exists())
         self.assertTrue(install.register_completed_installation(destination, data_home=self.data, report=lambda _text: None))
         text = entry.read_text()
-        self.assertIn('Name=MCU Flasher Lite', text)
+        self.assertIn('Name=MCU Lite', text)
         self.assertIn(exec_argument(str(lite / 'run.sh')), text)
         self.assertIn('StartupWMClass=dev.naph.mcuflasher.lite', text)
         self.assertEqual((self.data / 'icons/hicolor/256x256/apps/mcu-flasher-lite.png').read_bytes(), b'lite icon')

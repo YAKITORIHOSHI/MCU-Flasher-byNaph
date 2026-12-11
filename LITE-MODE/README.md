@@ -1,4 +1,4 @@
-# MCU Flasher / Lite
+# MCU Lite
 
 A separate Rust desktop workbench with the main MCU Flasher's Python build and
 device tools. All Lite source, launchers, assets and documentation belong to this
@@ -10,10 +10,10 @@ Bootstrap/release inventory code includes Lite and future public source files au
 
 ## Open Lite
 
-- **Ubuntu:** open **MCU Flasher Lite** from All Apps (added by the installed
+- **Ubuntu:** open **MCU Lite** from All Apps (added by the installed
   MCU Flasher), double-click `UBUNTU` on x64 or `UBUNTU_ARM64` on ARM64, or run
   `./LITE-MODE/run.sh`.
-- **Windows:** double-click `WINDOWS.exe`, or search for **MCU Flasher Lite** in
+- **Windows:** double-click `WINDOWS.exe`, or search for **MCU Lite** in
   Start once setup has run. `WINDOWS.cmd` is the build-and-launch fallback when
   the executable has not been built.
 
@@ -116,6 +116,10 @@ native executables.
    An ESP32 or ESP8266 board running ArduinoOTA is listed by its IP address with
    **(Wi-Fi)**: Upload sends to it over Wi-Fi, and Connect opens its sketch's
    command server on TCP port 5000 (`WiFiServer server(5000)`), with no baud rate.
+   The Serial monitor shows the device's ANSI colors and styles (bold, dim,
+   italic, underline, inverse; 16, 256 and 24-bit colors) in the theme's tones.
+   Other escape sequences are hidden, a screen clear (`ESC[2J`, `ESC c`) empties
+   the view, and Copy never includes the escapes.
 
 ### MicroPython
 
@@ -123,8 +127,12 @@ Open a saved MicroPython sketch with a root `main.py`. The board picker then lis
 MicroPython’s own boards, each with its firmware ID (ESP32 / WROOM is
 `ESP32_GENERIC`), and Resources shows only MicroPython. **Compile** checks the
 Python files with mpy-cross for the selected board. **Upload** sends them over the
-115200-baud REPL to that board, already running MicroPython. Lite prepares the
-sketch tools on the first action in its private copy of the project.
+115200-baud REPL to that board, already running MicroPython. With a Wi-Fi port
+chosen, it sends them over WebREPL instead and asks for the board's WebREPL
+password when neither the sketch's nor the saved one is accepted. **Clean**
+clears the private copy's compiled files and rebuilds its sketch environment.
+Lite prepares the sketch tools on the first action in its private copy of the
+project.
 
 If setup is required, choose **Resources → MicroPython → Install ESP-IDF**.
 Lite shares the main application’s codebase-local SDK. Setup prepares each board’s

@@ -70,10 +70,16 @@ class SetupCall(unittest.TestCase):
         (lite / "WINDOWS.exe").write_bytes(b"MZ")
         (lite / "assets" / "lite.ico").write_bytes(b"\0\0\1\0")
         ok, message = self.ensure(lite=True)
-        self.assertEqual((ok, message), (True, "MCU Flasher Lite is in the Start menu, so Windows Search finds it by name."))
+        self.assertEqual((ok, message), (True, "MCU Lite is in the Start menu, so Windows Search finds it by name."))
         command, _options = self.calls[-1]
-        self.assertEqual(command[3:], [str(self.folder / "MCU Flasher Lite.lnk"), str(lite / "WINDOWS.exe"),
+        self.assertEqual(command[3:], [str(self.folder / "MCU Lite.lnk"), str(lite / "WINDOWS.exe"),
                                        str(lite / "assets" / "lite.ico"), str(lite), "", start_menu.LITE_DESCRIPTION])
+        # Lite's shortcut under its old name goes once the renamed one is written.
+        self.folder.mkdir(parents=True, exist_ok=True)
+        legacy = self.folder / "MCU Flasher Lite.lnk"
+        legacy.write_bytes(b"L")
+        self.assertTrue(self.ensure(lite=True)[0])
+        self.assertFalse(legacy.exists())
 
     def test_failures_are_words_and_never_exceptions(self):
         ok, message = self.ensure(SimpleNamespace(returncode=1, stderr="first\nSave failed (0x80070005)\n"))

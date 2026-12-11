@@ -35,6 +35,7 @@ from main.qt.interface_size import (INTERFACE_SIZES, interface_choice, automatic
 from main.qt.icons import ActionButton as QPushButton
 
 from main.core.constants import board_reset_capabilities
+from main.core.ota import is_network_port
 from main.core.target_profile import target_problem
 from main.core.board_catalog import SUPPORTED_BOARDS
 from main.core.theme import DEFAULT_THEME
@@ -604,11 +605,12 @@ class SettingsDialog(GlassDialog):
         )
         target_valid = bool(binfo) and not target_problem(binfo)
         can_soft = target_valid and bool(reset_caps.get("soft_reset"))
+        micropython = getattr(self._backend, "is_micropython", False) is True
 
         btn_row = QHBoxLayout()
         hard_reset_label = (
             "Hard Reset (Erase Flash)"
-            if reset_caps.get("hard_strategy") == "esp8266_erase"
+            if micropython or reset_caps.get("hard_strategy") == "esp8266_erase"
             else "Hard Reset (Bootloader)"
         )
         self.btn_hard_reset = QPushButton(hard_reset_label)
@@ -622,18 +624,26 @@ class SettingsDialog(GlassDialog):
         self.btn_soft_reset.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_soft_reset.clicked.connect(self._run_soft_reset)
         btn_row.addWidget(self.btn_soft_reset)
+        self.btn_soft_reset.setVisible(not micropython)
         rv.addLayout(btn_row)
 
         has_board = bool(board_name and target_valid)
-        has_port = bool(self._backend and getattr(self._backend, "current_port", ""))
+        port = getattr(self._backend, "current_port", "")
+        wifi = is_network_port(port)
         can_hard = target_valid and bool(reset_caps.get("hard_reset_ui"))
         busy = bool(getattr(self._backend, "is_busy", False) or getattr(self._backend, "active_operation", None))
-        if not has_board or not has_port or busy:
+        if not has_board or not port or wifi or busy:
             self.btn_hard_reset.setEnabled(False)
             self.btn_hard_reset.setCursor(Qt.CursorShape.ArrowCursor)
             self.btn_soft_reset.setEnabled(False)
             self.btn_soft_reset.setCursor(Qt.CursorShape.ArrowCursor)
-            warn_lbl = QLabel("Wait for the current operation to finish before resetting." if busy else "Select a resolved MCU board and serial port to use Hardware Reset.")
+            if busy:
+                reset_hint = "Wait for the current operation to finish before resetting."
+            elif wifi:
+                reset_hint = "Select the board's USB port in Controls to use Hardware Reset."
+            else:
+                reset_hint = "Select a resolved MCU board and serial port to use Hardware Reset."
+            warn_lbl = QLabel(reset_hint)
             warn_lbl.setProperty("role", "dim")
             warn_lbl.setWordWrap(True)
             rv.addWidget(warn_lbl)
@@ -688,7 +698,6 @@ class SettingsDialog(GlassDialog):
         firmware_actions.addStretch()
         firmware_layout.addLayout(firmware_actions)
         layout.addWidget(self._firmware_card)
-        reset_box.setVisible(getattr(self._backend, "is_micropython", False) is not True)
         self._refresh_micropython_cards()
 
         # Finish scroll setup
@@ -806,14 +815,26 @@ class SettingsDialog(GlassDialog):
             return None
         name = getattr(backend, "current_board", "")
         port = getattr(backend, "current_port", "")
+        if is_network_port(port):
+            QMessageBox.warning(self, "Reset unavailable", "Select the board's USB port in Controls to reset it.")
+            return None
         try:
             info = backend._resolve_board_info(name) if name else {}
         except Exception:
             info = {}
         caps = board_reset_capabilities(info.get("platform", ""), info.get("board", ""), name, info.get("framework", ""))
         if not port or not info or target_problem(info) or not caps.get("hard_reset_ui" if hard else "soft_reset"):
-            QMessageBox.warning(self, "Reset unavailable", "Select a resolved board and serial port with a supported reset strategy. Soft Reset requires the Arduino framework.")
+            message = "Select a resolved board and serial port with a supported reset strategy."
+            if not hard:
+                message += " Soft Reset requires the Arduino framework."
+            QMessageBox.warning(self, "Reset unavailable", message)
             return None
+        if hard and getattr(backend, "is_micropython", False) is True:
+            from src.modules.micropython_tools import idf_ready
+
+            if not idf_ready():
+                QMessageBox.warning(self, "Hard Reset unavailable", "Install ESP-IDF from MicroPython setup first.")
+                return None
         return name, port, dict(info), caps
 
     def _refresh_micropython_cards(self):
@@ -826,17 +847,31 @@ class SettingsDialog(GlassDialog):
         self._idf_problem.setText(f"The last setup did not complete:\n{problem}\n\nFull log: {tool_store() / 'setup.log'}"
                                   if problem else "")
         self._idf_problem.setVisible(bool(problem))
-        enabled = ready and getattr(self._backend, "is_micropython", False) is True
-        self._firmware_card.setVisible(enabled)
-        if enabled:
-            valid = bool(firmware_board(self._backend._resolve_board_info()))
-            busy = self._backend.is_busy
-            self._build_firmware.setEnabled(valid and not busy)
-            self._flash_firmware.setEnabled(valid and not busy and bool(self._backend.current_port))
-            if not valid:
+        backend = self._backend
+        micropython = getattr(backend, "is_micropython", False) is True
+        self._firmware_card.setVisible(ready and micropython)
+        if micropython:
+            valid = bool(firmware_board(backend._resolve_board_info()))
+            busy = backend.is_busy or backend.active_operation
+            port = backend.current_port
+            can_flash = ready and valid and not busy and bool(port) and not is_network_port(port)
+            self._build_firmware.setEnabled(ready and valid and not busy)
+            self._flash_firmware.setEnabled(can_flash)
+            self.btn_hard_reset.setEnabled(can_flash)
+            self.btn_hard_reset.setCursor(Qt.CursorShape.PointingHandCursor if can_flash else Qt.CursorShape.ArrowCursor)
+            if not ready:
+                hint = "Install ESP-IDF from MicroPython setup first."
+            elif busy:
+                hint = "Wait for the current operation to finish."
+            elif not valid:
                 hint = "Select a MicroPython board in Controls."
-                self._build_firmware.setToolTip(hint)
-                self._flash_firmware.setToolTip(hint)
+            elif not port or is_network_port(port):
+                hint = "Select the board's USB port in Controls."
+            else:
+                hint = ""
+            self._build_firmware.setToolTip("Select a MicroPython board in Controls." if not valid else "")
+            self._flash_firmware.setToolTip(hint)
+            self.btn_hard_reset.setToolTip(hint or "Erase all flash and reinstall MicroPython firmware.")
 
     def _install_esp_idf(self):
         from src.modules.micropython_tools import idf_ready
@@ -864,12 +899,12 @@ class SettingsDialog(GlassDialog):
         from src.modules.micropython_tools import idf_ready
 
         backend = self._backend
-        if not backend or not backend.is_micropython or backend.is_busy or not idf_ready():
+        if not backend or not backend.is_micropython or backend.is_busy or backend.active_operation or not idf_ready():
             return
         selection = (backend.sketch_dir_path, backend.current_board, backend.current_port)
         board, port = selection[1:]
         runtime = firmware_board(backend._resolve_board_info())
-        if not runtime or (flash and not port):
+        if not runtime or (flash and (not port or is_network_port(port))):
             return
         erase = False
         if flash:
@@ -894,7 +929,15 @@ class SettingsDialog(GlassDialog):
         bname, port, binfo, reset_caps = target
         plat = str(binfo.get("platform", "")).lower()
         strategy = reset_caps.get("hard_strategy")
-        if strategy == "esp32_recovery":
+        micropython = getattr(self._backend, "is_micropython", False) is True
+        if micropython:
+            title = "Hard Reset MicroPython?"
+            msg = (
+                f"Erase all flash on {bname} at '{port}' and reinstall MicroPython firmware?\n\n"
+                "This deletes the board's sketch files, settings, and filesystem data. "
+                "Use Upload to send your sketch again after the reset."
+            )
+        elif strategy == "esp32_recovery":
             title = "ESP32 Full Erase + Burn Bootloader"
             msg = (
                 f"This is a destructive hard reset on port '{port}'. It will erase the ENTIRE "
@@ -940,7 +983,7 @@ class SettingsDialog(GlassDialog):
         if ret == QMessageBox.StandardButton.Yes and self._backend:
             if self._reset_target(hard=True) != target:
                 return
-            erase = strategy == "esp8266_erase"
+            erase = micropython or strategy == "esp8266_erase"
             self._backend.hard_reset(erase_flash=erase)
             self.accept()
 

@@ -92,7 +92,7 @@ latest version.
 
 - **Ubuntu, Linux Mint and Fedora:** setup installs the application for your
   account in `~/.local/share/mcu-flasher/application` and adds **MCU Flasher**
-  to All Apps (with **MCU Flasher Lite** on Ubuntu and Mint). Start it from there afterwards.
+  to All Apps (with **MCU Lite** on Ubuntu and Mint). Start it from there afterwards.
 - **Windows:** sign in to Cloud again after installing a fresh copy. Setup clears
   the saved Cloud sign-in for the current deployment on first launch, even with a
   prepared Python environment. For extracted copies, Bootstrap can verify an
@@ -164,11 +164,17 @@ to start the imported file.
 - **Upload over Wi-Fi**: upload once by USB with a `boot.py` that joins Wi-Fi and
   runs `webrepl.start(password="...")`. When Serial Monitor shows its address, the
   board appears in the port list as **MicroPython board (Wi-Fi WebREPL)**; pick it to
-  upload and watch its output without a cable. MCU Flasher asks for the WebREPL
-  password once.
+  upload and watch its output without a cable. MCU Flasher tries the saved
+  password, then the sketch's, then its own, and asks for the WebREPL password
+  only when the board accepts none of them. WebREPL serves one session at a
+  time: close Serial Monitor on Wi-Fi or a browser tab on the board first, or
+  press the board's Reset button.
 - **Settings → MicroPython Firmware** builds or flashes the interpreter itself
   for the selected board. Flashing replaces the board’s firmware. The
   confirmation offers a separate option to erase existing flash data.
+- **Settings → Hardware Reset Operations → Hard Reset (Erase Flash)** erases
+  the board's flash and reinstalls MicroPython over USB. Upload your sketch
+  again afterward.
 
 To install or retry ESP-IDF from an open workspace, use
 **Settings → MicroPython setup → Install ESP-IDF**. MCU Flasher saves a changed
@@ -247,7 +253,7 @@ push is in progress. **Offline Mode**, for coding without internet, prepares
 every default board's tools and MicroPython's firmware and sketch tools in advance,
 then uses local packages only.
 
-**MCU Flasher Lite** is a lightweight workbench for Ubuntu and Windows. Open
+**MCU Lite** is a lightweight workbench for Ubuntu and Windows. Open
 `LITE-MODE/UBUNTU` or `LITE-MODE/WINDOWS.exe`. Use **Open sketch** to choose a
 folder, then choose its exact board in **Connection**. Lite uses the
 tools the main app prepared. See [Lite's guide](LITE-MODE/README.md).

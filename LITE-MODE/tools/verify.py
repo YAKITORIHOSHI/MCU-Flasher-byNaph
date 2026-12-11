@@ -244,7 +244,18 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
         check(len(commands) == 2 and all("mpy_cross" in command for command in commands),
               "ESP32 MicroPython Compile uses Main's mpy-cross for both Python files")
         check(prepare.call_args.args == (staged,), "MicroPython project tools stay in Lite's private copy")
-        check("temporary" in refusal({"cmd": "clean"}), "MicroPython Clean explains the temporary build")
+        (staged / "__pycache__").mkdir(exist_ok=True)
+        (staged / "__pycache__" / "main.cpython.pyc").write_bytes(b"cache")
+        refreshed = []
+        with patch.object(tools, "refresh_project_venv",
+                          side_effect=lambda project, **_options: refreshed.append(Path(project))):
+            check(refusal({"cmd": "clean"}) == "", "MicroPython Clean is offered")
+            worker.catalog_thread.join(timeout=5)
+            worker.api._operation_worker.join(timeout=5)
+        check(not (staged / "__pycache__").exists() and (staged / "main.py").read_bytes() == code
+              and refreshed == [staged] and (project / "main.py").read_bytes() == code
+              and not (project / ".venv").exists(),
+              "MicroPython Clean clears and refreshes only Lite's private copy")
         worker.api.current_board, worker.api.current_port = uno, "fixture-port"
         check("MicroPython board" in refusal({"cmd": "upload"}), "MicroPython Upload refuses an Arduino-only target")
         worker.api.current_board = esp
@@ -701,7 +712,7 @@ def main():
                         listed = {item["device"]: item["occupied"] for item in [data for event, data in output.events if event == "ports"][-1]}
                         check(listed == {"/dev/ttyFIXTURE0": True, "/dev/ttyFIXTURE1": False},
                               "the port list marks ports selected in other windows")
-                        check(f"selected in MCU Flasher Lite (PID {holder.pid})" in refusal({"cmd": "port", "value": "/dev/ttyFIXTURE0"})
+                        check(f"selected in MCU Lite (PID {holder.pid})" in refusal({"cmd": "port", "value": "/dev/ttyFIXTURE0"})
                               and worker.api.current_port != "/dev/ttyFIXTURE0", "selecting another window's port is refused")
                         worker.dispatch({"cmd": "port", "value": "/dev/ttyFIXTURE1"})
                         check(worker.api.current_port == "/dev/ttyFIXTURE1", "a free port can be selected")

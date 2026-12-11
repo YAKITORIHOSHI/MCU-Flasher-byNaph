@@ -935,11 +935,11 @@ class ReaderChecks(unittest.TestCase):
         port = FakePort()
         api, events = backend_fixture(port)
         with patch.dict(READER_BACKEND._start_serial_monitor.__globals__,
-                        {"port_owner_window": Mock(return_value="MCU Flasher Lite (PID 42)")}):
+                        {"port_owner_window": Mock(return_value="MCU Lite (PID 42)")}):
             api._start_serial_monitor()
             self.assertFalse(api.serial_running)
             self.assertIsNone(api._serial_conn)
-            self.assertIn("--- SIMULATED is selected in MCU Flasher Lite (PID 42); not connecting ---",
+            self.assertIn("--- SIMULATED is selected in MCU Lite (PID 42); not connecting ---",
                           [p.get("text", "") for n, p in events if n == "serial:log"])
 
 

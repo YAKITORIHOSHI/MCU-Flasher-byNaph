@@ -250,7 +250,7 @@ def register_completed_installation(root, *, data_home=None, report=print):
     write_if_changed(data_home / "applications/mcu-flasher.desktop",
                      desktop_entry(root).encode("utf-8"), 0o755)
     lite = register_lite(root, data_home)
-    report("MCU Flasher and MCU Flasher Lite are installed and available in All Apps." if lite
+    report("MCU Flasher and MCU Lite are installed and available in All Apps." if lite
            else "MCU Flasher is installed and available in All Apps.")
     return True
 

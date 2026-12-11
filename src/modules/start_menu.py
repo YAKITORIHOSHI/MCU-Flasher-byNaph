@@ -1,4 +1,4 @@
-"""MCU Flasher's entries in the Windows Start menu, written by Setup: the app and MCU Flasher Lite.
+"""MCU Flasher's entries in the Windows Start menu, written by Setup: the app and MCU Lite.
 
 Windows lists the shortcuts in this account's Start Menu\\Programs folder among its apps,
 so with one there MCU Flasher is found by name wherever its folder is. The shortcut starts
@@ -22,7 +22,9 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 NAME = "MCU Flasher by Naph"
 DESCRIPTION = "Compile and upload sketches to microcontroller boards"
-LITE_NAME = "MCU Flasher Lite"
+LITE_NAME = "MCU Lite"
+# Lite's shortcut before it was renamed; Setup removes it so Search lists Lite once.
+LEGACY_LITE_NAMES = ("MCU Flasher Lite",)
 LITE_DESCRIPTION = "A lightweight workbench for compiling and uploading sketches"
 # main.qt.taskbar's ID: the taskbar shows this shortcut's name and icon for those windows.
 APP_USER_MODEL_ID = "naph.mcuflasher.gui.v3"
@@ -240,6 +242,12 @@ def ensure_entry(root: Path = ROOT, *, run=subprocess.run, folder: Path | None =
     if result.returncode:
         reason = (result.stderr or "").strip().splitlines()[-1:] or [f"exit {result.returncode}"]
         return False, f"{what} could not be written: {reason[0]}"
+    if lite:
+        for legacy in LEGACY_LITE_NAMES:
+            try:
+                link.with_name(f"{legacy}.lnk").unlink(missing_ok=True)
+            except OSError:
+                pass
     return True, f"{name} is in the Start menu, so Windows Search finds it by name."
 
 

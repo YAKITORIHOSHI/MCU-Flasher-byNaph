@@ -1,4 +1,4 @@
-`lite.svg` and the action SVGs are original vector artwork for MCU Flasher Lite.
+`lite.svg` and the action SVGs are original vector artwork for MCU Lite.
 The PNG and multi-resolution Windows ICO are rasterized from `lite.svg`.
 `sun.svg` and `moon.svg` are original vector controls for Light/Dark mode.
 
