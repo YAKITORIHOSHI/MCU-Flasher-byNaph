@@ -94,12 +94,42 @@ def relaunch_command() -> str:
     return f'"{host}" //nologo "{ROOT / "direct" / "windows" / "run.vbs"}"'
 
 
+def _on_network_share(path: Path) -> bool:
+    text = str(path)
+    if text.startswith(("\\\\", "//")):
+        return True
+    try:
+        return ctypes.windll.kernel32.GetDriveTypeW(path.anchor or text) == 4  # DRIVE_REMOTE
+    except (AttributeError, OSError):
+        return False
+
+
+def relaunch_icon(root: Path = ROOT, cache: Path | None = None) -> Path:
+    """The icon file the taskbar reads, on a local disk.
+
+    The shell does not read a button's icon from a network share, so the button showed
+    Python's own icon when MCU Flasher ran from one. A local copy is kept up to date."""
+    icon = root / "src" / "assets" / "mcu_icon.ico"
+    if not _on_network_share(root):
+        return icon
+    base = cache or Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "MCU-Flasher"
+    local = base / "mcu_icon.ico"
+    try:
+        data = icon.read_bytes()
+        if not local.is_file() or local.read_bytes() != data:
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(data)
+        return local
+    except OSError:
+        return icon
+
+
 def set_window_identity(hwnd: int, *, app_id: str = APP_USER_MODEL_ID, relaunch: bool = True) -> bool:
     values: list[tuple[int, str | None]] = []
     if relaunch:
         # Windows ignores either of these without the other.
         values += [(_RELAUNCH_COMMAND, relaunch_command()), (_RELAUNCH_NAME, DISPLAY_NAME)]
-    values.append((_RELAUNCH_ICON, f"{ROOT / 'src' / 'assets' / 'mcu_icon.ico'},0"))
+    values.append((_RELAUNCH_ICON, f"{relaunch_icon()},0"))
     # Setting the ID notifies the taskbar, so everything it should read is stored first.
     values.append((_ID, app_id))
     return _write_properties(hwnd, values)

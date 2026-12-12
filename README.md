@@ -54,8 +54,8 @@ asks. The app needs an arm64 phone with Android 7.0 or later and USB host
 (OTG) support.
 
 The ZIP includes the private Windows Python runtime, MicroPython's release
-archive, the CP210x and CH34x USB drivers and the WebView2 installer. Windows Bootstrap installs WebView2 when
-it is missing and can get Arduino CLI through winget.
+archive, the CP210x and CH34x USB drivers and the WebView2 installer. Windows Bootstrap installs WebView2 and
+Arduino CLI from these bundled installers when they are missing, never through winget.
 
 ## Clone with Git
 

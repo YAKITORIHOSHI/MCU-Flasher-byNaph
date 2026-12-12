@@ -227,9 +227,11 @@ def local_temp_root(*, remote=None) -> Path:
     candidates = [os.environ.get(name) for name in ("TEMP", "TMP")]
     local_app_data = os.environ.get("LOCALAPPDATA")
     candidates.append(str(Path(local_app_data) / "Temp") if local_app_data else "")
-    candidates.append(str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Temp"))
+    system_root = os.environ.get("SystemRoot") or (r"C:\Windows" if os.name == "nt" else "")
+    candidates.append(str(Path(system_root) / "Temp") if system_root else "")
     for candidate in filter(None, candidates):
-        if remote(candidate):
+        # A relative path (C:\Windows read on Linux) would make folders in the working directory.
+        if not Path(candidate).is_absolute() or remote(candidate):
             continue
         try:
             Path(candidate).mkdir(parents=True, exist_ok=True)

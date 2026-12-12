@@ -398,7 +398,9 @@ class BootstrapDialog(GlassDialog):
             (paper.PaperCard, paper.PaperChip, paper.PaperProgressRow, partial(paper.PaperButton, shadow=pal["T_SHADOW"]))
             if self._lite else (GlassCard, StatusChip, SetupProgressRow, QPushButton))
         self._button_type = button_type
+        self._card_type = card_type
         self._purpose_panel = None
+        self._purpose_blurred = []
         self._purpose_reply = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 10)
@@ -1075,18 +1077,14 @@ class BootstrapDialog(GlassDialog):
         pal = self._theme_pal
         scrim = QFrame(self)
         scrim.setObjectName("purposeScrim")
-        scrim.setStyleSheet("QFrame#purposeScrim { background: rgba(0, 0, 0, 110); border: none; }")
-        panel = QFrame(scrim)
+        scrim.setStyleSheet("QFrame#purposeScrim { background: rgba(0, 0, 0, 90); border: none; }")
+        # The same glass card as the window's own panes (paper in MCU Lite). The window
+        # behind it is blurred, so the card reads as frosted glass and the log never
+        # shows through as text.
+        panel = self._card_type(scrim, pal, accent=True)
         panel.setObjectName("purposePanel")
-        radius = 0 if self._lite else 12
-        border = 2 if self._lite else 1
-        # Opaque, so the setup log under it never shows through the question.
-        surface = QColor(pal["T_BG_MID"] if self._lite else pal["T_BG_DARK"])
-        surface.setAlpha(255)
-        panel.setStyleSheet(
-            f"QFrame#purposePanel {{ background: {surface.name()}; border: {border}px solid "
-            f"{pal.get('T_BORDER_LIT', pal['T_BORDER'])}; border-radius: {radius}px; }}"
-            "QFrame#purposePanel QLabel { background: transparent; border: none; }")
+        panel.setStyleSheet("QFrame#purposePanel QLabel { background: transparent; border: none; }")
+        self._blur_behind_purpose(scrim)
         column = QVBoxLayout(panel)
         column.setContentsMargins(22, 20, 22, 20)
         column.setSpacing(10)
@@ -1144,10 +1142,32 @@ class BootstrapDialog(GlassDialog):
         if reply is not None:
             reply(purpose)
 
+    def _blur_behind_purpose(self, scrim):
+        """Frost the window's own panes while the question floats over them."""
+        from PySide6.QtWidgets import QGraphicsBlurEffect
+        self._clear_purpose_blur()
+        for child in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if child is scrim or not child.isVisible() or child.graphicsEffect() is not None:
+                continue
+            blur = QGraphicsBlurEffect(child)
+            blur.setBlurRadius(14)
+            blur.setBlurHints(QGraphicsBlurEffect.BlurHint.PerformanceHint)
+            child.setGraphicsEffect(blur)
+            self._purpose_blurred.append(child)
+
+    def _clear_purpose_blur(self):
+        for child in self._purpose_blurred:
+            try:
+                child.setGraphicsEffect(None)
+            except RuntimeError:  # Already deleted with the window.
+                pass
+        self._purpose_blurred = []
+
     def end_purpose_offer(self):
         scrim = getattr(self, "_purpose_panel", None)
         self._purpose_panel = None
         self._purpose_reply = None
+        self._clear_purpose_blur()
         if scrim is not None:
             scrim.hide()
             scrim.deleteLater()

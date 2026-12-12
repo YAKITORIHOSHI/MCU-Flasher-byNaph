@@ -279,11 +279,11 @@ class WindowsBoardSetupChecks(unittest.TestCase):
 
 
 class ArduinoExecutableSetupChecks(unittest.TestCase):
-    def ensure_cli(self, *, existing, elevated=False, for_user=False):
+    def ensure_cli(self, *, existing, msi=True, for_user=False, expected=True):
         source = ROOT / "src/modules/bootstrap.py"
         tree = ast.parse(source.read_text(encoding="utf-8-sig"))
-        function = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                    and node.name in ("ensure_arduino_cli", "_working_arduino_cli")]
+        function = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in (
+            "ensure_arduino_cli", "_working_arduino_cli", "_install_arduino_cli_with_msi")]
         state = {"installed": existing}
 
         def installs(result):
@@ -292,35 +292,42 @@ class ArduinoExecutableSetupChecks(unittest.TestCase):
                 return result
             return run
         cache = Mock()
-        installer = Mock(side_effect=installs(True))
+        installer = Mock(side_effect=installs(msi))
         spawn = Mock(side_effect=AssertionError("Executable setup cannot install Arduino cores"))
+        self.for_user = Mock(side_effect=installs(for_user))
         scope = dict(Path=Path, SCRIPT_DIR=ROOT / "temp/audit/windows-board-setup",
                      find_arduino_cli=lambda: "fixture-arduino-cli.exe" if state["installed"] else None,
                      _user_arduino_cli=lambda: None, _search_arduino_cli_install_dirs=lambda: None,
                      _arduino_cli_version_of=lambda cli: "1.5.1" if cli else None,
                      _cache_arduino_cli_path=cache, _is_valid_msi=Mock(return_value=True),
-                     _is_process_elevated=lambda: elevated,
-                     _install_arduino_cli_with_winget=Mock(side_effect=installs(elevated)),
-                     _install_arduino_cli_for_user=Mock(side_effect=installs(for_user)),
+                     _is_process_elevated=Mock(side_effect=AssertionError("The MSI is used either way")),
+                     _install_arduino_cli_for_user=self.for_user,
                      _refresh_bundled_msi=Mock(), _run_arduino_cli_msi=installer,
                      subprocess=SimpleNamespace(run=spawn, Popen=spawn),
-                     _prewarm_arduino_cli_cores=spawn,
+                     _prewarm_arduino_cli_cores=spawn, _LAST_ARDUINO_CLI_ERROR="",
                      section=Mock(), ok=Mock(), warn=Mock(), fail=Mock())
         exec(compile(ast.Module(body=function, type_ignores=[]), str(source), "exec"), scope)
-        self.assertTrue(scope["ensure_arduino_cli"]())
-        cache.assert_called_once_with("fixture-arduino-cli.exe")
+        self.assertEqual(scope["ensure_arduino_cli"](), expected)
+        if expected:
+            cache.assert_called_once_with("fixture-arduino-cli.exe")
         spawn.assert_not_called()
         return installer
 
     def test_existing_cli_does_not_prewarm_global_arduino_core(self):
         self.ensure_cli(existing=True).assert_not_called()
 
-    def test_new_cli_installs_only_executable(self):
+    def test_new_cli_comes_from_the_bundled_installer(self):
+        # winget's source can be missing on a fresh Windows (0x8a15000f), so it is never used.
         self.ensure_cli(existing=False).assert_called_once()
+        self.for_user.assert_not_called()
+        text = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
+        self.assertNotIn('winget_install("arduino_cli"', text)
+        self.assertNotIn('winget_install("webview2"', text)
 
-    def test_account_copy_or_winget_replaces_the_msi_and_its_prompt(self):
-        self.ensure_cli(existing=False, for_user=True).assert_not_called()
-        self.ensure_cli(existing=False, elevated=True).assert_not_called()
+    def test_account_copy_only_when_the_installer_fails(self):
+        self.ensure_cli(existing=False, msi=False, for_user=True).assert_called_once()
+        self.for_user.assert_called_once()
+        self.ensure_cli(existing=False, msi=False, for_user=False, expected=False)
 
 
 if __name__ == "__main__":

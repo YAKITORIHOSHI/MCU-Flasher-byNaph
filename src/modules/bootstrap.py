@@ -1103,9 +1103,18 @@ class BootstrapGUI:
     def _open_qt_view(self, history=None):
         global HAS_PYSIDE6_BOOTSTRAP, _BOOTSTRAP_QT_IMPORT_ERROR
         QApplication, BootstrapDialog = _load_bootstrap_qt()
+        # Bootstrap runs in pythonw: without the workspace's ID the taskbar groups its
+        # window under Python and shows Python's icon.
+        from src.modules.app_identity import claim_application, claim_process
+        claim_process()
         app = QApplication.instance() or QApplication(sys.argv if sys.argv else [""])
+        claim_application(app)
         window = None
         try:
+            from PySide6.QtGui import QIcon
+            app_icon = SCRIPT_DIR / "src" / "assets" / "mcu_icon.ico"
+            if app_icon.is_file():
+                app.setWindowIcon(QIcon(str(app_icon)))
             from PySide6.QtGui import QFont
             from main.qt.theme import install_no_focus_lines, register_fonts
             register_fonts()
@@ -1961,6 +1970,7 @@ def run_update_checks():
         return "skipped"
 
     status("Update checks enabled. Querying PyPI, GitHub, and winget...", DIM)
+    _trust_https_downloads()  # certifi may have been installed moments ago
     update_target = _get_target_python()
     try:
         # Pip still uses its short Windows spelling to avoid MAX_PATH; show
@@ -3619,13 +3629,8 @@ def ensure_webview2_runtime() -> bool:
         return True
 
     section("Installing Microsoft Edge WebView2 Runtime")
-    from src.modules import windows_components
-    scope = "machine" if _is_process_elevated() else "user"
-    installed, detail = windows_components.winget_install("webview2", timeout=300, scope=scope)
-    if installed and _wait_for_webview2_runtime(timeout=45):
-        ok("Microsoft Edge WebView2 Runtime installed with winget")
-        return True
-    status(f"winget did not provide WebView2 ({detail or 'it is not registered yet'}); using its installer...")
+    # Microsoft's own installer, bundled in installers/: winget's source can be
+    # missing on a fresh Windows (0x8a15000f) and only delays the install.
     installer = _prepare_webview2_installer()
 
     if installer is None or not _is_valid_exe(installer):
@@ -7817,14 +7822,22 @@ def _install_arduino_cli_for_user(version: str = "") -> bool:
     return True
 
 
-def _install_arduino_cli_with_winget() -> bool:
-    """Let winget install the CLI while this process already has permission."""
-    from src.modules import windows_components
-    status("Installing Arduino CLI with winget...")
-    installed, detail = windows_components.winget_install("arduino_cli")
-    if not installed:
-        warn(f"winget did not install Arduino CLI ({detail}).")
-    return installed and find_arduino_cli() is not None
+def _install_arduino_cli_with_msi() -> bool:
+    """Run Arduino's MSI from installers/, downloading it first when it is missing."""
+    global _LAST_ARDUINO_CLI_ERROR
+    msi_path = SCRIPT_DIR / "installers" / "arduino-cli.msi"
+    if not _is_valid_msi(msi_path):
+        warn("Bundled MSI is missing or invalid — preparing latest from GitHub...")
+        if not _refresh_bundled_msi():          # download into installers/
+            _LAST_ARDUINO_CLI_ERROR = (
+                "Could not prepare arduino-cli installer. "
+                "Check your internet connection or place arduino-cli.msi "
+                f"in {SCRIPT_DIR / 'installers'}."
+            )
+            warn(_LAST_ARDUINO_CLI_ERROR)
+            return False
+    # _run_arduino_cli_msi records the real reason when msiexec fails.
+    return _run_arduino_cli_msi(msi_path)
 
 
 def _working_arduino_cli() -> str | None:
@@ -7841,9 +7854,10 @@ def ensure_arduino_cli() -> bool:
 
     Priority:
       1. Already on PATH / known install dirs → nothing to do.
-      2. winget, when Setup already has Administrator permission.
-      3. The official ZIP for this account only, checked against Arduino's checksums.
-      4. The MSI in installers/ (downloaded when absent), which needs permission.
+      2. The MSI in installers/ (downloaded when absent). winget is never used:
+         its source can be missing on a fresh Windows (0x8a15000f).
+      3. The official ZIP for this account only, checked against Arduino's checksums,
+         when the MSI cannot run.
     """
     global _LAST_ARDUINO_CLI_ERROR
     _LAST_ARDUINO_CLI_ERROR = ""
@@ -7857,28 +7871,8 @@ def ensure_arduino_cli() -> bool:
     section("Installing Arduino-CLI")
     if broken := find_arduino_cli():
         warn(f"Arduino-CLI at {broken} does not run; installing a working copy.")
-    if (_is_process_elevated() and _install_arduino_cli_with_winget()) or _install_arduino_cli_for_user():
-        cli = _working_arduino_cli()
-        if cli:
-            ok(f"Arduino-CLI installed successfully: {cli}")
-            _cache_arduino_cli_path(cli)
-            return True
-
-    msi_path = SCRIPT_DIR / "installers" / "arduino-cli.msi"
-
-    if not _is_valid_msi(msi_path):
-        warn("Bundled MSI is missing or invalid — preparing latest from GitHub...")
-        if not _refresh_bundled_msi():          # download into installers/
-            _LAST_ARDUINO_CLI_ERROR = (
-                "Could not prepare arduino-cli installer. "
-                "Check your internet connection or place arduino-cli.msi "
-                f"in {SCRIPT_DIR / 'installers'}."
-            )
-            fail(_LAST_ARDUINO_CLI_ERROR)
-            return False
-
-    if not _run_arduino_cli_msi(msi_path):
-        # _LAST_ARDUINO_CLI_ERROR already set by _run_arduino_cli_msi with the real reason
+    if not _install_arduino_cli_with_msi() and not _install_arduino_cli_for_user():
+        fail(_LAST_ARDUINO_CLI_ERROR or "The Arduino CLI installer did not finish.")
         return False
 
     cli = _working_arduino_cli()
@@ -8343,7 +8337,8 @@ def _find_usable_npm_cmd() -> Optional[str]:
 def _install_nodejs_lts_with_winget() -> bool:
     from src.modules import windows_components
 
-    section("Installing Node.js LTS with winget")
+    # OpenCode needs Node.js, so this stays under OpenCode's heading.
+    status("Installing Node.js LTS with winget for OpenCode...")
     if _gui:
         _gui.set_progress_percent(None)
     installed, detail = windows_components.winget_install(
@@ -8582,10 +8577,12 @@ def _repair_damaged_opencode(npm_cmd: str, damage, save_failure) -> bool:
     return True
 
 
-def ensure_opencode_cli() -> bool:
+def ensure_opencode_cli(*, heading: bool = True) -> bool:
     """Install OpenCode only when none is installed, or repair one left without its files.
 
-    A working or running OpenCode is never updated or reinstalled.
+    A working or running OpenCode is never updated or reinstalled. ``heading=False``
+    continues under the caller's "Checking OpenCode AI Assistant" heading, so the
+    check and the download read as one step.
     """
 
     def _cli_works(path: str | None) -> bool:
@@ -8630,7 +8627,11 @@ def ensure_opencode_cli() -> bool:
         return True
 
     damage = _damaged_opencode_installation()
-    section("Repairing OpenCode AI Assistant" if damage else "Installing OpenCode AI Assistant")
+    if heading:
+        section("Repairing OpenCode AI Assistant" if damage else "Installing OpenCode AI Assistant")
+    else:
+        status("OpenCode AI Assistant is damaged; repairing it..." if damage
+               else "OpenCode AI Assistant is not installed; downloading it...")
     npm_cmd = _find_usable_npm_cmd()
 
     if not npm_cmd:
@@ -9569,18 +9570,13 @@ def _repair_venv_in_place(venv_dir: Path, host_python: Path) -> bool:
 def _install_arduino_cli_machine_only() -> bool:
     """Install Arduino-CLI itself without prewarming per-user board cores.
 
-    The elevated helper runs this once: winget first, the bundled MSI otherwise.
+    The elevated helper runs this once, with the bundled MSI.
     """
     if sys.platform != "win32":
         return True
-    if find_arduino_cli() or _install_arduino_cli_with_winget():
+    if find_arduino_cli():
         return True
-
-    msi_path = SCRIPT_DIR / "installers" / "arduino-cli.msi"
-    if not _is_valid_msi(msi_path):
-        if not _refresh_bundled_msi():
-            return False
-    if not _run_arduino_cli_msi(msi_path):
+    if not _install_arduino_cli_with_msi():
         return False
     return find_arduino_cli() is not None
 
@@ -9792,6 +9788,21 @@ def _create_env_with_virtualenv(venv_dir: Path) -> bool:
     return False
 
 
+def _trust_https_downloads() -> None:
+    """Add certifi's roots to Windows' own, for this process and the tools it starts.
+
+    A fresh Windows lacks GitHub's root until a Windows program asks for it, so
+    ESP-IDF's MinGit and the update checks failed with CERTIFICATE_VERIFY_FAILED."""
+    try:
+        from src.modules.https_trust import ensure_https_trust
+        bundle = ensure_https_trust()
+    except Exception as exc:
+        _record_bootstrap_log("WARN", f"HTTPS certificate bundle could not be added: {exc}")
+        return
+    if bundle is not None:
+        _record_bootstrap_log("DETAIL", f"HTTPS downloads also trust {bundle}")
+
+
 def _activate_bootstrap_venv(venv_dir: Path, venv_python: Path) -> bool:
     """Point this bootstrap process at an existing venv without reopening its UI."""
     if not venv_python.exists():
@@ -9868,6 +9879,7 @@ def _activate_bootstrap_venv(venv_dir: Path, venv_python: Path) -> bool:
         # All bootstrap subprocesses use this value, so pip and the final
         # GUI launch now target env without starting a second bootstrap GUI.
         sys.executable = str(venv_python)
+        _trust_https_downloads()  # env's certifi is importable from here on
         return True
     except Exception:
         return False
@@ -10672,7 +10684,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 gui.root.after(0, lambda: gui.log_warn(
                     f"OpenCode AI Assistant is damaged ({opencode_damage.path}); "
                     "Bootstrap repairs it on the next start with an internet connection."))
-            elif not ensure_opencode_cli():
+            elif not ensure_opencode_cli(heading=False):  # Under the heading above.
                 _fail_and_exit(
                     "OpenCode AI Assistant",
                     "The required OpenCode AI Assistant is missing or could not be installed automatically.",
@@ -11146,6 +11158,7 @@ def main():
         "Bootstrap started "
         f"(pid={os.getpid()}, python={sys.executable}, project={SCRIPT_DIR}, args={sys.argv[1:]})",
     )
+    _trust_https_downloads()
     _verify_storage_drive_type()
 
     # Check if a specific sketch project was passed on the command line.

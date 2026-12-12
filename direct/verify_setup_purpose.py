@@ -175,10 +175,18 @@ class PanelChecks(unittest.TestCase):
             self.assertTrue(dialog.rect().contains(panel.geometry().translated(scrim.pos())))
             names = {button.objectName() for button in dialog._purpose_buttons.values()}
             self.assertEqual(names, {"purpose_arduino", "purpose_micropython", "purpose_both"})
+            # The question is the window's own card (glass, or paper in MCU Lite) over its frosted panes.
+            from main.qt.setup_components import GlassCard
+            from src.modules.bootstrap_paper import PaperCard
+            self.assertIsInstance(panel, PaperCard if lite else GlassCard)
+            frosted = [child for child in dialog._purpose_blurred if child.graphicsEffect() is not None]
+            self.assertTrue(frosted, "the panes behind the question are blurred")
+            self.assertNotIn(scrim, frosted)
             dialog._purpose_buttons["both"].click()
             self.app.processEvents()
             reply.assert_called_once_with("both")
             self.assertFalse(dialog.purpose_offer_open())
+            self.assertTrue(all(child.graphicsEffect() is None for child in frosted), "the blur ends with the question")
             dialog.close()
 
 
