@@ -81,8 +81,6 @@ class TerminalProgress:
             self._live = bool(stream.isatty())
         except (AttributeError, ValueError, OSError):
             self._live = False
-        encoding = (getattr(stream, "encoding", "") or "").replace("-", "").casefold()
-        self._ascii = encoding != "utf8"
         self._shown = False
         self._width = 0
         self._logged_at = 0.0
@@ -97,9 +95,7 @@ class TerminalProgress:
         try:
             if self._live:
                 columns = shutil.get_terminal_size((100, 24)).columns
-                bar = self._app_update.progress_bar(progress.percent, 24, ascii_only=self._ascii,
-                                                    elapsed=progress.elapsed)
-                line = f"  {bar} {text}"
+                line = f"  {text}"
                 line = line[:max(20, columns - 1)]
                 self._stream.write("\r" + line + " " * max(0, self._width - len(line)))
                 self._stream.flush()
@@ -490,6 +486,9 @@ def bootstrap_terminal(arguments: list[str], env: dict[str, str]) -> bool:
 
 def restore_default_boards(arguments, env, window, python=None):
     """Every start: a deleted default board, its tools or its ArduinoOTA download again."""
+    from src.modules.setup_purpose import wants_arduino
+    if not wants_arduino():
+        return window  # MicroPython only: no Arduino boards by choice.
     from src.modules.default_board_folders import missing_defaults, restore_command
     from src.modules.platform_runtime import native_platformio_dir
     core = native_platformio_dir(ROOT)
@@ -517,12 +516,38 @@ def restore_default_boards(arguments, env, window, python=None):
     return window
 
 
+def choose_setup_purpose(arguments, window):
+    """First start only: Arduino C++, MicroPython or both, before setup downloads anything.
+
+    An installation that already has either part is recorded from what it has and never asked."""
+    from src.modules import setup_purpose
+    from src.modules.platform_runtime import native_platformio_dir
+    try:
+        if not setup_purpose.needs_question(native_platformio_dir(ROOT), arguments):
+            return setup_purpose.current()
+    except Exception as exc:  # The question must never keep setup from running.
+        print(f"Setup purpose unavailable: {exc}", file=sys.stderr)
+        return setup_purpose.DEFAULT
+    purpose = window.ask_purpose() if window is not None else None
+    if purpose is None:
+        purpose = setup_purpose.ask_in_terminal()
+    setup_purpose.save(purpose)
+    label = setup_purpose.LABELS[purpose]
+    print(f"Preparing MCU Flasher for {label}.", flush=True)
+    if window is not None:
+        window.log(f"Preparing MCU Flasher for {label}.", "ok")
+    return purpose
+
+
 def offer_micropython_setup(arguments, env, window):
     from src.modules.bootstrap_micropython import (DESCRIPTION, TerminalSetupView, WindowSetupView, complete_offer,
                                                    firmware_description, firmware_pending, offer_pending)
 
+    from src.modules.setup_purpose import wants_micropython
     boards = []
-    if not offer_pending(arguments, install_requested="--install-esp-idf" in arguments):
+    # MicroPython chosen at the first start installs ESP-IDF until it is ready.
+    requested = "--install-esp-idf" in arguments or wants_micropython()
+    if not offer_pending(arguments, install_requested=requested):
         boards = firmware_pending(arguments)
         if not boards:
             return window
@@ -636,6 +661,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repair", action="store_true", help="Repair native runtime dependencies before opening")
     parser.add_argument("--install-esp-idf", action="store_true", help="Install ESP-IDF in Bootstrap before opening")
+    parser.add_argument("--install-arduino", action="store_true",
+                        help="Install the Arduino C++ tools in Bootstrap before opening")
     parser.add_argument("--check", action="store_true", help="Diagnose dependencies without installing or launching")
     parser.add_argument("--install-shortcut", action="store_true", help="Create a shortcut and Applications menu entry")
     parser.add_argument("--project", help="Open this sketch folder")
@@ -653,8 +680,8 @@ def main(argv=None) -> int:
     try:
         if args.lite:
             from src.modules.ubuntu_release import linux_distribution
-            if linux_distribution().family not in ("ubuntu", "linuxmint"):
-                raise RuntimeError("Lite currently supports native Ubuntu 24.04+, Linux Mint 22+ "
+            if linux_distribution().family not in ("ubuntu", "pop", "linuxmint"):
+                raise RuntimeError("Lite currently supports native Ubuntu 24.04+, Pop!_OS 24.04+, Linux Mint 22+ "
                                    "and Windows 10/11 x64 only.")
         if not args.check and hasattr(os, "geteuid") and os.geteuid() == 0:
             raise RuntimeError(f"Run MCU Flasher as your normal {label} desktop account, without sudo.")
@@ -668,6 +695,11 @@ def main(argv=None) -> int:
         if not args.check:
             # A launcher restarted after an update keeps the window that showed it.
             window = BootstrapWindow.adopt(env)
+            if args.install_arduino or args.install_esp_idf:
+                # Asked for from Settings: that part is wanted from now on, so the
+                # runtime check below finds what is missing and setup installs it.
+                from src.modules.setup_purpose import apply_requests
+                apply_requests(arguments_in)
         from direct.ubuntu.preflight import MissingSystemDependencies, host_preflight
 
         def host_check() -> str | None:
@@ -714,6 +746,8 @@ def main(argv=None) -> int:
         arguments = []
         if args.install_esp_idf:
             arguments.append("--install-esp-idf")
+        if args.install_arduino:
+            arguments.append("--install-arduino")
         if args.lite:
             arguments.append("--lite")
         project = args.project or args.sketch
@@ -775,6 +809,7 @@ def main(argv=None) -> int:
                 mode = ["--bootstrap-window"] if desktop else []
                 return subprocess.call([sys.executable, "-B", str(installed / "direct/ubuntu/launch.py"),
                                         *mode, *forwarded], cwd=installed, env=env)
+            choose_setup_purpose(arguments, window)
             setup = ["/usr/bin/python3", "-B", str(ROOT / "direct/ubuntu/setup.py")]
             if window is not None:
                 log_path = ROOT / "logs" / f"ubuntu-bootstrap-{time.strftime('%Y%m%d-%H%M%S')}.log"
@@ -806,6 +841,8 @@ def main(argv=None) -> int:
         window = offer_micropython_setup(arguments, env, window)
         if args.install_esp_idf:
             arguments.remove("--install-esp-idf")
+        if args.install_arduino:
+            arguments.remove("--install-arduino")
         return launch_workspace(arguments, env, desktop=desktop, window=window)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         report_error(str(exc), desktop=desktop, window=window)

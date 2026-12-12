@@ -124,6 +124,11 @@ def build_window(subtitle: str, reply=None, lite: bool = False):
                 if install_requested in (True, "firmware"):
                     self._install_micropython()
 
+        def begin_purpose_offer(self):
+            if reply is not None:
+                self.show_purpose_offer(reply)
+                reply("shown")
+
         def finish_setup(self, ok, text):
             self.cancellable = False
             self.finished = True
@@ -163,7 +168,8 @@ def forward_event(line: str, state, window) -> None:
         return
     calls = {"finish": window.finish_setup, "cancellable": window.set_cancellable,
              "subtitle": window.set_subtitle, "micropython_offer": window.begin_micropython_offer,
-             "micropython_offer_done": window.end_micropython_offer}
+             "micropython_offer_done": window.end_micropython_offer,
+             "purpose_offer": window.begin_purpose_offer}
     if name in DISPLAY_EVENTS:
         state._signals.emit(name, tuple(args))
     elif name in calls:

@@ -40,6 +40,9 @@ def startup_ready(core, plan=None, *, config=None, ignore_pending=False):
     data = _configuration() if config is None else config
     if not ignore_pending and transition_pending(data):
         return False
+    from src.modules.setup_purpose import wants_arduino
+    if not offline_enabled(data) and not wants_arduino(data):
+        return True  # MicroPython only: Arduino's boards were never downloaded, by choice.
     from src.modules.offline_bootstrap import ASSETS, ready
     if sys.platform == "win32" or offline_enabled(data):
         return ready(core, plan)

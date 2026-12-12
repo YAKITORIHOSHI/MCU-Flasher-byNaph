@@ -109,6 +109,12 @@ class AIPanel(QWidget):
         self._ready_poll_timer.timeout.connect(self._poll_for_ai_readiness)
         self._ready_poll_attempts = 0
 
+        self._relight_pending = False
+        self._relight_timer = QTimer(self)
+        self._relight_timer.setSingleShot(True)
+        self._relight_timer.setInterval(400)
+        self._relight_timer.timeout.connect(self._relight_if_shown)
+
         self._build_ui()
         self.apply_theme(Theme.active_theme)
 
@@ -187,9 +193,11 @@ class AIPanel(QWidget):
     def apply_theme(self, mode: str) -> None:
         # The assistant window takes its colors when it starts, and so does OpenCode: a switch
         # between light and dark restarts OpenCode, which continues its session, once it is shown.
+        # The restart never runs inside the theme pass, while Qt restyles the window that hosts
+        # the assistant's native window: it waits until the switching has settled.
         if (self._is_active and self._agent.id == "opencode"
                 and is_light_theme(getattr(self, "_theme", mode)) != is_light_theme(mode)):
-            self._relight_pending = True
+            self._relight_pending = not getattr(self, "_relight_pending", False)
         self._theme = mode
         palette = get_palette(mode)
         self._header.setStyleSheet("QFrame#opencode-header { background: transparent; border: none; }")
@@ -200,7 +208,11 @@ class AIPanel(QWidget):
         style_restart_controls(self._restart_divider, self._btn_restart, mode, self._btn_switch)
         style_no_daemon_badge(self._no_daemon_badge, mode)
         self._set_badge(*self._badge)
-        if getattr(self, "_relight_pending", False) and not self.isHidden():
+        if getattr(self, "_relight_pending", False):
+            self._relight_timer.start()
+
+    def _relight_if_shown(self) -> None:
+        if getattr(self, "_relight_pending", False) and self.isVisible():
             self._restart_session()
 
     def _set_badge(self, icon_name: str, text: str, ink: str) -> None:
@@ -240,7 +252,7 @@ class AIPanel(QWidget):
         super().showEvent(event)
         self._resize_embedded_ai()
         if getattr(self, "_relight_pending", False):
-            QTimer.singleShot(0, self._restart_session)
+            self._relight_timer.start()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -381,6 +393,7 @@ class AIPanel(QWidget):
 
         target_dir = str(Path(project_dir or self._get_sketch_dir()).resolve())
         self._session_project = target_dir
+        self._relight_pending = False  # A new session starts in the current theme.
         # A sketch on network storage starts Codex without its shared background server.
         from main.core.file_utils import is_network_storage
         self._codex_no_daemon = self._agent.id == "codex" and (codex_no_daemon or is_network_storage(target_dir))

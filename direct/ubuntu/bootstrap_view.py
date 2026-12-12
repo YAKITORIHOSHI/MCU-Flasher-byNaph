@@ -30,7 +30,8 @@ ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_WINDOW"
 # older installed window script ignores it instead of refusing to start.
 LITE_ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_LITE"
 REPLY_ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_REPLY"
-REPLIES = {"shown": b"s", "install": b"i", "later": b"l", "cancel": b"c"}
+REPLIES = {"shown": b"s", "install": b"i", "later": b"l", "cancel": b"c",
+           "arduino": b"a", "micropython": b"m", "both": b"b"}
 # A window gone within this time never appeared (no display, a broken Qt): that is
 # not a person closing it, so an update carries on.
 STARTUP_FAILURE_SECONDS = 3.0
@@ -221,6 +222,21 @@ class BootstrapWindow:
             while self.alive():
                 choice = self._read_reply(.2)
                 if choice in ("install", "later"):
+                    return choice
+                if choice == "":
+                    break
+        return None
+
+    def ask_purpose(self):
+        """The first start's question (Arduino C++, MicroPython or both); None without an answer.
+
+        An older window, adopted after an update, ignores the event and is not waited on."""
+        if self._reply is None:
+            return None
+        if self._send("purpose_offer") and self._read_reply(15) == "shown":
+            while self.alive():
+                choice = self._read_reply(.2)
+                if choice in ("arduino", "micropython", "both"):
                     return choice
                 if choice == "":
                     break

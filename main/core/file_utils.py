@@ -1598,7 +1598,7 @@ def application_agent_guidance(project_dir) -> str:
         "- Keep setup and downloader palettes consistent with the workspace, including Solarized. "
         "Revalidate busy/target state in Actions and Settings callbacks; report failed settings "
         "writes. Verify auxiliary screens with isolated fixtures, without installing or launching.\n"
-        "- Support Windows, native Ubuntu 24.04 or newer, Linux Mint 22.x and Fedora 44 or newer (never macOS) "
+        "- Support Windows, native Ubuntu 24.04 or newer, Pop!_OS 24.04 or newer, Linux Mint 22.x and Fedora 44 or newer (never macOS) "
         "through separate reviewed policies and package adapters. Validate native OS-release before startup, setup or repair; "
         "reject missing/malformed releases without cleanup, never admit a host from `ID_LIKE`, and never route Fedora through apt. "
         "Require four CPU cores (physical when detectable, logical fallback), and keep four/six-core resource budgets.\n"

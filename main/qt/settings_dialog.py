@@ -81,6 +81,7 @@ class SettingsDialog(GlassDialog):
         self.offline_mode_restart_requested = False
         self.offline_mode_previous = self._shared.get("offline_enabled") is True
         self.esp_idf_install_requested = False
+        self.arduino_install_requested = False
         # The interface size is Qt's start-up factor: a change needs this window restarted.
         self.interface_restart_requested = False
         self._interface_restart_pending = False
@@ -665,6 +666,23 @@ class SettingsDialog(GlassDialog):
 
         layout.addWidget(reset_box)
 
+        self._arduino_card = QGroupBox("Arduino C++ setup", container)
+        arduino_layout = QVBoxLayout(self._arduino_card)
+        arduino_note = QLabel("This installation is set up for MicroPython only. Install the Arduino C++ "
+                              "boards, libraries, toolchains and PlatformIO in Bootstrap to build C++ sketches. "
+                              "Your sketch is saved and reopens after setup.", self._arduino_card)
+        arduino_note.setWordWrap(True)
+        arduino_layout.addWidget(arduino_note)
+        install_arduino = QPushButton("Install Arduino C++ tools", self._arduino_card)
+        install_arduino.clicked.connect(self._install_arduino)
+        arduino_layout.addWidget(install_arduino, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self._arduino_card)
+        try:
+            from src.modules.setup_purpose import wants_arduino
+            self._arduino_card.setVisible(not wants_arduino())
+        except Exception:
+            self._arduino_card.setVisible(False)
+
         self._idf_card = QGroupBox("MicroPython setup", container)
         idf_layout = QVBoxLayout(self._idf_card)
         description = QLabel("Install ESP-IDF in Bootstrap to use MicroPython sketches. "
@@ -872,6 +890,22 @@ class SettingsDialog(GlassDialog):
             self._build_firmware.setToolTip("Select a MicroPython board in Controls." if not valid else "")
             self._flash_firmware.setToolTip(hint)
             self.btn_hard_reset.setToolTip(hint or "Erase all flash and reinstall MicroPython firmware.")
+
+    def _install_arduino(self):
+        backend = self._backend
+        if getattr(backend, "is_busy", False) or getattr(backend, "active_operation", None):
+            QMessageBox.warning(self, "Arduino C++ setup", "Wait for the current operation to finish before running Bootstrap.")
+            return
+        parent = self.parentWidget()
+        warning = getattr(parent, "project_session_warning", lambda: "")()
+        if warning and QMessageBox.question(
+                self, "Install Arduino C++ tools in Bootstrap?",
+                f"This workspace will reopen after setup.\n\n{warning}",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+            return
+        self.arduino_install_requested = True
+        self.accept()
 
     def _install_esp_idf(self):
         from src.modules.micropython_tools import idf_ready

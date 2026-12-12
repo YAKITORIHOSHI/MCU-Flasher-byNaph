@@ -62,16 +62,26 @@ def _write_if_changed(path: Path, data: bytes) -> None:
 
 
 def prepare_project(source: Path, project: Path) -> None:
-    """Stage only this board's project files; the verified MicroPython release stays shared."""
+    """Stage only this board's project files; the verified MicroPython release stays shared.
+
+    The project lives on a short path, away from the release, so every path that upstream finds
+    next to its own files must point back at the release. ESP-IDF also reads some files in its
+    own scripts, without the command line's -D values: the release's location is written in.
+    """
     port = source / "ports/esp32"
+    release = source.as_posix()
     top = (port / "CMakeLists.txt").read_text(encoding="utf-8")
     top = top.replace("${CMAKE_CURRENT_LIST_DIR}/boards/", "${MICROPY_PORT_DIR}/boards/")
-    common = _replace((port / "esp32_common.cmake").read_text(encoding="utf-8"),
-                      "include(${MICROPY_DIR}/py/mkrules.cmake)",
+    common = (port / "esp32_common.cmake").read_text(encoding="utf-8")
+    common = _replace(common, "include(${MICROPY_DIR}/py/mkrules.cmake)",
                       'include("${CMAKE_CURRENT_LIST_DIR}/mkrules.cmake")')
-    main = _replace((port / "main/CMakeLists.txt").read_text(encoding="utf-8"),
-                    "include(${MICROPY_PORT_DIR}/esp32_common.cmake)",
+    common = _replace(common, "get_filename_component(MICROPY_DIR ${CMAKE_CURRENT_LIST_DIR}/../.. ABSOLUTE)",
+                      f'set(MICROPY_DIR "{release}")')
+    main = (port / "main/CMakeLists.txt").read_text(encoding="utf-8")
+    main = _replace(main, "include(${MICROPY_PORT_DIR}/esp32_common.cmake)",
                     'include("${CMAKE_CURRENT_LIST_DIR}/../esp32_common.cmake")')
+    main = _replace(main, "get_filename_component(MICROPY_DIR ${CMAKE_CURRENT_LIST_DIR}/../../.. ABSOLUTE)",
+                    f'set(MICROPY_DIR "{release}")')
     rules = windows_qstr_rules((source / "py/mkrules.cmake").read_text(encoding="utf-8"))
     for relative, content in (("CMakeLists.txt", top), ("esp32_common.cmake", common),
                               ("main/CMakeLists.txt", main), ("mkrules.cmake", rules)):
@@ -80,6 +90,13 @@ def prepare_project(source: Path, project: Path) -> None:
     _write_if_changed(project / "qstr.py", Path(__file__).read_bytes())
     for lockfile in (port / "lockfiles").glob("dependencies.lock.*"):
         _write_if_changed(project / "lockfiles" / lockfile.name, lockfile.read_bytes())
+    # Board files name their shared settings as boards/..., and the sdkconfig names its partition
+    # table by file name: both are read from the project folder.
+    for shared in (port / "boards").iterdir():
+        if shared.is_file():
+            _write_if_changed(project / "boards" / shared.name, shared.read_bytes())
+    for table in port.glob("partitions-*.csv"):
+        _write_if_changed(project / table.name, table.read_bytes())
 
 
 @contextmanager

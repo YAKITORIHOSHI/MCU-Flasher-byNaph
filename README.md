@@ -21,6 +21,7 @@ optional AI assistant in one window.
 | Windows 10 / 11 | AMD64 | `LAUNCHER/WINDOWS.exe` |
 | Ubuntu 24.04 or newer | amd64, ARM64 (incl. Raspberry Pi 4/5) | `LAUNCHER/UBUNTU`, `LAUNCHER/UBUNTU_ARM64` |
 | Linux Mint 22.x / 23.x | amd64 | `LAUNCHER/LINUX_MINT` |
+| Pop!_OS 24.04 or newer | amd64 | `LAUNCHER/UBUNTU` |
 | Fedora 44 or newer | x86_64, aarch64 | `LAUNCHER/FEDORA`, `LAUNCHER/FEDORA_ARM64` |
 
 You need:
@@ -75,15 +76,23 @@ latest version.
 ## First launch
 
 1. Open the `LAUNCHER` folder and run the entry for your system (table above).
-2. **Bootstrap** prepares a private Python runtime, the required packages, the
-   board list and the default boards' tools (Arduino Uno, NodeMCU, ESP32 Dev
-   Module), plus the CP210x and CH34x USB drivers on Windows, in its own setup
+   On the very first start, before anything downloads, a panel asks what MCU
+   Flasher is for: **Arduino C++**, **MicroPython** or **Both**. Only that part
+   downloads. Add the other one later with **Settings → Arduino C++ setup →
+   Install Arduino C++ tools** or **Settings → MicroPython setup → Install
+   ESP-IDF**. Lite mode asks the same question. An installation that already
+   has its tools is never asked.
+2. **Bootstrap** prepares a private Python runtime, the required packages and,
+   for Arduino C++, the board list and the default boards' tools (Arduino Uno,
+   NodeMCU, ESP32 Dev Module), plus the CP210x and CH34x USB drivers on Windows, in its own setup
    window. Linux may ask for your password to install system packages. Windows
    asks once for Administrator permission when it needs to install the bundled
-   USB drivers. If the WCH driver window opens, click **Install**. Bootstrap
-   closes it once Windows confirms the CH34x driver (also when Windows 11 names
-   the installed driver package only by its short name) and then continues. It
-   stages CP210x from the bundled Silicon Labs INF and applies its parameters.
+   USB drivers. It stages CH34x from WCH's complete bundled driver set, with no
+   window to click, and CP210x from the bundled Silicon Labs INF with its
+   parameters. If Windows refuses the CH34x INF, the WCH driver window opens:
+   click **Install**, and Bootstrap closes it once Windows confirms the driver
+   (also when Windows 11 names the installed driver package only by its short
+   name) and then continues.
    Windows seeds pip when it creates the private Python environment.
    **Technical details** shows installer output. **Activity summary**
    shows the current setup phase and live PlatformIO package progress.
@@ -97,7 +106,8 @@ latest version.
 - **Windows:** sign in to Cloud again after installing a fresh copy. Setup clears
   the saved Cloud sign-in for the current deployment on first launch, even with a
   prepared Python environment. For extracted copies, Bootstrap can verify an
-  update through Git when the GitHub API is unavailable.
+  update through Git when the GitHub API is unavailable. MCU Flasher also starts
+  from a mapped network drive or a `\\server\share` folder.
 
 ## Using MCU Flasher
 
@@ -244,8 +254,9 @@ size and shares the Project Terminal's scrollback, clipboard shortcuts and
 clickable links.
 On Windows, **Settings → AI Assistant → Assistant text size** updates the running
 terminal. **Auto Mode** accepts edits quietly and keeps them available to inspect
-or revert in **AI Changes**. The review bar stays hidden in Auto Mode. Switch
-Auto Mode off to review pending conflicts or failed decisions.
+or revert in **AI Changes**. In Auto Mode the review bar stays hidden and edits
+are not colored; the review button beside **+** at the top opens the bar when
+you want it. Switch Auto Mode off to review pending conflicts or failed decisions.
 
 **Settings** covers the theme, interface size, editor behaviour, compiler
 parallelism and serial options. To auto-save, enable **Auto-Save** and type a

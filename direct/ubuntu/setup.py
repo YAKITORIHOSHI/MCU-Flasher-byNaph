@@ -190,10 +190,15 @@ def main(argv=None) -> int:
         stage = "native runtime validation"
         announce("Runtime check")
         validate_runtime(python, "from direct.ubuntu.preflight import runtime_preflight; runtime_preflight()", env=env)
-        stage = "native Arduino CLI"
-        announce("Arduino CLI")
-        from direct.ubuntu.arduino_cli import ensure_arduino_cli
-        ensure_arduino_cli(env=env)
+        # The first start's choice: a MicroPython-only installation downloads no Arduino
+        # tools (Settings → Arduino C++ setup adds them later).
+        from src.modules.setup_purpose import wants_arduino
+        arduino = wants_arduino()
+        if arduino:
+            stage = "native Arduino CLI"
+            announce("Arduino CLI")
+            from direct.ubuntu.arduino_cli import ensure_arduino_cli
+            ensure_arduino_cli(env=env)
         stage = "OpenCode AI Assistant"
         announce("OpenCode AI Assistant")
         from direct.ubuntu.opencode_setup import ensure_opencode_cli
@@ -214,15 +219,20 @@ def main(argv=None) -> int:
         # chooses, because only it can read the package store (system Python lacks PlatformIO).
         command += ["--auto"]
         from src.modules.package_jobs import package_store_lease
-        stage = "native board toolchains"
-        announce("Board toolchains")
-        with package_store_lease(core, mode="prepare", wait=True,
-                                 on_wait=lambda: print("Waiting for active builds or board preparation before repairing toolchains...")):
-            subprocess.run(command, check=True, env=env, cwd=ROOT)
-            finish_bootstrap(core)
+        if arduino:
+            stage = "native board toolchains"
+            announce("Board toolchains")
+            with package_store_lease(core, mode="prepare", wait=True,
+                                     on_wait=lambda: print("Waiting for active builds or board preparation before repairing toolchains...")):
+                subprocess.run(command, check=True, env=env, cwd=ROOT)
+                finish_bootstrap(core)
         announce("Finishing setup")
-        from src.modules.default_board_folders import prepare_default_board_folders
-        prepare_default_board_folders(python, env=env)
+        if arduino:
+            from src.modules.default_board_folders import prepare_default_board_folders
+            prepare_default_board_folders(python, env=env)
+        else:
+            print("Arduino C++ tools were not downloaded (MicroPython only). "
+                  "Add them later in Settings → Arduino C++ setup.", flush=True)
         # Ubuntu, Linux Mint and Fedora all list MCU Flasher in their app menus.
         stage = "Applications registration"
         register_completed_installation(ROOT)

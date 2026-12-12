@@ -50,8 +50,14 @@ def python_install_path(path):
         return path
     if (short := windows_short_path(path)) != path:
         return short
+    raw = os.fspath(path)
+    if raw.startswith("\\\\") and not raw.startswith(("\\\\?\\", "\\\\.\\")):
+        # A network share (\\server\share, or a mapped drive resolved to it)
+        # has no 8.3 names, and Windows refuses to load an extension DLL such
+        # as PySide6's Shiboken through \\?\UNC ("The parameter is incorrect").
+        return path
     # Python and pip support extended paths even when NTFS 8.3 names are off.
-    value = os.path.abspath(os.fspath(path))
+    value = os.path.abspath(raw)
     if value.startswith("\\\\?\\"):
         return Path(value)
     return Path("\\\\?\\UNC\\" + value[2:] if value.startswith("\\\\") else "\\\\?\\" + value)

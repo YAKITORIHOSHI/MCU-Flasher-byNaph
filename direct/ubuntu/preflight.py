@@ -197,7 +197,10 @@ def bootstrap_ready(core) -> bool:
     from main.platforms.ubuntu_arduino import find_arduino_cli
     from main.platforms.ubuntu_opencode import find_opencode_cli
     from src.modules.offline_bootstrap import board_store_ready
-    from src.modules.offline_mode import startup_ready
+    from src.modules.offline_mode import offline_enabled, startup_ready
+    from src.modules.setup_purpose import wants_arduino
+    if not wants_arduino() and not offline_enabled():
+        return bool(find_opencode_cli())  # MicroPython only: no Arduino tools by choice.
     # Old online installations only have SCons and no board list.
     # Let the launcher repair those before showing an unusable board selector.
     return bool(find_arduino_cli() and find_opencode_cli() and board_store_ready(core) and startup_ready(core))
@@ -205,7 +208,10 @@ def bootstrap_ready(core) -> bool:
 
 def lite_bootstrap_ready(core) -> bool:
     from src.modules.offline_bootstrap import board_store_ready
-    from src.modules.offline_mode import startup_ready
+    from src.modules.offline_mode import offline_enabled, startup_ready
+    from src.modules.setup_purpose import wants_arduino
+    if not wants_arduino() and not offline_enabled():
+        return True
     return bool(board_store_ready(core) and startup_ready(core))
 
 

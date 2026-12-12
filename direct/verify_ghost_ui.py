@@ -549,6 +549,7 @@ class GhostProjectSelectorChecks(unittest.TestCase):
                 QTimer.singleShot(0, click)
                 with patch.object(dialog, '_choose_ghost_language', return_value='micropython'), \
                         patch('src.modules.micropython_tools.idf_ready', return_value=False), \
+                        patch('src.modules.micropython_tools.setup_problem', return_value=''), \
                         patch.object(_ProjectPrompt, 'paintEvent'), \
                         patch('main.core.runtime_recovery.start_workspace_restart',
                               return_value=SimpleNamespace(poll=lambda: None)) as restart, \

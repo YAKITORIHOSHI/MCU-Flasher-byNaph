@@ -310,6 +310,12 @@ class SetupProgressRow(QWidget):
         self.progress_bar.set_busy(self._unknown and self._tone == "active")
         self._refresh()
 
+    def set_bar_shown(self, shown: bool):
+        """Hide the bar and the percentage for a step whose amount cannot be tracked."""
+        self.progress_bar.setVisible(bool(shown))
+        self.pct_lbl.setVisible(bool(shown))
+        self.setMinimumHeight(self.layout().minimumSize().height())
+
     def set_progress(self, value: float | int | None):
         self._unknown = value is None
         self.progress_bar.set_busy(self._unknown and self._tone == "active")

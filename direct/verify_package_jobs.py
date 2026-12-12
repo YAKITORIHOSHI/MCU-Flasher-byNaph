@@ -411,6 +411,7 @@ class PackageJobChecks(unittest.TestCase):
                  and node.name in ('_bootstrap_tool_store_lease', '_run_setup_in_thread')]
         gui = Mock()
         gui._closed = False  # A bare Mock attribute would read as a closed window.
+        gui.ask_purpose.return_value = 'arduino'  # The first-start answer that prepares the boards.
         gui._signals = SimpleNamespace(thread_id=-1)
         gui._package_event_root = self.events
         gui.root.after.side_effect = lambda delay, callback: callback()

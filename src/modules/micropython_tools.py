@@ -71,7 +71,8 @@ _PROJECT_RECEIPT = ".mcu-flasher-micropython.json"
 # leaves that board to its next upload instead of retrying it at every start.
 _FAILED_MARK = "failed.json"
 # Windows CMake caches the compiler's absolute path; old build attempts used the long SDK path.
-_WINDOWS_BUILD_LAYOUT = 2
+# Layout 3 stages the boards' shared files and partition tables, so builds that failed under 2 retry.
+_WINDOWS_BUILD_LAYOUT = 3
 # The release commits: stores set up from Git clones of these tags stay ready.
 _SETUP_RECEIPT = {"schema": 2, "idf": "30aaf64524299d3bde422ca9a2848090d1bc5d0f",
                   "micropython": "0fd6c573ea815774668bbb16b8e197c8822368b2", "chips": list(CHIPS)}

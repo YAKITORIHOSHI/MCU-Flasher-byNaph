@@ -10,7 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def restart(parent_pid, project="", reopen=False, *, install_esp_idf=False):
+def restart(parent_pid, project="", reopen=False, *, install_esp_idf=False, install_arduino=False):
     import psutil
     try:
         parent = psutil.Process(int(parent_pid))
@@ -30,11 +30,13 @@ def restart(parent_pid, project="", reopen=False, *, install_esp_idf=False):
     else:
         # A relaunch from the desktop shows refusals the way its menu entry does.
         command = ["bash", str(ROOT / "direct/ubuntu/run.sh")]
-        if reopen or install_esp_idf:
+        if reopen or install_esp_idf or install_arduino:
             command.append("--desktop")
         options = {"start_new_session": True}
     if install_esp_idf:
         command.append("--install-esp-idf")
+    elif install_arduino:
+        command.append("--install-arduino")
     elif not reopen:
         command.append("--repair")
     if project:
@@ -51,6 +53,9 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--reopen", action="store_true", help="Relaunch normally instead of repairing")
     modes.add_argument("--install-esp-idf", action="store_true", help="Install ESP-IDF in Bootstrap before reopening")
+    modes.add_argument("--install-arduino", action="store_true",
+                       help="Install the Arduino C++ tools in Bootstrap before reopening")
     arguments = parser.parse_args()
     raise SystemExit(restart(arguments.parent, arguments.project, arguments.reopen,
-                             install_esp_idf=arguments.install_esp_idf))
+                             install_esp_idf=arguments.install_esp_idf,
+                             install_arduino=arguments.install_arduino))

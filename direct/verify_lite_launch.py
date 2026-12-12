@@ -32,6 +32,8 @@ class LiteLaunchChecks(unittest.TestCase):
             (self.root / "LITE-MODE" / name).write_bytes(b"never executed")
         self.project = str(self.root / 'Sketch Ω & $cash [literal]')
         self.stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
+        # The first-start question saves to the live configuration; fixtures never answer it.
+        self.stack.enter_context(patch.object(launch, "choose_setup_purpose", return_value="arduino"))
 
     def test_both_hosts_return_to_lite_once_with_one_literal_project_argument(self):
         for system, machine, name in (("linux", "x86_64", "UBUNTU"), ("win32", "AMD64", "WINDOWS.exe")):

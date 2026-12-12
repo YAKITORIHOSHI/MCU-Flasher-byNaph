@@ -504,6 +504,9 @@ class LauncherChecks(unittest.TestCase):
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.firmware_pending", return_value=[]))
         self.stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
+        # The first-start question records an answer in the live configuration: never from a fixture.
+        self.stack.enter_context(patch.object(launch, "choose_setup_purpose", return_value="arduino"))
+        self.stack.enter_context(patch("src.modules.setup_purpose.apply_requests", return_value="arduino"))
         self.stack.enter_context(patch("direct.ubuntu.preflight.host_preflight"))
         self.stack.enter_context(patch("src.modules.runtime_resources.enforce_minimum_cpu_requirement", return_value=True))
         self.stack.enter_context(patch.object(launch.os, "geteuid", return_value=1000))
@@ -976,6 +979,9 @@ class UpdateProgressChecks(unittest.TestCase):
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.firmware_pending", return_value=[]))
         self.stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
+        # The first-start question records an answer in the live configuration: never from a fixture.
+        self.stack.enter_context(patch.object(launch, "choose_setup_purpose", return_value="arduino"))
+        self.stack.enter_context(patch("src.modules.setup_purpose.apply_requests", return_value="arduino"))
         self.record = self.root / "zenity-input.txt"
 
     def recorder(self, body=""):
@@ -1134,6 +1140,9 @@ class BootstrapWindowChecks(unittest.TestCase):
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.firmware_pending", return_value=[]))
         self.stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
+        # The first-start question records an answer in the live configuration: never from a fixture.
+        self.stack.enter_context(patch.object(launch, "choose_setup_purpose", return_value="arduino"))
+        self.stack.enter_context(patch("src.modules.setup_purpose.apply_requests", return_value="arduino"))
         self.stack.enter_context(patch("direct.ubuntu.preflight.host_preflight"))
         self.stack.enter_context(patch("src.modules.runtime_resources.enforce_minimum_cpu_requirement", return_value=True))
         self.stack.enter_context(patch.object(launch.os, "geteuid", return_value=1000))

@@ -1447,7 +1447,12 @@ class MCUMainWindow(QMainWindow):
         """Save this workspace and reopen it after Bootstrap installs ESP-IDF."""
         self._restart_through_bootstrap(repair=False, install_esp_idf=True)
 
-    def _restart_through_bootstrap(self, previous_mode=None, repair=True, *, install_esp_idf=False) -> None:
+    def restart_for_arduino(self) -> None:
+        """Save this workspace and reopen it after Bootstrap installs the Arduino C++ tools."""
+        self._restart_through_bootstrap(repair=False, install_arduino=True)
+
+    def _restart_through_bootstrap(self, previous_mode=None, repair=True, *, install_esp_idf=False,
+                                   install_arduino=False) -> None:
         """Save acknowledged editor bytes before handing restart to Bootstrap.
 
         repair=False reopens the same project through the normal launcher; only
@@ -1479,7 +1484,8 @@ class MCUMainWindow(QMainWindow):
             if blocker or self._is_busy():
                 failed(blocker or "An operation started before restart. Wait for it to finish.")
                 return
-            mode = "--install-esp-idf" if install_esp_idf else "" if repair else "--reopen"
+            mode = ("--install-esp-idf" if install_esp_idf else "--install-arduino" if install_arduino
+                    else "" if repair else "--reopen")
             # A Ghost Sketch still open here was left untouched: closing discards it, so reopen nothing.
             project = ("" if getattr(self._backend, "is_ghost_sketch", False) is True
                        else getattr(self._backend, "sketch_dir_path", "") or "")

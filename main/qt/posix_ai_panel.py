@@ -267,6 +267,12 @@ class PosixAIPanel(QWidget):
         self._fit_timer.setSingleShot(True)
         self._fit_timer.setInterval(60)
         self._fit_timer.timeout.connect(self._fit_view)
+        # A light/dark switch restarts OpenCode once the switching has settled.
+        self._relight_pending = False
+        self._relight_timer = QTimer(self)
+        self._relight_timer.setSingleShot(True)
+        self._relight_timer.setInterval(400)
+        self._relight_timer.timeout.connect(self._relight_if_shown)
         self._discovered.connect(self._discovery_finished, Qt.ConnectionType.QueuedConnection)
         self._build_ui()
         # Window-owned theme propagation remains the only theme subscription.
@@ -360,6 +366,7 @@ class PosixAIPanel(QWidget):
         if self._requested or self._closing:
             return
         self._requested = True
+        self._relight_pending = False  # A new session starts in the current theme.
         self._launch_generation += 1
         generation, project, spec = self._launch_generation, self._cwd(), self._agent
         self._project_dir = project  # Pin pending discovery before the backend can change projects.
@@ -528,6 +535,8 @@ class PosixAIPanel(QWidget):
         super().showEvent(event)
         self._resize_embedded_ai()
         QTimer.singleShot(0, self._focus_view)
+        if self._relight_pending:
+            self._relight_timer.start()
 
     def _resize_embedded_ai(self):
         if self._view and self.isVisible() and not self._closing:
@@ -590,14 +599,21 @@ class PosixAIPanel(QWidget):
 
     def apply_theme(self, mode):
         # OpenCode picks its light or dark colors as it starts: a switch between the two restarts it,
-        # and it continues its session.
-        relight = self._is_active and self._agent.id == "opencode" and is_light_theme(self._theme) != is_light_theme(mode)
+        # and it continues its session. The restart never runs inside the theme pass: it waits until
+        # the whole window has restyled, joins quick successive switches, and waits for the panel
+        # to be shown, so a hidden assistant is not torn down behind HTML Preview.
+        if self._is_active and self._agent.id == "opencode" and is_light_theme(self._theme) != is_light_theme(mode):
+            self._relight_pending = not self._relight_pending
         self._theme = mode
         self._loader.apply_theme(mode)
         self._chooser.apply_theme(mode)
         self._apply_surfaces()
         self._configure_view()
-        if relight:
+        if self._relight_pending:
+            self._relight_timer.start()
+
+    def _relight_if_shown(self):
+        if self._relight_pending and self._is_active and self.isVisible() and not self._closing:
             self._restart_session()
 
     @Slot(int)

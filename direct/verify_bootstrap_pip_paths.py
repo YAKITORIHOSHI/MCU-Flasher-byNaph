@@ -39,6 +39,16 @@ class PipPathChecks(unittest.TestCase):
             self.assertEqual(pip_environment(env), env)
             self.assertEqual(python_install_path('/fixture/env/bin/python'), Path('/fixture/env/bin/python'))
 
+    def test_network_share_interpreter_keeps_its_plain_unc_spelling(self):
+        # Windows cannot load Shiboken's DLL through \\?\UNC, so an app run from
+        # a mapped network drive (N: -> \\natsuki\mcu-flasher) would never verify PySide6.
+        share = r'\\natsuki\mcu-flasher\env\Scripts\python.exe'
+        with patch.object(sys, 'platform', 'win32'), \
+                patch('src.modules.windows_tool_paths.windows_short_path', side_effect=lambda p: p):
+            spelling = str(python_install_path(share))
+        self.assertEqual(spelling, share)
+        self.assertNotIn('?', spelling)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows interpreter path identity')
     def test_short_interpreter_keeps_same_runtime_and_prefix(self):
         path = Path(sys.executable)

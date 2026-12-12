@@ -1168,16 +1168,28 @@ class WindowsPanelChecks(unittest.TestCase):
         panel = self.panel
         panel.apply_theme("light")
         panel._is_active = True
-        with patch.object(panel, "reset_for_project") as restart, patch.object(panel, "isHidden", return_value=True):
+        with patch.object(panel, "reset_for_project") as restart, patch.object(panel, "isHidden", return_value=True), \
+                patch.object(panel, "isVisible", return_value=False):
             panel.apply_theme("default")
             restart.assert_not_called()  # Hidden: the next show restarts it.
-        with patch.object(panel, "reset_for_project") as restart, patch.object(panel, "isHidden", return_value=False):
+            panel._relight_timer.stop()
+            panel._relight_timer.timeout.emit()
+            restart.assert_not_called()
+        with patch.object(panel, "reset_for_project") as restart, patch.object(panel, "isHidden", return_value=False), \
+                patch.object(panel, "isVisible", return_value=True):
             panel.apply_theme("solarized_dark")  # Still dark: no second restart is needed for it.
+            # Never inside the theme pass, while Qt restyles the window around the native assistant.
+            restart.assert_not_called()
+            wait_for(lambda: restart.called, "A shown assistant was not restarted in the new colors")
             restart.assert_called_once()
             panel.apply_theme("default")
+            panel.apply_theme("light")
+            panel.apply_theme("default")  # Back before it settled: the running colors still fit.
+            QTest.qWait(600)
             restart.assert_called_once()
             panel._agent = self.module.agent_spec("claude")
             panel.apply_theme("light")
+            QTest.qWait(600)
             restart.assert_called_once()  # Only OpenCode follows the terminal's colors at its start.
 
     def test_opening_offers_the_list_and_a_choice_names_the_assistant_it_starts(self):
@@ -1566,10 +1578,24 @@ while True:
         with patch.object(panel, "_restart_session") as restart:
             panel.apply_theme("solarized_dark")
             panel.apply_theme("default")  # Still dark: OpenCode's colors already fit.
+            # Never inside the theme pass: the window is still restyling around the assistant.
+            restart.assert_not_called()
+            self.assertTrue(panel._relight_timer.isActive())
+            panel._relight_timer.stop()
+            panel._relight_timer.timeout.emit()
+            restart.assert_not_called()  # Hidden behind HTML Preview: it waits to be shown.
+            panel.show()
+            wait_for(lambda: restart.called, "A shown assistant was not restarted in the new colors")
             restart.assert_called_once()
+            panel._relight_pending = False  # What the real restart does.
+            panel.apply_theme("light")
+            panel.apply_theme("default")  # Back before it settled: the running colors still fit.
+            self.assertFalse(panel._relight_pending)
             panel._agent = self.ai.agent_spec("codex")
             panel.apply_theme("light")
-            restart.assert_called_once()  # Only OpenCode is restarted for the theme.
+            self.assertFalse(panel._relight_pending)  # Only OpenCode is restarted for the theme.
+            QTest.qWait(600)
+            restart.assert_called_once()
 
 
 class DiagnosticFilterChecks(unittest.TestCase):
