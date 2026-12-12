@@ -7488,12 +7488,8 @@ def _component_installer(component: str) -> str:
         return "|".join(installer_fingerprint(package / name)
                         for name in ("silabser.inf", "silabser.cat", "UpdateParameters.reg"))
     if component == "ch34x":
-        package, installer = _ch34x_package(), _ch34x_installer()
-        parts = ([installer_fingerprint(package / name) for name in ("CH341SER.INF", "CH341SER.CAT")]
-                 if _ch34x_package_available(package) else [])
-        if installer is not None:
-            parts.append("interactive:" + installer_fingerprint(installer))
-        return "|".join(parts)
+        package = _ch34x_package()
+        return "|".join(installer_fingerprint(package / name) for name in ("CH341SER.INF", "CH341SER.CAT"))
     return ""       # One question for Arduino CLI and Node.js, whatever their version.
 
 
@@ -7939,12 +7935,14 @@ def ensure_cp210x() -> bool:
         return False
 
     section("Installing the CP210x USB serial driver")
-    from src.modules.windows_components import local_driver_source
-    # PnPUtil stages a driver only from a local folder, not from a network share.
+    from src.modules.windows_components import driver_setup_environment, local_driver_source
+    # PnPUtil stages a driver only from a local folder, not from a network share,
+    # and its working folder in TEMP must be local too.
     package = local_driver_source(package)
     system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                   text=True, errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
+                   text=True, errors="replace", creationflags=subprocess.CREATE_NO_WINDOW,
+                   env=driver_setup_environment())
     driver = subprocess.run(
         [str(system / "pnputil.exe"), "/add-driver", str(package / "silabser.inf"), "/install"],
         timeout=120, **options,
@@ -7981,7 +7979,7 @@ _CH34X_PACKAGE_FILES = ("CH341SER.INF", "CH341SER.CAT", "CH341SER.sys", "CH341S6
 
 
 def _ch34x_package() -> Path:
-    """WCH's complete CH341SER driver set: its INF, catalog, drivers and SETUP.EXE."""
+    """WCH's CH341SER driver set: its signed INF, catalog and drivers."""
     return _find_installer_dir("CH34x")
 
 
@@ -7989,28 +7987,20 @@ def _ch34x_package_available(package: Path) -> bool:
     return all((package / name).is_file() for name in _CH34X_PACKAGE_FILES)
 
 
-def _ch34x_installer() -> Path | None:
-    """Return WCH's bundled setup window when its executable is available."""
-    folder = _ch34x_package()
-    for name in ("SETUP.EXE", "CH341SER.exe"):
-        installer = folder / name
-        if _is_valid_exe(installer):
-            return installer
-    return None
-
-
 def _ch34x_bundled() -> bool:
-    return _ch34x_package_available(_ch34x_package()) or _ch34x_installer() is not None
+    return _ch34x_package_available(_ch34x_package())
 
 
 def _install_ch34x_inf(package: Path) -> bool:
     """Stage the WCH driver from its signed INF, as CP210x is, with no window to click."""
+    from src.modules.windows_components import driver_setup_environment
     system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     try:
         driver = subprocess.run(
             [str(system / "pnputil.exe"), "/add-driver", str(package / "CH341SER.INF"), "/install"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             errors="replace", timeout=120, creationflags=subprocess.CREATE_NO_WINDOW,
+            env=driver_setup_environment(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         warn(f"PnPUtil could not start for the CH34x driver: {exc}")
@@ -8029,42 +8019,19 @@ def _install_ch34x_inf(package: Path) -> bool:
 
 
 def ensure_ch34x() -> bool:
-    """Stage the bundled WCH driver set; WCH's own setup window is the fallback."""
-    from src.modules.windows_components import local_driver_source, run_ch34x_installer
+    """Install the bundled WCH driver from its signed INF with PnPUtil, as CP210x is."""
+    from src.modules.windows_components import local_driver_source
 
     if check_ch34x_driver():
         ok("CH34x driver is already installed or staged.")
         return True
-    package, installer = _ch34x_package(), _ch34x_installer()
-    complete = _ch34x_package_available(package)
-    if not complete and installer is None:
-        warn("The bundled CH34x driver is unavailable.")
+    package = _ch34x_package()
+    if not _ch34x_package_available(package):
+        warn(f"The bundled CH34x driver package is incomplete: {package}")
         return False
-    # Windows stages a driver only from a local folder: from a network share PnPUtil
-    # fails and WCH stops at "Driver Pre-install failure!".
-    local = local_driver_source(package if complete else installer)
-    if complete:
-        section("Installing the CH34x USB serial driver")
-        if _install_ch34x_inf(local):
-            return True
-        if installer is None:
-            return False
-        status("Opening WCH's driver window instead.")
-        installer = local / installer.name
-    else:
-        installer = local
-
-    section("Waiting for the CH34x USB serial driver")
-    status("Click Install in the WCH driver window. Setup resumes when Windows verifies the driver.")
-    if _gui:
-        _gui.set_status("Waiting for the CH34x driver. Click Install in the WCH window.")
-        _gui.set_progress_percent(None)
-    if not run_ch34x_installer(installer, check_ch34x_driver):
-        warn("The WCH installer closed before Windows published the CH34x driver.")
-        return False
-
-    ok("Windows verified the CH34x driver.")
-    return True
+    section("Installing the CH34x USB serial driver")
+    # PnPUtil stages a driver only from a local folder, not from a network share.
+    return _install_ch34x_inf(local_driver_source(package))
 
 
 def _ensure_bundled_windows_installers(
@@ -9684,7 +9651,7 @@ def _request_first_run_privileged_setup(gui: Optional[BootstrapGUI] = None) -> b
     if not missing:
         return True
     if "ch34x" in missing and "ch34x" not in asking:
-        status("Run Setup with --repair to reopen the CH34x installer.")
+        status("Run Setup with --repair to install the CH34x driver again.")
         return False
     if not asking:
         status("System components without permission stay as they are: " + ", ".join(missing)
@@ -9694,16 +9661,10 @@ def _request_first_run_privileged_setup(gui: Optional[BootstrapGUI] = None) -> b
         ledger.record(name, "asked", fingerprint)
 
     waiting_for_ch34x = "ch34x" in asking
-    # With WCH's complete driver set the driver installs from its INF, with no window to click.
-    interactive_ch34x = waiting_for_ch34x and not _ch34x_package_available(_ch34x_package())
+    # Both USB drivers install from their INF files: there is no window to click.
     if gui:
-        if interactive_ch34x:
-            gui.log_status("Approve Administrator permission, then click Install in the WCH driver window.")
-            gui.set_status("Preparing USB drivers. Click Install when the WCH window opens.")
-            gui.set_progress_percent(None)
-        else:
-            gui.set_status("Requesting Administrator permission for the USB drivers…")
-            gui.start_busy(start_pct=5, cap_pct=92)
+        gui.set_status("Requesting Administrator permission for the USB drivers…")
+        gui.start_busy(start_pct=5, cap_pct=92)
     status("First run: requesting Administrator permission once for system components...")
 
     try:
@@ -9744,8 +9705,6 @@ def _request_first_run_privileged_setup(gui: Optional[BootstrapGUI] = None) -> b
     finally:
         if gui:
             gui.stop_busy(restore_step=True)
-            if interactive_ch34x:
-                gui.set_progress_percent(0)
 
 
 def _prepare_bundled_windows_installers(

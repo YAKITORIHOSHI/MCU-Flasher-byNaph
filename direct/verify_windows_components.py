@@ -92,8 +92,8 @@ class LedgerChecks(Fixture):
         self.assertEqual([item.name for item in self.ledger.path.parent.iterdir()], [self.ledger.path.name])
 
     def test_drivers_on_a_network_share_install_from_a_local_copy(self):
-        # WCH reports "Driver Pre-install failure!" when started from \\server\share.
-        self.assertTrue(components.on_network_share(r"\\natsuki\mcu-flasher\installers\CH34x\CH341SER.exe"))
+        # PnPUtil cannot stage a driver from \\server\share.
+        self.assertTrue(components.on_network_share(r"\\natsuki\mcu-flasher\installers\CH34x\CH341SER.INF"))
         self.assertTrue(components.on_network_share(r"\\?\UNC\natsuki\mcu-flasher\installers"))
         self.assertFalse(components.on_network_share(r"\\?\C:\MCU_Flasher\installers"))
         installer = self.root / "share/CH34x/CH341SER.exe"
@@ -110,8 +110,30 @@ class LedgerChecks(Fixture):
         staged = components.local_driver_source(package, temp_root=local, remote=lambda _p: True)
         self.assertEqual((staged / "silabser.inf").read_text(), "inf")
         source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
-        self.assertIn("local = local_driver_source(package if complete else installer)", source)
+        self.assertIn("return _install_ch34x_inf(local_driver_source(package))", source)
         self.assertIn("package = local_driver_source(package)", source)
+
+    def test_driver_setup_uses_a_local_temp_folder(self):
+        # Bootstrap's TEMP is the app's .tmp, on the share when the app runs from one. The
+        # driver store makes its working folder there and fails: PnPUtil error 1307.
+        share = r"\\natsuki\mcu-flasher\src\.platformio-mcu-gui\.tmp"
+        local = self.root / "AppData/Local"
+        remote = lambda path: str(path) == share
+        with patch.dict(os.environ, {"TEMP": share, "TMP": share, "LOCALAPPDATA": str(local)}):
+            self.assertEqual(components.local_temp_root(remote=remote), local / "Temp")
+            self.assertTrue(components.on_network_share(share))
+            environment = components.driver_setup_environment(remote=remote)
+            self.assertEqual((environment["TEMP"], environment["TMP"]), (str(local / "Temp"),) * 2)
+            package = self.root / "share/CH34x"
+            package.mkdir(parents=True)
+            (package / "CH341SER.INF").write_bytes(b"[Version]\r\n")
+            copied = components.local_driver_source(package, remote=lambda path: remote(path) or Path(path) == package)
+            self.assertEqual(copied, local / "Temp/MCU-Flasher/drivers/CH34x")
+            self.assertEqual((copied / "CH341SER.INF").read_bytes(), b"[Version]\r\n")
+        with patch.dict(os.environ, {"TEMP": str(self.root / "temp"), "TMP": share}):
+            self.assertEqual(components.local_temp_root(remote=remote), self.root / "temp", "A local TEMP stays")
+        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
+        self.assertEqual(source.count("env=driver_setup_environment()"), 2, "CP210x and CH34x setup")
 
     def test_installers_are_named_by_their_bytes(self):
         first, second = self.root / "CH341SER.exe", self.root / "copy/ch341ser.EXE"
@@ -406,16 +428,8 @@ class PromptChecks(Fixture):
         self.assertEqual(elevated.call_count, 2, "A component never asked about is a new question")
         self.assertEqual(elevated.call_args.args[1][1:], ["--privileged-first-run", "cp210x"])
 
-    def test_ch34x_wait_tells_the_user_to_use_the_vendor_window(self):
-        gui = Mock()
-        self.assertFalse(self.request(Mock(return_value=1), gui))
-        self.assertIn("click Install", gui.log_status.call_args.args[0])
-        self.assertEqual([call.args for call in gui.set_progress_percent.call_args_list], [(None,), (0,)])
-        gui.start_busy.assert_not_called()
-
-    def test_complete_ch34x_set_needs_only_the_permission(self):
-        # The full WCH set installs from its INF: there is no window to click Install in.
-        self.complete_ch34x = True
+    def test_ch34x_needs_only_the_permission(self):
+        # CH34x installs from its INF: there is no window to click Install in.
         gui = Mock()
         self.assertFalse(self.request(Mock(return_value=1), gui))
         gui.log_status.assert_not_called()
@@ -531,96 +545,6 @@ class PublishedDriverChecks(Fixture):
             self.assertTrue(components.serial_driver_staged("ch341ser.inf"))
 
 
-class CH34xChecks(Fixture):
-    def setUp(self):
-        super().setUp()
-        self.installer = self.root / "CH341SER.exe"
-        self.job = Mock()
-        self.process = Mock()
-        self.second = 0
-        self.close_at = []
-        self.stopped = False
-
-    def sleep(self, seconds):
-        self.second += seconds
-
-    def close_windows(self, job):
-        self.assertIs(job, self.job)
-        self.close_at.append(self.second)
-        self.stopped = True
-
-    def stop(self):
-        self.stopped = True
-
-    def run_installer(self, driver_ready, *, timeout=600, open_until=600):
-        from src.modules import windows_tool_session
-        self.job.active_count.side_effect = lambda: not self.stopped and self.second < open_until
-        self.job.stop.side_effect = self.stop
-        clock = SimpleNamespace(monotonic=lambda: self.second, sleep=self.sleep)
-        windows = SimpleNamespace(STARTUPINFO=lambda: SimpleNamespace(dwFlags=0), STARTF_USESHOWWINDOW=1,
-                                  CREATE_NO_WINDOW=0x08000000, DEVNULL=subprocess.DEVNULL)
-        with patch.object(windows_tool_session, "spawn_windows_job", return_value=(self.process, self.job)) as launch, \
-                patch.object(components, "_close_installer_windows", side_effect=self.close_windows), \
-                patch.object(components, "subprocess", windows), patch.object(components, "time", clock):
-            try:
-                return components.run_ch34x_installer(self.installer, driver_ready, timeout=timeout)
-            finally:
-                self.assertEqual(launch.call_args.args[0], [str(self.installer)])
-                self.assertEqual(launch.call_args.kwargs["startupinfo"].wShowWindow, 1)
-                self.process.wait.assert_called_once_with(timeout=2)
-                self.job.close.assert_called_once()
-
-    def test_waits_for_the_published_driver_and_then_closes_the_installer(self):
-        self.assertTrue(self.run_installer(lambda: self.second >= 2))
-        self.assertEqual(self.close_at, [2])
-        self.job.stop.assert_not_called()
-
-    def test_closed_installer_without_a_driver_cannot_report_success(self):
-        self.process.wait.return_value = 0
-        self.assertFalse(self.run_installer(lambda: False, open_until=3))
-        self.assertGreaterEqual(self.second, 3)
-        self.assertEqual(self.close_at, [])
-        self.job.stop.assert_not_called()
-
-    def test_windows_can_publish_the_package_just_after_the_installer_exits(self):
-        self.assertTrue(self.run_installer(lambda: self.second >= 4, open_until=3))
-        self.assertEqual(self.close_at, [])
-        self.job.stop.assert_not_called()
-
-    def test_timeout_retires_the_owned_installer(self):
-        with self.assertRaises(TimeoutError):
-            self.run_installer(lambda: False, timeout=4)
-        self.assertEqual(self.second, 4)
-        self.job.stop.assert_called_once()
-
-    def test_closes_only_visible_windows_owned_by_the_installer_job(self):
-        def get_pid(window, result):
-            result._obj.value = window + 100
-            return 1
-
-        def in_job(process, job, result):
-            result._obj.value = process == 110 and job == 12
-            return True
-
-        user = SimpleNamespace(
-            EnumWindows=Mock(side_effect=lambda visit, _: [visit(window, 0) for window in (10, 20, 30, 40)]),
-            IsWindowVisible=Mock(side_effect=lambda window: window != 30),
-            IsWindowEnabled=Mock(side_effect=lambda window: window != 40),
-            GetWindowThreadProcessId=Mock(side_effect=get_pid), PostMessageW=Mock(),
-        )
-        kernel = SimpleNamespace(
-            OpenProcess=Mock(side_effect=lambda _access, _inherit, pid: pid),
-            IsProcessInJob=Mock(side_effect=in_job), CloseHandle=Mock(),
-        )
-        from ctypes import wintypes
-        job = SimpleNamespace(ctypes=ctypes, wintypes=wintypes, kernel=kernel, handle=12)
-        with patch.object(ctypes, "WinDLL", return_value=user, create=True), \
-                patch.object(ctypes, "WINFUNCTYPE", side_effect=lambda *args: lambda visit: visit, create=True):
-            components._close_installer_windows(job)
-        user.PostMessageW.assert_called_once_with(10, 0x0010, 0, 0)
-        self.assertEqual([call.args for call in kernel.CloseHandle.call_args_list], [(110,), (120,)])
-
-
 class CP210xChecks(Fixture):
     def setUp(self):
         super().setUp()
@@ -640,7 +564,8 @@ class CP210xChecks(Fixture):
 
     def ensure(self, *codes):
         self.run.side_effect = [SimpleNamespace(returncode=code, stdout="fixture output") for code in codes]
-        with patch.object(components, "serial_driver_staged", self.ready):
+        with patch.object(components, "serial_driver_staged", self.ready), \
+                patch.object(components, "local_driver_source", side_effect=lambda source: source):
             return self.scope["ensure_cp210x"]()
 
     def test_inf_only_installs_with_parameters_after_driver_publication(self):
@@ -650,6 +575,8 @@ class CP210xChecks(Fixture):
         self.assertEqual(inf[1:], ["/add-driver", str(self.package / "silabser.inf"), "/install"])
         self.assertEqual(Path(reg[0]).name, "reg.exe")
         self.assertEqual(reg[1:], ["import", str(self.package / "UpdateParameters.reg")])
+        for call in self.run.call_args_list:
+            self.assertIn("TEMP", call.kwargs["env"], "Driver setup needs a local TEMP")
         self.assertIn("Restart Windows", self.scope["status"].call_args.args[0])
 
     def test_failed_staging_does_not_apply_parameters(self):
@@ -675,78 +602,74 @@ class CP210xChecks(Fixture):
 
 
 class CH34xPackageChecks(Fixture):
-    """WCH's complete CH341SER set installs from its INF; its SETUP.EXE window is the fallback."""
+    """WCH's CH341SER set installs only from its INF, with PnPUtil, as CP210x does."""
 
     def setUp(self):
         super().setUp()
         self.package = self.root / "installers/CH34x"
-        (self.package / "DRVSETUP64").mkdir(parents=True)
-        for name in ("CH341SER.INF", "CH341SER.CAT", "CH341SER.sys", "CH341S64.sys", "SETUP.EXE"):
+        self.package.mkdir(parents=True)
+        for name in ("CH341SER.INF", "CH341SER.CAT", "CH341SER.sys", "CH341S64.sys"):
             (self.package / name).touch()
         self.run = Mock()
         self.ready = Mock(side_effect=[False, True])
-        self.windows = Mock(return_value=True)
         self.scope = bootstrap_functions(
-            {"ensure_ch34x", "_install_ch34x_inf", "_ch34x_package_available", "_ch34x_installer"}, {
+            {"ensure_ch34x", "_install_ch34x_inf", "_ch34x_package_available"}, {
                 "Path": Path, "os": os, "sys": SimpleNamespace(platform="win32"),
                 "subprocess": SimpleNamespace(run=self.run, CREATE_NO_WINDOW=0x08000000, PIPE=subprocess.PIPE,
                                               STDOUT=subprocess.STDOUT, DEVNULL=subprocess.DEVNULL,
                                               SubprocessError=subprocess.SubprocessError),
                 "_CH34X_PACKAGE_FILES": ("CH341SER.INF", "CH341SER.CAT", "CH341SER.sys", "CH341S64.sys"),
-                "_ch34x_package": lambda: self.package, "_find_installer_dir": lambda _name: self.package,
-                "_is_valid_exe": lambda path: path.is_file(), "check_ch34x_driver": lambda: self.ready(),
+                "_ch34x_package": lambda: self.package, "check_ch34x_driver": lambda: self.ready(),
                 "section": Mock(), "warn": Mock(), "ok": Mock(), "status": Mock(),
-                "_installer_diagnostics": Mock(), "_gui": None,
+                "_installer_diagnostics": Mock(),
             })
 
     def ensure(self, *codes, local=None):
         self.run.side_effect = [SimpleNamespace(returncode=code, stdout="fixture output") for code in codes]
         copy = (lambda source: local / source.name) if local else (lambda source: source)
-        with patch.object(components, "run_ch34x_installer", self.windows), \
-                patch.object(components, "local_driver_source", side_effect=copy) as source:
+        with patch.object(components, "local_driver_source", side_effect=copy) as source:
             result = self.scope["ensure_ch34x"]()
         self.source = source
         return result
 
-    def test_complete_set_installs_from_its_inf_without_a_window(self):
+    def test_the_set_installs_from_its_inf_with_a_local_temp(self):
         self.assertTrue(self.ensure(0))
         command = self.run.call_args.args[0]
         self.assertEqual(Path(command[0]).name, "pnputil.exe")
         self.assertEqual(command[1:], ["/add-driver", str(self.package / "CH341SER.INF"), "/install"])
-        self.windows.assert_not_called()
+        self.assertIn("TEMP", self.run.call_args.kwargs["env"])
 
     def test_a_network_share_installs_from_a_local_copy_of_the_whole_set(self):
         local = self.root / "local"
         self.assertTrue(self.ensure(3010, local=local))
-        self.assertEqual(self.source.call_args.args[0], self.package, "SETUP.EXE needs its INF and drivers beside it")
+        self.assertEqual(self.source.call_args.args[0], self.package, "The INF needs its catalog and drivers beside it")
         self.assertEqual(self.run.call_args.args[0][2], str(local / "CH34x/CH341SER.INF"))
         self.assertIn("Restart Windows", self.scope["status"].call_args.args[0])
 
-    def test_refused_inf_opens_wchs_setup_window_from_the_same_copy(self):
+    def test_a_refused_inf_fails_without_opening_any_window(self):
         self.ready.side_effect = [False, False]
-        local = self.root / "local"
-        self.assertTrue(self.ensure(1, local=local))
-        self.assertEqual(self.windows.call_args.args[0], local / "CH34x/SETUP.EXE")
+        self.assertFalse(self.ensure(1307))
+        self.run.assert_called_once()
+        self.assertIn("exit 1307", self.scope["warn"].call_args.args[0])
 
-    def test_setup_exe_is_the_window_and_the_old_installer_still_works(self):
-        self.assertEqual(self.scope["_ch34x_installer"](), self.package / "SETUP.EXE")
-        (self.package / "SETUP.EXE").unlink()
-        self.assertIsNone(self.scope["_ch34x_installer"]())
-        (self.package / "CH341SER.exe").touch()
-        self.assertEqual(self.scope["_ch34x_installer"](), self.package / "CH341SER.exe")
-
-    def test_a_lone_installer_still_waits_for_its_window(self):
-        for name in ("CH341SER.INF", "CH341SER.CAT"):
-            (self.package / name).unlink()
+    def test_an_incomplete_set_is_reported_and_not_run(self):
+        (self.package / "CH341SER.CAT").unlink()
         self.ready.side_effect = [False]
-        self.assertTrue(self.ensure())
+        self.assertFalse(self.ensure())
         self.run.assert_not_called()
-        self.assertEqual(self.windows.call_args.args[0], self.package / "SETUP.EXE")
+        self.assertIn("incomplete", self.scope["warn"].call_args.args[0])
+
+    def test_no_vendor_setup_window_remains(self):
+        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
+        for gone in ("run_ch34x_installer", "_ch34x_installer(", "SETUP.EXE", "WCH window", "WCH driver window"):
+            self.assertNotIn(gone, source)
+        self.assertFalse(hasattr(components, "run_ch34x_installer"))
 
     def test_the_bundled_set_is_complete_and_keeps_its_signed_bytes(self):
         bundled = ROOT / "installers/CH34x"
         self.assertTrue(self.scope["_ch34x_package_available"](bundled))
-        self.assertTrue((bundled / "SETUP.EXE").is_file())
+        self.assertFalse((bundled / "SETUP.EXE").exists(), "WCH's setup window is not bundled")
+        self.assertFalse((bundled / "DRVSETUP64").exists())
         inf = (bundled / "CH341SER.INF").read_bytes()
         self.assertIn(b"\r\n", inf, "The catalog signs the INF with its Windows line endings")
         self.assertNotIn(b"\n", inf.replace(b"\r\n", b""))

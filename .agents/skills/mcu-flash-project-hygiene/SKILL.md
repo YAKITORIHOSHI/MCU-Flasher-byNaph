@@ -19,9 +19,9 @@ by `main/core/ota_network.py` over mDNS on every OS.
 Windows permission prompts are remembered per component and installer bytes
 (`PromptLedger`, per user). Component archives are checked against their publisher's
 checksum, unpacked inside their own staging folder and replaced file by file.
-The interactive WCH installer and the bundled CP210x INF have separate
-permission records. Check Windows' published packages to decide driver
-readiness. Keep the WCH window and its children in one owned job, and finish
+The bundled CH34x and CP210x INF packages have separate permission records.
+Both install with PnPUtil, with no vendor window, and with TEMP on a local
+disk. Check Windows' published packages to decide driver readiness, and finish
 the CP210x parameter import only after staging succeeds.
 
 Windows Bootstrap uses a verified portable virtualenv and its pip seed for the

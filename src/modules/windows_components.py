@@ -200,42 +200,6 @@ def serial_driver_staged(*inf_names: str) -> bool:
     return False
 
 
-def _close_installer_windows(job) -> None:
-    """Ask visible windows of this installer and its owned children to close."""
-    ctypes, wintypes, kernel = job.ctypes, job.wintypes, job.kernel
-    user = ctypes.WinDLL("user32")
-    window_callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    user.EnumWindows.argtypes = (window_callback, wintypes.LPARAM)
-    user.IsWindowVisible.argtypes = (wintypes.HWND,)
-    user.IsWindowEnabled.argtypes = (wintypes.HWND,)
-    user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
-    user.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    kernel.OpenProcess.restype = wintypes.HANDLE
-    kernel.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
-
-    @window_callback
-    def visit(window, _reserved):
-        if not user.IsWindowVisible(window) or not user.IsWindowEnabled(window):
-            return True
-        pid = wintypes.DWORD()
-        if not user.GetWindowThreadProcessId(window, ctypes.byref(pid)):
-            return True
-        process = kernel.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if process:
-            try:
-                owned = wintypes.BOOL()
-                if kernel.IsProcessInJob(process, job.handle, ctypes.byref(owned)) and owned.value:
-                    current = wintypes.DWORD()
-                    if user.GetWindowThreadProcessId(window, ctypes.byref(current)) and current.value == pid.value:
-                        user.PostMessageW(window, 0x0010, 0, 0)  # WM_CLOSE
-            finally:
-                kernel.CloseHandle(process)
-        return True
-
-    user.EnumWindows(visit, 0)
-
-
 def on_network_share(path) -> bool:
     """True for a \\\\server\\share path or a drive letter mapped to one."""
     value = os.fspath(path)
@@ -252,65 +216,54 @@ def on_network_share(path) -> bool:
         return False
 
 
-def local_driver_source(source: Path, *, temp_root: Path | None = None, remote=None) -> Path:
-    """A local copy of a bundled driver installer or package when the app runs from a network share.
+def local_temp_root(*, remote=None) -> Path:
+    """A temp folder on a local disk.
 
-    Windows stages a driver into its driver store only from a local folder: the WCH
-    installer started from \\\\server\\share stops at "Driver Pre-install failure!"."""
+    Bootstrap points TEMP at the app's own .tmp folder, which is on the share when
+    the app runs from one. Windows' driver store makes its working folder in TEMP
+    and cannot make it there: setupapi.dev.log shows error 0x51B, which PnPUtil
+    reports as error 1307 and WCH's installer as "Driver Pre-install failure!"."""
+    remote = remote or on_network_share
+    candidates = [os.environ.get(name) for name in ("TEMP", "TMP")]
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    candidates.append(str(Path(local_app_data) / "Temp") if local_app_data else "")
+    candidates.append(str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Temp"))
+    for candidate in filter(None, candidates):
+        if remote(candidate):
+            continue
+        try:
+            Path(candidate).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            continue
+        return Path(candidate)
+    return Path(tempfile.gettempdir())
+
+
+def driver_setup_environment(environment=None, *, remote=None) -> dict:
+    """The environment for PnPUtil and reg.exe, with TEMP and TMP on a local disk."""
+    result = dict(os.environ if environment is None else environment)
+    local = str(local_temp_root(remote=remote))
+    result["TEMP"] = result["TMP"] = local
+    return result
+
+
+def local_driver_source(source: Path, *, temp_root: Path | None = None, remote=None) -> Path:
+    """A local copy of a bundled driver package when the app runs from a network share.
+
+    Windows stages a driver into its driver store only from a local folder."""
     source = Path(source)
     if not (remote or on_network_share)(source):
         return source
-    target_root = Path(temp_root or tempfile.gettempdir()) / "MCU-Flasher" / "drivers"
+    target_root = Path(temp_root or local_temp_root(remote=remote)) / "MCU-Flasher" / "drivers"
     target = target_root / source.name
     target_root.mkdir(parents=True, exist_ok=True)
+    # Plain byte copies: the local folder's own permissions, nothing from the share.
     if source.is_dir():
         shutil.rmtree(target, ignore_errors=True)
-        shutil.copytree(source, target)
+        shutil.copytree(source, target, copy_function=shutil.copyfile)
     else:
-        shutil.copy2(source, target)
+        shutil.copyfile(source, target)
     return target
-
-
-def run_ch34x_installer(installer: Path, driver_ready, *, timeout: float = 600) -> bool:
-    """Run the WCH window from the elevated setup worker and wait for Windows to publish the driver."""
-    from src.modules.windows_tool_session import spawn_windows_job
-
-    startup = subprocess.STARTUPINFO()
-    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup.wShowWindow = 1  # SW_SHOWNORMAL
-    process, job = spawn_windows_job(
-        [str(installer)], cwd=installer.parent, startupinfo=startup,
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    deadline = time.monotonic() + timeout
-    try:
-        while job.active_count():
-            if driver_ready():
-                # WCH can stay open on its result dialog. Give it a chance to exit normally.
-                close_deadline = time.monotonic() + 3
-                while job.active_count() and time.monotonic() < close_deadline:
-                    _close_installer_windows(job)
-                    time.sleep(0.5)
-                break
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Timed out waiting for Windows to publish the CH34x driver.")
-            time.sleep(1)
-    finally:
-        try:
-            if job.active_count():
-                job.stop()
-            process.wait(timeout=2)
-        finally:
-            job.close()
-
-    # Windows may publish a driver just after the vendor process exits.
-    settle_deadline = min(deadline, time.monotonic() + 3)
-    while not driver_ready():
-        if time.monotonic() >= settle_deadline:
-            return False
-        time.sleep(0.5)
-    return True
 
 
 def _fetch_text(url: str, *, limit: int = 4 * 1024 * 1024) -> str:

@@ -103,8 +103,7 @@ uses the same build tools, boards and libraries. To open and use it, see the
 - MCU Flasher's first-launch setup (Bootstrap), which Lite runs automatically
   the first time it is opened. On Windows, the shared release ZIP supplies
   the CP210x and CH34x USB drivers and the WebView2 installer. Setup installs
-  CH34x from WCH's bundled driver set and opens the WCH installer only if
-  Windows refuses it. It installs CP210x from the bundled INF package.
+  CH34x and CP210x from their bundled INF packages, with no installer window.
 - Rust only to rebuild the executables, not to use them.
 
 ## Known limitations

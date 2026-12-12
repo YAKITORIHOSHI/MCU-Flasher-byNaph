@@ -212,9 +212,11 @@ them, see the [README](README.md).
   Uno, NodeMCU and ESP32 Dev Module), plus the CP210x and CH34x USB drivers on
   Windows, in its own setup window, and adds MCU Flasher and MCU Lite to
   the Windows Start menu so Windows Search finds them. Bootstrap stages the
-  CH34x driver from WCH's complete bundled driver set, with no window to click. If
-  Windows refuses it, the WCH window opens and Bootstrap closes it once Windows
-  verifies the driver, which Windows 11 reports by the driver package's short name. CP210x setup stages Silicon Labs' universal INF and applies its
+  CH34x driver from WCH's bundled INF with PnPUtil, with no window to click, and
+  waits until Windows verifies the driver, which Windows 11 reports by the
+  driver package's short name. WCH's own setup window is no longer used. Driver
+  setup keeps its files and Windows' working folder on the local disk, so it
+  also works when the app runs from a network drive. CP210x setup stages Silicon Labs' universal INF and applies its
   parameters. The **Activity summary** shows the current Node.js and OpenCode
   stage. **Technical details** shows WinGet output.
   Windows Bootstrap installs WebView2 when it is missing and verifies its

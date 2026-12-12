@@ -87,12 +87,12 @@ latest version.
    NodeMCU, ESP32 Dev Module), plus the CP210x and CH34x USB drivers on Windows, in its own setup
    window. Linux may ask for your password to install system packages. Windows
    asks once for Administrator permission when it needs to install the bundled
-   USB drivers. It stages CH34x from WCH's complete bundled driver set, with no
-   window to click, and CP210x from the bundled Silicon Labs INF with its
-   parameters. If Windows refuses the CH34x INF, the WCH driver window opens:
-   click **Install**, and Bootstrap closes it once Windows confirms the driver
-   (also when Windows 11 names the installed driver package only by its short
-   name) and then continues.
+   USB drivers. It installs CH34x from WCH's bundled INF and CP210x from the
+   bundled Silicon Labs INF with its parameters, both with PnPUtil and no window
+   to click, and continues once Windows confirms each driver (also when
+   Windows 11 names the installed driver package only by its short name). This
+   also works when the app runs from a network drive: the drivers and Windows'
+   working folder stay on the local disk.
    Windows seeds pip when it creates the private Python environment.
    **Technical details** shows installer output. **Activity summary**
    shows the current setup phase and live PlatformIO package progress.
