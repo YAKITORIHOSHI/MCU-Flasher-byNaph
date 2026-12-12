@@ -343,9 +343,9 @@ qualification remain pending. See [VERIFICATION.md](VERIFICATION.md).
 
 Lite is included in the public ZIP and Ubuntu per-user Bootstrap installation.
 The shared ZIP supplies the Windows CP210x and CH34x USB drivers and the
-WebView2 installer used by Bootstrap. If the WCH driver window opens, click
-**Install**. Setup closes the installer and continues when Windows confirms
-the driver.
+WebView2 installer used by Bootstrap. Both USB drivers install from their INF
+files with no window to click, and setup continues when Windows confirms each
+driver.
 Git checkouts copy tracked application files; public ZIPs carry a generated
 `.mcu-flasher-sources.json`. New committed application folders/files enter both
 without another folder-list edit. Private state, runtimes, caches and development

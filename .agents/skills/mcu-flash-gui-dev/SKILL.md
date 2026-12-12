@@ -172,11 +172,9 @@ user from checked archives, so neither asks for permission. `PromptLedger` asks 
 per component and installer; setup or repair asks again on purpose. Every start
 runs the full checks, and a normal one repeats no settled question.
 Install CH34x from WCH's complete driver set in `installers/CH34x/` with
-`pnputil /add-driver CH341SER.INF /install`, as CP210x is. Only when Windows
-refuses it, keep WCH's `SETUP.EXE` window interactive in the elevated
-helper's owned job. Pause Bootstrap until Windows publishes the driver, then
-close only windows belonging to that job. An installer exit without publication
-leaves setup incomplete. If CP210x is missing, use the universal `silabser.inf`
+`pnputil /add-driver CH341SER.INF /install`, as CP210x is. There is no vendor
+setup window: a refused INF leaves setup incomplete and the log shows PnPUtil's
+output. If CP210x is missing, use the universal `silabser.inf`
 with `pnputil /add-driver … /install` and import `UpdateParameters.reg` once
 Windows confirms staging. Check the exact published packages through SetupAPI.
 Node.js uses the WinGet source explicitly and falls back to the verified
@@ -2813,6 +2811,8 @@ status line only; `set_progress_shown(False)` hides the bar for it (`progress_sh
 interpreter in its plain UNC spelling: Windows cannot load Shiboken's DLL through `\\?\UNC`,
 so PySide6 never verified when the app ran from a mapped drive. Local paths still use the
 8.3 or `\\?\` spelling. Verify `verify_bootstrap_pip_paths.py`. USB drivers install from a
-local copy (`windows_components.local_driver_source`): from a share PnPUtil cannot stage a
-driver and WCH's installer stops at "Driver Pre-install failure!". Verify
+local copy (`windows_components.local_driver_source`), and PnPUtil and reg.exe run with
+`driver_setup_environment()`: Bootstrap's TEMP is the app's `.tmp`, on the share when the app
+runs from one, and the driver store cannot make its working folder there (setupapi error
+0x51B, PnPUtil exit 1307, WCH's "Driver Pre-install failure!"). Verify
 `verify_windows_components.py`.
