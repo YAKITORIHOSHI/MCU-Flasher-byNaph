@@ -70,7 +70,11 @@ class ConsoleBootstrapView:
         status = concise_status(text)
         if status != self._status:
             self._status = status
-            self._write(f"[{self._progress:3d}%] {status}")
+            shown = getattr(self, "_percent_shown", True)
+            self._write(f"[{self._progress:3d}%] {status}" if shown else f"  {status}")
+
+    def _on_progress_shown(self, shown):
+        self._percent_shown = bool(shown)
 
     def _on_progress(self, value):
         if value >= 0:  # A negative value means running with an unknown total: keep the last one.

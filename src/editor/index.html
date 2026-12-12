@@ -2864,6 +2864,9 @@
       let aiBannerHidden = false;
       let reviewAutoMode = null;
       let reviewModeGeneration = 0;
+      // Auto Mode keeps the bar closed: no review bar and no edit colors. The toggle beside
+      // + opens it on request (for AI History's Undo), or a decision that waits for the user.
+      let autoBannerOpen = false;
       try { aiBannerHidden = sessionStorage.getItem('mcu_ai_banner_hidden') === '1'; } catch (error) {}
 
       function hasAiBannerContent() {
@@ -2873,16 +2876,20 @@
       function updateAiBannerVisibility() {
         const banner = document.getElementById('ai-diff-banner');
         const toggle = document.getElementById('ai-banner-toggle');
-        const available = reviewAutoMode === false && hasAiBannerContent();
-        const visible = available && !aiBannerHidden;
+        const automatic = reviewAutoMode === true;
+        const available = reviewAutoMode !== null && hasAiBannerContent();
+        const visible = available && (automatic ? autoBannerOpen : !aiBannerHidden);
         if (toggle) {
           toggle.style.display = available ? 'inline-flex' : 'none';
           toggle.setAttribute('aria-expanded', String(visible));
-          toggle.classList.toggle('pending', !!currentReview);
-          const entry = currentReview || lastAiHistoryState?.undo || lastAiHistoryState?.redo;
+          // Auto Mode decides each edit at once: no pending ring that would come and go.
+          toggle.classList.toggle('pending', !!currentReview && !automatic);
+          const reviewing = !!currentReview && !automatic;
+          const entry = (reviewing && currentReview) || lastAiHistoryState?.undo || lastAiHistoryState?.redo
+            || currentReview;
           const source = aiEditProvenance(entry);
-          const title = `${source.label} ${currentReview ? 'Review' : 'History'}`;
-          const count = currentReview ? Number(currentReview.pendingCount) || 1 : 0;
+          const title = `${source.label} ${reviewing ? 'Review' : 'History'}`;
+          const count = reviewing ? Number(currentReview.pendingCount) || 1 : 0;
           toggle.textContent = visible ? 'Hide AI bar' : title + (count ? ` (${count})` : '');
           toggle.title = visible ? `Hide ${title}` : `Show ${title}${count ? ` — ${count} pending` : ''}`;
           toggle.setAttribute('aria-label', toggle.title);
@@ -2916,12 +2923,18 @@
         updateAiBannerVisibility();
       };
       window.toggleAiBanner = function () {
-        if (reviewAutoMode === false) window.setAiBannerHidden(!aiBannerHidden);
+        if (reviewAutoMode === false) {
+          window.setAiBannerHidden(!aiBannerHidden);
+        } else if (reviewAutoMode === true) {
+          autoBannerOpen = !autoBannerOpen;
+          updateAiBannerVisibility();
+        }
       };
 
       function setReviewAutoMode(enabled) {
         const previous = reviewAutoMode;
         reviewAutoMode = enabled;
+        if (enabled === true && previous !== true) autoBannerOpen = false;
         if (previous !== false && enabled === false && currentReview) {
           window.setAiBannerHidden(false);
         } else {
@@ -3695,7 +3708,9 @@
             const modelContent = model.getValue();
             window.lastKnownFileContents = window.lastKnownFileContents || {};
             window.lastKnownFileContents[normalizePath(snapshot.path)] = modelContent;
-            if (snapshot.diff) {
+            if (reviewAutoMode === true) {
+              clearDecorations(model);
+            } else if (snapshot.diff) {
               window.applyStructuredAiDiff(snapshot.diff, model, snapshot);
             } else {
               window.applyAiDiffHighlights(

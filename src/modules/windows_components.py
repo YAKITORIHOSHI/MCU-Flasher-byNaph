@@ -236,6 +236,41 @@ def _close_installer_windows(job) -> None:
     user.EnumWindows(visit, 0)
 
 
+def on_network_share(path) -> bool:
+    """True for a \\\\server\\share path or a drive letter mapped to one."""
+    value = os.fspath(path)
+    if value.startswith("\\\\?\\UNC\\") or (value.startswith("\\\\") and not value.startswith(("\\\\?\\", "\\\\.\\"))):
+        return True
+    if value.startswith("\\\\?\\"):
+        value = value[4:]
+    if sys.platform != "win32" or len(value) < 2 or value[1] != ":":
+        return False
+    try:
+        import ctypes
+        return ctypes.windll.kernel32.GetDriveTypeW(value[:2] + "\\") == 4  # DRIVE_REMOTE
+    except (AttributeError, OSError):
+        return False
+
+
+def local_driver_source(source: Path, *, temp_root: Path | None = None, remote=None) -> Path:
+    """A local copy of a bundled driver installer or package when the app runs from a network share.
+
+    Windows stages a driver into its driver store only from a local folder: the WCH
+    installer started from \\\\server\\share stops at "Driver Pre-install failure!"."""
+    source = Path(source)
+    if not (remote or on_network_share)(source):
+        return source
+    target_root = Path(temp_root or tempfile.gettempdir()) / "MCU-Flasher" / "drivers"
+    target = target_root / source.name
+    target_root.mkdir(parents=True, exist_ok=True)
+    if source.is_dir():
+        shutil.rmtree(target, ignore_errors=True)
+        shutil.copytree(source, target)
+    else:
+        shutil.copy2(source, target)
+    return target
+
+
 def run_ch34x_installer(installer: Path, driver_ready, *, timeout: float = 600) -> bool:
     """Run the WCH window from the elevated setup worker and wait for Windows to publish the driver."""
     from src.modules.windows_tool_session import spawn_windows_job

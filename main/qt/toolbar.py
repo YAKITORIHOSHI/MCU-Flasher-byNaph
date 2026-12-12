@@ -2384,6 +2384,10 @@ class ControlsBar(QWidget):
                 restart = getattr(self.window(), "restart_for_esp_idf", None)
                 if callable(restart):
                     QTimer.singleShot(0, self, restart)
+            elif result == dlg.DialogCode.Accepted and getattr(dlg, "arduino_install_requested", False) is True:
+                restart = getattr(self.window(), "restart_for_arduino", None)
+                if callable(restart):
+                    QTimer.singleShot(0, self, restart)
             elif result == dlg.DialogCode.Accepted and dlg.offline_mode_restart_requested:
                 window = self.window()
                 if hasattr(window, "restart_for_offline_mode"):

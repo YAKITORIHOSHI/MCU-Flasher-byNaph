@@ -2,8 +2,8 @@
 
 Use OS release data only. There is deliberately no environment override for
 production admission; verifiers patch the reader or use isolated launch copies.
-Each admitted Linux distribution is its own reviewed policy: ``ID_LIKE`` never
-admits a host, and unknown, missing or malformed release data always stops here.
+Each admitted Linux distribution (Ubuntu, Pop!_OS, Linux Mint, Fedora) is its own
+reviewed policy: ``ID_LIKE`` never admits a host, and unknown, missing or malformed release data always stops here.
 """
 from __future__ import annotations
 
@@ -20,8 +20,11 @@ MINT_UBUNTU_BASES = {22: ("noble", (24, 4)), 23: ("resolute", (26, 4))}
 REQUIREMENT = "MCU Flasher requires Ubuntu 24.04 or newer."
 MINT_REQUIREMENT = "MCU Flasher requires Linux Mint 22.x or 23.x, based on Ubuntu 24.04 or 26.04."
 FEDORA_REQUIREMENT = "MCU Flasher requires Fedora 44 or newer."
+# Pop!_OS keeps Ubuntu's version numbers and packages; its os-release names the Ubuntu base.
+POP_REQUIREMENT = "MCU Flasher requires Pop!_OS 24.04 or newer."
 UNSUPPORTED_HOST = "MCU Flasher runs on Windows and Linux; macOS is not supported."
-ANY_LINUX_REQUIREMENT = "MCU Flasher requires Ubuntu 24.04 or newer, Linux Mint 22.x/23.x or Fedora 44 or newer."
+ANY_LINUX_REQUIREMENT = ("MCU Flasher requires Ubuntu 24.04 or newer, Pop!_OS 24.04 or newer, "
+                         "Linux Mint 22.x/23.x or Fedora 44 or newer.")
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,14 @@ def linux_distribution() -> LinuxDistribution:
         if base is None or release.get("UBUNTU_CODENAME") != codename:
             raise RuntimeError(MINT_REQUIREMENT)
         return LinuxDistribution("linuxmint", "Linux Mint", version, "apt", base)
+    if identity == "pop":
+        version = _numeric_version(release.get("VERSION_ID", ""), r"[0-9]{1,4}\.[0-9]{1,4}")
+        if version is None:
+            raise RuntimeError("The installed Pop!_OS VERSION_ID is missing or malformed. " + POP_REQUIREMENT)
+        # Only an Ubuntu-based Pop!_OS release names its Ubuntu base.
+        if version < MINIMUM_UBUNTU or not re.fullmatch(r"[a-z]{2,32}", str(release.get("UBUNTU_CODENAME", ""))):
+            raise RuntimeError(POP_REQUIREMENT)
+        return LinuxDistribution("pop", "Pop!_OS", version, "apt", version)
     if identity == "fedora":
         version = _numeric_version(release.get("VERSION_ID", ""), r"[0-9]{1,4}")
         if version is None:

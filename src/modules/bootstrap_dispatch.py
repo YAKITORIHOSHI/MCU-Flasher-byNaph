@@ -14,7 +14,7 @@ class _Signal:
 
 
 class BootstrapDispatcher:
-    NAMES = ("log", "status", "progress", "stop_spinner", "update_block",
+    NAMES = ("log", "status", "progress", "progress_shown", "stop_spinner", "update_block",
              "commit_block", "clear_block", "firmware", "close", "hide", "call")
     MAX_EVENTS = 512
     MAX_CHARS = 256000
@@ -50,7 +50,7 @@ class BootstrapDispatcher:
             return
         cost = self._cost(args)
         with self._condition:
-            if name in ("progress", "status", "update_block") and self._events:
+            if name in ("progress", "progress_shown", "status", "update_block") and self._events:
                 old_name, old_args, old_cost = self._events[-1]
                 if old_name == name and (name != "update_block" or old_args[0] == args[0]):
                     self._events.pop()

@@ -11,7 +11,8 @@ require_supported_ubuntu() {
     local requirement='MCU Flasher requires Ubuntu 24.04 or newer.'
     local mint_requirement='MCU Flasher requires Linux Mint 22.x, based on Ubuntu 24.04.'
     local fedora_requirement='MCU Flasher requires Fedora 44 or newer.'
-    local any_requirement='MCU Flasher requires Ubuntu 24.04 or newer, Linux Mint 22.x or Fedora 44 or newer.'
+    local pop_requirement='MCU Flasher requires Pop!_OS 24.04 or newer.'
+    local any_requirement='MCU Flasher requires Ubuntu 24.04 or newer, Pop!_OS 24.04 or newer, Linux Mint 22.x or Fedora 44 or newer.'
     if [[ ! -r "$release_file" ]]; then
         printf '%s\n' "Cannot read the installed Linux release. $any_requirement" >&2
         return 1
@@ -60,6 +61,19 @@ require_supported_ubuntu() {
                 return 1
             fi
             major=24; minor=4
+            ;;
+        pop)
+            # Pop!_OS keeps Ubuntu's version numbers; only an Ubuntu-based release names its base.
+            label='Pop!_OS'
+            if [[ ! "$version" =~ ^([0-9]{1,4})\.([0-9]{1,4})$ ]]; then
+                printf '%s\n' "The installed Pop!_OS VERSION_ID is missing or malformed. $pop_requirement" >&2
+                return 1
+            fi
+            major=$((10#${BASH_REMATCH[1]})); minor=$((10#${BASH_REMATCH[2]}))
+            if (( major < 24 || (major == 24 && minor < 4) )) || [[ ! "$codename" =~ ^[a-z]{2,32}$ ]]; then
+                printf '%s\n' "$pop_requirement" >&2
+                return 1
+            fi
             ;;
         fedora)
             label='Fedora'

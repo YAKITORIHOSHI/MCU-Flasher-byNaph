@@ -397,6 +397,9 @@ class BootstrapDialog(GlassDialog):
         card_type, chip_type, row_type, button_type = (
             (paper.PaperCard, paper.PaperChip, paper.PaperProgressRow, partial(paper.PaperButton, shadow=pal["T_SHADOW"]))
             if self._lite else (GlassCard, StatusChip, SetupProgressRow, QPushButton))
+        self._button_type = button_type
+        self._purpose_panel = None
+        self._purpose_reply = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 10)
         layout.setSpacing(10)
@@ -615,6 +618,7 @@ class BootstrapDialog(GlassDialog):
             self._render_packages()
         if hasattr(self, "_micropython_description"):
             self._fit_micropython_description()
+        self._place_purpose_panel()
 
     def _fit_density(self):
         # Qt already uses logical pixels. Spend less height on card chrome on
@@ -1051,11 +1055,105 @@ class BootstrapDialog(GlassDialog):
         self._micropython_previous_progress = None
         self.overall_row.set_progress(v)
 
+    def _on_progress_shown(self, shown: bool):
+        self.overall_row.set_bar_shown(shown)
+
     @Slot(str, bool)
     def _on_stop_spinner(self, done_text: str, ok: bool):
         self._spinner_timer.stop()
         self.overall_row.set_status(concise_status(done_text), "ok" if ok else "fail")
         self.status_lbl.setToolTip(done_text)
+
+    def show_purpose_offer(self, reply):
+        """A floating panel, shown before anything downloads: Arduino C++, MicroPython or both.
+
+        ``reply`` receives "arduino", "micropython" or "both"; closing the window answers nothing.
+        """
+        from src.modules import setup_purpose
+        self.end_purpose_offer()
+        self._purpose_reply = reply
+        pal = self._theme_pal
+        scrim = QFrame(self)
+        scrim.setObjectName("purposeScrim")
+        scrim.setStyleSheet("QFrame#purposeScrim { background: rgba(0, 0, 0, 110); border: none; }")
+        panel = QFrame(scrim)
+        panel.setObjectName("purposePanel")
+        radius = 0 if self._lite else 12
+        border = 2 if self._lite else 1
+        # Opaque, so the setup log under it never shows through the question.
+        surface = QColor(pal["T_BG_MID"] if self._lite else pal["T_BG_DARK"])
+        surface.setAlpha(255)
+        panel.setStyleSheet(
+            f"QFrame#purposePanel {{ background: {surface.name()}; border: {border}px solid "
+            f"{pal.get('T_BORDER_LIT', pal['T_BORDER'])}; border-radius: {radius}px; }}"
+            "QFrame#purposePanel QLabel { background: transparent; border: none; }")
+        column = QVBoxLayout(panel)
+        column.setContentsMargins(22, 20, 22, 20)
+        column.setSpacing(10)
+        title = QLabel(setup_purpose.QUESTION, panel)
+        title.setObjectName("purposeTitle")
+        title.setWordWrap(True)
+        title.setStyleSheet(f"color: {pal['T_TEXT_BRIGHT']}; font-size: 16px; font-weight: 700;")
+        note = QLabel(setup_purpose.EXPLANATION, panel)
+        note.setObjectName("purposeNote")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color: {pal['T_TEXT_DIM']}; font-size: 12px;")
+        column.addWidget(title)
+        column.addWidget(note)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(10)
+        self._purpose_buttons = {}
+        for purpose, text in ((setup_purpose.ARDUINO, "Arduino C++"),
+                              (setup_purpose.MICROPYTHON, "MicroPython"),
+                              (setup_purpose.BOTH, "Both")):
+            button = self._button_type(text, panel)
+            button.setObjectName(f"purpose_{purpose}")
+            button.setAutoDefault(False)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setMinimumHeight(max(34, button.sizeHint().height()))
+            button.setAccessibleName(setup_purpose.LABELS[purpose])
+            button.clicked.connect(lambda _checked=False, purpose=purpose: self._choose_purpose(purpose))
+            buttons.addWidget(button, 1)
+            self._purpose_buttons[purpose] = button
+        column.addLayout(buttons)
+        self._purpose_panel = scrim
+        self._on_status("Choose what to prepare")
+        self._place_purpose_panel()
+        scrim.show()
+        scrim.raise_()
+        self._purpose_buttons[setup_purpose.ARDUINO].setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _place_purpose_panel(self):
+        scrim = getattr(self, "_purpose_panel", None)
+        if scrim is None:
+            return
+        scrim.setGeometry(self.rect())
+        panel = scrim.findChild(QFrame, "purposePanel")
+        if panel is None:
+            return
+        width = max(260, min(520, self.width() - 32))
+        panel.setFixedWidth(width)
+        height = panel.layout().heightForWidth(width) if panel.layout().hasHeightForWidth() else -1
+        height = max(height, panel.sizeHint().height(), panel.minimumSizeHint().height())
+        panel.setFixedHeight(min(height, max(120, self.height() - 24)))
+        panel.move(max(0, (self.width() - width) // 2), max(0, (self.height() - panel.height()) // 2))
+
+    def _choose_purpose(self, purpose):
+        reply = self._purpose_reply
+        self.end_purpose_offer()
+        if reply is not None:
+            reply(purpose)
+
+    def end_purpose_offer(self):
+        scrim = getattr(self, "_purpose_panel", None)
+        self._purpose_panel = None
+        self._purpose_reply = None
+        if scrim is not None:
+            scrim.hide()
+            scrim.deleteLater()
+
+    def purpose_offer_open(self) -> bool:
+        return getattr(self, "_purpose_panel", None) is not None
 
     def show_micropython_offer(self, description, reply, firmware=False):
         self._micropython_reply = reply

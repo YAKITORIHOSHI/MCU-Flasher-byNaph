@@ -610,16 +610,43 @@ class EditorReviewChecks(unittest.TestCase):
             self.js("window.__reviewFixture.autoMode = false; true")
 
     def test_auto_mode_keeps_both_review_and_history_bar_hidden(self):
+        """Auto Mode shows no review bar and paints no edit colors: they would flash on every
+        edit. The bar's toggle stays beside + and opens AI History on request."""
         self.js("window.__reviewFixture.autoMode = true; true")
+        self.js(r"""(() => {
+          window.__aiPaints = 0;
+          for (const name of ['applyStructuredAiDiff', 'applyAiDiffHighlights']) {
+            const original = window[name];
+            window['__original_' + name] = original;
+            window[name] = (...args) => { window.__aiPaints += 1; return original(...args); };
+          }
+          return true;
+        })()""")
+        self.addCleanup(self.js, r"""(() => {
+          for (const name of ['applyStructuredAiDiff', 'applyAiDiffHighlights']) {
+            if (window['__original_' + name]) window[name] = window['__original_' + name];
+          }
+          return true;
+        })()""")
         self.review("quiet-auto")
         self.assertEqual(self.snapshot()["banner"], "none")
+        self.assertEqual(self.snapshot()["decorations"], [])
         until(lambda: "History" in self.snapshot()["title"] and not self.snapshot()["pending"])
         snap = self.snapshot()
         self.assertEqual(snap["banner"], "none")
+        self.assertEqual(snap["decorations"], [])
+        self.assertEqual(self.js("window.__aiPaints"), 0)
         self.assertEqual(snap["calls"][-1]["args"][1:], ["quiet-auto", True])
-        self.assertEqual(snap["toggle"]["display"], "none")
+        self.assertNotEqual(snap["toggle"]["display"], "none")
         self.assertEqual(snap["toggle"]["expanded"], "false")
-        self.js("window.setAiBannerHidden(false); window.toggleAiBanner(); true")
+        self.assertEqual(self.js(
+            "document.getElementById('ai-banner-toggle').previousElementSibling.id"), "tab-add")
+        self.js("window.setAiBannerHidden(false); true")
+        self.assertEqual(self.snapshot()["banner"], "none", "Manual mode's setting does not open it")
+        self.js("window.toggleAiBanner(); true")
+        self.assertEqual(self.snapshot()["banner"], "flex")
+        self.assertEqual(self.snapshot()["toggle"]["expanded"], "true")
+        self.js("window.toggleAiBanner(); true")
         self.assertEqual(self.snapshot()["banner"], "none")
         self.js("window.__reviewFixture.autoMode = false; window.applyAiAutoMode(false); true")
         self.review("manual-after-auto")
@@ -642,7 +669,8 @@ class EditorReviewChecks(unittest.TestCase):
         """)
         snap = self.snapshot()
         self.assertEqual(snap['banner'], 'none')
-        self.assertEqual(snap['toggle']['display'], 'none')
+        self.assertNotEqual(snap['toggle']['display'], 'none')
+        self.assertEqual(snap['decorations'], [])
         self.assertEqual(snap['pending'], ['conflict'])
         self.assertFalse([call for call in snap['calls'] if call['method'] == 'accept_ai_edit'])
         self.assertEqual(self.js('window.editorInstance.getModel().getValue()'), '// keep this unsaved text')
@@ -695,7 +723,8 @@ class EditorReviewChecks(unittest.TestCase):
         self.review('refused')
         until(lambda: 'Fixture refuses' in self.js("document.getElementById('ai-review-message').title"))
         self.assertEqual(self.snapshot()['banner'], 'none')
-        self.assertEqual(self.snapshot()['toggle']['display'], 'none')
+        self.assertNotEqual(self.snapshot()['toggle']['display'], 'none')
+        self.assertEqual(self.snapshot()['decorations'], [])
         for _ in range(30):
             APP.processEvents()
             time.sleep(.01)

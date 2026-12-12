@@ -1290,6 +1290,11 @@ class BootstrapGUI:
         if self._signals:
             self._signals.sig_progress.emit(value)
 
+    def set_progress_shown(self, shown: bool):
+        """Show or hide the window's progress bar and percentage; the status line stays."""
+        if self._signals:
+            self._signals.sig_progress_shown.emit(bool(shown))
+
     def set_progress_percent(self, pct: int | float | None):
         if pct is None:
             # Running, total unknown: the window's bar glides instead of standing at its last value.
@@ -1347,6 +1352,45 @@ class BootstrapGUI:
             self._app.processEvents()
         elif self._native_window:
             self._native_window.pump()
+
+    def ask_purpose(self, core) -> str:
+        """First start only: ask Arduino C++, MicroPython or both before anything downloads.
+
+        Every other start, and a start that cannot show the question, keeps the recorded
+        purpose (an existing installation is recorded from what it has)."""
+        from src.modules import setup_purpose
+
+        try:
+            ask = setup_purpose.needs_question(core, sys.argv)
+        except Exception:
+            _record_bootstrap_exception("Reading the setup purpose failed")
+            ask = False
+        if ask and not self._closed and (self._app is not None or self.request_qt_promotion()):
+            chosen = threading.Event()
+            answer = {}
+
+            def reply(purpose):
+                answer["purpose"] = purpose
+                chosen.set()
+
+            self.root.after(0, lambda: self._window.show_purpose_offer(reply))
+            while not chosen.wait(.1):
+                if self._closed:
+                    return setup_purpose.current()
+            purpose = answer.get("purpose", setup_purpose.DEFAULT)
+            try:
+                setup_purpose.save(purpose)
+            except Exception:
+                _record_bootstrap_exception("Saving the setup purpose failed")
+            _record_bootstrap_log("SETUP", f"Setup purpose chosen: {purpose}.")
+        try:
+            purpose = setup_purpose.apply_requests(sys.argv)
+        except Exception:
+            _record_bootstrap_exception("Recording the requested setup part failed")
+            purpose = setup_purpose.DEFAULT
+        label = setup_purpose.LABELS.get(purpose, purpose)
+        self.root.after(0, lambda: self.log_ok(f"Preparing MCU Flasher for {label}."))
+        return purpose
 
     def offer_micropython(self, *, install_requested=False) -> bool:
         """Run requested ESP-IDF setup in this Qt setup window; True once it is ready.
@@ -7444,8 +7488,12 @@ def _component_installer(component: str) -> str:
         return "|".join(installer_fingerprint(package / name)
                         for name in ("silabser.inf", "silabser.cat", "UpdateParameters.reg"))
     if component == "ch34x":
-        installer = _ch34x_installer()
-        return "interactive:" + installer_fingerprint(installer) if installer is not None else ""
+        package, installer = _ch34x_package(), _ch34x_installer()
+        parts = ([installer_fingerprint(package / name) for name in ("CH341SER.INF", "CH341SER.CAT")]
+                 if _ch34x_package_available(package) else [])
+        if installer is not None:
+            parts.append("interactive:" + installer_fingerprint(installer))
+        return "|".join(parts)
     return ""       # One question for Arduino CLI and Node.js, whatever their version.
 
 
@@ -7891,6 +7939,9 @@ def ensure_cp210x() -> bool:
         return False
 
     section("Installing the CP210x USB serial driver")
+    from src.modules.windows_components import local_driver_source
+    # PnPUtil stages a driver only from a local folder, not from a network share.
+    package = local_driver_source(package)
     system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                    text=True, errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
@@ -7926,23 +7977,82 @@ def check_ch34x_driver() -> bool:
     return sys.platform != "win32" or serial_driver_staged("ch341ser.inf")
 
 
+_CH34X_PACKAGE_FILES = ("CH341SER.INF", "CH341SER.CAT", "CH341SER.sys", "CH341S64.sys")
+
+
+def _ch34x_package() -> Path:
+    """WCH's complete CH341SER driver set: its INF, catalog, drivers and SETUP.EXE."""
+    return _find_installer_dir("CH34x")
+
+
+def _ch34x_package_available(package: Path) -> bool:
+    return all((package / name).is_file() for name in _CH34X_PACKAGE_FILES)
+
+
 def _ch34x_installer() -> Path | None:
-    """Return the bundled WCH installer when its executable is available."""
-    installer = _find_installer_dir("CH34x") / "CH341SER.exe"
-    return installer if _is_valid_exe(installer) else None
+    """Return WCH's bundled setup window when its executable is available."""
+    folder = _ch34x_package()
+    for name in ("SETUP.EXE", "CH341SER.exe"):
+        installer = folder / name
+        if _is_valid_exe(installer):
+            return installer
+    return None
+
+
+def _ch34x_bundled() -> bool:
+    return _ch34x_package_available(_ch34x_package()) or _ch34x_installer() is not None
+
+
+def _install_ch34x_inf(package: Path) -> bool:
+    """Stage the WCH driver from its signed INF, as CP210x is, with no window to click."""
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    try:
+        driver = subprocess.run(
+            [str(system / "pnputil.exe"), "/add-driver", str(package / "CH341SER.INF"), "/install"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            errors="replace", timeout=120, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        warn(f"PnPUtil could not start for the CH34x driver: {exc}")
+        return False
+    _installer_diagnostics("CH34x PnPUtil", driver.stdout)
+    if driver.returncode not in (0, 259, 3010):
+        warn(f"PnPUtil could not install the CH34x driver (exit {driver.returncode}).")
+        return False
+    if not check_ch34x_driver():
+        warn("Windows did not publish the CH34x driver from its INF.")
+        return False
+    ok("CH34x driver is installed or staged.")
+    if driver.returncode == 3010:
+        status("Restart Windows to finish installing the CH34x driver.")
+    return True
 
 
 def ensure_ch34x() -> bool:
-    """Wait for the WCH installer to publish a usable driver package."""
-    from src.modules.windows_components import run_ch34x_installer
+    """Stage the bundled WCH driver set; WCH's own setup window is the fallback."""
+    from src.modules.windows_components import local_driver_source, run_ch34x_installer
 
     if check_ch34x_driver():
         ok("CH34x driver is already installed or staged.")
         return True
-    installer = _ch34x_installer()
-    if installer is None:
-        warn("The bundled CH34x installer is unavailable.")
+    package, installer = _ch34x_package(), _ch34x_installer()
+    complete = _ch34x_package_available(package)
+    if not complete and installer is None:
+        warn("The bundled CH34x driver is unavailable.")
         return False
+    # Windows stages a driver only from a local folder: from a network share PnPUtil
+    # fails and WCH stops at "Driver Pre-install failure!".
+    local = local_driver_source(package if complete else installer)
+    if complete:
+        section("Installing the CH34x USB serial driver")
+        if _install_ch34x_inf(local):
+            return True
+        if installer is None:
+            return False
+        status("Opening WCH's driver window instead.")
+        installer = local / installer.name
+    else:
+        installer = local
 
     section("Waiting for the CH34x USB serial driver")
     status("Click Install in the WCH driver window. Setup resumes when Windows verifies the driver.")
@@ -9032,33 +9142,22 @@ def _install_application_update(candidate, gui: BootstrapGUI) -> bool:
             # remain open. The worker never needs to call a widget directly.
             _record_bootstrap_log("UPDATE", "Bootstrap update view is no longer available.")
 
-    # This window has one stage, so its bar is the source update itself.
+    # This window has one stage: the source update itself.
     gui.TOTAL_STEPS = 1
     gui._step_index = 1
-    showing = {"block": False}
 
     def show_progress(update):
-        # A live row with the phase, the transfer rate and the elapsed time: a clone can take
-        # minutes on a slow link and must never look frozen. The window draws its own bars, which
-        # glide while GitHub sends no size; the text bar below serves the console and the log.
-        row = f"{update.describe()}\n  {app_update.progress_bar(update.percent, 28, elapsed=update.elapsed)}"
-        showing["block"] = True
-        gui.update_platformio_progress_block(row)
+        # The status line carries the phase, the transfer rate and the running clock. The update
+        # draws no progress bar: GitHub rarely reports a size, so a bar could not follow it.
         gui.set_status(f"Application update · {update.describe()}")
-        gui.set_progress_percent(update.percent)
 
     def progress(update):
         post(lambda update=update: show_progress(update))
 
-    def settle_progress():
-        if showing["block"]:
-            showing["block"] = False
-            gui.clear_platformio_progress_block()
-
     def report(message: str):
-        post(settle_progress)
         post(lambda message=message: gui.log_status(message))
 
+    post(lambda: gui.set_progress_shown(False))
     post(lambda: gui.log_section("Installing application update"))
     post(lambda: gui.log_status("Checking the GitHub source revision before changing this installation…"))
     try:
@@ -9066,9 +9165,9 @@ def _install_application_update(candidate, gui: BootstrapGUI) -> bool:
             SCRIPT_DIR, candidate, report=report, progress=progress,
             cancelled=lambda: gui._closed or bool(_update_check_skip_reason(gui)))
     except Exception as exc:
-        post(settle_progress)
         _record_bootstrap_log("UPDATE", f"Application update failed safely: {exc}")
         post(lambda exc=exc: gui.log_warn(f"Application update was not installed: {exc}"))
+        post(lambda: gui.set_progress_shown(True))
         post(lambda: gui.log_status("Continuing with the installed application."))
         return False
     _record_bootstrap_log(
@@ -9553,7 +9652,7 @@ def _missing_machine_components() -> list[str]:
     so only the USB drivers decide whether Windows is asked at all.
     """
     missing = []
-    if _ch34x_installer() is not None and not check_ch34x_driver():
+    if _ch34x_bundled() and not check_ch34x_driver():
         missing.append("ch34x")
     if _cp210x_package_available(_cp210x_universal_driver()) and not check_cp210x_driver():
         missing.append("cp210x")
@@ -9595,13 +9694,15 @@ def _request_first_run_privileged_setup(gui: Optional[BootstrapGUI] = None) -> b
         ledger.record(name, "asked", fingerprint)
 
     waiting_for_ch34x = "ch34x" in asking
+    # With WCH's complete driver set the driver installs from its INF, with no window to click.
+    interactive_ch34x = waiting_for_ch34x and not _ch34x_package_available(_ch34x_package())
     if gui:
-        if waiting_for_ch34x:
+        if interactive_ch34x:
             gui.log_status("Approve Administrator permission, then click Install in the WCH driver window.")
             gui.set_status("Preparing USB drivers. Click Install when the WCH window opens.")
             gui.set_progress_percent(None)
         else:
-            gui.set_status("Requesting Administrator permission for the CP210x driver…")
+            gui.set_status("Requesting Administrator permission for the USB drivers…")
             gui.start_busy(start_pct=5, cap_pct=92)
     status("First run: requesting Administrator permission once for system components...")
 
@@ -9643,7 +9744,7 @@ def _request_first_run_privileged_setup(gui: Optional[BootstrapGUI] = None) -> b
     finally:
         if gui:
             gui.stop_busy(restore_step=True)
-            if waiting_for_ch34x:
+            if interactive_ch34x:
                 gui.set_progress_percent(0)
 
 
@@ -9676,7 +9777,7 @@ def _prepare_bundled_windows_installers(
     else:
         privileged_setup_ok = _request_first_run_privileged_setup(gui)
 
-    if _ch34x_installer() is not None:
+    if _ch34x_bundled():
         direct_results["ch34x"] = check_ch34x_driver()
     return already_elevated, privileged_setup_ok, direct_results
 
@@ -10348,7 +10449,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
         if bundled_installer_results.get("ch34x") is False:
             _fail_and_exit(
                 "CH34x USB serial driver",
-                "Windows has not verified the driver. Run Setup with --repair and click Install in the WCH window.",
+                "Windows has not verified the driver. Run Setup with --repair to install it again.",
             )
             return
 
@@ -10397,164 +10498,179 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             )
             return
 
-        # Original source declarations may need Arduino's own compiler. Checked before the
-        # PlatformIO heading so PlatformIO's lines are not logged under Arduino-CLI's.
-        gui.root.after(0, lambda: gui.log_section("Checking Arduino-CLI"))
-        if not ensure_arduino_cli():
-            _fail_and_exit("Arduino-CLI", "Failed to install Arduino-CLI.")
+        # ── What this installation is for (first start only) ─────────
+        # Asked before any board, library, toolchain, PlatformIO or ESP-IDF download, so
+        # only the chosen part is prepared. The other one can be added later in Settings.
+        purpose_core = Path(os.environ.get("PLATFORMIO_CORE_DIR") or _get_safe_platformio_core_dir(SCRIPT_DIR))
+        from src.modules import setup_purpose
+        setup_purpose_chosen = gui.ask_purpose(purpose_core)
+        if getattr(gui, "_closed", False):
             return
+        arduino_wanted = setup_purpose_chosen in (setup_purpose.ARDUINO, setup_purpose.BOTH)
+        micropython_wanted = setup_purpose_chosen in (setup_purpose.MICROPYTHON, setup_purpose.BOTH)
+        if not arduino_wanted:
+            gui.root.after(0, lambda: gui.log_dim(
+                "Arduino C++ tools are not downloaded. Add them later in Settings → Arduino C++ setup."))
 
-        # ── PlatformIO + Board Toolchains (combined step) ───────────────
-        gui.root.after(0, lambda: gui.log_section("Checking PlatformIO & Board Toolchains"))
+        if arduino_wanted:
+            # Original source declarations may need Arduino's own compiler. Checked before the
+            # PlatformIO heading so PlatformIO's lines are not logged under Arduino-CLI's.
+            gui.root.after(0, lambda: gui.log_section("Checking Arduino-CLI"))
+            if not ensure_arduino_cli():
+                _fail_and_exit("Arduino-CLI", "Failed to install Arduino-CLI.")
+                return
 
-        offline_core = Path(os.environ.get("PLATFORMIO_CORE_DIR") or _get_safe_platformio_core_dir(SCRIPT_DIR))
-        from src.modules.platformio_locks import package_locks
-        from src.modules import bootstrap_recovery
-        boards_dir = _get_board_download_dir() / "Boards"
-        # A preparation ended from Task Manager leaves its board-pack child running with the
-        # tool store held; stop it first, or the lease below would wait on it forever.
-        try:
-            for name in bootstrap_recovery.stop_leftovers(offline_core):
-                gui.root.after(0, lambda name=name: gui.log_warn(
-                    f"Stopped {name} left running by an interrupted Bootstrap."))
-        except Exception:
-            _record_bootstrap_exception("Stopping an interrupted preparation failed")
-        with _bootstrap_tool_store_lease(gui, offline_core), package_locks():
-            _heal_board_preparation(gui, offline_core, boards_dir)
-            bootstrap_recovery.begin(offline_core)
-            # Offer configured missing packages the verified release before normal
-            # package setup; complete stores skip it. Invalid existing data stops
-            # this step rather than allowing a fallback to replace those files.
+            # ── PlatformIO + Board Toolchains (combined step) ───────────────
+            gui.root.after(0, lambda: gui.log_section("Checking PlatformIO & Board Toolchains"))
+
+            offline_core = Path(os.environ.get("PLATFORMIO_CORE_DIR") or _get_safe_platformio_core_dir(SCRIPT_DIR))
+            from src.modules.platformio_locks import package_locks
+            from src.modules import bootstrap_recovery
+            boards_dir = _get_board_download_dir() / "Boards"
+            # A preparation ended from Task Manager leaves its board-pack child running with the
+            # tool store held; stop it first, or the lease below would wait on it forever.
             try:
-                seeded = _ensure_platformio_core_prebuilt(gui)
-            except Exception as exc:
-                _record_bootstrap_exception("PlatformIO release seed preparation failed")
-                _fail_and_exit("PlatformIO release seed", str(exc))
-                return
-            if not seeded:
-                gui.root.after(0, lambda: gui.log_warn(
-                    "Pre-built toolchains archive not used; continuing with direct PlatformIO toolchain setup."
-                ))
-
-            # Check PlatformIO
-            if not ensure_platformio(gui):
-                _fail_and_exit("PlatformIO Core", "Failed to install PlatformIO Core.")
-                return
-
-            # Prepare portable board-core folders used by the Board Browser.
-            if not ensure_arduino_avr_board():
-                _fail_and_exit(
-                    "Arduino AVR Board Core",
-                    "The required Arduino AVR board folder could not be prepared.",
-                )
-                return
-
-            if not ensure_esp32_board_folder():
-                _fail_and_exit(
-                    "ESP32 Board Core",
-                    "The required ESP32 board folder could not be prepared.",
-                )
-                return
-
-            # All downloads belong to bootstrap. Prepare every declared package
-            # variant in the configured board packs before launching the workspace.
-            from src.modules.offline_bootstrap import clean_bootstrap_environment, ready, requested_plan
-            from src.modules.bootstrap_board_coverage import requested_board_sources
-            offline_plan, offline_plan_path = requested_plan()
-            offline_board_sources = requested_board_sources()
-            offline_packages_ready = ready(offline_core, offline_plan if offline_plan_path else None)
-            # Package mode controls offline preparation records, not whether its default
-            # boards can build. SCons alone cannot resolve ESP32 Dev Module.
-            # Both first-run and --repair must prepare the configured packs.
-            if offline_board_sources or _explicit_setup_requested() or not offline_packages_ready:
-                try:
-                    opt_jobs = _apply_bootstrap_compiler_budget(os.environ.copy(), offline_core)
-                except Exception:
-                    opt_jobs = 1
-                command = [sys.executable, "-B", str(SCRIPT_DIR / "src/modules/offline_bootstrap.py"),
-                           "--core", str(offline_core), "--jobs", str(opt_jobs)]
-                if offline_plan_path:
-                    command += ["--plan", str(offline_plan_path)]
-                for source in offline_board_sources:
-                    command += ["--board-source", str(source)]
-                if offline_packages_ready:
-                    command += ["--coverage-only"]
-                gui.root.after(0, lambda: gui.log_section("Preparing configured board/library packs"))
-                # One automatic retry: a failed or stalled attempt is returned to the last safe
-                # point (its half-installed packages removed, finished ones kept, downloads
-                # resumable) and run again before Bootstrap reports a failure.
-                for attempt in (1, 2):
-                    bootstrap_env = clean_bootstrap_environment()
-                    bootstrap_env["PYTHONUNBUFFERED"] = "1"
-                    gui._offline_setup_done.clear()
-                    if getattr(gui, "_closed", False):
-                        gui._offline_setup_done.set()
-                        return
-                    child_options = {"env": bootstrap_env, "stdout": subprocess.PIPE,
-                                     "stderr": subprocess.STDOUT, "text": True,
-                                     "encoding": "utf-8", "errors": "replace"}
-                    if sys.platform == "win32":
-                        child_options["creationflags"] = subprocess.CREATE_NO_WINDOW
-                    else:
-                        child_options["start_new_session"] = True
-                    try:
-                        if sys.platform == "win32" and os.name == "nt":
-                            from src.modules.windows_tool_session import spawn_windows_job
-                            process, job = spawn_windows_job(command, **child_options)
-                            process._mcu_setup_job = job
-                        else:
-                            process = subprocess.Popen(command, **child_options)
-                    except Exception:
-                        gui._offline_setup_done.set()
-                        raise
-                    bootstrap_recovery.add_child(offline_core, process.pid, "offline_bootstrap.py")
-                    child_code = _stream_offline_setup_output(gui, process)
-                    if getattr(gui, "_closed", False):
-                        return
-                    if not child_code and ready(offline_core, offline_plan if offline_plan_path else None):
-                        break
-                    if attempt == 1:
-                        gui.root.after(0, lambda: gui.log_warn(
-                            "Board preparation did not finish. Returning to the last safe point and trying again…"))
-                        _heal_board_preparation(gui, offline_core, boards_dir, force=True)
-                        command = [part for part in command if part != "--coverage-only"]
-                        continue
-                    _fail_and_exit("Board/library packs", "Bootstrap preparation is incomplete. The workspace will not download missing dependencies.")
-                    return
-            if getattr(gui, "_closed", False):
-                return
-            # Default board tools removed since the last start, or a core that lost ArduinoOTA, are
-            # prepared again every start, after the board packs (a first start's are installed there).
-            from src.modules.default_board_folders import missing_defaults, restore_command
-            try:
-                restore = [problem for problem in missing_defaults(offline_core) if "board folder" not in problem]
+                for name in bootstrap_recovery.stop_leftovers(offline_core):
+                    gui.root.after(0, lambda name=name: gui.log_warn(
+                        f"Stopped {name} left running by an interrupted Bootstrap."))
             except Exception:
-                restore = []
-            if restore:
-                gui.root.after(0, lambda: gui.log_section("Restoring default board tools"))
-                for problem in restore:  # Not a fault: the child prepares these now (after a first start's packs, stamps only).
-                    gui.root.after(0, lambda problem=problem: gui.log_dim(problem))
-                restore_env = clean_bootstrap_environment()
-                restore_env["PYTHONUNBUFFERED"] = "1"
+                _record_bootstrap_exception("Stopping an interrupted preparation failed")
+            with _bootstrap_tool_store_lease(gui, offline_core), package_locks():
+                _heal_board_preparation(gui, offline_core, boards_dir)
+                bootstrap_recovery.begin(offline_core)
+                # Offer configured missing packages the verified release before normal
+                # package setup; complete stores skip it. Invalid existing data stops
+                # this step rather than allowing a fallback to replace those files.
                 try:
-                    # This start holds the tool store; the child works under it, as offline_bootstrap.py
-                    # does. Its own lease would wait on this process forever.
-                    process = subprocess.Popen(
-                        restore_command(sys.executable, offline_core, leased=True), env=restore_env,
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                        errors="replace", creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-                    bootstrap_recovery.add_child(offline_core, process.pid, "default_board_folders.py")
-                    restored = _stream_offline_setup_output(gui, process) == 0
-                except Exception:
-                    restored = False
-                if not restored:
+                    seeded = _ensure_platformio_core_prebuilt(gui)
+                except Exception as exc:
+                    _record_bootstrap_exception("PlatformIO release seed preparation failed")
+                    _fail_and_exit("PlatformIO release seed", str(exc))
+                    return
+                if not seeded:
                     gui.root.after(0, lambda: gui.log_warn(
-                        "Some default board tools could not be restored; the next start tries again."))
+                        "Pre-built toolchains archive not used; continuing with direct PlatformIO toolchain setup."
+                    ))
+
+                # Check PlatformIO
+                if not ensure_platformio(gui):
+                    _fail_and_exit("PlatformIO Core", "Failed to install PlatformIO Core.")
+                    return
+
+                # Prepare portable board-core folders used by the Board Browser.
+                if not ensure_arduino_avr_board():
+                    _fail_and_exit(
+                        "Arduino AVR Board Core",
+                        "The required Arduino AVR board folder could not be prepared.",
+                    )
+                    return
+
+                if not ensure_esp32_board_folder():
+                    _fail_and_exit(
+                        "ESP32 Board Core",
+                        "The required ESP32 board folder could not be prepared.",
+                    )
+                    return
+
+                # All downloads belong to bootstrap. Prepare every declared package
+                # variant in the configured board packs before launching the workspace.
+                from src.modules.offline_bootstrap import clean_bootstrap_environment, ready, requested_plan
+                from src.modules.bootstrap_board_coverage import requested_board_sources
+                offline_plan, offline_plan_path = requested_plan()
+                offline_board_sources = requested_board_sources()
+                offline_packages_ready = ready(offline_core, offline_plan if offline_plan_path else None)
+                # Package mode controls offline preparation records, not whether its default
+                # boards can build. SCons alone cannot resolve ESP32 Dev Module.
+                # Both first-run and --repair must prepare the configured packs.
+                if offline_board_sources or _explicit_setup_requested() or not offline_packages_ready:
+                    try:
+                        opt_jobs = _apply_bootstrap_compiler_budget(os.environ.copy(), offline_core)
+                    except Exception:
+                        opt_jobs = 1
+                    command = [sys.executable, "-B", str(SCRIPT_DIR / "src/modules/offline_bootstrap.py"),
+                               "--core", str(offline_core), "--jobs", str(opt_jobs)]
+                    if offline_plan_path:
+                        command += ["--plan", str(offline_plan_path)]
+                    for source in offline_board_sources:
+                        command += ["--board-source", str(source)]
+                    if offline_packages_ready:
+                        command += ["--coverage-only"]
+                    gui.root.after(0, lambda: gui.log_section("Preparing configured board/library packs"))
+                    # One automatic retry: a failed or stalled attempt is returned to the last safe
+                    # point (its half-installed packages removed, finished ones kept, downloads
+                    # resumable) and run again before Bootstrap reports a failure.
+                    for attempt in (1, 2):
+                        bootstrap_env = clean_bootstrap_environment()
+                        bootstrap_env["PYTHONUNBUFFERED"] = "1"
+                        gui._offline_setup_done.clear()
+                        if getattr(gui, "_closed", False):
+                            gui._offline_setup_done.set()
+                            return
+                        child_options = {"env": bootstrap_env, "stdout": subprocess.PIPE,
+                                         "stderr": subprocess.STDOUT, "text": True,
+                                         "encoding": "utf-8", "errors": "replace"}
+                        if sys.platform == "win32":
+                            child_options["creationflags"] = subprocess.CREATE_NO_WINDOW
+                        else:
+                            child_options["start_new_session"] = True
+                        try:
+                            if sys.platform == "win32" and os.name == "nt":
+                                from src.modules.windows_tool_session import spawn_windows_job
+                                process, job = spawn_windows_job(command, **child_options)
+                                process._mcu_setup_job = job
+                            else:
+                                process = subprocess.Popen(command, **child_options)
+                        except Exception:
+                            gui._offline_setup_done.set()
+                            raise
+                        bootstrap_recovery.add_child(offline_core, process.pid, "offline_bootstrap.py")
+                        child_code = _stream_offline_setup_output(gui, process)
+                        if getattr(gui, "_closed", False):
+                            return
+                        if not child_code and ready(offline_core, offline_plan if offline_plan_path else None):
+                            break
+                        if attempt == 1:
+                            gui.root.after(0, lambda: gui.log_warn(
+                                "Board preparation did not finish. Returning to the last safe point and trying again…"))
+                            _heal_board_preparation(gui, offline_core, boards_dir, force=True)
+                            command = [part for part in command if part != "--coverage-only"]
+                            continue
+                        _fail_and_exit("Board/library packs", "Bootstrap preparation is incomplete. The workspace will not download missing dependencies.")
+                        return
                 if getattr(gui, "_closed", False):
                     return
-            from src.modules.offline_mode import finish_bootstrap
-            finish_bootstrap(offline_core)
-            bootstrap_recovery.finish(offline_core)
+                # Default board tools removed since the last start, or a core that lost ArduinoOTA, are
+                # prepared again every start, after the board packs (a first start's are installed there).
+                from src.modules.default_board_folders import missing_defaults, restore_command
+                try:
+                    restore = [problem for problem in missing_defaults(offline_core) if "board folder" not in problem]
+                except Exception:
+                    restore = []
+                if restore:
+                    gui.root.after(0, lambda: gui.log_section("Restoring default board tools"))
+                    for problem in restore:  # Not a fault: the child prepares these now (after a first start's packs, stamps only).
+                        gui.root.after(0, lambda problem=problem: gui.log_dim(problem))
+                    restore_env = clean_bootstrap_environment()
+                    restore_env["PYTHONUNBUFFERED"] = "1"
+                    try:
+                        # This start holds the tool store; the child works under it, as offline_bootstrap.py
+                        # does. Its own lease would wait on this process forever.
+                        process = subprocess.Popen(
+                            restore_command(sys.executable, offline_core, leased=True), env=restore_env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                            errors="replace", creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+                        bootstrap_recovery.add_child(offline_core, process.pid, "default_board_folders.py")
+                        restored = _stream_offline_setup_output(gui, process) == 0
+                    except Exception:
+                        restored = False
+                    if not restored:
+                        gui.root.after(0, lambda: gui.log_warn(
+                            "Some default board tools could not be restored; the next start tries again."))
+                    if getattr(gui, "_closed", False):
+                        return
+                from src.modules.offline_mode import finish_bootstrap
+                finish_bootstrap(offline_core)
+                bootstrap_recovery.finish(offline_core)
 
         # ── CP210x Driver ─────────────────────────────────────────────
         gui.root.after(0, lambda: gui.log_section("Checking CP210x Driver"))
@@ -10634,7 +10750,8 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                     "The temporary prebuilt ZIP is still present because Windows could not remove it."))
 
         from src.modules.bootstrap_micropython import offer_pending
-        esp_idf_requested = "--install-esp-idf" in sys.argv
+        # MicroPython chosen (now or earlier) installs ESP-IDF until it is ready; otherwise only on request.
+        esp_idf_requested = "--install-esp-idf" in sys.argv or micropython_wanted
         # Still pending afterwards: the requested ESP-IDF setup failed or was cancelled.
         esp_idf_missing = (not gui.offer_micropython(install_requested=esp_idf_requested)
                            and offer_pending(sys.argv, install_requested=esp_idf_requested))
@@ -11004,7 +11121,8 @@ def _is_main_gui_running() -> bool:
 
 def _try_running_instance_launch() -> bool:
     """Open another workspace directly after checking mode/repair readiness."""
-    if "--install-esp-idf" in sys.argv or _explicit_setup_requested() or not _is_main_gui_running():
+    if ("--install-esp-idf" in sys.argv or "--install-arduino" in sys.argv or _explicit_setup_requested()
+            or not _is_main_gui_running()):
         return False
     try:
         from src.modules.offline_mode import startup_ready

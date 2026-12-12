@@ -112,9 +112,35 @@ class ReleaseChecks(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "missing or malformed"):
                     release.require_supported_ubuntu()
 
+    def test_pop_os_is_admitted_on_its_ubuntu_version(self):
+        # Fields match Pop!_OS 24.04's /etc/os-release.
+        for version in ("24.04", "26.04"):
+            record = {"ID": "pop", "ID_LIKE": "ubuntu debian", "VERSION_ID": version,
+                      "UBUNTU_CODENAME": "noble" if version == "24.04" else "resolute"}
+            with self.subTest(version=version), patch.object(release.sys, "platform", "linux"), \
+                    patch.object(release.platform, "freedesktop_os_release", return_value=record):
+                self.assertEqual(release.require_supported_ubuntu(), tuple(map(int, version.split("."))))
+                distribution = release.linux_distribution()
+                self.assertEqual((distribution.family, distribution.label, distribution.package_manager),
+                                 ("pop", "Pop!_OS", "apt"))
+                self.assertTrue(install_desktop.lite_supported())
+        for fields in ({"VERSION_ID": "22.04", "UBUNTU_CODENAME": "jammy"},  # Below Ubuntu 24.04.
+                       {"VERSION_ID": "24.04"},                              # No Ubuntu base named.
+                       {"VERSION_ID": "24.04", "UBUNTU_CODENAME": "No ble"}):
+            with self.subTest(fields=fields), patch.object(release.sys, "platform", "linux"), \
+                    patch.object(release.platform, "freedesktop_os_release", return_value={"ID": "pop", **fields}):
+                with self.assertRaisesRegex(RuntimeError, "^MCU Flasher requires Pop!_OS 24.04 or newer\\.$"):
+                    release.require_supported_ubuntu()
+        for value in ("", "24", "24.04.1", " 24.04", "24.x"):
+            with self.subTest(value=value), patch.object(release.sys, "platform", "linux"), \
+                    patch.object(release.platform, "freedesktop_os_release",
+                                 return_value={"ID": "pop", "VERSION_ID": value, "UBUNTU_CODENAME": "noble"}):
+                with self.assertRaisesRegex(RuntimeError, "missing or malformed"):
+                    release.require_supported_ubuntu()
+
     def test_id_like_never_admits_a_relative(self):
-        # Pop!_OS, Zorin, RHEL and others name a supported family only in ID_LIKE.
-        for record in ({"ID": "pop", "ID_LIKE": "ubuntu debian", "VERSION_ID": "24.04", "UBUNTU_CODENAME": "noble"},
+        # Zorin, RHEL and others name a supported family only in ID_LIKE.
+        for record in ({"ID": "zorin", "ID_LIKE": "ubuntu debian", "VERSION_ID": "18", "UBUNTU_CODENAME": "noble"},
                        {"ID": "rhel", "ID_LIKE": "fedora", "VERSION_ID": "44"},
                        {"ID": "UBUNTU", "VERSION_ID": "24.04"}):
             with self.subTest(record=record), patch.object(release.sys, "platform", "linux"), \
@@ -134,6 +160,7 @@ class ReleaseChecks(unittest.TestCase):
         for record, label, manager, venv, tool in (
                 ({"ID": "ubuntu", "VERSION_ID": "24.04"}, "Ubuntu", "apt", "python3-venv", "sudo apt install"),
                 ({"ID": "linuxmint", "VERSION_ID": "22.3", "UBUNTU_CODENAME": "noble"}, "Linux Mint", "apt", "python3-venv", "sudo apt install"),
+                ({"ID": "pop", "VERSION_ID": "24.04", "UBUNTU_CODENAME": "noble"}, "Pop!_OS", "apt", "python3-venv", "sudo apt install"),
                 ({"ID": "fedora", "VERSION_ID": "44"}, "Fedora", "dnf", "python3", "sudo dnf install")):
             with self.subTest(label=label), patch.object(release.sys, "platform", "linux"), \
                     patch.object(release.platform, "freedesktop_os_release", return_value=record):
@@ -236,7 +263,12 @@ class ReleaseChecks(unittest.TestCase):
                     ('ID=linuxmint\nVERSION_ID="22.1"\nUBUNTU_CODENAME=noble\nUBUNTU_CODENAME=jammy\n', None),
                     ("ID=fedora\nVERSION_ID=43\n", None), ("ID=fedora\nVERSION_ID=44.1\n", None),
                     ("ID=fedora\nVERSION_ID=rawhide\n", None), ("ID=fedora\n", None),
-                    ('ID=pop\nID_LIKE="ubuntu debian"\nVERSION_ID="24.04"\nUBUNTU_CODENAME=noble\n', None),
+                    ('ID=pop\nID_LIKE="ubuntu debian"\nVERSION_ID="24.04"\nUBUNTU_CODENAME=noble\n', "pop 24 4 Pop!_OS"),
+                    ('ID=pop\nVERSION_ID="26.04"\nUBUNTU_CODENAME=resolute\n', "pop 26 4 Pop!_OS"),
+                    ('ID=pop\nVERSION_ID="22.04"\nUBUNTU_CODENAME=jammy\n', None),
+                    ('ID=pop\nVERSION_ID="24.04"\n', None),
+                    ('ID=pop\nVERSION_ID="24"\nUBUNTU_CODENAME=noble\n', None),
+                    ('ID=zorin\nID_LIKE="ubuntu debian"\nVERSION_ID="18"\nUBUNTU_CODENAME=noble\n', None),
                     ('ID=rhel\nID_LIKE="fedora"\nVERSION_ID="44"\n', None),
                     ("ID=fedora\nID=ubuntu\nVERSION_ID=44\n", None),
                     ('VERSION_ID=44\n', None)):

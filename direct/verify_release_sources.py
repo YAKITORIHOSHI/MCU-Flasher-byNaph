@@ -104,7 +104,7 @@ class ReleaseSourceChecks(unittest.TestCase):
         for name in ('LAUNCHER/UBUNTU', 'main/web_bridge.py',
                      'main/core/android_export.py',
                      'src/modules/arduinoq_link_paths.py', 'src/dbs/bootstrap_config.json',
-                     'installers/CH34x/CH341SER.exe', '.agents/skills/mcu-flash-gui-dev/SKILL.md'):
+                     'installers/CH34x/SETUP.EXE', '.agents/skills/mcu-flash-gui-dev/SKILL.md'):
             with self.subTest(name=name):
                 self.assertTrue(include_committed_source(name))
 
@@ -165,7 +165,8 @@ class ReleaseSourceChecks(unittest.TestCase):
         with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
             names = {member.name for member in archive if member.isfile()}
 
-        self.assertIn('installers/CH34x/CH341SER.exe', names)
+        self.assertIn('installers/CH34x/SETUP.EXE', names)
+        self.assertIn('installers/CH34x/CH341SER.INF', names)
         self.assertIn('installers/CP210x/CP210xVCPInstaller_x64.exe', names)
         self.assertIn('installers/MicrosoftEdgeWebview2Setup.exe', names)
         self.assertIn('installers/CP210x_Universal_Windows_Driver/silabser.inf', names)

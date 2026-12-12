@@ -789,12 +789,7 @@ class CloneProgressChecks(unittest.TestCase):
         self.assertEqual(round(parse("Resolving deltas: 100% (52/52), done.")[1]), 93)
         self.assertEqual(parse("Updating files: 100% (964/964), done.")[1], 100.0)
         self.assertIsNone(parse("Cloning into 'repository'..."))
-        self.assertEqual(app_update.progress_bar(50, 10, ascii_only=True), "[#####-----]")
-        self.assertEqual(app_update.progress_bar(None, 4, ascii_only=True), "[----]")
-        # An unknown amount with a running clock is a segment that moves, not an empty bar.
-        moving = [app_update.progress_bar(None, 8, ascii_only=True, elapsed=tick / 8) for tick in range(16)]
-        self.assertGreater(len(set(moving)), 4)
-        self.assertTrue(all(len(bar) == 10 and bar.count("#") == 2 for bar in moving), moving)
+        self.assertFalse(hasattr(app_update, "progress_bar"))
         self.assertEqual(app_update.estimated_percent(40, 100), 40.0)
         self.assertLess(app_update.estimated_percent(95, 100), app_update.estimated_percent(300, 100))
         self.assertLessEqual(app_update.estimated_percent(10 ** 9, 100), 99.0)
@@ -885,7 +880,9 @@ class CloneProgressChecks(unittest.TestCase):
         self.assertEqual(written.count("\r"), 2)
         self.assertTrue(written.endswith("\n"))
         self.assertIn("80%", written)
-        self.assertIn("█", written)
+        self.assertIn("0:09 elapsed", written)
+        self.assertNotIn("█", written)
+        self.assertNotIn("[", written)
 
 
 @unittest.skipUnless(shutil.which("git"), "Git is not installed")
@@ -1257,7 +1254,7 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
                     setup.assert_called_once_with(window)
                     self.assertEqual((window.TOTAL_STEPS, window._step_index), (Window.TOTAL_STEPS, 0))
 
-    def test_bootstrap_window_shows_a_live_row_that_clears_before_the_next_message(self):
+    def test_bootstrap_window_shows_the_update_as_a_status_line_without_a_bar(self):
         import threading
         from src.modules import bootstrap
         calls = []
@@ -1296,19 +1293,14 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
                 patch.object(app_update, "apply_source_update", side_effect=apply):
             self.assertTrue(bootstrap._install_application_update(SimpleNamespace(branch="main", commit="a" * 40), Window()))
         names = [call[0] for call in calls]
-        row = calls[names.index("update_platformio_progress_block")][1]
-        self.assertIn("50%", row)
-        self.assertIn("█", row)
-        self.assertIn(("set_progress_percent", 50.0), calls)
-        from src.modules.bootstrap_presentation import parse_package_rows
-        unknown = [call[1] for call in calls if call[0] == "update_platformio_progress_block"][-1]
-        parsed, = parse_package_rows("pio", unknown)
-        self.assertEqual((parsed.status, parsed.percent), ("Downloading", None), "The window reads the phase, not a text bar")
-        self.assertTrue(parsed.name.startswith("the source archive · 27.00 MiB"), parsed.name)
-        self.assertIn(("set_progress_percent", None), calls, "Without a size the window's bar glides")
-        # The live row goes away before the next line is written under it.
-        self.assertLess(names.index("clear_platformio_progress_block"),
-                        calls.index(("log_status", "GitHub source update verified. Restarting MCU Flasher…")))
+        # No bar of any kind: the window's bar and percentage are hidden, and no package row draws one.
+        self.assertIn(("set_progress_shown", False), calls)
+        self.assertLess(names.index("set_progress_shown"), names.index("log_section"))
+        for name in ("update_platformio_progress_block", "set_progress_percent", "start_busy"):
+            self.assertNotIn(name, names)
+        statuses = [call[1] for call in calls if call[0] == "set_status"]
+        self.assertTrue(any("50%" in status and "0:03 elapsed" in status for status in statuses), statuses)
+        self.assertTrue(any("source archive" in status and "0:34 elapsed" in status for status in statuses), statuses)
         self.assertNotIn("offer_micropython", names)
 
     def test_windows_bootstrap_worker_uses_the_existing_window_and_receives_cancel(self):

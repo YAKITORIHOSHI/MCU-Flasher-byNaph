@@ -27,7 +27,8 @@ BAR_CELLS = 50
 def offer_pending(arguments, *, install_requested=False) -> bool:
     """Whether this start installs ESP-IDF: when asked, and always in Offline Mode, which prepares
     MicroPython (every board's firmware and the sketch tools) along with the Arduino boards."""
-    if "--lite" in arguments or "--new-window" in arguments:
+    # Lite installs ESP-IDF only when asked (its first start chose MicroPython, or Resources).
+    if "--new-window" in arguments or ("--lite" in arguments and not install_requested):
         return False
     from src.modules.offline_mode import offline_enabled
     offline = offline_enabled()

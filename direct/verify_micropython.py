@@ -407,7 +407,8 @@ class SketchChecks(unittest.TestCase):
                 patch("src.modules.offline_mode.offline_enabled", return_value=False), \
                 patch.object(tools, "install_idf") as installer:
             self.assertFalse(bootstrap_micropython.offer_pending([]))
-            self.assertFalse(bootstrap_micropython.offer_pending(["--lite"], install_requested=True))
+            self.assertFalse(bootstrap_micropython.offer_pending(["--lite"]))
+            self.assertTrue(bootstrap_micropython.offer_pending(["--lite"], install_requested=True))
             self.assertFalse(bootstrap_micropython.offer_pending(["--new-window"], install_requested=True))
             self.assertTrue(bootstrap_micropython.offer_pending([], install_requested=True))
             view = Mock()

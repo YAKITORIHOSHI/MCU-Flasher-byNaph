@@ -196,21 +196,6 @@ class TransferProgress:
         return " · ".join(parts)
 
 
-def progress_bar(percent: float | None, width: int = 24, *, ascii_only: bool = False,
-                 elapsed: float | None = None) -> str:
-    """A fixed-width text bar. An unknown amount is empty, or with ``elapsed`` a short
-    segment that moves across it, so a running step never looks frozen."""
-    full, empty = ("#", "-") if ascii_only else ("█", "░")
-    if percent is None and elapsed is not None and width > 0:
-        segment = max(1, width // 4)
-        travel = width - segment
-        step = int(max(0.0, float(elapsed)) * 8) % max(1, 2 * travel)
-        start = step if step <= travel else 2 * travel - step
-        return f"[{empty * start}{full * segment}{empty * (width - segment - start)}]"
-    filled = 0 if percent is None else max(0, min(width, round(width * float(percent) / 100.0)))
-    return f"[{full * filled}{empty * (width - filled)}]"
-
-
 def estimated_percent(received: int, expected: int | None) -> float | None:
     """How much of a download whose size is only estimated has arrived.
 

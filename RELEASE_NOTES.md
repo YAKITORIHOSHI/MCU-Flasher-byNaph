@@ -5,7 +5,7 @@
 [`MCU_Flasher.apk`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher.apk) (APK)
 
 **Platforms:** Windows 10/11 (AMD64) · Ubuntu 24.04+ (amd64, ARM64) ·
-Linux Mint 22.x/23.x (amd64) · Fedora 44+ (x86_64, aarch64) ·
+Linux Mint 22.x/23.x (amd64) · Pop!_OS 24.04+ (amd64) · Fedora 44+ (x86_64, aarch64) ·
 Android 7.0+ (arm64, USB host)
 
 MCU Flasher is a desktop workspace for writing, compiling, flashing and
@@ -89,7 +89,8 @@ them, see the [README](README.md).
   stop, and opens new sessions in the saved folder after the editor confirms it.
 - **MicroPython.** Ghost Sketch and New offer Arduino C++ or MicroPython.
   MicroPython sketches need ESP-IDF (about 6 GB), which downloads once, only
-  when you ask, inside the Bootstrap window, and stays in the app folder; later
+  when you choose MicroPython on the first start or ask for it later, inside
+  the Bootstrap window, and stays in the app folder; later
   starts use it offline. MicroPython v1.29.0 comes with the app as its official
   release archive, which setup unpacks once. An unchanged Ghost Sketch closes without a save
   question before ESP-IDF installs. Each sketch keeps
@@ -172,7 +173,8 @@ them, see the [README](README.md).
   highlighted for you to accept or reject, with lines added, changed and removed
   counted in green, blue and red, or accepted as they arrive with Settings → AI
   Assistant → Auto Mode, also when several arrive at once. In Auto Mode the
-  review bar stays hidden on every desktop OS. AI Changes retains the edits,
+  review bar stays hidden and edits are not colored on every desktop OS; the
+  review button beside + opens the bar on request. AI Changes retains the edits,
   including pending conflicts and failed decisions.
   One AI works on a
   sketch at a time: an assistant given a task while another works on the sketch,
@@ -209,9 +211,10 @@ them, see the [README](README.md).
   required packages, the board list and the default boards' tools (Arduino
   Uno, NodeMCU and ESP32 Dev Module), plus the CP210x and CH34x USB drivers on
   Windows, in its own setup window, and adds MCU Flasher and MCU Lite to
-  the Windows Start menu so Windows Search finds them. Bootstrap waits for the
-  interactive WCH CH34x install and closes its window once Windows verifies the
-  driver, which Windows 11 reports by the driver package's short name. CP210x setup stages Silicon Labs' universal INF and applies its
+  the Windows Start menu so Windows Search finds them. Bootstrap stages the
+  CH34x driver from WCH's complete bundled driver set, with no window to click. If
+  Windows refuses it, the WCH window opens and Bootstrap closes it once Windows
+  verifies the driver, which Windows 11 reports by the driver package's short name. CP210x setup stages Silicon Labs' universal INF and applies its
   parameters. The **Activity summary** shows the current Node.js and OpenCode
   stage. **Technical details** shows WinGet output.
   Windows Bootstrap installs WebView2 when it is missing and verifies its
@@ -227,8 +230,13 @@ them, see the [README](README.md).
   runs and logs every installation check before opening the workspace; a window
   opened while the workspace already runs opens directly. Windows Bootstrap can
   verify a newer branch revision through Git when the GitHub API is unavailable.
-  The update bar fills with real progress while it downloads, unpacks and
-  installs a new version, and its clock keeps running through every stage.
+  An application update shows its stage, percentage and elapsed time on the
+  status line, with no progress bar.
+  The first start asks, in a floating panel before anything downloads, whether
+  MCU Flasher is for Arduino C++, MicroPython or both, on Windows and Linux and
+  in Lite mode. Only the chosen part downloads; Settings adds the other one
+  later. Windows also starts from a mapped network drive or a \\server\share
+  folder.
   A repair launch
   rebuilds anything missing. Windows restores a missing or damaged Qt runtime
   first, with no console window, and the workspace offers that repair when it

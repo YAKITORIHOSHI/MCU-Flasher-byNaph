@@ -91,6 +91,28 @@ class LedgerChecks(Fixture):
             self.assertFalse(self.ledger.record("node", "failed"))
         self.assertEqual([item.name for item in self.ledger.path.parent.iterdir()], [self.ledger.path.name])
 
+    def test_drivers_on_a_network_share_install_from_a_local_copy(self):
+        # WCH reports "Driver Pre-install failure!" when started from \\server\share.
+        self.assertTrue(components.on_network_share(r"\\natsuki\mcu-flasher\installers\CH34x\CH341SER.exe"))
+        self.assertTrue(components.on_network_share(r"\\?\UNC\natsuki\mcu-flasher\installers"))
+        self.assertFalse(components.on_network_share(r"\\?\C:\MCU_Flasher\installers"))
+        installer = self.root / "share/CH34x/CH341SER.exe"
+        installer.parent.mkdir(parents=True)
+        installer.write_bytes(b"MZ wch")
+        package = self.root / "share/CP210x_Universal_Windows_Driver"
+        package.mkdir()
+        (package / "silabser.inf").write_text("inf")
+        local = self.root / "local-temp"
+        self.assertEqual(components.local_driver_source(installer, temp_root=local, remote=lambda _p: False), installer)
+        copied = components.local_driver_source(installer, temp_root=local, remote=lambda _p: True)
+        self.assertEqual(copied, local / "MCU-Flasher/drivers/CH341SER.exe")
+        self.assertEqual(copied.read_bytes(), b"MZ wch")
+        staged = components.local_driver_source(package, temp_root=local, remote=lambda _p: True)
+        self.assertEqual((staged / "silabser.inf").read_text(), "inf")
+        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
+        self.assertIn("local = local_driver_source(package if complete else installer)", source)
+        self.assertIn("package = local_driver_source(package)", source)
+
     def test_installers_are_named_by_their_bytes(self):
         first, second = self.root / "CH341SER.exe", self.root / "copy/ch341ser.EXE"
         second.parent.mkdir()
@@ -349,9 +371,11 @@ class PromptChecks(Fixture):
             "_prompt_ledger": lambda: self.ledger, "_component_installer": lambda name: f"{name}-installer",
             "_is_process_elevated": lambda: False, "_explicit_setup_requested": lambda: self.explicit,
             "_missing_machine_components": lambda: list(self.missing),
+            "_ch34x_package": lambda: Path("CH34x"), "_ch34x_package_available": lambda _path: self.complete_ch34x,
             "_ORIGINAL_PYTHON_EXECUTABLE": "C:/app/src/_python/pythonw.exe", "__file__": str(ROOT / "src/modules/bootstrap.py"),
         }
         self.explicit = False
+        self.complete_ch34x = False
 
     def request(self, elevated, gui=None):
         self.scope["_shell_execute_elevated_wait"] = elevated
@@ -389,6 +413,16 @@ class PromptChecks(Fixture):
         self.assertEqual([call.args for call in gui.set_progress_percent.call_args_list], [(None,), (0,)])
         gui.start_busy.assert_not_called()
 
+    def test_complete_ch34x_set_needs_only_the_permission(self):
+        # The full WCH set installs from its INF: there is no window to click Install in.
+        self.complete_ch34x = True
+        gui = Mock()
+        self.assertFalse(self.request(Mock(return_value=1), gui))
+        gui.log_status.assert_not_called()
+        self.assertIn("Administrator permission", gui.set_status.call_args.args[0])
+        gui.start_busy.assert_called_once()
+        gui.set_progress_percent.assert_not_called()
+
     def test_success_leaves_nothing_to_ask(self):
         def elevated(*_args, **_options):
             self.missing.clear()
@@ -405,7 +439,7 @@ class PromptChecks(Fixture):
         scope = bootstrap_functions({"_missing_machine_components"}, {
             "check_cp210x_driver": lambda: False, "check_ch34x_driver": lambda: False,
             "_cp210x_universal_driver": lambda: Path("CP210x Universal"), "_cp210x_package_available": lambda path: True,
-            "_ch34x_installer": lambda: None})
+            "_ch34x_bundled": lambda: False})
         self.assertEqual(scope["_missing_machine_components"](), ["cp210x"])
 
     def test_every_named_prompt_is_gated_and_records_its_answer(self):
@@ -638,6 +672,84 @@ class CP210xChecks(Fixture):
         self.ready.return_value = True
         self.assertTrue(self.ensure())
         self.run.assert_not_called()
+
+
+class CH34xPackageChecks(Fixture):
+    """WCH's complete CH341SER set installs from its INF; its SETUP.EXE window is the fallback."""
+
+    def setUp(self):
+        super().setUp()
+        self.package = self.root / "installers/CH34x"
+        (self.package / "DRVSETUP64").mkdir(parents=True)
+        for name in ("CH341SER.INF", "CH341SER.CAT", "CH341SER.sys", "CH341S64.sys", "SETUP.EXE"):
+            (self.package / name).touch()
+        self.run = Mock()
+        self.ready = Mock(side_effect=[False, True])
+        self.windows = Mock(return_value=True)
+        self.scope = bootstrap_functions(
+            {"ensure_ch34x", "_install_ch34x_inf", "_ch34x_package_available", "_ch34x_installer"}, {
+                "Path": Path, "os": os, "sys": SimpleNamespace(platform="win32"),
+                "subprocess": SimpleNamespace(run=self.run, CREATE_NO_WINDOW=0x08000000, PIPE=subprocess.PIPE,
+                                              STDOUT=subprocess.STDOUT, DEVNULL=subprocess.DEVNULL,
+                                              SubprocessError=subprocess.SubprocessError),
+                "_CH34X_PACKAGE_FILES": ("CH341SER.INF", "CH341SER.CAT", "CH341SER.sys", "CH341S64.sys"),
+                "_ch34x_package": lambda: self.package, "_find_installer_dir": lambda _name: self.package,
+                "_is_valid_exe": lambda path: path.is_file(), "check_ch34x_driver": lambda: self.ready(),
+                "section": Mock(), "warn": Mock(), "ok": Mock(), "status": Mock(),
+                "_installer_diagnostics": Mock(), "_gui": None,
+            })
+
+    def ensure(self, *codes, local=None):
+        self.run.side_effect = [SimpleNamespace(returncode=code, stdout="fixture output") for code in codes]
+        copy = (lambda source: local / source.name) if local else (lambda source: source)
+        with patch.object(components, "run_ch34x_installer", self.windows), \
+                patch.object(components, "local_driver_source", side_effect=copy) as source:
+            result = self.scope["ensure_ch34x"]()
+        self.source = source
+        return result
+
+    def test_complete_set_installs_from_its_inf_without_a_window(self):
+        self.assertTrue(self.ensure(0))
+        command = self.run.call_args.args[0]
+        self.assertEqual(Path(command[0]).name, "pnputil.exe")
+        self.assertEqual(command[1:], ["/add-driver", str(self.package / "CH341SER.INF"), "/install"])
+        self.windows.assert_not_called()
+
+    def test_a_network_share_installs_from_a_local_copy_of_the_whole_set(self):
+        local = self.root / "local"
+        self.assertTrue(self.ensure(3010, local=local))
+        self.assertEqual(self.source.call_args.args[0], self.package, "SETUP.EXE needs its INF and drivers beside it")
+        self.assertEqual(self.run.call_args.args[0][2], str(local / "CH34x/CH341SER.INF"))
+        self.assertIn("Restart Windows", self.scope["status"].call_args.args[0])
+
+    def test_refused_inf_opens_wchs_setup_window_from_the_same_copy(self):
+        self.ready.side_effect = [False, False]
+        local = self.root / "local"
+        self.assertTrue(self.ensure(1, local=local))
+        self.assertEqual(self.windows.call_args.args[0], local / "CH34x/SETUP.EXE")
+
+    def test_setup_exe_is_the_window_and_the_old_installer_still_works(self):
+        self.assertEqual(self.scope["_ch34x_installer"](), self.package / "SETUP.EXE")
+        (self.package / "SETUP.EXE").unlink()
+        self.assertIsNone(self.scope["_ch34x_installer"]())
+        (self.package / "CH341SER.exe").touch()
+        self.assertEqual(self.scope["_ch34x_installer"](), self.package / "CH341SER.exe")
+
+    def test_a_lone_installer_still_waits_for_its_window(self):
+        for name in ("CH341SER.INF", "CH341SER.CAT"):
+            (self.package / name).unlink()
+        self.ready.side_effect = [False]
+        self.assertTrue(self.ensure())
+        self.run.assert_not_called()
+        self.assertEqual(self.windows.call_args.args[0], self.package / "SETUP.EXE")
+
+    def test_the_bundled_set_is_complete_and_keeps_its_signed_bytes(self):
+        bundled = ROOT / "installers/CH34x"
+        self.assertTrue(self.scope["_ch34x_package_available"](bundled))
+        self.assertTrue((bundled / "SETUP.EXE").is_file())
+        inf = (bundled / "CH341SER.INF").read_bytes()
+        self.assertIn(b"\r\n", inf, "The catalog signs the INF with its Windows line endings")
+        self.assertNotIn(b"\n", inf.replace(b"\r\n", b""))
 
 
 class EmbeddablePythonChecks(Fixture):

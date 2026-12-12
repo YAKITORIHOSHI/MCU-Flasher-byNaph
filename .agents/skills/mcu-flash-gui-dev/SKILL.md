@@ -17,12 +17,13 @@ receipt and package contract.
 format or commit it. The app neither ships nor depends on it: Wi-Fi (OTA) boards are found
 by `main/core/ota_network.py` over mDNS on every OS.
 
-**No CI.** The owner removed the GitHub Actions workflows for good on 2026-11-27: nothing
-runs on push or pull request, so verify locally, one verifier at a time, and never add a
-workflow back. Mentions of CI runs, runners or `.yml` files below are history. What only
-those runners did stays unverified until tried on a real machine: a GUI first launch under
-Xvfb, native Windows and ARM64 hosts, and the `--native` modes, which still refuse to
-run outside an isolated Actions runner so that they never open windows on a desktop.
+**CI.** `.github/workflows/verifiers.yml` runs `direct/run_verifiers.py --baseline` on
+Ubuntu and Windows for every push to main and every pull request; only a failure that
+the previous revision does not have turns it red. The owner asked for CI again after
+removing the older workflows; mentions of those runs or `.yml` files below are history.
+Still verify locally before pushing. Hardware, a GUI first launch under Xvfb, ARM64
+hosts and the `--native` modes stay unverified until tried on a real machine; `--native`
+still refuses to run outside an isolated Actions runner.
 
 Ghost Sketch publication handles SMB/GVfs refusing rename over an existing empty
 folder: only EEXIST/ENOTEMPTY permits the POSIX fallback, after rechecking the
@@ -170,7 +171,9 @@ otherwise; the USB drivers are not in winget. Arduino CLI and Node.js unpack for
 user from checked archives, so neither asks for permission. `PromptLedger` asks once
 per component and installer; setup or repair asks again on purpose. Every start
 runs the full checks, and a normal one repeats no settled question.
-For a bundled CH34x install, keep the WCH window interactive in the elevated
+Install CH34x from WCH's complete driver set in `installers/CH34x/` with
+`pnputil /add-driver CH341SER.INF /install`, as CP210x is. Only when Windows
+refuses it, keep WCH's `SETUP.EXE` window interactive in the elevated
 helper's owned job. Pause Bootstrap until Windows publishes the driver, then
 close only windows belonging to that job. An installer exit without publication
 leaves setup incomplete. If CP210x is missing, use the universal `silabser.inf`
@@ -2791,3 +2794,25 @@ write live sketch/cache/journal state. Store screenshots and scratch scripts in
 `temp/`. Keep README, Ubuntu notes and generated AGENTS application guidance
 aligned. Native Ubuntu and physical board compile/upload results must be reported
 separately from local Windows verification.
+
+**Setup purpose (first start).** `src/modules/setup_purpose.py` keeps `shared.setup_purpose`
+(`arduino`, `micropython` or `both`; unanswered means `arduino`). Windows Bootstrap
+(`BootstrapGUI.ask_purpose`, `BootstrapDialog.show_purpose_offer`) and Linux `launch.py`
+(`choose_setup_purpose`, the `purpose_offer` window event, replies `a`/`m`/`b`) ask before any
+board, library, toolchain, PlatformIO or ESP-IDF download, in Lite mode too. An installation
+with Arduino or ESP-IDF tools already present is recorded silently and never asked. Only the
+chosen part is prepared: the Arduino-CLI/PlatformIO/default-board block runs under
+`arduino_wanted`, ESP-IDF under `micropython_wanted`, and `startup_ready`/`preflight` accept a
+MicroPython-only installation without Arduino boards. Settings adds the other part through
+`--install-arduino` (Arduino C++ setup) or `--install-esp-idf`. Verify `verify_setup_purpose.py`.
+
+**Application update status.** The update shows stage, percentage and elapsed time on the
+status line only; `set_progress_shown(False)` hides the bar for it (`progress_shown` event).
+
+**Network drives.** `windows_tool_paths.python_install_path` keeps a `\\server\share`
+interpreter in its plain UNC spelling: Windows cannot load Shiboken's DLL through `\\?\UNC`,
+so PySide6 never verified when the app ran from a mapped drive. Local paths still use the
+8.3 or `\\?\` spelling. Verify `verify_bootstrap_pip_paths.py`. USB drivers install from a
+local copy (`windows_components.local_driver_source`): from a share PnPUtil cannot stage a
+driver and WCH's installer stops at "Driver Pre-install failure!". Verify
+`verify_windows_components.py`.
