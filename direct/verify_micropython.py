@@ -504,6 +504,25 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(env["GIT_CONFIG_VALUE_2"], "false")
         self.assertEqual(env["IDF_TOOLS_PATH"], str(self.root))
 
+    def test_windows_store_on_a_network_share_moves_to_the_pcs_own_disk(self):
+        # Junctions cannot point at a share, so GCC's short path needs the store on a local disk.
+        from src.modules import windows_components
+
+        local = r"C:\Users\Someone\AppData\Local"
+        on_share = lambda path: str(path).startswith(("\\\\", "N:"))
+        with patch.object(sys, "platform", "win32"), patch.dict(os.environ, {"LOCALAPPDATA": local}), \
+                patch.object(windows_components, "on_network_share", side_effect=on_share), \
+                patch.object(tools, "Path", lambda value="": PureWindowsPath(value)):
+            self.assertEqual(tools._local_windows_store(PureWindowsPath(r"\\natsuki\mcu-flasher\src")),
+                             PureWindowsPath(local, "MCU-Flasher", "micropython"))
+            self.assertIsNone(tools._local_windows_store(PureWindowsPath(r"C:\MCUFlasher\src")))
+        with patch.object(sys, "platform", "win32"), patch.dict(os.environ, {"LOCALAPPDATA": r"N:\Local"}), \
+                patch.object(windows_components, "on_network_share", side_effect=on_share), \
+                patch.object(tools, "Path", lambda value="": PureWindowsPath(value)):
+            self.assertIsNone(tools._local_windows_store(PureWindowsPath(r"\\natsuki\mcu-flasher\src")))
+        with patch.object(sys, "platform", "linux"):
+            self.assertIsNone(tools._local_windows_store(PureWindowsPath(r"\\natsuki\mcu-flasher\src")))
+
     def test_windows_git_checks_out_text_files_with_the_line_endings_lock_hashes_expect(self):
         git = shutil.which("git")
         if git is None:

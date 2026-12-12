@@ -758,10 +758,27 @@ def _prepare_project_packages(project: Path) -> int:
     return subprocess.call(_pip_command(interpreter, PROGRAM_TOOLS), cwd=project)
 
 
+def _local_windows_store(src: Path) -> Path | None:
+    """The PC's own disk for ESP-IDF when the app runs from a network share.
+
+    GCC needs a short junction to each compiler bundle, and a Windows junction
+    cannot point at a share (\\\\server\\share or a drive letter mapped to one), so
+    setup stopped at "could not prepare the short Windows path for xtensa-esp-elf".
+    Builds over the network would also be far slower."""
+    if sys.platform != "win32":
+        return None
+    from src.modules.windows_components import on_network_share
+
+    local = os.environ.get("LOCALAPPDATA", "")
+    if not on_network_share(src) or not Path(local).is_absolute() or on_network_share(local):
+        return None
+    return Path(local) / "MCU-Flasher" / "micropython"
+
+
 def tool_store() -> Path:
     src = Path(__file__).resolve().parents[2] / "src"
     name = "micropython" if sys.platform == "win32" else ".micropython"
-    store = _lite_engine_path("MCU_LITE_MICROPYTHON_STORE") or src / name
+    store = _lite_engine_path("MCU_LITE_MICROPYTHON_STORE") or _local_windows_store(src) or src / name
     return store / f"{sys.platform}-{platform.machine().lower()}" / IDF_VERSION
 
 

@@ -235,7 +235,10 @@ them, see the [README](README.md).
   Every Python environment on Windows, ESP-IDF's included, now holds real copies
   of its files. On a network drive the links virtualenv made arrived as empty
   files, so ESP-IDF's Python could not start (code 3221227285) and setup looped
-  on "Retry ESP-IDF Setup"; a copy left broken that way is rebuilt.
+  on "Retry ESP-IDF Setup"; a copy left broken that way is rebuilt. When MCU
+  Flasher runs from a network drive, ESP-IDF and its compilers install on the
+  PC's own disk, in `%LOCALAPPDATA%\MCU-Flasher\micropython`, because Windows
+  cannot give the compilers a short path to a network folder.
   The first launch of a fresh Windows copy clears the saved Cloud sign-in even
   if a private Python environment has already been prepared.
   Any other board's compiler and uploader
