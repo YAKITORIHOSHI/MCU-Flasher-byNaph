@@ -1680,9 +1680,12 @@ def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
     if (not python.is_file() or not (root / "python/pyvenv.cfg").is_file()
             or run_tool([python, "--version"], cwd=root, environment=env, cancelled=cancelled, check=False)):
         # The official installer refuses to create its own environment from
-        # a venv. Create it with our private host interpreter first.
-        _create_venv(base, root / "python", cwd=root, environment=env, report=report, cancelled=cancelled,
-                     timeout=180)
+        # a venv. Create it with our private host interpreter first. A python.exe
+        # that cannot start (empty DLLs from an earlier symlinked copy on a network
+        # share) is never reused: virtualenv would keep those files.
+        _remove_tree(root / "python")
+        _create_venv(base, root / "python", copies=sys.platform == "win32", cwd=root, environment=env,
+                     report=report, cancelled=cancelled, timeout=180)
     # Retry pip preparation even if an interrupted setup left python.exe.
     if run_tool([python, "-I", "-B", "-m", "pip", "--version"],
                 cwd=root, environment=env, cancelled=cancelled, check=False):

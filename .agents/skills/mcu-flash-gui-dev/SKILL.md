@@ -196,7 +196,9 @@ Verify `verify_windows_components.py`, `verify_package_jobs.py` and `verify_boot
 Embeddable Python goes straight to `windows_virtualenv.py` with its verified
 virtualenv and pip seed. Keep routine PlatformIO percentages in live rows and
 record named package installs and actual failures in the log. Windows MicroPython
-uses the same environment creator. Run ESP-IDF scripts with isolated sibling
+uses the same environment creator. `virtualenv_arguments` always passes `--copies`
+on Windows: symlinks on an SMB share become 0-byte DLLs and python.exe exits
+0xC0000715. ESP-IDF's env is removed and rebuilt when its python.exe can't run. Run ESP-IDF scripts with isolated sibling
 imports and UTF-8, and keep CMake and GCC on the short verified toolchain paths
 through Bootstrap and upload-time firmware builds. Use one temporary CMake
 project per Windows board and up to two build workers sharing the compiler

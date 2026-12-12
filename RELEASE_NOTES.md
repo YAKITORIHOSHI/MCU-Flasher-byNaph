@@ -232,6 +232,10 @@ them, see the [README](README.md).
   drive, and the panel uses the glass style over a blurred background. It finishes its package cleanup before
   opening the workspace. Windows uses a verified virtualenv with a pip seed for
   embeddable Python and keeps PlatformIO's package progress in live rows.
+  Every Python environment on Windows, ESP-IDF's included, now holds real copies
+  of its files. On a network drive the links virtualenv made arrived as empty
+  files, so ESP-IDF's Python could not start (code 3221227285) and setup looped
+  on "Retry ESP-IDF Setup"; a copy left broken that way is rebuilt.
   The first launch of a fresh Windows copy clears the saved Cloud sign-in even
   if a private Python environment has already been prepared.
   Any other board's compiler and uploader

@@ -30,6 +30,11 @@ def verified_zipapp(path: Path) -> bool:
 
 
 def virtualenv_arguments(base: Path, root: Path, *, copies: bool = False) -> list[str]:
+    # Windows environments always get real copies. virtualenv otherwise makes
+    # symlinks where it may, and on a network share (\\server\share, a mapped
+    # drive) those arrive as empty files: python.exe then fails to start with
+    # 0xC0000715 because python314.dll is 0 bytes.
+    copies = copies or sys.platform == "win32"
     archive = base.parent / "virtualenv.pyz"
     if verified_zipapp(archive):
         # CPython's ._pth also excludes a directly invoked zipapp from sys.path.
