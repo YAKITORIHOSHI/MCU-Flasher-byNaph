@@ -22,7 +22,9 @@ def update_functions(**values):
     tree = ast.parse(source.read_text(encoding="utf-8-sig"))
     names = {"_pip_installed_version", "_version_tuple", "check_pip_package_update",
              "_pio_installed_version", "_pio_upgrade", "run_update_checks", "_preseed_venv_site_packages"}
-    namespace = dict(sys=sys, Path=Path, **values)
+    # HTTPS trust is covered by verify_https_trust.py; fixtures never patch the live ssl module.
+    namespace = dict(sys=sys, Path=Path, _trust_https_downloads=lambda: None)
+    namespace.update(values)
     exec(compile(ast.Module(body=[node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in names], type_ignores=[]), str(source), "exec"), namespace)
     return namespace
@@ -457,8 +459,9 @@ class ArduinoCliChecks(unittest.TestCase):
             find_arduino_cli=lambda: found, _search_arduino_cli_install_dirs=lambda: None,
             _user_arduino_cli=lambda: installed if state["installed"] else None,
             _arduino_cli_version_of=lambda cli: "1.5.1" if cli in working else None,
-            _is_process_elevated=lambda: False, _install_arduino_cli_with_winget=Mock(return_value=False),
-            _install_arduino_cli_for_user=Mock(side_effect=install), _cache_arduino_cli_path=Mock())
+            _is_process_elevated=lambda: False, _install_arduino_cli_with_msi=Mock(return_value=False),
+            _install_arduino_cli_for_user=Mock(side_effect=install), _cache_arduino_cli_path=Mock(),
+            _LAST_ARDUINO_CLI_ERROR="")
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(ROOT / "src/modules/bootstrap.py"), "exec"), namespace)
         return namespace
 
@@ -730,6 +733,16 @@ class OpenCodeInstallChecks(unittest.TestCase):
         self.assertEqual(self.commands[0][-1], "opencode-ai")
         self.assertIn("--ignore-scripts=false", self.commands[0])
         self.assertGreaterEqual(self.timeouts[0], 600)
+
+    def test_setup_downloads_opencode_under_its_checking_heading(self):
+        # Checking and downloading used to open two headings with a divider between them.
+        self.assertTrue(self.namespace["ensure_opencode_cli"](heading=False))
+        self.namespace["section"].assert_not_called()
+        self.assertIn("downloading", self.namespace["status"].call_args_list[0].args[0])
+        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
+        self.assertIn("elif not ensure_opencode_cli(heading=False):", source)
+        node = source[source.index("def _install_nodejs_lts_with_winget"):]
+        self.assertNotIn("section(", node[:node.index("\ndef ")], "Node.js for OpenCode stays under its heading")
 
     def test_stopped_install_is_not_followed_by_a_second_npm(self):
         self.returncode, self.timed_out = 1, True

@@ -166,6 +166,13 @@ def _configure_windows_environment() -> None:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("naph.mcuflasher.gui.v3")
     except Exception:
         pass
+    try:
+        # Update checks, board downloads and AI tools reach GitHub, whose root a
+        # fresh Windows only fetches when a Windows program asks for it.
+        from src.modules.https_trust import ensure_https_trust
+        ensure_https_trust()
+    except Exception:
+        pass
 
 
 def main() -> int:

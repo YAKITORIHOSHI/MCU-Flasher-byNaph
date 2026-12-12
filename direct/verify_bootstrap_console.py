@@ -254,20 +254,52 @@ from src.modules import bootstrap_console
 
 
 class WindowsNoConsoleChecks(unittest.TestCase):
-    """Until Qt is restored, Windows shows nothing: no console and no other window."""
+    """Until Qt is restored, Windows opens no console: only a small native holding window."""
 
     def test_windows_view_never_opens_a_console_and_keeps_events_for_the_window(self):
-        windll, record = MagicMock(), Mock()
-        with patch("ctypes.windll", windll, create=True), patch.object(sys, "platform", "win32"):
+        holding = MagicMock()
+        holding.return_value.start.return_value = True
+        record = Mock()
+        with patch("src.modules.bootstrap_holding_window.HoldingWindow", holding), \
+                patch("src.modules.app_identity.claim_process") as claim, \
+                patch.object(sys, "platform", "win32"):
             view = ConsoleBootstrapView(Mock(), record, dispatcher=BootstrapDispatcher())
             view._on_log("Retained for the window", "ok")
+            view._on_status("Installing PySide6 for the setup window...")
             view._on_progress(40)
             view.retire()
         self.assertIsNone(view._stream)
-        self.assertEqual(windll.mock_calls, [])
+        claim.assert_called_once_with()
+        window = holding.return_value
+        window.start.assert_called_once_with()
+        window.set_status.assert_called_once()
+        self.assertIn("PySide6", window.set_status.call_args.args[0])
+        window.close.assert_called_once_with()
+        self.assertIsNone(view._holding)
         self.assertEqual(view.snapshot(), [("Retained for the window", "ok")])
         self.assertTrue(view.closed)
         record.assert_not_called()
+
+    def test_holding_window_failure_never_stops_setup(self):
+        holding = MagicMock(side_effect=OSError("no desktop"))
+        record = Mock()
+        with patch("src.modules.bootstrap_holding_window.HoldingWindow", holding), \
+                patch("src.modules.app_identity.claim_process"), patch.object(sys, "platform", "win32"):
+            view = ConsoleBootstrapView(Mock(), record, dispatcher=BootstrapDispatcher())
+            view._on_status("Still running")
+            view.retire()
+        self.assertIsNone(view._holding)
+        self.assertTrue(view.closed)
+        record.assert_called_once()
+
+    def test_holding_text_names_the_step_and_elapsed_time(self):
+        from src.modules.bootstrap_holding_window import HoldingWindow, holding_text
+        text = holding_text("Installing PySide6", 125)
+        self.assertIn("setup window", text)
+        self.assertIn("Installing PySide6", text)
+        self.assertTrue(text.endswith("Elapsed 2:05"))
+        with patch.object(sys, "platform", "linux"):
+            self.assertFalse(HoldingWindow().start())
 
 
 class QtFirstChecks(unittest.TestCase):

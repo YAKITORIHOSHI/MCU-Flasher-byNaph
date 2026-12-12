@@ -218,16 +218,26 @@ them, see the [README](README.md).
   setup keeps its files and Windows' working folder on the local disk, so it
   also works when the app runs from a network drive. CP210x setup stages Silicon Labs' universal INF and applies its
   parameters. The **Activity summary** shows the current Node.js and OpenCode
-  stage. **Technical details** shows WinGet output.
-  Windows Bootstrap installs WebView2 when it is missing and verifies its
-  registration. It finishes its package cleanup before
+  stage, with OpenCode's check and download under one heading.
+  **Technical details** shows installer output.
+  Windows Bootstrap installs WebView2 and Arduino CLI from their bundled
+  installers when they are missing, never through winget, and verifies WebView2's
+  registration. Downloads on Windows also trust the bundled certificate list, so
+  GitHub, PyPI and Espressif downloads work on PCs whose Windows holds only a few
+  root certificates; this is what stopped ESP-IDF and MicroPython setup there.
+  When Bootstrap must first download its window components (a fresh copy, or a
+  recreated `env`), a small window names the step and the time so far instead of
+  showing nothing. Bootstrap and the "What will you use MCU Flasher for?" panel
+  show MCU Flasher's own taskbar icon, also when the app runs from a network
+  drive, and the panel uses the glass style over a blurred background. It finishes its package cleanup before
   opening the workspace. Windows uses a verified virtualenv with a pip seed for
   embeddable Python and keeps PlatformIO's package progress in live rows.
   The first launch of a fresh Windows copy clears the saved Cloud sign-in even
   if a private Python environment has already been prepared.
   Any other board's compiler and uploader
-  download the first time you compile for it. Windows components come from winget
-  where it offers them, and a normal start asks for no permission. Every Windows
+  download the first time you compile for it. Node.js LTS can come from winget;
+  every other Windows component comes from its bundled installer or checked
+  archive, and a normal start asks for no permission. Every Windows
   start opens the Bootstrap window, which checks for an application update, then
   runs and logs every installation check before opening the workspace; a window
   opened while the workspace already runs opens directly. Windows Bootstrap can

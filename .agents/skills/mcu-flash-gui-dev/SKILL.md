@@ -165,10 +165,21 @@ preview (`ai_revert_dialog.py`) that names what cannot be undone because it chan
 since. The history stays in the sketch, hidden on every host (`hide_ai_history`), and
 fixtures never touch a real one. Verify `verify_ai_revert.py`.
 
-**Windows setup.** `src/modules/windows_components.py` uses winget for what it packages
-(WebView2, Arduino CLI, Node.js LTS, private Python) and the bundled installers
-otherwise; the USB drivers are not in winget. Arduino CLI and Node.js unpack for the
-user from checked archives, so neither asks for permission. `PromptLedger` asks once
+**Windows setup.** WebView2 and Arduino CLI always come from their bundled installers
+(`installers/`), never winget: winget's source fails on some PCs (0x8a15000f). Only
+Node.js LTS still tries winget first. Arduino CLI falls back to the checked per-user
+archive when its MSI cannot run, so neither asks for permission.
+`src/modules/https_trust.py` (`ensure_https_trust`, called by Bootstrap, the workspace
+and `micropython_tools`) adds certifi's list to Python's default HTTPS context and sets
+`SSL_CERT_FILE` for child processes on Windows: PCs with few root certificates fail
+GitHub otherwise, which broke ESP-IDF/MinGit downloads. Setting `SSL_CERT_FILE` inside
+a running process does not help; it must be set before a child starts.
+Before Qt exists (fresh copy or recreated `env`), `bootstrap_console.ConsoleBootstrapView`
+opens `bootstrap_holding_window.HoldingWindow`, a ctypes-only window with the step and
+elapsed time, so pythonw never shows nothing for minutes; failure never stops setup.
+Bootstrap claims the AppUserModelID before its QApplication, and `main/qt/taskbar.py`
+`relaunch_icon()` copies the icon to `%LOCALAPPDATA%\MCU-Flasher` when the app runs
+from a network share, since the taskbar cannot use an icon on a share. `PromptLedger` asks once
 per component and installer; setup or repair asks again on purpose. Every start
 runs the full checks, and a normal one repeats no settled question.
 Install CH34x from WCH's complete driver set in `installers/CH34x/` with
@@ -2482,7 +2493,7 @@ MCU Flasher by Naph/
 ├── installers/                      # Offline Binaries, Toolchains & USB Drivers (Git LFS)
 │   ├── CP210x/                      # Silicon Labs CP210x USB drivers
 │   ├── CH34x/                       # WCH CH340 / CH341 USB serial drivers
-│   ├── arduino-cli.msi              # Arduino CLI installer for PCs without winget
+│   ├── arduino-cli.msi              # Arduino CLI installer (always used; never winget)
 │   ├── MicrosoftEdgeWebview2Setup.exe # Bundled WebView2 installer
 │   └── msys2-*.exe                  # Bundled MSYS2 build tools
 │

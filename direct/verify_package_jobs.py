@@ -656,6 +656,7 @@ class PackageJobChecks(unittest.TestCase):
                 patch('src.modules.offline_mode.finish_bootstrap'), \
                 patch('direct.ubuntu.arduino_cli.ensure_arduino_cli', return_value='fixture-arduino'), \
                 patch('direct.ubuntu.opencode_setup.ensure_opencode_cli', return_value='fixture-opencode'), \
+                patch('src.modules.setup_purpose.wants_arduino', return_value=True), \
                 patch.object(setup.venv, 'EnvBuilder') as builder, \
                 patch.object(setup.subprocess, 'run', side_effect=run), \
                 patch.object(setup.subprocess, 'call', side_effect=launch), \

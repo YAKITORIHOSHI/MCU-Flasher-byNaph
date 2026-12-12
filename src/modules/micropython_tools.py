@@ -1014,6 +1014,9 @@ def _download(release: _Release, folder: Path, *, report, cancelled, progress=No
     from http.client import HTTPException
     from urllib.request import Request, urlopen
 
+    from src.modules.https_trust import ensure_https_trust
+    # A fresh Windows lacks GitHub's root certificate until a Windows program asks for it.
+    ensure_https_trust()
     target = folder / release.name
     if target.is_file() and target.stat().st_size == release.size and _file_sha256(target) == release.sha256:
         report(f"Using the downloaded {release.name}.")

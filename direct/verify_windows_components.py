@@ -181,7 +181,7 @@ class WingetChecks(Fixture):
         summary = BootstrapPresentation()
         gui._append.side_effect = lambda text, tag: summary.summaries(text, tag)
         scope = bootstrap_functions({"_install_nodejs_lts_with_winget", "_installer_diagnostics"}, {
-            "_gui": gui, "section": Mock(), "ok": Mock(),
+            "_gui": gui, "section": Mock(), "status": Mock(), "ok": Mock(),
             "warn": lambda text: summary.summaries(text, "warn"), "_find_usable_npm_cmd": lambda: None,
         })
         with patch.object(components, "winget_install",
@@ -356,20 +356,21 @@ class WebView2Checks(Fixture):
         self.scope["_prepare_webview2_installer"].assert_not_called()
         self.scope["_wait_for_webview2_runtime"].assert_not_called()
 
-    def test_winget_checks_registration_and_uses_existing_permissions(self):
-        for elevated, scope in ((False, "user"), (True, "machine")):
+    def test_bundled_installer_is_used_instead_of_winget(self):
+        # winget's source can be missing on a fresh Windows (0x8a15000f).
+        for elevated in (False, True):
             with self.subTest(elevated=elevated):
                 self.scope["_is_process_elevated"].return_value = elevated
                 self.assertTrue(self.ensure())
-                self.winget.assert_called_with("webview2", timeout=300, scope=scope)
+                self.winget.assert_not_called()
+                self.scope["_prepare_webview2_installer"].assert_called()
                 self.scope["_wait_for_webview2_runtime"].assert_called_with(timeout=45)
-        self.scope["_prepare_webview2_installer"].assert_not_called()
 
-    def test_silent_fallback_requires_registration_after_installer_success(self):
+    def test_silent_installer_requires_registration_after_installer_success(self):
         wait = self.scope["_wait_for_webview2_runtime"]
         for registered in (True, False):
             with self.subTest(registered=registered):
-                wait.side_effect = [False, registered]
+                wait.side_effect = [registered]
                 self.assertEqual(self.ensure(), registered)
                 self.scope["subprocess"].run.assert_called_with(
                     [str(self.installer), "/silent", "/install"],

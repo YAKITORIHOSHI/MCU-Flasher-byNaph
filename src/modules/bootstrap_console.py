@@ -1,8 +1,9 @@
-"""Windowless holding view used only until Bootstrap's own Qt window opens.
+"""Holding view used only until Bootstrap's own Qt window opens.
 
 The release ships Qt, so this exists only while missing or damaged Qt is restored.
-It never opens a console: Bootstrap restores Qt first, then every other step shows
-in its window. The installer pipeline stays in bootstrap.py. Workers enqueue
+It never opens a console. On Windows a small native window (bootstrap_holding_window)
+names the current step meanwhile; Bootstrap restores Qt first, then every other
+step shows in its window. The installer pipeline stays in bootstrap.py. Workers enqueue
 events; only the creating thread handles them, and the window receives them all.
 """
 from __future__ import annotations
@@ -31,10 +32,27 @@ class ConsoleBootstrapView:
         self._shown_chars = 0
         self._status = ""
         self._progress = 0
-        # Windows shows nothing until the Qt window takes over; other hosts are fixtures.
+        # pythonw has no console on Windows: a small native window names the step
+        # until the Qt window takes over. Other hosts print; tests pass a stream.
         self._stream = stream if stream is not None else (None if sys.platform == "win32" else sys.stdout)
+        self._holding = None
+        if stream is None and sys.platform == "win32":
+            self._holding = self._open_holding_window()
         dispatcher.attach(self.dispatch)
         self._write("MCU Flasher setup is preparing its components. Its window opens when they are ready.")
+
+    def _open_holding_window(self):
+        try:
+            from pathlib import Path
+            from src.modules.bootstrap_holding_window import HoldingWindow
+            from src.modules.app_identity import claim_process
+            claim_process()  # Group it under MCU Flasher's taskbar icon, not Python's.
+            icon = Path(__file__).resolve().parents[1] / "assets" / "mcu_icon.ico"
+            window = HoldingWindow(icon=icon)
+            return window if window.start() else None
+        except Exception as error:  # pylint: disable=broad-except
+            self.record_exception(f"Setup holding window could not open: {error}")
+            return None
 
     def _write(self, text):
         if self._stream is None:
@@ -70,6 +88,8 @@ class ConsoleBootstrapView:
         status = concise_status(text)
         if status != self._status:
             self._status = status
+            if self._holding is not None:
+                self._holding.set_status(status)
             shown = getattr(self, "_percent_shown", True)
             self._write(f"[{self._progress:3d}%] {status}" if shown else f"  {status}")
 
@@ -107,6 +127,9 @@ class ConsoleBootstrapView:
         """Close this view while retaining its dispatcher and installer state."""
         self.closed = True
         self._stream = None
+        holding, self._holding = self._holding, None
+        if holding is not None:
+            holding.close()
 
     def pump(self):
         if not self.closed and threading.get_ident() == self.thread_id:
