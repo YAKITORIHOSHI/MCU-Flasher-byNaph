@@ -198,7 +198,10 @@ virtualenv and pip seed. Keep routine PlatformIO percentages in live rows and
 record named package installs and actual failures in the log. Windows MicroPython
 uses the same environment creator. `virtualenv_arguments` always passes `--copies`
 on Windows: symlinks on an SMB share become 0-byte DLLs and python.exe exits
-0xC0000715. ESP-IDF's env is removed and rebuilt when its python.exe can't run. Run ESP-IDF scripts with isolated sibling
+0xC0000715. ESP-IDF's env is removed and rebuilt when its python.exe can't run.
+`tool_store()` moves to `%LOCALAPPDATA%\MCU-Flasher\micropython` when `src` is on a
+network share (`_local_windows_store`): junctions can't target a share, so GCC's
+short path needs a local store. Run ESP-IDF scripts with isolated sibling
 imports and UTF-8, and keep CMake and GCC on the short verified toolchain paths
 through Bootstrap and upload-time firmware builds. Use one temporary CMake
 project per Windows board and up to two build workers sharing the compiler
