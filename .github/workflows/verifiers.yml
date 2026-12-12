@@ -1,0 +1,81 @@
+name: Verifiers
+
+# Hardware-free checks on every push to main and every pull request, on Ubuntu and
+# Windows. A failure that already fails on the previous revision is reported as
+# pre-existing; only new failures turn the check red.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verifiers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verifiers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: '3.12'
+          - os: windows-latest
+            python: '3.14'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONFAULTHANDLER: '1'
+      QT_QPA_PLATFORM: offscreen
+      QTWEBENGINE_CHROMIUM_FLAGS: --disable-gpu
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Ubuntu runtime
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libnss3 libnspr4 libgbm1 libdbus-1-3 libfontconfig1 libxkbcommon0 libxcb-cursor0
+          python -m venv .venv-linux
+          .venv-linux/bin/python -m pip install -r direct/ubuntu/requirements.txt websockets
+      - name: Windows runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m venv env
+          & env/Scripts/python.exe -m pip install 'PySide6>=6.7,<7' 'PyQt5>=5.15,<6' 'QScintilla>=2.14,<3' 'libclang==18.1.1' 'psutil>=5.9,<8' 'requests>=2.31,<3' 'pyserial>=3.5,<4' 'esptool>=4.11,<6' 'platformio>=6.1,<7' 'click>=8.1.8,<8.2' websockets pywinpty pywin32
+          exit $LASTEXITCODE
+      - name: Previous revision
+        id: base
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "ref=origin/${{ github.base_ref }}" >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ github.event.before }}" ] && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            echo "ref=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=HEAD~1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verifiers (Ubuntu)
+        if: runner.os == 'Linux'
+        run: .venv-linux/bin/python -B direct/run_verifiers.py --jobs 2 --timeout 600 --baseline "${{ steps.base.outputs.ref }}"
+      - name: Verifiers (Windows)
+        if: runner.os == 'Windows'
+        run: env/Scripts/python.exe -B direct/run_verifiers.py --jobs 2 --timeout 600 --baseline "${{ steps.base.outputs.ref }}"
+      - name: Verifier logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: verifier-logs-${{ matrix.os }}
+          path: temp/audit/verifier-runs/*.log
+          if-no-files-found: warn

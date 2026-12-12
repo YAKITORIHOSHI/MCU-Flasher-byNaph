@@ -13,12 +13,13 @@ desktop recipes. Check the same ZIP in Android's unit tests, in the local-only
 restart, interruption, API 24, and 16 KiB device claims until they pass on
 real hardware. See `mcu-flasher-apk` for the exact evidence.
 
-**No CI.** The owner removed the GitHub Actions workflows for good on 2026-11-27: nothing
-runs on push or pull request, so verify locally, one verifier at a time, and never add a
-workflow back. Mentions of CI runs, runners or `.yml` files below are history. What only
-those runners did stays unverified until tried on a real machine: a GUI first launch under
-Xvfb, native Windows and ARM64 hosts, and the `--native` modes, which still refuse to
-run outside an isolated Actions runner so that they never open windows on a desktop.
+**CI.** `.github/workflows/verifiers.yml` runs `direct/run_verifiers.py --baseline` on
+Ubuntu and Windows for every push to main and every pull request; only a failure that
+the previous revision does not have turns it red. The owner asked for CI again after
+removing the older workflows; mentions of those runs or `.yml` files below are history.
+Still verify locally before pushing. Hardware, a GUI first launch under Xvfb, ARM64
+hosts and the `--native` modes stay unverified until tried on a real machine; `--native`
+still refuses to run outside an isolated Actions runner.
 
 New in the sweep: `verify_port_replug` (hotplug, handle ownership and noise),
 `verify_board_labels`, `verify_windows_components` (mocked hosts; native Windows
