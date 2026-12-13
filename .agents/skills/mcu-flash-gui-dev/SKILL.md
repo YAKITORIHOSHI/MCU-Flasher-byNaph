@@ -182,7 +182,13 @@ draws the PySide6 pip row's percent as the app's own 24-cell bar (`holding_text`
 fed by `ConsoleBootstrapView._on_update_block`; it covers only that download.
 Bootstrap claims the AppUserModelID before its QApplication, and `main/qt/taskbar.py`
 `relaunch_icon()` copies the icon to `%LOCALAPPDATA%\MCU-Flasher` when the app runs
-from a network share, since the taskbar cannot use an icon on a share. `PromptLedger` asks once
+from a network share, since the taskbar cannot use an icon on a share. From a share
+QtWebEngine's sandboxed renderer cannot start (ProcessGone 18, SBOX_ERROR_CREATE_PROCESS),
+so `runtime_resources.use_local_webengine_runtime()` (from `configure_webengine_environment`
+and Bootstrap's worker) copies PySide6's DLLs, `QtWebEngineProcess.exe`, `resources` and
+`qtwebengine_locales` once per PySide6 build to `%LOCALAPPDATA%\MCU-Flasher\webengine\<key>`
+and sets `QTWEBENGINEPROCESS_PATH`/`_RESOURCES_PATH`/`_LOCALES_PATH`. Never add
+`--no-sandbox`; only the process path local crashes 0xC0000409. `PromptLedger` asks once
 per component and installer; setup or repair asks again on purpose. Every start
 runs the full checks, and a normal one repeats no settled question.
 Install CH34x from WCH's complete driver set in `installers/CH34x/` with
@@ -907,7 +913,11 @@ Verify actual production paths with
 A Wi-Fi (OTA) port is an IP address: its monitor is `WifiMonitorLink`, a TCP link to
 the sketch's command server on port 5000 with no baud or control lines, opened
 outside `_serial_lock` and retried every few seconds while selected. An OTA upload
-closes it and reopens it after the board restarts (`verify_ota.py`).
+closes it and reopens it after the board restarts (`verify_ota.py`). A stop cannot
+close a link still connecting, so OTA and MicroPython Wi-Fi uploads call
+`_settle_wifi_monitor()` after `_stop_serial_monitor()`: it waits until every such
+open has been adopted or retired, otherwise the late link held the board's one
+WebREPL session or command port and the first upload failed.
 
 Every native combo popup gets `main/qt/combo_popup.py` after style polish. Paint
 one cached frosted scene in its own clipped popup, with transparent view/viewport,
@@ -1493,6 +1503,12 @@ setup, downloader and editor fixtures. Windows Qt ranges and native Ubuntu at
   `MicroPythonBuildLog.esptool()` names bootloader, partition table and
   `micropython.bin` with `use_images`, so esptool's "Writing at" lines become
   the app's Flashing [n/3] bars; `esptool_done()` ends it in a `finally`.
+  `MicroPythonBuildLog.connecting()` gives each REPL/WebREPL attempt its own
+  `micropython-connection-<n>` key, and the uploader's "Connected to … on <port>."
+  replaces that row with the Connected line.
+  `_prepare_project_packages` runs ensurepip and pip with `--quiet` (`_pip_command(..., quiet=True)`)
+  and prints one "Installed …" line; `micropython_log._PIP_PATH_LINE` also drops pip lines that
+  only name a folder on the PC (Looking in links, Processing <path>, Requirement already satisfied).
 
 - Ctrl+Shift+F opens the owned modeless Find All dialog. Search only root editable
   sketch sources/text notes, overlay dirty Monaco snapshots, use literal case/word
@@ -2835,6 +2851,12 @@ chosen part is prepared: the Arduino-CLI/PlatformIO/default-board block runs und
 `arduino_wanted`, ESP-IDF under `micropython_wanted`, and `startup_ready`/`preflight` accept a
 MicroPython-only installation without Arduino boards. Settings adds the other part through
 `--install-arduino` (Arduino C++ setup) or `--install-esp-idf`. Verify `verify_setup_purpose.py`.
+The project selector mirrors the ESP-IDF prompt for Arduino C++: `project_dialog.arduino_ready()`
+(`wants_arduino()`, True when unreadable) gates the Arduino Ghost Sketch, a new Arduino project and
+an existing Arduino sketch (or a folder only a rename makes one) in `_open_validated_project`;
+`offer_arduino_setup()` ("Arduino C++ tools required") calls the workspace's `restart_for_arduino`
+or `start_workspace_restart(root, mode="--install-arduino")`. Verify `verify_ghost_ui.py`, whose
+selector setUp patches `arduino_ready` so no check reads this PC's setup.
 
 **Application update status.** The update shows stage, percentage and elapsed time on the
 status line only; `set_progress_shown(False)` hides the bar for it (`progress_shown` event).

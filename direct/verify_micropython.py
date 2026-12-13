@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from main import web_bridge
-from main.core import constants, ghost_sketch, micropython_backend, sketch_project
+from main.core import constants, ghost_sketch, micropython_backend, micropython_log, sketch_project
 from main.core import python_project_import as importer
 from main.core.project_scaffold import create_project_scaffold
 from src.modules import bootstrap_micropython
@@ -446,6 +446,18 @@ class SketchChecks(unittest.TestCase):
             self.assertEqual(offline[offline.index("--find-links") + 1], str(self.root / "wheels"))
             self.assertIn("--no-index", offline)
             self.assertNotIn("--no-index", tools._pip_command(python, [tools.MPY_CROSS, "esptool==4.8.1"]))
+            # A sketch's tools install quietly: pip's lines name the wheel store's folder on this PC.
+            self.assertNotIn("--quiet", offline)
+            self.assertIn("--quiet", tools._pip_command(python, tools.PROGRAM_TOOLS, quiet=True))
+            log = micropython_log.MicroPythonBuildLog(Mock(), self.root, "ESP32 / WROOM", "COM10")
+            for line in (r"Looking in links: c:\Users\Admin\AppData\Local\MCU-Flasher\micropython\wheels",
+                         r"Processing C:\Users\Admin\AppData\Local\MCU-Flasher\micropython\wheels\mpy_cross.whl",
+                         "Processing /home/owner/.micropython/wheels/mpremote.whl",
+                         r"Requirement already satisfied: pyserial in c:\sketch\.venv\lib\site-packages"):
+                log.report(line)
+            log.api.emit.assert_not_called()
+            log.report("Installed mpy-cross 1.29.0 and mpremote 1.29.0")
+            self.assertEqual(log.api.emit.call_count, 1)
             # A failed download is reported, never raised: firmware comes first. Cancelling still stops.
             report = Mock()
             with patch.object(tools, "run_tool", side_effect=FileNotFoundError("pip")):
@@ -1808,6 +1820,11 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(boxes[2][1], [("Model", "ESP32 module with ESP32"), ("MicroPython", "v1.29.0 on 2026-11-30"),
                                        ("CPU", "240 MHz"), ("Flash Size", "8 MB"), ("RAM", "128 KB heap"),
                                        ("Filesystem", "6 MB"), ("MAC Address", "aa:bb:cc:dd:ee:ff"), ("Port", "COM10")])
+        # "Connecting…" becomes "Connected" in place: one row, not two.
+        connection = [row for row in console if "MicroPython REPL" in row["text"] and "Connect" in row["text"]]
+        self.assertEqual([row["text"] for row in connection],
+                         ["  Connecting to the MicroPython REPL…", "  Connected to the MicroPython REPL"])
+        self.assertEqual({row.get("progress_key") for row in connection}, {"1:micropython-connection-1"})
         progress, = [row for row in console if row.get("progress_key") == "1:upload-progress"]
         self.assertIn("Writing", progress["text"])
         self.assertIn(" 25.0% | main.py · 512 bytes of 1 KB", progress["text"])

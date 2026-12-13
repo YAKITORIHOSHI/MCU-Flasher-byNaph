@@ -122,6 +122,7 @@ def run(api, can_skip: bool = False) -> None:
         reopen = api.serial_running or api.monitor_follows_port  # Lite's monitor opens on Connect only.
         api._stop_serial_monitor()  # The sketch answers BUSY during OTA: its command link stays closed.
         monitor_paused = True
+        api._settle_wifi_monitor()  # A monitor link still connecting closes before the invitation.
         port = int(device.get("ota_port") or DEFAULT_OTA_PORT)
         api._print_info_box("Wi-Fi Upload", [
             ("Board", board_name), ("Address", f"{address}:{port}"),

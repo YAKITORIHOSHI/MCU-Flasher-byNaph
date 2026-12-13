@@ -499,6 +499,8 @@ class GhostProjectSelectorChecks(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch('main.core.config.get_theme_mode', return_value='default'))
         self.stack.enter_context(patch('main.core.config.get_open_projects', return_value=[]))
+        # Never read this PC's own setup: each test says whether Arduino C++ is set up.
+        self.stack.enter_context(patch('main.qt.project_dialog.arduino_ready', return_value=True))
         self.stack.enter_context(patch('main.qt.cloud_sketch_panel.CloudSketchService', return_value=InertLayoutCloudService()))
         self.stack.enter_context(patch('main.qt.project_dialog.ProjectDialog._choose_ghost_language',
                                        return_value='arduino'))
@@ -586,6 +588,101 @@ class GhostProjectSelectorChecks(unittest.TestCase):
         create.assert_called_once_with('micropython')
         offer.assert_not_called()
         self.assertEqual(dialog.selected_project, Path(fixture_path('MicroGhost')))
+
+    def test_arduino_without_its_tools_offers_bootstrap_and_creates_no_ghost(self):
+        from main.qt.project_dialog import _ProjectPrompt
+
+        for answer in ('Cancel', 'Download Arduino C++ tools'):
+            with self.subTest(answer=answer):
+                dialog = self.dialog(startup=True)
+                choice = []
+
+                def click():
+                    prompt = APP.activeModalWidget()
+                    choice.append((prompt.windowTitle(), prompt.defaultButton().text().replace('&', '')))
+                    button = next((b for b in prompt.buttons() if b.text().replace('&', '') == answer), None)
+                    (button.click if button else prompt.reject)()
+
+                QTimer.singleShot(0, click)
+                with patch.object(dialog, '_choose_ghost_language', return_value='arduino'), \
+                        patch('main.qt.project_dialog.arduino_ready', return_value=False), \
+                        patch.object(_ProjectPrompt, 'paintEvent'), \
+                        patch('main.core.runtime_recovery.start_workspace_restart',
+                              return_value=SimpleNamespace(poll=lambda: None)) as restart, \
+                        patch('main.core.ghost_sketch.create_ghost_project_path') as create:
+                    dialog._btn_ghost_sketch.click()
+                self.assertEqual(choice, [('Arduino C++ tools required', 'Cancel')])
+                self.assertIsNone(dialog.selected_project)
+                create.assert_not_called()
+                if answer == 'Download Arduino C++ tools':
+                    restart.assert_called_once_with(ROOT, mode='--install-arduino')
+                else:
+                    restart.assert_not_called()
+
+    def test_existing_arduino_sketch_prompts_on_a_micropython_only_setup(self):
+        folder = Path(fixture_path('ExistingArduino'))
+        for validation in ({'success': True, 'language': 'arduino'},
+                           {'success': False, 'error': 'Rename needed', 'rename_to': 'ExistingArduino'}):
+            with self.subTest(validation=validation):
+                dialog = self.dialog()
+                with patch.object(dialog, '_validate_existing_project_folder', return_value=validation), \
+                        patch('main.qt.project_dialog.arduino_ready', return_value=False), \
+                        patch.object(dialog, 'offer_arduino_setup') as offer, \
+                        patch.object(dialog, 'offer_esp_idf_setup') as idf, \
+                        patch.object(dialog, '_dispatch_project_action') as dispatch:
+                    dialog._open_validated_project(folder, dialog._existing_status)
+                offer.assert_called_once_with(dialog._existing_status)
+                idf.assert_not_called()
+                dispatch.assert_not_called()
+
+    def test_arduino_sketch_opens_when_its_tools_are_set_up(self):
+        dialog = self.dialog()
+        folder = Path(fixture_path('ExistingArduino'))
+        with patch.object(dialog, '_validate_existing_project_folder',
+                          return_value={'success': True, 'language': 'arduino'}), \
+                patch('main.qt.project_dialog.arduino_ready', return_value=True), \
+                patch.object(dialog, 'offer_arduino_setup') as offer, \
+                patch.object(dialog, '_dispatch_project_action') as dispatch:
+            dialog._open_validated_project(folder, dialog._existing_status)
+        offer.assert_not_called()
+        dispatch.assert_called_once()
+
+    def test_micropython_sketch_never_asks_for_arduino_tools(self):
+        dialog = self.dialog()
+        folder = Path(fixture_path('ExistingMicroPython'))
+        with patch.object(dialog, '_validate_existing_project_folder',
+                          return_value={'success': True, 'language': 'micropython'}), \
+                patch('src.modules.micropython_tools.idf_ready', return_value=True), \
+                patch('main.qt.project_dialog.arduino_ready', return_value=False), \
+                patch.object(dialog, 'offer_arduino_setup') as offer, \
+                patch.object(dialog, '_dispatch_project_action') as dispatch:
+            dialog._open_validated_project(folder, dialog._existing_status)
+        offer.assert_not_called()
+        dispatch.assert_called_once()
+
+    def test_missing_arduino_tools_from_an_open_project_uses_the_workspace_restart(self):
+        from main.qt.project_dialog import _ProjectPrompt
+
+        self.parent.project_session_warning = lambda: ''
+        self.parent.restart_for_arduino = Mock()
+        self.parent._ghost_sketch.unchanged = lambda: False
+        dialog = self.dialog()
+
+        def click():
+            prompt = APP.activeModalWidget()
+            button = next((b for b in prompt.buttons() if b.text() == 'Download Arduino C++ tools'), None)
+            (button.click if button else prompt.reject)()
+
+        QTimer.singleShot(0, click)
+        with patch.object(dialog, '_choose_ghost_language', return_value='arduino'), \
+                patch('main.qt.project_dialog.arduino_ready', return_value=False), \
+                patch('main.core.runtime_recovery.start_workspace_restart') as bare_restart, \
+                patch.object(_ProjectPrompt, 'paintEvent'):
+            dialog._btn_ghost_sketch.click()
+            APP.processEvents()
+        self.parent.restart_for_arduino.assert_called_once_with()
+        bare_restart.assert_not_called()
+        self.backend.create_ghost_project.assert_not_called()
 
     def test_missing_idf_from_an_open_project_uses_the_workspace_restart(self):
         from main.qt.project_dialog import _ProjectPrompt

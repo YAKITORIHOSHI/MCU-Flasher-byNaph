@@ -62,6 +62,11 @@ class MicroPythonCompileError(RuntimeError):
         return None
 
 
+# pip's informational lines that only name a folder or file on this PC.
+_PIP_PATH_LINE = re.compile(r"(?:Looking in (?:links|indexes):|Requirement already satisfied:|"
+                            r"Processing (?:[A-Za-z]:[\\/]|/|\\\\|\.{1,2}[\\/]))", re.IGNORECASE)
+
+
 class MicroPythonBuildLog:
     def __init__(self, api, project, board, port):
         self.api = api
@@ -72,6 +77,18 @@ class MicroPythonBuildLog:
         self.stage = "Compilation"
         self._facts = {}
         self._esptool = None
+        self._connections = 0
+        self._connected = "  Connected to the MicroPython REPL"
+
+    def _connection_key(self):
+        return f"{getattr(self.api, '_op_session_id', 0)}:micropython-connection-{self._connections}"
+
+    def connecting(self, text, connected="  Connected to the MicroPython REPL"):
+        """One row per connection attempt: "Connecting…" now, replaced in place by its "Connected" line."""
+        self._connections += 1
+        self._connected = connected
+        self.api.emit("console:log", {"text": text, "tag": "magenta", "newline": True,
+                                      "progress_key": self._connection_key()})
 
     def esptool(self, info, port, speed):
         """Show the firmware write as every ESP upload shows it: the chip's box and one
@@ -124,6 +141,8 @@ class MicroPythonBuildLog:
             return
         if line.startswith(("MicroPython upload failed. ", "MicroPython upload paused. ")):
             return  # The workspace reports the reason once, in its failure or recovery line.
+        if _PIP_PATH_LINE.match(line):
+            return  # pip's notes name folders on this PC (the wheel store, site-packages): never shown.
         if line.startswith(("BOARD ", "MEMORY ", "PROGRESS ")):
             kind, _, value = line.partition(" ")
             try:
@@ -135,7 +154,8 @@ class MicroPythonBuildLog:
                 return
         suffix = f" on {self.port}."
         if line.startswith("Connected to ") and self.port and line.endswith(suffix):
-            self.write("  Connected to the MicroPython REPL", "success")
+            details = {"progress_key": self._connection_key()} if self._connections else {}
+            self.api.emit("console:log", {"text": self._connected, "tag": "success", "newline": True, **details})
             model = line[len("Connected to "):-len(suffix)]
             self.api._print_info_box("Actual Board", [("Model", model), *_board_rows(self._facts), ("Port", self.port)])
             return

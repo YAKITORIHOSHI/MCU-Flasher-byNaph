@@ -52,6 +52,17 @@ PROJECT_PREVIEW_MAX_FILES = 256
 _LANGUAGE_LABELS = {ARDUINO: "Arduino C++", MICROPYTHON: "MicroPython"}
 
 
+def arduino_ready() -> bool:
+    """Whether this installation was set up for Arduino C++ (not MicroPython only).
+
+    A setup that cannot be read never blocks a sketch: Bootstrap repairs what is missing."""
+    try:
+        from src.modules.setup_purpose import wants_arduino
+        return wants_arduino()
+    except Exception:
+        return True
+
+
 class _ProjectPreviewSignals(QObject):
     finished = Signal(int, object)
 
@@ -793,6 +804,56 @@ class ProjectDialog(GlassDialog):
         prompt.deleteLater()
         return language
 
+    def offer_arduino_setup(self, status: QLabel | None = None, *, ghost=False) -> None:
+        """Ask before an Arduino C++ sketch opens on an installation set up for MicroPython only."""
+        from main.core.runtime_recovery import start_workspace_restart
+
+        status = status if status is not None else self._current_status_label()
+        workspace = self.parentWidget()
+        restart = getattr(workspace, "restart_for_arduino", None)
+        action = "creating an Arduino C++ Ghost Sketch" if ghost else "opening an Arduino C++ sketch"
+        message = ("Bootstrap will download the Arduino C++ boards, libraries, toolchains and PlatformIO. "
+                   "Select your Arduino C++ sketch again after setup.")
+        if callable(restart):
+            current = getattr(workspace, "_ghost_sketch", None)
+            untouched = current is not None and current.temporary and current.unchanged()
+            message = (("Bootstrap will download the Arduino C++ tools, then reopen MCU Flasher. The unchanged "
+                        "Ghost Sketch closes without saving. " if untouched else
+                        "Bootstrap will download the Arduino C++ tools and reopen your current sketch. ")
+                       + "Open Project to select your Arduino C++ sketch again after setup.")
+            warning = workspace.project_session_warning()
+            if warning:
+                message += f"\n\n{warning}"
+        prompt = _ProjectPrompt(self)
+        self._style_project_prompt(prompt)
+        prompt.setTextFormat(Qt.TextFormat.PlainText)
+        prompt.setWindowTitle("Arduino C++ tools required")
+        prompt.setText(f"Install the Arduino C++ tools before {action}.")
+        prompt.setInformativeText(message)
+        download = prompt.addButton("Download Arduino C++ tools", QMessageBox.ButtonRole.AcceptRole)
+        cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
+        prompt.setDefaultButton(cancel)
+        prompt.setEscapeButton(cancel)
+        prompt.exec()
+        confirmed = prompt.clickedButton() is download
+        prompt.deleteLater()
+        if not confirmed or self._is_busy() or arduino_ready():
+            return
+        if callable(restart):
+            self.reject()
+            QTimer.singleShot(0, workspace, restart)
+            return
+        try:
+            child = start_workspace_restart(Path(__file__).resolve().parents[2], mode="--install-arduino")
+            if child.poll() is not None:
+                raise OSError("The restart helper stopped before Bootstrap could open.")
+        except OSError as error:
+            self._set_label_tone(status, "error")
+            status.set_icon("error")
+            status.setText(f"Could not open Bootstrap. {error}")
+            return
+        self.reject()
+
     def offer_esp_idf_setup(self, status: QLabel | None = None, *, ghost=False) -> None:
         from main.core.runtime_recovery import start_workspace_restart
         from src.modules.micropython_tools import IDF_VERSION, idf_ready, setup_problem, tool_store
@@ -862,6 +923,9 @@ class ProjectDialog(GlassDialog):
             if not idf_ready():
                 self.offer_esp_idf_setup(status, ghost=True)
                 return
+        elif language == ARDUINO and not arduino_ready():
+            self.offer_arduino_setup(status, ghost=True)
+            return
         result = {}
         def create(in_new_window):
             if self._backend:
@@ -1166,6 +1230,10 @@ class ProjectDialog(GlassDialog):
             if not idf_ready():
                 self.offer_esp_idf_setup(status)
                 return
+        if ((validation.get("success") and validation.get("language") == ARDUINO)
+                or (not validation.get("success") and validation.get("rename_to"))) and not arduino_ready():
+            self.offer_arduino_setup(status)
+            return
         if validation.get("python_import"):
             self._offer_python_import(validation["python_import"], status)
             return
@@ -1283,6 +1351,9 @@ class ProjectDialog(GlassDialog):
             if not idf_ready():
                 self.offer_esp_idf_setup(self._new_status)
                 return
+        elif language == ARDUINO and not arduino_ready():
+            self.offer_arduino_setup(self._new_status)
+            return
 
         def create(in_new_window: bool) -> dict:
             options = {

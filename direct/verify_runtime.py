@@ -157,6 +157,54 @@ class RuntimeChecks(unittest.TestCase):
                     runpy.run_path(str(ROOT / entry), run_name="__main__")
                 self.assertEqual(stopped.exception.code, 1)
 
+    def test_windows_network_share_uses_a_local_webengine_copy_and_keeps_the_sandbox(self):
+        import tempfile
+        from src.modules import runtime_resources as resources
+        with patch.object(resources.sys, "platform", "win32"), \
+                patch.object(resources.sys, "executable", r"\\natsuki\mcu-flasher\env\Scripts\pythonw.exe"):
+            self.assertTrue(resources.runs_from_network_share())
+        with patch.object(resources.sys, "platform", "linux"):
+            self.assertFalse(resources.runs_from_network_share())
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch, "share", "PySide6")
+            (source / "resources").mkdir(parents=True)
+            (source / "translations" / "qtwebengine_locales").mkdir(parents=True)
+            for name in ("QtWebEngineProcess.exe", "Qt6WebEngineCore.dll", "Qt6Core.dll"):
+                (source / name).write_bytes(name.encode())
+            (source / "QtCore.pyd").write_bytes(b"module")
+            (source / "resources" / "icudtl.dat").write_bytes(b"icu")
+            (source / "translations" / "qtwebengine_locales" / "en-US.pak").write_bytes(b"en")
+            cache = Path(scratch, "local", "MCU-Flasher", "webengine")
+            (cache / "old-qt").mkdir(parents=True)
+            copy = Path(resources.local_webengine_runtime(str(source), str(cache)))
+            self.assertEqual(sorted(path.name for path in copy.iterdir()),
+                             sorted([".mcu-flasher-complete", "Qt6Core.dll", "Qt6WebEngineCore.dll",
+                                     "QtWebEngineProcess.exe", "resources", "translations"]))
+            self.assertEqual((copy / "resources" / "icudtl.dat").read_bytes(), b"icu")
+            self.assertFalse((cache / "old-qt").exists())
+            # A complete copy is reused without copying again.
+            with patch("shutil.copy2", side_effect=AssertionError("copied twice")):
+                self.assertEqual(Path(resources.local_webengine_runtime(str(source), str(cache))), copy)
+
+            keys = ("QTWEBENGINEPROCESS_PATH", "QTWEBENGINE_RESOURCES_PATH", "QTWEBENGINE_LOCALES_PATH",
+                    "QTWEBENGINE_CHROMIUM_FLAGS")
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(Path(scratch, "local"))}), \
+                    patch.object(resources, "runs_from_network_share", return_value=True), \
+                    patch.object(resources, "_pyside_folder", return_value=str(source)):
+                for key in keys:
+                    os.environ.pop(key, None)
+                resources.configure_webengine_environment()
+                self.assertEqual(os.environ["QTWEBENGINEPROCESS_PATH"], str(copy / "QtWebEngineProcess.exe"))
+                self.assertEqual(os.environ["QTWEBENGINE_RESOURCES_PATH"], str(copy / "resources"))
+                self.assertEqual(os.environ["QTWEBENGINE_LOCALES_PATH"],
+                                 str(copy / "translations" / "qtwebengine_locales"))
+                # The renderer keeps Chromium's sandbox.
+                self.assertNotIn("--no-sandbox", os.environ["QTWEBENGINE_CHROMIUM_FLAGS"])
+            with patch.dict(os.environ, {}), patch.object(resources, "runs_from_network_share", return_value=False):
+                os.environ.pop("QTWEBENGINEPROCESS_PATH", None)
+                self.assertIsNone(resources.use_local_webengine_runtime())
+                self.assertNotIn("QTWEBENGINEPROCESS_PATH", os.environ)
+
     def test_low_end_profiles_and_background_throttling(self):
         from src.modules import runtime_resources as resources
         for cores in (4, 6):

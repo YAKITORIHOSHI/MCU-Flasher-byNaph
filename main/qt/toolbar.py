@@ -1325,8 +1325,8 @@ class PrimaryToolbar(QToolBar):
                     right.append(self._button_width(self.btn_download, "Resources") if resource_text else 28)
                 if sketch:
                     right[:0] = [self.lbl_sketch_icon.sizeHint().width(), self.lbl_sketch.sizeHint().width()]
-                    if self._folder_advice:
-                        right.insert(0, self.lbl_folder_info.sizeHint().width())
+                if self._folder_advice:  # Measured in every layout: it stays when the caption yields.
+                    right.insert(0, self.lbl_folder_info.sizeHint().width())
                 # Both ends clear the rounded sheet the window paints under this bar.
                 sheet = 2 * (_TINY_BAR_SHEET_PADDING if tiny else _BAR_SHEET_PADDING)
                 return (self.logo.fontMetrics().horizontalAdvance(logo) + sum(actions)
@@ -1371,8 +1371,8 @@ class PrimaryToolbar(QToolBar):
                 self.right_container.layout().setContentsMargins(0, 0, sheet_padding, 0)
             self.lbl_sketch.setVisible(sketch)
             self.lbl_sketch_icon.setVisible(sketch)
-            # The folder advice yields with the caption, before any action.
-            self.lbl_folder_info.setVisible(sketch and self._folder_advice)
+            # Outside Program Files the folder advice stays at every width, beside Project.
+            self.lbl_folder_info.setVisible(self._folder_advice)
             for button in named:
                 text = "" if tiny else labels[button]
                 if button.text() != text:

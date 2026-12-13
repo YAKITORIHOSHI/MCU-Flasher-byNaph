@@ -102,6 +102,26 @@ def performance_profile(cores: int | None = None, total_memory_gb: float | None 
                               cores is None or cores <= 6 or low_memory)
 
 
+def _network_path(path: str) -> bool:
+    if path.startswith(("\\\\", "//")):
+        return True
+    drive = os.path.splitdrive(path)[0]
+    if not drive:
+        return False
+    try:
+        import ctypes
+        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4  # DRIVE_REMOTE
+    except (AttributeError, OSError):
+        return False
+
+
+def runs_from_network_share() -> bool:
+    """Whether this Windows interpreter, and so Qt, runs from a UNC path or a mapped network drive."""
+    if sys.platform != "win32":
+        return False
+    return any(_network_path(str(path or "")) for path in (sys.executable, sys.prefix, sys.base_prefix))
+
+
 def configure_webengine_environment() -> None:
     profile = performance_profile()
     flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
@@ -125,3 +145,80 @@ def configure_webengine_environment() -> None:
         if flag not in flags:
             flags.append(flag)
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
+    use_local_webengine_runtime()
+
+
+_WEBENGINE_MARK = ".mcu-flasher-complete"
+
+
+def _pyside_folder() -> str | None:
+    import importlib.util
+    try:
+        spec = importlib.util.find_spec("PySide6")  # Finds the folder without importing Qt.
+    except (ImportError, ValueError):
+        return None
+    locations = list(spec.submodule_search_locations or []) if spec else []
+    return locations[0] if locations else None
+
+
+def local_webengine_runtime(source: str, cache: str) -> str | None:
+    """A copy of Qt WebEngine's renderer, its DLLs and its resources under ``cache``.
+
+    Windows cannot start Chromium's sandboxed renderer from a network share (sandbox
+    error 18), and a renderer started from a local copy still stops at once if its
+    resources stay on the share. Returns the copy's folder, or None if it cannot be made.
+    """
+    import hashlib
+    import json
+    import shutil
+    try:
+        stamps = [(name, os.stat(os.path.join(source, name))) for name in ("QtWebEngineProcess.exe", "Qt6WebEngineCore.dll")]
+    except OSError:
+        return None
+    key = hashlib.sha256(repr([(name, stat.st_size, stat.st_mtime_ns) for name, stat in stamps]).encode()).hexdigest()[:16]
+    target = os.path.join(cache, key)
+    if os.path.isfile(os.path.join(target, _WEBENGINE_MARK)):
+        return target
+    partial = f"{target}.partial-{os.getpid()}"
+    try:
+        shutil.rmtree(partial, ignore_errors=True)
+        os.makedirs(partial)
+        for entry in os.scandir(source):
+            if entry.is_file() and (entry.name.lower().endswith(".dll") or entry.name == "QtWebEngineProcess.exe"):
+                shutil.copy2(entry.path, os.path.join(partial, entry.name))
+        shutil.copytree(os.path.join(source, "resources"), os.path.join(partial, "resources"))
+        locales = os.path.join(source, "translations", "qtwebengine_locales")
+        if os.path.isdir(locales):
+            shutil.copytree(locales, os.path.join(partial, "translations", "qtwebengine_locales"))
+        with open(os.path.join(partial, _WEBENGINE_MARK), "w", encoding="utf-8") as mark:
+            json.dump({"source": source}, mark)
+        if os.path.isdir(target):
+            shutil.rmtree(target, ignore_errors=True)
+        os.replace(partial, target)
+    except OSError:
+        shutil.rmtree(partial, ignore_errors=True)
+        return target if os.path.isfile(os.path.join(target, _WEBENGINE_MARK)) else None
+    for entry in os.scandir(cache):
+        # Copies made for an earlier Qt are no longer used.
+        if entry.is_dir() and entry.path != target and ".partial-" not in entry.name:
+            shutil.rmtree(entry.path, ignore_errors=True)
+    return target
+
+
+def use_local_webengine_runtime() -> str | None:
+    """Point Qt WebEngine at a local copy when this Windows app runs from a network share."""
+    if not runs_from_network_share() or os.environ.get("QTWEBENGINEPROCESS_PATH"):
+        return None
+    source = _pyside_folder()
+    base = os.environ.get("LOCALAPPDATA")
+    if not source or not base:
+        return None
+    copy = local_webengine_runtime(source, os.path.join(base, "MCU-Flasher", "webengine"))
+    if copy is None:
+        return None
+    os.environ["QTWEBENGINEPROCESS_PATH"] = os.path.join(copy, "QtWebEngineProcess.exe")
+    os.environ["QTWEBENGINE_RESOURCES_PATH"] = os.path.join(copy, "resources")
+    locales = os.path.join(copy, "translations", "qtwebengine_locales")
+    if os.path.isdir(locales):
+        os.environ["QTWEBENGINE_LOCALES_PATH"] = locales
+    return copy

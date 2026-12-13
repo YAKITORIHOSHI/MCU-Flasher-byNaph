@@ -720,11 +720,11 @@ def refresh_project_venv(project: Path, *, report, cancelled) -> Path | None:
     return interpreter
 
 
-def _pip_command(interpreter, packages, action="install"):
+def _pip_command(interpreter, packages, action="install", *, quiet=False):
     # Kept wheels install the sketch tools without internet; anything else comes from the index.
     offline = (["--no-index", "--find-links", str(_wheelhouse())]
                if action == "install" and set(packages) <= set(PROGRAM_TOOLS) and tool_wheels_ready() else [])
-    return [str(interpreter), "-I", "-B", "-m", "pip", "--isolated", action,
+    return [str(interpreter), "-I", "-B", "-m", "pip", "--isolated", action, *(["--quiet"] if quiet else []),
             "--disable-pip-version-check", "--only-binary=:all:", "--no-input", "--no-cache-dir",
             "--retries", "2", "--timeout", "20", *offline,
             *(["--dest", str(_wheelhouse())] if action == "download" else []), *packages]
@@ -768,14 +768,20 @@ def _prepare_project_packages(project: Path) -> int:
         raise RuntimeError("The sketch’s managed Python environment could not be verified.")
     python = [str(interpreter), "-I", "-B", "-m"]
     # Children share this worker's process group (or Windows Job) for cancellation.
+    # Quiet: the Build Console shows one line of ours, never pip's paths into the tool store.
+    # Errors still reach it, on stderr.
     if subprocess.call([*python, "pip", "--version"], cwd=project,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
-        subprocess.run([*python, "ensurepip"], cwd=project, check=True)
+        subprocess.run([*python, "ensurepip"], cwd=project, check=True, stdout=subprocess.DEVNULL)
     if not tool_wheels_ready():
         # Online, keep the wheels too: later sketches then get their tools without internet.
         _wheelhouse().mkdir(parents=True, exist_ok=True)
-        subprocess.call(_pip_command(interpreter, PROGRAM_TOOLS, "download"), cwd=project)
-    return subprocess.call(_pip_command(interpreter, PROGRAM_TOOLS), cwd=project)
+        subprocess.call(_pip_command(interpreter, PROGRAM_TOOLS, "download", quiet=True), cwd=project)
+    code = subprocess.call(_pip_command(interpreter, PROGRAM_TOOLS, quiet=True), cwd=project)
+    if not code:
+        names = [spec.replace("==", " ") for spec in PROGRAM_TOOLS]
+        print(f"Installed {', '.join(names[:-1])} and {names[-1]}", flush=True)
+    return code
 
 
 def _local_windows_store(src: Path) -> Path | None:

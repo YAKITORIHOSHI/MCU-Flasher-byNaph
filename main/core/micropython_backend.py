@@ -203,6 +203,8 @@ def start(api, kind: str, *, erase: bool = False) -> None:
         api.emit("window:closable", {"closable": False})
         api._stop_serial_monitor()
         monitor_paused = True
+        if wifi:
+            api._settle_wifi_monitor()  # Serial Monitor's WebREPL session, if still connecting, closes first.
         verify_port(info)
 
     def flash(info, speed, *, then_upload=False):
@@ -308,11 +310,11 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                         script = Path(__file__).resolve().parents[2] / "src/modules/micropython_serial.py"
                         if wifi:
                             # Over Wi-Fi the board's WebREPL takes the files; firmware needs its USB port.
-                            log.write(f"  Connecting to the board's WebREPL at {port}…", "magenta")
+                            log.connecting(f"  Connecting to the board's WebREPL at {port}…", "  Connected to the board's WebREPL")
                             _webrepl_upload(api, [python, "-I", "-B", "-u", script, port, chip, *files],
                                             Path(staging), log, project, port)
                         else:
-                            log.write("  Connecting to the MicroPython REPL…", "magenta")
+                            log.connecting("  Connecting to the MicroPython REPL…")
                             try:
                                 _run_upload([python, "-I", "-B", "-u", script, port, chip, *files],
                                             cwd=Path(staging), report=log.report, timeout=240)
@@ -330,7 +332,7 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                                 # Native USB drops while the new firmware starts, so the write check would call
                                 # the port lost: the uploader waits for it instead.
                                 api._stop_serial_monitor()
-                                log.write("  Connecting to the new MicroPython REPL…", "magenta")
+                                log.connecting("  Connecting to the new MicroPython REPL…")
                                 _run_upload([python, "-I", "-B", "-u", script, "--after-flash", port, chip, *files],
                                             cwd=Path(staging), report=log.report, timeout=240)
                         log.uploaded(upload_started, files=len(files))
