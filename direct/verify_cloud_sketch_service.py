@@ -500,11 +500,22 @@ class CloudChecks(unittest.TestCase):
         with self.assertRaisesRegex(cloud.CloudError, "locked"):
             self.login(save_login=True)
         self.assertFalse(self.http.calls)
-        self.store.status = True, "Fixture"
-        self.store.set = Mock(side_effect=SecureStorageError("Fixture secure write failed"))
-        with self.assertRaisesRegex(cloud.CloudError, "secure write failed"):
-            self.login(remember_me=True)
-        self.assertFalse(self.service.is_authenticated)
+
+    def test_keyring_that_cannot_save_keeps_this_session_only(self):
+        # A locked or stuck desktop keyring must not stop a correct sign-in:
+        # nothing is stored, the session is not remembered, and it is said.
+        self.store.set = Mock(side_effect=SecureStorageError("The desktop keyring did not respond."))
+        for options in ({"remember_me": True}, {"save_login": True}, {"save_login": True, "remember_me": True}):
+            with self.subTest(**options):
+                result = self.login(**options)
+                self.assertEqual(result["storage_warning"], cloud.KEYRING_SAVE_WARNING)
+                self.assertTrue(self.service.is_authenticated)
+                self.assertFalse(self.service.account_info["remember_me"])
+                self.assertFalse(self.store.values)
+        result = self.service.create_account("new@example.invalid", "fixture password", remember_me=True)
+        self.assertEqual(result["storage_warning"], cloud.KEYRING_SAVE_WARNING)
+        self.assertTrue(self.service.is_authenticated)
+        self.assertFalse(self.store.values)
 
     def test_locked_vault_cannot_reuse_a_prior_saved_session(self):
         scope = self.service._scope()

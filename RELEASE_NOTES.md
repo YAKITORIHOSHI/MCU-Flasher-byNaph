@@ -78,7 +78,11 @@ them, see the [README](README.md).
   sketch's saved changes in the background while the app is idle, at most once
   per the seconds typed beside it (5 to 3600, 15 by default). The toolbar cloud
   arrow rises while Auto-Save pushes the sketch. Cloud sign-in offers Forgot password,
-  and the account menu changes the password. Each project can open in
+  and the account menu changes the password. Every Cloud password field has an eye
+  button that shows or hides what was typed, and a sign-in that fails keeps the
+  email and password as typed. When the system keyring is locked or does not
+  answer, a correct password still signs in for that session, saves nothing and
+  says so, where it used to wait and then refuse. Each project can open in
   its own window. **Rename sketch…** in a source tab's menu, **Rename…** on the
   Recent tab and Rename on the Cloud tab rename a sketch's folder and its main
   `.ino` together (a MicroPython sketch keeps `main.py`), and its cloud copy with

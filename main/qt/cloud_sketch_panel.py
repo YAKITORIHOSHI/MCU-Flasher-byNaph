@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QEvent, QTimer
-from PySide6.QtGui import QPainter, QPalette
+from PySide6.QtGui import QAction, QPainter, QPalette
 from PySide6.QtWidgets import (
     QWidget, QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
     QScrollArea, QFrame, QLabel, QLineEdit, QCheckBox, QListWidget,
@@ -28,6 +28,32 @@ from main.qt.sketch_row_delegate import SKETCH_LANGUAGE_ROLE, SketchRowDelegate
 
 
 _CLOUD_UI_GATE = threading.Lock()
+
+
+def add_password_toggle(field: QLineEdit) -> QAction:
+    """Put an eye button inside a password field that shows or hides what was typed."""
+    action = QAction(field)
+    action.setObjectName("cloud-password-eye")
+    action.setCheckable(True)
+
+    def show(visible):
+        field.setEchoMode(QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password)
+        action.setIcon(icon("eye-off" if visible else "eye", size=16))
+        label = "Hide password" if visible else "Show password"
+        action.setText(label)
+        action.setToolTip(label)
+
+    action.toggled.connect(show)
+    show(False)
+    field.addAction(action, QLineEdit.ActionPosition.TrailingPosition)
+    field.password_toggle = action
+    return action
+
+
+def hide_password(field: QLineEdit) -> None:
+    toggle = getattr(field, "password_toggle", None)
+    if toggle is not None:
+        toggle.setChecked(False)
 
 
 class _ElidedLabel(QLabel):
@@ -253,6 +279,7 @@ class _CloudPasswordDialog(GlassDialog):
             field.setPlaceholderText(placeholder)
             field.setAccessibleName(name)
             field.setMinimumWidth(0)
+            add_password_toggle(field)
             content.addWidget(field)
             self.fields.append(field)
         self.current, self.new, self.confirm = self.fields
@@ -507,6 +534,7 @@ class CloudSketchPanel(QWidget):
         self._password.setEchoMode(QLineEdit.EchoMode.Password)
         self._password.setAccessibleName("Cloud account password")
         self._password.returnPressed.connect(self._sign_in)
+        add_password_toggle(self._password)
         form.addRow("Email", self._email)
         form.addRow("Password", self._password)
         login.addLayout(form)
@@ -546,11 +574,13 @@ class CloudSketchPanel(QWidget):
         self._register_password.setEchoMode(QLineEdit.EchoMode.Password)
         self._register_password.setAccessibleName("New cloud account password")
         self._register_password.returnPressed.connect(self._create_account)
+        add_password_toggle(self._register_password)
         self._register_confirm = QLineEdit(self._register_fields)
         self._register_confirm.setPlaceholderText("Enter password again")
         self._register_confirm.setEchoMode(QLineEdit.EchoMode.Password)
         self._register_confirm.setAccessibleName("Confirm new cloud account password")
         self._register_confirm.returnPressed.connect(self._create_account)
+        add_password_toggle(self._register_confirm)
         register_form.addRow("Email", self._register_email)
         register_form.addRow("Password", self._register_password)
         register_form.addRow("Confirm", self._register_confirm)
@@ -963,10 +993,14 @@ class CloudSketchPanel(QWidget):
             if callable(refresh_link):
                 refresh_link()
         elif kind in {"sign_in", "create"}:
-            self._password.clear()
-            self._register_password.clear()
-            self._register_confirm.clear()
-            self._status.setText("Signed in. Cloud sketches are ready.")
+            for field in (self._password, self._register_password, self._register_confirm):
+                field.clear()
+                hide_password(field)
+            warning = (value or {}).get("storage_warning") if isinstance(value, dict) else ""
+            if warning:
+                self._save_login.setChecked(False)
+                self._remember.setChecked(False)
+            self._status.setText(warning or "Signed in. Cloud sketches are ready.")
         elif kind == "reset_password":
             self._status.setText("If an account uses this address, a password reset email is on its way. "
                                  "Follow its link, then sign in with the new password.")
@@ -974,6 +1008,9 @@ class CloudSketchPanel(QWidget):
             self._status.setText("Password changed. Use the new password the next time you sign in.")
         elif kind in {"sign_out", "forget", "delete"}:
             self._password.clear()
+            hide_password(self._password)
+            if kind == "forget":
+                self._save_login.setChecked(False)
             self._history_box.hide()
             self._status.setText("Account and cloud sketches deleted." if kind == "delete" else
                                  "Signed out and saved login removed." if kind == "forget" else "Signed out.")
@@ -1120,11 +1157,16 @@ class CloudSketchPanel(QWidget):
         if "saved_login" in state:
             saved = state["saved_login"]
             self._saved_login_exists = bool(saved)
-            self._email.setText(saved.get("email", "") or email)
-            self._password.setText(saved.get("password", ""))
-            self._register_email.setText(saved.get("email", ""))
-            self._save_login.setChecked(bool(saved) and secure)
-            self._remember.setChecked(bool(self._state.get("account", {}).get("remember_me")) and secure)
+            if saved:
+                self._email.setText(saved.get("email", "") or email)
+                self._password.setText(saved.get("password", ""))
+                self._register_email.setText(saved.get("email", ""))
+                self._save_login.setChecked(secure)
+                self._remember.setChecked(bool(self._state.get("account", {}).get("remember_me")) and secure)
+            elif email and not self._email.text().strip():
+                # With nothing saved, keep what the person typed: a sign-in that
+                # failed or never went through must not wipe the form.
+                self._email.setText(email)
             self._forget_btn.setVisible(bool(saved) and secure and not authenticated)
         if authenticated:
             self._set_auth_screen(0)
