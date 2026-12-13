@@ -285,8 +285,11 @@ them, see the [README](README.md).
   narrow.
   An installation set up for MicroPython only now asks before it opens or
   creates an Arduino C++ sketch: "Download Arduino C++ tools" saves your work,
-  installs the boards, libraries, toolchains and PlatformIO in Bootstrap, then
+  installs the boards, toolchains and PlatformIO in Bootstrap, then
   reopens MCU Flasher. Before, the sketch opened with no boards to pick from.
+  Bootstrap no longer installs Servo, ESP32Servo and ArduinoJson by default. A
+  sketch that includes them can still add them from Resources; ArduinoOTA
+  comes with the ESP32 and ESP8266 cores.
   The first launch of a fresh Windows copy clears the saved Cloud sign-in even
   if a private Python environment has already been prepared.
   Any other board's compiler and uploader
