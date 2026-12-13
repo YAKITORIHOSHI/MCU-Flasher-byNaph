@@ -49,9 +49,59 @@ def bootstrap_scope(root):
              "_is_network_reachable": Mock(side_effect=AssertionError("Unexpected external network probe")),
              "_PLATFORMIO_PREBUILT_ZIP_NAME": "seed.zip", "_PLATFORMIO_PREBUILT_EXPECTED_SIZE": 1,
              "_PLATFORMIO_PREBUILT_EXPECTED_SHA256": "", "_PLATFORMIO_PREBUILT_GITHUB_URL": "https://example.invalid/seed.zip",
-             "_DOWNLOAD_STALL_TIMEOUT_SECONDS": 2}
+             "_DOWNLOAD_STALL_TIMEOUT_SECONDS": 2, "_SEED_REMAINING": 0,
+             # Fixture archives hold fixture packages; the real asset's contents are checked below.
+             "_release_seed_supplies": lambda missing: missing}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "<bootstrap-seed-helpers>", "exec"), scope)
     return scope, logs
+
+
+def release_contents_scope():
+    source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8")
+    nodes = [node for node in ast.parse(source).body
+             if (isinstance(node, ast.FunctionDef) and node.name == "_release_seed_supplies")
+             or (isinstance(node, ast.Assign) and any(getattr(target, "id", "") == "_PLATFORMIO_PREBUILT_CONTENTS"
+                                                       for target in node.targets))]
+    scope = {}
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), "<release-contents>", "exec"), scope)
+    return scope
+
+
+class ReleaseContents(unittest.TestCase):
+    """The fixed release asset is fetched only for packages it really holds."""
+
+    def test_current_esp32_platform_packages_are_not_in_the_release(self):
+        supplies = release_contents_scope()["_release_seed_supplies"]
+        missing = {"platforms": [PackageSpec("espressif32"), PackageSpec("espressif8266")],
+                   "packages": [PackageSpec("platformio/framework-arduinoespressif32-esp32-libs @ 4.0.0"),
+                                PackageSpec("platformio/tool-scons @ ~4.41101.0")],
+                   "lib": [PackageSpec("bblanchon/ArduinoJson")]}
+        self.assertIsNone(supplies(missing))
+
+    def test_matching_toolchains_are_taken_but_never_a_platform(self):
+        supplies = release_contents_scope()["_release_seed_supplies"]
+        toolchain = PackageSpec("toolchain-xtensa-esp32 @ 8.4.0+2021r2-patch5")
+        missing = {"platforms": [PackageSpec("espressif32")], "packages": [toolchain,
+                   PackageSpec("platformio/tool-scons @ ~4.40801.0")], "lib": []}
+        supplied = supplies(missing)
+        self.assertEqual(supplied["platforms"], [])
+        self.assertEqual([spec.name for spec in supplied["packages"]], ["toolchain-xtensa-esp32", "tool-scons"])
+
+    def test_nothing_is_downloaded_when_the_release_holds_none_of_the_missing_packages(self):
+        root = Path(tempfile.mkdtemp(dir=ROOT / "temp"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        scope, logs = bootstrap_scope(root)
+        scope["_release_seed_supplies"] = lambda missing: None
+        scope["_download_release_packages"] = Mock(side_effect=AssertionError("The release was downloaded"))
+        missing = {"packages": [PackageSpec("platformio/framework-arduinoespressif32-esp32-libs @ 4.0.0")],
+                   "platforms": [], "lib": []}
+        with patch.object(seed, "missing_packages", return_value=missing), \
+                patch.object(seed, "import_missing", side_effect=AssertionError("Nothing to import")), \
+                patch("src.modules.bootstrap_package_recovery.recover_packages"):
+            self.assertTrue(scope["_ensure_platformio_core_prebuilt"](script_dir=root,
+                plan={"schema": 1, "platforms": ["demo"], "frameworks": ["arduino"], "libraries": []}))
+        self.assertEqual(scope["_SEED_REMAINING"], 1)
+        self.assertTrue(any("not downloaded" in str(line) for line in logs))
 
 
 def package_files(name, version="1.0.0", owner="vendor", *, metadata=True):

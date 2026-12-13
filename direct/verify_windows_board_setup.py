@@ -72,7 +72,7 @@ class WindowsBoardSetupChecks(unittest.TestCase):
 
     def run_preparation(self, *, offline=False, initial_ready=False, final_ready=True,
                         explicit=False, plan_path=None, board_sources=(), child_exit=0,
-                        closed=False, close_during_child=False, missing=()):
+                        closed=False, close_during_child=False, missing=(), seed_remaining=0):
         gui = Mock()
         gui._closed = closed
         gui.root.after.side_effect = lambda delay, callback: callback()
@@ -120,6 +120,7 @@ class WindowsBoardSetupChecks(unittest.TestCase):
                      _heal_board_preparation=Mock(return_value=[]),
                      _get_safe_platformio_core_dir=Mock(return_value=str(self.core)),
                      _ensure_platformio_core_prebuilt=Mock(return_value=True),
+                     _SEED_REMAINING=seed_remaining,
                      ensure_arduino_cli=Mock(return_value=True), ensure_platformio=Mock(return_value=True),
                      ensure_arduino_avr_board=Mock(return_value=True), ensure_esp32_board_folder=Mock(return_value=True),
                      _record_bootstrap_exception=Mock(), _fail_and_exit=fail,
@@ -198,6 +199,10 @@ class WindowsBoardSetupChecks(unittest.TestCase):
         result.finish.assert_called_once_with(self.core)
         result.fail.assert_not_called()
         self.assertTrue(result.result)
+
+    def test_packages_missing_after_a_platform_change_are_prepared_despite_the_record(self):
+        command = self.assert_full_child(self.run_preparation(initial_ready=True, seed_remaining=6))
+        self.assertNotIn("--coverage-only", command)
 
     def test_custom_plan_and_every_board_source_are_forwarded(self):
         plan_path = self.root / "Custom plan.json"
