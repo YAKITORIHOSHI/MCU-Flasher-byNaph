@@ -82,7 +82,12 @@ them, see the [README](README.md).
   button that shows or hides what was typed, and a sign-in that fails keeps the
   email and password as typed. When the system keyring is locked or does not
   answer, a correct password still signs in for that session, saves nothing and
-  says so, where it used to wait and then refuse. Each project can open in
+  says so, where it used to wait and then refuse. On Linux, setup offers once to
+  add your account to the serial-port group (`dialout`) through the system's
+  administrator prompt, and an upload refused with "Permission denied" now names
+  that group and the command to fix it. A touchpad pinch no longer scales the
+  editor's tabs and **+** button; Ctrl + and Ctrl - change the editor's text size,
+  and Ctrl+wheel does nothing there. Each project can open in
   its own window. **Rename sketch…** in a source tab's menu, **Rename…** on the
   Recent tab and Rename on the Cloud tab rename a sketch's folder and its main
   `.ino` together (a MicroPython sketch keeps `main.py`), and its cloud copy with

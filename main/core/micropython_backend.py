@@ -90,6 +90,11 @@ def _flash_recipe(build: Path, chip: str, *, external_bridge: bool):
 _DENIED = 4  # micropython_serial: the board refused the WebREPL password.
 
 
+def _port_access_denied(error) -> bool:
+    text = str(error).lower()
+    return "permission denied" in text or "errno 13" in text or "access is denied" in text
+
+
 def _run_upload(command, **options) -> None:
     """Run micropython_serial.py. Its failure reads as its own sentence: the lines it printed
     before (board facts, progress) are already in the console in their readable form."""
@@ -345,6 +350,9 @@ def start(api, kind: str, *, erase: bool = False) -> None:
             log.progress("Cancelled")
         except Exception as error:
             detail = log.failed(error)
+            if not wifi and _port_access_denied(error):
+                from src.modules.platform_runtime import serial_access_hint
+                log.write("  " + serial_access_hint(port), "warning")
             log.progress("Failed")
             api.emit("notification", {"title": f"MicroPython {log.stage.lower()} failed", "message": detail, "type": "error"})
         finally:

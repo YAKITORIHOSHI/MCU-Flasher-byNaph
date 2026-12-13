@@ -200,6 +200,8 @@ class RuntimeChecks(unittest.TestCase):
                                  str(copy / "translations" / "qtwebengine_locales"))
                 # The renderer keeps Chromium's sandbox.
                 self.assertNotIn("--no-sandbox", os.environ["QTWEBENGINE_CHROMIUM_FLAGS"])
+                # A touchpad pinch never scales a page's tabs and buttons.
+                self.assertIn("--disable-pinch", os.environ["QTWEBENGINE_CHROMIUM_FLAGS"].split())
             with patch.dict(os.environ, {}), patch.object(resources, "runs_from_network_share", return_value=False):
                 os.environ.pop("QTWEBENGINEPROCESS_PATH", None)
                 self.assertIsNone(resources.use_local_webengine_runtime())

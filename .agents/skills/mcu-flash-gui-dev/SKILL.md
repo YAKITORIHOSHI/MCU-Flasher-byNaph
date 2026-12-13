@@ -1731,6 +1731,21 @@ setup, downloader and editor fixtures. Windows Qt ranges and native Ubuntu at
   or `secret-tool store` timing out, as on a Mint autologin session) keeps that
   sign-in for the session only: nothing stored, `remember_me` false, and
   `KEYRING_SAVE_WARNING` returned as `storage_warning` for the panel's status.
+  Serial access on Linux: `direct/ubuntu/setup.py` calls
+  `system_setup.ensure_serial_access` after the system packages. It runs
+  `usermod -aG dialout|uucp $USER` through sudo (tty) or pkexec (desktop) once,
+  recorded by `~/.local/state/mcu-flasher/serial-group-offered`, never fails
+  setup, and otherwise prints the manual command; the change applies after the
+  user signs out and back in. `micropython_backend` appends
+  `serial_access_hint(port)` (port group from `os.stat`) when an upload fails with
+  Errno 13 / permission denied. Verify with `verify_linux_distributions.py`
+  `SerialAccess`. Editor zoom: only Ctrl + / Ctrl - (and the menu) change the
+  Monaco font. `MonacoEditorPanel.eventFilter` swallows Ctrl/Meta+wheel and
+  `QEvent.NativeGesture`, `handleWheelZoom` in `src/editor/index.html` only
+  blocks Ctrl+wheel, and `configure_webengine_environment` always adds
+  `--disable-pinch` so a touchpad pinch never scales the page chrome. Never add
+  `--no-sandbox`. Verify with `verify_embedded_viewports.py` `EditorZoomInput`
+  and `verify_runtime.py`.
   A failed vault delete before sign-in still refuses. `_apply_state` only fills
   the login form from a non-empty saved login, so a failed sign-in keeps the typed
   email, password and options. `add_password_toggle` puts the eye action in every

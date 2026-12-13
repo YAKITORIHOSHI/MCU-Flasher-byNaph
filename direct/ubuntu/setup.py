@@ -134,6 +134,11 @@ def main(argv=None) -> int:
         announce("System prerequisites")
         from direct.ubuntu.system_setup import ensure_system_dependencies
         ensure_system_dependencies(require_display=args.launch, env=env)
+        try:
+            from direct.ubuntu.system_setup import ensure_serial_access
+            ensure_serial_access(env=env)
+        except Exception as error:  # Uploads explain the manual step; setup goes on.
+            print(f"Could not check USB serial access: {error}", flush=True)
         stage = "persistent Ubuntu installation"
         from direct.ubuntu.user_install import persistent_setup_root, register_completed_installation
         installed = persistent_setup_root(ROOT)

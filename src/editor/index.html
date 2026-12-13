@@ -2524,11 +2524,11 @@
       }
 
       function handleWheelZoom(e) {
+        // A touchpad pinch reaches the page as Ctrl+wheel. Neither zooms the editor,
+        // its tabs or the page: the font size changes with Ctrl + and Ctrl - only.
         if (!e.ctrlKey && !e.metaKey) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        const delta = e.deltaY < 0 ? 1 : -1;
-        zoomMonaco(delta);
       }
 
       window.addEventListener('keydown', handleZoom, { capture: true });
