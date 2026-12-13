@@ -5,6 +5,7 @@ import ctypes
 import hashlib
 import json
 import ntpath
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -73,9 +74,52 @@ def release_owned_cmd_directories(owner):
         receipt = directory / "owner.json"
         if not receipt.is_file():
             continue
-        data = json.loads(receipt.read_text(encoding="ascii"))
-        _release_drive(directory / "drive.txt", data["share"], data["before"])
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+        local = Path(data["local"]) if data.get("local") else None
+        _release_drive((local or directory) / "drive.txt", data["share"], data["before"])
+        if local is not None and local.name.startswith("mcu-cmd-"):
+            shutil.rmtree(local, ignore_errors=True)
         shutil.rmtree(directory)
+
+
+def _local_directory(path):
+    r"""Return ``path`` in a form CMD accepts as its working directory, or None.
+
+    An app opened from a mapped network drive (a NAS or Raspberry Pi share as ``N:``)
+    sees its own folders as ``\\server\share``. The drive letter reaches the same
+    folder, and CMD can start there; a share without a letter cannot be used.
+    """
+    text = str(path)
+    if text.lower().startswith("\\\\?\\unc\\"):
+        text = "\\\\" + text[8:]
+    if not text.startswith("\\\\"):
+        return Path(text)
+    try:
+        from main.platforms.windows import _mapped_drive_form
+        text = _mapped_drive_form(text)
+    except Exception:
+        return None
+    return None if text.startswith("\\\\") else Path(text)
+
+
+def _local_scratch():
+    """This Windows account's local temporary folder for the small CMD startup script.
+
+    MCU Flasher points TEMP at its own folder, which is a network path when the app
+    is kept on a NAS or a Raspberry Pi share. LOCALAPPDATA stays on this PC.
+    """
+    candidates = [os.environ.get("LOCALAPPDATA"), str(Path.home() / "AppData" / "Local"),
+                  os.environ.get("SystemRoot") and str(Path(os.environ["SystemRoot"]) / "Temp")]
+    for base in candidates:
+        if not base or base.startswith("\\\\"):
+            continue
+        folder = Path(base) / "Temp" / "MCU Flasher" if not base.lower().endswith("\\temp") else Path(base)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            continue
+        return folder
+    raise OSError("CMD needs a folder on this PC to start, and none could be created")
 
 
 def _temporary_drive(share):
@@ -195,18 +239,30 @@ class CmdProjectDirectory:
                         self.before.add(drive)
                 except OSError:
                     self.before.add(drive)  # Uncertain ownership is never ours.
-        self.storage = tempfile.TemporaryDirectory(prefix="mcu-cmd-") if owner is None else None
-        self.root = Path(self.storage.name if self.storage else tempfile.mkdtemp(prefix="mcu-cmd-", dir=owner))
+        # CMD cannot start in a network share folder. When MCU Flasher itself runs from
+        # a NAS, Raspberry Pi or other share, use its drive letter or this PC's own temp.
+        parent = _local_directory(owner if owner is not None else tempfile.gettempdir())
+        self.receipt = None
+        if parent is None:
+            parent = _local_scratch()
+            if owner is not None:
+                self.receipt = Path(tempfile.mkdtemp(prefix="mcu-cmd-", dir=owner))
+        self.storage = tempfile.TemporaryDirectory(prefix="mcu-cmd-", dir=parent) if owner is None else None
+        try:
+            self.root = Path(self.storage.name if self.storage else tempfile.mkdtemp(prefix="mcu-cmd-", dir=parent))
+        except BaseException:
+            if self.receipt is not None:
+                shutil.rmtree(self.receipt, ignore_errors=True)
+            raise
         self.record = self.root / "drive.txt"
-        if ntpath.splitdrive(str(self.root))[0].startswith("\\\\"):
-            self._remove_storage()
-            raise OSError("CMD needs a local temporary directory to open a network project")
         script = self.root / "project.cmd"
         try:
             script.write_bytes(_STARTUP.replace("\n", "\r\n").encode("ascii"))
-            if owner is not None and self.share:
-                (self.root / "owner.json").write_text(
-                    json.dumps({"share": self.share, "before": sorted(self.before)}), encoding="ascii")
+            if owner is not None and (self.share or self.receipt is not None):
+                data = {"share": self.share, "before": sorted(self.before)}
+                if self.receipt is not None:
+                    data["local"] = str(self.root)
+                ((self.receipt or self.root) / "owner.json").write_text(json.dumps(data), encoding="utf-8")
             shell_target = self._network_drive.acquire() if self._network_drive else target
         except BaseException:
             self._remove_storage()
@@ -221,6 +277,8 @@ class CmdProjectDirectory:
             self.storage.cleanup()
         elif self.root.exists():
             shutil.rmtree(self.root)
+        if self.receipt is not None and self.receipt.exists():
+            shutil.rmtree(self.receipt)
 
     def close(self):
         if self._network_drive:
