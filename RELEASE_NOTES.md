@@ -239,6 +239,32 @@ them, see the [README](README.md).
   Flasher runs from a network drive, ESP-IDF and its compilers install on the
   PC's own disk, in `%LOCALAPPDATA%\MCU-Flasher\micropython`, because Windows
   cannot give the compilers a short path to a network folder.
+  MicroPython setup no longer compiles every board: each ESP32-family board's
+  firmware comes ready-made from the `micropython-v1.29.0-firmware` release, one
+  small archive per board checked against its pinned SHA-256, so the setup that
+  took about two hours on Windows now spends most of its time downloading ESP-IDF.
+  A board whose download fails is built on the PC as before.
+  The ESP32-P4's MicroPython firmware builds again, on Windows and Linux. Setup
+  left out ESP-IDF's version setting, so the P4's Wi-Fi component chose no
+  co-processor and the build stopped at "Unknown Slave Target".
+  A board that is still built on the PC uses all the CPU cores its SDK disk
+  allows. Running the app from a network drive no longer limits these builds
+  to one compiler at a time, so a Windows board takes minutes, not ten or more.
+  Flashing MicroPython onto a board shows the same Flashing bars as any other
+  upload (bootloader, partition table, firmware) instead of esptool's long list
+  of "Writing at" lines.
+  A fresh Windows setup no longer fails every Python package at once: esptool is
+  published only as source code, so setup now installs the build tool it needs
+  (setuptools) first.
+  MicroPython setup on Windows no longer stops at "No module named
+  'python_version_checker'": ESP-IDF's own Python can now run ESP-IDF's
+  scripts directly, which its version check does.
+  The small window shown while Qt downloads says what it is waiting for and
+  shows the download as a progress bar.
+  When Windows still holds the old Python runtime folder, for example right
+  after it changed on a network drive, the launcher retries for a few seconds
+  and then asks you to close MCU Flasher and start it again, instead of saying
+  the runtime is missing.
   The first launch of a fresh Windows copy clears the saved Cloud sign-in even
   if a private Python environment has already been prepared.
   Any other board's compiler and uploader

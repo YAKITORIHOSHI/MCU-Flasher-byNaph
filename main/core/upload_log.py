@@ -106,6 +106,13 @@ class UploadLog:
         self._read_label = "Verifying"
         self._bars: dict[str, tuple[float, str]] = {}
 
+    def use_images(self, images) -> None:
+        """Name the ESP images this upload writes, in flash order, as (key, label, filename).
+        Keys follow the flash layout: bootloader, partitions, boot_app0, firmware."""
+        if isinstance(self._progress, dict):
+            self._progress["stages"] = [{"key": key, "label": label, "path": None, "basename": filename.lower()}
+                                        for key, label, filename in images]
+
     def _emit(self, text: str, tag: str = "info", **details) -> None:
         self.api.emit("console:log", {"text": text, "tag": tag, "newline": True, **details})
 

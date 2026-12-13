@@ -194,8 +194,11 @@ To install or retry ESP-IDF from an open workspace, use
 sketch, installs the tools in Bootstrap, then reopens the workspace. The installation
 unpacks MicroPython v1.29.0 from `installers/micropython-1.29.0.tar.xz` into
 `src/micropython-1.29.0` (a copy without the archive downloads it first), downloads
-ESP-IDF v5.5.2 once, then prepares every board’s firmware. On Windows, Bootstrap
-builds up to two boards at a time and shows the current commands and pending
+ESP-IDF v5.5.2 once, then prepares every board’s firmware. Each ESP32-family board
+downloads its ready-made firmware (about 2 MB, checked against its pinned SHA-256)
+from the `micropython-v1.29.0-firmware` release instead of compiling for about ten
+minutes; a board without one there, or whose download fails, is built locally. On
+Windows, Bootstrap builds up to two such boards at a time and shows the current commands and pending
 boards in **Activity summary**. **Technical details** and `setup.log` identify
 the board for each line of output. ESP-IDF builds the ESP32 family. ESP8266 uses
 MicroPython’s official image. Later starts use them offline; Bootstrap builds any

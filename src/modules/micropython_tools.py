@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 from uuid import uuid4
+import zipfile
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -113,6 +114,25 @@ _ESP8266_RELEASE = _Release(
     f"ESP8266_GENERIC-20260824-v{MICROPYTHON_VERSION}.bin", 643_424,
     "94bfdf94a6c48ac5dfe79203577baad61a58c2525cc39a010b934a6666d4c551",
     (f"https://micropython.org/resources/firmware/ESP8266_GENERIC-20260824-v{MICROPYTHON_VERSION}.bin",))
+# Every ESP32-family board's firmware, built by this setup from the same MicroPython and ESP-IDF releases,
+# kept as one release asset per board (board id: archive size and SHA-256). Setup downloads these
+# instead of compiling each board for about ten minutes; a board missing here, or whose download fails,
+# is built locally as before. Each archive holds exactly _PREBUILT_FILES, as the build folder names them.
+_FIRMWARE_TAG = f"micropython-v{MICROPYTHON_VERSION}-firmware"
+_FIRMWARE_ASSETS: dict[str, tuple[int, str]] = {
+    "ESP32_GENERIC": (2_414_775, "0227574d2cadbab61d81f842e6c4569132ba339b42634cef1aa3318551da7568"),
+    "ESP32_GENERIC_S2": (2_071_906, "c743d8eedce96ecccfcebaa2b79a972bce698fd76e49c1ab3b69f39d0aa12270"),
+    "ESP32_GENERIC_S3": (2_409_746, "25f47417b8b2b45bbd0fdc25c7d886c612c102d51109a3f662df4705b591cff8"),
+    "ESP32_GENERIC_C2": (1_989_191, "7f8d9d8f6029a0d089e742eb4258449be7a0c0c41ab3e8bd903f9d69430b4292"),
+    "ESP32_GENERIC_C3": (2_150_232, "765529a21e4f8a53e6461b1c3befbebf3ef167b95291d400992a30d973a1aba0"),
+    "ESP32_GENERIC_C5": (2_440_096, "146940abbfbf2f5862d9358dcfd994a8dd6fdc35da0119543c74c119b53a49bb"),
+    "ESP32_GENERIC_C6": (2_431_835, "5b404d8b128caea46920359baf999033df294ead9ea67b9585441e5b8552ea2e"),
+    "ESP32_GENERIC_H2": (1_891_942, "ce5df207243b8451a2f5ad7a6b9b80d7eef9d1f58add1bb4abb5a674bfdc867e"),
+    "ESP32_GENERIC_S3-SPIRAM_OCT": (2_413_753, "2ef847deaa530025581dc636fa95b7d83ac978cb7a694f559e7c5bfa56cae1e1"),
+    "ESP32_GENERIC_P4": (1_936_671, "8980e5d4d22dbe587ded922c544318ee794d8bc1d39c7a4dda6ec56452fe220b"),
+}
+_PREBUILT_FILES = ("flasher_args.json", "bootloader/bootloader.bin", "partition_table/partition-table.bin",
+                   "micropython.bin", "firmware.bin")
 _RELEASE_MARK = ".mcu-flasher-release.json"
 # A download runs while it moves: a slow link must finish, a silent one must not hang setup.
 _DOWNLOAD_LIMIT = 6 * 3600
@@ -1319,6 +1339,10 @@ def _idf_export(root, base, env, cancelled):
         name, separator, value = line.partition("=")
         if separator and (name in ("PATH", "OPENOCD_SCRIPTS", "ESP_ROM_ELF_DIR") or name.startswith("IDF_")):
             activated[name] = value.replace("%PATH%", env.get("PATH", "")).replace("$PATH", env.get("PATH", ""))
+    # ESP-IDF's export sets this too. Managed components pick their Kconfig by it: without it the ESP32-P4's
+    # esp_wifi_remote read no idf_v5.5 settings, chose no Wi-Fi co-processor, and esp_hosted stopped the
+    # build at "Unknown Slave Target".
+    activated["ESP_IDF_VERSION"] = ".".join(IDF_VERSION.removeprefix("v").split(".")[:2])
     interpreter = venv_python(root / "python")
     activated["PATH"] = str(interpreter.parent) + os.pathsep + activated.get("PATH", "")
     return activated
@@ -1385,6 +1409,33 @@ def firmware_for_chip(board: str, port: str, *, report, cancelled) -> str:
     return board
 
 
+# ESP-IDF scripts import their sibling files (idf_tools.py imports python_version_checker), and idf.py
+# runs ``python idf_tools.py check-python-dependencies`` itself. Python adds a script's folder to
+# sys.path, but on Windows the embeddable runtime's ._pth turns that off (sys.flags.safe_path) for
+# every environment made from it. This site-packages hook puts it back for .py scripts only.
+_SCRIPT_DIRECTORY_HOOK_NAME = "_mcu_flasher_script_dir.pth"
+_SCRIPT_DIRECTORY_HOOK = (
+    "import sys, os; sys.flags.safe_path and sys.argv and sys.argv[0].lower().endswith('.py') "
+    "and os.path.isfile(sys.argv[0]) and sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[0])))\n"
+)
+
+
+def _ensure_script_directory_hook(root: Path) -> None:
+    """Let ESP-IDF's Python run its scripts directly on Windows (see _SCRIPT_DIRECTORY_HOOK)."""
+    if sys.platform != "win32":
+        return
+    site_packages = root / "python/Lib/site-packages"
+    if not site_packages.is_dir():
+        return
+    hook = site_packages / _SCRIPT_DIRECTORY_HOOK_NAME
+    try:
+        if hook.read_text(encoding="utf-8") == _SCRIPT_DIRECTORY_HOOK:
+            return
+    except OSError:
+        pass
+    hook.write_text(_SCRIPT_DIRECTORY_HOOK, encoding="utf-8")
+
+
 def _ensure_idf_python_version(root: Path) -> None:
     """Record the pinned ESP-IDF major/minor for the app-managed Python environment."""
     from src.modules.file_access import rename_exclusive
@@ -1422,6 +1473,7 @@ def install_idf(*, report, cancelled, progress=None, firmware=None):
     with _idf_lock(root):
         if idf_ready():
             _ensure_idf_python_version(root)
+            _ensure_script_directory_hook(root)
             return []
         tracker = SetupProgress(progress)
         with _setup_log(root, report, tracker, "w") as record:
@@ -1562,11 +1614,20 @@ def _prepare_boards(root: Path, boards, env: dict, report, cancelled, progress, 
     return failed
 
 
-def _prepare_windows_boards(root, boards, env, report, cancelled, progress, firmware):
-    """Share one compiler budget and give each Windows build its own IDF project."""
+def _firmware_jobs(root: Path) -> int:
+    """Compiler jobs for firmware builds, which read only the SDK store and MicroPython's source.
+
+    The application's own folder is left out of the disk check: run from a network drive it
+    capped every build at one compiler, so each Windows board took about ten minutes."""
     from main.core.build_resources import get_optimal_compiler_jobs
 
-    budget = get_optimal_compiler_jobs(storage_paths=(root,))
+    return get_optimal_compiler_jobs(storage_paths=(root, micropython_source()), storage_wait=True,
+                                     storage_only=True)
+
+
+def _prepare_windows_boards(root, boards, env, report, cancelled, progress, firmware):
+    """Share one compiler budget and give each Windows build its own IDF project."""
+    budget = _firmware_jobs(root)
     workers = min(2, len(boards), budget)
     jobs = max(1, budget // workers)
     source = (ensure_micropython_source(root, report=report, cancelled=cancelled)
@@ -1709,6 +1770,7 @@ def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
         run_tool([python, "-I", "-B", "-m", "ensurepip"], cwd=root,
                  environment=env, report=report, cancelled=cancelled, timeout=180)
     _ensure_idf_python_version(root)
+    _ensure_script_directory_hook(root)
     run_tool([*tools, "install-python-env", "--features=core"],
              cwd=idf, environment=env, report=report, cancelled=cancelled, timeout=_DOWNLOAD_LIMIT, stall=_DOWNLOAD_STALL)
     _pip_install(python, [MPY_CROSS], cwd=root, report=report, cancelled=cancelled, environment=env)
@@ -1784,6 +1846,7 @@ def _firmware_environment(root: Path, cancelled) -> tuple[Path, dict]:
     """The store's execution path and ESP-IDF's exported environment, for firmware builds."""
     root, base = _idf_execution_paths(root, private_python())
     _ensure_idf_python_version(root)
+    _ensure_script_directory_hook(root)
     env = _idf_environment(root)
     git = _git_path(root)
     if not git:
@@ -1792,17 +1855,75 @@ def _firmware_environment(root: Path, cancelled) -> tuple[Path, dict]:
     return root, _idf_export(root, base, env, cancelled)
 
 
+def _firmware_asset(board: str) -> _Release | None:
+    """``board``'s released firmware archive, or None when the release has none for it."""
+    pinned = _FIRMWARE_ASSETS.get(board)
+    if pinned is None:
+        return None
+    name = f"micropython-{MICROPYTHON_VERSION}-{board}.zip"
+    return _Release(name, *pinned, (f"https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/download/"
+                                    f"{_FIRMWARE_TAG}/{name}",))
+
+
+def _install_prebuilt_firmware(root: Path, board: str, *, report, cancelled) -> bool:
+    """Put ``board``'s released firmware in its build folder, as a build would leave it.
+
+    The archive is checked against its pinned size and SHA-256 and must hold exactly the
+    flash images for ``board``'s chip. False, after saying why, leaves the board to a local build.
+    """
+    release = _firmware_asset(board)
+    if release is None:
+        return False
+    chip = next(entry.chip for entry in FIRMWARE_TARGETS if entry.id == board)
+    build = root / "builds" / board / "firmware"
+    staging = build.with_name("firmware.prebuilt")
+    try:
+        archive = _download(release, root / "dist" / "firmware", report=report, cancelled=cancelled)
+        _remove_tree(staging)
+        with zipfile.ZipFile(archive) as bundle:
+            if sorted(bundle.namelist()) != sorted(_PREBUILT_FILES):
+                raise RuntimeError("the archive holds other files than the firmware images")
+            for name in _PREBUILT_FILES:
+                target = staging / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(bundle.read(name))
+        options = json.loads((staging / "flasher_args.json").read_text(encoding="utf-8"))["extra_esptool_args"]
+        if options.get("chip") != chip:
+            raise RuntimeError(f"the firmware is for {options.get('chip')}, not {chip}")
+        if cancelled and cancelled():
+            raise InterruptedError("MicroPython operation cancelled.")
+        # A Windows layout record would point the flash step at a local build's project folder.
+        (build.parent / "windows-build.json").unlink(missing_ok=True)
+        _remove_tree(build)
+        os.replace(staging, build)
+    except InterruptedError:
+        raise
+    except Exception as error:
+        report(f"The released {board} firmware could not be used ({error}); building it here instead.")
+        try:
+            _remove_tree(staging)
+        except OSError:
+            pass
+        return False
+    report(f"Using MicroPython {MICROPYTHON_VERSION}'s released {board} firmware (no build needed).")
+    return True
+
+
 def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled, source=None, jobs=None):
     """Build ``board`` with ESP-IDF's exported ``env``; return its idf.py command and build folder.
 
     ESP8266 has no ESP-IDF build: its command is the SDK's Python (for esptool)
-    and its "build" is MicroPython's official firmware image.
+    and its "build" is MicroPython's official firmware image. An ESP32-family board
+    with a released firmware archive takes that instead of compiling.
     """
     chip = next(entry.chip for entry in FIRMWARE_TARGETS if entry.id == board)
     if chip == "esp8266":
         report(f"Using MicroPython {MICROPYTHON_VERSION}'s official {board} firmware from micropython.org.")
         image = _download(_ESP8266_RELEASE, root / "dist", report=report, cancelled=cancelled)
         return [venv_python(root / "python")], image
+    if _install_prebuilt_firmware(root, board, report=report, cancelled=cancelled):
+        build = root / "builds" / board / "firmware"
+        return _idf_command(root, board, build), build
     if source is None:
         source = ensure_micropython_source(root, report=report, cancelled=cancelled)
     port = source / "ports/esp32"
@@ -1811,8 +1932,7 @@ def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled, sou
     expected_layout = {"layout": _WINDOWS_BUILD_LAYOUT}
     new_layout = sys.platform == "win32" and _record(layout) != expected_layout
     if jobs is None:
-        from main.core.build_resources import get_optimal_compiler_jobs
-        jobs = get_optimal_compiler_jobs(storage_paths=(root,))
+        jobs = _firmware_jobs(root)
     if sys.platform == "win32":
         from src.modules.micropython_windows import prepare_project
 

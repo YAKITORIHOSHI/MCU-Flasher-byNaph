@@ -53,6 +53,11 @@ class SketchChecks(unittest.TestCase):
         store = patch.object(tools, "tool_store", return_value=self.root / "store")
         store.start()
         self.addCleanup(store.stop)
+        # Nor GitHub: a test that needs released firmware pins its own archive.
+        self.real_firmware_assets = dict(tools._FIRMWARE_ASSETS)
+        assets = patch.object(tools, "_FIRMWARE_ASSETS", {})
+        assets.start()
+        self.addCleanup(assets.stop)
 
     def unpacked_source(self):
         """An unpacked release whose ESP32 port already records its lockfiles."""
@@ -523,6 +528,74 @@ class SketchChecks(unittest.TestCase):
         with patch.object(sys, "platform", "linux"):
             self.assertIsNone(tools._local_windows_store(PureWindowsPath(r"\\natsuki\mcu-flasher\src")))
 
+    def released_firmware(self, board, chip, *, extra=()):
+        """Pin a release archive for ``board`` that the store already downloaded, so no test goes online."""
+        import zipfile
+
+        release = tools._Release(f"micropython-{tools.MICROPYTHON_VERSION}-{board}.zip", 0, "", ())
+        archive = tools.tool_store() / "dist" / "firmware" / release.name
+        archive.parent.mkdir(parents=True)
+        flasher = {"flash_files": {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
+                                   "0x10000": "micropython.bin"}, "write_flash_args": [],
+                   "extra_esptool_args": {"chip": chip, "before": "default_reset", "after": "hard_reset",
+                                          "stub": True}}
+        with zipfile.ZipFile(archive, "w") as bundle:
+            for name in tools._PREBUILT_FILES:
+                bundle.writestr(name, json.dumps(flasher) if name == "flasher_args.json" else b"image " + name.encode())
+            for name in extra:
+                bundle.writestr(name, b"other")
+        data = archive.read_bytes()
+        return patch.dict(tools._FIRMWARE_ASSETS, {board: (len(data), hashlib.sha256(data).hexdigest())})
+
+    def test_released_firmware_takes_the_place_of_a_board_build(self):
+        # Each board compiled for about ten minutes on every PC; its released images need none.
+        board = next(entry for entry in tools.FIRMWARE_TARGETS if entry.id == "ESP32_GENERIC_C3")
+        store = tools.tool_store()
+        stale = store / "builds" / board.id
+        (stale / "firmware").mkdir(parents=True)
+        (stale / "firmware" / "old.bin").write_bytes(b"old")
+        (stale / "windows-build.json").write_text("{}", encoding="utf-8")
+        report = Mock()
+        with self.released_firmware(board.id, board.chip), \
+                patch.object(tools, "ensure_micropython_source", side_effect=AssertionError("compiled")):
+            command, build = tools._build_firmware(store, board.id, {}, report=report, cancelled=None)
+        self.assertEqual(build, store / "builds" / board.id / "firmware")
+        self.assertEqual(sorted(path.relative_to(build).as_posix() for path in build.rglob("*") if path.is_file()),
+                         sorted(tools._PREBUILT_FILES))
+        self.assertFalse((stale / "windows-build.json").exists())
+        self.assertFalse((stale / "firmware.prebuilt").exists())
+        self.assertEqual(command[0], tools.venv_python(store / "python"))
+        self.assertTrue(tools._firmware_built(store, board))
+        self.assertIn("released ESP32_GENERIC_C3 firmware", report.call_args_list[-1].args[0])
+        reset, images = micropython_backend._flash_recipe(build, board.chip, external_bridge=False)
+        self.assertEqual(images[-6:-4], ["0x0", str((build / "bootloader/bootloader.bin").resolve())])
+
+    def test_a_released_firmware_that_does_not_fit_its_board_is_built_instead(self):
+        board = next(entry for entry in tools.FIRMWARE_TARGETS if entry.id == "ESP32_GENERIC_S3")
+        store = tools.tool_store()
+        for chip, extra in (("esp32c3", ()), (board.chip, ("../outside.bin",))):
+            with self.subTest(chip=chip, extra=extra):
+                shutil.rmtree(store, ignore_errors=True)
+                report = Mock()
+                with self.released_firmware(board.id, chip, extra=extra), \
+                        patch.object(tools, "ensure_micropython_source", side_effect=LookupError("compiled")):
+                    with self.assertRaisesRegex(LookupError, "compiled"):
+                        tools._build_firmware(store, board.id, {}, report=report, cancelled=None)
+                self.assertIn("building it here instead", report.call_args_list[-1].args[0])
+                self.assertFalse((store / "builds" / board.id / "firmware.prebuilt").exists())
+                self.assertFalse((store / "outside.bin").exists())
+                self.assertFalse(tools._firmware_built(store, board))
+
+    def test_every_released_firmware_is_pinned_for_a_known_board(self):
+        for board, (size, sha256) in self.real_firmware_assets.items():
+            with self.subTest(board=board), patch.dict(tools._FIRMWARE_ASSETS, self.real_firmware_assets):
+                self.assertIn(board, tools.FIRMWARE_BOARDS)
+                self.assertNotEqual(board, "ESP8266_GENERIC")
+                self.assertGreater(size, 0)
+                self.assertRegex(sha256, "^[0-9a-f]{64}$")
+                self.assertTrue(tools._firmware_asset(board).urls[0].startswith(
+                    "https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/download/"))
+
     def test_windows_git_checks_out_text_files_with_the_line_endings_lock_hashes_expect(self):
         git = shutil.which("git")
         if git is None:
@@ -791,6 +864,36 @@ class SketchChecks(unittest.TestCase):
                                environment=dict(tools._environment(), PYTHONIOENCODING="ascii", PYTHONUTF8="0"))
         self.assertEqual(lines, ["__main__ sibling 1", str(script), "export one argument", "\u0393"])
 
+    def test_windows_idf_python_runs_scripts_that_import_their_siblings(self):
+        # idf.py runs "python idf_tools.py check-python-dependencies" itself, without our runner.
+        site_packages = self.root / "store/python/Lib/site-packages"
+        site_packages.mkdir(parents=True)
+        (site_packages / tools._SCRIPT_DIRECTORY_HOOK_NAME).write_text("damaged", encoding="utf-8")
+        with patch.object(sys, "platform", "linux"):
+            tools._ensure_script_directory_hook(self.root / "store")
+        self.assertEqual((site_packages / tools._SCRIPT_DIRECTORY_HOOK_NAME).read_text(encoding="utf-8"), "damaged")
+        with patch.object(sys, "platform", "win32"):
+            tools._ensure_script_directory_hook(self.root / "store")
+            tools._ensure_script_directory_hook(self.root / "store")
+        self.assertEqual((site_packages / tools._SCRIPT_DIRECTORY_HOOK_NAME).read_text(encoding="utf-8"),
+                         tools._SCRIPT_DIRECTORY_HOOK)
+
+        tools_dir = self.root / "ESP-IDF with spaces" / "tools"
+        tools_dir.mkdir(parents=True)
+        (tools_dir / "python_version_checker.py").write_text("marker = 'sibling'\n", encoding="utf-8")
+        script = tools_dir / "idf_tools.py"
+        # -P is what the embeddable runtime's ._pth sets; addsitedir reads the hook as site does at startup.
+        script.write_text(f"import site, sys\nsite.addsitedir({str(site_packages)!r})\n"
+                          "import python_version_checker\nprint(sys.flags.safe_path, python_version_checker.marker)\n",
+                          encoding="utf-8")
+        result = subprocess.run([sys.executable, "-P", "-s", "-B", str(script)], cwd=self.root,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "True sibling"), result.stderr)
+        result = subprocess.run([sys.executable, "-P", "-s", "-B", "-c",
+                                 f"import site, sys; site.addsitedir({str(site_packages)!r}); print(sys.path[0] == '')"],
+                                cwd=self.root, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.stdout.strip(), "False", result.stderr)
+
     def test_windows_idf_export_uses_the_script_runner(self):
         with patch.object(sys, "platform", "win32"), \
                 patch.object(tools, "run_tool", return_value=["PATH=exported"]) as run:
@@ -800,6 +903,20 @@ class SketchChecks(unittest.TestCase):
         self.assertEqual(command[8], self.root / "esp-idf/tools/idf_tools.py")
         self.assertEqual(command[-3:], ["export", "--format", "key-value"])
         self.assertEqual(env["PATH"], os.pathsep.join((str(self.root / "python/Scripts"), "exported")))
+
+    def test_firmware_builds_size_their_compiler_jobs_from_the_store_and_source_only(self):
+        with patch("main.core.build_resources.get_optimal_compiler_jobs", return_value=5) as jobs:
+            self.assertEqual(tools._firmware_jobs(self.root / "store"), 5)
+        jobs.assert_called_once_with(storage_paths=(self.root / "store", tools.micropython_source()), storage_wait=True,
+                                     storage_only=True)
+
+    def test_idf_export_names_the_esp_idf_version_components_read(self):
+        # esp_wifi_remote sources idf_v$ESP_IDF_VERSION/Kconfig*: without it the ESP32-P4 chose no
+        # Wi-Fi co-processor and esp_hosted stopped at "Unknown Slave Target".
+        with patch.object(tools, "run_tool", return_value=["PATH=exported", "ESP_IDF_VERSION=wrong"]):
+            env = tools._idf_export(self.root, sys.executable, {"PATH": "original"}, None)
+        self.assertEqual(env["ESP_IDF_VERSION"], "5.5")
+        self.assertNotIn("ESP_IDF_VERSION", tools._environment())
 
     def test_windows_gcc_paths_shorten_the_bundle_and_keep_other_tools(self):
         from src.modules import windows_tool_paths as paths

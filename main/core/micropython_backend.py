@@ -234,12 +234,16 @@ def start(api, kind: str, *, erase: bool = False) -> None:
             target = [command[0], "-I", "-B", "-u", "-m", "esptool",
                       "--chip", chip, "--port", port, "--baud", speed]
             begin_write(info)
-            if erase:
-                run_tool([*target, "--after", "no_reset", "erase_flash"],
-                         cwd=directory, environment=env, report=log.report, timeout=120)
-                verify_port(info)
-            run_tool([*target, *reset, *images], cwd=directory, environment=env,
-                     report=log.report, timeout=240)
+            log.esptool(info, port, speed)
+            try:
+                if erase:
+                    run_tool([*target, "--after", "no_reset", "erase_flash"],
+                             cwd=directory, environment=env, report=log.report, timeout=120)
+                    verify_port(info)
+                run_tool([*target, *reset, *images], cwd=directory, environment=env,
+                         report=log.report, timeout=240)
+            finally:
+                log.esptool_done()
             if bridge:
                 api.set_baud_rate(MICROPYTHON_REPL_BAUD, allow_reset=False)
                 api._require_board_restart(port, selected_board, info)

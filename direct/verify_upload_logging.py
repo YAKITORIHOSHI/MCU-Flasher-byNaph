@@ -169,6 +169,39 @@ class UploadPresentationChecks(unittest.TestCase):
         self.assertEqual(summary["Result"], "Written and verified")
         self.assertEqual(summary["Written"], "4 regions, 1,080,048 bytes")
 
+    def test_micropython_firmware_write_uses_the_app_bars_not_esptool_lines(self):
+        from main.core.micropython_backend import board_info, boards
+        from main.core.micropython_log import MicroPythonBuildLog
+        name = next(name for name, info in boards().items() if info.get("micropython_board") == "ESP32_GENERIC_S3")
+        info = board_info(name)
+        api = Collector(info, name)
+        log = MicroPythonBuildLog(api, None, name, "/dev/ttyACM0")
+        log.heading("UPLOADING", "esptool", stage="Upload", activity="Uploading")
+        log.esptool(info, "/dev/ttyACM0", "460800")
+        # esptool v4 from ESP-IDF, as MicroPython's flash prints it: a line per written block.
+        lines = ["esptool.py v4.8.1", "Serial port /dev/ttyACM0", "Connecting...",
+                 "Chip is ESP32-S3 (QFN56) (revision v0.2)", "Crystal is 40MHz", "MAC: 84:fc:e6:58:a7:7c",
+                 "Uploading stub...", "Running stub...", "Stub running...", "Changing baud rate to 460800",
+                 "Changed.", "Configuring flash size..."]
+        for address, raw, packed, steps in ((0x0, 18976, 12123, 1), (0x8000, 3072, 128, 1),
+                                             (0x10000, 1572864, 1020000, 40)):
+            lines.append(f"Compressed {raw} bytes to {packed}...")
+            lines += [f"Writing at {address + step * 0x4000:#010x}... ({(step + 1) * 100 // steps} %)"
+                      for step in range(steps)]
+            lines += [f"Wrote {raw} bytes ({packed} compressed) at {address:#010x} in 1.0 seconds "
+                      "(effective 800.0 kbit/s)...", "Hash of data verified."]
+        for line in lines + ["Leaving...", "Hard resetting via RTS pin..."]:
+            log.report(line)
+        log.esptool_done()
+        log.report("Writing at 0x00010000... (5 %)")  # After the write, lines print as before.
+        shown = visible_log(api)
+        rows = [line for line in shown if "Flashing" in line]
+        self.assertEqual([row.split(" [ ")[0].strip() for row in rows],
+                         ["Flashing [1/3] Bootloader", "Flashing [2/3] Partitions", "Flashing [3/3] Firmware"])
+        self.assertTrue(all("▰" in row and "| 100.0% |" in row and row.endswith("| verified") for row in rows))
+        self.assertEqual(sum("Writing at" in line for line in shown), 1, "Only the line after the write")
+        self.assertEqual(api.boxes[0][0], "Actual Board")
+
     def test_programmer_reported_rate_updates_summary(self):
         api = Collector(UNO, "Arduino UNO")
         log = UploadLog(api, UNO, api.current_board, "COM99", "460800")

@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from src.modules.bootstrap_presentation import BootstrapPresentation, concise_status
+from src.modules.bootstrap_presentation import BootstrapPresentation, concise_status, parse_package_rows
 
 
 class ConsoleBootstrapView:
@@ -103,8 +103,17 @@ class ConsoleBootstrapView:
     def _on_stop_spinner(self, text, _ok):
         self._on_status(text)
 
-    def _on_update_block(self, _block_type, _table):
-        """Live tables appear in the Qt window; status lines report progress here."""
+    def _on_update_block(self, block_type, table):
+        """Live tables appear in the Qt window. The holding window shows their rows as one bar."""
+        if self._holding is None:
+            return
+        rows = parse_package_rows(block_type, table)
+        measured = [row.percent for row in rows if row.percent is not None]
+        if not measured:
+            return
+        self._holding.set_progress(sum(measured) / len(measured))
+        if len(rows) == 1:
+            self._holding.set_status(f"{rows[0].name}: {rows[0].status}")
 
     def _on_commit_block(self):
         """Nothing to commit: live tables are not printed."""

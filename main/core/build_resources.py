@@ -22,7 +22,7 @@ def _system_reserved_cpu_count(total_cpus: int) -> int:
 def _resource_safe_worker_count(mode: str = "HIGH", total_cpus: int | None = None,
                                 available_gb: float | None = None,
                                 physical_cpus: int | None = None,
-                                storage_paths=None, storage_wait: bool = False) -> int:
+                                storage_paths=None, storage_wait: bool = False, storage_only: bool = False) -> int:
     """Return a build/background concurrency level that will not swamp small PCs.
 
     Compiler processes are memory-heavy, so CPU count alone is not a safe
@@ -62,7 +62,7 @@ def _resource_safe_worker_count(mode: str = "HIGH", total_cpus: int | None = Non
     # filesystem/device query during imports or settings-dialog construction.
     try:
         from main.core.storage_resources import storage_worker_limit
-        storage_budget = storage_worker_limit(storage_paths, wait=storage_wait)
+        storage_budget = storage_worker_limit(storage_paths, wait=storage_wait, only=storage_only)
         if storage_budget is not None:
             cpu_budget = min(cpu_budget, storage_budget)
     except Exception:
@@ -81,7 +81,7 @@ def _resource_safe_worker_count(mode: str = "HIGH", total_cpus: int | None = Non
 
 
 def get_optimal_compiler_jobs(mode: str | None = None, storage_paths=None,
-                              storage_wait: bool = False) -> int:
+                              storage_wait: bool = False, storage_only: bool = False) -> int:
     """Dynamically determine the best compiler concurrency using real-time available RAM and user settings."""
     if not mode:
         try:
@@ -96,7 +96,8 @@ def get_optimal_compiler_jobs(mode: str | None = None, storage_paths=None,
     else:
         effective_mode = "MAX" if (current_avail_gb is not None and current_avail_gb >= 4.0) else "HIGH"
     return _resource_safe_worker_count(effective_mode, available_gb=current_avail_gb,
-                                       storage_paths=storage_paths, storage_wait=storage_wait)
+                                       storage_paths=storage_paths, storage_wait=storage_wait,
+                                       storage_only=storage_only)
 
 
 _max_cpu_jobs = str(_resource_safe_worker_count("HIGH"))

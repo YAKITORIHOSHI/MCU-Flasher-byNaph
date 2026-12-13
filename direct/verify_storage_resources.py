@@ -91,9 +91,23 @@ class StorageChecks(unittest.TestCase):
             with patch.object(storage, "storage_worker_limit", return_value=limit) as query:
                 self.assertEqual(build_resources._resource_safe_worker_count("MAX", 32, 32, 16,
                                                                             storage_paths=("project", "tools")), limit)
-                query.assert_called_with(("project", "tools"), wait=False)
+                query.assert_called_with(("project", "tools"), wait=False, only=False)
         with patch.object(storage, "_CACHE", storage.StorageProbeCache(lambda path: storage.NETWORK if "network" in path else storage.SOLID_STATE)):
             self.assertEqual(storage.storage_worker_limit(("network", "ssd"), wait=True), 1)
+
+    def test_a_build_that_names_only_its_own_folders_is_not_held_back_by_the_app_folder(self):
+        app = os.path.normcase(os.path.abspath(os.path.join(os.path.dirname(storage.__file__), "..", "..")))
+        with patch.dict(os.environ, {"PLATFORMIO_CORE_DIR": "tool-store"}):
+            self.assertIn(app, storage.relevant_storage_paths(("sdk",)))
+            only = storage.relevant_storage_paths(("sdk", "source"), only=True)
+        self.assertEqual(only, tuple(os.path.normcase(os.path.abspath(item)) for item in ("sdk", "source")))
+        slow = lambda path: storage.NETWORK if path == app else storage.SOLID_STATE
+        with patch.object(storage, "_CACHE", storage.StorageProbeCache(slow)):
+            self.assertEqual(storage.storage_worker_limit(("sdk",), wait=True), 1)
+            self.assertNotEqual(storage.storage_worker_limit(("sdk",), wait=True, only=True), 1)
+        with patch.object(storage, "storage_worker_limit", return_value=None) as query:
+            build_resources._resource_safe_worker_count("MAX", 32, 32, 16, storage_paths=("sdk",), storage_only=True)
+            query.assert_called_with(("sdk",), wait=False, only=True)
 
     def test_relevant_paths_are_lexical_and_include_actual_tool_store(self):
         with patch.dict(os.environ, {"PLATFORMIO_CORE_DIR": "tool-store", "PLATFORMIO_PACKAGES_DIR": "packages"}), patch.object(Path, "resolve", side_effect=AssertionError("caller walked disk")):
