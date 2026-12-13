@@ -567,6 +567,52 @@ _PLATFORMIO_PREBUILT_TAIL_SIZE = _PLATFORMIO_PREBUILT_EXPECTED_SIZE - _PLATFORMI
 _PLATFORMIO_PREBUILT_TAIL_SHA256 = (
     "f51e65b1a123176ec3f4534ec276e501295a9dfed4530d0b0d3b23648eb354b0"
 )
+# Every package group in that fixed asset, read once from its ZIP directory and
+# .piopm files (22.7 MiB of ranges). It predates the current ESP32 platform, so
+# Bootstrap downloads the 804 MiB tail only when it holds something still missing.
+_PLATFORMIO_PREBUILT_CONTENTS = (
+    ("packages", "framework-arduino-avr", "5.4.0"),
+    ("packages", "framework-arduinoespressif32", "3.20017.241212+sha.dcc1105b"),
+    ("packages", "tool-esptoolpy", "2.41100.0"),
+    ("packages", "tool-openocd-esp32", "2.1100.20220706"),
+    ("packages", "tool-scons", "4.40801.0"),
+    ("packages", "toolchain-atmelavr", "1.70300.191015"),
+    ("packages", "toolchain-riscv32-esp", "8.4.0+2021r2-patch5"),
+    ("packages", "toolchain-xtensa-esp32", "8.4.0+2021r2-patch5"),
+    ("packages", "toolchain-xtensa-esp32s2", "8.4.0+2021r2-patch5"),
+    ("packages", "toolchain-xtensa-esp32s3", "8.4.0+2021r2-patch5"),
+    ("platforms", "atmelavr", "5.3.0"),
+    ("platforms", "espressif32", "7.0.1"),
+)
+# Set by each release seed check: how many configured packages were still missing
+# after it. Bootstrap prepares them before the workspace opens, whatever the
+# record of an earlier preparation says, so a compile never has to fetch them.
+_SEED_REMAINING = 0
+
+
+def _release_seed_supplies(missing):
+    """The missing packages the fixed release asset holds in a matching version, or None.
+
+    Platforms are never taken from it: its espressif32 7.0.1 would pin Windows to
+    Arduino-ESP32 2.0.17 while Linux installs the current platform.
+    """
+    from platformio.package.version import cast_version_to_semver
+    supplied = {kind: [] for kind in missing}
+    for kind, specs in missing.items():
+        if kind == "platforms":
+            continue
+        for spec in specs:
+            for seed_kind, name, version in _PLATFORMIO_PREBUILT_CONTENTS:
+                if seed_kind != kind or name != spec.name or spec.owner not in (None, "platformio"):
+                    continue
+                try:
+                    matches = spec.requirements is None or cast_version_to_semver(version) in spec.requirements
+                except Exception:
+                    matches = False
+                if matches:
+                    supplied[kind].append(spec)
+                    break
+    return supplied if any(supplied.values()) else None
 
 
 def _download_release_packages(root: Path) -> Path | None:
@@ -672,6 +718,8 @@ def _ensure_platformio_core_prebuilt(gui: "BootstrapGUI | None" = None, *,
     with timed_stage(status, "release seed local package check"):
         recover_packages(core, log=status)
         missing = missing_packages(core, plan)
+    global _SEED_REMAINING
+    _SEED_REMAINING = sum(len(specs) for specs in missing.values())
     if not any(missing.values()):
         ok("Configured PlatformIO packages are verified locally; release seed download skipped.")
         return True
@@ -682,6 +730,16 @@ def _ensure_platformio_core_prebuilt(gui: "BootstrapGUI | None" = None, *,
     zip_dest = root / "src" / _PLATFORMIO_PREBUILT_ZIP_NAME
     cached_archive = zip_dest.is_file()
     release_tail = None
+    if seed_url is None:
+        # The published asset is fixed: decide from its contents before fetching any of it,
+        # and never let its old platform definitions replace the current ones.
+        supplied = _release_seed_supplies(missing)
+        if supplied is None:
+            reject_unresolved_collisions(core, missing)
+            ok(f"The release archive holds none of these {_SEED_REMAINING} packages, so it is not downloaded; "
+               "PlatformIO installs them next, before MCU Flasher opens.")
+            return True
+        missing = supplied
     if not cached_archive:
         if seed_url is None and not _is_network_reachable(timeout=2.0):
             reject_unresolved_collisions(core, missing)
@@ -755,6 +813,7 @@ def _ensure_platformio_core_prebuilt(gui: "BootstrapGUI | None" = None, *,
     remaining = missing_packages(core, plan)
     reject_unresolved_collisions(core, remaining)
     remaining_count = sum(len(specs) for specs in remaining.values())
+    _SEED_REMAINING = remaining_count
     ok(f"Release seed checked: {len(result['imported'])} groups imported; {remaining_count} missing items remain for normal package setup. The temporary archive will be removed after bootstrap succeeds.")
     return True
 
@@ -10563,6 +10622,12 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 offline_plan, offline_plan_path = requested_plan()
                 offline_board_sources = requested_board_sources()
                 offline_packages_ready = ready(offline_core, offline_plan if offline_plan_path else None)
+                if offline_packages_ready and _SEED_REMAINING:
+                    # The record of the last preparation predates a platform change (an update or
+                    # a newer version a sketch asked for): prepare what that version needs now.
+                    offline_packages_ready = False
+                    gui.root.after(0, lambda count=_SEED_REMAINING: gui.log_dim(
+                        f"{count} configured packages are not installed yet; preparing them now."))
                 # Package mode controls offline preparation records, not whether its default
                 # boards can build. SCons alone cannot resolve ESP32 Dev Module.
                 # Both first-run and --repair must prepare the configured packs.
