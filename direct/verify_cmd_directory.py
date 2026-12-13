@@ -99,6 +99,45 @@ class CmdDirectories(unittest.TestCase):
                 self.assertEqual(cancel.call_count, cycle + 1)
             cancel.assert_called_with("Z:", 0, False)
 
+    def test_app_on_a_mapped_share_starts_cmd_through_the_drive_letter(self):
+        from main.platforms import windows as platform
+        mapped = Mock(return_value=r"N:\core\.tmp\owner")
+        with patch.object(platform, "_mapped_drive_form", mapped):
+            self.assertEqual(terminal._local_directory(r"\\nas\mcu\core\.tmp\owner"),
+                             Path(r"N:\core\.tmp\owner"))
+            self.assertEqual(terminal._local_directory(r"\\?\UNC\nas\mcu\core\.tmp\owner"),
+                             Path(r"N:\core\.tmp\owner"))
+        mapped.assert_called_with(r"\\nas\mcu\core\.tmp\owner")
+        with patch.object(platform, "_mapped_drive_form", side_effect=lambda value: value):
+            self.assertIsNone(terminal._local_directory(r"\\raspberrypi\mcu\core\.tmp"))
+        self.assertEqual(terminal._local_directory(r"C:\Users\Me"), Path(r"C:\Users\Me"))
+
+    def test_app_on_an_unmapped_share_keeps_the_script_on_this_pc_and_cleans_it(self):
+        owner = self.root / "owner on share"
+        owner.mkdir()
+        scratch = self.root / "local scratch"
+        scratch.mkdir()
+        with patch.object(terminal, "_local_directory", return_value=None), \
+                patch.object(terminal, "_local_scratch", return_value=scratch), \
+                patch.object(terminal, "_remote", return_value=None):
+            item = terminal.CmdProjectDirectory(r"C:\Sketches\Blink", "cmd.exe", {}, owner=owner)
+            self.assertEqual(item.root.parent, scratch)
+            self.assertEqual(item.cwd, str(item.root))
+            receipt = json.loads((item.receipt / "owner.json").read_text(encoding="utf-8"))
+            self.assertEqual(receipt["local"], str(item.root))
+            item.close()
+            self.assertFalse(item.root.exists())
+            self.assertEqual(list(owner.glob("mcu-cmd-*")), [])
+
+            leaked = terminal.CmdProjectDirectory(r"C:\Sketches\Blink", "cmd.exe", {}, owner=owner)
+            terminal.release_owned_cmd_directories(owner)  # A forced helper stop.
+            self.assertFalse(leaked.root.exists())
+            self.assertEqual(list(owner.glob("mcu-cmd-*")), [])
+
+    def test_no_opencode_or_terminal_start_refuses_a_network_temp_folder(self):
+        source = (ROOT / "main/platforms/windows_terminal.py").read_text(encoding="utf-8")
+        self.assertNotIn("CMD needs a local temporary directory to open a network project", source)
+
     @unittest.skipUnless(sys.platform == "win32", "native CMD")
     def test_native_cmd_keeps_literal_local_directory(self):
         target = self.root / "project %PATH% ! & Ω"
