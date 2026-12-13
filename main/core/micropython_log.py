@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import time
 
-from main.core.upload_log import progress_line, show_target_board, target_board_fields
+from main.core.upload_log import UploadLog, progress_line, show_target_board, target_board_fields
 
 
 def _size(count: int) -> str:
@@ -71,6 +71,20 @@ class MicroPythonBuildLog:
         self.started = time.monotonic()
         self.stage = "Compilation"
         self._facts = {}
+        self._esptool = None
+
+    def esptool(self, info, port, speed):
+        """Show the firmware write as every ESP upload shows it: the chip's box and one
+        replace-in-place bar, not esptool's line per block."""
+        self._esptool = UploadLog(self.api, info, self.board, port, speed, backend="esptool")
+        if str(info.get("platform") or "").lower() == "espressif32":
+            # ESP-IDF's three images, not Arduino's four (MicroPython has no boot_app0).
+            self._esptool.use_images((("bootloader", "Bootloader", "bootloader.bin"),
+                                      ("partitions", "Partitions", "partition-table.bin"),
+                                      ("firmware", "Firmware", "micropython.bin")))
+
+    def esptool_done(self):
+        self._esptool = None
 
     def write(self, text, tag="info"):
         self.api.emit("console:log", {"text": text, "tag": tag, "newline": True})
@@ -105,6 +119,8 @@ class MicroPythonBuildLog:
     def report(self, line):
         if line.startswith("SERIAL "):
             self.api.emit("serial:log", {"text": line[7:], "tag": "serial", "newline": True, "stream": False})
+            return
+        if self._esptool is not None and self._esptool.consume(line):
             return
         if line.startswith(("MicroPython upload failed. ", "MicroPython upload paused. ")):
             return  # The workspace reports the reason once, in its failure or recovery line.

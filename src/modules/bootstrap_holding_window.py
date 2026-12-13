@@ -15,9 +15,9 @@ import threading
 import time
 from pathlib import Path
 
-_INTRO = ("MCU Flasher is getting its setup window ready.\n"
-          "On a first start it downloads its window components (about 200 MB), "
-          "which can take a few minutes.")
+_INTRO = ("MCU Flasher's setup window is built with Qt, which this PC does not have yet.\n"
+          "Setup downloads Qt first (about 260 MB). Every step after it shows in the setup window.")
+_BAR_CELLS = 24  # The same bar as every upload and setup row.
 
 
 def _format_elapsed(seconds: float) -> str:
@@ -25,11 +25,15 @@ def _format_elapsed(seconds: float) -> str:
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
-def holding_text(status: str, elapsed: float) -> str:
-    """The window's whole text: what is happening, the current step and the time so far."""
+def holding_text(status: str, elapsed: float, percent: float | None = None) -> str:
+    """The window's whole text: what is happening, the current step, its bar and the time so far."""
     lines = [_INTRO, ""]
     if status:
         lines.append(status)
+    if percent is not None:
+        percent = max(0.0, min(100.0, float(percent)))
+        filled = int(percent * _BAR_CELLS / 100)
+        lines.append(f"[ {'▰' * filled}{'▱' * (_BAR_CELLS - filled)} ]  {int(percent)}%")
     lines.append(f"Elapsed {_format_elapsed(elapsed)}")
     return "\n".join(lines)
 
@@ -37,12 +41,13 @@ def holding_text(status: str, elapsed: float) -> str:
 class HoldingWindow:
     """Shows itself on start(); close() removes it. Every failure leaves setup running."""
 
-    WIDTH, HEIGHT = 520, 210
+    WIDTH, HEIGHT = 560, 250
     TICK_SECONDS = .1
 
     def __init__(self, icon: Path | None = None, title: str = "MCU Flasher by Naph — Setup"):
         self._icon, self._title = icon, title
         self._status = ""
+        self._percent: float | None = None
         self._started = time.monotonic()
         self._stop = threading.Event()
         self._ready = threading.Event()
@@ -59,6 +64,9 @@ class HoldingWindow:
 
     def set_status(self, text: str) -> None:
         self._status = str(text or "").strip()
+
+    def set_progress(self, percent: float | None) -> None:
+        self._percent = None if percent is None else max(0.0, min(100.0, float(percent)))
 
     def close(self) -> None:
         self._stop.set()
@@ -137,7 +145,7 @@ class HoldingWindow:
                 while user32.PeekMessageW(ctypes.byref(message), None, 0, 0, PM_REMOVE):
                     user32.TranslateMessage(ctypes.byref(message))
                     user32.DispatchMessageW(ctypes.byref(message))
-                text = holding_text(self._status, time.monotonic() - self._started)
+                text = holding_text(self._status, time.monotonic() - self._started, self._percent)
                 if body and text != shown_text:
                     user32.SetWindowTextW(body, text)
                     shown_text = text

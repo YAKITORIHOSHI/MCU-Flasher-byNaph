@@ -269,16 +269,18 @@ class StorageProbeCache:
 _CACHE = StorageProbeCache()
 
 
-def relevant_storage_paths(paths=None) -> tuple[str, ...]:
+def relevant_storage_paths(paths=None, *, only: bool = False) -> tuple[str, ...]:
+    """The folders a build touches. ``only``: just ``paths``, for a build that reads nothing of the
+    application's own folder or PlatformIO's (MicroPython firmware reads its SDK store and source)."""
     app = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    values = [app, os.environ.get("PLATFORMIO_CORE_DIR"), os.environ.get("PLATFORMIO_PACKAGES_DIR")]
+    values = [] if only else [app, os.environ.get("PLATFORMIO_CORE_DIR"), os.environ.get("PLATFORMIO_PACKAGES_DIR")]
     if paths is not None:
         values.extend((paths,) if isinstance(paths, (str, os.PathLike)) else islice(paths, 16))
     return tuple(dict.fromkeys(os.path.normcase(os.path.abspath(os.fspath(item)))
                                for item in values if item))
 
 
-def storage_worker_limit(paths=None, wait: bool = False) -> int | None:
+def storage_worker_limit(paths=None, wait: bool = False, *, only: bool = False) -> int | None:
     """Return the slowest known relevant path's cap; never wait by default.
 
     Build/bootstrap workers may opt into at most 350 ms total waiting. A
@@ -287,7 +289,7 @@ def storage_worker_limit(paths=None, wait: bool = False) -> int | None:
     """
     deadline = time.monotonic() + (0.35 if wait else 0)
     profiles = [_CACHE.request(path, max(0, deadline - time.monotonic()))
-                for path in relevant_storage_paths(paths)]
+                for path in relevant_storage_paths(paths, only=only)]
     limits = [profile.worker_limit for profile in profiles if profile.worker_limit is not None]
     return min(limits) if limits else None
 

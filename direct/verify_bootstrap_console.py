@@ -296,10 +296,28 @@ class WindowsNoConsoleChecks(unittest.TestCase):
         from src.modules.bootstrap_holding_window import HoldingWindow, holding_text
         text = holding_text("Installing PySide6", 125)
         self.assertIn("setup window", text)
+        self.assertIn("Qt", text)
         self.assertIn("Installing PySide6", text)
+        self.assertNotIn("▰", text, "No bar until a percent is known")
         self.assertTrue(text.endswith("Elapsed 2:05"))
+        barred = holding_text("PySide6: Downloading", 61, 50)
+        self.assertIn(f"[ {'▰' * 12}{'▱' * 12} ]  50%", barred, "The same 24-cell bar as the app")
+        self.assertTrue(barred.endswith("Elapsed 1:01"))
         with patch.object(sys, "platform", "linux"):
             self.assertFalse(HoldingWindow().start())
+
+    def test_holding_window_shows_the_qt_download_as_one_bar(self):
+        holding = MagicMock()
+        holding.return_value.start.return_value = True
+        bar = "▰" * 21 + "▱" * 29
+        with patch("src.modules.bootstrap_holding_window.HoldingWindow", holding), \
+                patch("src.modules.app_identity.claim_process"), patch.object(sys, "platform", "win32"):
+            view = ConsoleBootstrapView(Mock(), Mock(), dispatcher=BootstrapDispatcher())
+            view._on_update_block("pip", f"PySide6  ⬇ Downloading\n  {bar}   42%")
+            view.retire()
+        window = holding.return_value
+        window.set_progress.assert_called_once_with(42)
+        self.assertIn("PySide6", window.set_status.call_args.args[0])
 
 
 class QtFirstChecks(unittest.TestCase):

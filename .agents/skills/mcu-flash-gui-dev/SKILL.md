@@ -177,6 +177,9 @@ a running process does not help; it must be set before a child starts.
 Before Qt exists (fresh copy or recreated `env`), `bootstrap_console.ConsoleBootstrapView`
 opens `bootstrap_holding_window.HoldingWindow`, a ctypes-only window with the step and
 elapsed time, so pythonw never shows nothing for minutes; failure never stops setup.
+It says that the setup window is built with Qt and that Qt downloads first, and it
+draws the PySide6 pip row's percent as the app's own 24-cell bar (`holding_text`),
+fed by `ConsoleBootstrapView._on_update_block`; it covers only that download.
 Bootstrap claims the AppUserModelID before its QApplication, and `main/qt/taskbar.py`
 `relaunch_icon()` copies the icon to `%LOCALAPPDATA%\MCU-Flasher` when the app runs
 from a network share, since the taskbar cannot use an icon on a share. `PromptLedger` asks once
@@ -201,7 +204,14 @@ on Windows: symlinks on an SMB share become 0-byte DLLs and python.exe exits
 0xC0000715. ESP-IDF's env is removed and rebuilt when its python.exe can't run.
 `tool_store()` moves to `%LOCALAPPDATA%\MCU-Flasher\micropython` when `src` is on a
 network share (`_local_windows_store`): junctions can't target a share, so GCC's
-short path needs a local store. Run ESP-IDF scripts with isolated sibling
+short path needs a local store. `_build_firmware` first tries the board's release
+archive (`_FIRMWARE_ASSETS`: size and SHA-256 per board id, tag `_FIRMWARE_TAG`):
+it must hold exactly `_PREBUILT_FILES` for the board's chip and replaces the build
+folder; anything else falls back to a local build. New archives come from a store's
+`builds/<id>/firmware`, zipped with those member names. `_idf_export` sets
+`ESP_IDF_VERSION` (major.minor): esp_wifi_remote sources `idf_v$ESP_IDF_VERSION`
+Kconfig files, and without them the P4 build fails at "Unknown Slave Target". Firmware builds size compiler jobs with `_firmware_jobs` (store and source only,
+`storage_only=True`): the app folder on a network share otherwise caps them at one. Run ESP-IDF scripts with isolated sibling
 imports and UTF-8, and keep CMake and GCC on the short verified toolchain paths
 through Bootstrap and upload-time firmware builds. Use one temporary CMake
 project per Windows board and up to two build workers sharing the compiler
@@ -1479,6 +1489,10 @@ setup, downloader and editor fixtures. Windows Qt ranges and native Ubuntu at
   real mocked Windows AVR dispatch, native-host contracts and all three console
   palettes using `direct/verify_upload_logging.py --render`, upload workers,
   Ubuntu logging and Arduino backend fixtures. Keep host resources separate.
+  The MicroPython firmware write goes through the same `UploadLog`:
+  `MicroPythonBuildLog.esptool()` names bootloader, partition table and
+  `micropython.bin` with `use_images`, so esptool's "Writing at" lines become
+  the app's Flashing [n/3] bars; `esptool_done()` ends it in a `finally`.
 
 - Ctrl+Shift+F opens the owned modeless Find All dialog. Search only root editable
   sketch sources/text notes, overlay dirty Monaco snapshots, use literal case/word
@@ -2368,7 +2382,7 @@ The application compiles, flashes and monitors exact PlatformIO targets through 
    - `src/modules/launcher.py`: Python entry point for initializing configuration and launching the main GUI.
    - `src/launcher.cpp`: Native C++ executable wrapper that initializes environment variables and launches silently on Windows without popping a console window.
    - `src/launcher.cs`: C# launcher source (compiles to `MCU_Flasher.exe`).
-   - `direct/windows/run.vbs`: Windows bootstrap launcher that normally uses the current user token, hides the console, and requests targeted UAC only for the USB drivers, once per installer. The old VBS path forwards here; preserve ASCII/CRLF for Windows Script Host.
+   - `direct/windows/run.vbs`: Windows bootstrap launcher that normally uses the current user token, hides the console, and requests targeted UAC only for the USB drivers, once per installer. The old VBS path forwards here; preserve ASCII/CRLF for Windows Script Host. Refreshing `src\_python` retries moving the old copy for about 12 s (an SMB share can hold it briefly) and then shows "Runtime Busy", not "Runtime Missing"; a drive-root `scriptDir` such as `N:\` loses its trailing backslash.
    - `direct/ubuntu/setup.py` and `run.sh`: Native venv setup/launch with no system pip writes; `run.sh --repair` explicitly repairs dependencies. Preserve LF shell line endings, project paths with spaces, and `--new-window` forwarding.
 
 8. **Database & Notification Store (`src/dbs/` & `.mcu_flasher_build_cache/`)**
@@ -2586,6 +2600,8 @@ MCU Flasher by Naph/
 - Bound reviewed AVR Arduino probe concurrency by the shared CPU/RAM/storage budget; `--jobs` may reduce it and is capped at the safe budget. Each child receives `--jobs 1` and matching environment configuration so nested compiler jobs do not multiply the probe count. Preserve per-probe project/cache/TMP isolation and global unique log identifiers.
 - Windows Zephyr CMake resolves some source paths through the package-store junction. `windows_tool_paths.py` canonicalizes only its `ZEPHYR_BASE` child environment so library names use the same base; leave package/compiler/project arguments short. Apply this in bootstrap Popen and offline subprocess audit handling, including Windows' serialized command-line audit events. Do not patch installed frameworks, bypass readiness or weaken download guards. Bootstrap Python child output uses UTF-8 consistently.
 - ESP-IDF's component builder resolves its components base but may retain the source's short junction spelling during `relpath`; this can escape both application and bootloader build folders and collide in the package tree. `windows_tool_paths.py` adapts only absolute Windows paths rooted in `framework-espidf` (including versioned `@` folders) components directories, after confirming canonical source containment. Compute relative suffixes from both canonical paths while preserving short framework/tool/build arguments, SCons conflict detection and all offline guards. Bootstrap uses a reversible context; offline activation installs the adapter once for guarded children. Verify real isolated junction collisions, distinct corrected objects, containment and unrelated/Linux passthrough in `direct/verify_bootstrap_processes.py`; never patch installed frameworks.
+- On Windows the ESP-IDF venv inherits the embeddable runtime's `._pth` (`sys.flags.safe_path`), so a script's folder is not on sys.path. `idf_script_command` covers our own calls, but idf.py runs `python idf_tools.py check-python-dependencies` itself, so `_ensure_script_directory_hook` writes `_mcu_flasher_script_dir.pth` into the venv's site-packages wherever `_ensure_idf_python_version` runs. Verify with `direct/verify_micropython.py`.
+- `ensure_pip_packages_parallel` installs the pinned setuptools wheel into `env` before the shared install: esptool is published only as an sdist, and the embeddable runtime's `._pth` ignores PYTHONPATH, so pip's isolated build cannot see setuptools otherwise and the whole transaction fails into individual repair. Verify with `direct/verify_bootstrap_pip_paths.py`.
 - Mbed 6.17 needs `setuptools==80.9.0` for `distutils.spawn`/`LooseVersion` and `future==1.0.0` to avoid removed `imp.reload`. Both host setup paths install and validate these providers normally. `mbed_compat.py` preloads their packages only when importing the installed Mbed adapter inside the selected package store, before its bundled future/past can shadow them. Validate pinned distribution/module origins and APIs; reject stale already-loaded providers without evicting them. Bootstrap scopes the lazy finder reversibly; guarded runtime installs it idempotently and never installs dependencies. An additional window's readiness check requires the provider files. Verify synthetic bundled-provider precedence, missing/version/origin failures, package containment and hook/guard preservation with `direct/verify_mbed_compat.py`; no live builders or package edits in verification.
 - Reviewed STM32 20.0.0 Arduino preparation groups boards only by exact core and full package specifications after matching platform, framework and nested variant script fingerprints. Its Arduino checks reduce from 163 to 7; retain every other framework's probes and separate checks for unknown or modified scripts. Replan after package preparation so missing scripts cannot grant sharing. Verify isolated signatures and source edits with `direct/verify_bootstrap_builders.py`.
 - Scope extended paths to PlatformIO's installer-module copying and cleanup only after canonical containment within the configured package/platform/library store or its `pkg-installing` staging directories. Preserve literal trailing-dot TAR entries; leave global filesystem modules and unrelated/native Linux calls untouched. Verify local TAR entries, deep ZIP/TAR paths, overwrite/version detachment, traversal rejection, junction escapes and hook restoration with `direct/verify_bootstrap_archives.py`; no live install/cache writes in verification.

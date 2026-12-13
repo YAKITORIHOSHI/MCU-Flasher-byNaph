@@ -86,6 +86,8 @@ ElseIf fso.FolderExists(fso.GetParentFolderName(fso.GetParentFolderName(currentF
 Else
     scriptDir = currentFolder & "\"
 End If
+' A drive root such as N:\ already ends in a backslash.
+If Right(scriptDir, 2) = "\\" Then scriptDir = Left(scriptDir, Len(scriptDir) - 1)
 
 ' -- Verify storage drive type (SSD/HDD only; block USB flash drives) --
 Dim driveLetter, driveObj
@@ -142,10 +144,18 @@ If fso.FileExists(forceRebuildFile) Then
 End If
 
 ' 1. Keep src\_python a working copy of src\python-runtime
-Dim runtimeReady
+Dim runtimeReady, runtimeRefreshInUse
+runtimeRefreshInUse = False
 runtimeReady = IsPythonExeValid(portablePython)
 If RuntimeNeedsRefresh(scriptDir) Or Not runtimeReady Then
     If RefreshPrivatePython(scriptDir) Then runtimeReady = True
+End If
+If Not runtimeReady And runtimeRefreshInUse Then
+    MsgBox "MCU Flasher could not update its Python runtime because the folder is still in use:" & vbCrLf & _
+           "  " & scriptDir & "src\_python" & vbCrLf & vbCrLf & _
+           "Close every MCU Flasher window, wait a few seconds, then start it again.", _
+           vbExclamation, "MCU Flasher by Naph - Runtime Busy"
+    WScript.Quit 1
 End If
 If Not runtimeReady Then
     MsgBox "MCU Flasher's Python runtime is missing or damaged, and it could not be restored from" & vbCrLf & _
@@ -487,16 +497,26 @@ Function RefreshPrivatePython(rootDir)
     stamp = Year(Now) & Right("0" & Month(Now), 2) & Right("0" & Day(Now), 2) & "-" & _
             Right("0" & Hour(Now), 2) & Right("0" & Minute(Now), 2) & Right("0" & Second(Now), 2)
     previous = ""
+    Dim attempt
     On Error Resume Next
-    If fso.FolderExists(target) Then
+    ' A folder on a network drive can still show for a few seconds after another
+    ' computer removed it, and a closing MCU Flasher window can hold it briefly.
+    For attempt = 1 To 6
+        If Not fso.FolderExists(target) Then Exit For
         previous = target & ".previous-" & stamp
+        Err.Clear
         fso.MoveFolder target, previous
-        If Err.Number <> 0 Then
-            ' Another MCU Flasher window still runs from it: the next start replaces it.
-            Err.Clear
-            On Error GoTo 0
-            Exit Function
-        End If
+        If Err.Number = 0 Then Exit For
+        previous = ""
+        Err.Clear
+        WScript.Sleep 2000
+    Next
+    If fso.FolderExists(target) And previous = "" Then
+        ' Another MCU Flasher window still runs from it: the next start replaces it.
+        runtimeRefreshInUse = True
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
     End If
     fso.CopyFolder source, target
     If Err.Number <> 0 Or Not IsPythonExeValid(target & "\python.exe") Then

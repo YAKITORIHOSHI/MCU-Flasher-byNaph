@@ -230,6 +230,11 @@ class WingetChecks(Fixture):
                         "The previous copy moves aside before anything is copied")
         self.assertLess(refresh.index("IsPythonExeValid(target"), refresh.index("For Each kept"),
                         "Packages move only into a copy that runs")
+        self.assertLess(refresh.index("For attempt = 1 To 6"), refresh.index("fso.MoveFolder target, previous"),
+                        "A folder a network drive still shows, or a closing window holds, gets a few more tries")
+        self.assertIn("runtimeRefreshInUse = True", refresh)
+        self.assertIn('"MCU Flasher by Naph - Runtime Busy"', text)
+        self.assertIn('If Right(scriptDir, 2) = "\\\\" Then', text, "A drive root keeps one backslash")
         self.assertIn('wanted = ReadFirstLine(rootDir & "src\\python-runtime\\mcu-runtime.txt")', text)
         self.assertTrue((ROOT / "src/python-runtime/mcu-runtime.txt").read_text(encoding="utf-8").startswith("Python 3.14"))
         self.assertNotIn("runas", text.lower())

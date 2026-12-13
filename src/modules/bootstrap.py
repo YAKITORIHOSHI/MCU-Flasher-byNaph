@@ -3278,6 +3278,19 @@ def ensure_pip_packages_parallel(
         if gui and getattr(gui, "_closed", False):
             return False
 
+        # Some packages (esptool) publish source only and build with setuptools.
+        # The bundled Windows Python reads its ._pth file and ignores PYTHONPATH,
+        # which pip's isolated build environment depends on, so the build finds
+        # setuptools only in env itself. Put the pinned setuptools there first;
+        # otherwise one source build fails the shared transaction for everyone.
+        if not _check_spec("setuptools"):
+            setuptools_pin = [arg for arg in _MBED_PYTHON_REQUIREMENTS if str(arg).lower().startswith("setuptools")]
+            status("Installing the build tool that source-only packages need (setuptools)...")
+            if not _run_pip_install(["--no-warn-script-location", "--find-links", str(wheelhouse), *setuptools_pin],
+                                    only_binary=True):
+                status("setuptools could not be installed first; packages are installed together anyway.")
+            importlib.invalidate_caches()
+
         # Build one top-level install argument list.  Deduplicate while preserving
         # specification order.
         install_args = []

@@ -89,5 +89,21 @@ class PipPathChecks(unittest.TestCase):
         self.assertIsNone(namespace[node.name]())
 
 
+class SourceBuildChecks(unittest.TestCase):
+    def test_setuptools_goes_into_env_before_the_shared_install(self):
+        # esptool publishes source only; the bundled Windows Python ignores PYTHONPATH,
+        # so its build finds setuptools only inside env.
+        source = (ROOT / 'src/modules/bootstrap.py').read_text(encoding='utf-8-sig')
+        node = next(node for node in ast.parse(source).body
+                    if isinstance(node, ast.FunctionDef) and node.name == 'ensure_pip_packages_parallel')
+        body = ast.get_source_segment(source, node)
+        first = body.index('if not _check_spec("setuptools"):')
+        self.assertLess(first, body.index('install_args = []'))
+        self.assertIn('only_binary=True', body[first:body.index('install_args = []')])
+        from src.modules.mbed_compat import REQUIREMENTS
+        self.assertTrue(any(str(arg).startswith('setuptools==') for arg in REQUIREMENTS),
+                        'The pinned setuptools comes from the Mbed requirements')
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
