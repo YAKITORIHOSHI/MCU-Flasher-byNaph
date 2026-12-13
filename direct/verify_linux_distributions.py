@@ -158,6 +158,73 @@ class InstallCommands(unittest.TestCase):
             self.install(FEDORA, ["git-core"], tools=False)
 
 
+class SerialAccess(unittest.TestCase):
+    """Bootstrap offers once to add the account to the serial group; nothing real runs."""
+
+    def offer(self, *, needed=("dialout", None), marker_exists=False, returncode=0, elevation=("/usr/bin/pkexec",)):
+        calls = []
+
+        def run(command, **_):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, returncode)
+
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / "state/mcu-flasher/serial-group-offered"
+            if marker_exists:
+                marker.parent.mkdir(parents=True)
+                marker.touch()
+            with patch.object(system_setup.sys, "platform", "linux"), \
+                    patch.object(system_setup.os, "geteuid", return_value=1000), \
+                    patch.object(system_setup, "_account", return_value="maker"), \
+                    patch.object(system_setup, "serial_group_needed", side_effect=list(needed)), \
+                    patch.object(system_setup, "_elevation", return_value=list(elevation) if elevation else None), \
+                    patch.object(system_setup.os, "access", return_value=True), \
+                    patch.object(system_setup.subprocess, "run", side_effect=run), \
+                    patch("builtins.print") as printed:
+                system_setup.ensure_serial_access(marker=marker)
+                text = " ".join(str(call.args[0]) for call in printed.call_args_list)
+                return calls, marker.exists(), text
+
+    def test_member_is_left_alone(self):
+        calls, marked, text = self.offer(needed=(None,))
+        self.assertEqual(calls, [])
+        self.assertFalse(marked)
+        self.assertEqual(text, "")
+
+    def test_missing_membership_is_added_through_the_administrator_prompt_once(self):
+        calls, marked, text = self.offer()
+        self.assertEqual(calls, [["/usr/bin/pkexec", str(system_setup.USERMOD), "-aG", "dialout", "maker"]])
+        self.assertTrue(marked)
+        self.assertIn("Sign out and back in", text)
+
+    def test_declined_prompt_gives_the_manual_command(self):
+        calls, marked, text = self.offer(needed=("dialout", "dialout"), returncode=126)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(marked)
+        self.assertIn("sudo usermod -aG dialout $USER", text)
+
+    def test_second_launch_never_asks_again(self):
+        calls, _, text = self.offer(marker_exists=True)
+        self.assertEqual(calls, [])
+        self.assertIn("sudo usermod -aG dialout $USER", text)
+
+    def test_no_administrator_prompt_only_explains(self):
+        calls, marked, text = self.offer(elevation=None)
+        self.assertEqual(calls, [])
+        self.assertFalse(marked)
+        self.assertIn("sudo usermod -aG dialout $USER", text)
+
+    def test_group_membership_reads_the_group_database(self):
+        import grp
+        import pwd
+        group = grp.struct_group(("dialout", "x", 20, ["someone"]))
+        account = pwd.struct_passwd(("maker", "x", 1000, 1000, "", "/home/maker", "/bin/bash"))
+        with patch.object(grp, "getgrnam", return_value=group), patch.object(pwd, "getpwnam", return_value=account):
+            self.assertEqual(system_setup.serial_group_needed("maker"), "dialout")
+            group.gr_mem.append("maker")
+            self.assertIsNone(system_setup.serial_group_needed("maker"))
+
+
 class NewerPython(unittest.TestCase):
     def source_files(self):
         for folder in ("main", "src/modules"):

@@ -374,9 +374,14 @@ def grant_folder_access() -> bool:
 def serial_access_hint(port: str) -> str:
     if sys.platform.startswith("linux") and port and Path(port).exists():
         if not os.access(port, os.R_OK | os.W_OK):
+            try:
+                import grp
+                group = grp.getgrgid(os.stat(port).st_gid).gr_name
+            except (KeyError, OSError):
+                group = "dialout"
             return (
-                f"Access denied to {port}. Add your account to the device's serial group "
-                "(usually dialout on Linux), then sign out and back in. "
-                "USB programmers may also require PlatformIO udev rules. See the Linux setup guide."
+                f"Access denied to {port}. Your account is not in the {group} group that owns it. "
+                f"Run `sudo usermod -aG {group} $USER`, "
+                "then sign out and back in."
             )
     return "Check that the device is connected and no other application is using its serial port."

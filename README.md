@@ -108,7 +108,10 @@ latest version.
   to All Apps (with **MCU Lite** on Ubuntu and Mint). Start it from there afterwards.
   **Save credentials** and **Remember me** in Cloud need an unlocked desktop
   keyring; when it is locked, Cloud signs you in for that session only and says
-  so.
+  so. Uploading needs your account in the group that owns the USB serial port
+  (`dialout` on Ubuntu, Mint, Pop!_OS and Fedora). When it is missing, setup asks once
+  for your password to add it; sign out and back in afterwards. Without it, an
+  upload stops with "Permission denied" and the exact command to run.
 - **Windows:** sign in to Cloud again after installing a fresh copy. Setup clears
   the saved Cloud sign-in for the current deployment on first launch, even with a
   prepared Python environment. For extracted copies, Bootstrap can verify an

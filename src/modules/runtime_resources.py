@@ -141,6 +141,8 @@ def configure_webengine_environment() -> None:
                      "--num-raster-threads=1", *kept]
     else:
         additions = no_throttle
+    # A touchpad pinch must not scale a page's tabs and buttons (the editor, previews, terminals).
+    additions = [*additions, "--disable-pinch"]
     for flag in additions:
         if flag not in flags:
             flags.append(flag)

@@ -1,4 +1,5 @@
-"""Install detected distribution prerequisites; only its package manager receives administrator rights."""
+"""Install detected distribution prerequisites. Only the package manager, and usermod adding this
+account to the USB serial group, receive administrator rights."""
 from __future__ import annotations
 
 import importlib
@@ -19,6 +20,9 @@ DNF = Path("/usr/bin/dnf")
 ATOMIC_MARKER = Path("/run/ostree-booted")
 SUDO = Path("/usr/bin/sudo")
 PKEXEC = Path("/usr/bin/pkexec")
+USERMOD = Path("/usr/sbin/usermod")
+# The group that owns /dev/ttyUSB* and /dev/ttyACM* on Ubuntu, Mint, Pop!_OS and Fedora.
+SERIAL_GROUPS = ("dialout", "uucp")
 ALLOWED_PACKAGES = frozenset(("python3", "python3-venv", "libasound2t64", "libglib2.0-0t64",
                               *ARM_QT5_PACKAGES,
                               *CLIPBOARD_PACKAGES,
@@ -53,6 +57,75 @@ def _package_commands(packages) -> tuple[tuple[str, list[str]], ...]:
                                        "--no-install-recommends", *packages]))
 
 
+def _elevation() -> list[str] | None:
+    if sys.stdin.isatty() and os.access(SUDO, os.X_OK):
+        return [str(SUDO)]
+    if (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and os.access(PKEXEC, os.X_OK):
+        return [str(PKEXEC)]
+    return None
+
+
+def _account() -> str:
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+def serial_group_needed(user: str | None = None) -> str | None:
+    """The serial group this account still has to join, or None when it is in it (or none exists)."""
+    import grp
+    import pwd
+    user = user or _account()
+    for name in SERIAL_GROUPS:
+        try:
+            group = grp.getgrnam(name)
+        except KeyError:
+            continue
+        try:
+            primary = pwd.getpwnam(user).pw_gid
+        except KeyError:
+            return None
+        return None if user in group.gr_mem or primary == group.gr_gid else group.gr_name
+    return None
+
+
+def serial_access_marker() -> Path:
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    return Path(state) / "mcu-flasher" / "serial-group-offered"
+
+
+def ensure_serial_access(*, env=None, marker: Path | None = None) -> None:
+    """Offer once to add this account to the USB serial group, so uploads can open the board's port.
+
+    Never fatal: a declined prompt only leaves uploads to say how to do it by hand."""
+    if not sys.platform.startswith("linux") or os.geteuid() == 0:
+        return
+    user = _account()
+    group = serial_group_needed(user)
+    if not group:
+        return
+    manual = f"sudo usermod -aG {group} $USER"
+    marker = marker or serial_access_marker()
+    elevation = _elevation()
+    if marker.exists() or elevation is None or not os.access(USERMOD, os.X_OK):
+        print(f"USB uploads need your account in the {group} group. Run `{manual}`, "
+              "then sign out and back in.", flush=True)
+        return
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError:
+        pass
+    print(f"USB uploads need your account in the {group} group, which owns the boards' serial ports.", flush=True)
+    print("Authenticate to add it. Setup continues either way.", flush=True)
+    result = subprocess.run([*elevation, str(USERMOD), "-aG", group, user], env=env, cwd="/", check=False)
+    if result.returncode or serial_group_needed(user):
+        print(f"Your account was not added to {group}. To upload over USB later, run `{manual}`, "
+              "then sign out and back in.", flush=True)
+    else:
+        print(f"Added your account to {group}. Sign out and back in once, then USB uploads can open "
+              "the board's port.", flush=True)
+
+
 def install_system_packages(packages, *, env=None) -> None:
     """One bounded install attempt, with OS-owned authentication and visible output."""
     from src.modules.ubuntu_release import require_supported_ubuntu
@@ -67,11 +140,8 @@ def install_system_packages(packages, *, env=None) -> None:
     if any(package not in allowed for package in packages):
         raise RuntimeError(f"Bootstrap received an unknown {label} prerequisite package.")
     commands = _package_commands(packages)
-    if sys.stdin.isatty() and os.access(SUDO, os.X_OK):
-        elevation = [str(SUDO)]
-    elif (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and os.access(PKEXEC, os.X_OK):
-        elevation = [str(PKEXEC)]
-    else:
+    elevation = _elevation()
+    if elevation is None:
         raise RuntimeError(f"{label} administrator authentication is unavailable. "
                            "Open a desktop terminal and launch MCU Flasher again.\n" +
                            system_install_command(packages))

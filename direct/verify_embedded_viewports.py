@@ -489,6 +489,46 @@ class WorkspaceEditorViewportChecks(unittest.TestCase):
             self.assertTrue(js("viewportModel.undo(); viewportModel.getValue() === originalText"))
 
 
+
+class EditorZoomInput(unittest.TestCase):
+    """Only Ctrl + and Ctrl - change the editor font; pinch and Ctrl+wheel do nothing."""
+
+    def filter(self, event):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from main.qt.editor_panel import MonacoEditorPanel
+        panel = SimpleNamespace(_step_font_size=Mock(), show_project_search=Mock())
+        return MonacoEditorPanel.eventFilter(panel, None, event), panel._step_font_size
+
+    def test_touchpad_pinch_and_ctrl_wheel_are_swallowed_without_zooming(self):
+        from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from types import SimpleNamespace
+        pinch = SimpleNamespace(type=lambda: QEvent.Type.NativeGesture)
+        handled, step = self.filter(pinch)
+        self.assertTrue(handled)
+        step.assert_not_called()
+        wheel = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120), Qt.MouseButton.NoButton,
+                            Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        handled, step = self.filter(wheel)
+        self.assertTrue(handled)
+        step.assert_not_called()
+
+    def test_ctrl_plus_and_minus_still_change_the_font(self):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        for key, text, delta in ((Qt.Key.Key_Plus, "+", 1), (Qt.Key.Key_Minus, "-", -1)):
+            event = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.ControlModifier, text)
+            handled, step = self.filter(event)
+            self.assertTrue(handled)
+            step.assert_called_once_with(delta)
+
+    def test_editor_page_wheel_handler_never_zooms(self):
+        page = (ROOT / "src/editor/index.html").read_text(encoding="utf-8")
+        start = page.index("function handleWheelZoom(e)")
+        body = page[start:page.index("}", page.index("stopImmediatePropagation", start))]
+        self.assertNotIn("zoomMonaco", body)
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--render-dir", type=Path)
@@ -502,6 +542,7 @@ if __name__ == "__main__":
         RENDER_DIR.mkdir(parents=True, exist_ok=True)
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(EmbeddedViewportChecks)
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(WorkspaceEditorViewportChecks))
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(EditorZoomInput))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

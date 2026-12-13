@@ -1256,11 +1256,12 @@ class MonacoEditorPanel(QWidget):
             modifiers = event.modifiers()
             has_ctrl = bool(modifiers & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier))
             if has_ctrl:
-                y_delta = event.angleDelta().y()
-                if y_delta != 0:
-                    delta = 1 if y_delta > 0 else -1
-                    self._step_font_size(delta)
+                # A touchpad pinch arrives as Ctrl+wheel: neither zooms the editor or its page.
+                # The font size changes with Ctrl + and Ctrl - only.
                 return True
+        elif event.type() == QEvent.Type.NativeGesture:
+            # Touchpad pinch, rotate and smart-zoom gestures never scale the editor page.
+            return True
 
         return super().eventFilter(watched, event)
 
