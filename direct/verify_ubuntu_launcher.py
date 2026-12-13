@@ -1305,6 +1305,79 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
         self.assertIn(("log", "Ubuntu Bootstrap failed during Python dependencies: no network", "fail"), window.events)
         self.assertIn("slow mirror", log.read_text(encoding="utf-8"))
 
+    def test_setup_output_reaches_the_window_while_the_child_is_still_running(self):
+        # A Python child writing to a pipe used to hold its output in 8 KB blocks, so
+        # Linux Mint's window showed each step minutes after it happened.
+        seen = []
+
+        class Timed(_RecordedWindow):
+            def __getattr__(self, name):
+                if name == "log":
+                    return lambda *args: seen.append((time.monotonic(), args[0]))
+                return super().__getattr__(name)
+
+        child = "import time; print('Preparing boards'); time.sleep(3); print('Boards ready')"
+        started = time.monotonic()
+        code = launch.run_logged([sys.executable, "-c", child], cwd=self.root, env=dict(os.environ),
+                                 window=Timed(), log_path=None)
+        self.assertEqual(code, 0)
+        first = next(moment for moment, text in seen if text == "Preparing boards")
+        self.assertLess(first - started, 2.0)
+
+    def test_setup_output_uses_live_progress_rows_like_windows_bootstrap(self):
+        from direct.ubuntu.bootstrap_view import SetupOutput
+
+        class Window:
+            def __init__(self):
+                self.logs, self.rows, self.cleared = [], [], 0
+
+            def log(self, text, tag="normal"):
+                self.logs.append((tag, text))
+
+            def section(self, text):
+                self.logs.append(("section", text))
+
+            def status(self, _text):
+                pass
+
+            def set_progress(self, _value):
+                pass
+
+            def update_block(self, text):
+                self.rows.append(text)
+
+            def clear_block(self):
+                self.cleared += 1
+
+        window = Window()
+        output = SetupOutput(window)
+        output.feed("── [3/8] Python packages ──\n"
+                    "Requirement already satisfied: pyserial<4 in ./.venv-linux (3.5)\n"
+                    "Requirement already satisfied: psutil<8 in ./.venv-linux (7.2.2)\n"
+                    "Collecting PySide6<7,>=6.7 (from -r requirements.txt (line 4))\n"
+                    "  Downloading pyside6-6.12.1-cp310-abi3-manylinux_2_34_x86_64.whl.metadata (5.5 kB)\n"
+                    "  Downloading pyside6_essentials-6.12.1-cp310-abi3-manylinux_2_34_x86_64.whl (84.6 MB)\n"
+                    "     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 84.6/84.6 MB 4.3 MB/s eta 0:00:00\n"
+                    "Installing collected packages: shiboken6, PySide6-Essentials\n"
+                    "Successfully installed PySide6-Essentials-6.12.1 shiboken6-6.12.1\n"
+                    "── [7/8] Board toolchains ──\n"
+                    "Platform Manager: Installing atmelavr\n"
+                    "Downloading 0%")
+        # PlatformIO writes its percentages without a newline: the row moves as they arrive.
+        self.assertTrue(window.rows and window.rows[-1].endswith("0%"))
+        output.feed(" 10% 20% 30%")
+        self.assertIn("30%", window.rows[-1])
+        output.feed(" 100%\nPlatform Manager: atmelavr@5.3.0 has been installed!\n")
+        output.finish(succeeded=True)
+        self.assertIn(("ok", "2 Python packages already installed"), window.logs)
+        self.assertIn(("ok", "Installed 2 Python packages"), window.logs)
+        self.assertIn(("ok", "Platform Manager: atmelavr@5.3.0 has been installed!"), window.logs)
+        self.assertTrue(any("pyside6_essentials" in row and "100%" in row for row in window.rows))
+        # One line per package is gone from the window; the run log keeps it.
+        self.assertFalse(any("Requirement already satisfied" in text for _tag, text in window.logs))
+        self.assertFalse(any(text.startswith(("Downloading", "Collecting")) for _tag, text in window.logs))
+        self.assertGreater(window.cleared, 0)
+
     def test_desktop_update_uses_the_window_and_hands_it_to_the_restarted_launcher(self):
         candidate = SimpleNamespace(branch="main", commit="a" * 40)
         window = _RecordedWindow()

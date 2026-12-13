@@ -287,6 +287,11 @@ them, see the [README](README.md).
   creates an Arduino C++ sketch: "Download Arduino C++ tools" saves your work,
   installs the boards, toolchains and PlatformIO in Bootstrap, then
   reopens MCU Flasher. Before, the sketch opened with no boards to pick from.
+  On Ubuntu, Linux Mint and Fedora, the Bootstrap window now keeps up with setup
+  and looks like Windows Bootstrap: board, tool and Python package downloads move one
+  live progress bar, packages already installed are counted in one line, and each
+  step appears as it happens instead of minutes later. The run log in `logs/` still
+  keeps every line.
   Bootstrap no longer installs Servo, ESP32Servo and ArduinoJson by default. A
   sketch that includes them can still add them from Resources; ArduinoOTA
   comes with the ESP32 and ESP8266 cores.

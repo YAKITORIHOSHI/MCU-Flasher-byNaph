@@ -615,6 +615,11 @@ after 700 ms; end of input closes. `direct/ubuntu/bootstrap_view.py`:
 `MCU_FLASHER_BOOTSTRAP_WINDOW=fd:pid` (`os.waitpid` works because run.sh execs),
 `run_logged` runs setup.py with stdin closed (pkexec for apt), a run log in
 `logs/` and `── [i/n] Stage ──` headings from `setup.py`'s `announce`.
+`run_logged` sets `PYTHONUNBUFFERED=1` (a piped Python child otherwise held setup output in 8 KB
+blocks, so Linux Mint's window lagged minutes behind) and feeds decoded chunks to `SetupOutput`,
+a `bootstrap_output.PackageOutput` subclass: PlatformIO, pip and apt share Windows Bootstrap's
+live progress row (`update_block`/`clear_block`), pip's "Requirement already satisfied" lines
+become one count, and the run log keeps every raw line. Keep `_show_line` for stage tests.
 `launch.main` adopts first, opens the window for an update or a repair, forwards
 a portable copy to `owned_installation_elsewhere()` by exec with `--desktop`.
 With no private Qt yet (a first run), `open_first_run_window` installs the
