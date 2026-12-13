@@ -10733,6 +10733,16 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 gui.root.after(0, lambda: gui.log_warn(
                     "The temporary prebuilt ZIP is still present because Windows could not remove it."))
 
+        # Run from a network share, the editor's browser needs its renderer on this PC's own
+        # disk. Copy it here, once per Qt version, so the workspace does not wait for it.
+        from src.modules import runtime_resources
+        if runtime_resources.runs_from_network_share() and not getattr(gui, "_closed", False):
+            gui.root.after(0, lambda: gui.log_status("Keeping the editor's browser engine on this PC's disk…"))
+            if runtime_resources.use_local_webengine_runtime() is None:
+                gui.root.after(0, lambda: gui.log_warn(
+                    "The editor's browser engine could not be copied to this PC; the editor may not open "
+                    "while MCU Flasher runs from a network drive."))
+
         from src.modules.bootstrap_micropython import offer_pending
         # MicroPython chosen (now or earlier) installs ESP-IDF until it is ready; otherwise only on request.
         esp_idf_requested = "--install-esp-idf" in sys.argv or micropython_wanted

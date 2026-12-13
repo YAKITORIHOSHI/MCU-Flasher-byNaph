@@ -81,7 +81,10 @@ latest version.
    downloads. Add the other one later with **Settings → Arduino C++ setup →
    Install Arduino C++ tools** or **Settings → MicroPython setup → Install
    ESP-IDF**. Lite mode asks the same question. An installation that already
-   has its tools is never asked.
+   has its tools is never asked. On a MicroPython-only installation, opening,
+   creating or starting a Ghost Sketch in Arduino C++ first asks to download
+   the Arduino C++ tools in Bootstrap, the same way a MicroPython sketch asks
+   for ESP-IDF.
 2. **Bootstrap** prepares a private Python runtime, the required packages and,
    for Arduino C++, the board list and the default boards' tools (Arduino Uno,
    NodeMCU, ESP32 Dev Module), plus the CP210x and CH34x USB drivers on Windows, in its own setup

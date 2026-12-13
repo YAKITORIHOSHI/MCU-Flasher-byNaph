@@ -4008,15 +4008,25 @@ class MCUWebBackendAPI:
                 "generation": generation, "connected": False, "port": wifi, "baud": self.current_baud,
                 "state": "connecting" if _expected_generation is None else "reconnecting",
             })
+            with self._wifi_monitor_condition():
+                self._wifi_monitor_opening = getattr(self, "_wifi_monitor_opening", 0) + 1
             try:
                 link = self._open_wifi_monitor(wifi)
             except OSError as exc:
                 failure = exc
+            except BaseException:
+                self._wifi_monitor_open_done()
+                raise
 
         with self._serial_lock:
             if generation != self._serial_generation or (wifi and self.current_port != wifi):
                 retire_connection(link)
+                if wifi:
+                    self._wifi_monitor_open_done()
                 return  # A newer start or stop took over while the old port closed.
+            if wifi:
+                # Under the lock: a stop from here on finds this link in _serial_conn.
+                self._wifi_monitor_open_done()
             if not self.current_port or (self.is_busy and self.active_operation != "compile"
                                          and not operation_handoff):
                 retire_connection(link)
@@ -4436,6 +4446,31 @@ class MCUWebBackendAPI:
             flush(clear=True)
         else:
             self.emit("serial:clear", None)
+        return True
+
+    def _wifi_monitor_condition(self) -> threading.Condition:
+        """Guards the count of Wi-Fi monitor links still connecting outside _serial_lock."""
+        return self.__dict__.setdefault("_wifi_monitor_opened", threading.Condition())
+
+    def _wifi_monitor_open_done(self):
+        opened = self._wifi_monitor_condition()
+        with opened:
+            self._wifi_monitor_opening = max(0, getattr(self, "_wifi_monitor_opening", 0) - 1)
+            opened.notify_all()
+
+    def _settle_wifi_monitor(self, timeout: float = 8.0) -> bool:
+        """After _stop_serial_monitor: wait until no Serial Monitor link to a Wi-Fi board is still
+        connecting. That connect runs outside the lock, so a stop cannot close it; it finishes, sees the
+        stop and closes, but meanwhile holds the board's one WebREPL session or its sketch's command
+        port, and an OTA or WebREPL upload started then failed on its first try."""
+        deadline = time.monotonic() + timeout
+        opened = self._wifi_monitor_condition()
+        with opened:
+            while getattr(self, "_wifi_monitor_opening", 0):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                opened.wait(left)
         return True
 
     def _stop_serial_monitor(self):

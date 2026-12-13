@@ -425,6 +425,9 @@ class FakeApi:
     def _stop_serial_monitor(self):
         self.events.append(("monitor", "closed"))
 
+    def _settle_wifi_monitor(self):
+        self.events.append(("monitor", "settled"))
+
     def _start_serial_monitor(self):
         self.events.append(("monitor", "reopened"))
         self.monitor_back.set()
@@ -498,13 +501,13 @@ class WorkerChecks(Fixture):
         with patch.object(FakeApi, "monitor_follows_port", False):  # Lite: the monitor opens on Connect.
             failed = self.upload(FakeBoard(end=b"Error: Flash Write Failed"))
         self.assertFalse(failed.monitor_back.wait(0.2), "A failed upload opens no monitor nobody asked for")
-        self.assertEqual([payload for name, payload in failed.events if name == "monitor"], ["closed"])
+        self.assertEqual([payload for name, payload in failed.events if name == "monitor"], ["closed", "settled"])
         with patch.object(ota_upload, "MONITOR_RESTART_SECONDS", 0.05), patch.object(FakeApi, "monitor_follows_port", False):
             api = self.upload(FakeBoard(password="ota-secret"))
             self.assertTrue(api.monitor_back.wait(2), "The new sketch's output is shown, as after USB uploads")
         steps = [payload if name == "monitor" else payload["text"].strip() for name, payload in api.events
                  if name == "monitor" or (name == "console:log" and "invitation" in payload["text"])]
-        self.assertEqual(steps, ["closed", "Sending invitation to 127.0.0.1:" + str(api._network_ports["127.0.0.1"]
+        self.assertEqual(steps, ["closed", "settled", "Sending invitation to 127.0.0.1:" + str(api._network_ports["127.0.0.1"]
                                                                                     ["ota_port"]) + "…", "reopened"])
         self.assertEqual(api.events[-1], ("monitor", "reopened"), "Reopened after the upload ended")
 
@@ -781,6 +784,36 @@ class MonitorChecks(Fixture):
         self.assertTrue(wait_for(lambda: board.sessions) and board.closed.wait(2), "The late link is closed")
         self.assertIsNone(self.api._serial_conn)
         self.assertNotIn("connected", self.states())
+
+    def test_an_upload_waits_for_a_monitor_link_still_connecting(self):
+        from main.core import monitor_connection
+        self.board()
+        entered, release, closed = threading.Event(), threading.Event(), threading.Event()
+
+        class SlowLink(monitor_connection.WifiMonitorLink):
+            def __init__(self, *args, **kwargs):
+                entered.set()
+                release.wait(5)
+                super().__init__(*args, **kwargs)
+
+            def close(self):
+                closed.set()
+                super().close()
+
+        with patch("main.core.monitor_connection.WifiMonitorLink", SlowLink):
+            starter = threading.Thread(target=self.api._start_serial_monitor)
+            starter.start()
+            self.assertTrue(entered.wait(2))
+            self.api._stop_serial_monitor()  # The upload's stop cannot reach the link still connecting.
+            threading.Timer(0.3, release.set).start()
+            started = time.monotonic()
+            self.assertTrue(self.api._settle_wifi_monitor(timeout=5))
+            # It returned only once that link had connected and closed, so the upload finds the board free.
+            self.assertTrue(closed.is_set())
+            self.assertGreaterEqual(time.monotonic() - started, 0.25)
+            starter.join(5)
+        self.assertIsNone(self.api._serial_conn)
+        self.assertTrue(self.api._settle_wifi_monitor(timeout=0), "Nothing left connecting answers at once")
 
 
 if __name__ == "__main__":

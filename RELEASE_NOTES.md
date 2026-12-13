@@ -265,6 +265,28 @@ them, see the [README](README.md).
   after it changed on a network drive, the launcher retries for a few seconds
   and then asks you to close MCU Flasher and start it again, instead of saying
   the runtime is missing.
+  The code editor opens again when MCU Flasher runs from a network drive on
+  Windows. Its browser engine could not start there and showed "Editor renderer
+  stopped (exit 18). Reloading…" over and over; the app now keeps a copy of
+  that engine on the PC's own disk, in `%LOCALAPPDATA%\MCU-Flasher\webengine`,
+  and runs it from there with its security sandbox still on.
+  A MicroPython upload shows "Connecting to the MicroPython REPL…" and then
+  "Connected to the MicroPython REPL" in the same line, not as two lines; Wi-Fi
+  uploads do the same for the board's WebREPL.
+  A Wi-Fi upload (OTA or WebREPL) no longer fails on the first try when the
+  Serial Monitor was still connecting to the board: the upload now waits until
+  that connection has closed, so the board is free when the upload starts.
+  Preparing a MicroPython sketch's tools no longer lists pip's lines with the
+  folders they come from on your PC; the Build Console shows one line naming the
+  tools it installed.
+  On Windows, the "i" beside Project, which explains where to keep the MCU
+  Flasher folder, now shows at every window width while the folder is outside
+  Program Files. It used to disappear with the sketch path when the window was
+  narrow.
+  An installation set up for MicroPython only now asks before it opens or
+  creates an Arduino C++ sketch: "Download Arduino C++ tools" saves your work,
+  installs the boards, libraries, toolchains and PlatformIO in Bootstrap, then
+  reopens MCU Flasher. Before, the sketch opened with no boards to pick from.
   The first launch of a fresh Windows copy clears the saved Cloud sign-in even
   if a private Python environment has already been prepared.
   Any other board's compiler and uploader
