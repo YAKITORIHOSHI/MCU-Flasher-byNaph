@@ -106,6 +106,9 @@ latest version.
 - **Ubuntu, Linux Mint and Fedora:** setup installs the application for your
   account in `~/.local/share/mcu-flasher/application` and adds **MCU Flasher**
   to All Apps (with **MCU Lite** on Ubuntu and Mint). Start it from there afterwards.
+  **Save credentials** and **Remember me** in Cloud need an unlocked desktop
+  keyring; when it is locked, Cloud signs you in for that session only and says
+  so.
 - **Windows:** sign in to Cloud again after installing a fresh copy. Setup clears
   the saved Cloud sign-in for the current deployment on first launch, even with a
   prepared Python environment. For extracted copies, Bootstrap can verify an

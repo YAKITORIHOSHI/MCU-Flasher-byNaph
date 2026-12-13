@@ -1726,7 +1726,16 @@ setup, downloader and editor fixtures. Windows Qt ranges and native Ubuntu at
   confirms authentication. Store no account credentials in the checkout. An
   empty, permission-restricted marker outside the installation only records that
   this provider has used the OS vault, so a later missing keyring fails closed;
-  clear it once no saved login or session remains. Local developer access requires a salted PBKDF2 key;
+  clear it once no saved login or session remains. A vault that cannot write after
+  Firebase accepts the password (Save login or Remember me ticked, keyring locked
+  or `secret-tool store` timing out, as on a Mint autologin session) keeps that
+  sign-in for the session only: nothing stored, `remember_me` false, and
+  `KEYRING_SAVE_WARNING` returned as `storage_warning` for the panel's status.
+  A failed vault delete before sign-in still refuses. `_apply_state` only fills
+  the login form from a non-empty saved login, so a failed sign-in keeps the typed
+  email, password and options. `add_password_toggle` puts the eye action in every
+  Cloud password field (login, create account, change password); a successful
+  sign-in hides the field again. Local developer access requires a salted PBKDF2 key;
   changing an existing key requires authentication. Partition remote ticket caches
   by provider and verified UID; local access cannot inherit cloud identity/cache.
 - Upload preserves the original local project. Provide explicit

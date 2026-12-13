@@ -336,6 +336,71 @@ class CloudUIChecks(unittest.TestCase):
         self.assertEqual(panel._sketches.count(), 0)
         self.assertFalse(panel._open_btn.isEnabled())
 
+    def test_failed_sign_in_keeps_the_typed_email_password_and_choices(self):
+        self.service.authenticated = False
+        panel = self.panel()
+        panel._email.setText("typed@example.invalid")
+        panel._password.setText("bad-password")
+        panel._save_login.setChecked(True)
+        panel._remember.setChecked(True)
+        panel._sign_in()
+        self.wait(lambda: not panel._busy)
+        self.assertFalse(panel._state["authenticated"])
+        self.assertEqual(panel._email.text(), "typed@example.invalid")
+        self.assertEqual(panel._password.text(), "bad-password")
+        self.assertTrue(panel._save_login.isChecked())
+        self.assertTrue(panel._remember.isChecked())
+
+    def test_password_fields_have_a_show_password_eye(self):
+        import main.qt.cloud_sketch_panel as module
+        self.service.authenticated = False
+        panel = self.panel()
+        for field in (panel._password, panel._register_password, panel._register_confirm):
+            toggle = field.password_toggle
+            self.assertIn(toggle, field.actions())
+            self.assertEqual(field.echoMode(), QLineEdit.EchoMode.Password)
+            self.assertEqual(toggle.toolTip(), "Show password")
+            toggle.trigger()
+            self.assertEqual(field.echoMode(), QLineEdit.EchoMode.Normal)
+            self.assertEqual(toggle.toolTip(), "Hide password")
+            toggle.trigger()
+            self.assertEqual(field.echoMode(), QLineEdit.EchoMode.Password)
+        panel._password.password_toggle.trigger()
+        panel._email.setText("fixture@example.invalid")
+        panel._password.setText("fixture pass")
+        panel._sign_in()
+        self.wait(lambda: not panel._busy)
+        self.assertEqual(panel._password.text(), "")
+        self.assertEqual(panel._password.echoMode(), QLineEdit.EchoMode.Password,
+                         "A shown password is hidden again after sign-in")
+        dialog = module._CloudPasswordDialog(panel)
+        self.addCleanup(dialog.close)
+        for field in dialog.fields:
+            self.assertEqual(field.echoMode(), QLineEdit.EchoMode.Password)
+            field.password_toggle.trigger()
+            self.assertEqual(field.echoMode(), QLineEdit.EchoMode.Normal)
+
+    def test_sign_in_that_could_not_save_says_it_lasts_this_session_only(self):
+        from main.core.cloud_sketch_service import KEYRING_SAVE_WARNING
+        self.service.authenticated = False
+        original = self.service.sign_in
+
+        def sign_in(email, password, **kwargs):
+            return dict(original(email, password, **kwargs), storage_warning=KEYRING_SAVE_WARNING)
+
+        self.service.sign_in = sign_in
+        panel = self.panel()
+        panel._email.setText("fixture@example.invalid")
+        panel._password.setText("fixture pass")
+        panel._save_login.setChecked(True)
+        panel._remember.setChecked(True)
+        panel._sign_in()
+        self.wait(lambda: not panel._busy)
+        self.assertTrue(panel._state["authenticated"])
+        self.assertEqual(panel._status.text(), KEYRING_SAVE_WARNING)
+        self.assertFalse(panel._save_login.isChecked())
+        self.assertFalse(panel._remember.isChecked())
+
     def test_provider_configuration_has_no_editing_controls(self):
         panel = self.panel()
         self.assertFalse(hasattr(panel, "_configuration_card"))

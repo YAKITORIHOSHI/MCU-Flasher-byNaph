@@ -44,6 +44,10 @@ LINK_NAME = ".mcu_cloud_link.json"
 MAX_WORKING_FOLDERS = 1024
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _REVISION_KEY = re.compile(r"^r[1-9][0-9]{0,9}$")
+KEYRING_SAVE_WARNING = ("Signed in for this session only. Your login was not saved because the system "
+                        "keyring is locked or did not respond. Unlock it, then sign in again to save it.")
+
+
 class CloudError(RuntimeError):
     """Safe user-facing error; raw HTTP exceptions and credential URLs stay private."""
 
@@ -632,6 +636,27 @@ class CloudSketchService:
             # later becomes unavailable; it contains no credential material.
             pass
 
+    def _save_after_sign_in(self, scope, password, save_login, remember_me, secure_storage) -> dict:
+        """Store what the person asked for; a vault that cannot save keeps this session only."""
+        try:
+            if save_login:
+                self._mark_credentials_persisted(scope)
+                self._store.set("login:" + scope, {"email": self._email, "password": password})
+            elif secure_storage:
+                self._store.delete("login:" + scope)
+            if not (save_login or remember_me) and secure_storage:
+                self._clear_credentials_marker(scope)
+            self._persist_session()
+        except SecureStorageError:
+            if not (save_login or remember_me):
+                raise
+            # The account accepted the password and only the vault write failed
+            # (a locked or stuck desktop keyring). Nothing is stored: the
+            # sign-in lasts for this session and the panel says so.
+            self._remember = False
+            return dict(self.account_info, storage_warning=KEYRING_SAVE_WARNING)
+        return self.account_info
+
     def sign_in(self, email: str, password: str, *, save_login=False, remember_me=False) -> dict:
         with self._lock:
             self._clear_session()
@@ -660,16 +685,7 @@ class CloudSketchService:
                 self._session(value)
                 self._session_scope = scope
                 self._remember = bool(remember_me)
-                if save_login:
-                    self._mark_credentials_persisted(scope)
-                    self._store.set("login:" + scope, {"email": self._email, "password": password})
-                else:
-                    if secure_storage:
-                        self._store.delete("login:" + scope)
-                if not (save_login or remember_me) and secure_storage:
-                    self._clear_credentials_marker(scope)
-                self._persist_session()
-                return self.account_info
+                return self._save_after_sign_in(scope, password, save_login, remember_me, secure_storage)
             except SecureStorageError as error:
                 self._clear_session()
                 raise CloudError(str(error)) from None
@@ -703,19 +719,11 @@ class CloudSketchService:
             self._session_scope = scope
             self._remember = bool(remember_me)
             try:
-                if save_login:
-                    self._mark_credentials_persisted(scope)
-                    self._store.set("login:" + scope, {"email": self._email, "password": password})
-                elif secure_storage:
-                    self._store.delete("login:" + scope)
-                if not (save_login or remember_me) and secure_storage:
-                    self._clear_credentials_marker(scope)
-                self._persist_session()
+                return self._save_after_sign_in(scope, password, save_login, remember_me, secure_storage)
             except SecureStorageError:
                 self._clear_session()
                 raise CloudError("Account created, but secure credential cleanup or saving failed. "
                                  "Unlock your OS keyring and sign in again.") from None
-            return self.account_info
 
     def _refresh(self) -> None:
         if not self._refresh_token or not self._uid:
