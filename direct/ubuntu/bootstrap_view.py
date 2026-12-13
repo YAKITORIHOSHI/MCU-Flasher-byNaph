@@ -14,6 +14,7 @@ so it gets this window too; a terminal is only the fallback when that fails.
 """
 from __future__ import annotations
 
+import codecs
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ import sys
 import time
 
 from src.modules.platform_runtime import native_env_name
+from src.modules.bootstrap_output import PackageOutput
 
 ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_WINDOW"
 # Set only for a window Lite asked for. An environment flag, not an argument: an
@@ -335,13 +337,18 @@ def run_logged(command: list[str], *, cwd: Path, env: dict[str, str], window: Bo
         except OSError:
             log = None
     try:
+        # Unbuffered: a Python child writing to a pipe otherwise holds its output back
+        # in 8 KB blocks, and the window shows setup minutes after it happened.
+        env = {**env, "PYTHONUNBUFFERED": "1"}
         process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except OSError:
         if log is not None:
             log.close()
         raise
-    pending = b""
+    output = SetupOutput(window)
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    succeeded = False
     try:
         while True:
             chunk = process.stdout.read1(65536) if hasattr(process.stdout, "read1") else process.stdout.read(65536)
@@ -355,14 +362,15 @@ def run_logged(command: list[str], *, cwd: Path, env: dict[str, str], window: Bo
                 sys.stdout.flush()
             except (AttributeError, OSError, ValueError):
                 pass
-            pending += chunk
-            *lines, pending = re.split(rb"\r\n|\r|\n", pending)
-            for raw in lines:
-                _show_line(window, raw)
-        if pending:
-            _show_line(window, pending)
-        return process.wait()
+            # Character by character, so PlatformIO's newline-free "Downloading 40%"
+            # moves the progress row as it happens instead of when the line ends.
+            output.feed(decoder.decode(chunk))
+        output.feed(decoder.decode(b"", final=True))
+        code = process.wait()
+        succeeded = code == 0
+        return code
     finally:
+        output.finish(succeeded=succeeded)
         if process.poll() is None:
             process.kill()
             process.wait()
@@ -371,15 +379,149 @@ def run_logged(command: list[str], *, cwd: Path, env: dict[str, str], window: Bo
             log.close()
 
 
+def _show_stage(window: BootstrapWindow, line: str) -> bool:
+    stage = _STAGE.match(line.strip())
+    if not stage:
+        return False
+    index, count, name = int(stage.group(1)), max(1, int(stage.group(2))), stage.group(3)
+    window.section(name)
+    window.status(f"{name}…")
+    window.set_progress(100.0 * (index - 1) / count)
+    return True
+
+
 def _show_line(window: BootstrapWindow, raw: bytes) -> None:
     line = _ANSI.sub("", raw.decode("utf-8", errors="replace")).rstrip()
-    if not line.strip():
-        return
-    stage = _STAGE.match(line.strip())
-    if stage:
-        index, count, name = int(stage.group(1)), max(1, int(stage.group(2))), stage.group(3)
-        window.section(name)
-        window.status(f"{name}…")
-        window.set_progress(100.0 * (index - 1) / count)
+    if not line.strip() or _show_stage(window, line):
         return
     window.log(line, classify(line))
+
+
+# pip and apt write a line per package; the window shows one live row instead, like
+# Windows Bootstrap. The run log keeps every line.
+_PIP_SATISFIED = re.compile(r"Requirement already satisfied:\s*([^\s<>=!~;\[(]+)")
+_PIP_COLLECTING = re.compile(r"Collecting\s+([^\s<>=!~;\[(]+)")
+_PIP_WHEEL = re.compile(r"(?:Downloading|Using cached)\s+(\S+?)(?:\.metadata)?\s+\(([^)]+)\)$")
+_PIP_BAR = re.compile(r"^[━╸╺─\-\s]*\s([\d.]+)/([\d.]+)\s*([kMG]?B)\b")
+_PIP_SUCCESS = re.compile(r"Successfully installed\s+(.+)")
+_PIP_QUIET = re.compile(r"(?:Ignoring .+: markers |Installing build dependencies|Getting requirements to build|"
+                        r"Preparing metadata|Building wheels? for|Created wheel for|Stored in directory|"
+                        r"Attempting uninstall|Found existing installation|Uninstalling |Successfully uninstalled)")
+_APT_UNPACK = re.compile(r"Unpacking\s+(\S+)\s+\(")
+_APT_STEP = re.compile(r"(?:Selecting previously unselected package|Preparing to unpack|Setting up|"
+                       r"Processing triggers for|Get:\d+|Hit:\d+|Ign:\d+|Reading package lists|"
+                       r"Building dependency tree|Reading state information|\(?Reading database|"
+                       r"\d+ upgraded, \d+ newly installed|Need to get |After this operation|"
+                       r"debconf: |dpkg-preconfigure: |Installing \S+ @ .*\.\.\.$|"
+                       r"Bootstrap timing: .* started$)")
+# apt lists package names on the lines after these headings.
+_APT_LIST = re.compile(r"(?:The following (?:additional |NEW )?packages will be (?:installed|upgraded):|"
+                       r"(?:Suggested|Recommended) packages:)")
+_PACKAGE_MANAGER = re.compile(r"(?:(?:Tool|Platform|Library) Manager:|Downloading\b|Unpacking\b|\d+(?:\.\d+)?%$|"
+                              r"Successfully (?:installed|built)\b|Warning\b|Warning!|Error\b|"
+                              r"Offline bootstrap failed:|Traceback\b|Preparing builder |Still preparing builder |"
+                              r"Preparing Zephyr Git modules|Builder ready:|Package files: |Preloaded package archives: )",
+                              re.I)
+
+
+class SetupOutput(PackageOutput):
+    """Linux setup output shown as Windows Bootstrap shows it.
+
+    Stage headings move the overall bar; PlatformIO, pip and apt downloads share one
+    live progress row; packages pip already has are counted, not listed."""
+
+    def __init__(self, window: BootstrapWindow):
+        super().__init__(self._emit)
+        self.window = window
+        self.satisfied = 0
+        self._apt_list = False
+
+    def _emit(self, kind: str, text: str) -> None:
+        if kind == "progress":
+            update = getattr(self.window, "update_block", None)
+            if update is not None:
+                update(text)
+            self.window.status(text.splitlines()[0].strip())
+        elif kind == "clear":
+            clear = getattr(self.window, "clear_block", None)
+            if clear is not None:
+                clear()
+        elif kind == "status":
+            self.window.status(text)
+        else:
+            self.window.log(text, {"dim": "dim", "ok": "ok", "warn": "warn", "fail": "fail"}.get(kind, "normal"))
+
+    def _report_satisfied(self) -> None:
+        if self.satisfied:
+            count, self.satisfied = self.satisfied, 0
+            self.window.log(f"{count} Python package{'s' if count != 1 else ''} already installed", "ok")
+
+    def _record(self, text: str) -> None:
+        if match := _PIP_SATISFIED.match(text):
+            self.satisfied += 1
+            self.window.status(f"Checking Python packages… {match[1]}")
+            return
+        if _STAGE.match(text):
+            self._report_satisfied()
+            self._finish_phase()
+            self._apt_list = False
+            _show_stage(self.window, text)
+            return
+        if _APT_LIST.match(text):
+            self._apt_list = True
+            self.window.status(text[:200])
+            return
+        if _PIP_QUIET.match(text) or _APT_STEP.match(text):
+            self._apt_list = False
+            self.window.status(text[:200])
+            return
+        if self._apt_list and re.fullmatch(r"[\w.+:|~ -]+", text):
+            self.window.status(f"System packages: {text[:180]}")
+            return
+        self._apt_list = False
+        if match := _PIP_COLLECTING.match(text):
+            self._finish_phase()
+            self.item = match[1]
+            self._progress("Resolving", None)
+            return
+        if match := _PIP_WHEEL.match(text):
+            if text.rstrip(")").split("(")[0].strip().endswith(".metadata"):
+                self.window.status(f"Reading {match[1]}")
+                return
+            self._finish_phase()
+            self.item = f"{match[1]} ({match[2]})"
+            self._progress("Downloading", None)
+            return
+        if (match := _PIP_BAR.match(text)) and self.phase:
+            done, total = float(match[1]), float(match[2])
+            self._progress(self.phase, int(100 * done / total) if total else None)
+            return
+        if text.startswith("Installing collected packages:"):
+            self._finish_phase()
+            self.item = "Python packages"
+            self._progress("Installing", None)
+            return
+        if match := _PIP_SUCCESS.match(text):
+            self._report_satisfied()
+            self._finish_phase()
+            count = len(match[1].split())
+            self.window.log(f"Installed {count} Python package{'s' if count != 1 else ''}", "ok")
+            self.item = "PlatformIO package"
+            return
+        if match := _APT_UNPACK.match(text):
+            self._finish_phase()
+            self.item = "system packages"
+            self._progress("Installing", None)
+            self.window.status(f"Installing {match[1]}")
+            return
+        if text.startswith("Bootstrap timing:"):
+            self.window.log(text, "dim")
+            return
+        if _PACKAGE_MANAGER.match(text):
+            super()._record(text)
+            return
+        self.window.log(text, classify(text))
+
+    def finish(self, *, succeeded: bool = False) -> None:
+        super().finish(succeeded=succeeded)
+        self._report_satisfied()
