@@ -125,6 +125,37 @@ class WindowsBuildPaths(unittest.TestCase):
               f"{len(str(alias / relative))} chars succeeds.")
 
 
+
+class MappedNetworkDriveCore(unittest.TestCase):
+    """Run from a mapped network drive, the PlatformIO core keeps its drive letter."""
+
+    SHARE = "\\\\natsuki\\mcu-flasher"
+
+    def test_unc_store_is_spelled_through_its_drive_letter(self):
+        with patch.object(windows, "_remote_drive_roots", return_value=[("N:\\", self.SHARE)]):
+            self.assertEqual(windows._mapped_drive_form(self.SHARE + "\\src\\.platformio-mcu-gui"),
+                             "N:\\src\\.platformio-mcu-gui")
+            self.assertEqual(windows._mapped_drive_form(self.SHARE), "N:\\")
+
+    def test_other_shares_and_local_paths_are_unchanged(self):
+        with patch.object(windows, "_remote_drive_roots", return_value=[("N:\\", self.SHARE)]):
+            other = "\\\\natsuki\\mcu-flasher-old\\src"
+            self.assertEqual(windows._mapped_drive_form(other), other)
+            self.assertEqual(windows._mapped_drive_form("C:\\Users\\Admin\\src"), "C:\\Users\\Admin\\src")
+
+    def test_unmapped_share_is_unchanged(self):
+        with patch.object(windows, "_remote_drive_roots", return_value=[]):
+            self.assertEqual(windows._mapped_drive_form(self.SHARE + "\\src"), self.SHARE + "\\src")
+
+    def test_core_alias_fallback_uses_the_drive_letter(self):
+        with patch.object(windows.sys, "platform", "win32"), \
+                patch.object(windows, "_remote_drive_roots", return_value=[("N:\\", self.SHARE)]), \
+                patch.object(windows, "_mcuflasher_app_root", return_value=None):
+            self.assertEqual(
+                windows._short_platformio_core_alias(Path(self.SHARE + "\\src\\.platformio-mcu-gui")),
+                str(Path("N:\\src\\.platformio-mcu-gui")))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path,

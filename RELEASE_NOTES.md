@@ -270,6 +270,10 @@ them, see the [README](README.md).
   stopped (exit 18). Reloading…" over and over; the app now keeps a copy of
   that engine on the PC's own disk, in `%LOCALAPPDATA%\MCU-Flasher\webengine`,
   and runs it from there with its security sandbox still on.
+  Arduino C++ sketches compile again when MCU Flasher runs from a mapped
+  network drive on Windows. The build stopped at "Arduino.h: No such file or
+  directory" because the board tools were reached by the share's `\\server`
+  name, which the compiler cannot open; builds now use the drive letter.
   A MicroPython upload shows "Connecting to the MicroPython REPL…" and then
   "Connected to the MicroPython REPL" in the same line, not as two lines; Wi-Fi
   uploads do the same for the board's WebREPL.

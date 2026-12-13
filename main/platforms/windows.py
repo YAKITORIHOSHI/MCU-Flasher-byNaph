@@ -386,6 +386,52 @@ def _cleanup_legacy_app_aliases(script_dir: Path) -> None:
         pass
 
 
+def _remote_drive_roots() -> list[tuple[str, str]]:
+    r"""Return ``(drive root, UNC share)`` for each network drive letter on this PC."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        mask = kernel32.GetLogicalDrives()
+    except Exception:
+        return []
+    roots = []
+    for index in range(26):
+        if not mask & (1 << index):
+            continue
+        root = f"{chr(ord('A') + index)}:\\"
+        try:
+            if kernel32.GetDriveTypeW(root) != 4:  # DRIVE_REMOTE
+                continue
+            unc = os.path.realpath(root).rstrip("\\")
+        except Exception:
+            continue
+        if unc.startswith("\\\\"):
+            roots.append((root, unc))
+    return roots
+
+
+def _mapped_drive_form(path) -> str:
+    r"""Spell a ``\\server\share\...`` path through the drive letter mapped to that share.
+
+    Python resolves a mapped network drive such as ``N:`` to its UNC form. PlatformIO's
+    SCons then turns ``\\server`` into ``/server``, which GCC cannot open, so an Arduino
+    C++ build stops at ``Arduino.h: No such file or directory``. The drive letter reaches
+    the same files and keeps every compiler path valid. Other paths are returned unchanged.
+    """
+    text = str(path)
+    if not text.startswith("\\\\"):
+        return text
+    wanted = os.path.normcase(text.rstrip("\\"))
+    for root, unc in _remote_drive_roots():
+        share = os.path.normcase(unc)
+        if wanted == share or wanted.startswith(share + "\\"):
+            rest = text[len(unc):].lstrip("\\")
+            return root + rest
+    return text
+
+
 def _short_platformio_core_alias(real_dir: Path) -> str:
     r"""Return the app-namespace alias for one physical PlatformIO store.
 
@@ -402,6 +448,8 @@ def _short_platformio_core_alias(real_dir: Path) -> str:
     real_dir = Path(real_dir)
     if sys.platform != "win32":
         return str(real_dir)
+    # Run from a mapped network drive, keep the drive letter: compilers cannot use UNC paths.
+    real_dir = Path(_mapped_drive_form(real_dir))
 
     app_root = _mcuflasher_app_root(real_dir)
     if app_root is not None:

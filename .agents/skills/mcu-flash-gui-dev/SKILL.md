@@ -210,7 +210,10 @@ on Windows: symlinks on an SMB share become 0-byte DLLs and python.exe exits
 0xC0000715. ESP-IDF's env is removed and rebuilt when its python.exe can't run.
 `tool_store()` moves to `%LOCALAPPDATA%\MCU-Flasher\micropython` when `src` is on a
 network share (`_local_windows_store`): junctions can't target a share, so GCC's
-short path needs a local store. `_build_firmware` first tries the board's release
+short path needs a local store. The PlatformIO core keeps the mapped drive letter: `Path.resolve()` turns
+`N:` into `\\server\share`, SCons rewrites that to `/server/...` and GCC loses
+`Arduino.h`, so `_short_platformio_core_alias` passes the store through
+`main.platforms.windows._mapped_drive_form` before aliasing or falling back. `_build_firmware` first tries the board's release
 archive (`_FIRMWARE_ASSETS`: size and SHA-256 per board id, tag `_FIRMWARE_TAG`):
 it must hold exactly `_PREBUILT_FILES` for the board's chip and replaces the build
 folder; anything else falls back to a local build. New archives come from a store's
