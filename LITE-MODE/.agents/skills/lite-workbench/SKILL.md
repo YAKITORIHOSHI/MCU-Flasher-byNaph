@@ -35,6 +35,11 @@ Lite-only cache/vault namespaces. Keep one portal per worker and never terminate
 a portal that vetoes closing. Fixtures inject services, vault and network mocks;
 tools/verify_developer.py constructs and renders the actual shared login UI.
 Give monitor output the remaining height; avoid slogans and unused footer space.
+Follow and the monitor options sit in one row at the monitor's bottom-left, sized by
+`monitor_options_height` from the build tab's three labels so neither tab moves the
+output; Clear/Copy stay beside the tabs. The port ComboBox height fits every port
+(`port_list_height`). A sketch opened in an occupied window calls the engine's
+`_release_hardware_for_new_sketch` (no board, no port, no DTR/RTS change).
 Keep serial send and the upload speed in Connection and the monitor baud in the
 Serial monitor. Resources puts sample code beside its list when there is room. Source-name links open only the original source
 folder through a background native file-manager call; never launch it in preview.

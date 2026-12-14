@@ -2606,6 +2606,31 @@ MCU Flasher by Naph/
 - **Post-upload restart and tab parity**: The operation worker completes its declared restart and checks the result before success. Delayed GUI callbacks only focus Serial Monitor; they never pulse hardware. Errors stay visible in Build Console.
 - **Reset on Baud Change**: Configurable preference (`reset_on_baud_change`) to toggle automatic DTR/RTS reset pulses when switching baud rates.
 
+### Round of 2026-12-13 (monitors, logs, compile jobs, sketch switch, MicroPython stalls)
+- Monitor options: `main/qt/monitor_options.py` `MonitorOptionsFooter` lays each row out
+  as its own QHBoxLayout (never a shared grid, which squeezed "Serial on Success") and
+  picks full labels, short labels, then wrapped rows. Build Console and Serial Monitor
+  put it at their bottom-left. Verify `verify_responsive.py --only monitor_options`.
+- Log icons: `main/qt/log_buffer.app_text` strips only leading pictographs from the
+  app's own lines (U+2139 and the emoji ranges); board stream text and user literals
+  mid-line stay. Production strings carry no "ℹ". Verify `verify_build_console.py`
+  and `verify_svg_icons.py`.
+- Compile jobs: `build_resources._resource_safe_worker_count` leaves two logical
+  processors free (physical ≤ 2 keeps `physical*2-2`); Linux builds run at nice 5
+  through `ubuntu.process_options(priority=True)`. Verify `verify_runtime.py`.
+- Responsiveness: `main/qt/stall_watch.StallWatch` writes the main thread's stack to
+  `gui-stall-<pid>.log` after 2 s and 10 s stalls; `WorkspaceTabBar.wheelEvent`
+  ignores the wheel. Verify `verify_build_console.py`.
+- Port list: `ControlsBar.on_ports_updated` re-opens an open popup with
+  `maxVisibleItems >= count` so it grows (use getattr: verify_connection_loss runs the
+  method on a plain combo). Verify `verify_performance.py` and `verify_connection_loss.py`.
+- Sketch switch: `open_project` calls `_release_hardware_for_new_sketch` when the folder
+  changes: no control-line change, `claim_serial_port("")`, `select_board("")`.
+  Lite's worker calls the same method. Verify `verify_projects.py`.
+- MicroPython stalls: `micropython_serial.upload` retries one file once over
+  `_reopen` (Ctrl-D, close, `_raw_repl(port, 5)`) after a `TransportError` on USB only.
+  Verify `verify_micropython.py` `test_a_stalled_first_transfer_is_written_again_over_a_new_link`.
+
 ### 4. Remote / UNC Network Path Pipeline
 - `is_unc_or_network_path()` detects UNC paths (`\\server\share`) and network drives.
 - Read root sources through their original paths and stage them in a local build workspace.

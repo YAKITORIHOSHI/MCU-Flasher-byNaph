@@ -1949,6 +1949,7 @@ class ControlsBar(QWidget):
         self.port_combo.setToolTip("Serial port for upload and monitoring")
         self.port_combo.setPlaceholderText("Select serial port")
         self.port_combo.showPopup = self._refresh_ports_and_show  # type: ignore
+        self.port_combo.setMaxVisibleItems(20)  # The list shows every port rather than scrolling.
         self.port_combo.currentIndexChanged.connect(self._on_port_changed)
         port_row.addWidget(self.port_combo)
         port_group.addWidget(lbl_port)
@@ -2524,6 +2525,12 @@ class ControlsBar(QWidget):
             self.port_combo.setCurrentIndex(-1)
         self.port_combo.blockSignals(False)
         self.port_combo.refresh_current_text()
+        combo = self.port_combo
+        if getattr(combo, "_is_popup_open", False) and combo.view().isVisible():
+            # Ports found while the list is open (a Wi-Fi board answering the scan) make the
+            # open list taller in place, the way it would have opened with them.
+            combo.setMaxVisibleItems(max(combo.maxVisibleItems(), combo.count()))
+            type(combo).showPopup(combo)
         self._update_action_button_states_on_controls()
 
     @Slot(dict)

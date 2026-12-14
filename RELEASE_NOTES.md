@@ -30,6 +30,12 @@ them, see the [README](README.md).
   its bridge or USB chip and serial number, with the board's clock and memory.
   ESP boards upload at 115200 to 2000000 (2000000 asks first, since some USB
   adapters cannot keep up); other boards, such as the Uno, keep their own speed.
+  Compiles run up to two fewer compiler jobs than the PC's logical processors
+  (10 on a 6-core, 12-thread PC, where they used to stop at 4) at lower priority,
+  so the desktop stays responsive. An open port list grows when a board or Wi-Fi
+  address appears instead of turning into a scrolling list. Opening another
+  sketch starts it with no board and no port selected: the Serial Monitor closes
+  quietly without touching DTR or RTS, so the board keeps running its sketch.
   A header that comes only with another board's core, such as `SoftwareSerial.h`
   on an ESP32, is named in the Build Console with what to use instead. Letting
   go of a log's scrollbar after a build leaves the view where you dropped it.
@@ -59,6 +65,11 @@ them, see the [README](README.md).
   appears from its first line, and runs of unreadable bytes are summarized.
   With **Serial on Success** checked in the Build Console, a successful upload
   switches to the Serial Monitor; a failed build stays on the Build Console.
+  The monitors' options (**Clear Build Console on Action**, **Serial on
+  Success** and the others) sit in one row at each monitor's bottom-left at
+  every window size, full screen included, and wrap only when the window is
+  narrow. MCU Flasher's own log lines carry an SVG icon and no emoji; what the
+  board prints keeps every character it sent.
   Public web links open in the default browser. MCU links open HTML Preview
   when the current sketch contains HTML.
 - **Editor.** An offline Monaco editor with source tabs, bracket pairing,
@@ -192,6 +203,14 @@ them, see the [README](README.md).
   its own section, groups its edits by prompt and names the assistant that made
   them, and an edit, a prompt or a whole session can be reverted later. Beside its status, one button returns to the list and
   **Restart** opens a fresh session.
+  On a light theme at 100% display scaling, OpenCode and the Project Terminal
+  draw with the sharper text renderer, so thin letters stay readable on
+  lower-resolution screens. CMD and OpenCode also start when MCU Flasher runs
+  from a NAS, a Raspberry Pi share or any other network folder: their temporary
+  folder stays on the PC's own disk. The mouse wheel over the tool tabs no longer
+  switches between Terminal and Assistant. When the window stops responding for
+  two seconds or more, MCU Flasher writes what it was waiting on to
+  `gui-stall-<process id>.log` beside its crash logs.
   Windows starts the embedded tools with hidden consoles and shows Assistant
   startup errors in the pane. CMD and the Assistant share one temporary UNC
   mapping per share in the workspace. The last session releases it, and builds
@@ -286,6 +305,10 @@ them, see the [README](README.md).
   A MicroPython upload shows "Connecting to the MicroPython REPL…" and then
   "Connected to the MicroPython REPL" in the same line, not as two lines; Wi-Fi
   uploads do the same for the board's WebREPL.
+  A USB MicroPython upload whose board stops taking a file partway (on Windows,
+  "COM3 did not accept more of the command in time" on the first upload after
+  the app starts) opens the REPL again and writes that file once more, as a
+  second click did; a second stall is reported.
   A Wi-Fi upload (OTA or WebREPL) no longer fails on the first try when the
   Serial Monitor was still connecting to the board: the upload now waits until
   that connection has closed, so the board is free when the upload starts.

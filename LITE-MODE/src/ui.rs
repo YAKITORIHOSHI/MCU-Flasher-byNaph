@@ -179,6 +179,44 @@ fn heading(ui: &mut egui::Ui, text: &str) {
 }
 
 /// Small uppercase caption shared by Connection fields and the status boxes.
+/// Tall enough for "No port" and every listed port, so an open port list grows when
+/// ports appear instead of scrolling. egui keeps the menu on screen.
+fn port_list_height(ui: &egui::Ui, ports: usize) -> f32 {
+    let spacing = ui.spacing();
+    let row = spacing.interact_size.y + spacing.item_spacing.y;
+    ((ports + 1) as f32 * row + 24.0).max(200.0)
+}
+
+/// How tall the monitor's options row is at `width`: the build monitor's three options (the
+/// serial monitor's two are among them), wrapped as `horizontal_wrapped` wraps them.
+fn monitor_options_height(ui: &egui::Ui, width: f32) -> f32 {
+    let spacing = ui.spacing();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut rows = 1.0_f32;
+    let mut used = 0.0_f32;
+    for label in ["Follow", "Clear on action", "Serial on success"] {
+        let text = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        let item = (spacing.icon_width + spacing.icon_spacing + text).max(spacing.interact_size.x);
+        if used > 0.0 && used + spacing.item_spacing.x + item > width {
+            rows += 1.0;
+            used = item;
+        } else if used > 0.0 {
+            used += spacing.item_spacing.x + item;
+        } else {
+            used = item;
+        }
+    }
+    let row = spacing
+        .interact_size
+        .y
+        .max(ui.text_style_height(&egui::TextStyle::Body));
+    rows * row + (rows - 1.0) * spacing.item_spacing.y
+}
+
 fn caption(ui: &mut egui::Ui, text: &str) {
     let palette = Palette::from_context(ui.ctx());
     ui.label(
@@ -1276,6 +1314,8 @@ pub struct LiteApp {
     #[cfg(test)]
     tool_geometry: Option<egui::Rect>,
     #[cfg(test)]
+    options_geometry: Option<egui::Rect>,
+    #[cfg(test)]
     baud_geometry: Option<egui::Rect>,
     #[cfg(test)]
     logs_geometry: Option<egui::Rect>,
@@ -1528,6 +1568,8 @@ impl LiteApp {
             tab_geometry: egui::Rect::NOTHING,
             #[cfg(test)]
             tool_geometry: None,
+            #[cfg(test)]
+            options_geometry: None,
             #[cfg(test)]
             baud_geometry: None,
             #[cfg(test)]
@@ -3410,6 +3452,9 @@ impl LiteApp {
                 let previous = self.port.clone();
                 egui::ComboBox::from_id_salt("port")
                     .width(ui.available_width())
+                    // Ports found while the list is open make it taller in place instead of
+                    // turning it into a scrolling list.
+                    .height(port_list_height(ui, self.ports.len()))
                     .selected_text(if self.port.is_empty() {
                         RichText::new("Select port").color(palette.muted)
                     } else {
@@ -3922,6 +3967,10 @@ impl LiteApp {
                     _ => self.build_log.text(),
                 });
         }
+    }
+
+    /// Follow and the monitor's options: one row at the monitor's bottom-left, at every size.
+    fn monitor_options(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.autoscroll, "Follow");
         let (clear, what) = if self.serial_tab {
             (
@@ -3953,6 +4002,7 @@ impl LiteApp {
             self.monitor_text_origins.clear();
             self.tab_geometry = egui::Rect::NOTHING;
             self.tool_geometry = None;
+            self.options_geometry = None;
         }
         // The build monitor's five tools need about 770 points beside the two tabs.
         let narrow = ui.available_width() < 780.0;
@@ -3975,7 +4025,10 @@ impl LiteApp {
             }
             if short {
                 menu_button(ui, "Options", egui::vec2(88.0, 32.0), |ui| {
-                    ui.horizontal_wrapped(|ui| self.monitor_tools(ui));
+                    ui.horizontal_wrapped(|ui| {
+                        self.monitor_tools(ui);
+                        self.monitor_options(ui);
+                    });
                 });
             } else if !narrow {
                 let tools = ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -4065,8 +4118,17 @@ impl LiteApp {
         ui.add_space(4.0);
         // min_scrolled_height describes the reading area, excluding the
         // reserved horizontal scrollbar as well as the frame's padding/rim.
+        // A short monitor keeps its options in the Options menu; otherwise they take one
+        // row under the output.
+        let options_height = monitor_options_height(ui, ui.available_width());
+        let footer = if short {
+            0.0
+        } else {
+            options_height + ui.spacing().item_spacing.y + 2.0
+        };
         let height =
-            (ui.available_height() - 24.0 - ui.spacing().scroll.allocated_width()).max(32.0);
+            (ui.available_height() - 24.0 - ui.spacing().scroll.allocated_width() - footer)
+                .max(32.0);
         let monitor_frame = egui::Frame::new()
             .fill(palette.terminal)
             .stroke(Stroke::new(2.0_f32, palette.border))
@@ -4207,6 +4269,20 @@ impl LiteApp {
         }
         #[cfg(not(test))]
         let _ = monitor_frame;
+        if !short {
+            ui.add_space(2.0);
+            let width = ui.available_width();
+            let options = ui.allocate_ui(egui::vec2(width, options_height), |ui| {
+                ui.set_min_height(options_height);
+                ui.horizontal_wrapped(|ui| self.monitor_options(ui));
+            });
+            #[cfg(test)]
+            {
+                self.options_geometry = Some(options.response.rect);
+            }
+            #[cfg(not(test))]
+            let _ = options;
+        }
     }
 }
 
@@ -6078,6 +6154,22 @@ mod verification {
     }
 
     #[test]
+    fn the_port_list_fits_every_port_without_scrolling() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let spacing = ui.spacing();
+                let row = spacing.interact_size.y + spacing.item_spacing.y;
+                assert_eq!(port_list_height(ui, 2), 200.0);
+                for ports in [8, 14, 30] {
+                    assert!(port_list_height(ui, ports) >= (ports + 1) as f32 * row);
+                }
+                assert!(port_list_height(ui, 14) > port_list_height(ui, 8));
+            });
+        });
+    }
+
+    #[test]
     fn developer_gesture_requires_exactly_five_releases_then_a_pause() {
         let start = Instant::now();
         for count in [1, 4, 5, 6] {
@@ -6771,9 +6863,12 @@ mod verification {
                         },
                     );
                     let (viewport, content) = app.monitor_geometry.unwrap();
+                    // Only the options row sits under the output, at the pane's bottom.
+                    let options = app.options_geometry.unwrap();
                     assert!(
-                        viewport.bottom() > 658.0,
-                        "Monitor left an unused footer below its viewport"
+                        options.bottom() > 670.0
+                            && viewport.bottom() > 658.0 - options.height() - 8.0,
+                        "Monitor left an unused footer below its viewport: {viewport:?} over {options:?}"
                     );
                     assert!(
                         app.monitor_offset.x.abs() < 0.1,
@@ -6851,6 +6946,44 @@ mod verification {
             &mut app,
             json!({"is_busy": false, "phase": "idle", "op": "upload", "success": true})
         ));
+    }
+
+    #[test]
+    fn monitor_options_sit_at_the_bottom_left_under_the_output() {
+        for scale in [1.0, 1.5, 2.0] {
+            for size in [
+                egui::vec2(500.0, 600.0),
+                egui::vec2(1000.0, 700.0),
+                egui::vec2(1920.0, 1000.0),
+            ] {
+                for serial in [false, true] {
+                    let ctx = egui::Context::default();
+                    let mut app = LiteApp::with_context(&ctx, true);
+                    ctx.set_pixels_per_point(scale);
+                    app.serial_tab = serial;
+                    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size / scale);
+                    for _ in 0..4 {
+                        let _ = ctx.run(
+                            egui::RawInput {
+                                screen_rect: Some(screen),
+                                ..Default::default()
+                            },
+                            |ctx| {
+                                egui::CentralPanel::default().show(ctx, |ui| app.monitor(ui));
+                            },
+                        );
+                    }
+                    let frame = app.monitor_frame.unwrap();
+                    let options = app.options_geometry.expect("The monitor shows its options");
+                    assert!(
+                        options.top() >= frame.bottom() - 0.5
+                            && (options.left() - frame.left()).abs() <= 1.0
+                            && options.bottom() <= screen.bottom() + 0.5,
+                        "Options leave the bottom-left at {size:?}/{scale}/{serial}: {options:?} under {frame:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

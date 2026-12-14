@@ -352,6 +352,22 @@ def _raw_repl(port: str, wait: float) -> PassiveTransport:
                 raise NoRepl("The board did not answer as a MicroPython REPL.") from error
 
 
+def _reopen(device: PassiveTransport, port: str) -> PassiveTransport:
+    """A new link to the raw REPL after a stalled transfer, as a fresh upload would open it.
+
+    Seen on Windows with USB-serial bridges: the first transfer after the port opens can stop
+    getting the board's raw-paste window grants, while the same file goes through on the next
+    link. Ctrl-D ends the stalled paste; the board drops that partial command."""
+    try:
+        device.serial.write(b"\x04")
+        device.serial.flush()
+    except Exception:
+        pass
+    device.close()
+    time.sleep(0.3)
+    return _raw_repl(port, 5)
+
+
 def upload(port: str, chip: str, files: list[Path], *, wait: float = 0, check_build: bool = True) -> None:
     network = _network(port)
     device = _webrepl(port) if network else _raw_repl(port, wait)
@@ -383,14 +399,27 @@ def upload(port: str, chip: str, files: list[Path], *, wait: float = 0, check_bu
         for index, (file, content) in enumerate(zip(files, contents)):
             staging = f"/.mcu-upload-{token}-{index}.tmp"
             staged.append((staging, "/" + file.name))
-            progress("Writing", file.name, 0, len(content), done)
-            device.fs_writefile(staging, content, chunk_size=chunk, progress_callback=lambda count, size, base=done,
-                                name=file.name: progress("Writing", name, count, len(content), base))
-            done += len(content)
-            if device.fs_readfile(staging, chunk_size=chunk, progress_callback=lambda count, size, base=done,
-                                  name=file.name: progress("Verifying", name, count, len(content), base)) != content:
-                raise RuntimeError(f"The device did not receive all bytes of {file.name}.")
-            done += len(content)
+            start = done
+            for attempt in range(2):
+                done = start
+                try:
+                    progress("Writing", file.name, 0, len(content), done)
+                    device.fs_writefile(staging, content, chunk_size=chunk,
+                                        progress_callback=lambda count, size, base=done, name=file.name:
+                                        progress("Writing", name, count, len(content), base))
+                    done += len(content)
+                    if device.fs_readfile(staging, chunk_size=chunk,
+                                          progress_callback=lambda count, size, base=done, name=file.name:
+                                          progress("Verifying", name, count, len(content), base)) != content:
+                        raise RuntimeError(f"The device did not receive all bytes of {file.name}.")
+                    done += len(content)
+                    break
+                except TransportError as error:
+                    # Over Wi-Fi a stall is the network's; a second stall over USB is the board's.
+                    if attempt or network or device.is_pty:
+                        raise
+                    print(f"{error} Opening the REPL again and writing {file.name} once more.", flush=True)
+                    device = _reopen(device, port)
         # Dependencies are published before boot.py and main.py. Neither
         # entry point is replaced by a partially transferred file.
         while staged:

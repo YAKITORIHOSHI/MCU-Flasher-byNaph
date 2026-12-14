@@ -76,7 +76,9 @@ native executables.
    board; Lite uses the main app's catalog default for its platform and framework,
    with no separate selector. Earlier Lite framework choices are ignored.
    Lite reopens with the board it was left with; another sketch's window starts
-   without one, and no port is ever chosen automatically. Both histories persist
+   without one, and no port is ever chosen automatically. A sketch opened in a
+   window that already had one also starts with no board and no port; the monitor
+   closes quietly and the board keeps running. Both histories persist
    in Lite's private settings.
 3. **Arduino Compile and Upload prepare their tools automatically.** Main and Lite use
    one native package store, so prepared tools are used directly. Only missing
@@ -110,7 +112,9 @@ native executables.
    require compilation again. There is no Skip Compile checkbox.
 5. **Build monitor** shows action output. **Serial monitor** shows device output
    and holds the monitor's baud rate. **Connection** contains port selection, upload
-   speed, Connect/Disconnect, sending and CR/LF controls. Selecting a
+   speed, Connect/Disconnect, sending and CR/LF controls. The port list grows to
+   show every port, also when one appears while it is open. Follow, Clear on action
+   and Serial on success sit at the monitor's bottom-left. Selecting a
    port does not open it; Connect uses the main app's passive serial connection.
    Baud changes request no reset. Upload retains the backend's monitor handoff.
    An ESP32 or ESP8266 board running ArduinoOTA is listed by its IP address with
