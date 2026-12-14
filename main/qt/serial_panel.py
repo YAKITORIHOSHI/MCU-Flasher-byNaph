@@ -627,11 +627,15 @@ class SerialOutputView(QPlainTextEdit):
         stream = bool(payload.get("stream", True))
         generation = payload.get("generation")
         stream_end = bool(payload.get("stream_end", False))
+        from main.qt.log_buffer import app_text
+        # Board output (stream) is shown as the board sent it, emoji included; only the
+        # app's own status lines lose theirs.
+        own = (lambda value: display_text(value)) if stream else (lambda value: app_text(display_text(value)))
         if isinstance(lines, list):
             for line in lines:
-                self._queue.append((display_text(line), tag, True, stamp, stream, generation, stream_end))
+                self._queue.append((own(line), tag, True, stamp, stream, generation, stream_end))
         else:
-            self._queue.append((display_text(payload.get("text", "")), tag,
+            self._queue.append((own(payload.get("text", "")), tag,
                                 bool(payload.get("newline", True)), stamp, stream, generation, stream_end))
         if not self._flush_timer.isActive():
             self._flush_timer.start()
@@ -1045,7 +1049,6 @@ class SerialPanel(QWidget):
         self.cb_autoscroll.setChecked(bool(cfg.get("serial_autoscroll", True)))
         self.cb_autoscroll.setToolTip("Auto-scroll output to newest received line")
         self.cb_autoscroll.stateChanged.connect(self._on_autoscroll_changed)
-        h.addWidget(self.cb_autoscroll, 0, 3)
 
         # Clear on Action checkbox
         init_clear_serial = bool(cfg.get("clear_serial_on_action", False))
@@ -1053,14 +1056,17 @@ class SerialPanel(QWidget):
         self.cb_auto_clear.setChecked(init_clear_serial)
         self.cb_auto_clear.setToolTip("Clear serial monitor before each compile/upload/reset action")
         self.cb_auto_clear.stateChanged.connect(self._on_auto_clear_changed)
-        h.addWidget(self.cb_auto_clear, 0, 4)
 
         # ANSI clear-screen checkbox
         self.cb_ansi_clear = QCheckBox("Clear-screen")
         self.cb_ansi_clear.setChecked(bool(cfg.get("serial_ansi_clear", True)))
         self.cb_ansi_clear.setToolTip("Honour ANSI terminal clear-screen sequences from MCU output")
         self.cb_ansi_clear.stateChanged.connect(self._on_ansi_clear_changed)
-        h.addWidget(self.cb_ansi_clear, 0, 5)
+
+        # The free space between the buttons and the connection status (options sit in the footer).
+        self._header_gap = QWidget()
+        self._header_gap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self._header_gap.setMinimumWidth(0)
 
         # Separator
         div = QFrame()
@@ -1185,12 +1191,6 @@ class SerialPanel(QWidget):
         self._noise_action.setChecked(bool(cfg.get("serial_collapse_noise", True)))
         self._noise_action.setToolTip("Show a byte count for noise instead of every \\xNN; turn off to see raw bytes")
         self._noise_action.toggled.connect(self._on_collapse_noise_changed)
-        for label, checkbox in (("Auto-scroll", self.cb_autoscroll), ("Clear on Action", self.cb_auto_clear), ("Clear-screen", self.cb_ansi_clear)):
-            action = menu.addAction(label)
-            action.setCheckable(True)
-            action.setChecked(checkbox.isChecked())
-            action.toggled.connect(checkbox.setChecked)
-            self._display_option_actions.append((action, checkbox))
         menu.aboutToShow.connect(self._sync_display_options)
         menu.addSeparator()
         menu.addAction("Copy output", self._copy_output)
@@ -1264,6 +1264,13 @@ class SerialPanel(QWidget):
         root.addWidget(sep)
         root.addWidget(self._output, stretch=1)
         root.addWidget(send_bar)
+        # Every option sits at the bottom-left, under the send line, at every width.
+        from main.qt.monitor_options import MonitorOptionsFooter
+        self._options_footer = MonitorOptionsFooter(self)
+        self._options_footer.add_option(self.cb_autoscroll, "Auto-scroll", "Auto-scroll")
+        self._options_footer.add_option(self.cb_auto_clear, "Clear Serial Monitor on Action", "Clear on Action")
+        self._options_footer.add_option(self.cb_ansi_clear, "Clear-screen from the MCU (ANSI)", "Clear-screen")
+        root.addWidget(self._options_footer)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -1298,9 +1305,6 @@ class SerialPanel(QWidget):
             self.btn_reset.setText("Reset")
             self.btn_pause.set_icon("resume" if self._paused else "pause")
             self.btn_pause.setText("Resume" if self._paused else "Pause")
-            self.cb_autoscroll.setText("Auto-scroll")
-            self.cb_auto_clear.setText("Clear on Action")
-            self.cb_ansi_clear.setText("Clear-screen")
             captions = ("Baud rate", "Logs")
             self.baud_combo.setFixedWidth(baud_w)
             self.btn_copy.set_icon("copy")
@@ -1317,9 +1321,6 @@ class SerialPanel(QWidget):
             self.btn_reset.setText("Reset")
             self.btn_pause.set_icon("resume" if self._paused else "pause")
             self.btn_pause.setText("Resume" if self._paused else "Pause")
-            self.cb_autoscroll.setText("Auto")
-            self.cb_auto_clear.setText("Clr Action")
-            self.cb_ansi_clear.setText("ANSI")
             captions = ("BAUD", "LOGS")
             self.baud_combo.setFixedWidth(baud_w)
             self.btn_copy.set_icon("copy")
@@ -1336,9 +1337,6 @@ class SerialPanel(QWidget):
             self.btn_reset.setText("")
             self.btn_pause.set_icon("resume" if self._paused else "pause")
             self.btn_pause.setText("")
-            self.cb_autoscroll.setText("Auto")
-            self.cb_auto_clear.setText("Clr Act")
-            self.cb_ansi_clear.setText("ANSI")
             captions = None  # The narrowest header hides both captions.
             self.baud_combo.setFixedWidth(baud_w)
             self.btn_copy.set_icon("copy")
@@ -1398,9 +1396,8 @@ class SerialPanel(QWidget):
     def _reflow_header(self, width: int) -> None:
         h = self._header_layout
         first = (self._title_lbl, self.btn_reset, self.btn_pause, self.lbl_status, self.btn_copy, self.btn_clear)
-        second = (self.cb_autoscroll, self.cb_auto_clear, self.cb_ansi_clear, self.baud_container)
-        regular = (self._title_lbl, self.btn_reset, self.btn_pause, self.cb_autoscroll, self.cb_auto_clear,
-                   self.cb_ansi_clear, self._div_sep, self.lbl_status, self._div2_sep,
+        second = (self.baud_container,)
+        regular = (self._title_lbl, self.btn_reset, self.btn_pause, self._header_gap, self._div_sep, self.lbl_status, self._div2_sep,
                    self.baud_container, self.btn_copy, self.btn_clear)
         self.lbl_status.setText(self._connection_text)
         required = sum(w.minimumSizeHint().width() for w in regular) + 60
@@ -1435,12 +1432,11 @@ class SerialPanel(QWidget):
                 h.setColumnStretch(col, 0)
             self._div_sep.setVisible(mode == "single")
             self._div2_sep.setVisible(mode == "single")
+            self._header_gap.setVisible(mode == "single")
             self._display_options.setVisible(compact_options)
             self._title_lbl.setVisible(mode != "short")
             self.btn_copy.setVisible(mode != "short")
             self.btn_clear.setVisible(mode != "short")
-            for checkbox in (self.cb_autoscroll, self.cb_auto_clear, self.cb_ansi_clear):
-                checkbox.setVisible(not compact_options)
             if mode == "short":
                 for col, widget in enumerate((self.btn_reset, self.btn_pause, self.lbl_status, self.baud_container, self._display_options)):
                     h.addWidget(widget, 0, col)

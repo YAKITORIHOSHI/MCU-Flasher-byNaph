@@ -113,7 +113,7 @@ def run(api, can_skip: bool = False) -> None:
             message = (f"Check your sketch before sending it to {address} over Wi-Fi:\n\n"
                        + "\n\n".join(f"• {note}" for note in notes) + "\n\nUpload anyway?")
             if not _ask(api, "compat_confirm:requested", {"title": "Check your sketch — Wi-Fi upload", "message": message}):
-                _console(api, "  ℹ Wi-Fi upload cancelled. The board keeps the sketch it is running.")
+                _console(api, "  Wi-Fi upload cancelled. The board keeps the sketch it is running.")
                 return
         api.active_operation = "upload"
         api._current_op_phase = "uploading"

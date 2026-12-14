@@ -392,6 +392,11 @@ def main() -> int:
         _startup_mark("window_built")
         window.show()
         _startup_mark("window_shown")
+        try:
+            from main.qt.stall_watch import StallWatch
+            window._stall_watch = StallWatch(window)  # Notes where a busy window was stuck.
+        except Exception:
+            pass
         if sys.platform != "win32":
             from main.qt.project_activation import install_activation_server
             window._activation_server = install_activation_server(window)

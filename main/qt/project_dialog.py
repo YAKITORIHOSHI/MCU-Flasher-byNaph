@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget, QListWidget, QListWidgetItem, QPushButton, QLabel,
     QLineEdit, QFileDialog, QComboBox, QCheckBox, QGroupBox, QFormLayout,
     QFrame, QApplication, QMessageBox, QScrollArea, QSizePolicy, QLayout,
-    QAbstractItemView, QStyledItemDelegate,
+    QAbstractItemView, QStyledItemDelegate, QToolButton,
 )
 from main.qt.icons import ActionButton as QPushButton, IconLabel as QLabel, icon
 from main.qt.setup_components import GlassCard
@@ -206,6 +206,12 @@ def _get_project_files_fast(folder_path: Path | str) -> list[str]:
         return []
 
 
+def _folder_advice_wanted() -> bool:
+    """Windows only, until this copy of MCU Flasher lives in Program Files."""
+    from src.modules.platform_runtime import in_recommended_folder
+    return sys.platform == "win32" and not in_recommended_folder()
+
+
 class ProjectDialog(GlassDialog):
     """
     Open / Create Project dialog for MCU Flasher by Naph.
@@ -375,6 +381,19 @@ class ProjectDialog(GlassDialog):
         heading.addWidget(self._title_lbl)
         heading.addWidget(self._sub_lbl)
         header.addLayout(heading, 1)
+        # Windows only, until this copy lives in Program Files: the 'i' sits on the
+        # header's row, at its right end. Ubuntu's setup installs the copy All Apps runs.
+        self._folder_info = QToolButton(self._header_card)
+        self._folder_info.setObjectName("project-folder-info")
+        self._folder_info.setAutoRaise(True)
+        self._folder_info.setIconSize(QSize(18, 18))
+        self._folder_info.setFixedSize(28, 28)
+        self._folder_info.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._folder_info.setToolTip("Where to keep this MCU Flasher folder")
+        self._folder_info.setAccessibleName("Where to keep this MCU Flasher folder")
+        self._folder_info.clicked.connect(self._show_folder_advice)
+        self._folder_info.setVisible(_folder_advice_wanted())
+        header.addWidget(self._folder_info, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addWidget(self._header_card)
 
         self._body_card = GlassCard(self, radius=12)
@@ -577,6 +596,15 @@ class ProjectDialog(GlassDialog):
             font.setBold(is_main)
             item.setFont(font)
 
+    def _show_folder_advice(self) -> None:
+        from src.modules.platform_runtime import APP_ROOT, recommended_folders
+        QMessageBox.information(
+            self, "Where to keep MCU Flasher",
+            f"It is recommended to keep this MCU Flasher folder inside Program Files ({recommended_folders()[0]}).\n\n"
+            f"Everything MCU Flasher downloads and saves stays inside its folder:\n{APP_ROOT}\n"
+            "so moving or deleting the folder takes all of it along.\n\n"
+            "In Program Files, MCU Flasher asks once for permission to write to its own folder.")
+
     def _apply_dialog_theme(self, theme_mode: str | None = None) -> None:
         if not theme_mode:
             from main.core.config import get_theme_mode
@@ -592,6 +620,8 @@ class ProjectDialog(GlassDialog):
         for card in self._glass_cards:
             card.set_palette(original)
         self._brand_mark.setPixmap(icon("brand", pal["CYAN"], size=40).pixmap(40, 40))
+        self._folder_info.setIcon(icon("info", pal["CYAN"], size=18))
+        self._folder_info.setStyleSheet("QToolButton#project-folder-info { background: transparent; border: none; }")
         self._tabs.tabBar()._focus_ink = pal["CYAN"]
         glass = glass_tokens(theme_mode)
         # Actions are the theme's glass like every other button: the primary one is accent

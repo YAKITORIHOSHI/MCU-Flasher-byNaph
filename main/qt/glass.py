@@ -773,6 +773,11 @@ class WorkspaceTabBar(QTabBar):
         painter.drawRoundedRect(box, 11, 11)
         painter.restore()
 
+    def wheelEvent(self, event):
+        # A wheel or touchpad scroll over the strip must not change the tool: a scroll
+        # that waits in the queue while the window is busy would open another tab later.
+        event.ignore()
+
     def tabSizeHint(self, index):
         hint = super().tabSizeHint(index)
         extra = self._extra(index)

@@ -611,6 +611,53 @@ class ProjectChecks(unittest.TestCase):
         self.assertEqual(sketch.read_bytes(), before)
         self.assertEqual(api.sketch_dir_path, self.folder / "original")
 
+    def test_switching_sketch_unselects_board_and_port_without_touching_the_board(self):
+        from unittest.mock import call
+        api = self.backend()
+        api.is_busy, api.active_operation = False, None
+        api.current_port, api.current_board, api.serial_running = "COM3", "ESP32S3 Dev Module", True
+        api._language_boards = {"arduino": "ESP32S3 Dev Module"}
+        api._stop_serial_monitor = Mock()
+        api.select_board = Mock()
+        api._sync_project_hardware_state = Mock()
+        with patch.object(web_bridge, "claim_serial_port") as claim:
+            api._release_hardware_for_new_sketch()
+        api._stop_serial_monitor.assert_called_once_with()  # Changes no DTR/RTS line.
+        claim.assert_called_once_with("")
+        self.assertEqual(api.current_port, "")
+        api.select_board.assert_called_once_with("")
+        self.assertEqual(api._language_boards, {})
+        self.assertIn(call("port:selected", {"port": ""}), api.emit.call_args_list)
+        quiet = [c for c in api.emit.call_args_list if c.args and c.args[0] in ("serial:log", "notification")]
+        self.assertEqual(quiet, [])
+
+    def test_opening_another_sketch_starts_without_the_last_board_and_port(self):
+        api = self.backend()
+        api.is_busy, api.active_operation = False, None
+        api.get_project_files = Mock(return_value=[])
+        api.refresh_cloud_project_link = Mock()
+        api._release_hardware_for_new_sketch = Mock()
+        api._match_board_to_language = Mock()
+        api.update_skip_compile_availability = Mock()
+        api._skip_compile_check_lock = __import__('threading').Lock()
+        sketch = self.folder / "sketch/sketch.ino"
+        with patch.object(web_bridge, "find_project_window", return_value=None), \
+             patch.object(web_bridge, "set_active_sketch_dir", return_value=True), \
+             patch.object(web_bridge, "hide_internal_project_metadata"), \
+             patch.object(web_bridge, "add_recent_project"), \
+             patch.object(web_bridge, "load_gui_config", return_value={}), \
+             patch.object(web_bridge, "save_gui_config"), \
+             patch.object(web_bridge.threading, "Thread"):
+            result = api.open_project(str(sketch.parent))
+            self.assertTrue(result.get("success", True), result)
+            api._release_hardware_for_new_sketch.assert_called_once_with()
+            api._match_board_to_language.assert_not_called()
+            # Opening the same sketch again keeps what was chosen for it.
+            api._release_hardware_for_new_sketch.reset_mock()
+            api.open_project(str(sketch.parent))
+            api._release_hardware_for_new_sketch.assert_not_called()
+            api._match_board_to_language.assert_called_once_with()
+
     def test_invalid_existing_project_never_claims_or_scaffolds(self):
         api = self.backend()
         api.is_busy, api.active_operation = False, None
