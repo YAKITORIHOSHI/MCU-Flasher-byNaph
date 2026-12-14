@@ -97,6 +97,7 @@
       };
       window.configureOpenCode = (theme, size, scrollback = 5000) => {
         term.options.theme = theme; term.options.fontSize = size; term.options.scrollback = scrollback;
+        term.mcuReadable?.();
         document.documentElement.style.setProperty('--terminal-fg', theme.foreground);
         configured = true;
         window.fitOpenCode();

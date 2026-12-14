@@ -364,6 +364,27 @@ class TerminalScrollChecks(unittest.TestCase):
     def test_windows_links_clicks_and_clipboard_keys(self):
         self.check_links_and_keys('windows')
 
+    def check_light_theme_readability(self, variant):
+        self.load_renderer(variant)
+        self.assertTrue(self.js("mcuLightSurface('#f8f9fa') && mcuLightSurface('rgba(236, 241, 246, 0)')"
+                                " && !mcuLightSurface('#0c0d10') && !mcuLightSurface('rgba(35, 51, 69, 0)')"))
+        for mode, ratio in (('light', 7), ('default', 4.5), ('solarized_dark', 4.5), ('light', 7)):
+            palette = get_palette(mode)
+            theme = {'background': palette['BG_DARKEST'], 'foreground': palette['TEXT']}
+            with self.subTest(renderer=variant, theme=mode):
+                if variant == 'windows':
+                    self.js('applyTheme(' + json.dumps(theme) + '); fitAll(); true')
+                else:
+                    self.js('configureTerminal(' + json.dumps(theme) + ',14,2000); true')
+                QTest.qWait(30)
+                self.assertEqual(self.js('auditTerm.options.minimumContrastRatio'), ratio)
+
+    def test_windows_light_theme_keeps_small_text_readable(self):
+        self.check_light_theme_readability('windows')
+
+    def test_ubuntu_light_theme_keeps_small_text_readable(self):
+        self.check_light_theme_readability('ubuntu')
+
     def test_windows_output_scrollbar_hidden_history_still_scrolls(self):
         self.check_scrolling('windows')
 

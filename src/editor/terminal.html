@@ -63,7 +63,7 @@
         if (bridge && size !== lastSize) { lastSize = size; bridge.resize(term.rows, term.cols); }
       };
       window.configureTerminal = (theme, size, scrollback = 5000) => {
-        term.options.theme = theme; term.options.fontSize = size;
+        term.options.theme = theme; term.options.fontSize = size; term.mcuReadable?.();
         document.documentElement.style.setProperty('--terminal-fg', theme.foreground);
         term.options.scrollback = scrollback; window.fitTerminal();
       };

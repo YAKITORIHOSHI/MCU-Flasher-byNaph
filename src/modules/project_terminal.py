@@ -238,6 +238,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             Object.values(terminals).forEach(term => {
                 try {
                     term.options.theme = Object.assign({}, term.options.theme || {}, currentTheme);
+                    term.mcuReadable?.();
                     term.refresh(0, term.rows - 1);
                 } catch (e) {}
             });

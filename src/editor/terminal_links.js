@@ -254,14 +254,66 @@
       term.loadAddon(new window.Unicode11Addon.Unicode11Addon());
       term.unicode.activeVersion = "11";
     }
-    if (!window.WebglAddon) return;
     let webgl = null;
-    try {
-      webgl = new window.WebglAddon.WebglAddon();
-      term.loadAddon(webgl);
-      webgl.onContextLoss(() => webgl.dispose());
-    } catch (error) {
-      webgl?.dispose();
+    const useWebgl = () => {
+      if (webgl || !window.WebglAddon) return;
+      try {
+        const addon = new window.WebglAddon.WebglAddon();
+        term.loadAddon(addon);
+        addon.onContextLoss(() => { addon.dispose(); if (webgl === addon) webgl = null; });
+        webgl = addon;
+      } catch (error) {
+        webgl?.dispose();
+        webgl = null;
+      }
+    };
+    const useNativeText = () => {
+      if (!webgl) return;
+      const addon = webgl;
+      webgl = null;
+      addon.dispose();
+    };
+    /*
+     * Dark text on a light surface is the hard case on a low-resolution screen:
+     * WebGL draws grayscale glyphs, which look thin and pale there. On such a
+     * screen a light theme uses the browser's own text (ClearType on Windows,
+     * subpixel or hinted text on Linux), as VS Code advises for blurry terminal
+     * text, and every theme keeps WCAG AAA contrast (7:1) for light surfaces.
+     */
+    const readable = () => {
+      const light = window.mcuLightSurface(term.options.theme?.background);
+      term.options.minimumContrastRatio = light ? 7 : 4.5;
+      if (light && (window.devicePixelRatio || 1) < 1.5) useNativeText();
+      else useWebgl();
+    };
+    let resolution = null;
+    const watchResolution = () => {
+      resolution?.removeEventListener?.("change", watchResolution);
+      resolution = matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`) || null;
+      resolution?.addEventListener?.("change", watchResolution);
+      readable();
+    };
+    term.mcuReadable = readable;
+    watchResolution();
+  };
+
+  /* Whether a terminal background, in any CSS color form xterm takes, is a light surface. */
+  window.mcuLightSurface = function (color) {
+    const text = String(color || "").trim().toLowerCase();
+    let channels = null;
+    const hex = /^#([0-9a-f]{3,8})$/.exec(text);
+    if (hex) {
+      const digits = hex[1].length < 6 ? hex[1].slice(0, 3).replace(/./g, digit => digit + digit) : hex[1];
+      channels = [0, 2, 4].map(index => parseInt(digits.slice(index, index + 2), 16));
+    } else {
+      const rgb = /^rgba?\(([^)]+)\)$/.exec(text);
+      if (rgb) channels = rgb[1].split(/[\s,/]+/).slice(0, 3).map(Number);
     }
+    if (!channels || channels.some(value => !Number.isFinite(value))) return false;
+    const [red, green, blue] = channels.map(value => {
+      const unit = Math.min(255, Math.max(0, value)) / 255;
+      return unit <= 0.03928 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.4;
   };
 })();
