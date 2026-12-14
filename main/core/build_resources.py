@@ -28,8 +28,10 @@ def _resource_safe_worker_count(mode: str = "HIGH", total_cpus: int | None = Non
     Compiler processes are memory-heavy, so CPU count alone is not a safe
     multiplier. Reserve two logical CPUs on systems with 4+ logical CPUs
     for the editor, terminal, serial monitor and OS, then cap workers by
-    currently available RAM. Four/six-core CPUs also reserve two physical
-    cores' worth of compiler concurrency, including systems with SMT.
+    currently available RAM. Compilers run below normal priority, so the
+    window stays responsive while they use the rest of the processor; the
+    earlier cap of physical cores minus two kept a 6-core, 12-thread PC at
+    four compilers and about a quarter of its CPU.
     """
     from src.modules.runtime_resources import logical_cpu_count, physical_cpu_count
     cpus = max(1, int(total_cpus or logical_cpu_count() or 1))
@@ -37,11 +39,9 @@ def _resource_safe_worker_count(mode: str = "HIGH", total_cpus: int | None = Non
     cpu_budget = max(1, cpus - _system_reserved_cpu_count(cpus))
     if physical_cpus is None and (total_cpus is None or total_cpus == logical_cpu_count()):
         physical_cpus = physical_cpu_count()
-    if physical_cpus:
-        # SMT siblings share execution resources. Small physical CPUs need
-        # headroom even when they advertise 8 or 12 logical threads.
-        physical_budget = physical_cpus - 2 if physical_cpus <= 6 else physical_cpus
-        cpu_budget = min(cpu_budget, max(1, physical_budget))
+    if physical_cpus and physical_cpus <= 2:
+        # A dual-core PC without SMT headroom keeps one core for the desktop.
+        cpu_budget = min(cpu_budget, max(1, physical_cpus * 2 - 2))
     if memory_gb is not None:
         if memory_gb < 0.5:
             memory_budget = 1

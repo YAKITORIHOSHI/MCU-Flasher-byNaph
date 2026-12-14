@@ -106,8 +106,21 @@ def is_opencode_installed() -> bool:
     return find_opencode_cli() is not None
 
 
+def _below_normal_priority() -> None:
+    """Runs in the child before exec: compilers yield the CPU to the window and the desktop."""
+    try:
+        os.nice(5)
+    except OSError:
+        pass
+
+
 def process_options(*, priority: bool = False, session: bool = False) -> dict:
-    return {"start_new_session": True} if session else {}
+    options = {"start_new_session": True} if session else {}
+    if priority:
+        # The same role as BELOW_NORMAL_PRIORITY_CLASS on Windows; compilers started
+        # by PlatformIO inherit it.
+        options["preexec_fn"] = _below_normal_priority
+    return options
 
 
 def use_native_upload(board_info: dict) -> bool:

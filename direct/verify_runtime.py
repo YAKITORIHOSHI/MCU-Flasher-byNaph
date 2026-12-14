@@ -247,8 +247,12 @@ class RuntimeChecks(unittest.TestCase):
             self.assertEqual(toolchain._resource_safe_worker_count("MAX", 4, 8, physical_cpus=4), 2)
             self.assertEqual(toolchain._resource_safe_worker_count("MAX", 6, 8, physical_cpus=6), 4)
             self.assertEqual(toolchain._resource_safe_worker_count("MAX", 6, 0.4, physical_cpus=6), 1)
-            self.assertEqual(toolchain._resource_safe_worker_count("MAX", 8, 8, physical_cpus=4), 2)
-            self.assertEqual(toolchain._resource_safe_worker_count("MAX", 12, 8, physical_cpus=6), 4)
+            self.assertEqual(toolchain._resource_safe_worker_count("MAX", 8, 8, physical_cpus=4), 6)
+            # A 6-core, 12-thread PC (Ryzen 5 5600X) used to get 4 compilers, about a
+            # quarter of its CPU. It now keeps two threads for the desktop.
+            self.assertEqual(toolchain._resource_safe_worker_count("MAX", 12, 16, physical_cpus=6), 10)
+            self.assertEqual(toolchain._resource_safe_worker_count("MAX", 4, 8, physical_cpus=2), 2)
+            self.assertEqual(toolchain._resource_safe_worker_count("MAX", 2, 8, physical_cpus=2), 1)
             # An ESP32 compile job can hold about 0.7 GB, so memory, not the
             # core count, limits a many-core PC with modest RAM.
             self.assertEqual(toolchain._resource_safe_worker_count("MAX", 32, 8.0, physical_cpus=32), 10)

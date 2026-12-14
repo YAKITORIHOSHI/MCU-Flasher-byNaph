@@ -6,6 +6,25 @@ TRUNCATED = "\n[Display truncated to protect memory]\n"
 DIAGNOSTIC_TAGS = frozenset(("warning", "error", "severe_alert"))
 
 
+# Emoji and symbols that Windows and some Linux fonts draw as colour emoji tiles. The
+# monitors show an SVG icon for each line in their gutter, so a line never opens with one.
+# Only the icon position at the start of a line is cleaned: text the user wrote, such as a
+# string literal a compiler quotes, keeps its characters. Box drawing, arrows and the
+# progress-bar glyphs are not in this set.
+_PICTOGRAPH = (
+    "(?:[\u2139\u231a\u231b\u23e9-\u23fa\u25b6\u25c0\u2600-\u27bf\u2b05-\u2b07"
+    "\u2b1b\u2b1c\u2b50\u2b55\U0001F000-\U0001FAFF][\ufe0f\U0001F3FB-\U0001F3FF]*"
+    "(?:\u200d[\u2600-\u27bf\U0001F000-\U0001FAFF]\ufe0f?)*)")
+_LEADING_PICTOGRAPHS = re.compile(r"(?m)^([ \t]*)(?:" + _PICTOGRAPH + r"[ \t]*)+(?=\S)")
+
+
+def app_text(text):
+    """Text the app wrote for a monitor, without an emoji icon at the start of a line.
+
+    Never used on bytes from the board."""
+    return _LEADING_PICTOGRAPHS.sub(r"\1", text)
+
+
 def display_text(text, limit=8192):
     text = str(text)
     if len(text) <= limit:

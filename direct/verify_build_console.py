@@ -68,7 +68,8 @@ class BuildConsoleChecks(unittest.TestCase):
         text = console.toPlainText()
         self.assertFalse(hasattr(panel.header, "_btn_details"))
         self.assertFalse(hasattr(console, "_activity_entries"))
-        self.assertEqual(text.count("⚙ Compiling"), 32)
+        self.assertEqual(text.count("  Compiling source_"), 32)
+        self.assertNotIn("⚙", text)
         for number in range(32):
             self.assertIn(f"source_{number:03d}.cpp.o...", text)
         raw = console.get_content_for_clipboard(False)
@@ -102,7 +103,9 @@ class BuildConsoleChecks(unittest.TestCase):
         for text, tag in events:
             console.append_log({'text': text, 'tag': tag})
         flush(console)
-        expected = '\n'.join(text for text, _ in events)
+        from main.qt.log_buffer import app_text
+        expected = '\n'.join(app_text(text) for text, _ in events)
+        self.assertNotIn('⚡', expected)
         for size in (11, 18):
             console.set_font_size(size)
             for mode in ('default', 'light', 'solarized_dark'):
@@ -116,6 +119,75 @@ class BuildConsoleChecks(unittest.TestCase):
                     widths.append(block.layout().lineAt(0).naturalTextWidth())
                 self.assertLess(max(widths) - min(widths), 1.0, widths)
 
+    def test_app_lines_show_no_emoji_and_keep_their_svg_gutter_icon(self):
+        console = self.widget()
+        rows = (
+            ("  ℹ Note at OTA-Test.ino:931:35", "info", "  Note at OTA-Test.ino:931:35"),
+            ("  ⚠️ Board is out of date", "warning", "  Board is out of date"),
+            ("  ✅ Upload finished 👍🏽", "success", "  Upload finished 👍🏽"),
+            ('  12 | Serial.println("✅ ok");', "normal", '  12 | Serial.println("✅ ok");'),
+            ("  ▰▰▱ 66% → ok ─", "info", "  ▰▰▱ 66% → ok ─"),
+        )
+        for text, tag, _shown in rows:
+            console.append_log({"text": text, "tag": tag})
+        flush(console)
+        lines = console.toPlainText().split("\n")
+        self.assertEqual(lines, [shown for _text, _tag, shown in rows])
+        block = console.document().firstBlock()
+        self.assertEqual(console._gutter_icon(block)[0] != "", True, "The info line keeps its SVG icon")
+
+    def test_serial_monitor_keeps_board_emoji_and_drops_app_emoji(self):
+        from main.qt.serial_panel import SerialOutputView
+        view = SerialOutputView()
+        self.addCleanup(view.deleteLater)
+        view.append_log({"text": "  ℹ Connected to COM3", "tag": "info", "stream": False})
+        view.append_log({"text": "board says ✅ 🌡️ 21C\n", "tag": "normal", "stream": True})
+        while view._queue:
+            view._flush_queue()
+        text = view.toPlainText()
+        self.assertIn("Connected to COM3", text)
+        self.assertNotIn("ℹ", text)
+        self.assertIn("board says ✅ 🌡️ 21C", text)
+
+    def test_a_busy_window_leaves_its_stack_in_the_stall_log(self):
+        import tempfile, time
+        from main.qt.stall_watch import StallWatch
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "gui-stall-test.log"
+            watch = StallWatch(path=log)
+            self.addCleanup(watch.stop)
+            def busy_compile_step():
+                time.sleep(2.8)
+            busy_compile_step()
+            QCoreApplication.processEvents()
+            deadline = time.monotonic() + 3
+            while not log.exists() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            watch.stop()
+            text = log.read_text(encoding="utf-8")
+            self.assertIn("window busy for", text)
+            self.assertIn("busy_compile_step", text)
+
+    def test_wheel_over_the_tool_tabs_does_not_change_the_tool(self):
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from main.qt.glass import PaneTabs, WorkspaceTabBar
+        from PySide6.QtWidgets import QWidget
+        tabs = PaneTabs()
+        self.addCleanup(tabs.deleteLater)
+        tabs.setTabBar(WorkspaceTabBar(tabs))
+        for name in ("Build Console", "Serial Monitor", "Terminal"):
+            tabs.addTab(QWidget(), name)
+        tabs.resize(600, 200)
+        tabs.show()
+        QCoreApplication.processEvents()
+        bar = tabs.tabBar()
+        for delta in (-120, 120, -360):
+            event = QWheelEvent(QPointF(20, 10), QPointF(bar.mapToGlobal(QPoint(20, 10))), QPoint(0, 0), QPoint(0, delta),
+                                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+            QCoreApplication.sendEvent(bar, event)
+            self.assertEqual(tabs.currentIndex(), 0)
+
     def test_incremental_build_does_not_invent_compiling_file_events(self):
         console = self.widget()
         for text, tag in (
@@ -126,7 +198,7 @@ class BuildConsoleChecks(unittest.TestCase):
         ):
             console.append_log({'text': text, 'tag': tag})
         flush(console)
-        self.assertNotIn('⚙ Compiling', console.toPlainText())
+        self.assertNotIn('Compiling source', console.toPlainText())
         self.assertNotIn('Compiling source units', console.toPlainText())
         self.assertIn('Checking firmware size', console.toPlainText())
         self.assertIn('=' * 50, console.toPlainText())
@@ -147,7 +219,7 @@ class BuildConsoleChecks(unittest.TestCase):
         self.add_unit(console, 2)
         flush(console)
         displayed = console.toPlainText()
-        self.assertEqual(displayed.count("⚙ Compiling"), 3)
+        self.assertEqual(displayed.count("  Compiling source_"), 3)
         for text, _ in preserved:
             self.assertIn(text, displayed)
             self.assertIn(text, console.get_content_for_clipboard(False))
@@ -181,9 +253,9 @@ class BuildConsoleChecks(unittest.TestCase):
         panel = self.widget(container=True)
         panel.header.sync_clear_on_action(False)
         panel.header.sync_clear_serial_on_action(True)
-        actions = panel.header._btn_options.menu().actions()
-        self.assertFalse(actions[0].isChecked())
-        self.assertTrue(actions[1].isChecked())
+        self.assertFalse(panel.header.cb_auto_clear.isChecked())
+        self.assertTrue(panel.header.cb_auto_clear_serial.isChecked())
+        self.assertIn(panel.header.cb_auto_clear, panel.footer.checkboxes())
 
     def test_unknown_tags_and_progress_patterns_keep_caches_bounded(self):
         console = self.widget()

@@ -2368,7 +2368,7 @@ class MCUWebBackendAPI:
             self._compat_full_state = None
             initial_lines = [
                 ("", "normal"),
-                ("  ℹ Compatible devices are detected when this project is compiled.", "dim"),
+                ("  Compatible devices are detected when this project is compiled.", "dim"),
                 ("  Click 'Compile' (or 'Upload') to generate the list.", "dim"),
             ]
             self.emit("compat_devices:updated", {
@@ -2443,7 +2443,7 @@ class MCUWebBackendAPI:
             _add(f"  {len(boards)} of {total} supported boards pass the static check.",
                  "success" if boards else "error")
         if not reasons and len(boards) == total:
-            _add("  ℹ No platform-specific APIs detected — likely portable across all boards.", "dim")
+            _add("  No platform-specific APIs detected — likely portable across all boards.", "dim")
         _add("  " + "─" * 46, "dim")
         _add("")
 
@@ -2470,7 +2470,7 @@ class MCUWebBackendAPI:
                 _add(f"      - {r}", "warning")
             _add("")
 
-        _add("  ℹ Static estimate from headers, API calls, GPIO range, flash size and", "dim")
+        _add("  Static estimate from headers, API calls, GPIO range, flash size and", "dim")
         _add("    PSRAM metadata — not a guarantee. The selected board must still", "dim")
         _add("    expose the used pins on its physical variant.", "dim")
         return lines
@@ -2989,9 +2989,14 @@ class MCUWebBackendAPI:
                     "error": "Project is already open in another window." if owner else
                              "Could not register the project. Check that your settings folder is writable."}
 
+        previous_sketch = getattr(self, "sketch_dir_path", None)
+        switching = bool(previous_sketch) and Path(previous_sketch) != p
         self.sketch_dir_path = p
         self.project_language = language
-        self._match_board_to_language()
+        if switching:
+            self._release_hardware_for_new_sketch()
+        else:
+            self._match_board_to_language()
         self._cloud_project_link = None
         self.refresh_cloud_project_link()
         ghost = is_ghost_project(p)
@@ -3846,6 +3851,25 @@ class MCUWebBackendAPI:
         self._load_compile_cache(board_name)
         self.update_skip_compile_availability()
         self._sync_project_hardware_state()
+
+    def _release_hardware_for_new_sketch(self) -> None:
+        """Another sketch starts with no board and no port, as if both were unselected.
+
+        The serial link closes without a message and without touching DTR or RTS, so
+        the board keeps running its sketch. Nothing is restored from the last sketch."""
+        self._serial_reconnect_token = getattr(self, "_serial_reconnect_token", 0) + 1  # Drop a pending reconnect.
+        self._returning_port = ""
+        if getattr(self, "current_port", "") or getattr(self, "serial_running", False):
+            self._stop_serial_monitor()
+        if getattr(self, "current_port", ""):
+            claim_serial_port("")
+            self.current_port = ""
+            self.emit("port:selected", {"port": ""})
+        self._language_boards = {}
+        if getattr(self, "current_board", ""):
+            self.select_board("")
+        else:
+            self._sync_project_hardware_state()
 
     def _match_board_to_language(self) -> None:
         """Keep a board the sketch's language can use; else this window's last one for it, else the same chip's."""
@@ -5099,7 +5123,7 @@ class MCUWebBackendAPI:
             })
         else:
             self.emit("console:log", {
-                "text": "  ℹ Incremental build enabled; successful objects are preserved.",
+                "text": "  Incremental build enabled; successful objects are preserved.",
                 "tag": "info",
                 "newline": True
             })
@@ -5252,7 +5276,7 @@ class MCUWebBackendAPI:
                 "newline": True
             })
             self.emit("console:log", {"text": "", "newline": True})
-            self.emit("console:log", {"text": "  ℹ Selected-board workspace is isolated from every other board.", "tag": "info", "newline": True})
+            self.emit("console:log", {"text": "  Selected-board workspace is isolated from every other board.", "tag": "info", "newline": True})
             self.emit("console:log", {"text": "    PlatformIO will compile only missing or changed units.", "tag": "dim", "newline": True})
             self.emit("console:log", {"text": "", "newline": True})
             self.emit("console:log", {"text": "  Starting PlatformIO build process...", "tag": "purple", "newline": True})
@@ -5455,13 +5479,12 @@ class MCUWebBackendAPI:
                         "note": "Note",
                     }.get(kind, kind.title())
                     tag = "warning" if kind == "warning" else "info" if kind == "note" else "error"
-                    icon = "" if kind == "warning" else "ℹ" if kind == "note" else ""
                     location = _diagnostic_location(diagnostic.group("file"))
                     location += f":{diagnostic.group('line')}"
                     if diagnostic.group("column"):
                         location += f":{diagnostic.group('column')}"
                     self.emit("console:log", {
-                        "text": f"  {icon} {label} at {location}",
+                        "text": f"  {label} at {location}",
                         "tag": tag,
                         "newline": True
                     })
@@ -5950,7 +5973,7 @@ class MCUWebBackendAPI:
 
                 self._refresh_compatible_devices(force=True)
                 self.emit("console:log", {
-                    "text": "  ℹ Compatible devices analysis updated → see the 'Compatible Devices' tab.",
+                    "text": "  Compatible devices analysis updated → see the 'Compatible Devices' tab.",
                     "tag": "dim",
                     "newline": True
                 })
@@ -6155,7 +6178,7 @@ class MCUWebBackendAPI:
                         for e in errs:
                             severity = e["type"].lower().strip()
                             tag = "info" if "note" in severity else ("warning" if "warning" in severity else "error")
-                            bullet = "•" if tag == "error" else ("" if tag == "warning" else "ℹ")
+                            bullet = "•"
                             self.emit("console:log", {
                                 "text": f"     {bullet} Line {e['line']} (Col {e['col']}): {severity} — {e['msg']}",
                                 "tag": tag,
@@ -6493,8 +6516,8 @@ class MCUWebBackendAPI:
             0, 0, failed=not stopped, stopped=stopped, failure_reason=reason,
         )
         self._append_upload_boot_hint(hint or (
-            "  ℹ Upload stopped — you may release the BOOT button."
-            if stopped else "  ℹ Upload ended — you may release the BOOT button."
+            "  Upload stopped — you may release the BOOT button."
+            if stopped else "  Upload ended — you may release the BOOT button."
         ))
 
     def _append_connecting_progress(self, current: int, total: int, bar_width: int = 30,
@@ -7338,7 +7361,7 @@ class MCUWebBackendAPI:
                 except subprocess.TimeoutExpired:
                     if verified_before_wait:
                         self.emit("console:log", {
-                            "text": "  ℹ Flash verified; finalizing the uploader process.",
+                            "text": "  Flash verified; finalizing the uploader process.",
                             "tag": "dim",
                             "newline": True,
                         })
@@ -7543,7 +7566,7 @@ class MCUWebBackendAPI:
                         "newline": True,
                     })
                     self.emit("console:log", {
-                        "text": "  ℹ The firmware may be incomplete. Keep the board powered, reconnect it if needed, and retry Upload once the serial link is stable.",
+                        "text": "  The firmware may be incomplete. Keep the board powered, reconnect it if needed, and retry Upload once the serial link is stable.",
                         "tag": "info",
                         "newline": True,
                     })
@@ -8015,7 +8038,7 @@ class MCUWebBackendAPI:
 
             def _report_upload_silence(seconds: int) -> None:
                 self.emit("console:log", {
-                    "text": f"  ℹ PlatformIO upload has not emitted output for {seconds} seconds; waiting for the current build or upload step.",
+                    "text": f"  PlatformIO upload has not emitted output for {seconds} seconds; waiting for the current build or upload step.",
                     "tag": "dim",
                     "replace_pattern": r"PlatformIO upload has not emitted output for \d+ seconds",
                     "newline": True,
@@ -8090,7 +8113,7 @@ class MCUWebBackendAPI:
                         "tag": "warning", "newline": True,
                     })
                     self.emit("console:log", {
-                        "text": "  ℹ Keep the board powered, stabilize the serial link, then retry Upload once. Lower Upload Speed if the connection remains unreliable.",
+                        "text": "  Keep the board powered, stabilize the serial link, then retry Upload once. Lower Upload Speed if the connection remains unreliable.",
                         "tag": "info", "newline": True,
                     })
                 raise RuntimeError(f"PlatformIO upload exited with code {code}. Review the console for the programmer or device requirement.")
@@ -9052,7 +9075,7 @@ class MCUWebBackendAPI:
 
             if not proceed[0]:
                 self.emit("console:log", {"text": "", "newline": True})
-                self.emit("console:log", {"text": "  ℹ Upload cancelled by user.", "tag": "info", "newline": True})
+                self.emit("console:log", {"text": "  Upload cancelled by user.", "tag": "info", "newline": True})
                 self.is_busy = False
                 self.active_operation = None
                 self._current_op_phase = None
@@ -9193,7 +9216,7 @@ class MCUWebBackendAPI:
                             })
                     self.emit("console:log", {"text": f"  Upload FAILED after {upload_duration}s", "tag": "error", "newline": True})
                     self.emit("console:log", {
-                        "text": "  ℹ Compiled output and board caches were preserved; upload failures do not require Clean.",
+                        "text": "  Compiled output and board caches were preserved; upload failures do not require Clean.",
                         "tag": "info",
                         "newline": True,
                     })
@@ -9358,7 +9381,7 @@ class MCUWebBackendAPI:
 
             def _report_upload_silence(seconds: int) -> None:
                 self.emit("console:log", {
-                    "text": f"  ℹ PlatformIO upload has not emitted output for {seconds} seconds; waiting for the device or programmer.",
+                    "text": f"  PlatformIO upload has not emitted output for {seconds} seconds; waiting for the device or programmer.",
                     "tag": "dim",
                     "replace_pattern": r"PlatformIO upload has not emitted output for \d+ seconds",
                     "newline": True,
@@ -9694,7 +9717,7 @@ class MCUWebBackendAPI:
 
                 self.emit("console:log", {"text": f"  Upload FAILED after {upload_duration}s (exit code {rc})", "tag": "error", "newline": True})
                 self.emit("console:log", {
-                    "text": "  ℹ Compiled output and board caches were preserved; upload failures do not require Clean.",
+                    "text": "  Compiled output and board caches were preserved; upload failures do not require Clean.",
                     "tag": "info",
                     "newline": True
                 })
@@ -10191,7 +10214,7 @@ class MCUWebBackendAPI:
                         "newline": True,
                     })
                     self.emit("console:log", {
-                        "text": "  ℹ Hard Reset requires an ESP32/ESP8266 or AVR board. For other boards, use Upload to push a new sketch.",
+                        "text": "  Hard Reset requires an ESP32/ESP8266 or AVR board. For other boards, use Upload to push a new sketch.",
                         "tag": "info",
                         "newline": True,
                     })
@@ -10298,9 +10321,9 @@ class MCUWebBackendAPI:
             if is_esp:
                 self.emit("console:log", {"text": "  Tip: On Desktop PCs, some ESP modules may need BOOT held during connection.", "tag": "dim", "newline": True})
             elif is_avr:
-                self.emit("console:log", {"text": "  ℹ AVR reset/upload behavior follows the selected board and bootloader.", "tag": "dim", "newline": True})
+                self.emit("console:log", {"text": "  AVR reset/upload behavior follows the selected board and bootloader.", "tag": "dim", "newline": True})
             elif not needs_port:
-                self.emit("console:log", {"text": "  ℹ Native programmer target (e.g. ST-Link / Picotool / J-Link).", "tag": "dim", "newline": True})
+                self.emit("console:log", {"text": "  Native programmer target (e.g. ST-Link / Picotool / J-Link).", "tag": "dim", "newline": True})
             self.emit("console:log", {"text": "", "newline": True})
 
             was_monitoring = getattr(self, "_serial_thread", None) is not None

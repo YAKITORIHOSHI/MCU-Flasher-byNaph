@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
 )
 from main.qt.icons import ActionButton as QPushButton
 from main.qt.log_follow import LogFollow, preserve_log_view
-from main.qt.combo_popup import GlassMenu
 
 
 class ConsolePanelHeader(QWidget):
@@ -61,7 +60,6 @@ class ConsolePanelHeader(QWidget):
         self.cb_auto_clear.setChecked(init_clear)
         self.cb_auto_clear.setToolTip("Clear build console before each compile/upload/clean/reset action")
         self.cb_auto_clear.stateChanged.connect(self._on_auto_clear_changed)
-        layout.addWidget(self.cb_auto_clear)
         if self._backend is not None:
             self._backend.clear_console_on_action = init_clear
 
@@ -71,7 +69,6 @@ class ConsolePanelHeader(QWidget):
         self.cb_auto_clear_serial.setChecked(init_clear_serial)
         self.cb_auto_clear_serial.setToolTip("Clear serial monitor before each compile/upload/reset action")
         self.cb_auto_clear_serial.stateChanged.connect(self._on_auto_clear_serial_changed)
-        layout.addWidget(self.cb_auto_clear_serial)
         if self._backend is not None:
             self._backend.clear_serial_on_action = init_clear_serial
 
@@ -80,7 +77,6 @@ class ConsolePanelHeader(QWidget):
         self.cb_serial_on_success.setToolTip("Switch to the Serial Monitor after a successful upload, flash or reset. "
                                              "A failed build or upload stays on the Build Console.")
         self.cb_serial_on_success.stateChanged.connect(self._on_serial_on_success_changed)
-        layout.addWidget(self.cb_serial_on_success)
 
         # Autoscroll
         self.cb_autoscroll = QCheckBox("Auto-scroll", self)
@@ -88,28 +84,6 @@ class ConsolePanelHeader(QWidget):
         self._console.set_autoscroll(self.cb_autoscroll.isChecked())
         self.cb_autoscroll.setToolTip("Auto-scroll console output to bottom")
         self.cb_autoscroll.stateChanged.connect(self._on_autoscroll_changed)
-        layout.addWidget(self.cb_autoscroll)
-
-        self._btn_options = QPushButton("Options", self)
-        self._btn_options.setFixedHeight(26)
-        self._btn_options.setToolTip("Clear-on-action and Serial on Success preferences")
-        menu = GlassMenu(self._btn_options)
-        self._clear_actions = []
-        for checkbox, label in ((self.cb_auto_clear, "Clear build console on action"),
-                                (self.cb_auto_clear_serial, "Clear serial monitor on action"),
-                                (self.cb_serial_on_success, "Switch to Serial Monitor on success")):
-            action = menu.addAction(label)
-            action.setCheckable(True)
-            action.setChecked(checkbox.isChecked())
-            action.toggled.connect(checkbox.setChecked)
-            # stateChanged may roll back a failed save before Qt emits
-            # toggled. Read the final state rather than its stale argument.
-            checkbox.toggled.connect(lambda _checked, control=checkbox, option=action:
-                                     option.setChecked(control.isChecked()))
-            self._clear_actions.append(action)
-        self._btn_options.setMenu(menu)
-        layout.addWidget(self._btn_options)
-        self._btn_options.hide()
 
         # Copy button
         btn_copy = QPushButton("Copy", self)
@@ -136,53 +110,19 @@ class ConsolePanelHeader(QWidget):
         self.set_responsive_width(event.size().width())
 
     def set_responsive_width(self, width: int) -> None:
-        """Dynamically adapt header checkboxes, labels, and buttons based on width."""
+        """Adapt the title and buttons; the option checkboxes live in the footer."""
         self._current_responsive_width = width
-        compact_options = width < 850
-        self.cb_auto_clear.setVisible(not compact_options)
-        self.cb_auto_clear_serial.setVisible(not compact_options)
-        self.cb_serial_on_success.setVisible(not compact_options)
-        self._btn_options.setVisible(compact_options)
         self._title_lbl.setVisible(width >= 280)
-        if width >= 1100:
-            self._is_ultra_compact = False
-            self._title_lbl.setText("Build output")
-            self.cb_auto_clear.setText("Clear on Action")
-            self.cb_auto_clear_serial.setText("Clear Serial on Action")
-            self.cb_autoscroll.setText("Auto-scroll")
-            self._btn_copy.set_icon("copy")
-            self._btn_copy.setText("Copy")
-            self._btn_clear.set_icon("clear")
-            self._btn_clear.setText("Clear")
-            if hasattr(self, "_header_layout"):
-                self._header_layout.setSpacing(8)
-                self._header_layout.setContentsMargins(10, 4, 10, 4)
-        elif width >= 850:
-            self._is_ultra_compact = False
-            self._title_lbl.setText("Build output")
-            self.cb_auto_clear.setText("Clr Action")
-            self.cb_auto_clear_serial.setText("Clr Serial")
-            self.cb_autoscroll.setText("Auto")
-            self._btn_copy.set_icon("copy")
-            self._btn_copy.setText("Copy")
-            self._btn_clear.set_icon("clear")
-            self._btn_clear.setText("Clear")
-            if hasattr(self, "_header_layout"):
-                self._header_layout.setSpacing(5)
-                self._header_layout.setContentsMargins(6, 4, 6, 4)
-        else:
-            self._is_ultra_compact = True
-            self._title_lbl.setText("Build")
-            self.cb_auto_clear.setText("Clr Act")
-            self.cb_auto_clear_serial.setText("Clr Ser")
-            self.cb_autoscroll.setText("Auto")
-            self._btn_copy.set_icon("copy")
-            self._btn_copy.setText("")
-            self._btn_clear.set_icon("clear")
-            self._btn_clear.setText("")
-            if hasattr(self, "_header_layout"):
-                self._header_layout.setSpacing(4)
-                self._header_layout.setContentsMargins(4, 4, 4, 4)
+        self._is_ultra_compact = width < 850
+        self._title_lbl.setText("Build" if self._is_ultra_compact else "Build output")
+        self._btn_copy.set_icon("copy")
+        self._btn_copy.setText("" if self._is_ultra_compact else "Copy")
+        self._btn_clear.set_icon("clear")
+        self._btn_clear.setText("" if self._is_ultra_compact else "Clear")
+        if hasattr(self, "_header_layout"):
+            spacing, margin = (8, 10) if width >= 1100 else (5, 6) if width >= 850 else (4, 4)
+            self._header_layout.setSpacing(spacing)
+            self._header_layout.setContentsMargins(margin, 4, margin, 4)
 
     def _on_timestamp_changed(self, state: int) -> None:
         is_checked = bool(state)
@@ -247,14 +187,12 @@ class ConsolePanelHeader(QWidget):
             self.cb_auto_clear.blockSignals(True)
             self.cb_auto_clear.setChecked(checked)
             self.cb_auto_clear.blockSignals(False)
-        self._clear_actions[0].setChecked(checked)
 
     def sync_clear_serial_on_action(self, checked: bool) -> None:
         if self.cb_auto_clear_serial.isChecked() != checked:
             self.cb_auto_clear_serial.blockSignals(True)
             self.cb_auto_clear_serial.setChecked(checked)
             self.cb_auto_clear_serial.blockSignals(False)
-        self._clear_actions[1].setChecked(checked)
 
     def _copy_console(self) -> None:
         include_ts = self._console._timestamp_enabled if hasattr(self._console, "_timestamp_enabled") else False
@@ -567,8 +505,8 @@ class ConsolePanel(QPlainTextEdit):
 
     @Slot(dict)
     def append_log(self, payload: dict) -> None:
-        from main.qt.log_buffer import display_text
-        original = display_text(payload.get("text", ""))
+        from main.qt.log_buffer import app_text, display_text
+        original = app_text(display_text(payload.get("text", "")))
         text, runs = self._cleaner.clean_styled(original)
         if original and not text:
             return
@@ -654,6 +592,13 @@ class ConsolePanelContainer(QWidget):
 
         self.console = ConsolePanel()
         self.header  = ConsolePanelHeader(self.console, parent=self, backend=backend)
+        # Every option sits at the bottom-left, under the output, at every width.
+        from main.qt.monitor_options import MonitorOptionsFooter
+        self.footer = MonitorOptionsFooter(self)
+        self.footer.add_option(self.header.cb_autoscroll, "Auto-scroll", "Auto-scroll")
+        self.footer.add_option(self.header.cb_auto_clear, "Clear Build Console on Action", "Clear Build")
+        self.footer.add_option(self.header.cb_auto_clear_serial, "Clear Serial Monitor on Action", "Clear Serial")
+        self.footer.add_option(self.header.cb_serial_on_success, "Serial Monitor on Success", "Serial on Success")
 
         # Separator
         sep = QFrame()
@@ -663,6 +608,7 @@ class ConsolePanelContainer(QWidget):
         layout.addWidget(self.header)
         layout.addWidget(sep)
         layout.addWidget(self.console)
+        layout.addWidget(self.footer)
 
     def connect_signals(self, sig_bus, *, connect_theme: bool = True) -> None:
         """Connect to the MCUSignals bus."""

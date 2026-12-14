@@ -519,19 +519,6 @@ class PrimaryToolbar(QToolBar):
         rc_layout.setContentsMargins(0, 0, _BAR_SHEET_PADDING, 0)
         rc_layout.setSpacing(4)
 
-        # Windows only, until this copy lives in Program Files: Ubuntu's setup installs the copy All Apps runs.
-        import sys
-        from src.modules.platform_runtime import in_recommended_folder
-        self.lbl_folder_info = QLabel()
-        self.lbl_folder_info.setPixmap(icon("info").pixmap(16, 16))
-        self.lbl_folder_info.setStyleSheet("background: transparent;")
-        self.lbl_folder_info.setToolTip("Where to keep this MCU Flasher folder")
-        self.lbl_folder_info.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.lbl_folder_info.mousePressEvent = lambda e: self._show_folder_advice()
-        self._folder_advice = sys.platform == "win32" and not in_recommended_folder()
-        self.lbl_folder_info.setVisible(self._folder_advice)
-        rc_layout.addWidget(self.lbl_folder_info)
-
         # Sketch path label
         self.lbl_sketch_icon = SketchStatusIcon(self.right_container)
         self.lbl_sketch_icon.setStyleSheet("color: #56cfbf; font-size: 13px; font-family: 'Segoe UI Emoji', sans-serif; background: transparent;")
@@ -1220,20 +1207,9 @@ class PrimaryToolbar(QToolBar):
         pushing = bool(path and path == getattr(autosave, "pushing_path", ""))
         self.lbl_sketch_icon.set_cloud_state(linked, pushing)
 
-    def _show_folder_advice(self) -> None:
-        from src.modules.platform_runtime import APP_ROOT, recommended_folders
-        QMessageBox.information(
-            self.window(), "Where to keep MCU Flasher",
-            f"It is recommended to keep this MCU Flasher folder inside Program Files ({recommended_folders()[0]}).\n\n"
-            f"Everything MCU Flasher downloads and saves stays inside its folder:\n{APP_ROOT}\n"
-            "so moving or deleting the folder takes all of it along.\n\n"
-            "In Program Files, MCU Flasher asks once for permission to write to its own folder.")
-
     def apply_theme(self, theme_name: str) -> None:
         for button in self.findChildren(QPushButton):
             button.refresh_icon()
-        if hasattr(self, "lbl_folder_info"):
-            self.lbl_folder_info.setPixmap(icon("info").pixmap(16, 16))
         from main.core.theme import Theme
         if hasattr(self, "logo"):
             self.logo.setStyleSheet(
@@ -1325,8 +1301,6 @@ class PrimaryToolbar(QToolBar):
                     right.append(self._button_width(self.btn_download, "Resources") if resource_text else 28)
                 if sketch:
                     right[:0] = [self.lbl_sketch_icon.sizeHint().width(), self.lbl_sketch.sizeHint().width()]
-                if self._folder_advice:  # Measured in every layout: it stays when the caption yields.
-                    right.insert(0, self.lbl_folder_info.sizeHint().width())
                 # Both ends clear the rounded sheet the window paints under this bar.
                 sheet = 2 * (_TINY_BAR_SHEET_PADDING if tiny else _BAR_SHEET_PADDING)
                 return (self.logo.fontMetrics().horizontalAdvance(logo) + sum(actions)
@@ -1371,8 +1345,6 @@ class PrimaryToolbar(QToolBar):
                 self.right_container.layout().setContentsMargins(0, 0, sheet_padding, 0)
             self.lbl_sketch.setVisible(sketch)
             self.lbl_sketch_icon.setVisible(sketch)
-            # Outside Program Files the folder advice stays at every width, beside Project.
-            self.lbl_folder_info.setVisible(self._folder_advice)
             for button in named:
                 text = "" if tiny else labels[button]
                 if button.text() != text:

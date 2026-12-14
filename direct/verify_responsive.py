@@ -381,6 +381,62 @@ class QtResponsiveChecks(ControlChecks):
                         capture(dialog, f'project-frame-{physical_width}-{physical_height}-{page}')
                 dialog.close()
 
+    def test_folder_advice_sits_on_the_project_selector_header_row(self):
+        from main.qt import project_dialog
+        self.assertNotIn('lbl_folder_info', (ROOT / 'main/qt/toolbar.py').read_text(encoding='utf-8'))
+        for wanted in (True, False):
+            with patch.object(project_dialog, '_folder_advice_wanted', return_value=wanted), \
+                 patch('main.core.config.get_open_projects', return_value=[]), \
+                 patch('main.core.config.get_theme_mode', return_value='light'):
+                dialog = self.own(project_dialog.ProjectDialog(initial_dir=''))
+                dialog.show()
+                pump()
+                info = dialog._folder_info
+                self.assertEqual(info.isVisible(), wanted)
+                if wanted:
+                    card = dialog._header_card
+                    self.assertIs(info.parentWidget(), card)
+                    self.assertFalse(info.icon().isNull())
+                    title = dialog._title_lbl.geometry()
+                    self.assertGreater(info.geometry().left(), title.right())
+                    self.assertLessEqual(card.width() - info.geometry().right(), 24)
+                    self.assertLess(abs(info.geometry().center().y() - card.rect().center().y()), 4)
+                dialog.close()
+
+    def check_options_footer(self, footer, panel):
+        """Monitor options: below the output, starting at the left edge, all shown and readable."""
+        self.assertTrue(footer.isVisible())
+        self.assertIs(footer.parentWidget(), panel)
+        self.assertLessEqual(footer.parentWidget().height() - footer.geometry().bottom(), 2,
+                             'The options row must be the bottom of its panel')
+        left = min(box.geometry().left() for box in footer.checkboxes())
+        self.assertLessEqual(left, 12, 'Options start at the bottom-left')
+        for box in footer.checkboxes():
+            self.assertTrue(box.isVisible(), box.text())
+            self.contained(box, footer)
+            self.assertGreaterEqual(box.width(), box.sizeHint().width() - 1, f'Option squeezed: {box.text()}')
+
+    def test_monitor_options_stay_bottom_left_from_narrow_to_full_screen(self):
+        from main.qt.console_panel import ConsolePanelContainer
+        container = self.own(ConsolePanelContainer())
+        serial = self.own(SerialPanel(self.backend))
+        for width in (1920, 1100, 700, 360, 240):
+            for panel, footer in ((container, container.footer), (serial, serial._options_footer)):
+                with self.subTest(width=width, panel=type(panel).__name__):
+                    panel.resize(width, 320)
+                    panel.show()
+                    pump()
+                    self.check_options_footer(footer, panel)
+                    if width == 1920:
+                        self.assertEqual(len({box.geometry().top() for box in footer.checkboxes()}), 1)
+                        self.assertIn("Clear", footer.checkboxes()[1].text())
+                        self.assertGreater(footer.width() - max(b.geometry().right() for b in footer.checkboxes()), 400,
+                                           'Full screen keeps the options at the left, not spread out')
+        self.assertEqual(container.header.cb_auto_clear.text(), "Clear Build")
+        container.resize(1920, 320)
+        pump()
+        self.assertEqual(container.header.cb_auto_clear.text(), "Clear Build Console on Action")
+
     def test_control_rows_and_serial_reflow(self):
         host = self.own(QWidget())
         if sys.platform.startswith('linux'):
@@ -439,9 +495,9 @@ class QtResponsiveChecks(ControlChecks):
                 self.assertTrue(toolbar.right_container.isVisible())
                 self.contained(toolbar.btn_project, toolbar)
                 self.contained(toolbar.btn_download, toolbar)
-            for field in (serial.btn_reset, serial.btn_pause, serial.cb_autoscroll, serial.cb_auto_clear,
-                          serial.cb_ansi_clear, serial.baud_combo, serial.btn_copy, serial.btn_clear):
+            for field in (serial.btn_reset, serial.btn_pause, serial.baud_combo, serial.btn_copy, serial.btn_clear):
                 self.contained(field, serial._header)
+            self.check_options_footer(serial._options_footer, serial)
             self.assertLess(controls.upload_speed_combo.width(), 130)
             self.assertLess(serial.baud_combo.width(), 130)
             for combo in (controls.upload_speed_combo, serial.baud_combo):
@@ -881,7 +937,7 @@ class QtResponsiveChecks(ControlChecks):
         self.stack.enter_context(patch.object(config, 'get_hide_build_console_warnings', return_value=False))
         clipboard = Mock()
         self.stack.enter_context(patch.object(QApplication, 'clipboard', return_value=clipboard))
-        worker_title = '⚡ Running Parallel Compilation on 6 Logical Processors'
+        worker_title = 'Running Parallel Compilation on 6 Logical Processors'
         worker_width = 73
         worker_rows = [
             (' ╔' + '═' * worker_width + '╗', 'header'),
@@ -933,15 +989,16 @@ class QtResponsiveChecks(ControlChecks):
             ('', 'normal'),
             ('  ✔ Compilation successful! (7.1s)', 'success'),
         ]
+        # The console shows app lines without a leading emoji; the SVG gutter carries the icon.
+        from main.qt.log_buffer import app_text
+        fixture = [(app_text(text), tag) for text, tag in fixture]
         original = '\n'.join(text for text, _ in fixture)
 
         def check_header(container):
             header = container.header
             self.assertFalse(hasattr(header, '_btn_details'), 'The original console has one output view')
             self.assertNotIn('Activity', header._title_lbl.text())
-            for control in (header._btn_copy, header._btn_clear,
-                            header.cb_autoscroll, header._btn_options,
-                            header.cb_auto_clear, header.cb_auto_clear_serial, header.cb_serial_on_success):
+            for control in (header._btn_copy, header._btn_clear):
                 if control.isVisible():
                     self.contained(control, header)
                     self.assertTrue(control.visibleRegion().contains(control.rect().center()),
@@ -949,18 +1006,10 @@ class QtResponsiveChecks(ControlChecks):
                     self.assertFalse(control.isWindow())
             self.assertTrue(header._btn_copy.isVisible())
             self.assertTrue(header._btn_clear.isVisible())
-            self.assertTrue(header.cb_autoscroll.isVisible())
-            compact = header.width() < 850
-            self.assertEqual(header._btn_options.isVisible(), compact)
-            self.assertEqual(header.cb_auto_clear.isVisible(), not compact)
-            self.assertEqual(header.cb_auto_clear_serial.isVisible(), not compact)
-            self.assertEqual(header.cb_serial_on_success.isVisible(), not compact)
-            if compact:
-                options = header._btn_options.menu().actions()
-                self.assertEqual(len(options), 3)
-                self.assertEqual(options[0].isChecked(), header.cb_auto_clear.isChecked())
-                self.assertEqual(options[1].isChecked(), header.cb_auto_clear_serial.isChecked())
-                self.assertEqual(options[2].isChecked(), header.cb_serial_on_success.isChecked())
+            self.assertFalse(hasattr(header, '_btn_options'), 'Options are in the footer, never a menu')
+            self.assertEqual(container.footer.checkboxes(), [header.cb_autoscroll, header.cb_auto_clear,
+                                                              header.cb_auto_clear_serial, header.cb_serial_on_success])
+            self.check_options_footer(container.footer, container)
 
         def check_frame_metrics(console, point_size):
             widths = []
@@ -1055,7 +1104,7 @@ class QtResponsiveChecks(ControlChecks):
                 # An unchanged incremental build emits no source object rows.
                 # The display must not manufacture compilation activity.
                 console.clear()
-                incremental = [item for item in fixture if not item[0].startswith('  ⚙ Compiling ')]
+                incremental = [item for item in fixture if not item[0].startswith('  Compiling ')]
                 for text, tag in incremental:
                     console.append_log({'text': text, 'tag': tag})
                 while console._queue:
