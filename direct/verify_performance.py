@@ -222,6 +222,37 @@ class PerformanceChecks(unittest.TestCase):
         wait_until(owner.isActiveWindow)
         self.assertTrue(all(widget._timer.isActive() for widget in (board, combo)))
 
+    def test_an_open_port_list_grows_with_new_ports_instead_of_scrolling(self):
+        from PySide6.QtWidgets import QWidget
+        from main.qt.toolbar import ControlsBar
+        from src.modules import runtime_resources
+        profile = performance_profile(cores=4, physical_cores=4, total_memory_gb=4)
+        owner = QWidget()
+        self.addCleanup(owner.deleteLater)
+        self.addCleanup(owner.close)
+        with patch.object(runtime_resources, "performance_profile", return_value=profile):
+            controls = ControlsBar(None, owner)
+        owner.resize(1200, 120)
+        owner.show()
+        APP.processEvents()
+        combo = controls.port_combo
+        ports = [dict(device=f"/dev/tty-fixture-{n}", description=f"Adapter {n}") for n in range(2)]
+        controls.on_ports_updated(ports)
+        type(combo).showPopup(combo)
+        APP.processEvents()
+        self.addCleanup(combo.hidePopup)
+        view = combo.view()
+        self.assertTrue(view.isVisible())
+        before = view.window().height()
+        ports += [dict(device=f"/dev/tty-fixture-{n}", description=f"Adapter {n}") for n in range(2, 12)]
+        controls.on_ports_updated(ports)
+        APP.processEvents()
+        self.assertTrue(view.isVisible(), "The open list stays open")
+        self.assertEqual(combo.count(), 12)
+        self.assertGreater(view.window().height(), before, "The open list grew")
+        self.assertEqual(view.verticalScrollBar().maximum(), 0, "Every port shows without scrolling")
+        combo.hidePopup()
+
     def test_controls_port_updates_refresh_full_text_during_signal_blocked_changes(self):
         from PySide6.QtWidgets import QWidget
         from main.qt.toolbar import ControlsBar

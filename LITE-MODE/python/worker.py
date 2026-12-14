@@ -774,12 +774,18 @@ class Worker:
             raise
         if source not in self.protected:
             self.protected.append(source)
+        switching = self.source is not None and self.source != source
         self.source = source
         self._source_inventory = inventory
         self.api.sketch_dir_path = staged
         self.api.project_language = language
-        match_board = getattr(self.api, "_match_board_to_language", None)  # Absent from an older engine.
-        if match_board is not None:
+        # Another sketch starts with no board and no port, as if both were unselected:
+        # the serial link closes quietly and leaves DTR/RTS alone, so the board keeps running.
+        release = getattr(self.api, "_release_hardware_for_new_sketch", None)  # Absent from an older engine.
+        match_board = getattr(self.api, "_match_board_to_language", None)
+        if switching and release is not None:
+            release()
+        elif match_board is not None:
             match_board()
         self.api.active_file_path = str(staged / ("main.py" if language == "micropython" else files[0]))
         self.api.modified_files.clear()

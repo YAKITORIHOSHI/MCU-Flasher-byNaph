@@ -1,5 +1,16 @@
 # Lite verification
 
+## Port list, monitor options and sketch switch (main app round of 2026-12-13)
+
+- 60 Rust tests pass, including `the_port_list_fits_every_port_without_scrolling`
+  and `monitor_options_sit_at_the_bottom_left_under_the_output`;
+  `streaming_monitors_keep_fixed_viewports_and_row_heights` now expects only the
+  options row under the output. Clippy has no warnings.
+- `tools/verify_history_search.py` (30 checks) opens another sketch in the same
+  worker and checks that the board and port are cleared, the monitor stopped and the
+  port claim released.
+- Not yet seen in a running Lite window on Mint, Ubuntu or Windows.
+
 ## Wi-Fi (OTA) boards
 
 - 52 Rust tests pass, including Upload gating for a Wi-Fi port, Disconnect while a

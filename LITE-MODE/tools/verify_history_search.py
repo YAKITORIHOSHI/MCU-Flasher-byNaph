@@ -89,6 +89,20 @@ def main():
                 settle(worker)
                 recent_boards = output.latest("history")["boards"]
                 check(recent_boards[0] == names[3] and len(recent_boards) == len(set(recent_boards)) == 5, "reselecting a board moves it first without duplicates")
+                port = "/dev/ttyLITEFIXTURE"
+                worker.api.current_port = port
+                with patch("main.web_bridge.claim_serial_port", return_value=True) as claim, \
+                        patch.object(worker.api, "_stop_serial_monitor") as stop:
+                    worker.dispatch({"cmd": "project", "path": str(sources[6])})
+                state_event = output.latest("state")
+                check(worker.api.current_board == "" and worker.api.current_port == ""
+                      and state_event["board"] == "" and state_event["port"] == "",
+                      "another sketch starts with no board and no port")
+                check(stop.called and claim.call_args.args == ("",),
+                      "switching sketches closes the monitor quietly and releases the port claim")
+                worker.dispatch({"cmd": "board", "name": names[3]})
+                settle(worker)
+                recent = output.latest("history")["projects"]
                 child = "from main.core.config import load_recent_projects,load_recent_boards; import json; print(json.dumps([load_recent_projects(),load_recent_boards()]))"
                 restored = subprocess.run([sys.executable, "-B", "-c", child], env=environment(state), capture_output=True, text=True, check=True, timeout=30)
                 check(json.loads(restored.stdout) == [recent, recent_boards], "both histories survive a fresh Python process")

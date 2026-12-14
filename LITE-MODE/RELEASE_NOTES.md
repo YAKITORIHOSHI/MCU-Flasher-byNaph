@@ -36,6 +36,12 @@ uses the same build tools, boards and libraries. To open and use it, see the
   Clean works for MicroPython sketches too, clearing Lite's private copy's
   compiled files and rebuilding its sketch environment.
 - **Monitors.** Separate Build and Serial monitors with Follow, Copy and Clear.
+  Follow, Clear on action and Serial on success sit in one row at the monitor's
+  bottom-left at every window size, wrapping only when the window is narrow; Clear
+  and Copy stay beside the tabs. The serial port list grows when a port appears
+  while it is open, instead of scrolling. A sketch opened in a window that already
+  had one starts with no board and no port, as in the main app; the monitor closes
+  without touching DTR or RTS, so the board keeps running.
   The Serial monitor shows a device's ANSI colors and styles in the theme's tones,
   hides other escape sequences, and clears its view when the device clears the
   screen; Copy never includes the escapes.

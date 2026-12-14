@@ -16,7 +16,7 @@ import tempfile
 import threading
 from types import ModuleType
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -1639,6 +1639,59 @@ class SketchChecks(unittest.TestCase):
         with patch.object(protocol, "PassiveTransport", side_effect=[silent, ready]), \
                 patch.object(protocol.time, "sleep"), redirect_stdout(io.StringIO()):
             self.assertIs(protocol._raw_repl("fixture-port", 30), ready)
+
+    def test_a_stalled_first_transfer_is_written_again_over_a_new_link(self):
+        mpremote = ModuleType("mpremote")
+        transport = ModuleType("mpremote.transport_serial")
+        transport.SerialTransport = object
+        transport.TransportError = type("TransportError", (Exception,), {})
+        sys.modules.pop("src.modules.micropython_serial", None)
+        with patch.dict(sys.modules, {"mpremote": mpremote, "mpremote.transport_serial": transport}):
+            protocol = importlib.import_module("src.modules.micropython_serial")
+        self.addCleanup(sys.modules.pop, "src.modules.micropython_serial", None)
+        with tempfile.TemporaryDirectory() as folder:
+            files = [Path(folder, "main.py"), Path(folder, "tcp_link.py")]
+            files[0].write_bytes(b"import tcp_link\n")
+            files[1].write_bytes(b"x = 1\n" * 400)
+
+            def board():
+                device = Mock(is_pty=False)
+                device.eval.return_value = ("esp32", "Generic ESP32 module with ESP32")
+                device.exec.return_value = b""
+                device.read_until.side_effect = [b">>> ", b"soft reboot\r\n"]
+                device.serial.in_waiting = 0
+                written = {}
+                device.fs_writefile.side_effect = lambda path, data, **_: written.__setitem__(path, data)
+                device.fs_readfile.side_effect = lambda path, **_: written[path]
+                return device
+
+            first, second = board(), board()
+            # The first link takes main.py, then stops granting the raw-paste window for tcp_link.py.
+            accepted = first.fs_writefile.side_effect
+
+            def stall(path, data, **options):
+                if len(first.fs_writefile.call_args_list) == 2:
+                    raise transport.TransportError("COM3 did not accept more of the command in time.")
+                accepted(path, data, **options)
+
+            first.fs_writefile.side_effect = stall
+            with patch.object(protocol, "PassiveTransport", side_effect=[first, second]), \
+                    patch.object(protocol.time, "sleep"), redirect_stdout(io.StringIO()) as notes:
+                protocol.upload("COM3", "esp32", files)
+            self.assertIn("writing tcp_link.py once more", notes.getvalue())
+            first.close.assert_called()
+            # The stalled paste is ended before the link closes; the new link writes the file whole.
+            self.assertIn(call(b"\x04"), first.serial.write.call_args_list)
+            self.assertEqual([c.args[1] for c in second.fs_writefile.call_args_list], [files[1].read_bytes()])
+            self.assertIn("Uploaded tcp_link.py", notes.getvalue())
+            # A second stall is reported, not retried again.
+            first, second = board(), board()
+            first.fs_writefile.side_effect = second.fs_writefile.side_effect = \
+                transport.TransportError("COM3 did not accept more of the command in time.")
+            with patch.object(protocol, "PassiveTransport", side_effect=[first, second]), \
+                    patch.object(protocol.time, "sleep"), redirect_stdout(io.StringIO()), \
+                    self.assertRaises(transport.TransportError):
+                protocol.upload("COM3", "esp32", files)
 
     def test_usb_interrupts_until_boot_py_and_main_py_have_both_stopped(self):
         mpremote = ModuleType("mpremote")
