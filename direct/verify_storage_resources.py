@@ -84,9 +84,11 @@ class StorageChecks(unittest.TestCase):
 
     def test_slowest_relevant_store_limits_high_end_cpu_not_unknown_or_ssd(self):
         with patch.object(storage, "storage_worker_limit", return_value=None):
-            self.assertEqual(build_resources._resource_safe_worker_count("MAX", 32, 32, 16), 16)
-            self.assertEqual(build_resources._resource_safe_worker_count("MAX", 8, 8, 4), 2)
-            self.assertEqual(build_resources._resource_safe_worker_count("MAX", 12, 8, 6), 4)
+            # Unknown or SSD storage: all logical CPUs but two, capped at 0.7 GB of free RAM per compiler.
+            self.assertEqual(build_resources._resource_safe_worker_count("MAX", 32, 32, 16), 30)
+            self.assertEqual(build_resources._resource_safe_worker_count("MAX", 8, 8, 4), 6)
+            self.assertEqual(build_resources._resource_safe_worker_count("MAX", 12, 8, 6), 10)
+            self.assertEqual(build_resources._resource_safe_worker_count("MAX", 12, 3, 6), 3)
         for limit in (1, 2):
             with patch.object(storage, "storage_worker_limit", return_value=limit) as query:
                 self.assertEqual(build_resources._resource_safe_worker_count("MAX", 32, 32, 16,

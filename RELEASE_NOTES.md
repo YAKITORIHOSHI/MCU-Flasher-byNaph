@@ -53,7 +53,8 @@ them, see the [README](README.md).
   port 5000, shows what it sends, and Send writes commands to it. A Wi-Fi port
   has no baud rate, so only the Logs list shows there. A mark beside **Serial
   port** shows the selected port: a Wi-Fi mark for an address, a dot for a USB
-  port; green when connected, yellow while connecting, red when unreachable.
+  port; green when connected, yellow while connecting or while a Wi-Fi board is
+  up but its sketch serves no port 5000, red when unreachable.
   Hovering it shows the state on a card in the theme. Boards MCU Flasher already
   knows, and the selected one, are also asked at their own addresses on every
   pass, so a board that comes up later is found within seconds, even on networks
@@ -74,7 +75,9 @@ them, see the [README](README.md).
   The monitors' options (**Clear Build Console on Action**, **Serial on
   Success** and the others) sit in one row at each monitor's bottom-left at
   every window size, full screen included, and wrap only when the window is
-  narrow, centred in their strip on small screens. The connection state is the
+  narrow, centred in their strip on small screens; on a pane too short for every
+  row (200% scaling on a 720p screen) the first row stays and the rest scroll,
+  so the code editor keeps its lines. The connection state is the
   mark beside **Serial port**, not a label in the monitor. MCU Flasher's own log
   lines carry an SVG icon and no emoji; what the board prints keeps every
   character it sent. A status button at the Build Console's bottom-right says

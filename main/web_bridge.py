@@ -4119,6 +4119,10 @@ class MCUWebBackendAPI:
         wifi = self.current_port if is_network_port(self.current_port) else ""
         link = failure = None
         if wifi:
+            if _expected_generation is None:
+                # A fresh start (choosing the port, Connect, the restart after a Wi-Fi upload) says again why
+                # the board shows nothing; its retries keep saying each new reason once.
+                self._last_serial_connection_key = None
             self.emit("serial:status", {
                 "generation": generation, "connected": False, "port": wifi, "baud": self.current_baud,
                 "state": "connecting" if _expected_generation is None else "reconnecting",
@@ -4145,13 +4149,20 @@ class MCUWebBackendAPI:
             if not self.current_port or (self.is_busy and self.active_operation != "compile"
                                          and not operation_handoff):
                 retire_connection(link)
-                self.emit("serial:status", {
+                status = {
                     "generation": generation,
                     "connected": False,
-                    "state": "disconnected",
+                    "state": "reconnecting" if wifi else "disconnected",
                     "port": self.current_port or "",
                     "baud": self.current_baud,
-                })
+                }
+                if isinstance(failure, ConnectionRefusedError):
+                    status["online"] = True
+                self.emit("serial:status", status)
+                if wifi:
+                    # An operation began while this link was connecting: try again after it, as the retries
+                    # do. Reported disconnected, the retries ended here and the monitor never came back.
+                    self._schedule_serial_recovery(generation, wifi, failure)
                 return
 
             # A baud change is intentionally asynchronous so typing in the UI
@@ -4215,13 +4226,18 @@ class MCUWebBackendAPI:
                 # No reader was started for this connection yet.
                 failed, self._serial_conn = self._serial_conn, None
                 retire_connection(failed)
-                self.emit("serial:status", {
+                status = {
                     "generation": generation,
                     "connected": False,
                     "state": "reconnecting" if wifi else "disconnected",  # Wi-Fi retries while selected.
                     "port": port,
                     "baud": baud,
-                })
+                }
+                if wifi and isinstance(e, ConnectionRefusedError):
+                    # The board answered, so it is up: its sketch serves no monitor on that port (Upload uses
+                    # another), which "Reconnecting" misread as a board that had not come back.
+                    status["online"] = True
+                self.emit("serial:status", status)
                 if wifi:  # Its recovery reports the reason once, not at every attempt.
                     self._schedule_serial_recovery(generation, port, e)
                     return
@@ -4517,15 +4533,22 @@ class MCUWebBackendAPI:
                 self._offer_serial_access(port)
             return
         if wifi:
-            target, needs = ((f"{port}:8266", " The sketch needs WebREPL: webrepl.start(password=...) once it is on Wi-Fi.")
-                             if self.is_micropython else
-                             (f"{port}:{COMMAND_PORT}",
-                              f" The sketch needs a command server on that port, such as WiFiServer server({COMMAND_PORT})."))
-            note = (f"--- {target}: {getattr(error, 'strerror', None) or error}. Retrying every "
-                    f"{delay:g} s while this port is selected."
-                    + (needs if isinstance(error, ConnectionRefusedError) else "") + " ---")
+            if isinstance(error, ConnectionRefusedError):
+                # It answered, so the board is up and a Wi-Fi upload still reaches it: only the monitor is missing.
+                needs = ("WebREPL does not answer on port 8266. The sketch needs webrepl.start(password=...) once it is "
+                         "on Wi-Fi" if self.is_micropython else
+                         f"its sketch serves no Serial Monitor on port {COMMAND_PORT} (Wi-Fi uploads use another port). "
+                         f"The sketch needs a command server there, such as WiFiServer server({COMMAND_PORT})")
+                note = (f"--- {port} is online, but {needs}; its USB port shows its output meanwhile. "
+                        f"Checking again every {delay:g} s. ---")
+            elif error is not None:  # None: it only waits for an operation, which is no failure.
+                note = (f"--- {port}:{8266 if self.is_micropython else COMMAND_PORT}: "
+                        f"{getattr(error, 'strerror', None) or error}. Retrying every {delay:g} s while this port "
+                        "is selected. ---")
+            else:
+                note = None
             # Each new reason once, not at every attempt; a connection in between shows it again.
-            if (port, note) != getattr(self, "_last_serial_connection_key", None):
+            if note and (port, note) != getattr(self, "_last_serial_connection_key", None):
                 self._last_serial_connection_key = (port, note)
                 self.emit("serial:log", {"text": note, "tag": "warning", "newline": True,
                                          "generation": generation, "stream": False})

@@ -722,6 +722,9 @@ class MonitorChecks(Fixture):
     def states(self):
         return [payload.get("state") for name, payload in self.events if name == "serial:status"]
 
+    def online(self):
+        return [bool(payload.get("online")) for name, payload in self.events if name == "serial:status"]
+
     def test_board_lines_replies_and_commands_share_the_monitor(self):
         board = self.board()
         self.api._start_serial_monitor()
@@ -753,11 +756,17 @@ class MonitorChecks(Fixture):
         self.use_port(port)
         self.api._start_serial_monitor()
         self.assertEqual(self.states(), ["connecting", "reconnecting"], "Still trying, not given up")
+        # The owner's sketch had ArduinoOTA but no port 5000: Upload reached it at once while the monitor read
+        # "Reconnecting" forever. A refusal means the board is up, so its status and note say so.
+        self.assertEqual(self.online(), [False, True])
         [note] = self.notes("warning")
-        self.assertTrue(note.startswith(f"--- 127.0.0.1:{port}: ") and "refused" in note.lower(), note)
+        self.assertTrue(note.startswith(f"--- 127.0.0.1 is online, but its sketch serves no Serial Monitor on port {port} "),
+                        note)
         self.assertIn(f"WiFiServer server({port})", note)
         self.assertTrue(wait_for(lambda: self.states().count("reconnecting") >= 4))
         self.assertEqual(len(self.notes("warning")), 1, "Reported once, not at every attempt")
+        self.api._start_serial_monitor()  # Choosing the port again, Connect, or the restart after a Wi-Fi upload.
+        self.assertEqual(self.notes("warning"), [note, note], "A fresh start says why the board shows nothing again")
         self.api.is_busy, self.api.active_operation = True, "clean"
         time.sleep(0.35)  # Retries that come due during another operation wait for it.
         self.api.is_busy, self.api.active_operation = False, None
@@ -765,6 +774,35 @@ class MonitorChecks(Fixture):
         self.addCleanup(board.stop)
         self.assertTrue(wait_for(lambda: board.sessions and self.states()[-1] == "connected"), self.states()[-6:])
         self.assertEqual(self.notes("info"), [f"--- Serial Monitor connected to 127.0.0.1:{port} over Wi-Fi ---"])
+        self.assertFalse(self.online()[-1])
+
+    def test_a_link_still_connecting_when_an_operation_starts_is_retried_after_it(self):
+        # That attempt reported "disconnected" and ended the retries: the board never came back in
+        # Serial Monitor until another upload restarted it (and this suite failed now and then).
+        from main.core import monitor_connection
+        board = self.board()
+        entered, release = threading.Event(), threading.Event()
+
+        class SlowLink(monitor_connection.WifiMonitorLink):
+            def __init__(self, *args, **kwargs):
+                entered.set()
+                release.wait(5)
+                super().__init__(*args, **kwargs)
+
+        with patch("main.core.monitor_connection.WifiMonitorLink", SlowLink):
+            starter = threading.Thread(target=self.api._start_serial_monitor)
+            starter.start()
+            self.assertTrue(entered.wait(2))
+            self.api.is_busy, self.api.active_operation = True, "clean"
+            release.set()
+            starter.join(5)
+            self.assertEqual(self.states(), ["connecting", "reconnecting"], "Still trying, not given up")
+            time.sleep(0.35)
+            self.assertNotIn("connected", self.states(), "Its retries wait for the operation")
+            self.api.is_busy, self.api.active_operation = False, None
+            self.assertTrue(wait_for(lambda: self.states()[-1] == "connected"), self.states()[-4:])
+        self.assertEqual(self.notes("warning"), [], "Waiting for an operation is no failure to report")
+        self.assertTrue(wait_for(lambda: len(board.sessions) == 2), "The link opened during the operation was let go")
 
     def test_a_board_that_hangs_up_is_reported_and_reconnected(self):
         board = self.board()

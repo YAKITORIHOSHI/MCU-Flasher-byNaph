@@ -1,37 +1,52 @@
 """Option checkboxes of the Build Console and Serial Monitor, kept at the panel's bottom-left."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 
-class MonitorOptionsFooter(QWidget):
+class MonitorOptionsFooter(QScrollArea):
     """A row under a monitor's output that starts at the left edge at every window size.
 
     Full labels are used while they fit on one row, shorter labels next, and on a very
     narrow pane the checkboxes wrap onto a second row. They are never squeezed into
-    the header or hidden in a menu.
+    the header or hidden in a menu. A pane too short for every row (200% scaling on a
+    720p screen) keeps the first row in view and scrolls to the others.
     """
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setObjectName("monitor-options-footer")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self._rows = QVBoxLayout(self)
-        # Even margins, and the rows centred between them (see _fit), so the row sits
-        # in the middle of its strip at every interface size and on small screens. The
-        # strip stays at 6 px of margin: more cut it off on 800x600 and 200% scaled screens.
-        self._rows.setContentsMargins(10, 3, 10, 3)
-        self._rows.setSpacing(0)
+        # Set first: the style sheet below already sends a style change to refit().
         self._row_gap = 2
         self._gap = 14
         self._options: list[tuple[QCheckBox, str, str]] = []
         self._trailing: QWidget | None = None
         self._arrangement: tuple = ()
+        self._full_height = 0
+        self.setObjectName("monitor-options-footer")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWidgetResizable(True)
+        # Every row while the panel has room (the outputs' Ignored height gives way first), else down
+        # to one row: only that row counts toward the panel's minimum, so the editor keeps its lines.
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Maximum)
+        self._body = QWidget(self)
+        self._body.setObjectName("monitor-options-rows")
+        # Ignored width: the rows always get the viewport's width, so they wrap instead of scrolling sideways.
+        self._body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._body.installEventFilter(self)
+        self.setWidget(self._body)
+        self.setStyleSheet("QScrollArea#monitor-options-footer, QWidget#monitor-options-rows { background: transparent; }")
+        self.viewport().setAutoFillBackground(False)
+        self._rows = QVBoxLayout(self._body)
+        # Even margins, and the rows centred between them (see _fit), so the row sits
+        # in the middle of its strip at every interface size and on small screens. The
+        # strip stays at 6 px of margin: more cut it off on 800x600 and 200% scaled screens.
+        self._rows.setContentsMargins(10, 3, 10, 3)
+        self._rows.setSpacing(0)
 
     def add_option(self, checkbox: QCheckBox, full: str, short: str) -> QCheckBox:
-        checkbox.setParent(self)
+        checkbox.setParent(self._body)
         checkbox.setText(full)
         checkbox.setAccessibleName(full)
         checkbox.installEventFilter(self)
@@ -42,7 +57,7 @@ class MonitorOptionsFooter(QWidget):
 
     def set_trailing(self, widget: QWidget) -> None:
         """A widget at the bottom-right, at the end of the last row of options."""
-        widget.setParent(self)
+        widget.setParent(self._body)
         widget.installEventFilter(self)
         self._trailing = widget
         self.refit()
@@ -55,20 +70,24 @@ class MonitorOptionsFooter(QWidget):
             self.refit()
 
     def eventFilter(self, watched, event) -> bool:
-        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+        kind = event.type()
+        if watched is self._body:
+            if kind == QEvent.Type.Resize:
+                self._fit(event.size().width())
+        elif kind in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
             self.refit()
         return super().eventFilter(watched, event)
 
     def refit(self) -> None:
         self._arrangement = ()
-        self._fit(self.width() or 10_000)
+        self._fit(self._body.width() if self.isVisible() else (self.width() or 10_000))
+
+    def fit_width(self, width: int) -> None:
+        """Wrap the rows for this width now: Qt resizes a hidden page's children only once it shows."""
+        self._fit(width)
 
     def checkboxes(self) -> list[QCheckBox]:
         return [checkbox for checkbox, _full, _short in self._options]
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._fit(event.size().width())
 
     def _fit(self, width: int) -> None:
         if not self._options:
@@ -130,5 +149,10 @@ class MonitorOptionsFooter(QWidget):
         if self._trailing is not None and self._trailing.height() != lines[-1]:
             # No taller than its row of options: on a short pane every pixel is the output's.
             self._trailing.setFixedHeight(lines[-1])
-        height = margins.top() + margins.bottom() + sum(lines)
-        self.setFixedHeight(height + self._row_gap * (len(rows) - 1))
+        self._full_height = margins.top() + margins.bottom() + sum(lines) + self._row_gap * (len(rows) - 1)
+        self.setMinimumHeight(margins.top() + margins.bottom() + lines[0])
+        self.setMaximumHeight(self._full_height)
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:
+        return QSize(super().sizeHint().width(), self._full_height)

@@ -95,9 +95,15 @@ bar's sheet (`glass.bar_pane`) is inset from the bar, so one pixel below the fie
 (`verify_monitor_matrix.py`: "leaves its sheet"). That pixel came from `_PortStatus`, 13 px tall to match the
 10 px caption's 13 px line (14 px set the caption line). `MonitorOptionsFooter` fixes its trailing widget at
 its row's height, and the status button's padding rule lists `:enabled`/`:disabled` (the shared `:enabled`
-rule outranks a plain `#id` rule). Compare the matrix with a clean HEAD export (`git archive` into
-temp/audit/baseline-head, `.venv-linux/` of links, `VERIFY_ROOT`): its footer cut-offs at 200% on
-1280x720/1366x768 (smallest, half-ai) are baseline.
+rule outranks a plain `#id` rule).
+
+**Monitor options on short panes.** `MonitorOptionsFooter` is a frameless QScrollArea: its minimum is one
+row, its size hint every row (policy Maximum), and the outputs' Ignored height gives way first, so it shows
+every row whenever the panel has room and scrolls the rest only on a pane too short for them (200% on
+720p/768p). `MCUMainWindow._fit_panes_for_height` adds the extra rows to the tool pane's minimum while the
+editor keeps its 150 px; `_size_hidden_tool_pages` calls `fit_width` on hidden pages' footers, as Qt
+resizes a hidden page's children only once it shows. A fixed full-height footer once raised the pane's
+minimum until the editor got 0 px at 1280x720@200. Verify `verify_monitor_matrix.py` (all 16 monitors).
 
 **Installed: hash ID and External.** `arduino_lib_req._compute_installed_items` gives every item a `source`
 (the index release URL, a hand-added library's `library.properties` `url=` or its folder, the core of a
@@ -1172,6 +1178,13 @@ close a link still connecting, so OTA and MicroPython Wi-Fi uploads call
 `_settle_wifi_monitor()` after `_stop_serial_monitor()`: it waits until every such
 open has been adopted or retired, otherwise the late link held the board's one
 WebREPL session or command port and the first upload failed.
+A refused connect means the board is up (Upload reaches it) but its sketch serves
+no port 5000: the status keeps `reconnecting` and adds `online: true`, which the
+main window shows as "No monitor server" (owner, December 16: "Reconnecting"
+after an OTA upload read as a board the app could not reach). A fresh start
+(selection, Connect, the restart after an OTA upload) says the reason again. A
+link that finishes connecting while another action runs retries after it; it
+used to report `disconnected` and end the retries.
 
 Every native combo popup gets `main/qt/combo_popup.py` after style polish. Paint
 one cached frosted scene in its own clipped popup, with transparent view/viewport,
@@ -2864,7 +2877,8 @@ MCU Flasher by Naph/
 - Monitor options: `main/qt/monitor_options.py` `MonitorOptionsFooter` lays each row out
   as its own QHBoxLayout (never a shared grid, which squeezed "Serial on Success") and
   picks full labels, short labels, then wrapped rows. Build Console and Serial Monitor
-  put it at their bottom-left. Verify `verify_responsive.py --only monitor_options`.
+  put it at their bottom-left; rows that do not fit a very short pane scroll, never hidden
+  in a menu. Verify `verify_responsive.py --only monitor_options` and `verify_monitor_matrix.py`.
 - Log icons: `main/qt/log_buffer.app_text` strips only leading pictographs from the
   app's own lines (U+2139 and the emoji ranges); board stream text and user literals
   mid-line stay. Production strings carry no "ℹ". Verify `verify_build_console.py`

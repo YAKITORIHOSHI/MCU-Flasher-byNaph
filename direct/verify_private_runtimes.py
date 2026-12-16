@@ -62,7 +62,7 @@ class PrivateRuntimeChecks(unittest.TestCase):
         self.write(self.env / "bin/python")
         self.write(self.windows / "python.exe")
         with patch.object(guard.sys, "platform", "linux"), patch.object(guard.subprocess, "run") as run:
-            with self.assertRaisesRegex(RuntimeError, "bash direct/ubuntu/run.sh"):
+            with self.assertRaisesRegex(RuntimeError, "runtime is missing or damaged.*setup repairs it"):
                 guard.get_private_python_exe(allow_repair=True)
             run.assert_not_called()
 

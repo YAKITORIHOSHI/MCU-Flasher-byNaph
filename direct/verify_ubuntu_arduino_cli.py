@@ -293,7 +293,7 @@ class ArduinoCliChecks(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "amd64"):
                 arduino_cli.ensure_arduino_cli()
         with patch.dict(os.environ, {"MCU_FLASHER_WORKSPACE_RUNTIME": "1"}):
-            with self.assertRaisesRegex(RuntimeError, "Bootstrap"):
+            with self.assertRaisesRegex(RuntimeError, "belong to setup"):
                 arduino_cli.ensure_arduino_cli()
         self.network.assert_not_called()
 

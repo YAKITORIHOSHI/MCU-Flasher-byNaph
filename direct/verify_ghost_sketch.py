@@ -185,7 +185,9 @@ class GhostSketchChecks(unittest.TestCase):
         self.assertTrue(result["success"], result)
         self.assertTrue(api.is_ghost_sketch)
         self.assertEqual(self.recents, [])
-        self.assertEqual(self.settings, [])
+        # A new sketch starts with no board (RELEASE_NOTES): only that is saved, never the temporary folder.
+        self.assertEqual(self.settings, [{"selected_board": ""}])
+        self.assertEqual(api.current_board, "")
         path = api.active_file_path
         api.mark_modified(path)
         self.assertTrue(api.save_file(path, "void setup() {}\nvoid loop() {}\n")["success"])
@@ -196,6 +198,8 @@ class GhostSketchChecks(unittest.TestCase):
     def test_backend_promotion_maps_active_files_and_preserves_hardware(self):
         api = self.backend()
         self.assertTrue(api.create_ghost_project()["success"])
+        # The hardware chosen while the Ghost Sketch was open stays through its promotion.
+        api.current_board, api.current_port, api.current_baud = "User target", "User port", 57600
         old_path = api.active_file_path
         api.modified_files[old_path] = False
         self.events.clear()

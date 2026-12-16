@@ -27,6 +27,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.modules import bootstrap_pip_monitor as monitor
+from src.modules import mbed_compat as compat
 
 
 def definitions(names, folder):
@@ -40,7 +41,9 @@ def definitions(names, folder):
                  _is_network_reachable=Mock(return_value=True),
                  _sync_private_python_site_packages=Mock(),
                  _record_bootstrap_log=Mock(), status=Mock(), ok=Mock(),
-                 warn=Mock(), fail=Mock(), _LAST_PIP_ERROR="")
+                 warn=Mock(), fail=Mock(), _LAST_PIP_ERROR="",
+                 # A prepared env already has setuptools, so the source-build pre-step installs nothing.
+                 _check_spec=lambda name: True, _MBED_PYTHON_REQUIREMENTS=compat.REQUIREMENTS)
     names = set(names)
     if "ensure_pip_packages_parallel" in names:
         names.add("_merge_bootstrap_wheels")

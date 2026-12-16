@@ -280,8 +280,8 @@ class OfflineChecks(unittest.TestCase):
         from src.modules import private_python_guard as guard
         with patch.object(guard, "PRIVATE_PYTHON_DIR", self.root / "missing-python"), \
                 patch.object(guard, "sys", SimpleNamespace(platform="win32")), \
-                patch.object(guard, "_heal_private_runtime_if_needed", side_effect=AssertionError("Workspace installed runtime")):
-            with self.assertRaisesRegex(RuntimeError, "bootstrap|run.vbs"):
+                patch.object(guard, "restore_private_runtime", side_effect=AssertionError("Workspace installed runtime")):
+            with self.assertRaisesRegex(RuntimeError, "launcher"):
                 guard.get_private_python_exe()
 
     def test_preparation_refuses_workspace_role(self):

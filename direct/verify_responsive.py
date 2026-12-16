@@ -571,6 +571,13 @@ class QtResponsiveChecks(ControlChecks):
             self.assertFalse(mark._blink.isActive())
             self.assertEqual(mark.ink().name(), QColor(inks["success"]).darker(_PortStatus._DARKER).name())
         self.assertGreater(QColor(inks["header"]).darker(_PortStatus._BUSY_DARKER).lightness(), 0)
+        # A Wi-Fi board that refuses the monitor's port is up (Upload reaches it): it never reads "Reconnecting".
+        controls.on_serial_status({"generation": 99, "connected": False, "state": "reconnecting", "online": True,
+                                   "port": "192.168.1.50"})
+        self.assertEqual(controls._serial_state[1], "no_server")
+        mark.set_status("192.168.1.50", "no_server")
+        self.assertEqual(mark.toolTip(), "192.168.1.50: Online over Wi-Fi; its sketch serves no Serial Monitor")
+        self.assertEqual(mark.ink().name(), QColor(inks["warning"]).darker(_PortStatus._DARKER).name())
 
     def test_a_fractional_scale_window_repaints_whole_on_linux(self):
         # Mint at Interface size 87.5% with the editor's web view: only part of a changed tab
