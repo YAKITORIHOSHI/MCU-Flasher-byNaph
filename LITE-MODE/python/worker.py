@@ -212,8 +212,27 @@ def _layout_folders(language):
     code = (() if language == "micropython" else
             tuple((folder, set(file_utils.C_SOURCE_EXTENSIONS)) for folder in folders) if folders else
             tuple((folder, {extension}) for extension, folder in ORGANIZED_FOLDERS.items()))
-    # shortcut: data/'s top level only, like the editor and the MicroPython upload; recurse if sketches nest web files.
+    # data/ with its subfolders: the LittleFS image holds the whole folder, as in the main app.
     return (*code, (WEB_FOLDER, None))
+
+
+def _folder_entries(path, wanted):
+    """(entry, name under path) of a folder's files; a folder of any files (wanted None) includes its
+    subfolders, without hidden names or links."""
+    with os.scandir(path) as scan:
+        entries = list(scan)
+    found = []
+    for entry in entries:
+        if wanted is not None:
+            if Path(entry.name).suffix.lower() in wanted:
+                found.append((entry, entry.name))
+        elif not entry.name.startswith("."):
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_reparse_tag", 0):
+                found.extend((inner, f"{entry.name}/{name}") for inner, name in _folder_entries(entry.path, None))
+            else:
+                found.append((entry, entry.name))
+    return found
 
 
 def project_source_inventory(source, *, language="arduino"):
@@ -227,15 +246,13 @@ def project_source_inventory(source, *, language="arduino"):
     extensions = PYTHON_SOURCE_EXTENSIONS if language == "micropython" else SOURCE_EXTENSIONS
     for folder, wanted in (("", extensions), *_layout_folders(language)):
         try:
-            with os.scandir(source / folder) as scan:
-                entries = [entry for entry in scan if (Path(entry.name).suffix.lower() in wanted if wanted is not None
-                                                       else not entry.name.startswith("."))]
+            entries = _folder_entries(source / folder, wanted)
         except (FileNotFoundError, NotADirectoryError):
             if not folder:
                 raise
             continue  # This sketch does not use that folder.
-        for entry in entries:
-            name = f"{folder}/{entry.name}" if folder else entry.name
+        for entry, relative in entries:
+            name = f"{folder}/{relative}" if folder else relative
             info = os.stat(entry.path, follow_symlinks=False)
             if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == junction:
                 raise ValueError(f"Linked sources are not supported: {name}")
@@ -337,10 +354,13 @@ def stage_project_sources(source, state, contents):
             changed = True
     # Only Lite writes the copy's layout folders, so whatever the sketch no longer has goes.
     for folder, _ in _layout_folders("arduino"):
-        for entry in (destination / folder).glob("*"):
-            if entry.is_file() and f"{folder}/{entry.name}" not in contents:
+        for entry in sorted((destination / folder).rglob("*"), reverse=True):  # Files before their folders.
+            name = f"{folder}/{entry.relative_to(destination / folder).as_posix()}"
+            if entry.is_file() and name not in contents:
                 entry.unlink()
                 changed = True
+            elif entry.is_dir() and not any(key.startswith(name + "/") for key in contents):
+                shutil.rmtree(entry, ignore_errors=True)
     for name, data in contents.items():
         target = destination / name
         if not target.is_file() or target.read_bytes() != data:

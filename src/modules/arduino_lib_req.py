@@ -876,8 +876,9 @@ def _safe_archive_target(extract_dir: str, member_name: str) -> str:
     return target
 
 
-def _extract_archive(filepath: str, extract_dir: str, cancel=None):
-    """Extract zip/tar package archives safely, including modern tar.zst names."""
+def _extract_archive(filepath: str, extract_dir: str, cancel=None, progress=None):
+    """Extract zip/tar package archives safely, including modern tar.zst names.
+    progress(percent) follows the bytes extracted (zip) or the archive read so far (tar), when known."""
     import zipfile
     import tarfile
     import shutil
@@ -887,6 +888,14 @@ def _extract_archive(filepath: str, extract_dir: str, cancel=None):
     def check_cancelled():
         if cancel is not None and cancel.is_set():
             raise InterruptedError("Package extraction cancelled")
+
+    shown = [-1, 0.0]
+
+    def report(done, total):
+        percent = min(99, int(done * 100 / total)) if progress and total > 0 else -1
+        if percent > shown[0] and time.monotonic() - shown[1] >= .25:
+            shown[:] = [percent, time.monotonic()]
+            progress(percent)
 
     def copy(source, dest):
         while True:
@@ -901,8 +910,12 @@ def _extract_archive(filepath: str, extract_dir: str, cancel=None):
     lower_path = filepath.lower()
     if lower_path.endswith('.zip') or zipfile.is_zipfile(filepath):
         with zipfile.ZipFile(filepath, 'r') as zip_ref:
-            for member in zip_ref.infolist():
+            members = zip_ref.infolist()
+            total, done = sum(member.file_size for member in members), 0
+            for member in members:
                 check_cancelled()
+                report(done, total)
+                done += member.file_size
                 target = _safe_archive_target(extract_dir, member.filename)
                 mode = (member.external_attr >> 16) & 0o170000
                 if mode == stat.S_IFLNK:
@@ -914,9 +927,13 @@ def _extract_archive(filepath: str, extract_dir: str, cancel=None):
                 with zip_ref.open(member, "r") as source, open(target, "wb") as dest:
                     copy(source, dest)
     else:
+        # The archive's own file handle: tar reads it in order, so its position is the progress.
+        raw = open(filepath, "rb")
+        total = os.fstat(raw.fileno()).st_size
         try:
-            tar_ref = tarfile.open(filepath, 'r:*')
+            tar_ref = tarfile.open(fileobj=raw, mode='r:*')
         except (OSError, tarfile.TarError) as exc:
+            raw.close()
             tar_ref = None
             if not lower_path.endswith(('.tar.zst', '.tzst')) and not _is_zstd_archive(filepath):
                 raise RuntimeError(f"Cannot extract tar archive: {exc}") from exc
@@ -965,6 +982,7 @@ def _extract_archive(filepath: str, extract_dir: str, cancel=None):
             try:
                 for member in tar_ref:
                     check_cancelled()
+                    report(raw.tell(), total)
                     target = _safe_archive_target(extract_dir, member.name)
                     # Symlinks and hardlinks can escape the destination on Windows;
                     # package contents remain usable without them.
@@ -983,6 +1001,7 @@ def _extract_archive(filepath: str, extract_dir: str, cancel=None):
                         copy(source, dest)
             finally:
                 tar_ref.close()
+                raw.close()
     check_cancelled()
     # Self-heal / flatten double nesting if present
     try:
@@ -1066,6 +1085,9 @@ def _group_libraries(raw_list: list[dict]) -> dict[str, dict]:
             "category": latest.get("category", ""),
             "architectures": latest.get("architectures", []),
             "types": latest.get("types", []),
+            # The headers any release provides, so a search for Name.h finds the library.
+            "includes": sorted({header for e in entries for header in (e.get("providesIncludes") or [])
+                                if isinstance(header, str) and header.strip()}),
             "versions": versions,
         }
     return result
@@ -1868,7 +1890,8 @@ class BrowserEngine:
                 _verify_download(archive_path, metadata.get("size", 0), metadata.get("checksum", ""))
                 _validate_archive_file(archive_path)
                 self._publish_job("extracting", job_id=job_id, message="Extracting saved board archive")
-                _extract_archive(archive_path, staging, self._cancel_event)
+                _extract_archive(archive_path, staging, self._cancel_event, progress=lambda percent: self._publish_job(
+                    "extracting", job_id=job_id, message="Extracting saved board archive", progress=percent))
                 if self._cancel_event.is_set():
                     raise InterruptedError("Preparation cancelled")
                 _promote_directory(staging, folder)
@@ -1941,7 +1964,8 @@ class BrowserEngine:
                 self._post_ui(self._set_status, "Extracting files…")
                 if os.path.isdir(extraction_path):
                     shutil.rmtree(extraction_path, ignore_errors=True)
-                _extract_archive(partial_path, extraction_path, self._cancel_event)
+                _extract_archive(partial_path, extraction_path, self._cancel_event, progress=lambda percent: self._publish_job(
+                    "extracting", job_id=job_id, message="Extracting verified package", progress=percent))
                 # Replace an older folder only after the new archive has been
                 # downloaded, verified and fully extracted.
                 if self._cancel_event.is_set():

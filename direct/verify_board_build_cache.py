@@ -597,7 +597,7 @@ class BoardBuildCacheChecks(unittest.TestCase):
         self.api._soft_reset_esptool_write.assert_called_once()
         self.assertEqual(self.api._soft_reset_esptool_write.call_args.args[0]["web_bundle"], image, self.logs())
         self.assertEqual(len(self.calls), launched, "PlatformIO ran besides the one esptool write")
-        self.assertIn("Web files written to LittleFS at 0x290000.", self.logs())
+        self.assertIn("data/ (1 file) written to LittleFS at 0x290000.", self.logs())
 
     def test_esp8266_web_bundle_follows_a_platformio_upload(self):
         self.add_web_bundle()

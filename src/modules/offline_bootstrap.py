@@ -853,9 +853,10 @@ def _prepare(core, plan, log, jobs=None, event=None, requested_targets=None, boa
         files.add(str((Path(package.path) / "platform.json").relative_to(core)))
         with timed_stage(log, f"concurrent package downloads: {platform.name}"):
             prefetch_package_archives(core, specs, log=log)
-        for spec in specs:
+        for index, spec in enumerate(specs):
             log(f"Preparing {spec.humanize()}")
-            report("preparing", message=f"Preparing {spec.humanize()}", platform=name, progress=None)
+            report("preparing", message=f"Preparing {spec.humanize()} ({index + 1} of {len(specs)} packages)",
+                   platform=name, progress=index * 100 // len(specs))
             with timed_stage(log, f"package download/extraction/verification: {spec.humanize()}"):
                 installed = tools.install(spec)
                 verify_package_dependencies(tools, installed)
@@ -892,8 +893,10 @@ def _prepare(core, plan, log, jobs=None, event=None, requested_targets=None, boa
                 (project / "platformio.ini").write_text(f"[env:offline]\nplatform = {probe_platform}\nboard = {board}\nframework = {framework}\n")
                 label = f"{probe_platform}:{board} ({framework})"
                 log(f"Preparing builder {label} [{local_number}/{probe_count}]")
-                report("preparing", message=f"Preparing builder {label}", platform=probe_platform,
-                       board=board, framework=framework, progress=None)
+                # Builders started so far: isolated ones run a few at a time, so the share runs slightly ahead.
+                report("preparing", message=f"Preparing builder {label} ({local_number} of {probe_count})",
+                       platform=probe_platform, board=board, framework=framework,
+                       progress=(local_number - 1) * 100 // max(1, probe_count))
                 output_path = builder_output_dir / f"builder-{probe_num:04d}.log"
                 probe_env = dict(env)
                 worker_cache = project / ".pio-cache"

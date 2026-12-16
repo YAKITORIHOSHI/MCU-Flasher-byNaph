@@ -33,6 +33,62 @@ def _find_python_executable() -> Path:
     return get_private_python_exe(prefer_pythonw=True)
 
 
+def raise_x11_window(window_id: int) -> bool:
+    """Ask the X11 window manager to bring a window to the front, as a taskbar does (source 2). The
+    window's own request from another process is refused as focus stealing; this one is not."""
+    import ctypes
+    import ctypes.util
+
+    class _ClientMessage(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+                    ("display", ctypes.c_void_p), ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong),
+                    ("format", ctypes.c_int), ("data", ctypes.c_long * 5)]
+
+    class _Event(ctypes.Union):
+        _fields_ = [("message", _ClientMessage), ("pad", ctypes.c_long * 24)]
+
+    try:
+        x11 = ctypes.cdll.LoadLibrary(ctypes.util.find_library("X11") or "libX11.so.6")
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XInternAtom.restype = ctypes.c_ulong
+        x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+        x11.XFlush.argtypes = x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        display = x11.XOpenDisplay(None)
+        if not display:
+            return False
+        try:
+            event = _Event()
+            event.message.type, event.message.send_event, event.message.format = 33, 1, 32  # ClientMessage
+            event.message.window = int(window_id)
+            event.message.message_type = x11.XInternAtom(display, b"_NET_ACTIVE_WINDOW", 0)
+            event.message.data[0] = 2  # Source indication: a pager or taskbar, which the user drives.
+            root = x11.XDefaultRootWindow(display)
+            # SubstructureRedirectMask | SubstructureNotifyMask: the window manager receives it.
+            sent = x11.XSendEvent(display, root, 0, (1 << 20) | (1 << 19), ctypes.byref(event))
+            x11.XFlush(display)
+            return bool(sent)
+        finally:
+            x11.XCloseDisplay(display)
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
+def _raise_resources_window() -> None:
+    """The main window has the click, so it may bring Resources to the front on X11 (Wayland: Resources
+    maps its window again itself; Windows: the HWND path in launch_download_manager)."""
+    from PySide6.QtGui import QGuiApplication
+    if QGuiApplication.platformName() != "xcb":
+        return
+    try:
+        raise_x11_window(int((ROOT / "index_json/.dm_hwnd").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+
+
 def resources_window_open() -> bool:
     """This checkout's Resources window is on screen; it hides instead of closing."""
     try:
@@ -128,6 +184,7 @@ def launch_download_manager(parent: Optional[QWidget] = None) -> bool:
     if sys.platform != "win32":
         from src.modules.ubuntu_download_manager import request
         if request(ROOT, "wake"):
+            _raise_resources_window()
             sig_bus.notification.emit({
                 "message": "Restored Download Manager instantly from memory.",
                 "type": "info",
@@ -159,8 +216,14 @@ def launch_download_manager(parent: Optional[QWidget] = None) -> bool:
             pass
 
         try:
+            import win32con
             import win32gui
-            win32gui.ShowWindow(active_hwnd, 9)  # SW_RESTORE
+            # Restore only a minimized window: SW_RESTORE would also un-maximize a maximized one.
+            win32gui.ShowWindow(active_hwnd, win32con.SW_RESTORE if win32gui.IsIconic(active_hwnd) else win32con.SW_SHOW)
+            # Topmost and back: the window comes above every other one even when focus is refused.
+            flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW
+            win32gui.SetWindowPos(active_hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0, flags)
+            win32gui.SetWindowPos(active_hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
             win32gui.SetForegroundWindow(active_hwnd)
         except Exception:
             pass

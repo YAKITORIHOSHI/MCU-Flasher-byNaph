@@ -736,14 +736,22 @@ class EditorBridgeAPI(QObject):
     @Slot("QVariant", result="QVariant")
     @Slot("QVariant", "QVariant", result="QVariant")
     @Slot("QVariant", "QVariant", bool, result="QVariant")
-    def accept_ai_edit(self, path: Any, revision: Any = "", automatic: bool = False) -> dict:
-        """Accept through the same journal for a manual or automatic decision."""
+    @Slot("QVariant", "QVariant", bool, "QVariant", result="QVariant")
+    def accept_ai_edit(self, path: Any, revision: Any = "", automatic: bool = False, change: Any = None) -> dict:
+        """Accept through the same journal for a manual or automatic decision; with ``change``
+        (the first line of the change on screen) only that change, and the rest stay in review."""
         if automatic and not self.ai_auto_mode():
             return {"success": False, "error": "Auto Mode is off. You can review this edit manually."}
         p_str = str(path or "")
         rev_str = str(revision or "") if revision is not None else ""
+        try:
+            change = None if change is None or change == "" or automatic else int(change)
+        except (TypeError, ValueError):
+            change = None
         if self._backend and hasattr(self._backend, "ai_review_manager") and self._backend.ai_review_manager:
-            res = self._backend.ai_review_manager.accept_ai_edit(p_str, rev_str)
+            res = self._backend.ai_review_manager.accept_ai_edit(p_str, rev_str, change)
+            if res.get("success") and res.get("partial"):
+                return res  # The file is unchanged and the review stays open on its other changes.
             if res.get("success"):
                 if hasattr(self._backend, "ai_watcher") and self._backend.ai_watcher:
                     self._backend.ai_watcher.note_user_save(p_str, res.get("appliedContent"))

@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from main.web_bridge import MCUWebBackendAPI
 
 # pyrefly: ignore [missing-import]
-from PySide6.QtCore import Qt, Slot, Signal, QTimer, QSize, QPoint, QPointF, QRect, QEvent, QStandardPaths
+from PySide6.QtCore import Qt, Slot, Signal, QTimer, QSize, QPoint, QPointF, QRect, QRectF, QEvent, QStandardPaths
 # pyrefly: ignore [missing-import]
 from PySide6.QtGui import QColor, QPainter, QPen, QIcon
 # pyrefly: ignore [missing-import]
@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 # ─────────────────────────────────────────────────────────────────────────────
 from main.core.constants import ESP_UPLOAD_SPEEDS, MONITOR_BAUD_RATES
 from main.core.ghost_sketch import ghost_sketch_title
-from main.core.theme import Theme
+from main.core.theme import Theme, is_light_theme
 from main.qt.icons import ActionButton as QPushButton, SketchStatusIcon, icon
 from main.qt.theme import shortcut_tip
 
@@ -434,8 +434,22 @@ class PrimaryToolbar(QToolBar):
         self._action_state_timer.timeout.connect(self._update_action_button_states)
         # Live Resources downloads and board preparations, by job: builds wait for them.
         self._package_jobs: dict[str, str] = {}
+        # Resources changes the boards and libraries a build uses: no action while its window is open.
+        # It is its own process, so its window's marker file is checked.
+        self._resources_open = False
+        self._resources_watch = QTimer(self)
+        self._resources_watch.setInterval(800)
+        self._resources_watch.timeout.connect(self._poll_resources_window)
+        self._resources_watch.start()
         self._action_reasons = ("Select a board to compile.", "Select a board to upload.")  # Plain, for the status.
         self._setup_widgets()
+
+    def _poll_resources_window(self) -> None:
+        from main.qt.download_dialog import resources_window_open
+        open_now = resources_window_open()
+        if open_now != self._resources_open:
+            self._resources_open = open_now
+            self._update_action_button_states()
 
     def _workspace(self):
         return self._workspace_window or self.window()
@@ -755,7 +769,8 @@ class PrimaryToolbar(QToolBar):
         if not self._backend:
             return done("Open a sketch in MCU Flasher first.")
         if button == "clean":
-            reason = self._action_block_reason()
+            reason = self._action_block_reason() or (
+                "Close Resources first: it changes the boards and libraries a build uses." if self._resources_open else "")
             if not reason:
                 self._backend.clean_cache()
                 reason = "" if self._is_busy() else "MCU Flasher did not start Clean; its Build Console says why."
@@ -1298,11 +1313,15 @@ class PrimaryToolbar(QToolBar):
             QTimer.singleShot(0, lambda: self.set_responsive_width(self.width()))
         reason = self._action_block_reason()
         # Resources changes the boards and libraries a build uses: closed to builds, and no
-        # build while it downloads or prepares one. An open, idle Resources window blocks nothing.
+        # build while it downloads or prepares one or while its window is open. Its own button
+        # stays usable, so a click brings that window to the front.
         self.btn_download.setEnabled(not reason)
-        self.btn_download.setToolTip(reason or "Download and manage Arduino boards and libraries")
+        self.btn_download.setToolTip(reason or ("Bring Resources to the front" if self._resources_open
+                                                else "Download and manage Arduino boards and libraries"))
         if not reason and self._package_jobs:
             reason = f"Wait for Resources to finish: {next(iter(self._package_jobs.values()))}."
+        if not reason and self._resources_open:
+            reason = "Close Resources first: it changes the boards and libraries a build uses."
         if reason:
             # Selection updates and a stale idle event cannot make a running
             # operation clickable. Conversely, a live thread finishing after
@@ -1312,7 +1331,8 @@ class PrimaryToolbar(QToolBar):
                 or getattr(self._backend, "active_operation", None) is not None
                 or getattr(self._backend, "_current_op_phase", None) is not None))
             self._action_reasons = (reason, reason)
-            for button in (self.btn_compile, self.btn_upload, self.btn_export_android):
+            for button in (self.btn_compile, self.btn_upload, self.btn_export_android,
+                           *((self.btn_clean,) if self._resources_open and not self._is_busy() else ())):
                 button.setEnabled(False)
                 button.setCursor(Qt.CursorShape.ArrowCursor)
                 button.setToolTip(reason)
@@ -1345,6 +1365,7 @@ class PrimaryToolbar(QToolBar):
         self._action_reasons = (compile_tip, upload_tip)
 
         self.btn_clean.setEnabled(True)
+        self.btn_clean.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_clean.setToolTip("Rebuild .venv with fresh tools and remove Python caches"
                                   if python else "Clean build cache")
         self.btn_compile.setEnabled(compile_ready)
@@ -2081,17 +2102,20 @@ class MarqueeBoardSelector(_MarqueeBehavior, QWidget):
 
 
 class _PortStatus(QWidget):
-    """Beside the Serial port caption: a Wi-Fi mark for a Wi-Fi (OTA) port, a dot for a serial port;
-    green when connected, yellow while connecting or when a Wi-Fi board is online without a Serial Monitor
-    server, red when unreachable. While an action runs (compiling, uploading and the rest) the Serial Monitor
-    lets go of the port, so the mark blinks cyan instead of reading red for a board that is still plugged in.
-    Hovering shows the status."""
+    """Beside the Serial port caption: a Wi-Fi mark for a Wi-Fi (OTA) port, a dot for a serial port. It says
+    whether MCU Flasher reaches the board: green when connected, and for a Wi-Fi board that answers even
+    when its sketch serves no Serial Monitor (uploads still reach it; the monitor panel says what is
+    missing); yellow while connecting; red when unreachable. While an action runs (compiling, uploading and
+    the rest) the Serial Monitor lets go of the port, so the mark blinks cyan instead of reading red for a
+    board that is still plugged in. Hovering it, or the caption before it, shows the status."""
 
     clicked = Signal()
-    _INK = {"connected": "success", "connecting": "warning", "reconnecting": "warning", "no_server": "warning"}
-    _BUSY_INK = "header"        # Cyan
-    _DARKER = 135               # The user asked for darker red, yellow and green ...
-    _BUSY_DARKER = 165          # ... and an even darker cyan.
+    status_changed = Signal(str)  # The tooltip, for the caption beside the mark.
+    _INK = {"connected": "success", "connecting": "warning", "reconnecting": "warning", "no_server": "success"}
+    # Deep, saturated colors (the user asked twice for darker marks): the themes' pale status inks
+    # read as grey on the dark glass. Each keeps a 3:1 contrast with its theme's glass.
+    _COLORS = {"light": {"success": "#0f5a24", "warning": "#6e4700", "error": "#8c141c", "busy": "#053b7a"},
+               "dark": {"success": "#1b8a3a", "warning": "#b07800", "error": "#cc2929", "busy": "#0a7299"}}
     _BLINK_MS = 500
 
     def __init__(self, parent=None):
@@ -2138,21 +2162,21 @@ class _PortStatus(QWidget):
         words = {"connected": ("Connected", "Connected over Wi-Fi"),
                  "connecting": ("Connecting…", "Connecting over Wi-Fi…"),
                  "reconnecting": ("Reconnecting…", "Reconnecting over Wi-Fi…"),
-                 "no_server": ("No Serial Monitor", "Online over Wi-Fi; its sketch serves no Serial Monitor")}
+                 "no_server": ("Connected", "Reachable over Wi-Fi; uploads reach it, but its sketch serves "
+                                               "no Serial Monitor")}
         serial_words, wifi_words = words.get(self._state, ("Disconnected", "Unreachable over Wi-Fi"))
         status = wifi_words if wifi else serial_words
         if self._busy:
             status = "Busy with the current action"
         clickable = self._state == "connected" and not self._busy
         self.setToolTip(f"{self._port}: {status}" + ("\nClick to disconnect." if clickable else ""))
+        self.status_changed.emit(self.toolTip() if self._port else "")
         self.setAccessibleName(f"{'Wi-Fi' if wifi else 'Serial'} status: {status}")
         self.setCursor(Qt.CursorShape.PointingHandCursor if clickable else Qt.CursorShape.ArrowCursor)
 
     def ink(self) -> QColor:
-        inks = glass_inks(Theme.active_theme)
-        if self._busy:
-            return QColor(inks[self._BUSY_INK]).darker(self._BUSY_DARKER)
-        return QColor(inks[self._INK.get(self._state, "error")]).darker(self._DARKER)
+        colors = self._COLORS["light" if is_light_theme(Theme.active_theme) else "dark"]
+        return QColor(colors["busy" if self._busy else self._INK.get(self._state, "error")])
 
     def state(self) -> str:
         return self._state
@@ -2184,13 +2208,26 @@ class _PortStatus(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self._busy and not self._blink_on:
             painter.setOpacity(0.25)  # The off half of a blink: faint, so the mark keeps its place.
+        # Dark glass is mid-tone: a thin light halo keeps the deep colors easy to spot there.
+        halo = not is_light_theme(Theme.active_theme)
         # Drawn against the mark's left edge, so it sits right after "Serial port".
         if is_network_port(self._port):
-            icon("wifi", color.name(), size=12).paint(painter, QRect(0, 1, 12, 12))
+            # Its own strokes, 1.6 px wide: the 12 px icon's hairlines read faint in any color.
+            center = QPointF(7.0, 11.2)
+            for pen in ((QPen(QColor(255, 255, 255, 150), 3.2),) if halo else ()) + (QPen(color, 1.6),):
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                for radius in (3.0, 6.0, 9.0):
+                    painter.drawArc(QRectF(center.x() - radius, center.y() - radius, 2 * radius, 2 * radius),
+                                    50 * 16, 80 * 16)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(pen.color())
+                painter.drawEllipse(center, pen.widthF() * 0.75, pen.widthF() * 0.75)
         else:
-            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setPen(QPen(QColor(255, 255, 255, 150), 1.0) if halo else Qt.PenStyle.NoPen)
             painter.setBrush(color)
-            painter.drawEllipse(QPointF(5.0, self.height() / 2), 4.0, 4.0)
+            painter.drawEllipse(QPointF(5.5, self.height() / 2), 4.0, 4.0)
         painter.end()
 
 
@@ -2260,6 +2297,9 @@ class ControlsBar(QWidget):
         # Fixed, so the status mark stays right after the caption at every window size.
         lbl_port.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.port_status = _PortStatus(self)
+        # The caption shows the mark's status too: a 12 px Wi-Fi mark alone was hard to hover.
+        self.port_status.status_changed.connect(
+            lambda text: lbl_port.setToolTip(text or "Serial port for upload and monitoring"))
         self._serial_state = ("", "disconnected", None)
         port_caption = QHBoxLayout()
         port_caption.setContentsMargins(0, 0, 0, 0)

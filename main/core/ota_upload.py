@@ -5,7 +5,7 @@ import threading
 import time
 
 from main.core import ota
-from main.core.ota_network import DEFAULT_OTA_PORT, OtaCancelled, OtaError, send
+from main.core.ota_network import DEFAULT_OTA_PORT, FILESYSTEM, OtaCancelled, OtaError, send
 
 PROMPT_SECONDS = 300
 MONITOR_RESTART_SECONDS = 2.0  # ArduinoOTA restarts the board about a second after its final OK.
@@ -85,6 +85,37 @@ def _console(api, text: str, tag: str = "info", **extra) -> None:
     api.emit("console:log", {"text": text, "tag": tag, "newline": True, **extra})
 
 
+def _send_filesystem(api, address: str, port: int, bundle: dict, passwords) -> bool:
+    """data/'s LittleFS image goes first, while the running sketch's OTA handler (and password) answers;
+    the board restarts after it. A failed write is reported and the firmware still goes."""
+    shown = [-1]
+
+    def progress(sent, total):
+        percent = sent * 100 // max(total, 1)
+        if percent != shown[0]:
+            shown[0] = percent
+            api._append_upload_progress("LittleFS", 1, 1, percent, sent, total, key="littlefs-flash")
+
+    started = time.monotonic()
+    try:
+        result = send(address, bundle["image"], port=port, password=passwords, progress=progress,
+                      stopped=lambda: bool(api._stop_requested), command=FILESYSTEM,
+                      log=lambda text: api._littlefs_log(f"  {text}", "dim"))
+    except OtaCancelled:
+        raise
+    except (OtaError, OSError) as exc:
+        api._littlefs_log(f"  LittleFS not written: {exc}", "error")
+        api.emit("notification", {"title": "LittleFS not written", "type": "warning",
+                                  "message": f"data/ did not reach {address} over Wi-Fi; the firmware is sent next. {exc}"})
+        return False
+    api._web_bundle_written(bundle, time.monotonic() - started, verified=result.startswith("The board checked"))
+    _console(api, "  Waiting for the board to restart, then sending the firmware…", "dim")
+    deadline = time.monotonic() + MONITOR_RESTART_SECONDS
+    while time.monotonic() < deadline and not api._stop_requested:
+        time.sleep(0.1)
+    return True
+
+
 def run(api, can_skip: bool = False) -> None:
     """Compile (unless the saved build is current), check the sketch, then send it over Wi-Fi."""
     address = str(getattr(api, "_active_port_label", "") or "")
@@ -124,11 +155,14 @@ def run(api, can_skip: bool = False) -> None:
         monitor_paused = True
         api._settle_wifi_monitor()  # A monitor link still connecting closes before the invitation.
         port = int(device.get("ota_port") or DEFAULT_OTA_PORT)
+        platform = str(api._resolve_board_info(board_name).get("platform") or "").lower()
+        data = api._web_bundle_dir(platform)
         api._print_info_box("Wi-Fi Upload", [
             ("Board", board_name), ("Address", f"{address}:{port}"),
             ("Network name", device.get("hostname") or "—"),
             ("Password", "required" if device.get("auth") else "not required"),
-            ("Firmware", f"{firmware.stat().st_size:,} bytes")])
+            ("Firmware", f"{firmware.stat().st_size:,} bytes"),
+            *([("LittleFS", "data/, sent before the firmware")] if data else [])])
         shown = [-1]
 
         def progress(sent, total):
@@ -139,13 +173,22 @@ def run(api, can_skip: bool = False) -> None:
 
         started = time.monotonic()
         passwords = _password_source(api, device, profile)
-        result = send(address, firmware, port=port, password=passwords, progress=progress,
-                      stopped=lambda: bool(api._stop_requested), log=lambda text: _console(api, f"  {text}", "dim"))
+        bundle = api._littlefs_ota_image(platform, board_name) if data else None
+        filesystem = bool(bundle) and _send_filesystem(api, address, port, bundle, passwords)
+        if api._stop_requested:
+            raise OtaCancelled("Upload stopped. The board keeps the firmware it was running.")
+        # After data/ the board restarts: ask again every 3 s, and with the password that just worked.
+        password = ((lambda retry: passwords(retry) if retry or not passwords.last() else passwords.last())
+                    if filesystem else passwords)
+        result = send(address, firmware, port=port, password=password, progress=progress,
+                      stopped=lambda: bool(api._stop_requested), log=lambda text: _console(api, f"  {text}", "dim"),
+                      **({"tries": 30, "invite_timeout": 3.0} if filesystem else {}))
         written = success = True
         _console(api, f"  {result}", "success")
         _console(api, f"  Wi-Fi upload finished in {time.monotonic() - started:.1f}s", "success")
         api.emit("notification", {"title": "Upload completed", "type": "success",
-                                  "message": f"Sent over Wi-Fi to {board_name} at {address}."})
+                                  "message": f"Sent over Wi-Fi to {board_name} at {address}"
+                                             + (", with data/ on LittleFS." if filesystem else ".")})
         api.emit("console:progress", {"action": "Completed", "percent": 100})
         ota.remember_upload(api.sketch_dir_path, profile, device, board_name)
         _keep_password(device, profile, passwords.last())

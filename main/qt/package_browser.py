@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
 
 from PySide6.QtCore import (QAbstractListModel, QFileSystemWatcher, QModelIndex, QObject, QSize, QSocketNotifier,
                             QStringListModel, Qt, QTimer, QUrl, Signal)
-from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
                                QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -41,7 +41,7 @@ from main.core.config import get_monitor_font_size
 from src.modules import app_identity
 from src.modules import arduino_lib_req as engine
 from src.modules import ubuntu_download_manager as manager
-from src.modules.browser_loading import LatestScan, scan_package_details, search_catalog
+from src.modules.browser_loading import LatestScan, match_rank, scan_package_details, search_catalog, search_terms
 from src.modules.ui_palette import readable_foreground
 
 SEARCH_DELAY_MS = 120
@@ -690,15 +690,17 @@ class InstalledTab(QWidget):
         if not query:
             self.filtered_items = list(self.installed_items)
         else:
-            starts, contains = [], []
-            for item in self.installed_items:
-                name = item["name"].casefold()
-                if name.startswith(query):
-                    starts.append(item)
-                elif (query in name or query in item.get("type", "").casefold()
-                      or query.lstrip("#") == item.get("hash_id") or (query == "external" and item.get("external"))):
-                    contains.append(item)
-            self.filtered_items = starts + contains
+            # The catalog's matching: Adafruit_NeoPixel.h finds Adafruit NeoPixel here too.
+            terms = search_terms(query)
+            ranked = []
+            for index, item in enumerate(self.installed_items):
+                rank = match_rank(terms, item["name"])
+                if rank is None and (query in item.get("type", "").casefold() or query.lstrip("#") == item.get("hash_id")
+                                     or (query == "external" and item.get("external"))):
+                    rank = 6
+                if rank is not None:
+                    ranked.append((rank, index, item))
+            self.filtered_items = [item for _rank, _index, item in sorted(ranked, key=lambda entry: entry[:2])]
         self.lbl_search_status.setText(f"{len(self.filtered_items)} installed")
         blocker = self.listbox.selectionModel().blockSignals(True)
         self.model.set_rows(self.filtered_items)
@@ -1263,8 +1265,8 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         self._build_ui()
         fit_dialog(self, preferred=(1040, 740), minimum=(480, 400))
         self._screen_watcher = ScreenWatcher(self)
-        if sys.platform == "win32":
-            self._publish_window_handle()
+        if sys.platform == "win32" or QGuiApplication.platformName() == "xcb":
+            self._publish_window_handle()  # An X11 window id lets the workspace raise this window too.
         self._start_manager_listener()
 
     # ── Window ───────────────────────────────────────────────────────────
@@ -1462,10 +1464,17 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
             self._unhide_window()
 
     def _unhide_window(self):
-        """Restore instantly from memory without reloading any index."""
+        """Restore instantly from memory without reloading any index, in front of other windows."""
         self._apply_current_theme()
+        was_shown = self.isVisible() and not self.isMinimized()
         self._is_hidden = False
-        self.showNormal()
+        # Keep a maximized window maximized: showNormal() would restore it to its normal size.
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        if was_shown and QGuiApplication.platformName() == "wayland":
+            # Wayland refuses another process's request to raise this window; a window shown anew
+            # comes to the front. Clicking Resources again brings a covered window back this way.
+            self.hide()
+        self.show()
         self.raise_()
         self.activateWindow()
 

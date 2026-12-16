@@ -617,6 +617,7 @@ class SecretKeysWindow(GlassDialog):
         else:
             self.show_scope(self._scope)
         self._say(f"Saved {name} in {dict(SCOPES)[scope]}.")
+        self.name_edit.setFocus(Qt.FocusReason.OtherFocusReason)  # Ready for the next key's name.
 
     def _delete(self) -> None:
         name = self.name_edit.text().strip()

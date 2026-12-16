@@ -38,8 +38,8 @@ uses the same build tools, boards and libraries. To open and use it, see the
   Clean works for MicroPython sketches too, clearing Lite's private copy's
   compiled files and rebuilding its sketch environment. As in the main app,
   builds pass the sketch's Secret Keys and bring in the libraries its libraries
-  depend on, and Upload writes a Web Bundle's `data/` folder to an ESP board's
-  LittleFS.
+  depend on, and Upload writes a sketch's `data/` folder, subfolders included, to
+  an ESP board's LittleFS, over USB or Wi-Fi.
 - **Monitors.** Separate Build and Serial monitors with Follow, Copy and Clear.
   Follow, Clear on action and Serial on success sit in one row at the monitor's
   bottom-left at every window size, wrapping only when the window is narrow; Clear
@@ -80,7 +80,8 @@ uses the same build tools, boards and libraries. To open and use it, see the
 - **Resources.** Lists installed boards and libraries with their example
   sketches and source files, including those inside ZIPs, beside a read-only code
   viewer with syntax colors, copy and find. **Find more** searches and installs
-  from the PlatformIO registry. For MicroPython sketches it holds only the ESP-IDF
+  from the PlatformIO registry, by a library's name written any way or by a
+  header it provides (`Adafruit_NeoPixel.h` finds Adafruit NeoPixel). For MicroPython sketches it holds only the ESP-IDF
   setup and 27 MicroPython samples beside their code: digital
   and analog read and write, buttons and interrupts, servos, imports, functions,
   classes, data types, timers, asyncio, deep sleep, UART, I2C, SPI, sensors,

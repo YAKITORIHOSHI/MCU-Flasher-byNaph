@@ -129,7 +129,7 @@ class UploadPaths(unittest.TestCase):
         api.sketch_dir_path = self.tmp / "Sketch"
         api.events = []
         api.emit.side_effect = lambda name, payload: api.events.append((name, payload))
-        for name in ("_web_bundle_dir", "_web_bundle_image", "_attach_web_bundle", "_web_bundle_written",
+        for name in ("_web_bundle_dir", "_web_bundle_image", "_attach_web_bundle", "_web_bundle_written", "_data_summary",
                      "_new_upload_progress_state", "_select_upload_stage_for_address", "_littlefs_log", "_littlefs_row", "_littlefs_section", "_print_info_box",):
             member = inspect.getattr_static(self.API, name)
             setattr(api, name, member.__func__ if isinstance(member, staticmethod) else member.__get__(api))
@@ -152,7 +152,7 @@ class UploadPaths(unittest.TestCase):
         self.assertEqual(fast_bins["web_bundle"]["offset"], 0x290000)
         logs = " ".join(payload.get("text", "") for name, payload in api.events if name == "console:log")
         self.assertIn("LittleFS at : 0x290000", logs)
-        self.assertIn("same upload as the firmware", logs)
+        self.assertIn("same write as the firmware", logs)
         # The progress row names the image as its own stage.
         state = api._new_upload_progress_state(fast_bins)
         self.assertEqual(state["stages"][-1]["label"], "LittleFS")
@@ -223,7 +223,7 @@ class SeparateWrite(unittest.TestCase):
         api.events = []
         api.emit.side_effect = lambda name, payload: api.events.append((name, payload))
         for name in ("_write_web_bundle_image", "_run_web_bundle_esptool", "_wait_for_port",
-                     "_web_bundle_retry_line", "_web_bundle_written", "WEB_BUNDLE_TRIES", "_littlefs_log", "_littlefs_row", "_littlefs_section", "_print_info_box",
+                     "_web_bundle_retry_line", "_web_bundle_written", "_data_summary", "WEB_BUNDLE_TRIES", "_littlefs_log", "_littlefs_row", "_littlefs_section", "_print_info_box",
                      "_littlefs_bar", "_littlefs_progress", "_littlefs_failure", "_web_bundle_not_uploaded",
                      "_append_upload_progress"):
             member = inspect.getattr_static(MCUWebBackendAPI, name)
@@ -266,7 +266,8 @@ class SeparateWrite(unittest.TestCase):
         self.assertEqual(len(self.commands), 2)
         warnings = self.logs(api, "warning")
         self.assertTrue(warnings and "try 1 of 3" in warnings[0], warnings)
-        self.assertIn("  Web files written to LittleFS at 0x670000.", self.logs(api, "littlefs"))
+        # General wording: data/ may hold any files, not only web pages.
+        self.assertIn("  data/ written to LittleFS at 0x670000.", self.logs(api, "littlefs"))
         # The failed try shows what esptool said; the upload itself is not reported as failed.
         self.assertEqual(self.logs(api, "error"), ["    " + lost[0]])
         # The app's own restart follows, so this write leaves the reset to it.

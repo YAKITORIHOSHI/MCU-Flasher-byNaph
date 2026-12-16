@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="96" height="96">
+  <defs><linearGradient id="bg-css-light" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#eaeeee"/><stop offset="1" stop-color="#f7f8f9"/></linearGradient></defs>
+  <path d="M32 10H73L100 37V98A12 12 0 0 1 88 110H32A12 12 0 0 1 20 98V22A12 12 0 0 1 32 10Z" fill="url(#bg-css-light)"/>
+  <path d="M73 10L100 37H83A10 10 0 0 1 73 27Z" fill="#e99fc6"/>
+  <path d="M32 10H73L100 37V98A12 12 0 0 1 88 110H32A12 12 0 0 1 20 98V22A12 12 0 0 1 32 10Z" fill="none" stroke="#0b3a43" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M73 10V27A10 10 0 0 0 83 37H100" fill="none" stroke="#0b3a43" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M53.5 57H51Q44 57 44 64V69Q44 75 37.5 75Q44 75 44 81V86Q44 93 51 93H53.5" fill="none" stroke="#d42f8c" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M66.5 57H69Q76 57 76 64V69Q76 75 82.5 75Q76 75 76 81V86Q76 93 69 93H66.5" fill="none" stroke="#d42f8c" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="60" cy="75" r="5.4" fill="#d42f8c"/>
+</svg>

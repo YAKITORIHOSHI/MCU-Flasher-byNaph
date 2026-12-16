@@ -178,6 +178,12 @@ def main():
                       "bounded registry results tolerate absent metadata without huge protocol fields")
                 check(fetch.call_args.args[0].startswith("https://api.registry.platformio.org/v3/search?")
                       and "query%3Dhttps" in fetch.call_args.args[0], "library query stays encoded within the fixed registry endpoint")
+                check("limit=50" in fetch.call_args.args[0], "the registry's largest page (it refuses more than 50)")
+            check(registry.queries("Adafruit_NeoPixel.h") == ["header:Adafruit_NeoPixel.h", "Adafruit_NeoPixel.h",
+                                                             "Adafruit NeoPixel"]
+                  and registry.queries("Adafruit_NeoPixel")[0] == "header:Adafruit_NeoPixel.h"
+                  and registry.queries("owner:adafruit neopixel") == ["owner:adafruit neopixel"],
+                  "a header or underscore spelling also searches by header and by the library's words")
             with patch.object(registry.urllib.request, "urlopen", return_value=io.BytesIO(b"x" * (registry.MAX_RESPONSE + 1))):
                 try:
                     registry.search("fixture")

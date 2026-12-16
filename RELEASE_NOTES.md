@@ -53,9 +53,10 @@ them, see the [README](README.md).
   port 5000, shows what it sends, and Send writes commands to it. A Wi-Fi port
   has no baud rate, so only the Logs list shows there. A mark beside **Serial
   port** shows the selected port: a Wi-Fi mark for an address, a dot for a USB
-  port; green when connected, yellow while connecting or while a Wi-Fi board is
-  up but its sketch serves no port 5000, red when unreachable.
-  Hovering it shows the state on a card in the theme. Boards MCU Flasher already
+  port; green when MCU Flasher reaches the board (a Wi-Fi board whose sketch
+  serves no port 5000 included), yellow while connecting, red when unreachable,
+  in deep colors that stand out on every theme. Hovering the mark or its caption
+  shows the state on a card in the theme. Boards MCU Flasher already
   knows, and the selected one, are also asked at their own addresses on every
   pass, so a board that comes up later is found within seconds, even on networks
   that drop mDNS answers.
@@ -82,8 +83,9 @@ them, see the [README](README.md).
   lines carry an SVG icon and no emoji; what the board prints keeps every
   character it sent. A status button at the Build Console's bottom-right says
   whether Compile and Upload are ready and, when not, why: no board or port, an
-  action running, or a Resources download or board preparation. An open, idle
-  Resources window blocks nothing.
+  action running, a Resources download or board preparation, or an open Resources
+  window: Compile, Upload, Clean and Export wait until it closes. Pressing
+  Resources while its window is open brings it to the front.
   Public web links open in the default browser. MCU links open HTML Preview
   when the current sketch contains HTML.
 - **Editor.** An offline Monaco editor with source tabs, bracket pairing,
@@ -99,7 +101,9 @@ them, see the [README](README.md).
   Secret Keys. A tab opens as soon as it is pressed, so switching quickly between
   files no longer leaves the next tab unclickable for a moment. Source tabs can be
   dragged into a new order, and the + chip sits right after them; Web Bundle
-  files sit after a divider, in a fixed order, and do not move.
+  files sit after a divider, in a fixed order, and do not move. Each tab shows its
+  file type's icon (.ino, C/C++ sources and headers, HTML, CSS, JavaScript, text),
+  and the mouse wheel over the tabs slides them along their thin scrollbar.
 - **Secret Keys.** Named values, such as Wi-Fi passwords and API tokens, that a
   sketch uses without writing them into its files: **Local Keys** for one sketch,
   **Global Keys** for every sketch on this computer, or **Cloud Keys** kept in
@@ -120,7 +124,9 @@ them, see the [README](README.md).
   **Web Bundle** adds `data/index.html`, `style.css` and `app.js`. On every
   computer, Upload writes an ESP32's firmware and `data/` (its LittleFS) in one
   write; an ESP8266 gets `data/` right after its firmware, and a MicroPython
-  board gets it in `/data`. `data/` is never created unless asked for.
+  board gets it in `/data`. A Wi-Fi (OTA) upload sends `data/` to LittleFS first,
+  then the firmware. Any files in `data/` go to LittleFS, web pages or not, and
+  the Build Console calls them `data/`. `data/` is never created unless asked for.
 - **Projects.** Local sketches, new-project templates, temporary Ghost Sketches
   and Cloud sketches with conflict-safe Push and Pull; Recent and Cloud lists tag
   each sketch Arduino C++ or MicroPython, and a cloud mark sets a Cloud sketch
@@ -254,7 +260,9 @@ them, see the [README](README.md).
   download is marked complete. OpenCode uses the installed CLI command.
   Settings sizes the assistant's text live. Its file edits are
   highlighted for you to accept or reject, with lines added, changed and removed
-  counted in green, blue and red, or accepted as they arrive with Settings → AI
+  counted in green, blue and red. With several changes in a file, Accept takes
+  the one shown (1/3, then 2/3, then 3/3) and Reject drops the rest; or they are
+  accepted as they arrive with Settings → AI
   Assistant → Auto Mode, also when several arrive at once. In Auto Mode the
   review bar stays hidden and edits are not colored on every desktop OS; the
   review button beside + opens the bar on request. AI Changes retains the edits,
@@ -293,7 +301,10 @@ them, see the [README](README.md).
   Each installed library and board shows a short hash ID (the same release has
   the same ID on every computer; search finds it), and a library added by hand,
   such as a GitHub copy, that the Arduino library index does not list is
-  labelled **External**.
+  labelled **External**. Search finds a library by its name written any way
+  (`Adafruit_NeoPixel` finds Adafruit NeoPixel) or by a header it provides
+  (`Adafruit_NeoPixel.h`). While a board or library downloads, extracts or
+  prepares, its notification card fills a ▰ bar with the share done.
   When a sketch's library is in more than one folder, the Build Console names
   the copy it uses; the board core's own copy comes first. Resources is hidden for MicroPython sketches, which do not
   use it. While a compile or upload runs, Resources downloads and deletes

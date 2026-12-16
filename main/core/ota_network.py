@@ -22,7 +22,7 @@ from pathlib import Path
 SERVICE = "_arduino._tcp.local"
 MDNS_GROUP, MDNS_PORT = "224.0.0.251", 5353
 DEFAULT_OTA_PORT = 3232
-FLASH, AUTH = 0, 200
+FLASH, FILESYSTEM, AUTH = 0, 100, 200  # espota.py's FLASH, SPIFFS (ArduinoOTA's U_SPIFFS / U_FS: LittleFS too) and AUTH
 CHUNK = 1024
 _PTR, _TXT, _SRV, _A = 12, 16, 33, 1
 
@@ -244,12 +244,13 @@ def _udp_answer(remote, message: str, timeout: float, stopped, server=None) -> s
 
 
 def send(host: str, firmware, *, port: int = DEFAULT_OTA_PORT, password=None, progress=None, stopped=None,
-         log=None, tries: int = 10, invite_timeout: float = 10.0) -> str:
+         log=None, tries: int = 10, invite_timeout: float = 10.0, command: int = FLASH) -> str:
     """Send ``firmware`` to the ArduinoOTA board at ``host``; returns a short result note.
 
     ``password(retry)`` gives the OTA password to try when the board asks for one, or None to
     give up; ``progress(sent, total)`` follows the bytes the board accepted; ``stopped()``
-    cancels, which leaves the board on its current firmware. Failures raise OtaError.
+    cancels, which leaves the board on its current firmware. ``command=FILESYSTEM`` sends a
+    LittleFS image to the board's filesystem partition instead. Failures raise OtaError.
     """
     stopped = stopped or (lambda: False)
     log = log or (lambda _text: None)
@@ -259,7 +260,7 @@ def send(host: str, firmware, *, port: int = DEFAULT_OTA_PORT, password=None, pr
     with socket.socket(_family(host), socket.SOCK_STREAM) as server:
         server.bind(("::" if _family(host) == socket.AF_INET6 else "0.0.0.0", 0))
         server.listen(1)
-        invitation = f"{FLASH} {server.getsockname()[1]} {size} {digest}\n"
+        invitation = f"{command} {server.getsockname()[1]} {size} {digest}\n"
 
         def invite(first=False):
             log(f"Sending invitation to {host}:{port}…" if first else "Asking the board again…")
@@ -285,7 +286,7 @@ def send(host: str, firmware, *, port: int = DEFAULT_OTA_PORT, password=None, pr
             raise OtaError("The board accepted the upload but never connected back. Allow MCU Flasher's Python "
                            "through this computer's firewall on private networks, then upload again.") from None
         with connection:
-            return _transfer(connection, data, progress, stopped)
+            return _transfer(connection, data, progress, stopped, filesystem=command == FILESYSTEM)
 
 
 def _authenticate(remote, challenge: str, invite, password, cnonce_text: str, stopped, log) -> None:
@@ -317,13 +318,16 @@ def _authenticate(remote, challenge: str, invite, password, cnonce_text: str, st
             raise OtaError(f"The board did not ask for the password again: {challenge}")
 
 
-def _transfer(connection, data: bytes, progress, stopped) -> str:
+def _transfer(connection, data: bytes, progress, stopped, *, filesystem: bool = False) -> str:
     size, sent, answer = len(data), 0, ""
+    # A filesystem write goes straight into its partition: there is no old copy to keep.
+    kept = ("Its LittleFS is incomplete until data/ is sent again" if filesystem
+            else "The board keeps the firmware it was running")
     connection.settimeout(10)
     try:
         for offset in range(0, size, CHUNK):
             if stopped():
-                raise OtaCancelled("Upload stopped; the board keeps the firmware it was running.")
+                raise OtaCancelled(f"Upload stopped. {kept}.")
             chunk = data[offset:offset + CHUNK]
             connection.sendall(chunk)
             answer = connection.recv(10).decode("utf-8", errors="replace")
@@ -339,14 +343,14 @@ def _transfer(connection, data: bytes, progress, stopped) -> str:
                 break
             received += more
     except socket.timeout:
-        raise OtaError(f"The board stopped answering after {sent} of {size} bytes. It keeps the firmware "
-                       "it was running; upload again when the Wi-Fi link is steady.") from None
+        raise OtaError(f"The board stopped answering after {sent} of {size} bytes. {kept}; "
+                       "upload again when the Wi-Fi link is steady.") from None
     except OSError as error:
-        raise OtaError(f"The Wi-Fi link dropped after {sent} of {size} bytes ({error}). The board keeps the "
-                       "firmware it was running.") from None
+        raise OtaError(f"The Wi-Fi link dropped after {sent} of {size} bytes ({error}). {kept}.") from None
     if "OK" in received:
-        return "The board checked the new firmware and is restarting with it."
+        return ("The board checked the LittleFS image and is restarting." if filesystem
+                else "The board checked the new firmware and is restarting with it.")
     trailing = re.sub(r"^\d+", "", received.strip()).strip()
     if trailing and not trailing.isdigit():
-        raise OtaError(f"The board rejected the firmware: {trailing}")
+        raise OtaError(f"The board rejected the {'LittleFS image' if filesystem else 'firmware'}: {trailing}")
     return "All data was sent; the board closed the link before confirming. It may already be restarting."

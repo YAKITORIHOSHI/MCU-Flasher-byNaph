@@ -544,21 +544,31 @@ class QtResponsiveChecks(ControlChecks):
         pump()
         mark = controls.port_status
         mark.set_status("/dev/ttyACM0", "disconnected")
-        inks = glass_inks(Theme.active_theme)
-        self.assertEqual(mark.ink().name(), QColor(inks["error"]).darker(_PortStatus._DARKER).name(),
-                         'Red is darker than the plain error ink')
+        from main.core.theme import glass_worst, is_light_theme
+
+        def luminance(color):
+            channels = [(value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4)
+                        for value in (color.redF(), color.greenF(), color.blueF())]
+            return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+        # Light glass: the deep colors stand out by themselves (dark glass draws a light halo around them).
+        glass = luminance(QColor(glass_worst("light")["sheet"]))
+        for name, color in _PortStatus._COLORS["light"].items():
+            ratio = (max(luminance(QColor(color)), glass) + .05) / (min(luminance(QColor(color)), glass) + .05)
+            self.assertGreaterEqual(ratio, 4.5, f"light {name} mark stands out from the glass")
+        colors = _PortStatus._COLORS["light" if is_light_theme(Theme.active_theme) else "dark"]
+        self.assertEqual(mark.ink().name(), colors["error"], 'A deep red, not the pale glass ink')
         mark.set_status("/dev/ttyACM0", "connected")
-        self.assertLess(mark.ink().lightness(), QColor(inks["success"]).lightness(), 'Green is darker')
+        self.assertEqual(mark.ink().name(), colors["success"])
         mark.set_status("/dev/ttyACM0", "connecting")
-        self.assertLess(mark.ink().lightness(), QColor(inks["warning"]).lightness(), 'Yellow is darker')
+        self.assertEqual(mark.ink().name(), colors["warning"])
         mark.set_status("/dev/ttyACM0", "connected")
         clicks = []
         mark.clicked.connect(lambda: clicks.append(1))
         for phase, op in (("compiling", "compile"), ("uploading", "upload"), ("cloud_sync", "cloud_sync")):
             controls.on_operation_phase({"phase": phase, "op": op, "is_busy": True})
             self.assertTrue(mark.busy(), f'{phase} makes the mark busy')
-            self.assertEqual(mark.ink().name(), QColor(inks["header"]).darker(_PortStatus._BUSY_DARKER).name(),
-                             'Busy is an even darker cyan')
+            self.assertEqual(mark.ink().name(), colors["busy"], 'Busy is a deep cyan')
             self.assertTrue(mark._blink.isActive(), 'Busy blinks')
             self.assertIn("Busy", mark.toolTip())
             self.assertNotIn("Click to disconnect", mark.toolTip())
@@ -569,15 +579,15 @@ class QtResponsiveChecks(ControlChecks):
             controls.on_operation_phase({"phase": "idle", "is_busy": False})
             self.assertFalse(mark.busy())
             self.assertFalse(mark._blink.isActive())
-            self.assertEqual(mark.ink().name(), QColor(inks["success"]).darker(_PortStatus._DARKER).name())
-        self.assertGreater(QColor(inks["header"]).darker(_PortStatus._BUSY_DARKER).lightness(), 0)
+            self.assertEqual(mark.ink().name(), colors["success"])
         # A Wi-Fi board that refuses the monitor's port is up (Upload reaches it): it never reads "Reconnecting".
         controls.on_serial_status({"generation": 99, "connected": False, "state": "reconnecting", "online": True,
                                    "port": "192.168.1.50"})
         self.assertEqual(controls._serial_state[1], "no_server")
         mark.set_status("192.168.1.50", "no_server")
-        self.assertEqual(mark.toolTip(), "192.168.1.50: Online over Wi-Fi; its sketch serves no Serial Monitor")
-        self.assertEqual(mark.ink().name(), QColor(inks["warning"]).darker(_PortStatus._DARKER).name())
+        self.assertEqual(mark.toolTip(), "192.168.1.50: Reachable over Wi-Fi; uploads reach it, but its sketch serves "
+                                         "no Serial Monitor")
+        self.assertEqual(mark.ink().name(), colors["success"], "The mark says MCU Flasher reaches the board")
 
     def test_a_fractional_scale_window_repaints_whole_on_linux(self):
         # Mint at Interface size 87.5% with the editor's web view: only part of a changed tab

@@ -67,7 +67,10 @@ class PackageProgressChecks(unittest.TestCase):
                 self.card.update_job(event(seq=width + height, progress=42))
                 APP.processEvents()
                 self.assertTrue(self.window.rect().contains(self.card.geometry()))
-                self.assertEqual(self.card.progress.value(), 42)
+                self.assertEqual(self.card.value(), 42)
+                bar = self.card.progress.text()
+                self.assertTrue("▰" in bar and "▱" in bar, bar)
+                self.assertLessEqual(self.card.progress.sizeHint().width(), self.card.width() - 20)
                 for button in self.card.findChildren(QPushButton):
                     self.assertTrue(self.card.rect().contains(button.geometry()))
 
@@ -75,6 +78,13 @@ class PackageProgressChecks(unittest.TestCase):
         self.card.update_job(event())
         self.assertFalse(self.card.progress.isVisible())
         self.assertNotIn("%", self.card.phase.text())
+
+    def test_the_bar_fills_one_cell_per_share(self):
+        from main.qt.package_progress import progress_cells
+        self.assertEqual(progress_cells(0, 10), "▱" * 10)
+        self.assertEqual(progress_cells(42, 10), "▰" * 4 + "▱" * 6)
+        self.assertEqual(progress_cells(100, 10), "▰" * 10)
+        self.assertEqual(progress_cells(140, 4), "▰" * 4)
 
     def test_dismissal_keeps_job_hidden_and_new_job_appears(self):
         self.card.update_job(event())

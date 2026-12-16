@@ -927,6 +927,41 @@ class EditorReviewChecks(unittest.TestCase):
         self.assertEqual(self.js(state)['text'], '2/2')  # The counter follows the cursor.
         self.assertEqual(self.snapshot()['calls'], [])
 
+    def test_accept_takes_the_change_on_screen_one_at_a_time(self):
+        """1/3 → 2/3 → 3/3: each Accept sends the shown change's first line; the last one accepts the edit."""
+        self.async_js(r"""
+          const f = window.__reviewFixture, model = f.models.get(window.projectPathKey(f.mainPath));
+          const review = (revision, accepted, lines) => ({path:f.mainPath,fileName:'Sketch.ino',revision,
+            promptSource:'assistant',promptSourceVersion:1,promptSources:['assistant'],prompt:'Fixture Assistant prompt',
+            beforeExists:true,afterExists:true,content:model.getValue(),beforeContent:'// original',
+            acceptedChanges:accepted,pendingCount:1,reviewIndex:1,
+            diff:{added:lines.length,modified:0,removed:0,firstLine:lines[0],
+              changes:lines.map(line => ({type:'added',startLine:line,endLine:line}))}});
+          const steps = [review('one', 0, [10, 40, 80]), review('two', 1, [40, 80]), review('three', 2, [80])];
+          f.reviews = [steps[0]];
+          const api = window.pywebview.api;
+          const whole = Object.getOwnPropertyDescriptor(api, 'accept_ai_edit').value;
+          api.accept_ai_edit = (path, revision, automatic, change) => {
+            if (change === undefined) return whole(path, revision);
+            const at = steps.findIndex(step => step.revision === revision);
+            f.reviews = [steps[at + 1]];
+            return {success:true, partial:true, path, snapshot:steps[at + 1]};
+          };
+          await window.reloadActiveFileWithDiff(f.mainPath);
+          return true;
+        """)
+        position = "document.querySelector('#ai-review-position .review-position-long').textContent"
+        until(lambda: self.js(position) == '1/3')
+        for text, line in (('2/3', 40), ('3/3', 80)):
+            self.js("document.getElementById('ai-review-accept').click(); true")
+            until(lambda: self.js(position) == text)
+            self.assertEqual(self.js("editorInstance.getPosition().lineNumber"), line, "The next change is shown")
+        self.js("document.getElementById('ai-review-accept').click(); true")
+        until(lambda: not self.snapshot()['pending'])
+        calls = [c['args'] for c in self.snapshot()['calls'] if c['method'] == 'accept_ai_edit']
+        main = 'C:/fixture/Sketch/Sketch.ino'
+        self.assertEqual(calls, [[main, 'one', False, 10], [main, 'two', False, 40], [main, 'three', False]])
+
     def test_compact_controls_keep_navigation_decisions_and_history_actions(self):
         self.review('compact-main')
         self.async_js(r"""
