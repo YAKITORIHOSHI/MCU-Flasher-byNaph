@@ -807,9 +807,15 @@ class ControlChecks(unittest.TestCase):
         self.assertIn("compile", toolbar.btn_download.toolTip())
         self.backend.is_busy, self.backend.active_operation = False, None
         self.resources_up.return_value = True
-        toolbar._update_action_button_states()
-        self.assertTrue(toolbar.btn_compile.isEnabled() and toolbar.btn_upload.isEnabled(),
-                        "An open, idle Resources window leaves Compile and Upload alone")
+        toolbar._poll_resources_window()
+        for button in (toolbar.btn_compile, toolbar.btn_upload, toolbar.btn_clean):
+            self.assertFalse(button.isEnabled(), "An open Resources window holds the build actions")
+            self.assertIn("Close Resources first", button.toolTip())
+        self.assertTrue(toolbar.btn_download.isEnabled(), "Its button stays, to bring the window to the front")
+        self.resources_up.return_value = False
+        toolbar._poll_resources_window()
+        self.assertTrue(toolbar.btn_compile.isEnabled() and toolbar.btn_upload.isEnabled()
+                        and toolbar.btn_clean.isEnabled(), "Closing Resources gives them back")
         statuses = []
         toolbar.action_status.connect(statuses.append)
         toolbar._on_package_progress({"job_id": "lib", "stage": "downloading", "title": "ESP32-A2DP",

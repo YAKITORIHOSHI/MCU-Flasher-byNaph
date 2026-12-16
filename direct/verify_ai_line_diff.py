@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from main.core.ai_review import build_ai_line_diff
+from main.core.ai_review import AIReviewManager, accept_one_change, build_ai_line_diff, flush_review_journals
 
 
 class AILineDiffChecks(unittest.TestCase):
@@ -141,6 +142,75 @@ class AILineDiffChecks(unittest.TestCase):
             diff = build_ai_line_diff("\n".join(lines), "\r\n".join(lines))
         self.assert_counts(diff)
         self.assertEqual(diff["changes"], [])
+
+
+class OneChangeAtATimeChecks(unittest.TestCase):
+    """Accept on a review with several changes takes the one on screen: 1/3, then 2/3, then 3/3."""
+    BEFORE = "void setup() {\r\n  pinMode(2, OUTPUT);\r\n}\r\n\r\nvoid loop() {\r\n  delay(100);\r\n}"
+    AFTER = ("void setup() {\r\n  pinMode(4, OUTPUT);\r\n}\r\n\r\nvoid loop() {\r\n  delay(500);\r\n}\r\n"
+             "\r\nvoid blink() {}\r\n")
+
+    def test_each_change_is_taken_alone_with_its_line_endings(self):
+        first = accept_one_change(self.BEFORE, self.AFTER, 2)
+        self.assertEqual(first, self.BEFORE.replace("pinMode(2", "pinMode(4"))
+        self.assertIsNone(accept_one_change(self.BEFORE, self.AFTER, 1), "Line 1 holds no change")
+        last = accept_one_change(first, self.AFTER, 8)
+        self.assertEqual(last, first + "\r\n\r\nvoid blink() {}\r\n", "The old last line gains its line break")
+        self.assertEqual(accept_one_change(last, self.AFTER, 6), self.AFTER)
+
+    def test_large_files_rebuild_around_the_one_change(self):
+        before = "".join(f"line {index}\n" for index in range(6000))
+        after = before.replace("line 3000\n", "LINE\n")
+        with patch("main.core.ai_review.difflib.SequenceMatcher", side_effect=AssertionError("unbounded matcher")):
+            self.assertEqual(accept_one_change(before, after, 3001), after)
+
+    def test_the_review_stays_open_until_the_last_change_and_undo_restores_the_original(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.addCleanup(flush_review_journals)
+        root = Path(temp.name).resolve() / "Blink"
+        root.mkdir()
+        manager = AIReviewManager(root)
+        self.addCleanup(manager.shutdown)
+        path = root / "Blink.ino"
+        path.write_text(self.AFTER, encoding="utf-8", newline="")
+        manager.queue_ai_edit_snapshot(path, self.BEFORE, self.AFTER, prompt_context={"id": "p", "prompt": "p"})
+        for step, line in enumerate((2, 6), 1):
+            revision = manager.get_ai_edit_reviews()[0]["revision"]
+            result = manager.accept_ai_edit(str(path), revision, line)
+            self.assertTrue(result.get("partial"), result)
+            snapshot = result["snapshot"]
+            self.assertEqual(snapshot["acceptedChanges"], step)
+            self.assertEqual(len(snapshot["diff"]["changes"]), 3 - step)
+            self.assertEqual(path.read_bytes().decode("utf-8"), self.AFTER, "The file keeps the AI's text")
+        reopened = AIReviewManager(root)  # The accepted changes survive a restart.
+        self.addCleanup(reopened.shutdown)
+        self.assertEqual(reopened.get_ai_edit_reviews()[0]["diff"]["added"], 2)
+        result = manager.accept_ai_edit(str(path), manager.get_ai_edit_reviews()[0]["revision"], 9)
+        self.assertTrue(result["success"] and not result.get("partial"), result)
+        self.assertEqual(manager.get_ai_edit_reviews(), [])
+        self.assertTrue(manager.undo_ai_edit_decision()["success"])
+        self.assertEqual(path.read_bytes().decode("utf-8"), self.BEFORE, "Undo starts from the file before the AI")
+
+    def test_reject_after_one_accept_keeps_that_change_as_accepted(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.addCleanup(flush_review_journals)
+        root = Path(temp.name).resolve() / "Blink"
+        root.mkdir()
+        manager = AIReviewManager(root)
+        self.addCleanup(manager.shutdown)
+        path = root / "Blink.ino"
+        path.write_text(self.AFTER, encoding="utf-8", newline="")
+        manager.queue_ai_edit_snapshot(path, self.BEFORE, self.AFTER, prompt_context={"id": "p", "prompt": "p"})
+        self.assertTrue(manager.accept_ai_edit(str(path), manager.get_ai_edit_reviews()[0]["revision"], 2)["partial"])
+        self.assertTrue(manager.reject_ai_edit(str(path))["success"])
+        kept = self.BEFORE.replace("pinMode(2", "pinMode(4")
+        self.assertEqual(path.read_bytes().decode("utf-8"), kept)
+        card = manager.get_ai_changes()[-1]
+        self.assertEqual((card["status"], card["beforeContent"], card["content"]), ("accepted", self.BEFORE, kept))
+        self.assertTrue(manager.undo_ai_edit_decision()["success"])
+        self.assertEqual(path.read_bytes().decode("utf-8"), self.AFTER, "Undo of the Reject brings the AI's text back")
 
 
 if __name__ == "__main__":

@@ -154,18 +154,8 @@ def flush_review_journals(timeout: float = 3.0) -> bool:
 import atexit  # noqa: E402  (registered beside the writer it drains)
 atexit.register(flush_review_journals)
 
-def build_ai_line_diff(before_content: str, after_content: str) -> dict:
-    """Build compact ranges in the after-model, with separate deletion anchors.
-
-    Removed text has no range in that model. Its red marker anchors to the next
-    surviving line (or the last line at EOF), without recoloring that line's
-    added/modified text. The original range remains available for its tooltip.
-    """
-    before_lines = str(before_content or "").splitlines()
-    after_lines = str(after_content or "").splitlines()
-    if before_content == after_content:
-        return {"changes": [], "added": 0, "removed": 0, "modified": 0, "firstLine": 1}
-
+def _line_opcodes(before_lines: list, after_lines: list) -> list:
+    """SequenceMatcher's line opcodes, bounded to the changed middle for very large files."""
     # SequenceMatcher gives accurate VS Code-like hunks for normal sketches.
     # For very large generated files, bound the work to the changed middle
     # region so diff calculation never freezes the GUI.
@@ -184,11 +174,26 @@ def build_ai_line_diff(before_content: str, after_content: str) -> dict:
             tag = "delete"
         else:
             tag = "replace"
-        opcodes = [(tag, prefix, old_tail, prefix, new_tail)]
-    else:
-        opcodes = difflib.SequenceMatcher(
-            None, before_lines, after_lines, autojunk=False
-        ).get_opcodes()
+        # The unchanged head and tail stay as opcodes too: accepting one change rebuilds the file from them.
+        return [opcode for opcode in (("equal", 0, prefix, 0, prefix), (tag, prefix, old_tail, prefix, new_tail),
+                                      ("equal", old_tail, len(before_lines), new_tail, len(after_lines)))
+                if opcode[2] > opcode[1] or opcode[4] > opcode[3]]
+    return difflib.SequenceMatcher(None, before_lines, after_lines, autojunk=False).get_opcodes()
+
+
+def build_ai_line_diff(before_content: str, after_content: str, *, with_ops: bool = False) -> dict:
+    """Build compact ranges in the after-model, with separate deletion anchors.
+
+    Removed text has no range in that model. Its red marker anchors to the next
+    surviving line (or the last line at EOF), without recoloring that line's
+    added/modified text. The original range remains available for its tooltip.
+    with_ops names each change's opcode ("op"), so one change can be accepted alone.
+    """
+    before_lines = str(before_content or "").splitlines()
+    after_lines = str(after_content or "").splitlines()
+    if before_content == after_content:
+        return {"changes": [], "added": 0, "removed": 0, "modified": 0, "firstLine": 1}
+    opcodes = _line_opcodes(before_lines, after_lines)
 
     changes = []
     added = removed = modified = 0
@@ -199,17 +204,19 @@ def build_ai_line_diff(before_content: str, after_content: str) -> dict:
         nonlocal first_line
         start = min(line_count, max(1, start))
         end = min(line_count, max(start, end))
+        if not with_ops:
+            metadata.pop("op", None)
         changes.append({"type": kind, "startLine": start, "endLine": end, **metadata})
         first_line = start if first_line is None else min(first_line, start)
 
-    def append_removed(anchor, before_start, before_end):
+    def append_removed(anchor, before_start, before_end, op):
         append_change(
             "removed", anchor, anchor, anchorOnly=True,
             removedCount=before_end - before_start + 1,
-            beforeStartLine=before_start, beforeEndLine=before_end,
+            beforeStartLine=before_start, beforeEndLine=before_end, op=op,
         )
 
-    for tag, i1, i2, j1, j2 in opcodes:
+    for op, (tag, i1, i2, j1, j2) in enumerate(opcodes):
         if tag == "equal":
             continue
         old_count, new_count = i2 - i1, j2 - j1
@@ -217,22 +224,22 @@ def build_ai_line_diff(before_content: str, after_content: str) -> dict:
             continue
         if tag == "insert":
             added += new_count
-            append_change("added", j1 + 1, j2)
+            append_change("added", j1 + 1, j2, op=op)
         elif tag == "delete":
             removed += old_count
-            append_removed(j1 + 1, i1 + 1, i2)
+            append_removed(j1 + 1, i1 + 1, i2, op)
         else:
             shared = min(old_count, new_count)
             modified += shared
             if shared:
                 append_change("modified", j1 + 1, j1 + shared,
-                              beforeStartLine=i1 + 1, beforeEndLine=i1 + shared)
+                              beforeStartLine=i1 + 1, beforeEndLine=i1 + shared, op=op)
             if new_count > shared:
                 added += new_count - shared
-                append_change("added", j1 + shared + 1, j2)
+                append_change("added", j1 + shared + 1, j2, op=op)
             if old_count > shared:
                 removed += old_count - shared
-                append_removed(j1 + shared + 1, i1 + shared + 1, i2)
+                append_removed(j1 + shared + 1, i1 + shared + 1, i2, op)
 
     return {
         "changes": changes,
@@ -241,6 +248,39 @@ def build_ai_line_diff(before_content: str, after_content: str) -> dict:
         "modified": modified,
         "firstLine": first_line or 1,
     }
+
+
+def review_hunks(diff: dict) -> list[list]:
+    """[first line, last line, opcodes] of each change as the editor counts them (1/3, 2/3...):
+    its line ranges in the AI's text, adjacent ones joined. The diff needs with_ops."""
+    hunks = []
+    for change in sorted(diff.get("changes", []), key=lambda item: item["startLine"]):
+        if hunks and change["startLine"] <= hunks[-1][1] + 1:
+            hunks[-1][1] = max(hunks[-1][1], change["endLine"])
+            hunks[-1][2].add(change["op"])
+        else:
+            hunks.append([change["startLine"], change["endLine"], {change["op"]}])
+    return hunks
+
+
+def accept_one_change(before_content: str, after_content: str, line: int) -> str | None:
+    """before_content with only the change at ``line`` (a line of it in the AI's text) taken from
+    after_content; None when no change is there. Unchanged lines keep the before text and line endings."""
+    before, after = str(before_content or ""), str(after_content or "")
+    chosen = next((ops for first, last, ops in review_hunks(build_ai_line_diff(before, after, with_ops=True))
+                   if first <= int(line) <= last), None)
+    if chosen is None:
+        return None
+    before_lines, after_lines = before.splitlines(True), after.splitlines(True)
+    opcodes = _line_opcodes(before.splitlines(), after.splitlines())
+    newline = "\r\n" if "\r\n" in after else "\n"
+    text = ""
+    for op, (tag, i1, i2, j1, j2) in enumerate(opcodes):
+        for line in (after_lines[j1:j2] if tag != "equal" and op in chosen else before_lines[i1:i2]):
+            if text and not text.endswith(("\n", "\r")):
+                text += newline  # The old last line had no line break; a line now follows it.
+            text += line
+    return text
 
 
 def _context_source(context: dict | None) -> str:
@@ -957,6 +997,9 @@ class AIReviewManager:
             "diff": diff,
         }
         if existing:
+            for field in ("originalContent", "acceptedChanges"):  # Changes already accepted one by one.
+                if field in existing:
+                    payload[field] = existing[field]
             payload["prompt"] = existing.get("prompt", "")
             payload["promptSources"] = (list(existing.get("promptSources", []))
                 if existing.get("promptSourceVersion") == 1 else ["external"])
@@ -1002,7 +1045,7 @@ class AIReviewManager:
         with self._pending_ai_lock:
             return self._ai_review_journal_error
 
-    def _resolve_ai_edit(self, path: str, revision: str, accept: bool) -> dict:
+    def _resolve_ai_edit(self, path: str, revision: str, accept: bool, change: Optional[int] = None) -> dict:
         key = self._path_key(path)
         with self._pending_ai_lock:
             payload = self._pending_ai_edits.get(key)
@@ -1016,6 +1059,31 @@ class AIReviewManager:
                     "error": "The AI edit changed while it was being reviewed. The latest version has been reopened.",
                     "snapshot": self._snapshot_for_key_locked(key),
                 }
+
+            if accept and change is not None and payload.get("afterExists", True) and payload.get("beforeExists", True):
+                # One change (1/3, then 2/3...), named by its first line: it joins the review's baseline
+                # and the rest stay pending.
+                # The file on disk already holds the AI's text, so nothing is written.
+                partial = accept_one_change(payload.get("beforeContent", ""), payload.get("content", ""), int(change))
+                if partial is None:
+                    return {"success": False, "error": "That change is no longer in this AI review.",
+                            "snapshot": self._snapshot_for_key_locked(key)}
+                if partial != payload.get("content", ""):
+                    updated = dict(payload)
+                    updated.setdefault("originalContent", payload.get("beforeContent", ""))
+                    updated["beforeContent"] = partial
+                    updated["acceptedChanges"] = int(payload.get("acceptedChanges", 0) or 0) + 1
+                    updated["revision"] = self._next_ai_review_revision_locked()
+                    updated["diff"] = build_ai_line_diff(partial, updated["content"])
+                    self._pending_ai_edits[key] = updated
+                    try:
+                        self._commit_pending_ai_edits_locked()
+                    except Exception:
+                        pass
+                    return {"success": True, "action": "accepted", "partial": True, "path": updated["path"],
+                            "appliedContent": updated["content"], "snapshot": self._snapshot_for_key_locked(key),
+                            "pendingCount": len(self._pending_ai_edits)}
+                # The last change: the whole edit is accepted below.
 
             target = Path(payload["path"])
             if not accept:
@@ -1032,6 +1100,13 @@ class AIReviewManager:
                     }
 
             resolved = dict(payload)
+            original = resolved.pop("originalContent", None)
+            # Reject after changes were accepted one by one keeps those: AI Changes lists them as accepted.
+            kept = (dict(resolved, beforeContent=original, content=resolved.get("beforeContent", ""))
+                    if not accept and original is not None and original != resolved.get("beforeContent") else None)
+            if accept and original is not None:
+                # Changes accepted one by one: Undo and the history start from the file before the AI.
+                resolved["beforeContent"] = original
             final_exists = (
                 bool(resolved.get("afterExists", True))
                 if accept else bool(resolved.get("beforeExists", True))
@@ -1068,7 +1143,9 @@ class AIReviewManager:
             self._pending_ai_edits.pop(key, None)
             for item in self._ai_changes:
                 if item.get("reviewId") == resolved.get("reviewId"):
-                    item["status"] = "accepted" if accept else "rejected"
+                    item["status"] = "accepted" if accept or kept else "rejected"
+                    if kept:
+                        item["content"] = kept["content"]
             try:
                 self._commit_pending_ai_edits_locked()
             except Exception:
@@ -1078,8 +1155,8 @@ class AIReviewManager:
                 try:
                     resolved["project"] = decision_entry["project"]
                     decision_entry["backupFile"] = self._ai_backup_store.record_edit(
-                        resolved,
-                        status=decision_entry["action"],
+                        dict(kept, project=resolved["project"]) if kept else resolved,
+                        status="accepted" if kept else decision_entry["action"],
                         decision_entry=decision_entry,
                     )
                 except Exception:
@@ -1106,8 +1183,9 @@ class AIReviewManager:
             "undoAvailable": True,
         }
 
-    def accept_ai_edit(self, path: str, revision: str = "") -> dict:
-        return self._resolve_ai_edit(path, revision, accept=True)
+    def accept_ai_edit(self, path: str, revision: str = "", change: Optional[int] = None) -> dict:
+        """Accept the whole edit, or with ``change`` (a line of it in the AI's text) only that change."""
+        return self._resolve_ai_edit(path, revision, accept=True, change=change)
 
     def reject_ai_edit(self, path: str, revision: str = "") -> dict:
         return self._resolve_ai_edit(path, revision, accept=False)

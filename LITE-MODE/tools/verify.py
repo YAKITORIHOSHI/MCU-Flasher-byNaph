@@ -497,23 +497,25 @@ def main():
         # The main app's sketch layout: src/h, src/cpp and data/ travel with the staged copy.
         for name, text in (("src/h/LED.h", "#pragma once\n"), ("src/cpp/LED.cpp", '#include "../h/LED.h"\n'),
                            ("data/index.html", "<p>LED</p>\n"), ("data/.hidden", "x"), ("src/h/deeper/skip.h", "x"),
+                           ("data/css/style.css", "p { color: red; }\n"),
                            ("src/extra.h", "// added by hand\n"), ("src/notes.md", "x")):
             (source / name).parent.mkdir(parents=True, exist_ok=True)
             (source / name).write_text(text, encoding="utf-8")
         _, staged, files, _, language = snapshot_sources(source, state)
-        check(language == "arduino" and files == ["FixtureSketch.ino", "data/index.html", "src/cpp/LED.cpp", "src/extra.h",
-                                                  "src/h/LED.h"],
-              "src, src/h, src/cpp and data/ files are captured, without dotfiles, other files or deeper folders")
+        check(language == "arduino" and files == ["FixtureSketch.ino", "data/css/style.css", "data/index.html",
+                                                  "src/cpp/LED.cpp", "src/extra.h", "src/h/LED.h"],
+              "src, src/h, src/cpp and all of data/ are captured, without dotfiles, other files or deeper code folders")
         check(all((staged / name).read_bytes() == (source / name).read_bytes() for name in files),
               "layout files are staged in the same folders")
         check(_first_root_file(["data/index.html", "src/h/LED.h", "FixtureSketch.ino"]) == "FixtureSketch.ino",
               "an action starts from a root source, never a layout file")
         (source / "src/h/LED.h").unlink()
         (source / "src/extra.h").unlink()
+        (source / "data/css/style.css").unlink()
         snapshot_sources(source, state)
         check(not (staged / "src/h/LED.h").exists() and not (staged / "src/extra.h").exists()
-              and (staged / "src/cpp/LED.cpp").is_file(),
-              "a deleted layout file does not linger in the staged sketch")
+              and not (staged / "data/css").exists() and (staged / "src/cpp/LED.cpp").is_file(),
+              "a deleted layout file (or data/ subfolder) does not linger in the staged sketch")
         from main.core import secret_keys
         system = "windows" if os.name == "nt" else "linux"
         check(secret_keys._home() == ORIGINAL / "src/.user-data" / system / "data/secret-keys",

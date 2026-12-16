@@ -351,6 +351,22 @@ class FakeBoard(threading.Thread):
             link.sendall(self.end_reply if hashlib.md5(self.received).hexdigest() == digest else b"Error: MD5 Check Failed")
 
 
+class RestartingBoard(FakeBoard):
+    """Takes data/'s LittleFS image, restarts, then takes the firmware: two uploads at one address."""
+
+    def run(self):
+        self.uploads = []
+        try:
+            for _ in range(2):
+                self.received = b""
+                self._serve()
+                self.uploads.append(self.received)
+        except Exception as error:
+            self.error = error
+        finally:
+            self.udp.close()
+
+
 class TransferChecks(Fixture):
     def setUp(self):
         super().setUp()
@@ -439,6 +455,32 @@ class FakeApi:
         self.events, self.scans, self.build = [], 0, build
         self.answers = {"compat_confirm:requested": confirm, "ota_password:requested": typed}
         self.monitor_back = threading.Event()
+        self.filesystem = secrets.token_bytes(2500)
+
+    def _resolve_board_info(self, board_name=None):
+        return {"platform": "espressif32"}
+
+    def _web_bundle_dir(self, platform=None):
+        from main.web_bridge import MCUWebBackendAPI
+        return MCUWebBackendAPI._web_bundle_dir(self, platform)
+
+    def _littlefs_ota_image(self, platform, board_name):
+        image = self.build / "web_bundle_littlefs.bin"
+        image.write_bytes(self.filesystem)
+        return {"image": str(image), "size": len(self.filesystem), "files": 1, "offset": 0x290000}
+
+    def _littlefs_log(self, text, tag="littlefs", **details):
+        from main.web_bridge import MCUWebBackendAPI
+        MCUWebBackendAPI._littlefs_log(self, text, tag, **details)
+
+    def _web_bundle_written(self, *args, **kwargs):
+        from main.web_bridge import MCUWebBackendAPI
+        MCUWebBackendAPI._web_bundle_written(self, *args, **kwargs)
+
+    @staticmethod
+    def _data_summary(source):
+        from main.web_bridge import MCUWebBackendAPI
+        return MCUWebBackendAPI._data_summary(source)
 
     def _stop_serial_monitor(self):
         self.events.append(("monitor", "closed"))
@@ -464,7 +506,7 @@ class FakeApi:
     def _board_build_dir(self, board_name=None):
         return self.build
 
-    def _print_info_box(self, title, fields):
+    def _print_info_box(self, title, fields, **_style):
         self.events.append(("info_box", {"title": title, "fields": fields}))
 
     def _append_upload_progress(self, *args, **kwargs):
@@ -536,6 +578,23 @@ class WorkerChecks(Fixture):
         self.assertEqual(rows[-1]["text"].split("Flashing ", 1)[1], f"Firmware [ {'▰' * 30} ] | 100.0% | 2KB/2KB")
         self.assertFalse(any("Wi-Fi upload:" in str(payload.get("text")) for name, payload in api.events
                              if name == "console:log"))
+
+    def test_data_goes_to_littlefs_before_the_firmware(self):
+        (self.project / "data").mkdir()
+        (self.project / "data" / "config.json").write_text("{}", encoding="utf-8")
+        board = RestartingBoard(password="ota-secret")
+        with patch.object(ota_upload, "MONITOR_RESTART_SECONDS", 0.05):
+            api = self.upload(board)
+        self.assertTrue(api.finished())
+        invitations = [message.split()[0] for message in board.messages if len(message.split()) == 4]
+        self.assertEqual(invitations, ["100", "0"], "data/ first (U_SPIFFS / U_FS), then the firmware")
+        self.assertEqual(board.uploads, [api.filesystem, self.data])
+        self.assertEqual(api.asked("ota_password:requested"), [], "The password that worked is used again")
+        texts = [payload["text"] for name, payload in api.events if name == "console:log"]
+        self.assertIn("  data/ (1 file) written to LittleFS at 0x290000.", texts)
+        rows = {payload["progress_key"] for name, payload in api.events
+                if name == "console:log" and "Flashing" in payload["text"]}
+        self.assertEqual(rows, {"0:littlefs-flash", "0:upload-flash-1"}, "LittleFS keeps its own progress row")
 
     def test_a_changed_network_asks_first_and_cancel_sends_nothing(self):
         self.upload(FakeBoard(password="ota-secret"))

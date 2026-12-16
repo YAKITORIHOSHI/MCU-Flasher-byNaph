@@ -114,6 +114,18 @@ class BrowserWindowChecks(QtBrowserFixture):
         self.assertEqual(tab.model.rows(), ["Alpha"])
         self.assertEqual(tab.lbl_search_status.text(), "Found 1 match")
 
+    def test_header_and_underscore_spellings_find_the_library(self):
+        from src.modules.browser_loading import search_catalog
+        neopixel = dict(library("Adafruit NeoPixel", "1.12.0"), includes=["Adafruit_NeoPixel.h"])
+        items = {"Adafruit NeoPixel": neopixel, "Adafruit NeoPixel ZeroDMA": library("Adafruit NeoPixel ZeroDMA", "1.0"),
+                 "Forked Pixels": dict(library("Forked Pixels", "1.0"), includes=["Adafruit_NeoPixel.h"]),
+                 "Arduino_JSON": library("Arduino_JSON", "1.0"), "ArduinoJson": library("ArduinoJson", "7.0")}
+        for query in ("Adafruit_NeoPixel", "Adafruit_NeoPixel.h", "adafruit-neopixel", "ADAFRUIT NEOPIXEL"):
+            with self.subTest(query=query):
+                self.assertEqual(search_catalog((items, query.casefold()), threading.Event()),
+                                 ["Adafruit NeoPixel", "Forked Pixels", "Adafruit NeoPixel ZeroDMA"])
+        self.assertEqual(search_catalog((items, "arduinojson.h"), threading.Event()), ["ArduinoJson", "Arduino_JSON"])
+
     def test_library_and_board_details_show_every_field(self):
         window = self.app
         tab = window.lib_tab

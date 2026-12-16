@@ -2,12 +2,19 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QEvent, QTimer, Signal
-from PySide6.QtWidgets import QFrame, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton
+from PySide6.QtWidgets import QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy
 from main.core.theme import Theme
 from src.modules.package_jobs import TERMINAL
 
 
 from main.qt.icons import ActionButton as QPushButton
+
+
+def progress_cells(percent, cells: int) -> str:
+    """The ▰▱ bar: one ▰ per filled share of ``cells``."""
+    filled = round(max(0, min(100, int(percent))) * cells / 100)
+    return "▰" * filled + "▱" * (cells - filled)
+
 
 class PackageProgressCard(QFrame):
     details_requested = Signal()
@@ -43,15 +50,18 @@ class PackageProgressCard(QFrame):
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
         box.addWidget(self.message)
+        # Downloads, extraction and preparation steps that know their share fill a ▰ bar.
+        self.progress = QLabel(self)
+        self.progress.setTextFormat(Qt.TextFormat.RichText)
+        self.progress.setAccessibleName("Package progress")
+        self.progress.setObjectName("package-bar")
+        self.progress.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # Never widens the card.
+        self._percent = None
+        box.addWidget(self.progress)
         row = QHBoxLayout()
-        self.progress = QProgressBar(self)
-        self.progress.setRange(0, 100)
-        self.progress.setFixedHeight(6)
-        self.progress.setTextVisible(False)
-        row.addWidget(self.progress, 1)
         self.phase = QLabel(self)
         self.phase.setTextFormat(Qt.TextFormat.PlainText)
-        row.addWidget(self.phase)
+        row.addWidget(self.phase, 1)
         details = QPushButton("Details", self)
         details.setToolTip("Open package activity and preparation results")
         details.clicked.connect(self.details_requested.emit)
@@ -73,6 +83,8 @@ class PackageProgressCard(QFrame):
         height = max(100, self.sizeHint().height())
         self.resize(width, min(height, max(1, parent.height() - 72)))
         self.move(max(0, parent.width() - width - 12), max(0, parent.height() - self.height() - 38))
+        if self._percent is not None:
+            self._paint_bar()  # The bar's cells follow the card's width.
 
     def apply_theme(self, mode):
         from main.core.theme import get_palette
@@ -85,12 +97,14 @@ class PackageProgressCard(QFrame):
             }}
             QLabel {{ background: transparent; color: {p['TEXT']}; border: none; }}
             QLabel#package-title {{ font-weight: 600; }}
+            QLabel#package-bar {{ font-size: 17px; }}
             QPushButton {{ background: {p['BG_MID']}; color: {p['TEXT']};
                 border: 1px solid {p['BORDER']}; border-radius: 4px; padding: 3px 6px; }}
             QPushButton:hover {{ border-color: {p['CYAN']}; }}
-            QProgressBar {{ background: {p['BG_MID']}; border: none; border-radius: 3px; }}
-            QProgressBar::chunk {{ background: {p['CYAN']}; border-radius: 3px; }}
         """)
+        self._bar_colors = (p["CYAN"], p["TEXT_DIM"])
+        if self._percent is not None:
+            self._paint_bar()
 
     def update_job(self, payload):
         job = str(payload.get("job_id", ""))
@@ -123,17 +137,32 @@ class PackageProgressCard(QFrame):
         self.message.setText(message[:260] + ("…" if len(message) > 260 else ""))
         self.message.setToolTip(message)
         pct = data.get("progress")
+        self._percent = None if pct is None else max(0, min(100, int(pct)))
         self.progress.setVisible(pct is not None)
-        if pct is not None:
-            self.progress.setValue(max(0, min(100, int(pct))))
         self.phase.setText(str(data.get("stage", "")).capitalize() + (f" · {pct}%" if pct is not None else ""))
         if len(active) > 1:
             self.phase.setText(self.phase.text() + f" · {len(active)} jobs")
         self.reposition()
+        if self._percent is not None:
+            self._paint_bar()
         self.show()
         self.raise_()
         if not active:
             self._expiry.start()
+
+    def value(self):
+        """The bar's percent, or None while the step has no known share."""
+        return self._percent
+
+    def _paint_bar(self):
+        cell = max(1.0, self.progress.fontMetrics().horizontalAdvance("▰▱" * 10) / 20)
+        cells = max(10, min(40, int((self.width() - 28) / cell)))
+        bar = progress_cells(self._percent, cells)
+        filled = bar.count("▰")
+        done, rest = self._bar_colors
+        self.progress.setText(f'<span style="color:{done}">{bar[:filled]}</span>'
+                              f'<span style="color:{rest}">{bar[filled:]}</span>')
+        self.progress.setToolTip(f"{self._percent}%")
 
     def _dismiss(self):
         if self._current:

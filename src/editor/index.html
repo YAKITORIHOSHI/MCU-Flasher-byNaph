@@ -463,8 +463,9 @@
       border-color: var(--accent);
     }
 
+    /* A thin rail: the wheel scrolls the tabs too. */
     #tab-bar::-webkit-scrollbar {
-      height: 6px;
+      height: 3px;
     }
 
     #tab-bar::-webkit-scrollbar-track {
@@ -473,7 +474,7 @@
 
     #tab-bar::-webkit-scrollbar-thumb {
       background: var(--handle);
-      border-radius: 3px;
+      border-radius: 2px;
     }
 
     #tab-bar::-webkit-scrollbar-thumb:hover {
@@ -567,6 +568,31 @@
        glass meant for text-colored labels, and the chip's ink would vanish into it. */
     .tab.active:hover { background: var(--chip); color: var(--chip-ink); }
     .tab.active::before { background: var(--chip-ink); opacity: 1; }
+
+    /* Each sketch file shows its type with the owner's icons (src/assets/icons/sketch_files),
+       light or dark with the theme; other files keep the plain page glyph above. */
+    #tab-bar .tab:is([data-file-path$=".ino" i], [data-file-path$=".cpp" i], [data-file-path$=".cc" i], [data-file-path$=".cxx" i], [data-file-path$=".c" i], [data-file-path$=".h" i], [data-file-path$=".hpp" i], [data-file-path$=".hh" i], [data-file-path$=".hxx" i], [data-file-path$=".html" i], [data-file-path$=".htm" i], [data-file-path$=".css" i], [data-file-path$=".js" i], [data-file-path$=".mjs" i], [data-file-path$=".txt" i])::before {
+      flex: 0 0 18px;
+      height: 18px;
+      opacity: 1;
+      -webkit-mask: none;
+      mask: none;
+      background: var(--file-icon) center / contain no-repeat;
+    }
+    #tab-bar .tab:is([data-file-path$=".ino" i]) { --file-icon: url('../assets/icons/sketch_files/dark/ino.svg'); }
+    body.theme-light #tab-bar .tab:is([data-file-path$=".ino" i]) { --file-icon: url('../assets/icons/sketch_files/light/ino.svg'); }
+    #tab-bar .tab:is([data-file-path$=".cpp" i], [data-file-path$=".cc" i], [data-file-path$=".cxx" i], [data-file-path$=".c" i]) { --file-icon: url('../assets/icons/sketch_files/dark/cpp.svg'); }
+    body.theme-light #tab-bar .tab:is([data-file-path$=".cpp" i], [data-file-path$=".cc" i], [data-file-path$=".cxx" i], [data-file-path$=".c" i]) { --file-icon: url('../assets/icons/sketch_files/light/cpp.svg'); }
+    #tab-bar .tab:is([data-file-path$=".h" i], [data-file-path$=".hpp" i], [data-file-path$=".hh" i], [data-file-path$=".hxx" i]) { --file-icon: url('../assets/icons/sketch_files/dark/h.svg'); }
+    body.theme-light #tab-bar .tab:is([data-file-path$=".h" i], [data-file-path$=".hpp" i], [data-file-path$=".hh" i], [data-file-path$=".hxx" i]) { --file-icon: url('../assets/icons/sketch_files/light/h.svg'); }
+    #tab-bar .tab:is([data-file-path$=".html" i], [data-file-path$=".htm" i]) { --file-icon: url('../assets/icons/sketch_files/dark/html.svg'); }
+    body.theme-light #tab-bar .tab:is([data-file-path$=".html" i], [data-file-path$=".htm" i]) { --file-icon: url('../assets/icons/sketch_files/light/html.svg'); }
+    #tab-bar .tab:is([data-file-path$=".css" i]) { --file-icon: url('../assets/icons/sketch_files/dark/css.svg'); }
+    body.theme-light #tab-bar .tab:is([data-file-path$=".css" i]) { --file-icon: url('../assets/icons/sketch_files/light/css.svg'); }
+    #tab-bar .tab:is([data-file-path$=".js" i], [data-file-path$=".mjs" i]) { --file-icon: url('../assets/icons/sketch_files/dark/js.svg'); }
+    body.theme-light #tab-bar .tab:is([data-file-path$=".js" i], [data-file-path$=".mjs" i]) { --file-icon: url('../assets/icons/sketch_files/light/js.svg'); }
+    #tab-bar .tab:is([data-file-path$=".txt" i]) { --file-icon: url('../assets/icons/sketch_files/dark/txt.svg'); }
+    body.theme-light #tab-bar .tab:is([data-file-path$=".txt" i]) { --file-icon: url('../assets/icons/sketch_files/light/txt.svg'); }
     .tab.active .dirty-dot { box-shadow: 0 0 0 1.5px var(--chip-ink); }
 
     /* New file: a round chip right after the sketch's own tabs (before the Web Bundle divider),
@@ -2486,6 +2512,14 @@
       document.getElementById('tab-secrets')?.addEventListener('click', () => {
         window.pywebview?.api?.request_secret_keys?.();
       });
+      // The mouse wheel over the tabs slides them sideways, as in a browser's tab strip.
+      tabBar.addEventListener('wheel', (e) => {
+        if (e.ctrlKey || tabBar.scrollWidth <= tabBar.clientWidth) return;
+        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        if (!delta) return;
+        e.preventDefault();
+        tabBar.scrollLeft += e.deltaMode === 1 ? delta * 40 : delta;
+      }, { passive: false });
       tabBar.addEventListener('contextmenu', (e) => {
         const tab = e.target.closest('.tab');
         if (!tab || !tab._filePath) return;
@@ -3289,7 +3323,16 @@
           ? (editor.getPosition() || {}).lineNumber || 0 : 0;
       }
 
-      // "‹ 1/2 ›": the change at (or above) the cursor; more pending files add their count.
+      // The change at (or above) the cursor: the one Accept takes when there are several.
+      function reviewChangeIndex(hunks = reviewHunks()) {
+        const line = reviewCursorLine();
+        let index = 0;
+        hunks.forEach(([start], at) => { if (start <= line) index = at; });
+        return index;
+      }
+
+      // "‹ 1/2 ›": the change at (or above) the cursor; more pending files add their count. Changes
+      // already accepted one by one still count, so Accept moves 1/3 → 2/3 → 3/3.
       function showReviewPosition(snapshot = currentReview) {
         const position = document.getElementById('ai-review-position');
         if (!position || !snapshot) return;
@@ -3297,13 +3340,18 @@
         const file = Number(snapshot.reviewIndex) || 1;
         const fileText = `file ${file} of ${files}`;
         const hunks = reviewHunks();
+        const accepted = Number(snapshot.acceptedChanges) || 0;
+        const acceptButton = document.getElementById('ai-review-accept');
+        if (acceptButton) {
+          const single = hunks.length <= 1;
+          acceptButton.title = single ? 'Accept AI edit' : 'Accept this change; the others stay in review';
+          acceptButton.setAttribute('aria-label', single ? 'Accept AI edit' : 'Accept this change');
+        }
         if (hunks.length) {
-          const line = reviewCursorLine();
-          let index = 0;
-          hunks.forEach(([start], at) => { if (start <= line) index = at; });
-          const count = `${index + 1}/${hunks.length}`;
+          const index = reviewChangeIndex(hunks);
+          const count = `${accepted + index + 1}/${accepted + hunks.length}`;
           setAiBannerPosition(position, files > 1 ? `${count} · ${fileText}` : count, count,
-            `Change ${index + 1} of ${hunks.length}${files > 1 ? ` · ${fileText}` : ''}`);
+            `Change ${accepted + index + 1} of ${accepted + hunks.length}${files > 1 ? ` · ${fileText}` : ''}`);
         } else {
           setAiBannerPosition(position, `${file} of ${files}`, `${file}/${files}`, fileText);
         }
@@ -3992,6 +4040,11 @@
         const modelDiverged = !!(
           modelAtClick && modelAtClick.getValue() !== String(reviewAtClick.content || '')
         );
+        // Accept takes the change on screen when the file has several (1/3, then 2/3...), named by its
+        // first line. Auto Mode, a single change or conflicting editor text accepts the whole edit.
+        const hunksAtClick = accept && !auto && !modelDiverged ? reviewHunks() : [];
+        const changeIndex = hunksAtClick.length > 1 ? reviewChangeIndex(hunksAtClick) : null;
+        const changeLine = changeIndex === null ? null : hunksAtClick[changeIndex][0];
         // Accept gives the AI's file full authority: conflicting unsaved editor text is replaced
         // without asking. Reject still asks, since it discards both the AI edit and that text.
         if (!accept && modelDiverged && !window.confirm(
@@ -4008,9 +4061,11 @@
         setReviewButtonsDisabled(true);
         showReviewBanner(currentReview, accept ? 'Accepting…' : 'Restoring original…');
         try {
-          const result = accept
-            ? await api.accept_ai_edit(reviewAtClick.path, reviewAtClick.revision, auto)
-            : await api.reject_ai_edit(reviewAtClick.path, reviewAtClick.revision);
+          const result = !accept
+            ? await api.reject_ai_edit(reviewAtClick.path, reviewAtClick.revision)
+            : changeLine === null
+              ? await api.accept_ai_edit(reviewAtClick.path, reviewAtClick.revision, auto)
+              : await api.accept_ai_edit(reviewAtClick.path, reviewAtClick.revision, false, changeLine);
           if (!result || !result.success) {
             const clickedStillCurrent = currentReview &&
               currentReview.revision === reviewAtClick.revision &&
@@ -4036,6 +4091,14 @@
             } else {
               showReviewBanner(reviewAtClick, (result && result.error) || 'Review could not be resolved.');
             }
+            return;
+          }
+
+          if (result.partial) {
+            // One change accepted: the review reopens on the others, at the next one.
+            await window.reloadActiveFileWithDiff(reviewAtClick.path);
+            const rest = reviewHunks();
+            if (rest.length) revealReviewChange(rest[Math.min(changeIndex, rest.length - 1)][0]);
             return;
           }
 

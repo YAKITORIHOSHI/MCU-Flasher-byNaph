@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import threading
 from collections import OrderedDict
@@ -11,24 +12,59 @@ _CATALOG_LOCK = threading.Lock()
 _WRITES = OrderedDict()
 _WRITE_LOCK = threading.Lock()
 _WRITER = None
-CATALOG_SCHEMA = 3  # Release-local board identity and requested index provenance.
+CATALOG_SCHEMA = 4  # Libraries list the headers they provide (search by Name.h).
+
+
+_HEADER = re.compile(r"\.(?:h|hh|hpp|hxx|h\+\+)$", re.IGNORECASE)
+_SEPARATORS = re.compile(r"[\W_]+")
+
+
+def search_terms(query):
+    """(text, compact, words) of a query: case, spaces, '_', '-' and a header's .h do not matter,
+    so Adafruit_NeoPixel.h, adafruit-neopixel and "Adafruit NeoPixel" are one search."""
+    text = str(query or "").strip().casefold()
+    words = [word for word in _SEPARATORS.split(_HEADER.sub("", text)) if word]
+    return text, "".join(words), words
+
+
+def match_rank(terms, name, includes=()):
+    """0 the name itself, 1 the name spelled otherwise, 2 a header the library provides, 3 name
+    starts with it, 4 contains it, 5 has all its words; None when it does not match."""
+    text, compact, words = terms
+    if not text:
+        return 3
+    lower = name.casefold()
+    if lower == _HEADER.sub("", text):
+        return 0
+    joined = "".join(_SEPARATORS.split(lower))
+    if compact and joined == compact:
+        return 1
+    if compact and any("".join(_SEPARATORS.split(_HEADER.sub("", header.casefold()))) == compact for header in includes):
+        return 2
+    if lower.startswith(text) or (compact and joined.startswith(compact)):
+        return 3
+    if text in lower or (compact and compact in joined):
+        return 4
+    if words and all(word in joined for word in words):
+        return 5
+    return None
 
 
 def search_catalog(request, cancel):
     """Rank catalog names off the GUI thread; keep only the latest query's result."""
     items, query = request
-    starts, contains = [], []
+    terms = search_terms(query)
+    ranked = []
     for name in items:
         if cancel.is_set():
             return None
-        lower = name.casefold()
-        if not query or lower.startswith(query):
-            starts.append(name)
-        elif query in lower:
-            contains.append(name)
-    starts.sort(key=str.casefold)
-    contains.sort(key=str.casefold)
-    return starts + contains
+        details = items.get(name) if isinstance(items, dict) else None
+        includes = (details.get("includes") or ()) if isinstance(details, dict) else ()
+        rank = match_rank(terms, name, includes)
+        if rank is not None:
+            ranked.append((rank, name.casefold(), name))
+    ranked.sort()
+    return [name for _rank, _key, name in ranked]
 
 
 class CatalogPublisher:

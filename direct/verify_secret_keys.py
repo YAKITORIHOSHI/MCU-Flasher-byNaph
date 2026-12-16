@@ -405,8 +405,10 @@ class SecretKeysWindowChecks(unittest.TestCase):
         window.save_button.click()
         self.assertIn("whole number", window.status.text())
         window.value_edit.setText("8080")
+        window.value_edit.setFocus()
         window.save_button.click()
         self.assertEqual(secret_keys.entries("local", self.sketch), [("PORT", "int", "8080")])
+        self.assertIs(window.focusWidget(), window.name_edit, "A save leaves the cursor in Variable for the next key")
         self.assertEqual([window.table.horizontalHeaderItem(column).text() for column in range(3)],
                          ["Type", "Variable", "Key"])
         self.assertEqual((window.table.item(0, 0).text(), window.table.item(0, 1).text()), ("int", "PORT"))

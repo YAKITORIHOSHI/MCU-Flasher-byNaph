@@ -13,7 +13,8 @@ def normalize(value):
 def query_words(query):
     # Registry qualifiers remain intact in the network request, but their
     # values (rather than the qualifier labels) determine local relevance.
-    text = re.sub(r"\b(?:name|owner|vendor|platform|mcu|id|framework|type):", "", str(query), flags=re.I)
+    text = re.sub(r"\b(?:name|owner|vendor|platform|mcu|id|framework|type|header):", "", str(query), flags=re.I)
+    text = re.sub(r"\.(?:h|hh|hpp|hxx)\b", "", text, flags=re.I)  # Adafruit_NeoPixel.h is the Adafruit NeoPixel library.
     return normalize(text[:200]).split()[:12]
 
 

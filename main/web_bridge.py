@@ -4541,6 +4541,11 @@ class MCUWebBackendAPI:
                          f"The sketch needs a command server there, such as WiFiServer server({COMMAND_PORT})")
                 note = (f"--- {port} is online, but {needs}; its USB port shows its output meanwhile. "
                         f"Checking again every {delay:g} s. ---")
+            elif isinstance(error, TimeoutError) and getattr(self, "_last_serial_connection_key", None) != (port, "timeout"):
+                # The first timeout stays quiet (the mark keeps reading yellow): a board restarting or waking
+                # from Wi-Fi power save often misses one connection, and the next try says what is wrong.
+                self._last_serial_connection_key = (port, "timeout")
+                note = None
             elif error is not None:  # None: it only waits for an operation, which is no failure.
                 note = (f"--- {port}:{8266 if self.is_micropython else COMMAND_PORT}: "
                         f"{getattr(error, 'strerror', None) or error}. Retrying every {delay:g} s while this port "
@@ -6513,7 +6518,7 @@ class MCUWebBackendAPI:
         folder = self.sketch_dir_path / "data" if self.sketch_dir_path else None
         return folder if folder and folder.is_dir() and platform in ("espressif32", "espressif8266") else None
 
-    # ── Web Bundle (LittleFS): its own section, box, progress row and color ──
+    # ── data/ as LittleFS (web pages or any other files): its own section, box, progress row and color ──
     WEB_BUNDLE_TRIES = 3
 
     def _littlefs_log(self, text: str, tag: str = "littlefs", **details) -> None:
@@ -6526,7 +6531,7 @@ class MCUWebBackendAPI:
 
     def _littlefs_section(self) -> None:
         self.emit("console:log", {"text": "", "newline": True})
-        for text in ("=" * 50, "   WEB BUNDLE (LittleFS)", "=" * 50):
+        for text in ("=" * 50, "   LITTLEFS (data/)", "=" * 50):
             self._littlefs_log(text, "littlefs_header")
 
     def _littlefs_bar(self, state: dict, percent: float, note: str = "") -> None:
@@ -6575,16 +6580,16 @@ class MCUWebBackendAPI:
 
     def _web_bundle_retry_line(self, attempt: int, wait: int) -> None:
         self.emit("console:log", {
-            "text": (f"  The board didn't answer the web-file write (try {attempt} of {self.WEB_BUNDLE_TRIES}). "
+            "text": (f"  The board didn't answer the LittleFS write (try {attempt} of {self.WEB_BUNDLE_TRIES}). "
                      f"Trying again in {wait} s…"),
             "tag": "warning", "newline": True})
 
     def _web_bundle_not_uploaded(self, detail: str = "") -> None:
         self.emit("console:log", {
-            "text": (f"  The firmware is on the board, but the web files in data/ did not upload{detail}. "
+            "text": (f"  The firmware is on the board, but data/ did not reach its LittleFS{detail}. "
                      "Unplug and replug the board, then press Upload again."),
             "tag": "error", "newline": True})
-        self.emit("notification", {"title": "Web files not uploaded",
+        self.emit("notification", {"title": "LittleFS not written",
                                    "message": "The firmware uploaded; data/ did not reach LittleFS. See the console.",
                                    "type": "warning"})
 
@@ -6612,7 +6617,7 @@ class MCUWebBackendAPI:
                 self._print_info_box("LittleFS Upload", [
                     ("Result", "Written and verified" if state.get("verified") else "Written"),
                     ("Write Time", f"{round(time.monotonic() - started, 2)}s")], tag="littlefs_header")
-                self._littlefs_log("  Web files written to LittleFS.")
+                self._littlefs_log(f"  {self._data_summary(self._web_bundle_dir('espressif8266'))} written to LittleFS.")
                 return True
             last = self._stop_requested or attempt == self.WEB_BUNDLE_TRIES
             self._littlefs_failure(state, last=last)
@@ -6637,11 +6642,11 @@ class MCUWebBackendAPI:
                              **_HOST_RUNTIME.process_options())
         except Exception as error:  # A broken tool must never stop the firmware upload.
             message = str(error) if isinstance(error, WebBundleError) else f"The LittleFS image could not be built ({error})."
-            self.emit("console:log", {"text": f"  Web Bundle not uploaded: {message}", "tag": "error", "newline": True})
-            self.emit("notification", {"title": "Web files not uploaded", "message": message, "type": "warning"})
+            self.emit("console:log", {"text": f"  LittleFS not written: {message}", "tag": "error", "newline": True})
+            self.emit("notification", {"title": "LittleFS not written", "message": message, "type": "warning"})
             return None
         self._littlefs_row("build", "  LittleFS image built from data/")
-        self._print_info_box("Web Bundle", [
+        self._print_info_box("LittleFS Image", [
             ("Files", f"{bundle['files']} from data/ ({max(1, round(bundle['bytes'] / 1024))} KB)"),
             ("Partition", f"{bundle['name']} ({bundle['size'] // 1024} KB)"),
             ("LittleFS at", f"0x{bundle['offset']:X}")], tag="littlefs_header")
@@ -6656,15 +6661,66 @@ class MCUWebBackendAPI:
         bundle = self._web_bundle_image(platform, Path(fast_bins["firmware"]).parent)
         if bundle:
             fast_bins["web_bundle"] = bundle
-            self._littlefs_log("  The web files go in the same upload as the firmware (Flashing … LittleFS).")
+            self._littlefs_log("  data/ goes in the same write as the firmware (Flashing … LittleFS).")
 
     def _web_bundle_written(self, bundle: dict, seconds: float | None = None, verified: bool = True) -> None:
+        # ESP8266 images come from PlatformIO's buildfs, which knows no address: its linker script has it.
+        at = f" at 0x{bundle['offset']:X}" if bundle.get("offset") is not None else ""
         fields = [("Result", "Written and verified" if verified else "Written"),
-                  ("Written", f"{int(bundle.get('size') or 0):,} bytes at 0x{bundle['offset']:X}")]
+                  ("Written", f"{int(bundle.get('size') or 0):,} bytes{at}")]
         if seconds is not None:
             fields.append(("Write Time", f"{round(seconds, 2)}s"))
         self._print_info_box("LittleFS Upload", fields, tag="littlefs_header")
-        self._littlefs_log(f"  Web files written to LittleFS at 0x{bundle['offset']:X}.")
+        self._littlefs_log(f"  {self._data_summary(bundle)} written to LittleFS{at}.")
+
+    def _littlefs_ota_image(self, platform: str, board_name: str) -> dict | None:
+        """data/ as a LittleFS image for a Wi-Fi (ArduinoOTA) upload, or None: no data/, or it could not
+        be built (the console says why; the firmware still goes). ESP32 builds it for the partition
+        table just compiled; ESP8266's filesystem region is in its linker script, so PlatformIO builds it."""
+        platform = str(platform or "").lower()
+        folder = self._web_bundle_dir(platform)
+        if folder is None:
+            return None
+        build_dir = self._board_build_dir(board_name)
+        if platform == "espressif32":
+            return self._web_bundle_image(platform, build_dir)
+        self._littlefs_section()
+        self._littlefs_row("build", "  ◇ Building the LittleFS image from data/ (PlatformIO buildfs)…")
+        image = build_dir / "littlefs.bin"
+        try:
+            pio_cmd = find_pio_executable()
+            if not pio_cmd:
+                raise RuntimeError("PlatformIO is not available. Run Bootstrap to repair it.")
+            cache_root = self._board_workspace_dir(board_name)
+            if not (cache_root / "platformio.ini").is_file():
+                self._generate_platformio_ini(cache_root)
+            _, launch_env = self._platformio_build_environment(self._get_jobs())
+            cwd = _HOST_RUNTIME.compiler_working_directory(cache_root) if sys.platform == "win32" else cache_root
+            image.unlink(missing_ok=True)
+            result = subprocess.run(list(pio_cmd) + ["run", *PLATFORMIO_RUN_OPTIONS, "-e", "mcu_env", "-t", "buildfs"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                    errors="replace", cwd=str(cwd), env=launch_env, timeout=300,
+                                    **_HOST_RUNTIME.process_options())
+            if result.returncode != 0 or not image.is_file():
+                detail = " ".join((result.stdout or "").split())[-240:]
+                raise RuntimeError(f"PlatformIO buildfs exited with code {result.returncode}: {detail or 'no output'}")
+        except Exception as error:  # A broken tool must never stop the firmware upload.
+            self.emit("console:log", {"text": f"  LittleFS not written: {error}", "tag": "error", "newline": True})
+            self.emit("notification", {"title": "LittleFS not written", "message": str(error), "type": "warning"})
+            return None
+        self._littlefs_row("build", "  LittleFS image built from data/")
+        from main.core.web_bundle_image import web_files
+        return {"image": str(image), "size": image.stat().st_size, "files": len(web_files(folder)), "offset": None}
+
+    @staticmethod
+    def _data_summary(source) -> str:
+        """'data/ (3 files)': a bundle's count, or a data/ folder's; never says what the files are for."""
+        if isinstance(source, dict):
+            count = source.get("files")
+        else:
+            from main.core.web_bundle_image import web_files
+            count = len(web_files(source)) if source else None
+        return f"data/ ({count} file{'' if count == 1 else 's'})" if count else "data/"
 
     def _send_web_bundle(self, port, binfo: dict, platform: str, build_dir, *, reset_after: bool, uploadfs) -> None:
         """After the firmware and before the board restart: write the sketch's data/ (ESP32 image,
