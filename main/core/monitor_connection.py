@@ -125,6 +125,13 @@ def retire_connection(conn, *, timeout=1.5) -> bool:
     return done.wait(timeout)
 
 
+def set_rts(conn, state: bool) -> None:
+    """Set RTS so that every driver sends it. Windows' usbser.sys sends an RTS change only with a
+    DTR request, so DTR is set again to its own state, as esptool does."""
+    conn.rts = state
+    conn.dtr = conn.dtr
+
+
 @contextmanager
 def idle_after_reset(conn):
     """Always attempt both idle lines, keeping an original waveform failure."""
@@ -136,7 +143,8 @@ def idle_after_reset(conn):
         raise
     finally:
         cleanup = None
-        for line in ("dtr", "rts"):
+        # RTS first: on usbser.sys the DTR request is what carries RTS's idle state to the device.
+        for line in ("rts", "dtr"):
             try:
                 setattr(conn, line, False)
             except Exception as exc:

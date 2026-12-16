@@ -42,7 +42,7 @@ from main.qt.sketch_tools.serial_links import find_links, parse_address
 from main.qt.sketch_tools.source import extract_pages
 from main.qt.sketch_tools.wiring_art import paint_component
 from main.qt.sketch_tools.wiring_dialogs import GroundSocketsDialog, open_schematic_guide, open_wiring_notice
-from main.qt.sketch_tools.wiring_model import analyze_project_gpio
+from main.qt.sketch_tools.wiring_model import analyze_project_gpio, gpio_references
 from main.qt.sketch_tools.wiring_scene import WiringScene
 from src.modules.application_sources import is_application_source
 from src.modules.sketch_tool_assets import ASSET_FILES
@@ -123,6 +123,67 @@ class SourceChecks(OwnedSketch):
                                 ("espressif32", "esp32-c3-devkitm-1"), ("renesas-ra", "uno_r4_wifi")):
             self.assertTrue(any((row["platform"], row["id"]) == (platform, board) for row in records))
         self.assertTrue(board_choice("S3", S3).pinout)
+
+    def test_both_languages_draw_the_same_generic_espressif_board(self):
+        from main.core.micropython_backend import board_info
+        pairs = (
+            ("ESP32 Dev Module", {"platform": "espressif32", "board": "esp32dev", "arduino_board_id": "esp32"},
+             "ESP32 / WROOM"),
+            # The catalog resolves these Arduino rows to other PlatformIO boards (or none).
+            ("ESP32S3 Dev Module", {"platform": "espressif32", "board": "esp32-s3-devkitm-1",
+                                    "arduino_board_id": "esp32s3", "mcu": "esp32s3"}, "ESP32-S3"),
+            ("ESP32S3 Dev Module Octal (WROOM2)", {"platform": "espressif32", "board": "",
+                                                   "arduino_board_id": "esp32s3-octal", "mcu": "esp32s3"}, "ESP32-S3"),
+            ("ESP32C3 Dev Module", {"platform": "espressif32", "board": "rymcu-esp32-c3-devkitm-1",
+                                    "arduino_board_id": "esp32c3", "mcu": "esp32c3"}, "ESP32-C3"),
+            ("ESP32C6 Dev Module", {"platform": "espressif32", "board": "", "arduino_board_id": "esp32c6"}, "ESP32-C6"),
+        )
+        for arduino, info, micropython in pairs:
+            with self.subTest(board=arduino):
+                one, other = board_choice(arduino, info), board_choice(micropython, board_info(micropython))
+                self.assertEqual((one.target, one.pin_count, one.esp_model), (other.target, other.pin_count, other.esp_model))
+                self.assertIsNotNone(one.esp_model)
+        self.assertTrue(board_choice(*pairs[2][:2]).octal)
+        self.assertFalse(board_choice(*pairs[1][:2]).octal)
+
+    def test_the_s3_boards_own_neopixel_is_drawn_on_the_board(self):
+        s3 = board_choice("ESP32S3 Dev Module", {"platform": "espressif32", "arduino_board_id": "esp32s3"})
+        octal = board_choice("ESP32S3 Dev Module Octal (WROOM2)",
+                             {"platform": "espressif32", "arduino_board_id": "esp32s3-octal"})
+        sources = {
+            "Blink.ino": "void setup() { pinMode(LED_BUILTIN, OUTPUT); }\n"
+                         "void loop() { digitalWrite(LED_BUILTIN, HIGH); }\n",
+            "Rgb.ino": "void setup() {}\nvoid loop() { rgbLedWrite(RGB_BUILTIN, 0, 0, 64); }\n",
+            "Strip.ino": "#include <Adafruit_NeoPixel.h>\nAdafruit_NeoPixel strip(1, 48, NEO_GRB + NEO_KHZ800);\n"
+                         "void setup() { strip.begin(); }\nvoid loop() {}\n",
+            "main.py": "from machine import Pin\nimport neopixel\nled = neopixel.NeoPixel(Pin(38), 1)\n",
+        }
+        for name, text in sources.items():
+            with self.subTest(sketch=name):
+                references = gpio_references(text, name)
+                self.assertTrue(references, name)
+                drawing = sketch_diagram(references, s3)
+                board = drawing["parts"][0]
+                self.assertTrue(board["rgbLedLit"])
+                self.assertEqual(len(drawing["parts"]), 1, "No external NeoPixel or LED for the board's own")
+                self.assertEqual(drawing["connections"], [])
+        # An external strip on another pin is still a part with its wire.
+        external = gpio_references("void loop() { neopixelWrite(5, 255, 0, 0); }\n", "Strip.ino")
+        drawing = sketch_diagram(external, s3)
+        self.assertEqual([part["type"] for part in drawing["parts"]], ["esp32-board", "wokwi-neopixel"])
+        self.assertNotIn("rgbLedLit", drawing["parts"][0])
+        # On the Octal WROOM-2 board the LED is on GPIO38; RGB_BUILTIN (GPIO48) gets a warning.
+        rgb = gpio_references(sources["Rgb.ino"], "Rgb.ino")
+        self.assertTrue(any("GPIO38" in warning for warning in sketch_diagram(rgb, octal)["warnings"]))
+        right_pin = gpio_references("void loop() { rgbLedWrite(38, 0, 0, 64); }\n", "Rgb.ino")
+        self.assertFalse(any("1.8 V" in warning for warning in sketch_diagram(right_pin, octal)["warnings"]))
+        self.assertEqual(sketch_diagram(right_pin, octal)["parts"][0]["rgbLedPin"], "GPIO38")
+        surface = QImage(260, 360, QImage.Format.Format_RGB32)
+        surface.fill(Qt.GlobalColor.black)
+        scene = WiringScene(sketch_diagram(rgb, s3))
+        with QPainter(surface) as painter:
+            from main.qt.sketch_tools.wiring_theme import drawing_theme
+            scene.paint(painter, drawing_theme("light"), scene.board.rect)
 
     def test_esp32_diagrams_use_documented_headers_only_for_named_boards(self):
         self.main_source.write_text(ESP32_LED, encoding="utf-8")
@@ -244,6 +305,27 @@ class SourceChecks(OwnedSketch):
         self.assertEqual([path for path, _ in pages], [alias / function.name])
         self.assertIn("Unsaved dashboard", pages[0][1].markup)
         self.assertEqual(function.read_text(encoding="utf-8"), SPLIT_CPP)
+
+    def test_web_bundle_pages_preview_with_their_own_stylesheets_and_scripts(self):
+        from main.core.sketch_layout import web_bundle
+        web_bundle(self.project)
+        data = self.project / "data"
+        (data / "settings.html").write_text('<!doctype html><html><head><script src="/app.js" defer></script>'
+                                            '<link rel="icon" href="logo.png"></head><body><p id="status">'
+                                            '</p></body></html>', encoding="utf-8")
+        unsaved = (data / "style.css").read_text(encoding="utf-8") + "main { color: teal; }\n"
+        pages, _, _ = _SketchReader().read(self.project, {str(data / "style.css"): unsaved}, "")
+        markup = {path.name: page.markup for path, page in pages if path.parent == data}
+        self.assertEqual(sorted(markup), ["index.html", "settings.html"], "Each data/ page, and no other data/ file")
+        index = markup["index.html"]
+        self.assertIn("main { color: teal; }", index, "The stylesheet goes inline, unsaved text included")
+        self.assertIn('fetch("/api/led", { method })', index, "So does the script")
+        self.assertNotIn('src="app.js"', index)
+        self.assertNotIn('href="style.css"', index)
+        settings = markup["settings.html"]
+        self.assertLess(settings.index('<p id="status">'), settings.index("<script defer>"),
+                        "A deferred script still runs after the page it reads")
+        self.assertIn('<link rel="icon" href="logo.png">', settings, "Files Preview cannot inline stay as written")
 
     def test_link_recognition_preserves_serial_text_and_requires_http(self):
         content = "📡 192.168.42.1/control, https://espressif.com/. www.arduino.cc. board.local:8080"

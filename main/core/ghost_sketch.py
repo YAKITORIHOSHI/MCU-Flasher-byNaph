@@ -2,7 +2,8 @@
 
 The ownership record lives beside the project, outside its build cache and
 source set. Temporary projects remain available until their workspace releases
-them; publishing a saved copy never removes the original recovery material.
+them. Publishing copies the sources only; once the editor has moved to the
+saved copy, the workspace deletes the Ghost (owner's ask, Dec 16).
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import tempfile
 from src.modules.platform_runtime import app_cache_dir
 from src.modules.micropython_tools import ensure_project_venv
 from main.core.constants import AI_PROJECT_STORAGE_DIR, PROJECT_BUILD_CACHE_DIR
+from main.core.file_utils import WEB_EXTENSIONS, organized_source_files
 from main.core.sketch_project import (
     ARDUINO, ARDUINO_SOURCES, MICROPYTHON, MICROPYTHON_SOURCES, MICROPYTHON_STARTER,
     arduino_main_file, micropython_entry_problem,
@@ -51,7 +53,7 @@ def ghost_project_unchanged(project_path: str | Path | None) -> bool:
         project = Path(project_path)
         python = ghost_project_language(project) == MICROPYTHON
         starter, content = ("main.py", MICROPYTHON_STARTER) if python else (_STARTER_FILE, _STARTER_SOURCE)
-        sources = [path for path in project.iterdir() if path.suffix.lower() in _source_extensions(project)]
+        sources = list(ghost_source_files(project).values())
         if len(sources) != 1 or sources[0].name != starter or not sources[0].is_file():
             return False
         return sources[0].read_bytes() == content.encode("utf-8")
@@ -125,21 +127,29 @@ def _source_extensions(project: Path):
     return MICROPYTHON_SOURCES if ghost_project_language(project) == MICROPYTHON else ARDUINO_SOURCES
 
 
+def ghost_source_files(project: str | Path) -> dict[str, Path]:
+    """The sketch's files by path relative to it: root sources, a C++ sketch's src, src/h and
+    src/cpp files, and a Web Bundle's data/ files. Saving copies all of them."""
+    project = Path(project)
+    extensions = _source_extensions(project)
+    files = {path.name: path for path in project.iterdir() if path.suffix.lower() in extensions}
+    for path in organized_source_files(project, {*extensions, *WEB_EXTENSIONS}):
+        files[path.relative_to(project).as_posix()] = path
+    return files
+
+
 def _source_snapshot(project: Path) -> dict[str, tuple[tuple[int, int, int, int], bytes]]:
     sources = {}
-    extensions = _source_extensions(project)
-    for path in project.iterdir():
-        if path.suffix.lower() not in extensions:
-            continue
+    for name, path in ghost_source_files(project).items():
         metadata = path.lstat()
         if not stat.S_ISREG(metadata.st_mode):
-            raise ValueError(f"Use a regular root source file before saving: {path.name}")
+            raise ValueError(f"Use a regular source file before saving: {name}")
         identity = (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns)
         content = path.read_bytes()
         after = path.lstat()
         if identity != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
             raise OSError("Sketch sources changed while preparing the save. Try again.")
-        sources[path.name] = (identity, content)
+        sources[name] = (identity, content)
     if not sources:
         raise ValueError("Add a supported sketch source before saving Ghost Sketch.")
     return sources
@@ -147,7 +157,8 @@ def _source_snapshot(project: Path) -> dict[str, tuple[tuple[int, int, int, int]
 
 def promote_ghost_project(project_path: str | Path, destination: str | Path,
                           *, renames: dict[str, str] | None = None) -> Path:
-    """Publish verified root source bytes to an absent or empty destination.
+    """Publish verified source bytes to an absent or empty destination: root sources,
+    src, src/h and src/cpp files, and a Web Bundle's data/ files (``ghost_source_files``).
 
     All staging happens beside the destination. Existing destination content is
     never merged or overwritten, and the original Ghost project stays intact.
@@ -175,15 +186,24 @@ def promote_ghost_project(project_path: str | Path, destination: str | Path,
     snapshot = _source_snapshot(source)
     extensions = _source_extensions(source)
     saved_names = [renames.get(name, name) for name in snapshot]
-    if (any(name not in snapshot for name in renames)
+
+    def unsafe(name: str) -> bool:
+        # Root sources keep the old rule; src/ and data/ files keep their folder.
+        if "/" not in name:
+            return Path(name).name != name or Path(name).suffix.lower() not in extensions
+        parts = name.split("/")
+        return (any(part in ("", ".", "..") for part in parts)
+                or Path(parts[-1]).suffix.lower() not in {*extensions, *WEB_EXTENSIONS})
+
+    if (any(name not in snapshot or "/" in name for name in renames)
             or len({name.casefold() for name in saved_names}) != len(saved_names)
-            or any(Path(name).name != name or Path(name).suffix.lower() not in extensions
-                   for name in saved_names)):
+            or any(unsafe(name) for name in saved_names)):
         raise ValueError("The saved source names would collide. Choose another sketch name.")
     stage = Path(tempfile.mkdtemp(prefix=".mcu-ghost-save-", dir=target.parent))
     try:
         for name, (_identity, content) in snapshot.items():
             saved = renames.get(name, name)
+            (stage / saved).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, stage / saved)
             if (stage / saved).read_bytes() != content:
                 raise OSError("Sketch sources changed while copying. Try again.")

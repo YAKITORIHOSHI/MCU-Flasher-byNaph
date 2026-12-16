@@ -41,6 +41,11 @@ if not enforce_minimum_cpu_requirement():
 from src.modules.private_python_guard import enforce_private_python
 enforce_private_python()
 
+# A Linux account that joined dialout after signing in gets it now, not at the next sign-in.
+from src.modules.platform_runtime import keep_files_private_to_group, regain_serial_group
+regain_serial_group()
+keep_files_private_to_group()
+
 from src.modules.offline_runtime import activate
 from src.modules.offline_mode import offline_enabled
 activate(offline_enabled())

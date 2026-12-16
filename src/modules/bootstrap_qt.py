@@ -104,7 +104,7 @@ class BootstrapDialog(GlassDialog):
         # MicroPython setup's per-board page (header card and that board's output), built on first use.
         self._firmware_page = None
         self._firmware_active = False
-        self.setWindowTitle("MCU Flasher by Naph — Setup")
+        self.setWindowTitle("MCU Flasher — Setup")
         self.setObjectName("BootstrapDialog")
         try:
             from main.qt.theme import register_fonts
@@ -414,7 +414,7 @@ class BootstrapDialog(GlassDialog):
         header_layout.addWidget((self._lite and paper.logo(header)) or VectorGlyph("brand", header, cyan, 32))
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
-        self.title_lbl = QLabel("MCU Lite" if self._lite else "MCU Flasher by Naph", header)
+        self.title_lbl = QLabel("MCU Lite" if self._lite else "MCU Flasher", header)
         self.title_lbl.setObjectName("titleLabel")
         self.title_lbl.setWordWrap(True)
         self.sub_lbl = QLabel("Runtime setup · Prepare your workspace", header)

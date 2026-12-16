@@ -158,6 +158,7 @@ class AIChangesChecks(unittest.TestCase):
 
     def test_manual_backend_templates_and_new_project_header_are_minimal(self):
         from main import web_bridge
+        from main.core.file_utils import organized_destination
         api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
         api.sketch_dir_path = self.root
         api.is_busy = False
@@ -172,7 +173,8 @@ class AIChangesChecks(unittest.TestCase):
             for name, expected in (("manual.cpp", ""), ("manual.h", "#pragma once\n"),
                                    ("manual.ino", "void setup() {\n\n}\n\nvoid loop() {\n\n}\n")):
                 self.assertTrue(api.add_project_file(name)["success"])
-                self.assertEqual((self.root / name).read_text(), expected)
+                # A C++ sketch keeps new headers in src/h and new sources in src/cpp.
+                self.assertEqual(organized_destination(self.root, name).read_text(), expected)
             self.assertTrue(api.create_project(parent_dir=str(self.root), name="Fresh", include_h=True,
                                                include_cpp=True)["success"])
         self.assertEqual((self.root / "Fresh/Fresh.cpp").read_text(), '#include "Fresh.h"\n')
@@ -181,6 +183,46 @@ class AIChangesChecks(unittest.TestCase):
                          '#include "Fresh.h"\n\nvoid setup() {\n\n}\n\nvoid loop() {\n\n}\n')
         self.scan(api.ai_watcher)
         self.assertFalse(self.manager.has_any_pending_ai_edits())
+
+    def test_files_added_outside_the_editor_to_src_and_data_are_reviewed(self):
+        from main import web_bridge
+        watcher = self.watcher()
+        (self.root / "src" / "h").mkdir(parents=True)
+        self.scan(watcher)
+        added = [self.root / "src" / "extra.h", self.root / "src" / "h" / "util.hpp"]
+        for path in added:
+            path.write_text("#pragma once\n", encoding="utf-8")
+        (self.root / "src" / "notes.md").write_text("not a source\n", encoding="utf-8")
+        self.scan(watcher)
+        for item in watcher._pending_settle.values():
+            item["last_change_time"] -= 1
+        result = self.scan(watcher)
+        for path in added:
+            self.assertFalse(self.manager.consume_ai_edit_snapshot(str(path))["beforeExists"], path.name)
+            self.assertTrue(self.manager.accept_ai_edit(str(path))["success"])
+        self.assertFalse(self.manager.has_any_pending_ai_edits(), "Only C/C++ files in src are sources")
+        self.assertFalse([name for name in result["files"] if Path(name).parent != self.root],
+                         "Windows keeps a watched folder from being renamed: src/ and data/ are polled")
+        # The + chip's (or the AI's mcu-flasher web-bundle) files are the app's own: never an AI edit.
+        api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        api.sketch_dir_path, api.is_busy, api.ai_watcher = self.root, False, watcher
+        api._project_files_changed = Mock()
+        with patch.object(web_bridge, "is_application_codebase_dir", return_value=False):
+            result = api.add_web_bundle()
+        self.assertEqual(result["message"], "Created data/index.html, data/style.css, data/app.js.")
+        self.scan(watcher)
+        for item in watcher._pending_settle.values():
+            item["last_change_time"] -= 1
+        self.scan(watcher)
+        self.assertFalse(self.manager.has_any_pending_ai_edits())
+        # An edit to a Web Bundle file from outside the editor is reviewed like any other.
+        (self.root / "data" / "app.js").write_text("// AI\n", encoding="utf-8")
+        self.scan(watcher)
+        for item in watcher._pending_settle.values():
+            item["last_change_time"] -= 1
+        self.scan(watcher)
+        self.assertTrue(self.manager.consume_ai_edit_snapshot(str(self.root / "data" / "app.js"))["beforeExists"])
+        self.assertEqual(api.add_web_bundle()["message"], "data/ already has index.html, style.css and app.js.")
 
     def test_external_file_deletion_is_reviewed_and_reject_restores(self):
         path = self.root / "external.txt"

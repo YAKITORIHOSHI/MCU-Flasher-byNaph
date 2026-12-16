@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import queue
+import shutil
 import threading
 from pathlib import Path
 import subprocess
@@ -17,7 +18,7 @@ import psutil  # Load the native backend before host-policy fixtures change sys.
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 from isolation import child_setup, environment
-from worker import (ORIGINAL, Worker, snapshot_engine, snapshot_sources, project_source_inventory,
+from worker import (ORIGINAL, Worker, _first_root_file, snapshot_engine, snapshot_sources, project_source_inventory,
                     read_project_sources, host_check, hold_lock, live_workers, try_lock)
 
 
@@ -32,7 +33,7 @@ class Recorder:
 def verify_cloud(check, worker, base):
     """The Open sketch dialog's Cloud tab, worker side, against a stand-in account: no network or keyring."""
     import cloud as lite_cloud
-    from main.core.cloud_sketch_service import LINK_NAME, CloudNameConflict, _root_snapshot, _source_hashes
+    from main.core.cloud_sketch_service import LINK_NAME, CloudLocalConflict, CloudNameConflict, _root_snapshot, _source_hashes
     downloads = base / "cloud-downloads"
     working = downloads / "Cloud" / "Rover"
     pulls, uploads = [], []
@@ -50,6 +51,10 @@ def verify_cloud(check, worker, base):
         def working_directory(self, sketch_id, name):
             working.mkdir(parents=True, exist_ok=True)
             return working
+
+        def local_copy_state(self, root, sketch_id):
+            link = json.loads((Path(root) / LINK_NAME).read_text(encoding="utf-8"))
+            return link.get("sha256") != _source_hashes(_root_snapshot(root)), link["revision"] < 2
 
         def pull_project(self, sketch_id, destination=None):
             pulls.append(Path(destination))
@@ -95,6 +100,13 @@ def verify_cloud(check, worker, base):
         edited = ask(action="open", sketch="s1")
     check(len(pulls) == 2 and "changes that are not in Cloud" in edited["cloud"]["message"]
           and edited.get("cloud:open") == {"path": str(working)}, "an edited copy opens as it is and is never pulled over")
+    same_name = working.parent / "Rover (local)"
+    with patch.object(tab.service, "working_directory",
+                      side_effect=CloudLocalConflict(same_name, "s1", "Rover", "state", 2)):
+        kept = ask(action="open", sketch="s1")
+    check(len(pulls) == 2 and kept.get("cloud:open") == {"path": str(same_name)}
+          and "already saved on this computer" in kept["cloud"]["message"],
+          "a same-name sketch on this computer opens instead of being replaced")
     refused = ask(action="upload")["cloud"]
     check(refused["failed"] and "Open a sketch first" in refused["message"] and not uploads,
           "Save to Cloud needs an open sketch")
@@ -204,9 +216,13 @@ def verify_micropython(check, worker, base, esp, uno, refusal):
           and (staged / "main.py").read_bytes() == code and (staged / "boot.py").is_file()
           and (staged / "notes.txt").is_file() and not (project / ".venv").exists(),
           "Lite recognizes a MicroPython main.py and stages only root sources")
-    # MicroPython's own boards replace PlatformIO's while the sketch is open.
+    # Another sketch starts with no board, as in the main app (_release_hardware_for_new_sketch);
+    # MicroPython's own boards then replace PlatformIO's while the sketch is open.
+    check(not worker.api.current_board, "another sketch opens with no board selected, as in the main app")
     esp = "ESP32 / WROOM"
-    check(worker.api.current_board == esp, "the PlatformIO ESP32 target becomes MicroPython's ESP32 / WROOM")
+    with patch.object(tools, "idf_ready", return_value=True):
+        worker.dispatch({"cmd": "board", "name": esp})
+    check(worker.api.current_board == esp, "a MicroPython sketch takes MicroPython's ESP32 / WROOM")
     before = len(worker.output.events)
     worker.dispatch({"cmd": "boards", "query": "c3"})
     found = [data for event, data in worker.output.events[before:] if event == "boards"][-1]["items"]
@@ -478,6 +494,47 @@ def main():
             else:
                 check(False, "linked root sources are refused")
             (source / "linked.cpp").unlink()
+        # The main app's sketch layout: src/h, src/cpp and data/ travel with the staged copy.
+        for name, text in (("src/h/LED.h", "#pragma once\n"), ("src/cpp/LED.cpp", '#include "../h/LED.h"\n'),
+                           ("data/index.html", "<p>LED</p>\n"), ("data/.hidden", "x"), ("src/h/deeper/skip.h", "x"),
+                           ("src/extra.h", "// added by hand\n"), ("src/notes.md", "x")):
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_text(text, encoding="utf-8")
+        _, staged, files, _, language = snapshot_sources(source, state)
+        check(language == "arduino" and files == ["FixtureSketch.ino", "data/index.html", "src/cpp/LED.cpp", "src/extra.h",
+                                                  "src/h/LED.h"],
+              "src, src/h, src/cpp and data/ files are captured, without dotfiles, other files or deeper folders")
+        check(all((staged / name).read_bytes() == (source / name).read_bytes() for name in files),
+              "layout files are staged in the same folders")
+        check(_first_root_file(["data/index.html", "src/h/LED.h", "FixtureSketch.ino"]) == "FixtureSketch.ino",
+              "an action starts from a root source, never a layout file")
+        (source / "src/h/LED.h").unlink()
+        (source / "src/extra.h").unlink()
+        snapshot_sources(source, state)
+        check(not (staged / "src/h/LED.h").exists() and not (staged / "src/extra.h").exists()
+              and (staged / "src/cpp/LED.cpp").is_file(),
+              "a deleted layout file does not linger in the staged sketch")
+        from main.core import secret_keys
+        system = "windows" if os.name == "nt" else "linux"
+        check(secret_keys._home() == ORIGINAL / "src/.user-data" / system / "data/secret-keys",
+              "Lite reads Secret Keys where the main app keeps them")
+        if os.name != "nt":  # Windows keeps the computer key in Credential Manager: never touch it in a test.
+            keys_home = base / "secret-keys"
+            secret_keys._computer_key_cache = None
+            with patch.object(secret_keys, "_home", lambda: keys_home):
+                secret_keys.store("local", "WIFI_SSID", "home-net", sketch_dir=source)
+                snapshot_sources(source, state)
+                check(secret_keys.local_path(staged).read_bytes() == secret_keys.local_path(source).read_bytes()
+                      and secret_keys.reveal("local", "WIFI_SSID", sketch_dir=staged) == "home-net"
+                      and b"home-net" not in secret_keys.local_path(staged).read_bytes(),
+                      "a sketch's Local Keys reach its staged copy still sealed, and open there")
+                secret_keys.local_path(source).unlink()
+                snapshot_sources(source, state)
+                check(not secret_keys.local_path(staged).exists(), "removed Local Keys leave the staged copy too")
+            secret_keys._computer_key_cache = None
+        for name in ("src", "data"):
+            shutil.rmtree(source / name)
+        snapshot_sources(source, state)
         from PySide6.QtCore import QCoreApplication
         app = QCoreApplication.instance() or QCoreApplication([])
         from main.core.config import load_gui_config, save_gui_config

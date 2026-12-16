@@ -56,7 +56,7 @@ class BootstrapEnvironmentChecks(unittest.TestCase):
                     patch.object(preflight, "sys", SimpleNamespace(platform="linux")), \
                     patch.object(preflight.metadata, "version", return_value=version), \
                     patch.object(subprocess, "run", side_effect=AssertionError("Installer was invoked")):
-                with self.assertRaisesRegex(RuntimeError, "--repair.*>=8.1.8,<8.2"):
+                with self.assertRaisesRegex(RuntimeError, "Setup installs Click >=8.1.8,<8.2 when MCU Flasher opens"):
                     preflight.check_platformio_click_compatibility()
 
     def test_click_compatibility_accepts_stable_81_and_preserves_windows_boundary(self):
@@ -75,7 +75,7 @@ class BootstrapEnvironmentChecks(unittest.TestCase):
             with self.subTest(result=str(result)), \
                     patch.object(preflight, "sys", SimpleNamespace(platform="linux")), \
                     patch.object(preflight.metadata, "version", **kwargs):
-                with self.assertRaisesRegex(RuntimeError, "--repair"):
+                with self.assertRaisesRegex(RuntimeError, "Setup repairs this when MCU Flasher opens"):
                     preflight.check_platformio_click_compatibility()
 
     def test_runtime_rejects_deprecated_click_before_native_imports(self):
@@ -87,7 +87,7 @@ class BootstrapEnvironmentChecks(unittest.TestCase):
                 patch.object(preflight.importlib.util, "find_spec", return_value=None), \
                 patch.object(preflight.metadata, "version", return_value="8.5.0"), \
                 patch("src.modules.mbed_compat.prepare_dependencies", side_effect=AssertionError("Native imports ran")):
-            with self.assertRaisesRegex(RuntimeError, "Click 8.5.0.*--repair"):
+            with self.assertRaisesRegex(RuntimeError, "Click 8.5.0.*Setup installs Click"):
                 preflight.runtime_preflight(owning_root)
 
     def test_qt_compatibility_rejects_old_python_before_native_imports(self):
@@ -96,7 +96,7 @@ class BootstrapEnvironmentChecks(unittest.TestCase):
                     patch.object(preflight, "sys", SimpleNamespace(platform="linux", version_info=python)), \
                     patch.object(preflight.metadata, "version", return_value="6.12.0"), \
                     patch.object(subprocess, "run", side_effect=AssertionError("Installer was invoked")):
-                with self.assertRaisesRegex(RuntimeError, "--repair.*below 6.12"):
+                with self.assertRaisesRegex(RuntimeError, "Setup installs PySide6 below 6.12"):
                     preflight.check_qt_python_compatibility()
         owning_root = ROOT / "temp/audit/qt-compatibility-owner"
         private = str(owning_root / ".venv-linux")
@@ -122,7 +122,7 @@ class BootstrapEnvironmentChecks(unittest.TestCase):
             with self.subTest(result=str(result)), \
                     patch.object(preflight, "sys", SimpleNamespace(platform="linux", version_info=(3, 11))), \
                     patch.object(preflight.metadata, "version", **kwargs):
-                with self.assertRaisesRegex(RuntimeError, "--repair"):
+                with self.assertRaisesRegex(RuntimeError, "Setup repairs this when MCU Flasher opens"):
                     preflight.check_qt_python_compatibility()
 
     def test_native_requirements_and_direct_entry_preserve_compatibility_boundary(self):
@@ -233,7 +233,8 @@ class UbuntuBootstrapChecks(unittest.TestCase):
                 patch.dict(os.environ, {"MCU_FLASHER_OFFLINE_RUNTIME": "", "MCU_FLASHER_WORKSPACE_RUNTIME": ""}), \
                 contextlib.redirect_stderr(output):
             self.assertEqual(setup.main([]), 1)
-        self.assertIn("Ubuntu prerequisites", output.getvalue())
+        from src.modules.ubuntu_release import linux_label  # This host's own name, on Mint and Fedora too.
+        self.assertIn(f"{linux_label()} prerequisites", output.getvalue())
         self.assertIn("sudo apt install libxcb-cursor0", output.getvalue())
 
     def test_damaged_qt_files_get_one_forced_reinstall_before_the_final_check(self):

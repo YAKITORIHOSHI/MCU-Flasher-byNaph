@@ -74,15 +74,18 @@ def _stage_sources(api, staging):
     staged_bytes = {}
     staged_sources = {}
     for path in sources:
-        destination = staging / (f"{staging.name}.ino" if path == primary else path.name)
-        if destination.name in expected:
+        # src/h and src/cpp keep their place: Arduino CLI compiles the sketch's src folder.
+        relative = path.relative_to(api.sketch_dir_path).as_posix()
+        destination = staging / (f"{staging.name}.ino" if path == primary else relative)
+        if relative in expected:
             raise RuntimeError("The sketch source names collide when preparing Arduino CLI")
-        expected.add(destination.name)
+        expected.add(destination.name if path == primary else relative)
+        destination.parent.mkdir(parents=True, exist_ok=True)
         api._stage_root_source_file(path, destination)
         digest = sha256_file(destination)
         if sha256_file(path) != digest:
             raise RuntimeError("Sketch source bytes changed while preparing Arduino CLI. Compile again")
-        staged_bytes[destination.name] = digest
+        staged_bytes[destination.relative_to(staging).as_posix()] = digest
         staged_sources[path.name] = destination
     if primary is None:
         name = staging.name + ".ino"
@@ -93,6 +96,11 @@ def _stage_sources(api, staging):
     for path in staging.iterdir():
         if path.is_file() and path.suffix.lower() in (".ino", ".cpp", ".c", ".h", ".hpp") and path.name not in expected:
             path.unlink()
+    from main.core.file_utils import SOURCE_FOLDERS
+    for folder in SOURCE_FOLDERS:
+        for path in (staging / folder).iterdir() if (staging / folder).is_dir() else ():
+            if path.is_file() and f"{folder}/{path.name}" not in expected:
+                path.unlink()
     return staged_sources, staged_bytes
 
 
@@ -214,6 +222,13 @@ def run_arduino_operation(api, *, upload=False):
             # Arduino supports repeated collection flags. Both stores were
             # prepared by Bootstrap/downloader; this worker never installs.
             compile_command += library_flags
+            from main.core.secret_keys import HEADER, write_header
+            secret_mark = write_header(workspace, api._secret_key_values())
+            if secret_mark:
+                # Secret Keys: a forced include outside the staged sketch, marked so a change rebuilds.
+                flags = f'-include "{(workspace / HEADER).as_posix()}" {secret_mark}'
+                compile_command += ["--build-property", f"compiler.cpp.extra_flags={flags}",
+                                    "--build-property", f"compiler.c.extra_flags={flags}"]
             if not previous_inputs_valid:
                 # Coarse-timestamp library edits must not reuse stale objects.
                 compile_command += ["--clean"]
@@ -278,6 +293,11 @@ def run_arduino_operation(api, *, upload=False):
         upload_time = time.monotonic()
         _stream(api, command + ["upload", "--fqbn", fqbn, "--port", port, "--input-dir", str(build), str(staging)], environment, workspace, upload=True, upload_log=upload_log)
         upload_log.finish(True, time.monotonic() - upload_time)
+        data = Path(api.sketch_dir_path or ".") / "data"
+        if api.sketch_dir_path and data.is_dir() and any(path.is_file() for path in data.rglob("*")):
+            _log(api, "This board uploads through Arduino CLI, which writes the firmware only: the Web Bundle in "
+                      "data/ did not go to the board. Pick the board's PlatformIO entry to upload data/ to LittleFS.",
+                 "warning")
         api.emit("notification", {"title": "Upload completed", "message": "Arduino CLI reported a successful upload.", "type": "success"})
         api.emit("console:progress", {"action": "Completed", "percent": 100})
         succeeded = True

@@ -44,7 +44,7 @@ class HoldingWindow:
     WIDTH, HEIGHT = 560, 250
     TICK_SECONDS = .1
 
-    def __init__(self, icon: Path | None = None, title: str = "MCU Flasher by Naph — Setup"):
+    def __init__(self, icon: Path | None = None, title: str = "MCU Flasher — Setup"):
         self._icon, self._title = icon, title
         self._status = ""
         self._percent: float | None = None

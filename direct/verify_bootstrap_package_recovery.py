@@ -532,9 +532,41 @@ class RecoveryChecks(unittest.TestCase):
                 info = path.stat()
                 self.assertIn((info.st_dev, info.st_ino), synchronized)
             return original_publish(stage, destination)
-        with patch.object(recovery.os, "fsync", observed_sync), \
+        with patch.object(recovery, "_SYNCFS", None), patch.object(recovery.os, "fsync", observed_sync), \
                 patch.object(recovery, "_publish_absent", before_publish), recovery.atomic_package_writes(self.core):
             installer.shutil.copytree(source, target, symlinks=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "syncfs belongs to Linux")
+    def test_linux_publishes_a_staged_package_after_one_filesystem_flush(self):
+        recovery = self.recovery()
+        self.assertIsNotNone(recovery._SYNCFS, "Ubuntu, Mint and Fedora flush a staged package with syncfs")
+        from platformio.package.manager import _install as installer
+        source, target = self.copy_fixture()
+        (source / "directory").mkdir()
+        (source / "directory/nested").write_bytes(b"nested")
+        events, per_file = [], []
+        real_syncfs, real_fsync = recovery._SYNCFS, os.fsync
+        def observed_syncfs(descriptor):
+            events.append(("flush", os.fstat(descriptor).st_dev))
+            return real_syncfs(descriptor)
+        def observed_fsync(descriptor):
+            if ".mcu-package-staging" in os.readlink(f"/proc/self/fd/{descriptor}") and \
+                    stat.S_ISREG(os.fstat(descriptor).st_mode):
+                per_file.append(descriptor)
+            return real_fsync(descriptor)
+        original_publish = recovery._publish_absent
+        def before_publish(stage, destination):
+            events.append(("publish", stage.stat().st_dev))
+            return original_publish(stage, destination)
+        with patch.object(recovery, "_SYNCFS", observed_syncfs), patch.object(recovery.os, "fsync", observed_fsync), \
+                patch.object(recovery, "_publish_absent", before_publish), recovery.atomic_package_writes(self.core):
+            installer.shutil.copytree(source, target, symlinks=True)
+        self.assertEqual(per_file, [], "Staged files wait for one filesystem flush, not a commit each")
+        flush = next(index for index, event in enumerate(events) if event[0] == "flush")
+        publish = next(index for index, event in enumerate(events) if event[0] == "publish")
+        self.assertLess(flush, publish)
+        self.assertEqual(events[flush][1], events[publish][1])
+        self.assertEqual((target / "directory/nested").read_bytes(), b"nested")
 
     @unittest.skipUnless(sys.platform == "win32", "Requires native Windows file attributes and streams")
     def test_native_windows_archive_proxy_matches_native_copier_metadata_and_streams(self):

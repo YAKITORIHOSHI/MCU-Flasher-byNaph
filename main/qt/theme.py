@@ -410,7 +410,7 @@ def build_stylesheet(theme_mode: str = "default") -> str:
     glass_button_ids = ("btn-clean", "btn-reload", "btn-project", "btn-download", "btn-detach-editor",
                         "btn-toggle-editor", "btn-toggle-monitors", "btn-settings", "btn-ai-assistant",
                         "btn-copy-console", "btn-clear-console", "btn-serial-send", "btn-terminal-new",
-                        "btn-terminal-restart", "btn-terminal-clear", "btn-terminal-open")
+                        "btn-terminal-restart", "btn-terminal-clear", "btn-terminal-open", "btn-action-status")
     accent_button_ids = ("btn-compile", "btn-upload", "btn-save", "btn-save-all")
 
     def buttons(ids, state: str, *, plain: bool = False) -> str:
@@ -805,7 +805,8 @@ QPushButton#btn-serial-send:enabled,
 QPushButton#btn-terminal-new:enabled,
 QPushButton#btn-terminal-restart:enabled,
 QPushButton#btn-terminal-clear:enabled,
-QPushButton#btn-terminal-open:enabled {{
+QPushButton#btn-terminal-open:enabled,
+QPushButton#btn-action-status:enabled {{
     background-color: {btn_clear};
     color: {text_bright};
     border: 1px solid {border};
@@ -819,7 +820,8 @@ QPushButton#btn-serial-send:enabled:hover,
 QPushButton#btn-terminal-new:enabled:hover,
 QPushButton#btn-terminal-restart:enabled:hover,
 QPushButton#btn-terminal-clear:enabled:hover,
-QPushButton#btn-terminal-open:enabled:hover {{
+QPushButton#btn-terminal-open:enabled:hover,
+QPushButton#btn-action-status:enabled:hover {{
     background-color: {btn_clear_h};
     border: 1px solid {border_lit};
     color: {text_bright};
@@ -830,7 +832,8 @@ QPushButton#btn-serial-send:disabled,
 QPushButton#btn-terminal-new:disabled,
 QPushButton#btn-terminal-restart:disabled,
 QPushButton#btn-terminal-clear:disabled,
-QPushButton#btn-terminal-open:disabled {{
+QPushButton#btn-terminal-open:disabled,
+QPushButton#btn-action-status:disabled {{
     background-color: {btn_disabled_bg};
     color: {btn_disabled_fg};
     border: 1px solid {btn_disabled_border};
@@ -1448,6 +1451,13 @@ QPushButton[role="primary"]:enabled:hover, QDialogButtonBox QPushButton:first-ch
 }}
 {buttons(accent_button_ids, ":enabled:pressed")} {{
     background: {accent_bottom}; color: {text_bright}; border: 1px solid {cyan};
+}}
+/* The Build Console's status: a glass capsule as tall as a checkbox row. After the glass rules,
+   whose 11 px radius is more than half its 17-18 px (the footer fixes that height), where Qt
+   draws square corners instead. */
+QPushButton#btn-action-status, QPushButton#btn-action-status:enabled, QPushButton#btn-action-status:hover,
+QPushButton#btn-action-status:pressed, QPushButton#btn-action-status:disabled {{
+    padding: 1px 10px; font-size: 10.5px; font-weight: 600; border-radius: 8px;
 }}
 QPushButton#btn-stop:enabled {{
     background: {liquid(translucent(red, 120), translucent(red, 62), translucent(red, 96), button_inner)};

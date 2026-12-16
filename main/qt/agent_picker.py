@@ -18,6 +18,7 @@ class AgentPicker(QObject):
     _found = Signal(int, object)
     _planned = Signal(int, str, object, str)
     _uninstalled = Signal(int, str, str)
+    _repaired = Signal(int, str, str)
     _connection = Signal(int, bool)
     _line = Signal(int, str)
     _finished = Signal(int, str, str)
@@ -34,6 +35,8 @@ class AgentPicker(QObject):
         chooser.start_requested.connect(self.chosen)
         chooser.download_requested.connect(self.download)
         chooser.uninstall_requested.connect(self.uninstall)
+        chooser.repair_requested.connect(self.repair)
+        self._repaired.connect(self._finish_repair, Qt.ConnectionType.QueuedConnection)
         self._planned.connect(self._confirm_removal, Qt.ConnectionType.QueuedConnection)
         self._uninstalled.connect(self._finish_removal, Qt.ConnectionType.QueuedConnection)
         chooser.cancel_requested.connect(self.cancel)
@@ -271,6 +274,74 @@ class AgentPicker(QObject):
             kept = "" if getattr(plan, "everything", False) else " Its settings and sign-ins are kept."
             self._chooser.show_message(f"{name} is uninstalled.{kept}")
             self.removed.emit(agent_id)
+        self.refresh()
+
+    # ── Repair (OpenCode) ────────────────────────────────────────────────────
+
+    def repair(self, agent_id: str) -> None:
+        """Ask, then back up, uninstall every channel, wipe and reinstall; never cut short half-way."""
+        if self._closed or self._cancel is not None or self._removal is not None or self._chooser.busy:
+            return
+        name = ai_agents.agent(agent_id).name
+        if not self._ask_repair(name):
+            return
+        self._job += 1
+        job, steps = self._job, threading.Event()
+        # The line updates and the one-second age follow this event; a repair offers no Cancel.
+        self._cancel = steps
+        self._stage, self._stage_at = f"Repairing {name}…", time.monotonic()
+        self._chooser.show_progress(agent_id, self._stage, cancellable=False)
+        self._beat.start()
+
+        def work():
+            from src.modules import opencode_reinstall as opencode_repair
+            sent = [0.0]
+
+            def line(text):
+                now = time.monotonic()
+                if now - sent[0] >= .12:
+                    sent[0] = now
+                    self._line.emit(job, text)
+            try:
+                result = opencode_repair.repair(on_line=line)
+                parts = [f"{name} is repaired. Its old settings and auth.json are in {result.backup}."]
+                if result.notes:
+                    parts.append("Still to do (needs an administrator): " + " ".join(result.notes))
+                message = " ".join(parts)
+            except opencode_repair.RepairError as exc:
+                message = f"!{exc}"
+            except Exception as exc:
+                message = f"!{name} could not be repaired: {exc}"
+            try:
+                self._repaired.emit(job, agent_id, message)
+            except RuntimeError:
+                pass
+        # Not a daemon: quitting waits for the repair instead of leaving OpenCode half-removed.
+        threading.Thread(target=work, name="MCU_AgentRepair", daemon=False).start()
+
+    def _ask_repair(self, name) -> bool:
+        from PySide6.QtWidgets import QMessageBox
+        from src.modules.opencode_reinstall import describe
+        box = QMessageBox(self._chooser.window())
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(f"Repair {name}")
+        box.setText(f"Repair {name}? It is closed, removed and installed again.")
+        box.setInformativeText(describe())
+        go = box.addButton("Repair", QMessageBox.ButtonRole.DestructiveRole)
+        keep = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(keep)
+        box.setEscapeButton(keep)
+        box.exec()
+        return box.clickedButton() is go
+
+    def _finish_repair(self, job, agent_id, message) -> None:
+        if job != self._job or self._closed:
+            return
+        self._cancel = None
+        self._beat.stop()
+        self._stage = ""
+        error = message.startswith("!")
+        self._chooser.show_message(message.lstrip("!"), error=error)
         self.refresh()
 
     def cancel(self) -> None:

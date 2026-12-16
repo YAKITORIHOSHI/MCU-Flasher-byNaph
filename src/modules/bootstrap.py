@@ -1272,7 +1272,7 @@ class BootstrapGUI:
 
     def log_banner(self):
         self._append("=" * 56, "section")
-        self._append("  MCU Flasher by Naph — Setup & Verification", "section")
+        self._append("  MCU Flasher — Setup & Verification", "section")
         self._append("=" * 56, "section")
         self._append("")
 
@@ -1608,10 +1608,10 @@ def banner():
     if _gui:
         _gui.log_banner()
     else:
-        _record_bootstrap_log("SECTION", "MCU Flasher by Naph - Bootstrap")
+        _record_bootstrap_log("SECTION", "MCU Flasher - Bootstrap")
         os.system("")
         print(f"\n{CYAN}{BOLD}{'=' * 56}")
-        print("   MCU Flasher by Naph — Bootstrap")
+        print("   MCU Flasher — Bootstrap")
         print(f"{'=' * 56}{RESET}\n")
 
 def status(msg: str, color: str = CYAN):
@@ -1710,7 +1710,12 @@ def _pip_installed_version(pkg_import: str, pkg_name: str) -> str | None:
 
 def _pip_latest_version(pkg_name: str) -> str | None:
     """Query PyPI JSON API for the latest stable release of a package."""
-    body = _fetch_url(f"https://pypi.org/pypi/{pkg_name}/json")
+    url = f"https://pypi.org/pypi/{pkg_name}/json"
+    body = _fetch_url(url)
+    if not body:
+        # One dropped connection (a VM's NAT network lost esptool's) must not leave a package unchecked.
+        time.sleep(2)
+        body = _fetch_url(url)
     if not body:
         return None
     try:
@@ -1988,6 +1993,8 @@ def _render_update_summary_block(results: dict[str, dict], *, state_fallback: st
             if "network unavailable" in (r["error"] or "").lower() or \
                "skipping" in (r["error"] or "").lower():
                 dim(f"{key}: {r['error']}")
+            elif r.get("installed"):
+                warn(f"{key} {r['installed']} is installed, but its update check failed: {r['error']}")
             else:
                 warn(f"{key}: {r['error']}")
             continue
@@ -2711,9 +2718,26 @@ def _check_import_pyqt5_qscintilla() -> bool:
     return _check_spec("PyQt5.QtWidgets") and _check_spec("PyQt5.Qsci")
 
 
+def _place_msvc_runtime_beside_libclang() -> None:
+    """libclang.dll needs the Visual C++ runtime, which a fresh Windows lacks ("Could not find module").
+    PySide6 ships that runtime app-local; a copy beside libclang.dll lets any process load it."""
+    for site in _get_target_site_packages_dirs():
+        native, runtime = Path(site) / "clang" / "native", Path(site) / "PySide6"
+        if not (native / "libclang.dll").is_file():
+            continue
+        for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+            if not (native / name).is_file() and (runtime / name).is_file():
+                try:
+                    shutil.copy2(runtime / name, native / name)
+                except OSError as error:
+                    _record_bootstrap_log("WARN", f"Could not place {name} beside libclang.dll: {error}")
+
+
 def _check_import_libclang() -> bool:
     if not _check_spec("clang.cindex"):
         return False
+    if sys.platform == "win32":
+        _place_msvc_runtime_beside_libclang()
     try:
         result = subprocess.run([str(_get_target_python()), "-I", "-c",
             "from clang.cindex import Index; Index.create()"], stdout=subprocess.DEVNULL,
@@ -7723,7 +7747,7 @@ def _shell_execute_elevated_wait(exe: str, args: list[str], timeout: float = 300
         settled = ledger.settled(component, installer)
         if settled:
             raise PermissionError(f"UAC_SETTLED: permission for {component} was already asked ({settled}); "
-                                  "run Setup with --repair to be asked again.")
+                                  "a new installer is a new question.")
         ledger.record(component, "asked", installer)
 
     SEE_MASK_NOCLOSEPROCESS = 0x00000040
@@ -8693,6 +8717,10 @@ def ensure_opencode_cli(*, heading: bool = True) -> bool:
         except Exception:
             return False
 
+    # A session database OpenCode refuses to open ("no session table") stops it on every start.
+    from src.modules.opencode_repair import set_aside_unusable_databases
+    for moved in set_aside_unusable_databases():
+        ok(f"OpenCode could not open its session database; it was set aside as {moved} and OpenCode starts a fresh one.")
     existing = _existing_opencode_installation()
     if existing:
         ok(f"OpenCode AI Assistant is installed ({existing}); Bootstrap keeps it as it is.")
@@ -8829,6 +8857,11 @@ def _heal_private_python_runtime() -> bool:
         threading.Thread(target=lambda: [shutil.rmtree(path, ignore_errors=True) for path in leftovers],
                          name="MCUPreviousRuntimeCleanup", daemon=True).start()
     private_python_dir = SCRIPT_DIR / "src" / "_python"
+    from src.modules.private_python_guard import restore_missing_runtime_files
+    restored = restore_missing_runtime_files(private_python_dir)
+    if restored:
+        ok(f"Restored {len(restored)} missing Python runtime file(s) from src/python-runtime "
+           f"({', '.join(restored[:3])}{'…' if len(restored) > 3 else ''}).")
     try:
         # Setup runs from this very runtime; a probe that is slow on a busy or
         # scanned disk must not be taken for a broken one and replaced.
@@ -9470,7 +9503,7 @@ def _run_start_in_thread(gui: BootstrapGUI, check_update: bool, update_settled: 
             def cloud_reset_failed():
                 gui.log_fail(detail)
                 gui.stop_spinner("Setup failed", ok=False)
-                gui.show_error("MCU Flasher by Naph — Setup Error", detail)
+                gui.show_error("MCU Flasher — Setup Error", detail)
                 gui.close_after_delay()
 
             gui.root.after(0, cloud_reset_failed)
@@ -9694,11 +9727,21 @@ def _missing_machine_components() -> list[str]:
     return missing
 
 
+_DRIVER_FAILED_STARTS = 3
+
+
 def _machine_install_attempts(ledger, missing: Sequence[str]) -> dict[str, str]:
+    """Every missing USB driver is installed on each start: setup repairs it with no flag.
+
+    A declined permission prompt is asked again the next time MCU Flasher opens. Only an
+    install that ran and still left Windows without the driver stops after a few starts,
+    so a driver Windows refuses never prompts on every start.
+    """
     if _explicit_setup_requested():
         ledger.forget()
     installers = {name: _component_installer(name) for name in missing}
-    return {name: fingerprint for name, fingerprint in installers.items() if not ledger.settled(name, fingerprint)}
+    return {name: fingerprint for name, fingerprint in installers.items()
+            if ledger.failures(name, fingerprint) < _DRIVER_FAILED_STARTS}
 
 
 def _request_first_run_privileged_setup(gui: Optional[BootstrapGUI] = None) -> bool:
@@ -9718,13 +9761,11 @@ def _request_first_run_privileged_setup(gui: Optional[BootstrapGUI] = None) -> b
     asking = _machine_install_attempts(ledger, missing)
     if not missing:
         return True
-    if "ch34x" in missing and "ch34x" not in asking:
-        status("Run Setup with --repair to install the CH34x driver again.")
-        return False
     if not asking:
-        status("System components without permission stay as they are: " + ", ".join(missing)
-               + ". Run Setup with --repair to be asked again.")
-        return True
+        warn("Windows did not take the bundled driver for " + ", ".join(missing)
+             + f" in {_DRIVER_FAILED_STARTS} starts, so setup stops asking for it. Restart Windows and "
+             "plug the board in once: Windows Update can provide it too.")
+        return "ch34x" not in missing
     for name, fingerprint in asking.items():
         ledger.record(name, "asked", fingerprint)
 
@@ -9758,12 +9799,12 @@ def _request_first_run_privileged_setup(gui: Optional[BootstrapGUI] = None) -> b
             ok("First-run system components prepared with one Administrator approval.")
             return True
         warn(f"System components still missing after setup: {', '.join(still_missing) or 'none'} "
-             f"(helper exit {exit_code}). They are not asked for again until Setup runs with --repair.")
+             f"(helper exit {exit_code}). Setup tries again the next time MCU Flasher opens.")
         return False
     except PermissionError:
         for name, fingerprint in asking.items():
             ledger.record(name, "declined", fingerprint)
-        warn("Administrator permission was declined. It is not asked for again until Setup runs with --repair.")
+        warn("Administrator permission was declined. Setup asks again the next time MCU Flasher opens.")
         return False
     except Exception as exc:
         for name, fingerprint in asking.items():
@@ -9793,8 +9834,6 @@ def _prepare_bundled_windows_installers(
         ledger = _prompt_ledger()
         missing = _missing_machine_components()
         attempts = _machine_install_attempts(ledger, missing)
-        if "ch34x" in missing and "ch34x" not in attempts:
-            return True, False, {"ch34x": False}
         for name, fingerprint in attempts.items():
             ledger.record(name, "asked", fingerprint)
         direct_results = _ensure_bundled_windows_installers(drivers=tuple(attempts))
@@ -10303,7 +10342,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                          "MCU Flasher requires the private runtime at src/_python/.")
                 gui.root.after(0, lambda: gui.log_fail(fatal))
                 if gui._app is None:  # No window shows that line, and nothing would end this process.
-                    gui.show_error("MCU Flasher by Naph — Setup Error", f"{fatal}\n\nLog: {get_bootstrap_log_file()}")
+                    gui.show_error("MCU Flasher — Setup Error", f"{fatal}\n\nLog: {get_bootstrap_log_file()}")
                     gui.close()
                 return False
             if not ensure_python_system_environment():
@@ -10450,7 +10489,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 return
             if not ensure_pip() or not ensure_pip_packages_parallel(gui, package_ids={"pyside6"}):
                 _record_bootstrap_log("ERROR", "PySide6 for the setup window could not be installed.")
-                gui.show_error("MCU Flasher by Naph — Setup Error",
+                gui.show_error("MCU Flasher — Setup Error",
                                "MCU Flasher could not install PySide6, which its setup window needs.\n\n"
                                "Check the internet connection, then start MCU Flasher again.\n\n"
                                f"Log: {get_bootstrap_log_file()}")
@@ -10459,7 +10498,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             if not gui.request_qt_promotion(timeout=90):  # Above the window probe's 60 s.
                 if restored:
                     detail = globals().get("_BOOTSTRAP_QT_IMPORT_ERROR", "") or "Qt could not start"
-                    gui.show_error("MCU Flasher by Naph — Setup Error",
+                    gui.show_error("MCU Flasher — Setup Error",
                                    f"MCU Flasher's setup window could not open: {detail}\n\n"
                                    f"Log: {get_bootstrap_log_file()}")
                 else:
@@ -10485,16 +10524,15 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 if detail:
                     err_msg += f"Details: {detail}\n\n"
                 err_msg += "Setup cannot proceed. Please resolve the error and try again."
-                gui.show_error("MCU Flasher by Naph — Setup Error", err_msg)
+                gui.show_error("MCU Flasher — Setup Error", err_msg)
                 gui.close_after_delay()
             gui.root.after(0, _on_gui)
 
         if bundled_installer_results.get("ch34x") is False:
-            _fail_and_exit(
-                "CH34x USB serial driver",
-                "Windows has not verified the driver. Run Setup with --repair to install it again.",
-            )
-            return
+            # Only boards with a CH34x USB chip need it: a declined or unanswered prompt never stops the app.
+            gui.root.after(0, lambda: gui.log_warn(
+                "The CH34x USB driver is not installed yet, so a board with a CH34x USB chip shows no port. "
+                "Setup installs it from the bundled driver the next time MCU Flasher opens."))
 
         # ── pip & Python Dependencies (Multithreaded Parallel Install) ─────
         gui.root.after(0, lambda: gui.log_section("Checking pip & Python Dependencies"))
@@ -10739,7 +10777,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 # it when one is connected: never a reason to keep the app closed.
                 gui.root.after(0, lambda: gui.log_dim(
                     "Boards with a CP210x USB chip appear once Windows has its driver. "
-                    "Run Setup with --repair to install the bundled one."))
+                    "Setup installs the bundled one the next time MCU Flasher opens."))
 
         gui.root.after(0, lambda: gui.log_section("Checking OpenCode AI Assistant"))
         if sys.platform == "win32":
@@ -10780,10 +10818,11 @@ def _run_setup_in_thread(gui: BootstrapGUI):
         if sys.platform == "win32":
             # Start and Windows Search then find the app by name wherever its folder is;
             # each run writes it again, so a moved folder is followed. Never a reason to stop.
-            for lite in (False, True):  # The app, then MCU Lite.
+            # The app, then MCU Lite: Bootstrap runs whenever either starts, so it has no entry.
+            for choice in ({}, {"lite": True}):
                 try:
                     from src.modules.start_menu import ensure_entry
-                    entry_ok, entry_message = ensure_entry(SCRIPT_DIR, lite=lite)
+                    entry_ok, entry_message = ensure_entry(SCRIPT_DIR, **choice)
                 except Exception as exc:
                     entry_ok, entry_message = False, f"The Start menu entry could not be written: {exc}"
                 gui.root.after(0, lambda entry_ok=entry_ok, entry_message=entry_message:
@@ -10836,12 +10875,12 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             if not exe_path.exists() and not GUI_SCRIPT.exists():
                 gui.log_fail(f"Application target not found in {SCRIPT_DIR}")
                 gui.stop_spinner("GUI target missing", ok=False)
-                gui.show_error("MCU Flasher by Naph — Error",
+                gui.show_error("MCU Flasher — Error",
                                f"Target application not found in:\n{SCRIPT_DIR}")
                 gui.close_after_delay()
                 return
 
-            gui.log_status("Launching MCU Flasher by Naph…")
+            gui.log_status("Launching MCU Flasher…")
             gui.stop_spinner("Launching…", ok=True)
 
         gui.root.after(0, _finish)
@@ -10876,7 +10915,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 ctypes.windll.user32.MessageBoxW(
                     0,
                     f"Target application not found in:\n{SCRIPT_DIR}",
-                    "MCU Flasher by Naph — Error",
+                    "MCU Flasher — Error",
                     0x10,
                 )
             except Exception:
@@ -10906,7 +10945,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                     f"The GUI crashed immediately (code {exit_code}).\n\n"
                     + (crash_text[:600] if crash_text else "(no output captured)")
                     + f"\n\nLog: {gui_log}",
-                    "MCU Flasher by Naph — Crash",
+                    "MCU Flasher — Crash",
                     0x10,
                 )
             except Exception:
@@ -10939,7 +10978,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             gui.log_fail(f"Detailed run log: {get_bootstrap_log_file()}")
             gui.stop_spinner("Error", ok=False)
             gui.show_error(
-                "MCU Flasher by Naph — Error",
+                "MCU Flasher — Error",
                 f"Unexpected error:\n{exc}\n\nDetailed log:\n{get_bootstrap_log_file()}",
             )
             gui.close_after_delay()
@@ -11130,9 +11169,9 @@ def _notify_bootstrap_already_running():
         import ctypes
         ctypes.windll.user32.MessageBoxW(
             0,
-            "MCU Flasher by Naph is already starting up in another window.\n\n"
+            "MCU Flasher is already starting up in another window.\n\n"
             "Please wait for it to finish loading before launching it again.",
-            "MCU Flasher by Naph",
+            "MCU Flasher",
             0x40,  # MB_ICONINFORMATION
         )
     except Exception:
@@ -11217,7 +11256,7 @@ def _verify_storage_drive_type():
         drive_type = ctypes.windll.kernel32.GetDriveTypeW(str(drive_root))
         if drive_type == DRIVE_REMOVABLE:
             msg = (
-                f"MCU Flasher by Naph cannot be run directly from a USB flash drive or removable disk ({drive_root}).\n\n"
+                f"MCU Flasher cannot be run directly from a USB flash drive or removable disk ({drive_root}).\n\n"
                 f"Current Path: {SCRIPT_DIR}\n\n"
                 "High-speed disk access (SSD/HDD) is required for toolchain compilation and workspace storage.\n\n"
                 "Please copy the entire MCU Flasher folder to an internal SSD or HDD drive (e.g. C:\\ or D:\\ drive) "
@@ -11227,7 +11266,7 @@ def _verify_storage_drive_type():
                 ctypes.windll.user32.MessageBoxW(
                     0,
                     msg,
-                    "MCU Flasher by Naph — Storage Location Notice",
+                    "MCU Flasher — Storage Location Notice",
                     0x10,  # MB_ICONERROR
                 )
             except Exception:
@@ -11291,7 +11330,7 @@ def main():
                         0,
                         f"The sketch project '{p_name}' is already open in another window.\n\n"
                         "Switched focus to the active window.",
-                        "MCU Flasher by Naph",
+                        "MCU Flasher",
                         0x40,
                     )
                 except Exception:
@@ -11323,7 +11362,7 @@ def main():
         _restart_after_application_update()  # Returns only if the updated Bootstrap failed at once.
     if getattr(gui, "restart_for_window", False):
         _restart_after_application_update("--resume-setup-window", "to open its window with the restored Qt")
-        gui.show_error("MCU Flasher by Naph — Setup Error",
+        gui.show_error("MCU Flasher — Setup Error",
                        f"MCU Flasher's setup window could not open.\n\nLog: {get_bootstrap_log_file()}")
     # The GUI never waits on child teardown. Keep the bootstrap host alive
     # after its event loop exits until a cancelled board-pack child is reaped.
@@ -11390,7 +11429,7 @@ if __name__ == "__main__":
             try:
                 import ctypes
                 ctypes.windll.user32.MessageBoxW(
-                    0, message, "MCU Flasher by Naph - Setup Error", 0x10
+                    0, message, "MCU Flasher - Setup Error", 0x10
                 )
             except Exception:
                 pass

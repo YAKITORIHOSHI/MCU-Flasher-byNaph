@@ -5,6 +5,7 @@ import ast
 import asyncio
 import json
 import os
+import queue
 from pathlib import Path
 import sys
 import tempfile
@@ -29,6 +30,23 @@ from src.modules import project_terminal
 APP = QApplication.instance() or QApplication([])
 INPUT = "\x1b[?1;2c\x1b[12;34R\x1b[200~Update Ω😀漢字\nthen header\x1b[201~\r"
 PROMPT = "Update Ω😀漢字\nthen header"
+
+
+REAL_THREAD = threading.Thread
+
+
+def worker_threads(*args, target=None, **kwargs):
+    """The server's PTY writer and prompt tracker really run; its reader and monitors stay stubs."""
+    if getattr(target, "__name__", "") in {"pty_write_loop", "tracker_worker"}:
+        return REAL_THREAD(*args, target=target, **kwargs)
+    return Mock()
+
+
+def settle(condition, seconds=3.0):
+    """Wait, within a bound, for a worker thread to finish what the socket just sent."""
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.005)
 
 
 class FixtureSocket:
@@ -90,12 +108,19 @@ class PromptSourceChecks(unittest.TestCase):
         tree = ast.parse((ROOT / "src/modules/dedicated_AI.py").read_text(encoding="utf-8-sig"))
         cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "TerminalServer")
         pty = SimpleNamespace(write=Mock(), close=Mock())
-        scope = dict(os=os, json=json, time=time, asyncio=asyncio, Path=Path, threading=threading,
+        scope = dict(os=os, json=json, time=time, asyncio=asyncio, Path=Path, threading=threading, queue=queue,
                      PtyProcess=SimpleNamespace(spawn=Mock(return_value=pty)))
         exec(compile(ast.Module(body=[cls], type_ignores=[]), "<dedicated-server-fixture>", "exec"), scope)
         server = scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode")
-        socket = FixtureSocket(dict(type="client_ready", readiness=True), dict(type="input", data=INPUT))
-        with patch.object(threading, "Thread"):
+        class Delivered(FixtureSocket):
+            async def __aiter__(inner):
+                for message in inner.messages:
+                    yield json.dumps(message, ensure_ascii=False)
+                # The writer thread delivers the input before the view disconnects.
+                settle(lambda: pty.write.call_count >= 2 and (self.cache / "ai_prompt.json").exists())
+
+        socket = Delivered(dict(type="client_ready", readiness=True), dict(type="input", data=INPUT))
+        with patch.object(threading, "Thread", side_effect=worker_threads):
             asyncio.run(server.ws_handler(socket))
         self.assertEqual(pty.write.call_args_list[-1].args, (INPUT,))
         self.assertEqual(pty.write.call_count, 2)  # Supervisor startup and the one original input.
@@ -145,7 +170,7 @@ class PromptSourceChecks(unittest.TestCase):
         tree = ast.parse((ROOT / "src/modules/dedicated_AI.py").read_text(encoding="utf-8-sig"))
         cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "TerminalServer")
         pty = SimpleNamespace(pid=4321, write=Mock(), close=Mock())
-        scope = dict(os=os, json=json, time=time, asyncio=asyncio, Path=Path, threading=threading,
+        scope = dict(os=os, json=json, time=time, asyncio=asyncio, Path=Path, threading=threading, queue=queue,
                      PtyProcess=SimpleNamespace(spawn=Mock(return_value=pty)))
         exec(compile(ast.Module(body=[cls], type_ignores=[]), "<dedicated-session-fixture>", "exec"), scope)
         server = scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode")
@@ -156,12 +181,16 @@ class PromptSourceChecks(unittest.TestCase):
             async def __aiter__(inner):
                 for message in inner.messages:
                     yield json.dumps(message, ensure_ascii=False)
+                    if message.get("type") == "input":  # The tracker thread records it.
+                        prompt = message["data"].strip()
+                        settle(lambda: (self.cache / "ai_prompt.json").exists()
+                               and self.payload().get("prompt") == prompt)
                     if (self.cache / "ai_prompt.json").exists():
                         sessions.append(self.payload()["session"])
 
         socket = Recorder(dict(type="client_ready", readiness=True), dict(type="input", data="Blink the LED\r"),
                           dict(type="input", data="Faster please\r"), dict(type="input", data="Print the state\r"))
-        with patch.object(threading, "Thread"), \
+        with patch.object(threading, "Thread", side_effect=worker_threads), \
                 patch("src.modules.ai_prompt_context.run_identity", side_effect=lambda pid: next(runs)) as probe:
             asyncio.run(server.ws_handler(socket))
         self.assertEqual({call.args for call in probe.call_args_list}, {(4321,)})

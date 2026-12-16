@@ -37,6 +37,10 @@ ARM64_ARCHIVE_NAME = "opencode-linux-arm64.tar.gz"
 ARM64_ARCHIVE_URL = f"https://github.com/anomalyco/opencode/releases/download/v{VERSION}/{ARM64_ARCHIVE_NAME}"
 ARM64_ARCHIVE_SHA256 = "f7f2ba59ee8aa94d388f9696575a32d20e71c2ee48def9f80fc693a60fec6c72"
 ARM64_ARCHIVE_SIZE = 60_487_957
+# OpenCode itself comes from npm (the opencode-ai package and its postinstall), installed into this
+# checkout with Node.js first; the pinned release above is the fallback when npm cannot install it.
+NPM_PREFIX = "opencode-npm"
+NPM_TIMEOUT = 1200
 MAX_DOWNLOAD_BYTES = 96 * 1024 * 1024
 MAX_BINARY_BYTES = 384 * 1024 * 1024
 INSTALL_LOCK_TIMEOUT = 60.0
@@ -182,6 +186,38 @@ def _installation_lock(tools: Path):
         os.close(descriptor)
 
 
+def _npm_install(tools: Path, environment: dict, log) -> tuple[Path, str]:
+    """npm install -g opencode-ai@latest --allow-scripts=opencode-ai into this checkout."""
+    from src.modules.agent_setup import AgentSetupError, _npm_command
+    try:
+        npm, extra = _npm_command(on_line=log, cancelled=lambda: False)
+    except AgentSetupError as error:
+        raise RuntimeError(f"Node.js is unavailable: {error}") from None
+    prefix = tools / NPM_PREFIX
+    command = [*npm, "install", "-g", f"--prefix={prefix}", "--no-audit", "--no-fund", "--no-update-notifier",
+               "--loglevel=error", "--ignore-scripts=false", "--allow-scripts=opencode-ai", "opencode-ai@latest"]
+    child = {**environment, **extra, "npm_config_cache": str(tools / ".npm-cache")}
+    log("Installing OpenCode with npm (opencode-ai@latest)…")
+    try:
+        result = subprocess.run(command, env=child, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                                timeout=NPM_TIMEOUT, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f"npm did not run: {error}") from None
+    if result.returncode:
+        tail = [line for line in result.stdout.strip().splitlines() if line.strip()][-3:]
+        raise RuntimeError("npm exited with " + str(result.returncode) + (": " + " | ".join(tail) if tail else ""))
+    executable = prefix / "bin" / "opencode"
+    native = _native_executable(executable)
+    # The postinstall swaps a small placeholder script for the real program.
+    if not native or Path(native).resolve().stat().st_size < 1024 * 1024:
+        raise RuntimeError("npm installed OpenCode without its program (its postinstall did not finish).")
+    version = _version(str(executable), child)
+    if not version:
+        raise RuntimeError("The npm-installed OpenCode did not answer --version.")
+    return executable, version
+
+
 def ensure_opencode_cli(*, root: Path | None = None, env=None, log=print) -> str:
     """Keep an installed native CLI as it is, or atomically prepare the pinned owned binary.
 
@@ -211,15 +247,35 @@ def ensure_opencode_cli(*, root: Path | None = None, env=None, log=print) -> str
         state = _installation_state(directory)
         # Check owned state only after acquiring the lock. Another Bootstrap may
         # have completed while this one waited, and discovery must see that state.
-        candidate = (_native_executable(directory / "opencode")
+        owned = (tools / NPM_PREFIX / "bin" / "opencode" if state and state.get("npm_prefix") == NPM_PREFIX
+                 else directory / "opencode")
+        candidate = (_native_executable(owned)
                      if state and state.get("architecture", "linux-amd64") == architecture else None)
-        if candidate and _sha256(Path(candidate)) == state.get("binary_sha256"):
+        if candidate and _sha256(Path(candidate).resolve()) == state.get("binary_sha256"):
             log(f"OpenCode {state.get('version') or VERSION} is installed ({candidate}); Bootstrap keeps it as it is.")
             return candidate
         existing = find_opencode_cli()
-        if existing and Path(existing) != directory / "opencode":
+        if existing and Path(existing) not in (directory / "opencode", tools / NPM_PREFIX / "bin" / "opencode"):
             log(f"OpenCode is installed ({existing}); Bootstrap keeps it as it is.")
             return existing
+        # Missing or damaged (by its certificate): install it again, npm first.
+        try:
+            executable, version = _npm_install(tools, environment, log)
+        except RuntimeError as error:
+            log(f"npm could not install OpenCode ({error}); preparing the pinned OpenCode {VERSION} release instead.")
+        else:
+            program = executable.resolve()
+            stat = program.stat()
+            certificate = {"schema": 1, "owner": MANAGED_OWNER, "version": version, "architecture": architecture,
+                           "source": "npm", "npm_prefix": NPM_PREFIX, "binary_sha256": _sha256(program),
+                           "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+            directory.mkdir(exist_ok=True)
+            (directory / "opencode").unlink(missing_ok=True)
+            staged = tools / ".opencode-installation.json.new"
+            staged.write_text(json.dumps(certificate, indent=2) + "\n", encoding="utf-8")
+            os.replace(staged, directory / "installation.json")
+            log(f"OpenCode {version} is installed with npm and ready ({executable}).")
+            return str(executable)
         with tempfile.TemporaryDirectory(prefix=".opencode-prepare-", dir=tools) as temporary:
             staging = Path(temporary)
             archive = staging / archive_name

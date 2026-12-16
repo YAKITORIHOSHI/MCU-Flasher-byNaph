@@ -377,7 +377,7 @@ class UbuntuPtyLifecycleChecks(unittest.TestCase):
                 patch.object(supervisor.subprocess, "Popen", side_effect=AssertionError("Uncontained command launched")), \
                 redirect_stderr(diagnostic):
             self.assertEqual(supervisor.supervise(["fixture-command"]), 125)
-        self.assertIn("Bootstrap --repair", diagnostic.getvalue())
+        self.assertIn("setup repairs this on its own", diagnostic.getvalue())
 
     def test_signal_shutdown_has_no_already_reaped_subprocess_warning(self):
         command = "import time; print('SIGNAL_FIXTURE_READY',flush=True); time.sleep(30)"

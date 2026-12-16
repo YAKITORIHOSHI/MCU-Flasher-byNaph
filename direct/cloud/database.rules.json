@@ -31,6 +31,7 @@
               "updated_at": {".validate": "newData.isNumber() && newData.val() >= newData.parent().child('created_at').val() && newData.val() <= now + 300000"},
               "file_count": {".validate": "newData.isNumber() && newData.val() % 1 == 0 && newData.val() >= 1 && newData.val() <= 128"},
               "edited_at": {".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= now + 300000"},
+              "tag": {".validate": "newData.isString() && newData.val().beginsWith('$') && newData.val().length <= 160"},
               "$other": {".validate": false}
             },
             "versions": {
@@ -54,6 +55,17 @@
             },
             "$other": {".validate": false}
           }
+        },
+        "secret_vault": {
+          "key": {".validate": "!data.exists() && newData.isString() && newData.val().length == 44"},
+          "keys": {
+            "$name": {".validate": "$name.matches(/^[A-Z_][A-Z0-9_]{0,63}$/) && newData.isString() && newData.val().length <= 24000"}
+          },
+          "types": {
+            "$name": {".validate": "$name.matches(/^[A-Z_][A-Z0-9_]{0,63}$/) && newData.isString() && newData.val().length <= 32"}
+          },
+          "password": {".validate": "newData.isString() && newData.val().beginsWith('scrypt:') && newData.val().length <= 160"},
+          "$other": {".validate": false}
         }
       }
     }

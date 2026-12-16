@@ -1,0 +1,7 @@
+#!/bin/sh
+# Presses MCU Flasher's Clean, Compile or Upload button for the sketch it has open: main/core/ai_buttons.py.
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd) || exit 3
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) exec "$root/src/_python/python.exe" -I -B -X utf8 "$root/main/core/ai_buttons.py" "$@" ;;
+esac
+exec python3 -I -B -X utf8 "$root/main/core/ai_buttons.py" "$@"

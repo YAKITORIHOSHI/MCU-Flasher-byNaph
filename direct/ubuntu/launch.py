@@ -782,7 +782,7 @@ def main(argv=None) -> int:
                         return 0
                     raise RuntimeError("Bootstrap needs a terminal to display setup progress.\n"
                                        "Open a terminal in the application folder and run:\n"
-                                       "bash direct/ubuntu/run.sh --repair")
+                                       "bash direct/ubuntu/run.sh")
             preparing = f"Preparing {label} system prerequisites and the native private runtime."
             print(preparing, flush=True)
             if window is not None:

@@ -870,7 +870,7 @@ class TerminalPanel(QWidget):
         self._status_dot.set_icon("error")
         self._status_dot.setToolTip(message)
         if self._backend and hasattr(self._backend, "emit"):
-            self._backend.emit("console:log", {"text": message, "tag": "error", "newline": True})
+            self._backend.emit("notification", {"title": "Terminal", "message": message, "type": "error"})
 
     def _flush_pending_controls(self) -> None:
         if not self._port or not self._pending_controls:

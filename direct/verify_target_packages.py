@@ -199,11 +199,68 @@ class QuickBootstrapChecks(unittest.TestCase):
                              side_effect=lambda core, platform, board, *_: board == "esp32dev"):
             ready = offline_bootstrap.prepare_default_targets(self.core, plan, log=logs.append)
         self.assertEqual(ready, ["uno", "esp32dev"])
+        # The board's own protocol and the empty one the app uses when none is chosen.
         self.assertEqual([(name, protocol) for name, protocol, _ in calls],
-                         [("bootstrap-target-uno.ini", "arduino"), ("bootstrap-target-nodemcuv2.ini", "esptool")])
+                         [("bootstrap-target-uno.ini", "arduino"), ("bootstrap-target-uno.ini", ""),
+                          ("bootstrap-target-nodemcuv2.ini", "esptool")])
         self.assertIn("board = uno\nframework = arduino\nupload_protocol = arduino\n", calls[0][2])
+        self.assertNotIn("upload_protocol", calls[1][2])
         self.assertTrue(any("nodemcuv2" in line and "first compile" in line for line in logs))
         self.assertEqual(list((self.core / ".tmp").iterdir()), [])
+
+    def test_bootstrap_prepares_every_esp32_board_in_the_index(self):
+        self.assertIn("espressif32", offline_bootstrap.FULL_COVERAGE_PLATFORMS)
+        boards = {"esp32dev": {"name": "ESP32 Dev", "upload.protocol": "esptool", "frameworks": ["arduino", "espidf"]},
+                  "esp32-s3-devkitc-1": {"name": "ESP32-S3", "upload.protocol": "esptool", "frameworks": ["arduino"]},
+                  "esp32-c3-devkitm-1": {"name": "ESP32-C3", "upload.protocol": "esptool", "frameworks": ["arduino"]},
+                  "idf-only": {"name": "IDF only", "upload.protocol": "esptool", "frameworks": ["espidf"]}}
+        platform = SimpleNamespace(title="Espressif 32", board_config=lambda board: boards[board],
+                                   get_boards=lambda: boards)
+        packages = SimpleNamespace(get_package=lambda name: SimpleNamespace(name=name))
+        factory = SimpleNamespace(new=lambda package: platform)
+        calls = []
+
+        def fake_prepare(config, core, *, protocol="", log=print, **_):
+            text = Path(config).read_text(encoding="utf-8")
+            calls.append((text.split("board = ")[1].split("\n")[0], protocol))
+            return {"changed": True}
+
+        plan = {"schema": 1, "platforms": ["espressif32"], "frameworks": ["arduino"]}
+        logs = []
+        with patch("platformio.package.manager.platform.PlatformPackageManager", return_value=packages), \
+                patch("platformio.platform.factory.PlatformFactory", factory), \
+                patch.object(target_packages, "prepare", side_effect=fake_prepare), \
+                patch.object(target_packages, "target_ready", return_value=False):
+            ready = offline_bootstrap.prepare_default_targets(self.core, plan, log=logs.append)
+        self.assertEqual(ready, ["esp32dev"])
+        prepared = {board for board, _ in calls}
+        self.assertEqual(prepared, {"esp32dev", "esp32-s3-devkitc-1", "esp32-c3-devkitm-1"})
+        self.assertIn(("esp32-s3-devkitc-1", ""), calls)
+        self.assertIn(("esp32-s3-devkitc-1", "esptool"), calls)
+        self.assertTrue(any("every Espressif 32 board (3 boards)" in line for line in logs))
+        self.assertTrue(any("all 3 boards are ready" in line for line in logs))
+
+    def test_every_board_pass_stops_after_repeated_failures(self):
+        boards = {f"board{index}": {"upload.protocol": "esptool", "frameworks": ["arduino"]} for index in range(8)}
+        platform = SimpleNamespace(title="Espressif 32", board_config=lambda board: boards[board],
+                                   get_boards=lambda: boards)
+        tried = []
+
+        def failing(config, core, *, protocol="", **_):
+            tried.append(Path(config).read_text(encoding="utf-8"))
+            raise RuntimeError("mirror unavailable")
+
+        logs = []
+        scratch = self.core / ".tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with patch.object(target_packages, "prepare", side_effect=failing), \
+                patch.object(target_packages, "target_ready", return_value=False):
+            result = offline_bootstrap.prepare_every_board(self.core, "espressif32", platform, "arduino",
+                                                           scratch, log=logs.append)
+        self.assertEqual(result, (0, 8))
+        self.assertEqual(len(tried), offline_bootstrap.FULL_COVERAGE_FAILURES)
+        self.assertTrue(any("0 of 8" in line and "first compile" in line for line in logs))
+        self.assertEqual(list(scratch.iterdir()), [])
 
     def test_quick_store_needs_its_marker_files_and_this_host(self):
         self.assertFalse(offline_bootstrap.catalog_ready(self.core))

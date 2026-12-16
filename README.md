@@ -1,4 +1,4 @@
-# MCU Flasher by Naph
+# MCU Flasher
 
 A desktop workspace for writing, compiling, flashing and monitoring
 microcontroller firmware, with a code editor, serial monitor, terminals and an
@@ -110,8 +110,10 @@ latest version.
   keyring; when it is locked, Cloud signs you in for that session only and says
   so. Uploading needs your account in the group that owns the USB serial port
   (`dialout` on Ubuntu, Mint, Pop!_OS and Fedora). When it is missing, setup asks once
-  for your password to add it; sign out and back in afterwards. Without it, an
-  upload stops with "Permission denied" and the exact command to run.
+  for your password to add it. MCU Flasher and MCU Lite pick the group up the next
+  time they open, with no need to sign out. An older install asks inside the app
+  the first time a USB port refuses it. Without it, an upload stops with
+  "Permission denied" and the exact command to run.
 - **Windows:** sign in to Cloud again after installing a fresh copy. Setup clears
   the saved Cloud sign-in for the current deployment on first launch, even with a
   prepared Python environment. For extracted copies, Bootstrap can verify an
@@ -130,9 +132,12 @@ latest version.
 | Start a temporary sketch | **Ghost Sketch** in the project window; choose a folder when saving |
 | Find in project | Ctrl+Shift+F |
 | Go to definition | Ctrl+Click or F12 |
-| Add, rename or delete files | The **+** chip and the context menu on source tabs |
+| Add, rename or delete files | The **+** chip after the last source tab, and the context menu on source tabs |
+| Keep passwords and tokens out of the sketch | The red **SECRET KEY** button beside the tabs: add a key (type, name, value) under **Local Keys**, **Global Keys** or **Cloud Keys** (signed in, enter your Secret Keys password first; Cloud Keys needs the account), then use its name in the sketch (C/C++ macro, MicroPython `secret_keys`) |
+| Add web files for the board | **+** → **Web Bundle** adds `data/`; Upload writes it to the board's LittleFS |
 | Rename the sketch | **Rename sketch…** in a source tab's menu, or **Rename…** on the project window's Recent tab |
 | Watch serial output | The **Serial Monitor** tab; the baud rate follows `Serial.begin()`, and **Logs** shows one `<LOGS#Name>` log at a time |
+| See if the port is ready | The mark beside **Serial port**: green connected, yellow connecting, red unreachable; hover it for details |
 | Talk to a Wi-Fi board | Pick its IP address: **Serial Monitor** shows what the sketch's `WiFiServer server(5000)` sends, and Send writes commands to it |
 | Use an AI assistant | **Workbench → AI Assistant**, then choose an agent from the list; drop a file on it to type its path |
 | Preview embedded sketch HTML | **Workbench → HTML Preview** for HTML in the current sketch's source files |
@@ -142,6 +147,7 @@ latest version.
 | Leave a library out of builds | **Resources → Installed**, select it, clear **Use in builds** |
 | Recover a stuck board | **Settings** → **Soft Reset** or **Hard Reset** for the selected board |
 | Show hidden toolbars | **View → Show All Toolbars** |
+| Credits and disclaimer | Click the **MCU Flasher** title once |
 
 An Arduino project needs a root `<folder name>.ino` that defines both
 `setup()` and `loop()`. If the project has one clear main `.ino` under a
@@ -317,7 +323,7 @@ version before opening, without asking.
 
 | Problem | Action |
 | --- | --- |
-| The app does not start, or reports missing components | Run the launcher with `--repair`, or choose **Repair** from the All Apps entry on Ubuntu |
+| The app does not start, or reports missing components | Close MCU Flasher and open it again: setup checks and repairs missing components, USB drivers included, on its own |
 | Check readiness without changing anything | `./LAUNCHER/UBUNTU --check` (Linux) |
 | Repair the Windows runtime | `direct\windows\run.vbs --repair` |
 | Compile or upload errors | The **Build Console** tab and the per-sketch history in **Notifications** |

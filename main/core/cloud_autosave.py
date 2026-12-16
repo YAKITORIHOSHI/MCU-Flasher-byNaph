@@ -12,6 +12,8 @@ import time
 
 POLL_SECONDS = 5
 CPU_READY_PERCENT = 70.0
+# A saved sign-in that could not be restored (no network yet at startup) is tried again this often.
+RESTORE_RETRY_SECONDS = 60
 
 
 def _cpu_ready() -> bool:
@@ -27,17 +29,45 @@ class CloudAutoSave:
         self._backend = backend
         self._stop = stop
         self._last_push = None
-        self._restored = False
+        self._restore_at = None  # When the saved sign-in may be restored next; "never" once there is none.
+        self._reported = set()  # Push failures already shown, so each one is told once a run.
         self._paused = None  # (sketch id, local revision) whose cloud copy moved on elsewhere
         self.pushing_path = ""
         threading.Thread(target=self._run, name="MCU_CloudAutoSave", daemon=True).start()
 
     def _run(self) -> None:
+        from main.core.cloud_sketch_service import CloudError
         while not self._stop.wait(POLL_SECONDS):
             try:
                 self.tick()
+            except CloudError as error:
+                self._report(str(error))  # The next poll tries again.
             except Exception:
-                pass  # Offline, signed out or a file mid-save: the next poll tries again.
+                pass  # A file mid-save: the next poll tries again.
+
+    def _report(self, message: str) -> None:
+        """Tell why a push failed, once per reason, instead of retrying in silence."""
+        if not message or message in self._reported:
+            return
+        self._reported.add(message)
+        self._backend.emit("notification", {
+            "title": "Cloud Auto-Save could not push", "type": "warning",
+            "message": f"{message} Auto-Save keeps trying."})
+
+    def _restore(self, service, now: float) -> None:
+        """Restore a saved sign-in, again each minute while the network is down; never after sign-out."""
+        from main.core.cloud_sketch_service import CloudDenied, CloudError
+        if self._restore_at == "never" or (self._restore_at is not None and now < self._restore_at):
+            return
+        self._restore_at = now + RESTORE_RETRY_SECONDS
+        try:
+            if not service.restore_session():
+                self._restore_at = "never"  # Nothing saved; signing in from the Cloud panel still works.
+        except CloudDenied as error:
+            if error.token:
+                self._restore_at = "never"  # The saved session expired: only signing in again helps.
+        except CloudError:
+            pass  # Offline or the vault is locked: the next minute tries again.
 
     def tick(self, now: float | None = None) -> str:
         """One poll; returns what it did."""
@@ -59,9 +89,8 @@ class CloudAutoSave:
         if not link:
             return "not linked"
         service = backend.cloud_sketch_service
-        if not service.is_authenticated and not self._restored:
-            self._restored = True  # One saved-session restore per app run, as the Cloud panel does.
-            service.restore_session()
+        if not service.is_authenticated:
+            self._restore(service, now)
         if not service.is_authenticated or link["uid"] != service.account_info.get("uid"):
             return "signed out"
         if self._paused == (link["sketch_id"], link["revision"]):
@@ -86,6 +115,7 @@ class CloudAutoSave:
         refresh = getattr(backend, "refresh_cloud_project_link", None)
         if callable(refresh):
             refresh()
+        self._reported.clear()  # A later failure is news again.
         if meta.get("revision") == link["revision"]:
             return "saved"  # The cloud already held these sources: only the link was refreshed.
         self._last_push = now

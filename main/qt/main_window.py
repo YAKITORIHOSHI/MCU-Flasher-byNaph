@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-main.qt.main_window — PySide6 QMainWindow for MCU Flasher by Naph.
+main.qt.main_window — PySide6 QMainWindow for MCU Flasher.
 
 This is the top-level application window.  It assembles all panels and
 toolbars into the final layout and wires the signal bus to each widget.
@@ -137,7 +137,7 @@ def _reading_line_height(output) -> int:
 
 class MCUMainWindow(QMainWindow):
     """
-    Main application window for MCU Flasher by Naph (PySide6).
+    Main application window for MCU Flasher (PySide6).
 
     Assembles all Qt panels, connects signals, and manages the window lifecycle.
     """
@@ -260,7 +260,7 @@ class MCUMainWindow(QMainWindow):
         self.setMinimumSize(new_min_w, new_min_h)
 
     def _setup_window(self) -> None:
-        self.setWindowTitle("MCU Flasher by Naph")
+        self.setWindowTitle("MCU Flasher")
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
 
         # Logical work-area bounds permit compact and portrait desktops.
@@ -666,7 +666,12 @@ class MCUMainWindow(QMainWindow):
         # before a dialog or menu runs its own event loop.
         bridge = self._editor_panel.bridge
         bridge.new_file_requested.connect(self._request_new_project_file, Qt.ConnectionType.QueuedConnection)
+        bridge.secret_keys_requested.connect(self._open_secret_keys, Qt.ConnectionType.QueuedConnection)
         bridge.file_menu_requested.connect(self._show_project_file_menu, Qt.ConnectionType.QueuedConnection)
+        # The title's spinner turns until the editor shows the sketch and the board list arrives.
+        self._loading_parts = {"editor", "boards"}
+        bridge.project_view_ready.connect(lambda: self._loading_done("editor"))
+        QTimer.singleShot(90000, self, lambda: self._loading_done(None))
 
         # Page 1: Detached Placeholder
 
@@ -694,9 +699,13 @@ class MCUMainWindow(QMainWindow):
         self._console_container = ConsolePanelContainer(backend=self._backend)
         self._console_panel = self._console_container.console
         self._bottom_tabs.addTab(self._console_container, "Build Console")
+        self._primary_toolbar.action_status.connect(self._console_container.show_action_status)
+        self._console_container.show_action_status(self._primary_toolbar._action_status())
 
         # ── Serial Monitor tab (placed beside Build Console) ──────────────────
         self._serial_panel = SerialPanel(self._backend)
+        # The mark beside the Serial port caption replaces the monitor's status label, its click too.
+        self._controls_bar.port_status.clicked.connect(self._serial_panel._on_status_clicked)
         self._bottom_tabs.addTab(self._serial_panel, "Serial Monitor")
 
         # ── Compatible Devices tab ────────────────────────────────────────────
@@ -778,6 +787,8 @@ class MCUMainWindow(QMainWindow):
             signals.compat_confirm_requested.connect(self._on_compat_confirm_requested)
         if hasattr(signals, "ota_password_requested"):
             signals.ota_password_requested.connect(self._on_ota_password_requested)
+        if hasattr(signals, "serial_access_needed"):
+            signals.serial_access_needed.connect(self._on_serial_access_needed)
 
     def _show_package_details(self):
         self._bottom_tabs.setCurrentWidget(self._notif_panel)
@@ -799,6 +810,57 @@ class MCUMainWindow(QMainWindow):
         )
         if callable(callback):
             callback(ret == QMessageBox.StandardButton.Yes)
+
+    def _on_serial_access_needed(self, payload: dict) -> None:
+        """Offer to add this Linux account to the group that owns the board's serial port."""
+        from src.modules.platform_runtime import serial_access_command
+        port, group = payload.get("port", ""), payload.get("group", "")
+        command = serial_access_command(group)
+        manual = f"sudo usermod -aG {group} $USER"
+        if command is None:
+            QMessageBox.information(
+                self, "USB access needed",
+                f"MCU Flasher cannot open {port} because your account is not in the {group} group.\n\n"
+                f"Run this in a terminal, then close MCU Flasher and open it again:\n{manual}")
+            return
+        answer = QMessageBox.question(
+            self, "Allow USB access?",
+            f"MCU Flasher cannot open {port} because your account is not in the {group} group, "
+            "which owns the boards' serial ports.\n\nAdd your account to it now? Your system asks for "
+            "your password. Afterwards MCU Flasher reopens once so uploads and the serial monitor "
+            "can open the port.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        from PySide6.QtCore import QProcess
+        process = QProcess(self)
+        self._serial_access_process = process
+
+        def finished(code, _status=None):
+            self._serial_access_process = None
+            process.deleteLater()
+            from src.modules.platform_runtime import serial_access_group
+            if code == 0 and not serial_access_group(port):
+                # This window started without the group; reopened, it starts inside it.
+                again = QMessageBox.question(
+                    self, "USB access added",
+                    f"Your account is now in the {group} group. Reopen MCU Flasher now so uploads and the "
+                    "serial monitor can open the board's port? Your sketch is saved first.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes)
+                if again == QMessageBox.StandardButton.Yes:
+                    self._restart_through_bootstrap(repair=False)
+            else:
+                QMessageBox.warning(
+                    self, "USB access not added",
+                    f"Your account was not added to {group}. To allow it later, run this in a terminal, "
+                    f"then close MCU Flasher and open it again:\n{manual}")
+
+        process.finished.connect(finished)
+        process.errorOccurred.connect(
+            lambda error: finished(1) if error == QProcess.ProcessError.FailedToStart else None)
+        process.start(command[0], command[1:])
 
     def _on_ota_password_requested(self, payload: dict) -> None:
         from PySide6.QtWidgets import QInputDialog, QLineEdit
@@ -1024,6 +1086,13 @@ class MCUMainWindow(QMainWindow):
         # still subscribe directly when they are not hosted in this window.
         self._console_container.connect_signals(sig_bus, connect_theme=False)
         self._serial_panel.connect_signals(sig_bus, connect_theme=False)
+        # The sketch's AI may read both monitors (sketch_guidance): they follow the screen into its build cache.
+        from main.qt.monitor_logs import MonitorLogs
+        self._monitor_logs = MonitorLogs(self._backend, self)
+        self._monitor_logs.connect_signals(sig_bus)
+        # ...and press Clean, Compile and Upload with `mcu-flasher`, so the user watches what it builds.
+        from main.qt.ai_buttons import AIButtons
+        self._ai_buttons = AIButtons(self._backend, self._primary_toolbar, self._monitor_logs, sig_bus, self)
         self._notif_panel.connect_signals(sig_bus, connect_theme=False)
         self._compat_panel.connect_signals(sig_bus, connect_theme=False)
         self._terminal_panel.connect_signals(sig_bus, connect_theme=False)
@@ -1054,10 +1123,20 @@ class MCUMainWindow(QMainWindow):
         self._layout_timer.start()
 
     @Slot(dict)
+    def _loading_done(self, part) -> None:
+        """One part of the first load finished (None: stop waiting); the last stops the spinner."""
+        parts = getattr(self, "_loading_parts", set())
+        if part is None:
+            parts.clear()
+        parts.discard(part)
+        if not parts and getattr(self, "_primary_toolbar", None) is not None:
+            self._primary_toolbar.set_loading(False)
+
     def _on_catalog_updated(self, data):
         # Incremental previews belong to the picker, never to target controls.
         if data.get("partial"):
             return
+        self._loading_done("boards")
         if "error" in data:
             self._set_status_text(f"Board catalog unavailable: {data['error']}")
             return
@@ -1385,7 +1464,7 @@ class MCUMainWindow(QMainWindow):
         if getattr(self._backend, "is_ghost_sketch", False) is True:
             title = ghost_sketch_title(micropython=getattr(self._backend, "is_micropython", False) is True)
             display_name = f"{title} [Unsaved]"
-        self.setWindowTitle(f"MCU Flasher by Naph — {display_name}" + (" [Cloud]" if link else ""))
+        self.setWindowTitle(f"MCU Flasher — {display_name}" + (" [Cloud]" if link else ""))
 
     @Slot(dict)
     def _on_cloud_project_updated(self, payload: dict) -> None:
@@ -1575,13 +1654,47 @@ class MCUMainWindow(QMainWindow):
             "Please wait for the current action to finish or stop it first.")
         return True
 
+    def _open_secret_keys(self) -> None:
+        """Secret Keys has a window of its own; asking again brings that window forward."""
+        window = getattr(self, "_secret_keys_window", None)
+        if window is None:
+            from main.qt.secret_keys_window import SecretKeysWindow
+            window = self._secret_keys_window = SecretKeysWindow(self._backend, parent=self)
+        else:
+            window.show_scope(window._scope)  # The open sketch may have changed since.
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
     def _request_new_project_file(self) -> None:
+        """The tab bar's + chip: a new file, or a Web Bundle (data/ for the board's LittleFS)."""
         if self._refuse_file_change_while_busy():
             return
-        from main.qt.new_file_dialog import NewFileDialog
-        dialog = NewFileDialog(self._backend, parent=self._file_action_parent())
-        dialog.exec()
-        dialog.deleteLater()
+        from PySide6.QtGui import QCursor
+        from main.qt.combo_popup import GlassMenu
+        from main.qt.icons import icon
+        # A sketch that already has its Web Bundle gets no second one: the chip opens New file.
+        has_bundle = bool(getattr(self._backend, "has_web_bundle", lambda: False)())
+        if has_bundle:
+            new_file, bundle, chosen = True, None, True
+        else:
+            menu = GlassMenu(self._file_action_parent())
+            menu.setObjectName("new-source-menu")
+            new_file = menu.addAction(icon("add"), "New file…")
+            bundle = menu.addAction(icon("add"), "Web Bundle")
+            bundle.setToolTip("Create data/ with index.html, style.css and app.js; uploads write it to the board's LittleFS")
+            chosen = self._exec_file_menu(menu, QCursor.pos())
+            menu.deleteLater()
+        if chosen is new_file:
+            from main.qt.new_file_dialog import NewFileDialog
+            dialog = NewFileDialog(self._backend, parent=self._file_action_parent())
+            dialog.exec()
+            dialog.deleteLater()
+        elif chosen is bundle:
+            result = self._backend.add_web_bundle()
+            message = str(result.get("message") or result.get("error") or "The Web Bundle could not be created.")
+            self._backend.emit("notification", {"title": "Web Bundle", "message": message,
+                                                "type": "success" if result.get("success") else "warning"})
 
     def _show_project_file_menu(self, path: str) -> None:
         from PySide6.QtGui import QCursor
@@ -2205,8 +2318,8 @@ class MCUMainWindow(QMainWindow):
             backend.stop_operation()
         except Exception as exc:
             self._pending_operation_close = None
-            backend.emit("console:log", {"text": f"Cannot close while the operation is running: {exc}",
-                                         "tag": "error", "newline": True})
+            backend.emit("notification", {"title": "Workspace not closed", "type": "error",
+                                          "message": f"Cannot close while the operation is running: {exc}"})
             return
         self._operation_close_timer.start()
 
@@ -2227,7 +2340,7 @@ class MCUMainWindow(QMainWindow):
             self._pending_operation_close = None
             text = ("Close cancelled because the active operation changed." if changed or unsafe else
                     "The operation is still stopping. The workspace remains open; close it again after the worker exits.")
-            backend.emit("console:log", {"text": text, "tag": "warning", "newline": True})
+            backend.emit("notification", {"title": "Workspace not closed", "message": text, "type": "warning"})
             return
         if self._operation_children_alive():
             return

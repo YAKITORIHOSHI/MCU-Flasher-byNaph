@@ -1087,6 +1087,8 @@ class SerialPanel(QWidget):
         self._connection_text = self.lbl_status.text()
         self._connection_color_tag = "success" if initial_connected else "error"
         h.addWidget(self.lbl_status, 0, 7)
+        # The link state shows beside the Serial port caption (ControlsBar); this label only keeps it.
+        self.lbl_status.hide()
 
         div2 = QFrame()
         self._div2_sep = div2
@@ -1395,9 +1397,9 @@ class SerialPanel(QWidget):
 
     def _reflow_header(self, width: int) -> None:
         h = self._header_layout
-        first = (self._title_lbl, self.btn_reset, self.btn_pause, self.lbl_status, self.btn_copy, self.btn_clear)
+        first = (self._title_lbl, self.btn_reset, self.btn_pause, self.btn_copy, self.btn_clear)
         second = (self.baud_container,)
-        regular = (self._title_lbl, self.btn_reset, self.btn_pause, self._header_gap, self._div_sep, self.lbl_status, self._div2_sep,
+        regular = (self._title_lbl, self.btn_reset, self.btn_pause, self._header_gap, self._div_sep,
                    self.baud_container, self.btn_copy, self.btn_clear)
         self.lbl_status.setText(self._connection_text)
         required = sum(w.minimumSizeHint().width() for w in regular) + 60
@@ -1410,7 +1412,7 @@ class SerialPanel(QWidget):
         compact_options = mode in ("micro", "short")
         # The row that holds the Baud rate and Logs lists in the narrow modes; when both lists cannot fit
         # there, they move into the Options menu instead of being squeezed out of sight.
-        row = ((self.btn_reset, self.btn_pause, self.lbl_status, self.baud_container, self._display_options)
+        row = ((self.btn_reset, self.btn_pause, self.baud_container, self._display_options)
                if mode == "short" else (self.baud_container, self._display_options) if mode == "micro" else ())
         row_width = (sum(widget.minimumSizeHint().width() for widget in row) + (len(row) - 1) * h.spacing()
                      + h.contentsMargins().left() + h.contentsMargins().right())
@@ -1427,27 +1429,31 @@ class SerialPanel(QWidget):
                 for row in self._header_row_layouts:
                     row.removeWidget(widget)
             for row in self._header_row_layouts:
+                while row.count():
+                    row.takeAt(0)  # The stacked row's stretch is rebuilt with it.
                 h.removeItem(row)
             for col in range(len(regular)):
                 h.setColumnStretch(col, 0)
             self._div_sep.setVisible(mode == "single")
-            self._div2_sep.setVisible(mode == "single")
+            self._div2_sep.setVisible(False)
             self._header_gap.setVisible(mode == "single")
             self._display_options.setVisible(compact_options)
             self._title_lbl.setVisible(mode != "short")
             self.btn_copy.setVisible(mode != "short")
             self.btn_clear.setVisible(mode != "short")
             if mode == "short":
-                for col, widget in enumerate((self.btn_reset, self.btn_pause, self.lbl_status, self.baud_container, self._display_options)):
+                for col, widget in enumerate((self.btn_reset, self.btn_pause, self.baud_container, self._display_options)):
                     h.addWidget(widget, 0, col)
-                h.setColumnStretch(3, 1)
+                h.setColumnStretch(2, 1)
             elif mode != "single":
                 top, bottom = self._header_row_layouts
                 for row in (top, bottom):
                     row.setContentsMargins(0, 0, 0, 0)
                     row.setSpacing(h.spacing())
                 for widget in first:
-                    top.addWidget(widget, 1 if widget is self.lbl_status else 0)
+                    if widget is self.btn_copy:
+                        top.addStretch(1)
+                    top.addWidget(widget)
                 for widget in ((self.baud_container, self._display_options) if mode == "micro" else second):
                     bottom.addWidget(widget, 1 if widget is self.baud_container else 0)
                 h.addLayout(top, 0, 0, 1, len(regular))

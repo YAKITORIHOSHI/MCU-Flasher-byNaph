@@ -580,6 +580,40 @@ class BoardBuildCacheChecks(unittest.TestCase):
         self.api._soft_reset_esptool_write.assert_not_called()
         self.assertIn("Saved build is unavailable", self.logs())
 
+    def add_web_bundle(self):
+        (self.project / "data").mkdir()
+        (self.project / "data" / "index.html").write_text("<p>LED</p>\n", encoding="utf-8")
+
+    def test_esp32_web_bundle_rides_the_firmware_write(self):
+        self.add_web_bundle()
+        self.compile_board(ESP)
+        self.prepare_esp_upload()
+        image = {"offset": 0x290000, "size": 0x160000, "name": "spiffs", "image": str(self.sandbox / "fs.bin"),
+                 "files": 1, "bytes": 11}
+        self.api._write_web_bundle_image = Mock(side_effect=AssertionError("data/ got its own esptool session"))
+        launched = len(self.calls)
+        with patch("main.core.web_bundle_image.prepare", return_value=image):
+            self.api._start_resolved_upload({})
+        self.api._soft_reset_esptool_write.assert_called_once()
+        self.assertEqual(self.api._soft_reset_esptool_write.call_args.args[0]["web_bundle"], image, self.logs())
+        self.assertEqual(len(self.calls), launched, "PlatformIO ran besides the one esptool write")
+        self.assertIn("Web files written to LittleFS at 0x290000.", self.logs())
+
+    def test_esp8266_web_bundle_follows_a_platformio_upload(self):
+        self.add_web_bundle()
+        board = "Fixture ESP8266"
+        self.stack.enter_context(patch.dict(BOARDS, {board: {
+            "platform": "espressif8266", "board": "nodemcuv2", "framework": "arduino",
+            "frameworks": ["arduino"], "pio_resolved": True, "backend": "platformio"}}))
+        self.compile_board(board)
+        self.prepare_esp_upload()
+        self.api._probe_chip_info = Mock(return_value={})
+        self.api._upload_web_bundle = Mock(return_value=True)
+        self.api._start_resolved_upload({})
+        self.api._soft_reset_esptool_write.assert_not_called()
+        self.assertIn("upload", self.calls[-1][1], self.logs())
+        self.api._upload_web_bundle.assert_called_once()
+
     def test_empty_successful_compiler_output_cannot_be_certified(self):
         self.compiler_effect = lambda: (self.api._board_build_dir() / "firmware.hex").unlink()
         self.assertFalse(self.api._compile_worker(False))

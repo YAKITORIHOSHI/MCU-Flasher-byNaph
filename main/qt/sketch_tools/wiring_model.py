@@ -41,6 +41,8 @@ _OBJECT_TYPES = (
 _DECLARATION = re.compile(r"\b(" + "|".join(_OBJECT_TYPES) + r")\s+([A-Za-z_]\w*)\s*([({;=])")
 _METHOD_CALL = re.compile(r"\b([A-Za-z_]\w*)\s*(?:\.|->)\s*(attach|begin|setPin|setPins)\s*\(")
 _GPIO_ENUM = re.compile(r"GPIO_NUM_([0-9]{1,3})\Z")
+# The ESP32 core's own NeoPixel writes: rgbLedWrite(pin, r, g, b) and its older name neopixelWrite.
+_RGB_CALL = re.compile(r"(?<![\w.])\b(rgbLedWrite|neopixelWrite)\s*\(")
 _INTERRUPT_PIN = re.compile(r"digitalPinToInterrupt\s*\(\s*(.+?)\s*\)\Z")
 
 
@@ -272,6 +274,12 @@ def _cpp_pins(code, definitions, objects):
             yield from _signal_references(kind, instance, *component, definitions,
                                           bisect_right(breaks, match.start()) + 1)
 
+    for match in _RGB_CALL.finditer(code):
+        args = _arguments(code, match.end() - 1)
+        if len(args) == 4:
+            yield from _signal_references(match[1], match[1], "wokwi-neopixel", "NeoPixel data",
+                                          (("DIN", args[0]),), definitions, bisect_right(breaks, match.start()) + 1)
+
     builtins = {"Wire": "TwoWire", "Wire1": "TwoWire", "Wire2": "TwoWire",
                 "SPI": "SPIClass", **{f"Serial{i}": "HardwareSerial" for i in range(1, 4)}}
     for match in _METHOD_CALL.finditer(code):
@@ -307,6 +315,10 @@ def _python_pins(text):
                     is_number = isinstance(node.value, ast.Constant) and type(node.value.value) is int
                     definitions[target.id].add(node.value.value if is_number else None)
 
+    # neopixel.NeoPixel(Pin(48), 1): that Pin is a NeoPixel's data line.
+    neopixel_pins = {id(node.args[0]): node for node in nodes
+                     if isinstance(node, ast.Call) and _attribute_name(node.func) in {"NeoPixel", "neopixel.NeoPixel"}
+                     and node.args}
     for node in nodes:
         if not isinstance(node, ast.Call) or _attribute_name(node.func) not in {"Pin", "machine.Pin"}:
             continue
@@ -321,6 +333,10 @@ def _python_pins(text):
         else:
             argument, value = "Pin expression", None
         mode = _attribute_name(node.args[1] if len(node.args) > 1 else arguments.get("mode"))
+        if id(node) in neopixel_pins:
+            use = PartUse("NeoPixel", "wokwi-neopixel", "NeoPixel data", "DIN")
+            yield _reference(argument, value, "NeoPixel", "NeoPixel · DIN", node.lineno, configured=True, part=use)
+            continue
         yield _reference(argument, value, "Pin", f"Pin · {mode}" if mode else "Pin", node.lineno, configured=True)
 
 

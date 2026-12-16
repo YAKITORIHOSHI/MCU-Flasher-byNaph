@@ -195,7 +195,7 @@ class SerialAccess(unittest.TestCase):
         calls, marked, text = self.offer()
         self.assertEqual(calls, [["/usr/bin/pkexec", str(system_setup.USERMOD), "-aG", "dialout", "maker"]])
         self.assertTrue(marked)
-        self.assertIn("Sign out and back in", text)
+        self.assertIn("MCU Flasher picks it up when it opens", text)
 
     def test_declined_prompt_gives_the_manual_command(self):
         calls, marked, text = self.offer(needed=("dialout", "dialout"), returncode=126)
@@ -213,6 +213,98 @@ class SerialAccess(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertFalse(marked)
         self.assertIn("sudo usermod -aG dialout $USER", text)
+
+    def port_state(self, members, *, readable=False):
+        import grp
+        import pwd
+        from src.modules import platform_runtime
+        group = grp.struct_group(("dialout", "x", 20, list(members)))
+        account = pwd.struct_passwd(("maker", "x", 1000, 1000, "", "/home/maker", "/bin/bash"))
+        stat = type("Stat", (), {"st_gid": 20})()
+        patches = (patch.object(platform_runtime.sys, "platform", "linux"),
+                   patch.object(platform_runtime.Path, "exists", return_value=True),
+                   patch.object(platform_runtime.os, "access", return_value=readable),
+                   patch.object(platform_runtime.os, "stat", return_value=stat),
+                   patch.object(grp, "getgrgid", return_value=group),
+                   patch.object(pwd, "getpwuid", return_value=account))
+        return platform_runtime, patches
+
+    def test_an_installed_app_offers_the_serial_group_when_the_port_refuses(self):
+        # Installs that predate setup's one-time offer never ran it; the app asks instead.
+        runtime, patches = self.port_state(["someone"])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            self.assertEqual(runtime.serial_access_group("/dev/ttyACM0"), "dialout")
+            self.assertIn("sudo usermod -aG dialout $USER", runtime.serial_access_hint("/dev/ttyACM0"))
+        runtime, patches = self.port_state(["maker"])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            # Already listed: reopening MCU Flasher picks the group up, so nothing is offered.
+            self.assertIsNone(runtime.serial_access_group("/dev/ttyACM0"))
+            self.assertIn("Close MCU Flasher and open it again", runtime.serial_access_hint("/dev/ttyACM0"))
+        runtime, patches = self.port_state([], readable=True)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            self.assertIsNone(runtime.serial_access_group("/dev/ttyACM0"))
+        self.assertIsNone(runtime.serial_access_group("192.168.4.1"))
+
+    def regain(self, members, held, *, probe="20 1000", returncode=0, env=None):
+        import grp
+        import pwd
+        from src.modules import platform_runtime as runtime
+        group = grp.struct_group(("dialout", "x", 20, list(members)))
+        account = pwd.struct_passwd(("maker", "x", 1000, 1000, "", "/home/maker", "/bin/bash"))
+        result = type("Done", (), {"returncode": returncode, "stdout": probe})()
+        environ = dict(env or {})
+        with patch.object(runtime.sys, "platform", "linux"), \
+                patch.object(runtime.os, "geteuid", return_value=1000), \
+                patch.object(runtime.os, "getuid", return_value=1000), \
+                patch.object(runtime.os, "getgroups", return_value=list(held)), \
+                patch.object(runtime.os, "getgid", return_value=1000), \
+                patch.object(runtime.os, "getegid", return_value=1000), \
+                patch.dict(runtime.os.environ, environ, clear=True), \
+                patch.object(grp, "getgrnam", side_effect=lambda name: group if name == "dialout" else (_ for _ in ()).throw(KeyError(name))), \
+                patch.object(pwd, "getpwuid", return_value=account), \
+                patch.object(runtime.shutil, "which", return_value="/usr/bin/sg"), \
+                patch("subprocess.run", return_value=result) as run, \
+                patch.object(runtime.os, "execv") as execv:
+            wanted = runtime.serial_group_to_regain()
+            runtime.regain_serial_group()
+            marked = runtime.os.environ.get("MCU_FLASHER_SERIAL_GROUP")
+        return wanted, run, execv, marked
+
+    def test_a_group_joined_after_sign_in_is_picked_up_when_mcu_flasher_opens(self):
+        # Mint: the account was added to dialout, but the desktop session predates it.
+        wanted, run, execv, marked = self.regain(["maker"], [1000, 4, 27])
+        self.assertEqual(wanted, "dialout")
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/sg", "dialout", "-c", "id -G"])
+        self.assertIs(run.call_args.kwargs["stdin"], __import__("subprocess").DEVNULL)  # Never waits on a password.
+        self.assertEqual(execv.call_args.args[0], "/usr/bin/sg")
+        sg_argv = execv.call_args.args[1]
+        self.assertEqual(sg_argv[:3], ["/usr/bin/sg", "dialout", "-c"])
+        self.assertTrue(sg_argv[3].startswith("exec "))
+        self.assertEqual(marked, "dialout")
+
+    def test_the_group_is_never_regained_twice_or_without_need(self):
+        for members, held, env in ((["maker"], [1000, 20], None), (["someone"], [1000], None),
+                                   (["maker"], [1000], {"MCU_FLASHER_SERIAL_GROUP": "dialout"})):
+            wanted, run, execv, _ = self.regain(members, held, env=env)
+            self.assertIsNone(wanted)
+            run.assert_not_called()
+            execv.assert_not_called()
+        # sg would ask for a password or did not give the group: carry on as before.
+        for probe, code in (("1000", 0), ("", 1)):
+            wanted, run, execv, marked = self.regain(["maker"], [1000], probe=probe, returncode=code)
+            self.assertEqual(wanted, "dialout")
+            execv.assert_not_called()
+            self.assertIsNone(marked)
+
+    def test_the_serial_group_offer_is_made_once_per_session(self):
+        from main import web_bridge
+        api = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
+        events = []
+        api.emit = lambda name, data: events.append((name, data))
+        with patch("src.modules.platform_runtime.serial_access_group", return_value="dialout"):
+            self.assertTrue(api._offer_serial_access("/dev/ttyACM0"))
+            self.assertFalse(api._offer_serial_access("/dev/ttyACM0"))
+        self.assertEqual(events, [("serial_access:needed", {"port": "/dev/ttyACM0", "group": "dialout"})])
 
     def test_group_membership_reads_the_group_database(self):
         import grp

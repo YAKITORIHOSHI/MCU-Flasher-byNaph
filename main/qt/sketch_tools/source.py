@@ -13,6 +13,8 @@ import tokenize
 MAX_SOURCE_BYTES = 512 * 1024
 CPP_EXTENSIONS = {".ino", ".h", ".hpp", ".c", ".cc", ".cpp", ".cxx"}
 SOURCE_EXTENSIONS = CPP_EXTENSIONS | {".py", ".txt"}
+# A Web Bundle's pages and the stylesheets and scripts they link: data/index.html, style.css and app.js.
+WEB_PAGE_EXTENSIONS = {".html", ".css", ".js"}
 MAX_PROJECT_FILES = 64
 MAX_PROJECT_BYTES = 4 * 1024 * 1024
 
@@ -71,8 +73,11 @@ def scan_project(directory: Path, buffers: dict[str, str], preferred: str):
 
     if is_application_codebase_dir(directory):
         return {}, ""
-    paths = [path for path in get_project_root_source_files(directory, SOURCE_EXTENSIONS)
-             if not path.name.startswith(".")]
+    from main.core.file_utils import WEB_FOLDER
+    web = directory / WEB_FOLDER
+    # .html, .css and .js count only in the Web Bundle's data/.
+    paths = [path for path in get_project_root_source_files(directory, SOURCE_EXTENSIONS | WEB_PAGE_EXTENSIONS)
+             if not path.name.startswith(".") and (path.suffix.lower() not in WEB_PAGE_EXTENSIONS or path.parent == web)]
     priority = {directory / name: index for index, name in enumerate((directory.name + ".ino", "main.ino", "main.py"))}
     paths.sort(key=lambda path: (priority.get(path, 3), path.name.casefold()))
     buffered = {Path(path): text for path, text in buffers.items()}
@@ -88,7 +93,7 @@ def scan_project(directory: Path, buffers: dict[str, str], preferred: str):
     skipped = len(paths) > MAX_PROJECT_FILES
     for path in read_order[:MAX_PROJECT_FILES]:
         try:
-            text = buffered.get(path, buffered.get(resolved_root / path.name))
+            text = buffered.get(path, buffered.get(resolved_root / path.relative_to(directory)))
             if text is None:
                 text = _read_source(path)
             if len(text) > MAX_SOURCE_BYTES:
@@ -246,6 +251,8 @@ def extract_pages(text: str, filename: str) -> list[HtmlPage]:
     if len(text.encode("utf-8")) > MAX_SOURCE_BYTES:
         raise ValueError("The source file exceeds 512 KiB.")
     suffix = Path(filename).suffix.lower()
+    if suffix == ".html":
+        return [HtmlPage(filename, 1, text)] if text.strip() else []
     if suffix == ".txt" and _HTML.match(text, _HTML_PREFIX.match(text).end()):
         return [HtmlPage(filename, 1, text)] if text.strip() else []
     if suffix == ".py":
@@ -253,3 +260,47 @@ def extract_pages(text: str, filename: str) -> list[HtmlPage]:
     if suffix == ".txt":
         return _python_pages(text) or _cpp_pages(text)
     return _cpp_pages(text) if suffix in CPP_EXTENSIONS else []
+
+
+_LINK = re.compile(r"<link\b[^>]*>", re.IGNORECASE)
+_STYLESHEET = re.compile(r"\brel\s*=\s*[\"']?stylesheet\b", re.IGNORECASE)
+_HREF = re.compile(r"\bhref\s*=\s*([\"'])(.*?)\1", re.IGNORECASE | re.DOTALL)
+_SCRIPT_FILE = re.compile(r"<script\b([^>]*?)\s+src\s*=\s*([\"'])(.*?)\2([^>]*)>\s*</script\s*>",
+                          re.IGNORECASE | re.DOTALL)
+_SCRIPT_END = re.compile(r"</(script)", re.IGNORECASE)
+_DEFER = re.compile(r"\bdefer\b", re.IGNORECASE)
+_BODY_END = re.compile(r"</body\s*>", re.IGNORECASE)
+
+
+def bundle_page(page: HtmlPage, path: Path, sources: dict[Path, str]) -> HtmlPage:
+    """A Web Bundle page with the stylesheets and scripts it links from its own folder put inline:
+    Preview loads no files. Other links stay as written and load nothing there."""
+    deferred = []
+
+    def text(url):
+        name = re.sub(r"^\.?/", "", url.split("#")[0].split("?")[0].strip())
+        return None if not name or "/" in name or "\\" in name else sources.get(path.parent / name)
+
+    def style(match):
+        href = _HREF.search(match.group(0))
+        css = text(href.group(2)) if href and _STYLESHEET.search(match.group(0)) else None
+        return match.group(0) if css is None else "<style>" + css + "</style>"
+
+    def script(match):
+        code = text(match.group(3))
+        if code is None:
+            return match.group(0)
+        attributes = match.group(1) + match.group(4)
+        # "</script" would end the inline script; "<\/script" means the same in JavaScript.
+        inline = "<script" + attributes + ">" + _SCRIPT_END.sub(r"<\\/\1", code) + "</script>"
+        if _DEFER.search(attributes):
+            deferred.append(inline)  # Inline scripts ignore defer: it runs where the page ends instead.
+            return ""
+        return inline
+
+    markup = _SCRIPT_FILE.sub(script, _LINK.sub(style, page.markup))
+    if deferred:
+        ends = list(_BODY_END.finditer(markup))
+        at = ends[-1].start() if ends else len(markup)
+        markup = markup[:at] + "".join(deferred) + markup[at:]
+    return page if markup == page.markup else HtmlPage(page.title, page.line, markup)

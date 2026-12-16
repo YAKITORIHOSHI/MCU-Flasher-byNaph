@@ -485,7 +485,10 @@ class PackageJobChecks(unittest.TestCase):
                 patch.object(offline_bootstrap, 'ready', side_effect=[False, True]), \
                 patch('src.modules.offline_mode.offline_enabled', return_value=True), \
                 patch('src.modules.offline_mode.finish_bootstrap'), \
-                patch.object(offline_bootstrap, 'clean_bootstrap_environment', return_value={}):
+                patch.object(offline_bootstrap, 'clean_bootstrap_environment', return_value={}), \
+                patch('src.modules.windows_tool_session.spawn_windows_job',
+                      side_effect=lambda command, **options: (namespace['subprocess'].Popen(command, **options), None)):
+            # On real Windows the worker contains its child in a job object; the fixture child is the mocked Popen.
             namespace['_run_setup_in_thread'](gui)
         return namespace, gui, calls
 
@@ -517,14 +520,17 @@ class PackageJobChecks(unittest.TestCase):
         self.assertEqual(calls[-1], 'after-repair')
         gui.show_error.assert_not_called()
 
-    def test_windows_setup_stops_before_dependencies_if_ch34x_is_unverified(self):
+    def test_windows_setup_continues_with_a_warning_if_ch34x_is_unverified(self):
+        # Only boards with a CH34x USB chip need the driver: a declined or unanswered prompt never stops the app.
         def adjust(namespace, gui):
             namespace["_prepare_bundled_windows_installers"].return_value = (False, False, {"ch34x": False})
         namespace, gui, calls = self.windows_setup_worker(adjust=adjust)
-        self.assertIn("Windows has not verified the driver", gui.show_error.call_args.args[1])
-        namespace["ensure_pip_packages_parallel"].assert_not_called()
-        namespace["_spawn_main_gui"].assert_not_called()
-        self.assertNotIn("ensure_arduino_cli", calls)
+        warnings = " ".join(str(call.args[0]) for call in gui.log_warn.call_args_list)
+        self.assertIn("CH34x USB driver is not installed yet", warnings)
+        self.assertIn("Setup installs it from the bundled driver the next time MCU Flasher opens", warnings)
+        self.assertNotIn("--repair", warnings)
+        gui.show_error.assert_not_called()
+        namespace["ensure_pip_packages_parallel"].assert_called()
 
     def test_embeddable_windows_bootstrap_creates_env_without_builtin_venv(self):
         root = self.folder / 'env'

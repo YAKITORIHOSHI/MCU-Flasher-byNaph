@@ -135,7 +135,9 @@ def find_cli(*, heal: Optional[Callable[[Path], bool]] = None,
                            base / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe",
                            base / "npm" / "opencode.exe", base / "npm" / "opencode"]
         elif variable == "LOCALAPPDATA":
-            candidates += [base / "Programs" / "opencode" / "opencode.exe", base / "opencode" / "opencode.exe",
+            # winget's link folder: Repair installs SST.opencode there, before a new PATH reaches the app.
+            candidates += [base / "Microsoft" / "WinGet" / "Links" / "opencode.exe",
+                           base / "Programs" / "opencode" / "opencode.exe", base / "opencode" / "opencode.exe",
                            base / "npm" / "opencode.cmd",
                            base / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe"]
         else:

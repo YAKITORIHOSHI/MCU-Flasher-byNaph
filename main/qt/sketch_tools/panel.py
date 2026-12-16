@@ -15,7 +15,7 @@ from main.qt.icons import tab_icon
 from main.qt.theme import glass_tokens, liquid_button_sheet
 
 from .boards import board_choice
-from .source import extract_pages, scan_project
+from .source import bundle_page, extract_pages, scan_project
 from .viewer import ViewerPane
 from .wiring import WiringPane
 from .wiring_dialogs import WorkbenchDialog, add_text_body, open_schematic_guide, wiring_comment_instruction
@@ -50,7 +50,9 @@ class _SketchReader:
                      for path, text in sources.items()}
             self._analysis = analyze_project_gpio(sources, cpp_cache=self._cpp)
             self._pages, self._sources = pages, sources
-        pages = tuple((path, page) for path in sources for page in self._pages[path])
+        # A Web Bundle page takes its stylesheets and scripts as they are now, so a style.css edit shows too.
+        pages = tuple((path, bundle_page(page, path, sources) if path.suffix.lower() == ".html" else page)
+                      for path in sources for page in self._pages[path])
         return pages, self._analysis, notice
 
 

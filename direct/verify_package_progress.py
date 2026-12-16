@@ -118,12 +118,40 @@ class PackageDeliveryChecks(unittest.TestCase):
         jobs.publish_event("flow", "unavailable", root=self.root, ready_count=1)
         self.monitor.poll()
         notifications = [c.args[1] for c in self.backend.emit.call_args_list if c.args[0] == "notification"]
-        self.assertEqual([n["details"]["stage"] for n in notifications], ["queued", "downloading", "unavailable"])
+        # A board archive saved without preparing it: its download is the one milestone.
+        self.assertEqual([(n["details"]["stage"], n["title"]) for n in notifications], [("unavailable", "Download completed")])
         self.assertTrue(all(n["category"] == "board_install" for n in notifications))
         self.backend.refresh_board_catalog.assert_called_once_with(invalidate_parsed=True)
         self.backend.emit.reset_mock()
         self.monitor.poll()
         self.backend.emit.assert_not_called()
+
+    def test_downloads_installs_and_preparations_each_notify_once(self):
+        for stage in ("queued", "downloading", "verifying", "extracting", "ready"):
+            jobs.publish_event("lib", stage, root=self.root, title="ESP32Servo", kind="library" if stage == "queued" else None)
+        for stage in ("queued", "downloading", "verifying", "extracting", "queued", "preparing", "refreshing", "unavailable"):
+            jobs.publish_event("board", stage, root=self.root, title="Arduino AVR Boards", kind="board" if stage == "queued" else None,
+                               message="Prepared 19 of 34 boards" if stage == "unavailable" else None)
+        for stage in ("queued", "downloading", "verifying", "ready"):    # Saved as an archive only: not installed.
+            jobs.publish_event("zip", stage, root=self.root, title="DevLab_LibHelix", kind="library" if stage == "queued" else None)
+        jobs.publish_event("gone", "downloading", root=self.root, title="Broken", kind="library")
+        jobs.publish_event("gone", "failed", root=self.root, message="checksum mismatch")
+        jobs.publish_event("saved", "queued", root=self.root, title="esp32", kind="board")
+        jobs.publish_event("saved", "extracting", root=self.root)       # A saved archive is prepared: no download.
+        jobs.publish_event("saved", "preparing", root=self.root)
+        jobs.publish_event("saved", "ready", root=self.root, message="Prepared 34 of 34 boards")
+        self.monitor.poll()
+        notices = [(n["category"], n["type"], n["title"], n["message"])
+                   for n in (c.args[1] for c in self.backend.emit.call_args_list if c.args[0] == "notification")]
+        self.assertEqual(sorted(notices), sorted([
+            ("library_install", "success", "Download completed", "ESP32Servo was downloaded and verified."),
+            ("library_install", "success", "Installation completed", "ESP32Servo is installed and ready for your sketches."),
+            ("board_install", "success", "Download completed", "Arduino AVR Boards was downloaded and verified."),
+            ("board_install", "warning", "Preparation completed", "Arduino AVR Boards: Prepared 19 of 34 boards"),
+            ("library_install", "success", "Download completed", "DevLab_LibHelix was downloaded and verified."),
+            ("library_install", "error", "Download failed", "Broken: checksum mismatch"),
+            ("board_install", "success", "Preparation completed", "esp32: Prepared 34 of 34 boards"),
+        ]))
 
     def test_a_failed_preparation_still_refreshes_what_it_installed(self):
         jobs.publish_event("flow", "downloading", root=self.root, progress=60)

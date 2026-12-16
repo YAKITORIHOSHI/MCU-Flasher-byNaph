@@ -108,7 +108,7 @@ def ensure_serial_access(*, env=None, marker: Path | None = None) -> None:
     elevation = _elevation()
     if marker.exists() or elevation is None or not os.access(USERMOD, os.X_OK):
         print(f"USB uploads need your account in the {group} group. Run `{manual}`, "
-              "then sign out and back in.", flush=True)
+              "then open MCU Flasher again.", flush=True)
         return
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
@@ -120,10 +120,10 @@ def ensure_serial_access(*, env=None, marker: Path | None = None) -> None:
     result = subprocess.run([*elevation, str(USERMOD), "-aG", group, user], env=env, cwd="/", check=False)
     if result.returncode or serial_group_needed(user):
         print(f"Your account was not added to {group}. To upload over USB later, run `{manual}`, "
-              "then sign out and back in.", flush=True)
+              "then open MCU Flasher again.", flush=True)
     else:
-        print(f"Added your account to {group}. Sign out and back in once, then USB uploads can open "
-              "the board's port.", flush=True)
+        print(f"Added your account to {group}. MCU Flasher picks it up when it opens, so USB uploads can "
+              "open the board's port.", flush=True)
 
 
 def install_system_packages(packages, *, env=None) -> None:

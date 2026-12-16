@@ -22,6 +22,9 @@ from PySide6.QtWidgets import (
     QPushButton, QCheckBox, QLabel, QFrame, QSizePolicy,
 )
 from main.qt.icons import ActionButton as QPushButton
+from PySide6 import QtWidgets
+from PySide6.QtCore import QSize
+from PySide6.QtGui import QIcon, QPainter, QPixmap
 from main.qt.log_follow import LogFollow, preserve_log_view
 
 
@@ -343,7 +346,8 @@ class ConsolePanel(QPlainTextEdit):
         if tag not in self._formats:
             fmt = QTextCharFormat()
             fmt.setForeground(QColor(self._tag_colors.get(tag, self._tag_colors["normal"])))
-            if tag in ("bold", "header", "severe_alert", "success_bold_lg", "magenta_bold_lg", "purple_header"):
+            if tag in ("bold", "header", "severe_alert", "success_bold_lg", "magenta_bold_lg", "purple_header",
+                       "littlefs_header"):
                 fmt.setFontWeight(QFont.Weight.Bold)
             self._formats[tag] = fmt
         return self._formats[tag]
@@ -580,6 +584,48 @@ class _ProgressBlockData(QTextBlockUserData):
         self.tag = tag
 
 
+class ActionStatusButton(QtWidgets.QPushButton):  # Its icon is a status dot, never an action icon.
+    """Bottom-right of the Build Console: whether Compile and Upload can run now, and why not.
+    Click it, or hover, for the reasons; the toolbar sends a new status whenever its buttons change."""
+
+    _TONES = {"ok": "GREEN", "warn": "ORANGE", "busy": "BLUE"}
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__("Ready", parent)
+        self.setObjectName("btn-action-status")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setIconSize(QSize(10, 10))
+        self._status = {"summary": "Ready", "tone": "ok", "lines": []}
+        self.clicked.connect(self._show_details)
+
+    def show_status(self, status: dict) -> None:
+        from main.core.theme import get_palette
+        from main.qt.glass import _theme_name
+        self._status = status
+        self.setText(status["summary"])
+        details = "\n".join(status["lines"])
+        self.setToolTip(details)
+        self.setAccessibleName(f"Status: {status['summary']}")
+        self.setAccessibleDescription(details)
+        dot = QPixmap(20, 20)
+        dot.setDevicePixelRatio(2)
+        dot.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(dot)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(get_palette(_theme_name()).get(self._TONES.get(status["tone"], "BLUE"), "#4a9eff")))
+        painter.drawEllipse(1, 1, 8, 8)
+        painter.end()
+        self.setIcon(QIcon(dot))
+
+    def apply_theme(self, _theme_name: str = "") -> None:
+        self.show_status(self._status)
+
+    def _show_details(self) -> None:
+        if self.toolTip():
+            QtWidgets.QToolTip.showText(self.mapToGlobal(self.rect().topLeft()), self.toolTip(), self)
+
+
 class ConsolePanelContainer(QWidget):
     """Container combining header + ConsolePanel into one tab widget."""
 
@@ -599,6 +645,8 @@ class ConsolePanelContainer(QWidget):
         self.footer.add_option(self.header.cb_auto_clear, "Clear Build Console on Action", "Clear Build")
         self.footer.add_option(self.header.cb_auto_clear_serial, "Clear Serial Monitor on Action", "Clear Serial")
         self.footer.add_option(self.header.cb_serial_on_success, "Serial Monitor on Success", "Serial on Success")
+        self.status_button = ActionStatusButton()
+        self.footer.set_trailing(self.status_button)
 
         # Separator
         sep = QFrame()
@@ -630,6 +678,13 @@ class ConsolePanelContainer(QWidget):
 
     def apply_theme(self, theme_name: str) -> None:
         self.console.apply_theme(theme_name)
+        self.status_button.apply_theme(theme_name)
+
+    def show_action_status(self, status: dict) -> None:
+        changed = status["summary"] != self.status_button.text()
+        self.status_button.show_status(status)
+        if changed:  # Another width: the options make room for it.
+            self.footer.refit()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

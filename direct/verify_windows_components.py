@@ -233,7 +233,7 @@ class WingetChecks(Fixture):
         self.assertLess(refresh.index("For attempt = 1 To 6"), refresh.index("fso.MoveFolder target, previous"),
                         "A folder a network drive still shows, or a closing window holds, gets a few more tries")
         self.assertIn("runtimeRefreshInUse = True", refresh)
-        self.assertIn('"MCU Flasher by Naph - Runtime Busy"', text)
+        self.assertIn('"MCU Flasher - Runtime Busy"', text)
         self.assertIn('If Right(scriptDir, 2) = "\\\\" Then', text, "A drive root keeps one backslash")
         self.assertIn('wanted = ReadFirstLine(rootDir & "src\\python-runtime\\mcu-runtime.txt")', text)
         self.assertTrue((ROOT / "src/python-runtime/mcu-runtime.txt").read_text(encoding="utf-8").startswith("Python 3.14"))
@@ -401,6 +401,7 @@ class PromptChecks(Fixture):
             "_missing_machine_components": lambda: list(self.missing),
             "_ch34x_package": lambda: Path("CH34x"), "_ch34x_package_available": lambda _path: self.complete_ch34x,
             "_ORIGINAL_PYTHON_EXECUTABLE": "C:/app/src/_python/pythonw.exe", "__file__": str(ROOT / "src/modules/bootstrap.py"),
+            "_DRIVER_FAILED_STARTS": 3,
         }
         self.explicit = False
         self.complete_ch34x = False
@@ -410,29 +411,38 @@ class PromptChecks(Fixture):
         scope = bootstrap_functions({"_request_first_run_privileged_setup", "_machine_install_attempts"}, self.scope)
         return scope["_request_first_run_privileged_setup"](gui)
 
-    def test_declined_setup_is_asked_once_until_repair(self):
+    def test_declined_driver_is_asked_again_on_the_next_start_with_no_flag(self):
+        # Setup repairs a missing driver by itself: a declined prompt is only "not this time".
         elevated = Mock(side_effect=PermissionError("UAC_DECLINED: fixture"))
-        self.assertFalse(self.request(elevated))
-        self.assertFalse(self.request(elevated), "Setup still needs a verified CH34x driver")
-        self.assertFalse(self.request(elevated))
-        elevated.assert_called_once()
-        self.explicit = True
-        self.assertFalse(self.request(elevated))
-        self.assertEqual(elevated.call_count, 2)
+        for start in range(1, 5):
+            self.assertFalse(self.request(elevated), "Setup still needs a verified CH34x driver")
+            self.assertEqual(elevated.call_count, start)
+        self.assertEqual(elevated.call_args.args[1][1:], ["--privileged-first-run", "ch34x"])
+        said = " ".join(text for _kind, text in self.messages)
+        self.assertIn("Setup asks again the next time MCU Flasher opens", said)
+        self.assertNotIn("--repair", said)
 
-    def test_installer_that_changes_nothing_is_not_repeated_on_every_start(self):
+    def test_installer_that_changes_nothing_stops_after_a_few_starts(self):
         elevated = Mock(return_value=0)
-        self.assertFalse(self.request(elevated))
         for _ in range(3):
             self.assertFalse(self.request(elevated))
-        elevated.assert_called_once()
+        self.assertEqual(elevated.call_count, 3)
+        self.assertFalse(self.request(elevated))
+        self.assertEqual(elevated.call_count, 3, "A driver Windows refuses never prompts on every start")
         self.missing = ["ch34x", "cp210x"]
         self.assertFalse(self.request(elevated))
-        elevated.assert_called_once()
-        self.missing = ["cp210x"]  # The user installed CH34x outside Setup.
-        self.request(elevated)
-        self.assertEqual(elevated.call_count, 2, "A component never asked about is a new question")
+        self.assertEqual(elevated.call_count, 4, "A driver never tried is a new question")
         self.assertEqual(elevated.call_args.args[1][1:], ["--privileged-first-run", "cp210x"])
+        said = " ".join(text for _kind, text in self.messages)
+        self.assertIn("setup stops asking for it", said)
+        self.assertNotIn("--repair", said)
+
+    def test_no_setup_message_asks_for_a_repair_flag(self):
+        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
+        strings = [node.value for node in ast.walk(ast.parse(source))
+                   if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+        asking = [text for text in strings if "--repair" in text and " " in text.strip()]
+        self.assertEqual(asking, [])
 
     def test_ch34x_needs_only_the_permission(self):
         # CH34x installs from its INF: there is no window to click Install in.

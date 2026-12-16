@@ -553,9 +553,11 @@ class InstalledTab(QWidget):
         detail = item["installed_version"]
         if item.get("builtin"):
             detail += f", built into {item['builtin']}"
+        if item.get("external"):
+            detail += ", External"
         if self._key(item) in self._disabled:
             detail += ", off"
-        return f"{item['name']} ({detail})"
+        return f"{item['name']} ({detail})" + (f"  #{item['hash_id']}" if item.get("hash_id") else "")
 
     def _build(self):
         layout = QVBoxLayout(self)
@@ -693,7 +695,8 @@ class InstalledTab(QWidget):
                 name = item["name"].casefold()
                 if name.startswith(query):
                     starts.append(item)
-                elif query in name or query in item.get("type", "").casefold():
+                elif (query in name or query in item.get("type", "").casefold()
+                      or query.lstrip("#") == item.get("hash_id") or (query == "external" and item.get("external"))):
                     contains.append(item)
             self.filtered_items = starts + contains
         self.lbl_search_status.setText(f"{len(self.filtered_items)} installed")
@@ -730,7 +733,12 @@ class InstalledTab(QWidget):
         self.use_toggle.setChecked(self._key(item) not in self._disabled)
         self.use_toggle.blockSignals(blocker)
         self.lbl_name.setText(item["name"])
-        self.lbl_type.setText(f"Type: {item['type']}")
+        kind = f"Type: {item['type']}"
+        if item.get("external"):
+            kind += " · External: added by hand, not in the Arduino library index"
+        if item.get("hash_id"):
+            kind += f" · Hash ID: #{item['hash_id']}"
+        self.lbl_type.setText(kind)
         self.lbl_installed_ver.setText(f"Installed version: {item['installed_version']}")
         self.lbl_latest_ver.setText(f"Latest version: {item['latest_version']}")
         if item.get("update_available"):
@@ -837,7 +845,7 @@ class InstalledTab(QWidget):
 
     def _delete_item(self):
         item = self.selected_item()
-        if not item or self.app._busy or item.get("builtin"):
+        if not item or self.app._busy or item.get("builtin") or self.app._build_running():
             return
         answer = QMessageBox.warning(
             self, "Confirm Delete",
@@ -1830,9 +1838,20 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         self.progress.setRange(0, 0)
         self.installed_tab.refresh_update_all_state()
 
+    def _build_running(self) -> bool:
+        """Boards and libraries stay as they are while MCU Flasher compiles or uploads with them."""
+        from src.modules.package_jobs import builds_running
+        try:
+            running = builds_running()
+        except OSError:
+            return False
+        if running:
+            self._set_status("MCU Flasher is compiling or uploading. Try again when it finishes.")
+        return running
+
     def _download(self, tab, cleanup_old=None, already_available=False):
         name = tab.selected_name()
-        if not name or self._busy:
+        if not name or self._busy or self._build_running():
             return
         self._apply_folder_entry()
         item, version = tab.all_items[name], tab.selected_version()
@@ -1855,7 +1874,7 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
                           failed=lambda error: self._download_start_error(tab, f"Unable to start download:\n{error}"))
 
     def _download_update(self, name, is_board, old_path="", old_archive=""):
-        if self._busy:
+        if self._busy or self._build_running():
             return
         self._apply_folder_entry()
         tab = self.board_tab if is_board else self.lib_tab

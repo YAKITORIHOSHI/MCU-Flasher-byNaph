@@ -1029,22 +1029,87 @@ def _prepare(core, plan, log, jobs=None, event=None, requested_targets=None, boa
 CATALOG_MARKER = ".mcu-catalog-ready.json"
 # 2: Bootstrap also prepares the default boards' tools (DEFAULT_TARGETS), so
 # installations made by the catalog-only stage run Bootstrap once more.
-CATALOG_SCHEMA = 2
+# 3: Bootstrap prepares every ESP32 board (FULL_COVERAGE_PLATFORMS), so earlier
+# installations run Bootstrap once more and fetch the other chips' libraries.
+CATALOG_SCHEMA = 3
 # One common board per default platform. Bootstrap prepares exactly the
 # packages its first compile would (target_packages.py, same per-target stamp),
-# so these build without a download; other boards still prepare on first use.
+# so these build without a download.
 DEFAULT_TARGETS = {"atmelavr": "uno", "espressif8266": "nodemcuv2", "espressif32": "esp32dev"}
+# Every board of these platforms that the framework supports is prepared too, so none of
+# them downloads anything on first use. Boards share a few package sets (one Arduino
+# library package per chip), so only the first board of each set downloads; the rest
+# only record their stamp. ESP32 (9.0.0): 342 boards, 8 sets, about 420 MB more.
+FULL_COVERAGE_PLATFORMS = ("espressif32",)
+# After this many failed boards (a mirror is down), the rest are left to first use.
+FULL_COVERAGE_FAILURES = 3
+
+
+def _prepare_board(core, name, platform, board, framework, scratch, log, *, quiet=False):
+    """Prepare one board's tools and stamp; True when ready. Raises on failure."""
+    from src.modules.target_packages import configuration_text, prepare as prepare_target, target_ready
+    manifest = platform.board_config(board)
+    title = manifest.get("name", board)
+    protocol = str(manifest.get("upload.protocol", "") or "").strip()
+    # A board picked from an Arduino index may carry no upload protocol of its own: its build
+    # then uses the board's default, the same packages, so that stamp is written too.
+    protocols = [protocol] + ([""] if protocol else [])
+    pending = [item for item in protocols if not target_ready(core, name, board, framework, item)]
+    if not pending:
+        if not quiet:
+            log(f"Board tools already prepared: {title}.")
+        return True
+    config = scratch / f"bootstrap-target-{board}.ini"
+    try:
+        for item in pending:
+            extra = f"upload_protocol = {item}\n" if item else ""
+            config.write_text(configuration_text(name, board, framework, extra), encoding="utf-8")
+            if quiet or item != pending[0]:
+                prepare_target(config, core, protocol=item, log=log)
+            else:
+                with timed_stage(log, f"board tools: {title}"):
+                    prepare_target(config, core, protocol=item, log=log)
+    finally:
+        config.unlink(missing_ok=True)
+    return True
+
+
+def prepare_every_board(core, name, platform, framework, scratch, log=print):
+    """Prepare every board of ``platform`` that supports ``framework``; (ready, total)."""
+    get_boards = getattr(platform, "get_boards", None)
+    if not callable(get_boards):
+        return 0, 0
+    boards = sorted(board for board, manifest in get_boards().items()
+                    if framework in list(manifest.get("frameworks") or []))
+    title = getattr(platform, "title", name)
+    log(f"Preparing tools for every {title} board ({len(boards)} boards)...")
+    ready, failures = 0, []
+    for board in boards:
+        if len(failures) >= FULL_COVERAGE_FAILURES:
+            break
+        try:
+            _prepare_board(core, name, platform, board, framework, scratch, log, quiet=True)
+            ready += 1
+        except Exception as error:  # Left to that board's first compile.
+            failures.append(board)
+            log(f"Board tools for {board} were not prepared ({error}); they download on its first compile.")
+    left = len(boards) - ready
+    if left:
+        log(f"{title}: {ready} of {len(boards)} boards are ready; the other {left} prepare on first compile.")
+    else:
+        log(f"{title}: all {len(boards)} boards are ready without a download on first use.")
+    return ready, len(boards)
 
 
 def prepare_default_targets(core, plan, log=print):
-    """Install the default boards' compilers, frameworks and uploaders during Bootstrap.
+    """Install the default boards' compilers, frameworks and uploaders during Bootstrap,
+    and every board's for FULL_COVERAGE_PLATFORMS (all ESP32 boards).
 
     A board whose download fails is reported and left to its first compile, so a
-    slow mirror never blocks the launch. Returns the boards that are ready.
+    slow mirror never blocks the launch. Returns the default boards that are ready.
     """
     from platformio.package.manager.platform import PlatformPackageManager
     from platformio.platform.factory import PlatformFactory
-    from src.modules.target_packages import configuration_text, prepare as prepare_target, target_ready
     core = Path(core)
     frameworks = list(plan.get("frameworks") or ["arduino"])
     framework = "arduino" if "arduino" in frameworks else frameworks[0]
@@ -1054,32 +1119,29 @@ def prepare_default_targets(core, plan, log=print):
     prepared = []
     for name in plan["platforms"]:
         board = DEFAULT_TARGETS.get(name)
-        package = platforms.get_package(name) if board else None
+        package = platforms.get_package(name) if board or name in FULL_COVERAGE_PLATFORMS else None
         if package is None:
             continue
-        config = scratch / f"bootstrap-target-{board}.ini"
         try:
-            manifest = PlatformFactory.new(package).board_config(board)
-            title = manifest.get("name", board)
-            protocol = str(manifest.get("upload.protocol", "") or "").strip()
-            if target_ready(core, name, board, framework, protocol):
-                log(f"Board tools already prepared: {title}.")
+            platform = PlatformFactory.new(package)
+        except Exception as error:
+            log(f"Board tools for {name} were not prepared ({error}); they download on first compile.")
+            continue
+        if board:
+            try:
+                _prepare_board(core, name, platform, board, framework, scratch, log)
                 prepared.append(board)
-                continue
-            extra = f"upload_protocol = {protocol}\n" if protocol else ""
-            config.write_text(configuration_text(name, board, framework, extra), encoding="utf-8")
-            with timed_stage(log, f"board tools: {title}"):
-                prepare_target(config, core, protocol=protocol, log=log)
-            prepared.append(board)
-        except Exception as error:  # Left to that board's first compile.
-            log(f"Board tools for {board} were not prepared ({error}); they download on its first compile.")
-        finally:
-            config.unlink(missing_ok=True)
+            except Exception as error:  # Left to that board's first compile.
+                log(f"Board tools for {board} were not prepared ({error}); they download on its first compile.")
+        if name in FULL_COVERAGE_PLATFORMS:
+            with timed_stage(log, f"board tools: every {name} board"):
+                prepare_every_board(core, name, platform, framework, scratch, log=log)
     return prepared
 
 
 def catalog_ready(core, plan=None):
-    """Read-only gate for Bootstrap's quick mode: SCons, the board list and default boards' tools.
+    """Read-only gate for Bootstrap's quick mode: SCons, the board list, every ESP32 board's
+    tools and the other default boards' tools.
 
     Other boards' compilers, frameworks and uploaders are prepared on their first
     compile (src/modules/target_packages.py). Offline Mode still requires ``ready``.
@@ -1103,8 +1165,8 @@ def catalog_ready(core, plan=None):
 def prepare_catalog(core, plan=None, log=print):
     """Bootstrap's quick mode: SCons, platform definitions, the board list and plan libraries.
 
-    Platform definitions are a few megabytes; their toolchains (gigabytes for every
-    ESP32 variant) download per board when it is first compiled.
+    Platform definitions are a few megabytes. Every ESP32 board's tools are prepared here
+    (about 420 MB more); other platforms' toolchains download per board on first compile.
     """
     from platformio.package.manager.library import LibraryPackageManager
     from platformio.package.manager.platform import PlatformPackageManager
@@ -1173,8 +1235,8 @@ def prepare_catalog(core, plan=None, log=print):
     temporary = core / (CATALOG_MARKER + ".tmp")
     temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     os.replace(temporary, core / CATALOG_MARKER)
-    log(f"Board list prepared ({len(records)} boards). Default boards' tools are ready; "
-        "other boards' tools download on their first compile.")
+    log(f"Board list prepared ({len(records)} boards). Every ESP32 board's tools and the default "
+        "Arduino AVR and ESP8266 boards' tools are ready; other boards' tools download on their first compile.")
 
 
 def board_store_ready(core, plan=None):

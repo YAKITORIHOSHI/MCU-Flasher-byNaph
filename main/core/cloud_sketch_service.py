@@ -14,7 +14,9 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
+import string
 import sys
 import threading
 import time
@@ -72,6 +74,15 @@ class CloudNameConflict(CloudError):
         self.root = str(root)
         self.name = name
         self.matches = [dict(row) for row in matches]
+
+
+class CloudLocalCopy(CloudError):
+    """This computer already holds the cloud sketch and the two differ: open that copy or replace it."""
+
+    def __init__(self, root, sketch_id, name, edited, moved):
+        super().__init__("This sketch is already saved on this computer. Open that copy or use the cloud version.")
+        self.root, self.sketch_id, self.name = str(root), sketch_id, name
+        self.edited, self.moved = bool(edited), bool(moved)
 
 
 class CloudLocalConflict(CloudError):
@@ -291,6 +302,28 @@ def _validate_snapshot(value: Any) -> dict[str, bytes]:
     return result
 
 
+def new_sketch_tag(files: dict) -> str:
+    """The hidden sketch ID: ``$MMDDYY\\HHMM!<sketch file holding setup and loop>#<8 random>``.
+
+    Every update gets a new one, so two copies with the same ID hold the same sketch. It is never
+    shown, logged or written into the sketch folder.
+    """
+    entries = [entry for entry in files.values() if isinstance(entry, dict) and isinstance(entry.get("name"), str)]
+    names = [entry["name"] for entry in entries]
+    main = next((entry["name"] for entry in entries if Path(entry["name"]).suffix.lower() in {".ino", ".cpp", ".c"}
+                 and re.search(r"\bsetup\s*\(", entry.get("content") or "")
+                 and re.search(r"\bloop\s*\(", entry.get("content") or "")), None)
+    main = (main or next((name for name in names if name.lower().endswith(".ino")), None)
+            or ("main.py" if "main.py" in names else (names[0] if names else "sketch")))
+    return (time.strftime("$%m%d%y\\%H%M!") + Path(main).stem.lower() + "#"
+            + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8)))
+
+
+def _shown(meta: dict) -> dict:
+    """Sketch metadata for the window: everything but the hidden sketch ID."""
+    return {key: value for key, value in meta.items() if key != "tag"}
+
+
 def _source_hashes(files: dict) -> dict[str, str]:
     """name -> sha256 of a snapshot: what Auto-Save compares with the saved sources."""
     return {entry.get("name"): entry.get("sha256") for entry in files.values() if isinstance(entry, dict)}
@@ -435,6 +468,16 @@ class CloudSketchService:
     @property
     def is_authenticated(self) -> bool:
         return bool(self._uid and self._id_token)
+
+    @property
+    def account_id(self) -> str:
+        """A short, stable name for the signed-in account on this computer (never the uid itself)."""
+        return self._account_folder() if self.is_authenticated else ""
+
+    def secret_vault(self, method: str, path: str = "", payload=None):
+        """The signed-in account's Cloud Keys: its vault key and the values sealed with it."""
+        with self._lock:
+            return self._database(method, "secret_vault" + ("/" + path if path else ""), payload)[0]
 
     @property
     def account_info(self) -> dict:
@@ -685,7 +728,9 @@ class CloudSketchService:
                 self._session(value)
                 self._session_scope = scope
                 self._remember = bool(remember_me)
-                return self._save_after_sign_in(scope, password, save_login, remember_me, secure_storage)
+                result = self._save_after_sign_in(scope, password, save_login, remember_me, secure_storage)
+                self._sync_secret_keys()
+                return result
             except SecureStorageError as error:
                 self._clear_session()
                 raise CloudError(str(error)) from None
@@ -719,11 +764,23 @@ class CloudSketchService:
             self._session_scope = scope
             self._remember = bool(remember_me)
             try:
-                return self._save_after_sign_in(scope, password, save_login, remember_me, secure_storage)
+                result = self._save_after_sign_in(scope, password, save_login, remember_me, secure_storage)
             except SecureStorageError:
                 self._clear_session()
                 raise CloudError("Account created, but secure credential cleanup or saving failed. "
                                  "Unlock your OS keyring and sign in again.") from None
+            self._sync_secret_keys()
+            return result
+
+    def _sync_secret_keys(self) -> None:
+        """Copy the account's Cloud Keys to this computer for its builds; signing in never fails on it:
+        Secret Keys shows the reason when opened, and a build names the key it cannot find."""
+        from main.core import secret_keys
+        try:
+            secret_keys.refresh_cloud(self)
+        except Exception:
+            with contextlib.suppress(OSError):
+                secret_keys.forget_cloud()  # Never an earlier account's keys.
 
     def _refresh(self) -> None:
         if not self._refresh_token or not self._uid:
@@ -758,6 +815,7 @@ class CloudSketchService:
                     raise CloudError("Your saved session is incomplete. Sign in again.")
                 self._remember = True
                 self._refresh()
+                self._sync_secret_keys()
                 return True
             except SecureStorageError as error:
                 self._clear_session()
@@ -767,6 +825,8 @@ class CloudSketchService:
                 raise
 
     def sign_out(self, *, forget_saved=False) -> None:
+        from main.core.secret_keys import forget_cloud
+        forget_cloud()  # The account's Cloud Keys leave this computer with it.
         with self._lock:
             scope = self._session_scope
             if not scope:
@@ -811,6 +871,7 @@ class CloudSketchService:
             # Cloud sketches are deleted while the fresh credential still authorizes
             # access. If Auth deletion fails, report the partial outcome accurately.
             self._database("DELETE", "cloud_sketches")
+            self._database("DELETE", "secret_vault")
             try:
                 self._auth_request("delete", {"idToken": self._id_token})
             except CloudError:
@@ -821,6 +882,20 @@ class CloudSketchService:
             except CloudError:
                 raise CloudError("Account deleted. The OS keyring could not forget saved credentials; "
                                  "remove MCU Flasher cloud entries from the keyring.") from None
+
+    def verify_account_password(self, password: str) -> bool:
+        """Whether this is the signed-in account's own password (online). The session is left as it is."""
+        with self._lock:
+            if not self.is_authenticated or not password:
+                return False
+            try:
+                value = self._auth_request("signInWithPassword", {"email": self._email, "password": password,
+                                                                  "returnSecureToken": True})
+            except CloudError as error:
+                if str(error) == "The email or password is incorrect.":
+                    return False
+                raise
+            return isinstance(value, dict) and _safe_id(value.get("localId")) == self._uid
 
     def send_password_reset(self, email: str) -> None:
         """Email a password-reset link; the answer never tells whether an account uses the address."""
@@ -895,7 +970,7 @@ class CloudSketchService:
             # An owned, finite pool reads metadata and shallow file names only; it never
             # downloads sources or history just to show the project selector.
             with concurrent.futures.thread.ThreadPoolExecutor(max_workers=2, thread_name_prefix="cloud-list") as pool:
-                rows = list(pool.map(self._list_row if languages else self._meta, ids))
+                rows = [_shown(row) for row in pool.map(self._list_row if languages else self._meta, ids)]
             return sorted(rows, key=lambda row: row.get("updated_at", 0), reverse=True)
 
     def _record(self, sketch_id: str) -> tuple[dict, str]:
@@ -1125,23 +1200,93 @@ class CloudSketchService:
 
     def _link(self, root: Path, meta: dict, files: list[str], *, source_revision=None, hashes=None) -> None:
         _atomic_json(root / LINK_NAME, self._link_value(meta, files, source_revision=source_revision, hashes=hashes))
+        self._save_tag(root, meta)
+
+    def _tag_file(self, sketch_id: str) -> Path:
+        return self._data_dir / "tags" / self._scope()[:16] / self._account_folder() / (_safe_id(sketch_id) + ".json")
+
+    def _save_tag(self, root: Path | str, meta: dict) -> None:
+        """Keep which sketch ID this computer's copy holds, in app data: never in the sketch folder."""
+        try:
+            path = _io_path(self._tag_file(meta["id"]))
+            if meta.get("tag"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_json(path, {"schema": 1, "tag": meta["tag"], "path": str(root)})
+            else:
+                path.unlink(missing_ok=True)
+        except (OSError, CloudError):
+            pass  # Only the open prompt reads it, and it falls back to revision numbers.
+
+    def _local_tag(self, root: Path | str, sketch_id: str) -> str | None:
+        try:
+            value = json.loads(_io_path(self._tag_file(sketch_id)).read_text(encoding="utf-8"))
+            if isinstance(value, dict) and value.get("path") == str(root) and isinstance(value.get("tag"), str):
+                return value["tag"]
+        except (OSError, ValueError, CloudError):
+            pass
+        return None
+
+    def _assign_tag(self, meta: dict, files: dict) -> str | None:
+        """Give an old cloud sketch its hidden ID; None while the published rules refuse the field."""
+        tag = new_sketch_tag(files)
+        try:
+            self._database("PUT", f"cloud_sketches/{meta['id']}/meta/tag", tag, headers={"If-Match": "null_etag"})
+        except CloudConflict:
+            tag = self._meta(meta["id"]).get("tag")  # Another computer gave it one first.
+        except CloudError:
+            return None
+        if tag:
+            meta["tag"] = tag
+        return tag
+
+    def local_copy_state(self, root: Path | str, sketch_id: str) -> tuple[bool, bool]:
+        """(edited on this computer, changed in Cloud) for this computer's linked copy of a cloud sketch.
+
+        The hidden sketch IDs decide; revisions stand in for copies from before IDs. An old cloud sketch
+        without an ID gets one now.
+        """
+        with self._lock:
+            sketch_id = _safe_id(sketch_id)
+            link = read_project_link(root)
+            if not self._owns_working_link(link, sketch_id):
+                raise CloudError("This folder belongs to another cloud sketch or account.")
+            meta = self._meta(sketch_id)
+            cloud_tag = meta.get("tag")
+            if not cloud_tag:
+                record, _ = self._record(sketch_id)
+                cloud_tag = self._assign_tag(meta, record["versions"]["r" + str(meta["revision"])]["files"])
+            local_tag = self._local_tag(root, sketch_id)
+            try:
+                edited = link.get("sha256") != _source_hashes(_root_snapshot(root))
+            except CloudError:
+                edited = True
+            moved = local_tag != cloud_tag if local_tag and cloud_tag else link["revision"] != meta["revision"]
+            return edited, moved
 
     def _put_record(self, sketch_id: str, record: dict, etag: str) -> None:
-        try:
-            self._database("PUT", "cloud_sketches/" + sketch_id, record, headers={"If-Match": etag})
-        except CloudDenied:
-            if "edited_at" not in record["meta"]:
-                raise
-            # Rules published before edit times existed refuse the field: keep saving without it.
-            del record["meta"]["edited_at"]
-            self._database("PUT", "cloud_sketches/" + sketch_id, record, headers={"If-Match": etag})
+        # Rules published before the sketch ID (or edit times) existed refuse the whole save:
+        # it goes on without each newer field in turn.
+        denied = None
+        for optional in (None, "tag", "edited_at"):
+            if optional is not None:
+                if optional not in record["meta"]:
+                    continue
+                del record["meta"][optional]
+            try:
+                self._database("PUT", "cloud_sketches/" + sketch_id, record, headers={"If-Match": etag})
+                return
+            except CloudDenied as error:
+                if error.token:
+                    raise
+                denied = error
+        raise denied
 
     def _append_revision(self, record: dict, files: dict, *, edited_at: int | None = None) -> None:
         revision = record["meta"]["revision"] + 1
         if revision > 1000000000:
             raise CloudError("This cloud sketch has reached its revision limit.")
         now = max(int(time.time() * 1000), record["meta"]["created_at"])
-        record["meta"].update(revision=revision, updated_at=now, file_count=len(files))
+        record["meta"].update(revision=revision, updated_at=now, file_count=len(files), tag=new_sketch_tag(files))
         if edited_at is not None:
             record["meta"]["edited_at"] = edited_at
         versions = record["versions"]
@@ -1164,7 +1309,7 @@ class CloudSketchService:
             if any(row["id"] != sketch_id and row.get("name", "").strip().casefold() == name.casefold() for row in rows):
                 raise CloudError("A cloud sketch with this name already exists. Enter a different name.")
             if record["meta"]["name"] == name:
-                return dict(record["meta"])
+                return _shown(record["meta"])
             files = _renamed_main(record["versions"]["r" + str(expected_revision)]["files"], record["meta"]["name"], name)
             _validate_snapshot(files)
             record["meta"]["name"] = name
@@ -1178,7 +1323,7 @@ class CloudSketchService:
                 # The local copy was renamed alongside: it now matches the new revision's names.
                 hashes = {entry["name"]: entry["sha256"] for entry in files.values()}
                 self._link(Path(root), record["meta"], sorted(hashes), hashes=hashes)
-            return dict(record["meta"])
+            return _shown(record["meta"])
 
     def linked_folder(self, sketch_id: str) -> Path | None:
         """This account's local copy of ``sketch_id`` in the Cloud folder, without creating one."""
@@ -1223,7 +1368,7 @@ class CloudSketchService:
                 latest = record["versions"].get("r" + str(expected_revision), {}).get("files")
                 self._append_revision(record, snapshot, edited_at=_edited_at(root, snapshot, latest))
                 self._put_record(replace_id, record, etag)
-                return dict(record["meta"])
+                return _shown(record["meta"])
             if matches and not duplicate:
                 raise CloudNameConflict(root, display_name, matches)
             if duplicate:
@@ -1244,12 +1389,12 @@ class CloudSketchService:
             now = int(time.time() * 1000)
             meta = {"id": sketch_id, "name": display_name, "owner_uid": self._uid, "revision": 1,
                     "created_at": now, "updated_at": now, "file_count": len(sources),
-                    "edited_at": _edited_at(root, sources, None)}
+                    "edited_at": _edited_at(root, sources, None), "tag": new_sketch_tag(sources)}
             value = {"schema": 1, "meta": meta, "versions": {"r1": {"revision": 1, "created_at": now, "files": sources}}}
             self._put_record(sketch_id, value, "null_etag")
             # Upload creates a remote sketch. The original local project retains
             # its identity; the selector explicitly pulls into a separate window.
-            return dict(meta)
+            return _shown(meta)
 
     def push_project(self, root: Path | str, sketch_id: str, expected_revision: int) -> dict:
         with self._lock:
@@ -1269,13 +1414,15 @@ class CloudSketchService:
             if _source_hashes(latest) != _source_hashes(sources):
                 self._append_revision(record, sources, edited_at=_edited_at(root, sources, latest))
                 self._put_record(sketch_id, record, etag)
+            elif not record["meta"].get("tag"):
+                self._assign_tag(record["meta"], latest)  # An old cloud sketch gets its ID when used.
             try:
                 self._link(Path(root), record["meta"], [entry["name"] for entry in sources.values()],
                            hashes=_source_hashes(sources))
             except OSError:
                 raise CloudError("Cloud push completed, but its local link could not be saved. "
                                  "Pull the sketch before pushing again.") from None
-            return dict(record["meta"])
+            return _shown(record["meta"])
 
     def list_revisions(self, sketch_id: str) -> list[dict]:
         with self._lock:
@@ -1307,6 +1454,8 @@ class CloudSketchService:
             if type(wanted) is not int or "r" + str(wanted) not in record["versions"]:
                 raise CloudError("The requested cloud revision is no longer available.")
             sources = _validate_snapshot(record["versions"]["r" + str(wanted)].get("files"))
+            if not record["meta"].get("tag"):
+                self._assign_tag(record["meta"], record["versions"]["r" + str(record["meta"]["revision"])]["files"])
             root = Path(destination) if destination is not None else self.working_directory(sketch_id, record["meta"]["name"])
             io_root = _io_path(root)
             if _redirected_directory(io_root) or any(_redirected_directory(_io_path(parent)) for parent in root.parents):
@@ -1443,7 +1592,8 @@ class CloudSketchService:
                 if not matches_file(link_path, old_link_bytes):
                     raise CloudError("The local cloud link changed during pull. Try again after checking the project.")
                 link_change_attempted = True
-                self._link(root, record["meta"], list(sources), source_revision=wanted)
+                self._link(root, record["meta"] if wanted == record["meta"]["revision"] else _shown(record["meta"]),
+                           list(sources), source_revision=wanted, hashes=_source_hashes(latest))
             except (OSError, CloudError) as failure:
                 rollback_failed = False
                 external_changes = False

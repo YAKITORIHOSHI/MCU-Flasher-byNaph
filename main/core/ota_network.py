@@ -126,8 +126,9 @@ def _interfaces() -> list[str]:
         return []
 
 
-def query(timeout: float = 1.5) -> list[dict]:
-    """Ask every IPv4 network once; collect the boards that answer within ``timeout`` seconds."""
+def query(timeout: float = 1.5, hosts=()) -> list[dict]:
+    """Ask every IPv4 network once, and each of ``hosts`` at its own address (a network that drops
+    multicast still carries that); collect the boards that answer within ``timeout`` seconds."""
     boards: dict[str, dict] = {}
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP) as sock:
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
@@ -138,6 +139,13 @@ def query(timeout: float = 1.5) -> list[dict]:
                 if address:
                     sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(address))
                 sock.sendto(query_packet(), (MDNS_GROUP, MDNS_PORT))
+                sent = True
+            except OSError:
+                continue
+        for host in hosts:
+            try:
+                # A question from a port other than 5353 gets its answer straight back (RFC 6762 6.7).
+                sock.sendto(query_packet(), (host, MDNS_PORT))
                 sent = True
             except OSError:
                 continue
@@ -182,7 +190,7 @@ def _avahi(timeout: float) -> list[dict]:
     return parse_avahi(result.stdout) if result.returncode == 0 else []
 
 
-def discover(timeout: float = 1.5, *, thorough: bool = True) -> list[dict]:
+def discover(timeout: float = 1.5, *, thorough: bool = True, hosts=()) -> list[dict]:
     """OTA boards on this computer's networks, on every OS.
 
     Windows accepts the boards' direct answers to the question. On Linux a
@@ -190,7 +198,7 @@ def discover(timeout: float = 1.5, *, thorough: bool = True) -> list[dict]:
     when nothing answered.
     """
     try:
-        boards = query(timeout)
+        boards = query(timeout, hosts)
     except OSError:
         boards = []
     if not boards and thorough and sys.platform.startswith("linux"):

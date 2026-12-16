@@ -734,6 +734,9 @@ class TerminalServer:
         os.environ["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
         if "_ensure_opencode_config" in globals():
             _ensure_opencode_config()
+        from src.modules.opencode_repair import set_aside_unusable_databases
+        for moved in set_aside_unusable_databases():  # OpenCode would stop on it at once.
+            print(f"[AI] OpenCode's session database could not be opened; it was set aside as {moved}.", flush=True)
 
     def _supervised_opencode_command(self):
         """Start the CLI in the CMD supervisor's project directory.
@@ -871,7 +874,7 @@ class TerminalServer:
                 from src.modules.ai_prompt_context import SLOT_VARIABLE
                 environment[SLOT_VARIABLE] = ai_slot  # The agent and its subagents count as one AI.
                 from main.core.terminal_frames import terminal_environment
-                terminal_environment(environment)
+                terminal_environment(environment, sketch=target_dir)
                 cmd = str(Path(environment.get("SystemRoot", "C:\\Windows")) / "System32" / "cmd.exe")
                 network_drive = CmdNetworkDrive(self.owner, target_dir) if self.owner is not None else None
                 self.directory = CmdProjectDirectory(
@@ -1082,6 +1085,16 @@ class TerminalServer:
 
         def pty_read_loop():
             edit_kw = ["Applied edit", "Applied patch", "Updating file", "Writing to", "Wrote ", "Created ", "Edited ", "[edit]", "[write]", "[create]", "File saved"]
+            tail = [""]  # The last output, to say why the agent stopped.
+            from src.modules.opencode_repair import DATABASE_ERROR, set_aside_refused_database
+            repaired, repairing = [], [False]  # Once per session: the CMD supervisor starts OpenCode again.
+
+            def set_aside_refused():
+                repaired.extend(set_aside_refused_database())
+                for moved in repaired:
+                    print(f"[AI] {self.agent_name} could not open its session database; it was set aside as "
+                          f"{moved}. Its next start begins with a fresh one.", flush=True)
+
             while self.is_running and self.pty:
                 try:
                     pty = self.pty
@@ -1094,6 +1107,10 @@ class TerminalServer:
                     else:
                         if codex_watched and codex_launch_failed(data):
                             return
+                        tail[0] = (tail[0] + data)[-4000:]
+                        if DATABASE_ERROR in tail[0] and not repairing[0]:
+                            repairing[0] = True
+                            threading.Thread(target=set_aside_refused, daemon=True).start()
                         output_seen[0] = True
                         prompt_tracker.saw_output()
                         output_chunks[0] += 1
@@ -1132,7 +1149,8 @@ class TerminalServer:
                                 delivery.cancel()
                 except Exception as err:
                     if self.is_running:
-                        self.publish_error(f"{self.agent_name} lost its Windows terminal: {err}")
+                        from src.modules.opencode_repair import stopped_message
+                        self.publish_error(stopped_message(self.agent_name, err, tail[0], repaired))
                         self.stop()
                     return
 

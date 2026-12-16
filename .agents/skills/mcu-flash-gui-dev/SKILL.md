@@ -57,6 +57,226 @@ before setup. Early child exit runs real slot cleanup; recovery creates an absen
 slot exclusively and never overwrites an unrelated owner. Verify the real child
 path on real Windows with Python 3.11/3.14 (its workflow is gone), with app_update fixtures locally.
 
+## December 16: the AI presses Clean/Compile/Upload, monitor logs, status button, web colors
+
+**AI buttons.** `src/agent-bin/mcu-flasher` (sh; under Git Bash it uses `src/_python/python.exe`) and
+`mcu-flasher.cmd` run `main/core/ai_buttons.py` with `python -I -B -X utf8` (standard library only).
+`terminal_frames.terminal_environment(env, sketch=...)` puts `src/agent-bin` first on PATH (keeping the one
+key Windows spells `Path`) and sets `MCU_FLASHER_SKETCH` in every app terminal: the POSIX panels, the Windows
+Terminal tab and the Windows Assistant helper. The command writes `ai_buttons/request.json` (id, button,
+created) in the sketch's build cache; `main/qt/ai_buttons.AIButtons` takes it on a worker twice a second
+(older than 30 s: dropped) and answers in `state.json`: `picked`, `refused`, and `pressed` (`state`
+running/done, `ok`, `alive` renewed every 10 s, `output` = `MonitorLogs.build_console()` after
+`flush_pending_logs("console")`). It presses through `PrimaryToolbar.press(button, done)`: Compile and Upload
+use `_save_and_build(upload, done)`, the click's checks and save, and `done(reason)` gives the disabled
+button's tooltip, a failed save or the pending AI review count; Clean calls `clean_cache()` without the
+dialog. A press ends at the next idle `operation:phase` whose `op` is empty or the button's (a successful
+PlatformIO compile reports `op: compile, success: True`). The `mcu-flasher-buttons` skill and AGENTS.md tell
+assistants to use it instead of PlatformIO, arduino-cli, esptool or mpremote. Verify with
+`verify_build_console.py` (AIButtonChecks run the real launcher), `verify_controls.py` and `verify_ai_agents.py`.
+
+**Monitor logs.** `main/qt/monitor_logs.MonitorLogs` mirrors both monitors as plain text (newest 256 KB) into
+`build_console.log` and `serial_monitor.log` in the sketch's build cache within a second; Clear empties a file
+and another sketch starts both afresh. The sketch's AI reads them (`sketch_guidance._MONITORS`).
+
+**Status button.** `PrimaryToolbar.action_status` (summary, tone, lines) feeds
+`ConsolePanelContainer.show_action_status` and its `ActionStatusButton` (a plain QPushButton,
+`btn-action-status`) at the end of the monitor options (`MonitorOptionsFooter.set_trailing`). Compile and
+Upload lock only while a Resources job is live (`package:progress` outside `package_jobs.TERMINAL`); Resources
+refuses downloads and deletes while a build holds the store (`package_jobs.builds_running`).
+
+**Web colors.** `src/editor/web_languages.js` registers Monaco's html, css and javascript Monarch grammars
+(v0.52.2, plus control keywords, function calls and CSS at-rules), colored by `webRules` in index.html.
+Verify with `verify_arduino_palette.py`.
+
+**Short-window pixels: Controls, footers, status button.** With captions always above fields, a cramped
+window (under 420 px tall) has no spare pixel: `ControlsBar` grid margins are (8, 1, 8, 2) there, and the
+bar's sheet (`glass.bar_pane`) is inset from the bar, so one pixel below the fields left them on its rim
+(`verify_monitor_matrix.py`: "leaves its sheet"). That pixel came from `_PortStatus`, 13 px tall to match the
+10 px caption's 13 px line (14 px set the caption line). `MonitorOptionsFooter` fixes its trailing widget at
+its row's height, and the status button's padding rule lists `:enabled`/`:disabled` (the shared `:enabled`
+rule outranks a plain `#id` rule). Compare the matrix with a clean HEAD export (`git archive` into
+temp/audit/baseline-head, `.venv-linux/` of links, `VERIFY_ROOT`): its footer cut-offs at 200% on
+1280x720/1366x768 (smallest, half-ai) are baseline.
+
+**Installed: hash ID and External.** `arduino_lib_req._compute_installed_items` gives every item a `source`
+(the index release URL, a hand-added library's `library.properties` `url=` or its folder, the core of a
+built-in) and `hash_id = package_hash_id(item)` (sha256 of type, name, version and source, 8 hex): cheap, and
+one release has one ID everywhere; never hash package contents there (board trees are gigabytes). A Libs
+folder the index does not list is `external` only when the index is loaded (`bool(libraries)`), so offline
+nothing is called External. `InstalledTab._label` adds ", External" and "  #hash"; search takes `external`
+or the hash. Verify with `verify_browser_loading.py` (its `.show_dm_trigger` failure is baseline) and
+`verify_package_browser.py`.
+
+**Windows Assistant pane shows with ShowWindowAsync.** `AIPanel._resize_embedded_ai` shows the attached helper
+window with `user32.ShowWindowAsync(hwnd, SW_SHOWNA)`, never `SWP_SHOWWINDOW`: only ShowWindow sends
+WM_SHOWWINDOW, and without it WinForms keeps the pywebview form (created hidden) invisible, so WebView2 reports
+`document.hidden`, xterm skips every render and the page never sends `interface_ready`. The pane then stays on
+"Loading…" (black when revealed). 74f5078 made that switch; the VM probe `temp/audit/ai-probe/panel_probe.py`
+(launch it with `pythonw.exe`, not `-WindowStyle Hidden`, which hides the first window) found it through
+WebView2's DevTools port. Hiding stays `SWP_HIDEWINDOW`, so a hidden pane keeps painting.
+
+## December 15: small screens, port mark, sketch IDs, Secret Keys, src/h, OpenCode repair, Lite
+
+**Controls on small screens** (from the December 14 chain, 15c3241): every caption shows; windows under
+800 px high use one 52 px row (mode 5), `_squeezed` falls back to `_is_tiny`, each field row is
+`addWidget(field, 1)` plus `addStretch(0)`, and Workspace is a caption-over-row column. The port mark
+`toolbar._PortStatus` is 14 px so that row stays 52 px. `PrimaryToolbar` counts the title spinner
+(`_DeveloperLogoLabel.spinner_margin`) in each title candidate, and the tiniest one gives the spinner's room
+to Project and Resources (`set_spinner_room(False)`). The title starts with the app icon
+(`src/assets/mcu_icon.png`, 18 px, drawn in `paintEvent` inside the label's indent); `icon_room()` is counted
+in every candidate too, and the tiniest candidate hides it (`set_icon_shown(False)`). The port mark's inks are
+`darker(135)` than the glass inks (the user asked for darker red, yellow and green); while any
+`operation:phase` is busy, `ControlsBar.on_operation_phase` calls `port_status.set_busy(True)` and the mark
+blinks a cyan `darker(165)` every 500 ms and cannot be clicked to disconnect, because the Serial Monitor lets
+go of the port during compile and upload and the dot read "disconnected" for a plugged-in board. The
+port-mark layout check patches `main.core.config.port_owner_window`, since a running MCU Flasher holding
+the same port refused the pick. Verify with `verify_responsive.py`, `verify_controls.py`
+and `verify_monitor_matrix.py --only 1366x768@100 --only 1024x768@100 --render-dir temp/audit/lowres`.
+
+**Port mark.** `ControlsBar.on_serial_status` keeps `(port, state, generation)` from `serial:status` and
+`_refresh_port_status` colors the mark (Wi-Fi glyph for an address, dot for USB); a click while connected
+calls `SerialPanel._on_status_clicked`. `SerialPanel.lbl_status` stays hidden, out of the header rows.
+`_PortStatus.repaint_area` repaints 2 px past the mark, and `glass.keep_whole_window_updates` turns a Linux
+window's partial updates into whole ones at a fractional ratio (Mint at 87.5% left old pixels).
+`ota_network.discover(hosts=...)` also asks the selected and returning boards at their own address (unicast
+mDNS from a port other than 5353 is answered directly, RFC 6762 6.7); Lite starts the same monitor loop.
+
+**Hidden sketch ID.** `cloud_sketch_service.new_sketch_tag` makes `$MMDDYY\HHMM!<sketch>#<8 random>`, a new
+one per update; it is never shown, logged or written into a sketch folder. `local_copy_state(root, id)`
+returns (edited here, changed in Cloud); `CloudLocalConflict` marks a same-named unlinked folder. The Cloud
+panel asks before replacing a differing saved copy; Lite opens the saved copy with a notice. The user
+publishes the Firebase rules for tags and `secret_vault`.
+
+**Secret Keys.** `main/core/secret_keys.py`: sketch, computer and Cloud Keys stores, AES-GCM under the
+computer's key. Cloud Keys live in the account's `secret_vault` (`key`: a random vault key, write-once in
+the rules; `keys/NAME`: values sealed with it) with no passphrase: the user rejected one (December 15);
+signing in is all any computer needs. Every sign-in, new account and restored session runs
+`CloudSketchService._sync_secret_keys` (`refresh_cloud` into `cloud.json`, sealed with the computer key, for
+builds); sign-out runs `forget_cloud`. C/C++ get `#define NAME "..."` from the forced include `mcu_secret_keys.h`
+(`build_src_flags`), MicroPython a `secret_keys.py` sent with the program, each with only the names its
+sources use. Values never reach logs, notices or sketch files. UI: the red glass SECRET KEY button
+(`#tab-secrets`, `editor_panel.secret_keys_requested`) and the Local Keys, Global Keys and Cloud Keys
+tabs of `secret_keys_window.py`. Signed out, Cloud Keys hides the list, fields and Save/Delete
+(`_show_key_editor(False)`) and shows `sign_in_panel`, whose Sign in opens
+`show_cloud_dialog(sign_in_only=True)`: that panel never lists sketches and closes on `signed_in`, and
+Cloud Keys shows at once; never list cached cloud names without an account. Verify with `verify_secret_keys.py`.
+
+**Secret Keys, December 16: types, table, password.** Each key has a type (`secret_keys.TYPES`: Arduino C++
+and `py:` MicroPython types; `types/NAME` beside `keys/NAME`); `literals()` writes the C/C++ macro and the
+MicroPython value and refuses values that do not fit. The window is a 3-column table (Type | Variable | Key, a
+`_KeyCell` per key: masked text and its own eye) above the entry row (type combo, name, value);
+`_fit_columns` sizes the Fixed header sections and the entry fields together on every viewport resize (Qt
+emits no `sectionResized` for Stretch columns, so the fields once kept 100 px). A name that exists asks
+(`QMessageBox.question`) unless it was picked from the table. Every opening shows the gate first (`showEvent`;
+a non-spontaneous `hideEvent` locks it and bumps `_opening`, so answers from before the close are dropped):
+the account's `secret_vault/password` (`scrypt:salt:hash`; a new one is 6 to 18 characters, `password_problem`, owner Dec 16, and older longer ones still open; cached in `cloud.json` per account
+so it opens offline and signed out) or, online, the account password (`verify_account_password`, which
+keeps the session) followed by an offer to change it. Signed out with no cached check, `_open_gate` opens
+the keys at once (owner, December 16: Local and Global Keys need no account; only Cloud Keys shows
+`sign_in_panel`). `_open_check` is the check that opened the window ("" with no account); `_show_cloud`
+re-gates (`_lock` + `_open_gate`) while it is not the signed-in account's, so a sign-in from the panel or
+elsewhere asks for that account's password (or a new one) before Cloud Keys shows. The rules gained `types/$name` and `password`: the
+user publishes them; until then saving a type or password is denied.
+
+**Web Bundle upload (December 16, owner: "very critical").** Before this, no real upload wrote data/:
+the fast esptool write (Windows, `_upload_worker`) returned after the firmware, and Linux's
+`_native_upload_worker` (`use_native_upload` is True on Ubuntu/Mint/Fedora) ran `-t upload` only, so
+the board said "Web Bundle index.html is missing." Now `main/core/web_bundle_image.prepare` reads the
+filesystem partition (data, subtype 0x82/0x83) from the build's partitions.bin, builds the image with
+PlatformIO's tool-mklittlefs (-p 256 -b 4096 -s <partition size>) and: the fast path adds
+`0x<offset> web_bundle_littlefs.bin` to the same write-flash (`_attach_web_bundle`, own "Web Bundle"
+progress stage); the PlatformIO paths write it with one more esptool session (`_write_web_bundle_image`).
+ESP8266 keeps `uploadfs`. A scheme without a filesystem partition, a missing tool or data/ too big gives
+an error line + warning notification and the firmware still uploads. Arduino CLI boards warn that data/
+was not written. Verify with `direct/verify_web_bundle_upload.py` (real mklittlefs, no board).
+The owner's first board test failed at Connecting ("No more data to read from the serial port"):
+the separate write ran after `_require_board_restart`, which attaches the Serial Monitor to the
+native USB port. Now `_send_web_bundle` runs right after the firmware and BEFORE the restart
+(`--after no-reset` when the app's restart follows), pauses an open monitor, waits for the port and
+tries 3 times (2 s, 4 s) with a plain warning line per retry; ESP8266 `uploadfs` retries the same way.
+One write on every OS (owner, December 16: "combine them just like on Windows"): Ubuntu's
+`use_native_upload` now sends ESP32/ESP8266 Arduino serial boards with a PlatformIO manifest to
+`_upload_worker`, as Windows does (AVR and native programmers stay on `_native_upload_worker`), so Linux,
+Mint and Lite write firmware + LittleFS in one esptool session. ESP8266 with data/ skips the fast write
+(its FS address is in the linker script): PlatformIO's upload, then `uploadfs`. The separate
+`_write_web_bundle_image` session is left only for PlatformIO fallbacks (no fast binaries, non-Arduino).
+Console format (owner: "use different colorway for LittleFS"): the LittleFS write prints its own
+`WEB BUNDLE (LittleFS)` section, a "Web Bundle" box (files, partition, offset), one keyed
+`Flashing LittleFS [▰…] | % | KB/KB | verified` row (`_append_upload_progress(..., key="littlefs-flash")`)
+and a "LittleFS Upload" result box, all in the `littlefs` / `littlefs_header` tags (ORANGE in
+`main/core/log_colors.py`; boxes via `_print_info_box(..., tag=)`). esptool's raw lines stay hidden;
+a failed try shows its error lines, the last try shows the tool's output (`_littlefs_failure`).
+
+**HTML View answers (December 16).** `sketch_tools/viewer.ViewerPane._live_loading`: QtWebEngine
+reports an HTTP error answer (a board's 404 "Web Bundle index.html is missing.") as a failed load with
+`ErrorDomain.HttpStatusCodeDomain` and still renders the body, so View shows the device page with
+"The device answered: HTTP 404 Not Found…" (`device_answer`); only other failures say "Connection
+failed: <reason>" (`failure_reason`). Verify with `direct/verify_viewer_answers.py` (loopback only)
+and `verify_sketch_tools.py`. The tab bar keeps 12 px before Secret Keys and fades a scrolled edge
+(`.more-start`/`.more-end`, `markTabBarEdges`); `verify_editor_review_ui.py` checks it.
+
+**Editor tabs (December 15).** `src/editor/index.html` tabs are `draggable=false`: HTML5 drag on the
+tabs started QtWebEngine's native drag loop, which swallowed the next clicks (the "next tab can't be
+clicked for a moment" report). A tab opens on `pointerdown` (`tab.click()`); the trusted click that
+follows is suppressed. Reordering is pointer-based past 6 px, source tabs only. `arrangeProjectTabs`
+keeps Web Bundle tabs (`data/` + .html/.htm/.css/.js/.json/.txt, `isWebBundleTab`) after a
+`.tab-divider`, sorted by path, and never movable; `saveTabOrder` writes sources then web files.
+`has_web_bundle()` (data/index.html) makes the + chip open New file without the Web Bundle menu.
+The editor's full reload (startup, AI review reload, Cloud reload) gets its tabs from
+`EditorPanel._start_editor_storage` -> `get_cloud_project_files()`, so that strict list carries
+`WEB_EXTENSIONS` too; without them the AI's data/ files vanished from the tabs (Dec 16 owner report).
+An AI button press is told as a notification ("The AI pressed X", `ai_buttons._tell`), never a
+console line.
+`arrangeProjectTabs` also moves `#tab-add` into `#tab-bar` right after the source tabs, ahead of the
+divider (owner's ask); the bar's MutationObserver calls it first, because the bundled loader clears
+`#tab-bar` with innerHTML and would otherwise drop the chip. `moveDraggedTab` inserts past-the-end
+drags before the chip.
+Verify with `verify_project_file_lifecycle.py`.
+
+**Layout and web files.** `sketch_layout.organize` moves root `.h`/`.cpp` into `src/h`/`src/cpp` and rewrites
+quoted includes; `web_bundle` creates `data/` only from the + menu. After an ESP8266 upload
+`_upload_web_bundle` runs `-t uploadfs`; MicroPython stages `data/` to `/data`.
+`file_utils.get_project_root_source_files` lists `src/h`, `src/cpp` and `data/`. Verify with
+`verify_sketch_layout.py`. `src/modules/library_dependencies.py` reads `depends=`/`dependencies`;
+`_generate_platformio_ini` pins what a collection holds and `_prepare_library_dependencies` downloads a
+missing one before Compile and Upload (`verify_library_dependencies.py`).
+
+**OpenCode and the Windows runtime.** `opencode_setup.ensure_opencode_cli` installs `opencode-ai@latest`
+with npm under `tools/opencode-npm` (certificate `npm_prefix`), with the pinned archive as fallback.
+OpenCode 1.x refuses a database without a `session` table (2.x writes `session_v2`), so
+`src/modules/opencode_repair.py` moves it to `opencode.db.unusable-<stamp>` from Bootstrap, setup and both
+AI panels; a working OpenCode is never reinstalled. `private_python_guard.restore_missing_runtime_files`
+copies back files a debloated Windows removed (`html.entities`). Verify with `verify_opencode_repair.py`,
+`verify_ubuntu_opencode_setup.py`, `verify_ubuntu_ai_panel.py` and `verify_private_runtimes.py`.
+The agent list's right-click Repair OpenCode… (`AgentPicker.repair`) runs `src/modules/opencode_reinstall.py`,
+the owner's full reinstall: back up config and auth.json to `~/opencode-backup-<date>`, stop, uninstall
+every channel, wipe its XDG folders, then `winget install -e --id SST.opencode` or `curl -fsSL
+https://opencode.ai/install | bash`. sudo steps become notes, never commands. `opencode_npm.find_cli` checks
+`%LOCALAPPDATA%\Microsoft\WinGet\Links\opencode.exe`, since the app's PATH predates winget's. Verify with
+`verify_opencode_reinstall.py`.
+
+**Serial access.** b2ce2ef's in-app offer (`serial_access_needed`), and from Mint
+`platform_runtime.regain_serial_group()` with `keep_files_private_to_group()` in `mcu_flash_gui.py`: a
+listed member whose session predates the group re-runs under `sg` (`MCU_FLASHER_SERIAL_GROUP` stops a
+loop, umask gains 022). `LITE-MODE/run.sh` does the same in bash. Verify with
+`verify_linux_distributions.py`.
+
+**Lite.** One click on the logo opens About (`LogoGesture::take_clicks`, `take_logo_clicks`; five clicks
+still wait for `ready`), the header has no "by Naph", and `port_mark` sits beside Serial port while the
+monitor's port box shows only the port. After a Rust change rebuild `UBUNTU`, `UBUNTU_ARM64` (cargo-zigbuild,
+glibc 2.39) and `WINDOWS.exe` (zigbuild, `RC_x86_64_pc_windows_gnu` = the sysroot's windres), then run
+`cargo test`, `tools/verify_layout.py` (39 previews, `about` included) and `direct/verify_lite_launch.py`.
+Lite's worker snapshots and stages `src/h`, `src/cpp` and `data/` (`_layout_folders`, `_first_root_file`)
+and copies a sketch's sealed Local Keys (`_stage_sealed_keys`). In Lite `APP_ROOT` is the engine snapshot,
+so `isolation.child_setup` points `secret_keys._home` at the main app's `src/.user-data/<os>/data/secret-keys`
+(computer key and Global/Cloud Keys). `tools/verify.py` covers both; another sketch opens with no board there too.
+
+**MicroPython firmware step.** When Upload finds no MicroPython, `micropython_backend.flash` heads its step
+`FLASHING MICROPYTHON FIRMWARE (esptool)` (stage "Firmware flash"), `_flash_recipe` writes images in address
+order (bootloader, partitions, firmware, matching [1/3]..[3/3]), and the sketch continues under
+`RESUMING UPLOAD`. Verify with `verify_micropython.py` and `verify_upload_logging.py`.
+
 ## December 10: Lite's Cloud tab and Logs on every port
 
 Lite's Open sketch dialog has **Recently opened** and **Cloud** tabs, on Browse/Open sketch's row
@@ -604,7 +824,10 @@ Windows: updates are always on. `run_update_checks()` installs what it finds
 without `ask_update` (removed from `BootstrapGUI` and `BootstrapDialog`) or the
 restart message box, and Bootstrap has no Skip Updates box; a saved
 `skip_updates` from an older version is ignored. Only `MCU_FLASH_GUI_SKIP_UPDATES=1`
-(offline deployments) skips them, rechecked before each install. Verify
+(offline deployments) skips them, rechecked before each install. `_pip_latest_version`
+asks PyPI twice, 2 s apart (the VM's NAT network once dropped esptool's one request and
+the user read "esptool: could not reach PyPI" as esptool not found); a failed check names
+the installed version ("esptool 5.7.0 is installed, but its update check failed: …"). Verify
 bootstrap_updates and controls.
 
 Ubuntu window: `direct/ubuntu/bootstrap_window.py` runs `BootstrapDialog` on the
@@ -652,6 +875,29 @@ missing packages, concurrent archive downloads, and a per-target stamp in
 17 s, ESP32 Dev 68 s (4.2 GB: espressif32 8.0.0 requires both toolchains and the
 debuggers). Verify target_packages. Verify ubuntu_launcher, app_update and
 `verify_ubuntu_bootstrap_window.py` (private runtime, offscreen, `--render-dir temp/...`).
+
+December 15: quick mode also prepares every board of `FULL_COVERAGE_PLATFORMS` (espressif32) with
+`prepare_every_board` (owner's ask: every ESP32 board in the index, not a selection). On 9.0.0 that is
+342 Arduino boards in 8 package sets, about 418 MB more to download (c3/c5/c6/h2/s2/s3 libs 4.0.0
+and tool-dfuutil-arduino), about 1.6 GB on disk; configuring all 342 takes about 2 s once packages
+exist. Each board is stamped for its manifest protocol and for '' (the app's `upload_protocol` is
+empty when none is chosen, `_prepare_target_tools` looks up that stamp). Three failed boards stop the
+pass; the rest prepare on first compile. `CATALOG_SCHEMA` 3 makes earlier installs run it once.
+Bootstrap has no Start menu or All Apps entry of its own (owner, December 16: it always comes with the app
+and Lite). `start_menu.LEGACY_NAMES` removes an old "MCU Flasher Bootstrap.lnk", and
+`install_desktop.remove_bootstrap_entry` an old `mcu-flasher-bootstrap.desktop` (from
+`register_completed_installation` and `refresh_registered_lite`). Run from a network share, the shell
+draws no icon from it: `start_menu.local_icon` copies the .ico to `%LOCALAPPDATA%\MCU-Flasher\icons`. Start
+and Search keep the icon an app ID had when first seen, through SHCNE_UPDATEITEM (seen on the VM: Lite, with
+no app ID, took the new icon; MCU Flasher stayed blank), so `write_link` deletes a shortcut whose
+`read_link(...)["icon"]` differs, sends SHCNE_DELETE with SHCNF_FLUSH, waits 3 s and writes it anew
+(SHCNE_CREATE). The CH34x messages say `LAUNCHER\WINDOWS.exe --repair`. Verify
+`verify_target_packages.py`, `verify_user_install.py`, `verify_start_menu.py`.
+Same day: `bootstrap_package_recovery._tree_signature(sync=True)` makes a staged package durable
+with one Linux `syncfs` (`_SYNCFS`, via ctypes) instead of a fsync per file and directory. On
+Mint's 5400 rpm laptop disk the per-file commits took about 5 minutes for the esp32s3 libs
+(~14k files); with syncfs the c6 libs took about 45 s. Windows and a libc without syncfs keep the
+per-file path (`_SYNCFS is None`). Verify `verify_bootstrap_package_recovery.py`.
 
 ## November 12 follow-up: small-screen toolbars, visible updates, faster Ubuntu launch
 
@@ -1738,8 +1984,16 @@ setup, downloader and editor fixtures. Windows Qt ranges and native Ubuntu at
   setup, and otherwise prints the manual command; the change applies after the
   user signs out and back in. `micropython_backend` appends
   `serial_access_hint(port)` (port group from `os.stat`) when an upload fails with
-  Errno 13 / permission denied. Verify with `verify_linux_distributions.py`
-  `SerialAccess`. Editor zoom: only Ctrl + / Ctrl - (and the menu) change the
+  Errno 13 / permission denied. In-app offer for installs that never ran that
+  setup step: `platform_runtime.serial_access_group(port)` (group owning an
+  unopenable /dev node that the account is not listed in) and
+  `serial_access_command(group)` (pkexec usermod, desktop only).
+  `MCUWebBackendAPI._offer_serial_access(port)` emits `serial_access:needed`
+  (`signals.serial_access_needed`) once per session from `select_port`, a denied
+  monitor recovery and a denied MicroPython upload; `MainWindow` asks, runs the
+  command in a `QProcess`, then offers to reopen. `serial_access_hint` says to
+  close MCU Flasher and open it again when /etc/group already lists the account.
+  Verify with `verify_linux_distributions.py` `SerialAccess`. Editor zoom: only Ctrl + / Ctrl - (and the menu) change the
   Monaco font. `MonacoEditorPanel.eventFilter` swallows Ctrl/Meta+wheel and
   `QEvent.NativeGesture`, `handleWheelZoom` in `src/editor/index.html` only
   blocks Ctrl+wheel, and `configure_webengine_environment` always adds
@@ -2630,6 +2884,14 @@ MCU Flasher by Naph/
 - MicroPython stalls: `micropython_serial.upload` retries one file once over
   `_reopen` (Ctrl-D, close, `_raw_repl(port, 5)`) after a `TransportError` on USB only.
   Verify `verify_micropython.py` `test_a_stalled_first_transfer_is_written_again_over_a_new_link`.
+- MicroPython on a CH343 over Windows' usbser.sys (December 16): an RTS change alone never reached the
+  device, so after `--after no_reset` the board stayed in its bootloader and every REPL round failed.
+  `monitor_connection.set_rts` sets DTR again to its own state after RTS (esptool's work-around); the ESP
+  `_run_reset_waveform` and `PassiveTransport.hard_reset` use it, and `idle_after_reset` clears RTS
+  before DTR. A board whose `_boot.py` could not mount its filesystem loops in `inisetup.fs_corrupted`
+  (Ctrl-C still reaches the REPL); `upload` sees `statvfs('/')` report 0 and runs
+  `_MOUNT_OR_MAKE_FILESYSTEM` (mount, else blank block 0 and `inisetup.setup()`). Verify
+  `verify_micropython.py` `test_upload_makes_a_filesystem_the_board_could_not_mount`.
 
 ### 4. Remote / UNC Network Path Pipeline
 - `is_unc_or_network_path()` detects UNC paths (`\\server\share`) and network drives.
@@ -2736,13 +2998,16 @@ MCU Flasher by Naph/
   a taken name becomes `MySketch (1)`, `(2)`… without a prompt, and the .ino
   holding setup() and loop() takes the folder's name. Numbering reads storage
   only in the save worker. Lock editing through acknowledged buffer
-  flush, supported root-source copy and model-path remap, preserving undo/tab
+  flush, source copy (`ghost_source_files`: root sources plus src, src/h, src/cpp
+  and data/ Web Bundle files) and model-path remap of every tab, preserving undo/tab
   state. Disable autosave until permanent save; require Save/Discard/Cancel on
   close or project switch even after a clean compile, but never for an untouched
   starter (including text typed and then undone back to it). After acknowledged save,
-  retain the temporary original if an AI recovery-history directory exists;
-  check only directory existence, never backup contents or `.state`. Keep this
-  automatic retention separate from explicit discard. Verify the isolated
+  `release_saved_ghost` deletes the Ghost session, AI edit history included (owner's
+  ask, Dec 16), and `_finish_saved_cleanup` reloads the editor from the saved folder
+  unless the window is closing. Deletion goes only through
+  `discard_ghost_project_path`, which refuses anything but a marked Ghost session
+  in the Ghost store. Verify the isolated
   `direct/verify_ghost_sketch.py`, `direct/verify_ghost_ui.py` and
   `direct/verify_ghost_renderer.py`; these do not qualify hardware operations.
 - Accepted workspace closes must destroy owned WebEngine views/pages while Qt
@@ -2927,3 +3192,13 @@ local copy (`windows_components.local_driver_source`), and PnPUtil and reg.exe r
 runs from one, and the driver store cannot make its working folder there (setupapi error
 0x51B, PnPUtil exit 1307, WCH's "Driver Pre-install failure!"). Verify
 `verify_windows_components.py`.
+
+### Repairs belong to setup, never to a flag
+- No user-facing message may ask for `--repair` (verify_windows_components `test_no_setup_message_asks_for_a_repair_flag`). Windows setup runs on every start, and the Linux launcher repairs whenever its runtime check finds a problem, so the words are "close MCU Flasher and open it again; setup repairs this on its own".
+- Missing bundled USB drivers (installers/CH34x, CP210x universal) are installed on every start with one UAC prompt. A declined prompt is asked again on the next start; only an install that ran and still left Windows without the driver stops after `_DRIVER_FAILED_STARTS` starts (`PromptLedger.failures`). `--repair` stays accepted internally (it clears the ledger).
+
+### Build Console vs Notifications
+- The Build Console holds only what Compile, Upload, Clean, Reset and other actions print. Housekeeping (sketch files organized into src/h and src/cpp, project-state saves, background services, cached-build check start, terminal control failures, temporary sketch cleanup, editor recovery, workspace-close refusals, package coordination) is emitted as a `notification`. Guarded by verify_build_console `HousekeepingGoesToNotifications`.
+
+### Libraries are named, never located
+- Every log line and notification names a library by its name and version ("Adafruit NeoPixel 1.16.0"), never its folder or a `symlink://`/`file://` path, on every OS. `src/modules/library_names.py` (`library_label`, `hide_library_paths`) does it; `MCUWebBackendAPI.emit` applies it to every `console:log` text and notification message, and bootstrap's PlatformIO output does the same. Guarded by verify_build_console `LibrariesAreNamedNotLocated`.

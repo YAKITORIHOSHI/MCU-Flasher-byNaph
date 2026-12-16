@@ -19,7 +19,7 @@ from mpremote.transport_serial import SerialTransport, TransportError
 # The caller uses isolated Python, so the workspace cannot shadow this module.
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from main.core.constants import MICROPYTHON_REPL_BAUD
-from main.core.monitor_connection import open_passive_serial
+from main.core.monitor_connection import open_passive_serial, set_rts
 from main.core.webrepl import AccessDenied, WebReplError, WebReplLink
 
 
@@ -61,6 +61,18 @@ except Exception:
  pass
 print(repr(f))"""
 _FILESYSTEM = "import os\ns = os.statvfs('/')\nprint(repr({'fs': s[0] * s[2], 'fs_free': s[0] * s[3]}))"
+# Nothing mounted at /: firmware written over other data leaves a filesystem that _boot.py cannot
+# mount, and MicroPython then stops in inisetup.fs_corrupted. Mount it if it can be; otherwise blank
+# its first block, which fs_corrupted checks, and make it the way MicroPython's first start does.
+_MOUNT_OR_MAKE_FILESYSTEM = """from flashbdev import bdev
+import vfs
+try:
+ vfs.mount(bdev, '/')
+except OSError:
+ bdev.writeblocks(0, b'\\xff' * bdev.ioctl(5, 0))
+ import inisetup
+ inisetup.setup()
+ print('made')"""
 
 
 def _facts(device, code: str) -> dict:
@@ -250,9 +262,9 @@ class PassiveTransport(_ReplReplies, SerialTransport):
         """Restart the board the way esptool's hard reset does: RTS holds EN low while DTR keeps
         GPIO0 high, so it boots its own firmware again. A board without a reset circuit ignores it."""
         self.serial.dtr = False
-        self.serial.rts = True
+        set_rts(self.serial, True)
         time.sleep(0.1)
-        self.serial.rts = False
+        set_rts(self.serial, False)
 
 
 class _UploadWebReplLink(WebReplLink):
@@ -385,6 +397,14 @@ def upload(port: str, chip: str, files: list[Path], *, wait: float = 0, check_bu
                 and machine[1].startswith("Generic ESP32S3 module")
                 and device.eval(_OCTAL_PSRAM) != ("Octal-SPIRAM" in machine[1])):
             raise WrongBuild(f"{machine[1]} does not match this ESP32-S3's PSRAM.")
+        if not network and facts.get("fs") == 0:
+            try:
+                made = b"made" in device.exec(_MOUNT_OR_MAKE_FILESYSTEM)
+            except TransportError as error:
+                raise RuntimeError(f"The board's MicroPython has no filesystem, and none could be made: {error}") from None
+            if made:
+                print("The board's MicroPython could not read its filesystem (it called it corrupted), so a new, "
+                      "empty one was made, as MicroPython does on its first start.", flush=True)
         token = uuid4().hex
         contents = [file.read_bytes() for file in files]
         # Every byte is written, then read back to verify it: the bar counts both passes.
@@ -396,9 +416,15 @@ def upload(port: str, chip: str, files: list[Path], *, wait: float = 0, check_bu
             print("PROGRESS " + json.dumps({"label": label, "file": name, "done": count, "size": size,
                                             "percent": round(100 * (base + count) / work, 1)}))
 
+        here = Path.cwd().resolve()
         for index, (file, content) in enumerate(zip(files, contents)):
             staging = f"/.mcu-upload-{token}-{index}.tmp"
-            staged.append((staging, "/" + file.name))
+            # Files keep their folder below the upload's working folder: data/index.html -> /data/index.html.
+            try:
+                place = Path(file).resolve().relative_to(here).as_posix()
+            except ValueError:
+                place = Path(file).name
+            staged.append((staging, "/" + place))
             start = done
             for attempt in range(2):
                 done = start
@@ -424,6 +450,9 @@ def upload(port: str, chip: str, files: list[Path], *, wait: float = 0, check_bu
         # entry point is replaced by a partially transferred file.
         while staged:
             staging, destination = staged[0]
+            folder = destination.rsplit("/", 1)[0]
+            if folder:
+                device.exec(f"import os\ntry:\n os.mkdir({folder!r})\nexcept OSError:\n pass")
             device.exec(f"import os\nos.rename({staging!r}, {destination!r})")
             staged.pop(0)
             print(f"Uploaded {destination.lstrip('/')}")

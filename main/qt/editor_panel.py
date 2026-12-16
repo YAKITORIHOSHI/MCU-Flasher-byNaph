@@ -148,6 +148,8 @@ class EditorBridgeAPI(QObject):
     _navigation_finished = Signal(str, str, str, str, dict)
     # Source-tab file actions: the + chip and a tab's context menu. The workspace answers.
     new_file_requested = Signal()
+    secret_keys_requested = Signal()
+    project_view_ready = Signal()
     file_menu_requested = Signal(str)
     source_snapshot_changed = Signal()
 
@@ -658,10 +660,21 @@ class EditorBridgeAPI(QObject):
                                   for path, content in self._recovery_buffers.items()}
 
     @Slot(result="QVariant")
+    def request_secret_keys(self) -> dict:
+        """The tab bar's SECRET KEY button opens the Secret Keys window."""
+        self.secret_keys_requested.emit()
+        return {"success": True}
+
+    @Slot(result="QVariant")
     def request_new_file(self) -> dict:
         """The tab bar's + chip: the workspace asks for a name and an extension."""
         self.new_file_requested.emit()
         return {"success": True}
+
+    @Slot()
+    def editor_project_loaded(self) -> None:
+        """The page finished its project load: the sketch is on screen."""
+        self.project_view_ready.emit()
 
     @Slot(str, result="QVariant")
     def request_file_menu(self, path: str) -> dict:
@@ -1190,7 +1203,7 @@ class MonacoEditorPanel(QWidget):
         self._recovery_text.setText(message)
         self._recovery_notice.show()
         if self._backend:
-            self._backend.emit("console:log", {"text": message, "tag": "warning", "newline": True})
+            self._backend.emit("notification", {"title": "Editor recovery", "message": message, "type": "warning"})
 
     def _recovery_reload(self):
         self._recovery_pending = False

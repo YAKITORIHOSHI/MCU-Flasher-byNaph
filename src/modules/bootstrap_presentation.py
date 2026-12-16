@@ -249,7 +249,7 @@ class BootstrapPresentation:
                 continue
             if tag in ("section", "subsection"):
                 title = message.strip("─━═ ")
-                if not title or "MCU Flasher by Naph" in title:
+                if not title or "MCU Flasher" in title:
                     continue
                 self._append(title, tag, accepted)
                 continue

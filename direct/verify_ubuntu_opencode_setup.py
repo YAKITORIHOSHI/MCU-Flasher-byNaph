@@ -76,6 +76,49 @@ class OpenCodeBootstrapChecks(unittest.TestCase):
         self.open = self.stack.enter_context(patch.object(setup.urllib.request, "urlopen",
                                                         side_effect=lambda *_args, **_kwargs: Response(self.archive)))
         self.log = Mock()
+        # npm comes first in Bootstrap; these checks cover the pinned release it falls back to.
+        self.npm = self.stack.enter_context(patch.object(setup, "_npm_install",
+                                                         side_effect=RuntimeError("npm is a fixture")))
+
+    def npm_fixture(self, version="1.19.6"):
+        def install(tools, environment, log):
+            package = tools / setup.NPM_PREFIX / "lib/node_modules/opencode-ai/bin"
+            package.mkdir(parents=True, exist_ok=True)
+            program = package / "opencode.exe"  # npm's name for the native program on every OS
+            program.write_bytes(elf_binary())
+            program.chmod(0o755)
+            link = tools / setup.NPM_PREFIX / "bin/opencode"
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.unlink(missing_ok=True)
+            link.symlink_to(Path("../lib/node_modules/opencode-ai/bin/opencode.exe"))
+            return link, version
+        return install
+
+    def test_npm_installs_opencode_first_and_bootstrap_keeps_it(self):
+        self.npm.side_effect = self.npm_fixture()
+        installed = self.ensure()
+        link = self.app / ".ubuntu-tools" / setup.NPM_PREFIX / "bin/opencode"
+        self.assertEqual(installed, str(link))
+        self.open.assert_not_called()  # No pinned download when npm installed it.
+        state = json.loads((self.directory / "installation.json").read_text(encoding="utf-8"))
+        self.assertEqual((state["source"], state["npm_prefix"], state["version"]), ("npm", setup.NPM_PREFIX, "1.19.6"))
+        self.assertFalse((self.directory / "opencode").exists())
+        self.assertEqual(discovery.managed_opencode_cli(), str(link))
+        self.assertEqual(discovery.find_opencode_cli(), str(link))
+        self.npm.side_effect = AssertionError("a working OpenCode was installed again")
+        self.assertEqual(self.ensure(), str(link))
+        # A damaged install (its program gone) is installed again with npm.
+        link.resolve().unlink()
+        self.assertIsNone(discovery.managed_opencode_cli())
+        self.npm.side_effect = self.npm_fixture()
+        self.assertEqual(self.ensure(), str(link))
+        self.assertEqual(self.npm.call_count, 2)  # Installed, kept, then installed again once damaged.
+
+    def test_npm_failure_falls_back_to_the_pinned_release(self):
+        installed = self.ensure()
+        self.assertEqual(installed, str(self.directory / "opencode"))
+        self.npm.assert_called_once()
+        self.assertTrue(any("npm could not install OpenCode" in str(call) for call in self.log.call_args_list))
 
     def ensure(self):
         return setup.ensure_opencode_cli(env={"PATH": "/fixture/bin", "LANG": "C.UTF-8"}, log=self.log)

@@ -14,6 +14,10 @@ _MAX_LOGICAL_PINS = 64
 _MAX_DEVICES = 60
 _MAX_TERMINALS = 16
 _MAX_CONNECTIONS = 240
+# The ESP32-S3 boards' onboard RGB LED (an SMD NeoPixel): GPIO48 on DevKitC-1 v1.0, GPIO38 on v1.1 and on
+# Octal WROOM-2 boards. The core names it RGB_BUILTIN (LED_BUILTIN too) and drives GPIO48.
+_ONBOARD_RGB_PINS = (38, 48)
+_ONBOARD_RGB_NAMES = {"RGB_BUILTIN", "LED_BUILTIN", "BUILTIN_LED", "PIN_RGB_LED", "PIN_NEOPIXEL"}
 _LIBRARY_GROUPS = {
     "DHT11": "sensor", "DHT22": "sensor", "chip-dht": "sensor", "wokwi-servo": "driver",
     "wokwi-lcd1602": "display", "chip-ssd1306": "display", "wokwi-neopixel": "output",
@@ -90,6 +94,13 @@ def _header_pins(board, profile):
             yield key, pin, side
 
 
+def _drives_onboard_rgb(ref):
+    """A write to the ESP32-S3 board's own RGB LED, rather than to a part wired to a header."""
+    if (ref.pin_alias or ref.argument) in _ONBOARD_RGB_NAMES:
+        return True
+    return ref.number in _ONBOARD_RGB_PINS and ref.part is not None and ref.part.kind == "wokwi-neopixel"
+
+
 def sketch_diagram(references, board, ground_by_device=None):
     """Connect sketch signals and assign each device's ground to a board socket."""
     profile = board.pinout if board else None
@@ -108,7 +119,11 @@ def sketch_diagram(references, board, ground_by_device=None):
                 pin_numbers[key] = pin.number
     uses = defaultdict(list)
     skipped_pins = False
+    onboard = []  # Writes to the board's own RGB LED: drawn lit on the board, with no wire.
     for ref in references:
+        if esp_model == "ESP32-S3" and _drives_onboard_rgb(ref):
+            onboard.append(ref)
+            continue
         port = None
         if profile:
             port = header_keys.get(reference_header(ref, profile))
@@ -145,14 +160,22 @@ def sketch_diagram(references, board, ground_by_device=None):
         "pinLabels": pin_labels, "pinTitles": pin_titles, "pinNumbers": pin_numbers, "pinSides": pin_sides,
         "usedPins": list(used), "groundPins": list(pin_titles), "logical": profile is None,
     }
+    octal = bool(getattr(board, "octal", False))
     if esp_model:
         count = len(pin_labels) if profile else board.pin_count
         board_part.update(moduleLabel=esp_model, headerCount=count, rgbLed=esp_model == "ESP32-S3")
+        if onboard:
+            numbers = sorted({ref.number for ref in onboard if ref.number is not None})
+            board_part.update(rgbLedLit=True, rgbLedPin=f"GPIO{numbers[0]}" if numbers else (
+                "GPIO38" if octal else "GPIO48"))
 
     warnings = []
     if skipped_pins:
         warnings.append(f"Only the first {_MAX_LOGICAL_PINS} logical GPIOs are shown.")
-    if board_part.get("rgbLed") and profile:
+    if octal and any(ref.number != 38 for ref in onboard):
+        warnings.append("This Octal (WROOM-2) board's onboard RGB LED is on GPIO38: GPIO47 and GPIO48 run at "
+                        "1.8 V there. RGB_BUILTIN and LED_BUILTIN drive GPIO48, so write rgbLedWrite(38, r, g, b).")
+    elif board_part.get("rgbLed") and (profile or onboard) and not octal:
         warnings.append("The onboard RGB LED uses GPIO48 on the original DevKitC-1 and GPIO38 on v1.1.")
     diagram = {"parts": [board_part], "connections": [], "series": {}, "warnings": warnings}
     sinks_by_socket = defaultdict(list)

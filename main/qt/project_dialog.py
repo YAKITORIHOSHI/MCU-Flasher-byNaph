@@ -214,7 +214,7 @@ def _folder_advice_wanted() -> bool:
 
 class ProjectDialog(GlassDialog):
     """
-    Open / Create Project dialog for MCU Flasher by Naph.
+    Open / Create Project dialog for MCU Flasher.
 
     Tabs:
       1. Existing Project — browse for folder with root-file and entry-point preview
@@ -259,7 +259,7 @@ class ProjectDialog(GlassDialog):
             timer.timeout.connect(self._restore_foreground_focus)
             self._foreground_timers.append(timer)
 
-        self.setWindowTitle("MCU Flasher by Naph — Select Project")
+        self.setWindowTitle("MCU Flasher — Select Project")
 
         from main.qt.responsive import fit_dialog, ScreenWatcher
         fit_dialog(self, (720, 560), (360, 280))
@@ -369,7 +369,7 @@ class ProjectDialog(GlassDialog):
         header.addWidget(self._brand_mark, 0, Qt.AlignmentFlag.AlignVCenter)
         heading = QVBoxLayout()
         heading.setSpacing(3)
-        self._title_lbl = QLabel("MCU Flasher by Naph", self._header_card)
+        self._title_lbl = QLabel("MCU Flasher", self._header_card)
         self._title_lbl.setObjectName("project-heading")
         self._sub_lbl = QLabel(
             "Open a sketch here or in a separate workspace."

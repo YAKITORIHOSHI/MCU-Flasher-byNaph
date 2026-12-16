@@ -68,9 +68,8 @@ def check_runtime_architecture(directory: Path, architecture: str | None = None)
         raise RuntimeError("Ubuntu runtime architecture record is damaged. Rerun Ubuntu Bootstrap.") from exc
     if (not isinstance(data, dict) or data.get("owner") != OWNER
             or data.get("architecture") != architecture):
-        from src.modules.platform_runtime import repair_command
         raise RuntimeError("This private runtime belongs to another CPU architecture. "
-                           f"Run {repair_command()} on this computer.")
+                           "Setup rebuilds it for this computer when MCU Flasher opens.")
 
 
 def record_runtime_architecture(directory: Path, architecture: str | None = None) -> None:

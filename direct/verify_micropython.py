@@ -1742,7 +1742,8 @@ class SketchChecks(unittest.TestCase):
         # esptool's hard reset: EN pulled low by RTS while DTR leaves GPIO0 high, then released.
         with patch.object(protocol.time, "sleep"):
             device.hard_reset()
-        self.assertEqual(board.lines, [("dtr", False), ("rts", True), ("rts", False)])
+        # Each RTS change is followed by DTR's own state: Windows' usbser.sys sends RTS only with DTR.
+        self.assertEqual(board.lines, [("dtr", False), ("rts", True), ("dtr", False), ("rts", False), ("dtr", False)])
 
     def test_compile_routes_around_platformio_and_only_micropython_boards_are_targets(self):
         backend = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
@@ -1921,6 +1922,11 @@ class SketchChecks(unittest.TestCase):
                 text = "\n".join(row["text"] for row in console)
                 self.assertIn("MicroPython ESP32_GENERIC firmware written.", text)
                 self.assertIn("Upload successful!", text)
+                # One sketch upload, paused for the firmware: the esptool step and the rest are named apart.
+                self.assertEqual(text.count("   UPLOADING (MicroPython REPL)"), 1)
+                self.assertIn("   FLASHING MICROPYTHON FIRMWARE (esptool)", text)
+                self.assertIn("   RESUMING UPLOAD (MicroPython REPL)", text)
+                self.assertNotIn("UPLOADING (esptool)", text)
                 # Firmware Bootstrap prepared is written as it is: no build heading, no build.
                 self.assertEqual("BUILDING MICROPYTHON FIRMWARE" in text, not prepared)
                 api.emit.assert_any_call("console:progress", {"action": "Completed"})
@@ -1968,6 +1974,49 @@ class SketchChecks(unittest.TestCase):
                         self.assertRaises(protocol.WrongBuild if swapped else reached):
                     protocol.upload("fixture-port", "esp32s3", [], check_build=check)
                 device.fs_writefile.assert_not_called()
+
+    def test_upload_makes_a_filesystem_the_board_could_not_mount(self):
+        mpremote = ModuleType("mpremote")
+        transport = ModuleType("mpremote.transport_serial")
+        transport.SerialTransport = object
+        transport.TransportError = type("TransportError", (Exception,), {})
+        with patch.dict(sys.modules, {"mpremote": mpremote, "mpremote.transport_serial": transport}):
+            protocol = importlib.import_module("src.modules.micropython_serial")
+        self.addCleanup(sys.modules.pop, "src.modules.micropython_serial", None)
+        reached = type("Reached", (Exception,), {})
+        board = "Generic ESP32S3 module with Octal-SPIRAM with ESP32-S3"
+        # Firmware written over an Arduino sketch: nothing mounted at /, statvfs reports 0 blocks.
+        for size, mount_reply, made in ((0, b"Performing initial setup\r\nmade\r\n", True), (0, b"", False),
+                                        (4096 * 1500, None, False)):
+            with self.subTest(size=size, mount_reply=mount_reply):
+                device = Mock()
+                device.eval.return_value = ("esp32", board)
+                device.exit_raw_repl.side_effect = reached
+                device.exec.side_effect = lambda code: (
+                    repr({"version": "v1.29.0", "fs": size, "fs_free": size}).encode()
+                    if code in (protocol._FACTS, protocol._FILESYSTEM) else mount_reply)
+                output = io.StringIO()
+                with patch.object(protocol, "PassiveTransport", return_value=device), \
+                        redirect_stdout(output), self.assertRaises(reached):
+                    protocol.upload("fixture-port", "esp32s3", [], check_build=False)
+                codes = [call.args[0] for call in device.exec.call_args_list]
+                self.assertEqual(protocol._MOUNT_OR_MAKE_FILESYSTEM in codes, size == 0)
+                self.assertEqual("so a new, empty one was made" in output.getvalue(), made)
+
+        def no_inisetup(code):
+            if code == protocol._FACTS:
+                return repr({"fs": 0}).encode()
+            raise transport.TransportError("ImportError: no module named 'inisetup'")
+
+        device = Mock()
+        device.eval.return_value = ("esp32", board)
+        device.exec.side_effect = no_inisetup
+        with patch.object(protocol, "PassiveTransport", return_value=device), \
+                self.assertRaisesRegex(RuntimeError, "has no filesystem, and none could be made"):
+            protocol.upload("fixture-port", "esp32s3", [], check_build=False)
+        # The board-side code: MicroPython's own first start, after blanking the block it checks.
+        for part in ("vfs.mount(bdev, '/')", "bdev.writeblocks(0, b'\\xff' * bdev.ioctl(5, 0))", "inisetup.setup()"):
+            self.assertIn(part, protocol._MOUNT_OR_MAKE_FILESYSTEM)
 
     def test_upload_to_an_s3_with_the_wrong_psram_build_writes_the_chips_build_first(self):
         commands, built = [], []
@@ -2078,6 +2127,8 @@ class SketchChecks(unittest.TestCase):
         self.assertIn("no_reset", bridge)
         for offset, name in images.items():
             self.assertEqual(arguments[arguments.index(offset) + 1], str(self.root / name))
+        # esptool writes them in address order, the order the Console numbers them.
+        self.assertEqual([item for item in arguments if item.startswith("0x")], ["0x1000", "0x8000", "0xe000", "0x10000"])
         with self.assertRaisesRegex(ValueError, "different chip"):
             micropython_backend._flash_recipe(self.root, "esp32s3", external_bridge=False)
         (self.root / images["0x8000"]).unlink()

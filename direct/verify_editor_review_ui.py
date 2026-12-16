@@ -640,7 +640,7 @@ class EditorReviewChecks(unittest.TestCase):
         self.assertNotEqual(snap["toggle"]["display"], "none")
         self.assertEqual(snap["toggle"]["expanded"], "false")
         self.assertEqual(self.js(
-            "document.getElementById('ai-banner-toggle').previousElementSibling.id"), "tab-add")
+            "document.getElementById('ai-banner-toggle').previousElementSibling.id"), "tab-secrets")
         self.js("window.setAiBannerHidden(false); true")
         self.assertEqual(self.snapshot()["banner"], "none", "Manual mode's setting does not open it")
         self.js("window.toggleAiBanner(); true")
@@ -652,6 +652,44 @@ class EditorReviewChecks(unittest.TestCase):
         self.review("manual-after-auto")
         self.assertEqual(self.snapshot()["banner"], "flex")
         self.assertEqual(self.snapshot()["pending"], ["manual-after-auto"])
+
+    def test_crowded_tabs_fade_and_keep_clear_of_secret_keys(self):
+        # Owner's Dec 16 report: the last Web Bundle tab ran into the red Secret Keys pill.
+        self.js(r"""(() => {
+          const bar = document.getElementById('tab-bar');
+          for (let i = 0; i < 24; i += 1) {
+            const tab = document.createElement('div');
+            tab.className = 'tab crowd-fixture';
+            tab.innerHTML = '<span>crowded-file-' + i + '.html</span>';
+            bar.appendChild(tab);
+          }
+          bar.scrollLeft = 0;
+          window.markTabBarEdges();
+          return true;
+        })()""")
+        self.addCleanup(self.js, "document.querySelectorAll('.crowd-fixture').forEach(t => t.remove()); "
+                                 "window.markTabBarEdges(); true")
+
+        def geometry():
+            return self.js(r"""(() => {
+              const bar = document.getElementById('tab-bar');
+              const keys = document.getElementById('tab-secrets');
+              const b = bar.getBoundingClientRect(), k = keys.getBoundingClientRect();
+              return {gap: k.left - b.right, keysRight: k.right, width: innerWidth,
+                      start: bar.classList.contains('more-start'), end: bar.classList.contains('more-end'),
+                      overflow: bar.scrollWidth > bar.clientWidth};
+            })()""")
+
+        first = geometry()
+        self.assertTrue(first["overflow"])
+        self.assertGreaterEqual(first["gap"], 12)
+        self.assertLessEqual(first["keysRight"], first["width"])
+        self.assertEqual((first["start"], first["end"]), (False, True))
+        self.js("const b = document.getElementById('tab-bar'); b.scrollLeft = b.scrollWidth; "
+                "window.markTabBarEdges(); true")
+        last = geometry()
+        self.assertEqual((last["start"], last["end"]), (True, False))
+        self.assertGreaterEqual(last["gap"], 12)
 
     def test_auto_mode_leaves_conflicting_unsaved_text_intact_with_the_review_hidden(self):
         self.async_js(r"""

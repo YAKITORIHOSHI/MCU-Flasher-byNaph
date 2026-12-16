@@ -77,6 +77,16 @@ class PromptLedger:
         # "asked" without an answer means Setup was closed; ask once more, never forever.
         return "unanswered" if outcome == "asked" and int(entry.get("count") or 0) >= _MAX_PROMPTS else ""
 
+    def failures(self, component: str, installer: str = "") -> int:
+        """How many starts ran this installer and still found its component missing."""
+        entry = self._read().get(component)
+        if not isinstance(entry, dict) or entry.get("installer", "") != installer:
+            return 0
+        try:
+            return int(entry.get("failures") or 0)
+        except (TypeError, ValueError):
+            return 0
+
     def record(self, component: str, outcome: str, installer: str = "") -> bool:
         components = self._read()
         if outcome == "done":
@@ -84,7 +94,9 @@ class PromptLedger:
         entry = components.get(component)
         same = isinstance(entry, dict) and entry.get("installer", "") == installer
         count = int(entry.get("count") or 0) if same else 0
+        failures = int(entry.get("failures") or 0) if same else 0
         components[component] = {"outcome": outcome, "installer": installer, "count": count + (outcome == "asked"),
+                                 "failures": failures + (outcome == "failed"),
                                  "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         return self._write(components)
 

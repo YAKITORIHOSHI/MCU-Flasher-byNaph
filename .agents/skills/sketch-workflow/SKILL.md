@@ -6,7 +6,7 @@ description: "Edit a root MCU Flasher sketch and use its live target, build logs
 # Sketch workflow in MCU Flasher
 
 Open the current project's `AGENTS.md` and work from its sketch root. Preserve unrelated source and existing
-user instructions. MCU Flasher handles Compile, Upload and Reset when the user invokes those actions.
+user instructions. Clean, Compile and Upload run in MCU Flasher, never in your terminal: `mcu-flasher-buttons`.
 
 ## One AI at a time
 
@@ -28,8 +28,12 @@ If the language is unclear, use the opened root entry point or ask. The language
 
 - The main sketch is `<folder name>.ino` with one top-level `setup()` and one `loop()`. In a temporary
   Ghost Sketch, keep the existing `.ino` entry point. MCU Flasher aligns its name with the folder on Save.
-- Edit related root `.ino`, `.cpp`, `.c`, `.h` and `.hpp` files when needed. Preserve the main entry point
-  and keep Arduino libraries compatible with the selected board and framework.
+- Keep helper headers in `src/h` and their sources in `src/cpp` (MCU Flasher moves root ones there when the
+  sketch opens): the `.ino` includes `"src/h/NAME.h"`, and `src/cpp/NAME.cpp` includes `"../h/NAME.h"`. Preserve
+  the main entry point and keep Arduino libraries compatible with the selected board and framework.
+- Never write Wi-Fi passwords, API keys or tokens into a file. Use a Secret Key by its name, which the build
+  defines as a string macro: `WiFi.begin(WIFI_SSID, WIFI_PASSWORD);`. Ask the user to add a missing key under
+  **SECRET KEY**.
 
 Select the exact board and framework in **Controls** for **Compile**. **Upload** uses the selected
 target's transport and needs the corresponding connection: a USB port, or for an ESP32 or ESP8266 sketch that runs
@@ -43,11 +47,18 @@ and upload results. Use **Serial Monitor** for behavior after a successful uploa
 - Use MicroPython built-ins and board APIs such as `machine`. Put supporting `.py` modules at the root
   so Upload sends them alongside `main.py`. Choose dependencies that run on the board's MicroPython port.
   The sketch's `.venv` holds host tools such as `mpy-cross` and `mpremote`. Packages there are host-only.
+- Never write Wi-Fi passwords, API keys or tokens into a file. Use a Secret Key by its name from the
+  `secret_keys` module Upload sends with the program: `from secret_keys import WIFI_PASSWORD`. Ask the user to
+  add a missing key under **SECRET KEY**.
 
 **Compile** checks the saved root `.py` files with `mpy-cross`. In **Controls**, a MicroPython sketch uses
 MicroPython's own boards, each named with its firmware ID: ESP32 / WROOM (`ESP32_GENERIC`), ESP32-S2 (`ESP32_GENERIC_S2`), ESP32-S3 (`ESP32_GENERIC_S3`), ESP32-C2 (`ESP32_GENERIC_C2`), ESP32-C3 (`ESP32_GENERIC_C3`), ESP32-C5 (`ESP32_GENERIC_C5`), ESP32-C6 (`ESP32_GENERIC_C6`), ESP32-H2 (`ESP32_GENERIC_H2`), ESP32-P4 (`ESP32_GENERIC_P4`), ESP8266 (`ESP8266_GENERIC`).
-**Upload** copies those Python files over the serial REPL to that board, already running MicroPython, then
-restarts the interpreter. For runtime exceptions or missing device imports, read the traceback in **Serial Monitor**.
+**Upload** copies those Python files over the serial REPL to that board, then restarts the interpreter; on the
+board's Wi-Fi port it does the same through WebREPL (see `wifi-ota`). A board running other firmware, or the
+generic ESP32-S3 build for the other PSRAM type, first gets the MicroPython firmware its chip needs. The
+**Build Console** then shows what the board reported in **Actual Board** (MicroPython version, CPU, flash, RAM
+heap, filesystem) and RAM and Flash rows for the heap and the files. For runtime exceptions or missing device
+imports, read the traceback in **Serial Monitor**.
 Install ESP-IDF through Bootstrap before creating or opening a MicroPython sketch; that setup also prepares every
 board's firmware. The **MicroPython Firmware** actions flash it to the selected board. Keep firmware flashing
 separate from uploading a sketch.
@@ -60,24 +71,32 @@ missing, say it is unavailable. If `hardware.board_selected` is false or `hardwa
 say no board is selected. If `hardware.mcu_connected` is false or `hardware.port` is null, say no MCU is
 connected. Never infer a target from `platformio.ini`, installed packages, a filename or an older reply.
 
-For a reported Compile, Upload or Reset issue, use the latest **Build Console** output or
-`.mcu_flasher_build_cache/dbs_notif.json` (read-only). Check that the log is from the current attempt before changing source.
+You may read what **Build Console** and **Serial Monitor** show, without asking: `.mcu_flasher_build_cache/build_console.log`
+and `.mcu_flasher_build_cache/serial_monitor.log` (read-only, newest output last). Each follows its monitor within about a second, holds its
+latest 256 KB, empties when the monitor is cleared and starts afresh when another sketch opens.
+
+For a reported Compile, Upload or Reset issue, read `.mcu_flasher_build_cache/build_console.log` (the current **Build Console**)
+or `.mcu_flasher_build_cache/dbs_notif.json` (read-only). Check that the log is from the current attempt before changing source.
+For the board's behavior after an upload, its prints, errors and tracebacks, read `.mcu_flasher_build_cache/serial_monitor.log`.
 Use `.mcu_flasher_build_cache/.mcu_ai_edits/M-D-YY/sessionN/editN.txt` only when asked to recover or compare an AI edit. Read the
 requested copy and leave the backup intact. Never read `.mcu_flasher_build_cache/.mcu_ai_edits/.state`. The user can revert from **AI Changes**.
 
-Keep edits at the sketch root. Use project-relative paths. Leave parent and sibling projects alone.
+Keep edits at the sketch root, with C++ helpers in its `src/h` and `src/cpp` and a Web Bundle's files
+in `data/`. Use project-relative paths. Leave parent and sibling projects alone.
 Keep `.mcu_flasher_build_cache/`, `.pio/`, `.venv/`, `.venv-previous-*/`, `.vscode/`, `.clangd/`, `.opencode/`,
 `.claude/` and `.agents/` under application or tool ownership. Use only the documented read-only state,
-notifications and recovery files when the task needs them.
+monitor logs, notifications and recovery files when the task needs them.
 
 ## Related skills
 
+- `mcu-flasher-buttons` to clean, compile or upload the sketch, so the user watches it in **Build Console**.
 - `mcu-sketch-target` before choosing pins, libraries or wiring for the selected board.
 - `sketch-schematic` whenever code adds or changes hardware: give each pin declaration a wiring comment.
-- `html-preview` for a web page the board serves, so **HTML Preview** shows it before upload.
+- `html-preview` for any web page the board serves: it goes in the sketch's Web Bundle (`data/`), never in the
+  `.ino`, a header or a `.cpp`, and **HTML Preview** shows it before upload.
 - `serial-monitor-output` for diagnostic output, baud, colors and log names.
-- `wifi-ota` when the board uploads or reports over Wi-Fi: ArduinoOTA, the Serial Monitor server on port 5000
-  and separate logs.
+- `wifi-ota` when the board uploads or reports over Wi-Fi: ArduinoOTA and the Serial Monitor server on port 5000,
+  or MicroPython's WebREPL on port 8266; commands from **Send**, and separate logs.
 
 ---
 *Generated automatically by MCU Flash GUI for MCU Flasher sketch assistants.*

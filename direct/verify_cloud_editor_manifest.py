@@ -101,8 +101,9 @@ class CloudManifestChecks(unittest.TestCase):
     def test_supported_sources_and_existing_pruning_remain_compatible(self):
         # Windows defaults to case-insensitive volumes, where this would be Notes.h again.
         case_note = "notes_lower.h" if sys.platform == "win32" else "notes.h"
-        included = [self.create(name) for name in ("main.ino", "logic.cpp", "driver.c", "Notes.h", case_note, "config.hpp", "NOTE.txt", "notes/extra.txt")]
-        for name in (".hidden.txt", "src/internal.cpp", "build/internal.h", "assets/image.png"):
+        # src/ holds a C++ sketch's own files (organized_source_files), so it is listed.
+        included = [self.create(name) for name in ("main.ino", "logic.cpp", "driver.c", "Notes.h", case_note, "config.hpp", "NOTE.txt", "notes/extra.txt", "src/internal.cpp")]
+        for name in (".hidden.txt", "build/internal.h", "assets/image.png"):
             self.create(name)
         manifest = self.backend.get_cloud_project_files()
         self.assertTrue(manifest["success"])
@@ -110,6 +111,23 @@ class CloudManifestChecks(unittest.TestCase):
         self.assertEqual({row["path"] for row in manifest["files"]}, expected)
         self.assertEqual({row["path"] for row in self.backend.get_project_files()}, expected)
         self.assertEqual(manifest["files"][0]["name"], "main.ino")
+
+    def test_web_bundle_files_reach_the_editor_tab_list(self):
+        # The editor's full reload (and the AI review reload) takes its tabs
+        # from this strict list, so a Web Bundle the AI made must be in it.
+        sketch = self.project / self.project.name
+        sketch.mkdir()
+        self.backend.sketch_dir_path = sketch
+        names = ("{}.ino".format(sketch.name), "data/index.html", "data/style.css", "data/app.js", "data/config.json")
+        made = [sketch / name for name in names]
+        for path in made:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture\n", encoding="utf-8")
+        manifest = self.backend.get_cloud_project_files()
+        self.assertTrue(manifest["success"])
+        self.assertEqual({row["path"] for row in manifest["files"]}, {str(path) for path in made})
+        self.assertEqual({row["path"] for row in manifest["files"]},
+                         {row["path"] for row in self.backend.get_project_files()})
 
     def test_manifest_runs_off_owner_thread_and_completion_is_queued(self):
         self.create("sketch.ino")

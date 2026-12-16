@@ -182,10 +182,11 @@ class FallbackChecks(unittest.TestCase):
 
     def test_missing_cli_guidance_matches_native_host(self):
         with patch.object(support.sys, "platform", "linux"):
-            self.assertIn("Ubuntu Bootstrap", support._missing_cli_message())
-            self.assertIn("bash direct/ubuntu/run.sh --repair", support._missing_cli_message())
+            from src.modules.ubuntu_release import linux_label  # Ubuntu, Linux Mint or Fedora: this host's own name.
+            self.assertIn(f"{linux_label()} setup prepares it on its own", support._missing_cli_message())
+            self.assertNotIn("--repair", support._missing_cli_message())
         with patch.object(support.sys, "platform", "win32"):
-            self.assertIn("Repair Bootstrap", support._missing_cli_message())
+            self.assertIn("setup installs it on its own", support._missing_cli_message())
 
     def test_exact_core_install_and_compile_probe_without_upload(self):
         row = self.ready()

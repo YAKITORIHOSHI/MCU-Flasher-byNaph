@@ -219,10 +219,19 @@ class PlatformChecks(unittest.TestCase):
         self.assertFalse(ubuntu.board_toolchain_ready(self.root, "ststm32", "nucleo_f401re", "cmsis"))
 
     def test_ubuntu_processes_use_posix_sessions_for_every_board_family(self):
-        self.assertEqual(ubuntu.process_options(priority=True, session=True), {"start_new_session": True})
+        # Builds run below normal priority, like BELOW_NORMAL_PRIORITY_CLASS on Windows.
+        self.assertEqual(ubuntu.process_options(priority=True, session=True),
+                         {"start_new_session": True, "preexec_fn": ubuntu._below_normal_priority})
+        self.assertEqual(ubuntu.process_options(session=True), {"start_new_session": True})
         self.assertEqual(ubuntu.process_options(), {})
-        for platform in ("espressif32", "espressif8266", "atmelavr", "ststm32", "raspberrypi", "nordicnrf52", "future"):
+        for platform in ("atmelavr", "ststm32", "raspberrypi", "nordicnrf52", "future"):
             self.assertTrue(ubuntu.use_native_upload(dict(platform=platform, framework="arduino", pio_manifest="fixture")))
+        # ESP Arduino boards on a serial port take Windows' esptool route: firmware and data/ in one write.
+        for platform in ("espressif32", "espressif8266"):
+            esp = dict(platform=platform, framework="arduino", pio_manifest="fixture")
+            self.assertFalse(ubuntu.use_native_upload(esp))
+            for other in (dict(framework="espidf"), dict(pio_manifest=""), dict(require_upload_port=False)):
+                self.assertTrue(ubuntu.use_native_upload({**esp, **other}), other)
 
     def test_ubuntu_setup_rejects_windows_and_root_without_installing(self):
         spec = importlib.util.spec_from_file_location("fixture_ubuntu_setup", ROOT / "direct/ubuntu/setup.py")

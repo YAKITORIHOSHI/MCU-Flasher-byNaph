@@ -172,9 +172,15 @@ class UserInstallChecks(unittest.TestCase):
         self.assertTrue(install.register_completed_installation(destination, data_home=self.data, report=lambda _text: None))
         self.assertEqual(entry.stat().st_mtime_ns, before)
         self.assertEqual(len(list((self.data / 'applications').glob('*.desktop'))), 1)
+        # Bootstrap runs with the app and Lite: the entry an earlier build gave it goes.
+        from direct.ubuntu.install_desktop import BOOTSTRAP_ENTRY
+        old = self.data / 'applications' / BOOTSTRAP_ENTRY
+        old.write_text('[Desktop Entry]\nName=MCU Flasher Bootstrap\n')
+        self.assertTrue(install.register_completed_installation(destination, data_home=self.data, report=lambda _text: None))
+        self.assertFalse(old.exists())
 
     def test_lite_joins_all_apps_after_setup_and_on_later_launches(self):
-        from direct.ubuntu.install_desktop import LITE_ENTRY, exec_argument
+        from direct.ubuntu.install_desktop import BOOTSTRAP_ENTRY, LITE_ENTRY, exec_argument
         destination = self.stage()
         lite = destination / 'LITE-MODE'
         (lite / 'assets').mkdir(parents=True)
@@ -195,8 +201,10 @@ class UserInstallChecks(unittest.TestCase):
         self.assertEqual((self.data / 'icons/hicolor/256x256/apps/mcu-flasher-lite.png').read_bytes(), b'lite icon')
         self.assertNotEqual(theme.stat().st_mtime, 1, 'A new icon bumps the theme so GNOME shows it without logging out')
         os.utime(theme, (1, 1))
-        # An installation registered before Lite had an entry gains it on launch, once.
+        # An installation registered before Lite had an entry gains it on launch, once, and loses
+        # the Bootstrap entry an earlier build wrote.
         entry.unlink()
+        (self.data / 'applications' / BOOTSTRAP_ENTRY).write_text('[Desktop Entry]\nName=MCU Flasher Bootstrap\n')
         self.assertTrue(install.refresh_registered_lite(destination, data_home=self.data))
         before = entry.stat().st_mtime_ns
         self.assertTrue(install.refresh_registered_lite(destination, data_home=self.data))

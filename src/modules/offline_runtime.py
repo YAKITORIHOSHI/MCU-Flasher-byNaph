@@ -148,8 +148,40 @@ def guard_platformio():
         uri = str(spec.uri or "")
         local = uri.startswith(("file://", "symlink://"))
         if not package and not local:
+            library = _is_library_manager(manager)
+            pinned = _pinned_library(spec) if library else None
+            if pinned:
+                # A library's dependency, asked for by name before its own lib_deps pin.
+                return original(manager, manager.ensure_spec(f"symlink://{pinned}"), *args, **kwargs)
+            if library:
+                raise PackageException(
+                    f"Library unavailable: {spec.humanize()}, which another library of this sketch needs. "
+                    "MCU Flasher downloads it into Libs when it compiles with Offline Mode off; "
+                    "you can also install it in Resources > Libraries.")
             raise PackageException(bootstrap_instruction(f"Offline package unavailable: {spec.humanize()}"))
         return original(manager, spec, *args, **kwargs)
 
     installed_only._mcu_offline = True
     PackageManagerInstallMixin._install = installed_only
+
+
+def _is_library_manager(manager) -> bool:
+    try:
+        from platformio.package.manager.library import LibraryPackageManager
+    except ImportError:
+        return False
+    return isinstance(manager, LibraryPackageManager)
+
+
+def _pinned_library(spec):
+    """The lib_deps symlink folder holding the library spec names, as lib_deps spells it."""
+    try:
+        from platformio.project.config import ProjectConfig
+        from src.modules.library_dependencies import find_library
+        config = ProjectConfig.get_instance()
+        pins = {str(item)[len("symlink://"):]: None for env in config.envs()
+                for item in config.get(f"env:{env}", "lib_deps", []) if str(item).startswith("symlink://")}
+        folder = find_library(spec.name, list(pins)) if spec.name else None
+    except Exception:
+        return None
+    return next((pin for pin in pins if folder is not None and Path(pin) == folder), None)

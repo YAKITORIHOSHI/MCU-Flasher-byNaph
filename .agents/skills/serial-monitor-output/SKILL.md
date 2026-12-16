@@ -39,14 +39,44 @@ inline void ansiSet(Print &out, uint8_t fg, uint8_t bg) {
 - A traceback in **Serial Monitor** reports program execution on the board. Check the referenced source file
   and on-device module availability if a sketch compiled but fails to run.
 - Log names (see the last section): `print("<LOGS#Sensors>T=%.1f C<LOGS#Sensors>" % celsius)`, and a global
-  log, which every log shows: `print("<LOGS#!Status!>Battery low<LOGS#!Status!>")`.
+  log, which every log shows: `print("<LOGS#!Status!>Battery low<LOGS#!Status!>")`. One helper keeps every
+  message tagged:
 
 ```python
-print("\x1b[32mReady\x1b[0m")
+def log(name, *parts):
+    tag = "<LOGS#%s>" % name
+    print(tag + " ".join(str(part) for part in parts) + tag)
+
+log("Setup", "Wi-Fi connected", wlan.ifconfig()[0])
+log("Sensors", "T=%.1f C" % celsius)
+log("!Status!", "Battery low")  # A global log: every log's view shows it
+print("\x1b[32mReady\x1b[0m")  # ANSI color
 ```
+
+- **Send** types a line into the board's console. Over USB and over WebREPL alike it arrives on `sys.stdin`; read
+  it without stopping the main loop:
+
+```python
+import select, sys
+
+_poll = select.poll()
+_poll.register(sys.stdin, select.POLLIN)
+
+def read_command():  # A line from Serial Monitor's Send, or None at once
+    return sys.stdin.readline().strip() if _poll.poll(0) else None
+```
+
+- Upload stops the running sketch with Ctrl-C, over USB and over WebREPL. Keep it interruptible: never call
+  `micropython.kbd_intr(-1)`, never catch `KeyboardInterrupt` (a bare `except:` or `except BaseException:`
+  does), sleep in `time.sleep_ms()` steps of 100 ms or less, and give blocking socket calls a timeout
+  (`sock.settimeout(0.05)`). A sketch that ignores Ctrl-C looks like a board without MicroPython: Upload then
+  writes the firmware again over USB.
 
 ## Monitor behavior
 
+- You may read what **Build Console** and **Serial Monitor** show, without asking: `.mcu_flasher_build_cache/build_console.log`
+  and `.mcu_flasher_build_cache/serial_monitor.log` (read-only, newest output last). Each follows its monitor within about a second, holds its
+  latest 256 KB, empties when the monitor is cleared and starts afresh when another sketch opens.
 - Check the current monitor rate in the GUI or read `.mcu_flasher_build_cache/project_state.json` for `hardware.baud_rate`. The Send control
   adds the selected line ending. Handle that ending in the sketch and keep the main loop responsive.
 - The monitor adds timestamps when enabled. `ESC[2J` clears the display when its ANSI clear option is enabled.
@@ -66,9 +96,10 @@ Put each message between two copies of its log's tag, `<LOGS#Name>message<LOGS#N
 log: 1-24 letters, digits, `_` or `-`, such as `<LOGS#Setup>` for start-up and status messages and
 `<LOGS#Sensors>` for readings. The tags never show.
 
-- The monitor's **Logs** list, beside the baud rate over USB and in its place on a Wi-Fi board's port (ESP32 and
-  ESP8266 Arduino sketches, see `wifi-ota`), names each log written in the sketch's root sources and any the
-  board prints. It shows **All logs**, each message marked `[Name]`, or one log without the marks.
+- The monitor's **Logs** list, beside the baud rate over USB and in its place on a Wi-Fi board's port (an Arduino
+  sketch's port 5000, or a MicroPython board's WebREPL; see `wifi-ota`), names each log written in the sketch's
+  root sources and any the board prints. It shows **All logs**, each message marked `[Name]`, or one log without
+  the marks.
 - A message ends at its closing tag and takes its own line; the line break printed right after the closing tag
   belongs to it. Without a closing tag a message ends with its line, so wrap each line of a longer report. Text
   outside the tags shows only in **All logs**.

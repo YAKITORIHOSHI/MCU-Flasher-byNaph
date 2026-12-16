@@ -68,7 +68,8 @@ class BackendFileChecks(unittest.TestCase):
         self.assertEqual(sources, ["Sketch.ino", "other.cpp"])
         # Delete never erases: the file waits in the project's hidden bak folder.
         self.assertEqual((self.root / "bak" / "renamed.h").read_text(encoding="utf-8"), "#pragma once\n")
-        self.assertEqual(calls[2].args[1]["file"], str(self.root / "renamed.h"))
+        # A C++ sketch keeps its headers in src/h.
+        self.assertEqual(calls[2].args[1]["file"], str(self.root / "src/h/renamed.h"))
 
     def test_deleted_files_collect_in_bak_under_numbered_names(self):
         from main.core import project_bak
@@ -151,8 +152,8 @@ class BackendFileChecks(unittest.TestCase):
         host = SimpleNamespace(_project_files_generation=7, _editor_html=ROOT / "src/editor/index.html",
             _bridge=SimpleNamespace(begin_renderer_load=lambda: "replacement-renderer"),
             _performance=SimpleNamespace(constrained=False),
-            _view=SimpleNamespace(load=load))
-        backdrop = dict(width=1, height=1, x=0, y=0, radius=16)
+            _view=SimpleNamespace(load=load), _viewport=None)
+        backdrop = dict(width=1, height=1, x=0, y=0, radius=16, hostWidth=1, hostHeight=1)
         with patch("main.core.config.get_theme_mode", return_value="default"), \
              patch("main.core.config.get_editor_font_size", return_value=14), \
              patch("main.qt.editor_panel.page_backdrop_for", return_value=backdrop):
@@ -424,7 +425,10 @@ class MonacoFileChecks(unittest.TestCase):
           const f=__filesFixture, s=__mcuProjectFileStore;
           const plus=document.getElementById('tab-add');
           const tabBar=document.getElementById('tab-bar');
-          const placedAfterTabs=plus && plus.previousElementSibling===tabBar;
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const sourceTabs=()=>Array.from(tabBar.querySelectorAll(':scope > .tab'));
+          const placedAfterTabs=plus.parentElement===tabBar && plus.previousElementSibling===sourceTabs().at(-1)
+            && plus.nextElementSibling===null;
           plus.click();
           const helper=document.querySelectorAll('#tab-bar .tab')[1];
           const event=new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:5,clientY:5});
@@ -436,15 +440,83 @@ class MonacoFileChecks(unittest.TestCase):
           const added=await reconcileProjectFiles(f.change('add',f.root+'/opened.cpp',
             {revision:1,content:'// new\n',activate:true}));
           const noDetachedModify=!document.querySelector('#detached-action-bar [data-action="modify"]');
-          return {placedAfterTabs, defaultPrevented:event.defaultPrevented,
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const stillLastAfterAdd=plus.previousElementSibling===sourceTabs().at(-1);
+          // The loader clears the bar and refills it; the chip comes back after the new tabs.
+          const tabs=sourceTabs();
+          tabBar.innerHTML='';
+          for (const tab of tabs) tabBar.appendChild(tab);
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const backAfterRefill=plus.parentElement===tabBar && plus.previousElementSibling===tabs.at(-1);
+          return {placedAfterTabs, stillLastAfterAdd, backAfterRefill, defaultPrevented:event.defaultPrevented,
                   calls:calls.map(call=>[call.name,...call.args]), activeAfterMenu,
                   added, active:s.active()?.path, label:plus.getAttribute('aria-label'), noDetachedModify};
         """)
         self.assertEqual(result, {
-            "placedAfterTabs": True, "defaultPrevented": True,
+            "placedAfterTabs": True, "stillLastAfterAdd": True, "backAfterRefill": True, "defaultPrevented": True,
             "calls": [["request_new_file"], ["request_file_menu", "/fixture/Sketch/helper.cpp"]],
             "activeAfterMenu": "/fixture/Sketch/helper.cpp", "added": True,
             "active": "/fixture/Sketch/opened.cpp", "label": "New file", "noDetachedModify": True})
+
+    def test_web_bundle_tabs_sit_after_a_divider_and_only_source_tabs_move(self):
+        result = self.async_js(r"""
+          const f=__filesFixture, s=__mcuProjectFileStore;
+          const saved=[];
+          f.methods.save_tab_order=paths=>{saved.push(paths);return true;};
+          let revision=0;
+          for (const name of ['style.css','index.html']) {
+            const path=f.root+'/data/'+name;
+            f.files.push({name,path});f.texts[path]='/* '+name+' */\n';
+            await reconcileProjectFiles(f.change('add',path,{revision:++revision,content:'/* '+name+' */\n'}));
+          }
+          await syncTabPaths();
+          window.arrangeProjectTabs();
+          const bar=document.getElementById('tab-bar');
+          const order=()=>Array.from(bar.querySelectorAll(':scope > .tab, :scope > .tab-divider, :scope > #tab-add'),
+            node=>node.id==='tab-add'?'+':node.classList.contains('tab-divider')?'|':node._filePath.slice(f.root.length+1));
+          const tab=name=>Array.from(bar.querySelectorAll(':scope > .tab')).find(t=>t._filePath===f.root+'/'+name);
+          const first=order();
+          const draggable=Array.from(bar.querySelectorAll(':scope > .tab')).map(t=>t.getAttribute('draggable'));
+          const point=(type,target,x,id=7)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,
+            pointerId:id,isPrimary:true,button:0,buttons:type==='pointerup'?0:1,clientX:x,clientY:10}));
+          const centre=t=>{const r=t.getBoundingClientRect();return r.left+r.width/2;};
+          // A press opens its tab at once, before the button is released.
+          s.activate(s.list()[0]);
+          const helper=tab('helper.cpp');
+          point('pointerdown',helper,centre(helper));
+          const openOnPress=s.active()?.path;
+          point('pointerup',helper,centre(helper));
+          // A Web Bundle tab never moves, even when dragged across the source tabs.
+          const css=tab('data/style.css');
+          point('pointerdown',css,centre(css),8);
+          point('pointermove',css,centre(tab('Sketch.ino'))-40,8);
+          point('pointerup',css,centre(tab('Sketch.ino'))-40,8);
+          const afterWebDrag=order();
+          // A source tab moves among the source tabs and stays ahead of the divider.
+          const header=tab('remove.h');
+          point('pointerdown',header,centre(header),9);
+          point('pointermove',header,centre(tab('Sketch.ino'))-30,9);
+          point('pointerup',header,centre(tab('Sketch.ino'))-30,9);
+          const afterSourceDrag=order();
+          const pastEnd=tab('Sketch.ino');
+          point('pointerdown',pastEnd,centre(pastEnd),10);
+          point('pointermove',pastEnd,centre(tab('data/style.css'))+40,10);
+          point('pointerup',pastEnd,centre(tab('data/style.css'))+40,10);
+          return {first, draggable:[...new Set(draggable)], openOnPress, afterWebDrag, afterSourceDrag,
+                  afterPastEnd:order(), saved:saved.map(paths=>paths.map(p=>p.slice(f.root.length+1))),
+                  web:Array.from(bar.querySelectorAll('.tab.web-bundle-tab'),t=>t._filePath.slice(f.root.length+1))};
+        """)
+        web = ["data/index.html", "data/style.css"]
+        # The + chip (New file) sits beside the sketch's tabs, ahead of the Web Bundle divider.
+        self.assertEqual(result["first"], ["Sketch.ino", "helper.cpp", "remove.h", "+", "|", *web])
+        self.assertEqual(result["draggable"], ["false"])
+        self.assertEqual(result["openOnPress"], "/fixture/Sketch/helper.cpp")
+        self.assertEqual(result["afterWebDrag"], result["first"])
+        self.assertEqual(result["afterSourceDrag"], ["remove.h", "Sketch.ino", "helper.cpp", "+", "|", *web])
+        self.assertEqual(result["afterPastEnd"], ["remove.h", "helper.cpp", "Sketch.ino", "+", "|", *web])
+        self.assertEqual(result["saved"], [["remove.h", "Sketch.ino", "helper.cpp", *web],
+                                           ["remove.h", "helper.cpp", "Sketch.ino", *web]])
+        self.assertEqual(result["web"], web)
 
     def test_tab_mapping_reuses_loaded_sources_without_another_backend_listing(self):
         result = self.async_js(r"""

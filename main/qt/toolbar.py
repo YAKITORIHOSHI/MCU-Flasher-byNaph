@@ -24,14 +24,14 @@ if TYPE_CHECKING:
     from main.web_bridge import MCUWebBackendAPI
 
 # pyrefly: ignore [missing-import]
-from PySide6.QtCore import Qt, Slot, Signal, QTimer, QSize, QPoint, QEvent, QStandardPaths
+from PySide6.QtCore import Qt, Slot, Signal, QTimer, QSize, QPoint, QPointF, QRect, QEvent, QStandardPaths
 # pyrefly: ignore [missing-import]
 from PySide6.QtGui import QColor, QPainter, QPen, QIcon
 # pyrefly: ignore [missing-import]
 from PySide6.QtWidgets import (
     QToolBar, QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QBoxLayout,
     QPushButton, QLabel, QComboBox, QCheckBox,
-    QSizePolicy, QFrame, QStyleOptionComboBox, QStyleOptionButton, QStylePainter, QStyle,
+    QSizePolicy, QSpacerItem, QFrame, QStyleOptionComboBox, QStyleOptionButton, QStylePainter, QStyle,
     QMessageBox, QApplication, QScrollArea, QFileDialog,
 )
 
@@ -82,10 +82,88 @@ class _DeveloperLogoLabel(QLabel):
     """Logo label that reports one activation for each completed left click."""
 
     clicked = Signal()
+    _SPINNER = 14
+    _ICON = 18          # The app's own icon, before the title
+    _ICON_GAP = 6
+    _ICON_FILE = Path(__file__).resolve().parents[2] / "src" / "assets" / "mcu_icon.png"
 
     def __init__(self, text, parent=None):
         super().__init__(text, parent)
         self._left_pressed = False
+        self._spinner = None
+        self._spinner_room = True  # The tiniest bar gives the spinner's room to Project and Resources.
+        from PySide6.QtGui import QPixmap
+        self._app_icon = QPixmap(str(self._ICON_FILE))
+        self._icon_shown = True    # The tiniest bar gives the icon's room to Project and Resources.
+        # QLabel's indent moves the title right; paintEvent draws the icon in that room.
+        self.setIndent(self.icon_room())
+
+    def icon_room(self, shown: bool | None = None) -> int:
+        """Width the app icon takes before the title: nothing when hidden or its file is missing."""
+        shown = self._icon_shown if shown is None else shown
+        return self._ICON + self._ICON_GAP if shown and not self._app_icon.isNull() else 0
+
+    def set_icon_shown(self, shown: bool) -> None:
+        if shown != self._icon_shown:
+            self._icon_shown = shown
+            self.setIndent(self.icon_room())
+            self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.icon_room():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        area = self.contentsRect()
+        painter.drawPixmap(QRect(area.left(), area.top() + (area.height() - self._ICON) // 2, self._ICON, self._ICON),
+                           self._app_icon)
+        painter.end()
+
+    def set_loading(self, loading: bool, color: str) -> None:
+        """A small spinner after the title while the workspace is still loading.
+
+        It sits in the label's own right margin, so the toolbar measures it with the title.
+        """
+        margins = self.contentsMargins()
+        if loading:
+            if self._spinner is None:
+                from main.qt.circular_spinner import CircularSpinner
+                self._spinner = CircularSpinner(self, size=self._SPINNER, color=color, line_width=2.0)
+            self._spinner.set_color(color)
+            self.setContentsMargins(margins.left(), 0, self.spinner_margin(), 0)
+            self._spinner.start()
+            self._spinner.setVisible(self._spinner_room)
+            self._place_spinner()
+        elif self._spinner is not None:
+            self._spinner.stop()
+            self.setContentsMargins(margins.left(), 0, 0, 0)
+
+    def is_loading(self) -> bool:
+        return self._spinner is not None and self._spinner.is_busy()
+
+    def spinner_margin(self, room: bool | None = None) -> int:
+        """Width the spinner takes after the title: nothing when idle or without room."""
+        room = self._spinner_room if room is None else room
+        return self._SPINNER + 10 if room and self.is_loading() else 0
+
+    def set_spinner_room(self, room: bool) -> None:
+        if room == self._spinner_room:
+            return
+        self._spinner_room = room
+        if self.is_loading():
+            margins = self.contentsMargins()
+            self.setContentsMargins(margins.left(), 0, self.spinner_margin(), 0)
+            self._spinner.setVisible(room)
+            self._place_spinner()
+
+    def _place_spinner(self) -> None:
+        if self._spinner is not None:
+            self._spinner.move(self.width() - self._SPINNER - 2, (self.height() - self._SPINNER) // 2)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_spinner()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -323,6 +401,7 @@ class PrimaryToolbar(QToolBar):
     # Emitted when user clicks sketch label or folder icon
     open_sketch_requested  = Signal()
     select_sketch_requested = Signal()
+    action_status = Signal(dict)  # The Build Console's status button: can Compile and Upload run, and why not.
 
     def __init__(self, backend: "MCUWebBackendAPI", parent: QWidget | None = None):
         super().__init__("Primary Actions", parent)
@@ -353,12 +432,9 @@ class PrimaryToolbar(QToolBar):
         self._action_state_timer.setSingleShot(True)
         self._action_state_timer.setInterval(100)
         self._action_state_timer.timeout.connect(self._update_action_button_states)
-        # The Resources window is another process: follow whether it is on screen.
-        self._resources_up = False
-        self._resources_timer = QTimer(self)
-        self._resources_timer.setInterval(750)
-        self._resources_timer.timeout.connect(self._follow_resources_window)
-        self._resources_timer.start()
+        # Live Resources downloads and board preparations, by job: builds wait for them.
+        self._package_jobs: dict[str, str] = {}
+        self._action_reasons = ("Select a board to compile.", "Select a board to upload.")  # Plain, for the status.
         self._setup_widgets()
 
     def _workspace(self):
@@ -393,15 +469,17 @@ class PrimaryToolbar(QToolBar):
         self.set_responsive_width(self.width())
 
     def _setup_widgets(self) -> None:
-        # ── 1. Left: Logo / Title (Stealth trigger: exactly 5 clicks opens owner portal) ──
-        self.logo = _DeveloperLogoLabel("MCU Flasher by Naph")
+        # ── 1. Left: Logo / Title (one click: About; exactly 5 clicks: owner portal) ──
+        self.logo = _DeveloperLogoLabel("MCU Flasher")
         self.logo.setStyleSheet(
             "color: #56cfbf; font-size: 14px; font-weight: 700; font-family: 'Montserrat', 'Segoe UI', sans-serif; background: transparent;"
         )
         self.logo.setContentsMargins(_BAR_SHEET_PADDING, 0, 0, 0)
-        self.logo.setCursor(Qt.CursorShape.ArrowCursor)
+        self.logo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.logo.setToolTip("About MCU Flasher")
         self.logo.clicked.connect(self._on_logo_click)
         self.addWidget(self.logo)
+        self.logo.set_loading(True, glass_inks(Theme.active_theme)["system"])
 
         # ── 2. Left Expanding Spacer ────────────────────────────────────────
         self.sp_left = QWidget()
@@ -618,9 +696,7 @@ class PrimaryToolbar(QToolBar):
 
     def _do_export_android(self) -> None:
         from main.core.android_export import SUFFIX
-        from main.qt.download_dialog import resources_window_open
-
-        if self._is_busy() or resources_window_open() or not self._android_export_ready():
+        if self._is_busy() or self._package_jobs or not self._android_export_ready():
             return
         backend = self._backend
         project, board = backend.sketch_dir_path, backend.current_board
@@ -641,7 +717,7 @@ class PrimaryToolbar(QToolBar):
 
         def ready():
             return (self._backend is backend and backend.sketch_dir_path == project and backend.current_board == board
-                    and not self._is_busy() and not resources_window_open() and self._android_export_ready())
+                    and not self._is_busy() and not self._package_jobs and self._android_export_ready())
 
         def cancelled(message):
             backend.emit("notification", {"title": "Android export cancelled", "message": message, "type": "warning"})
@@ -660,32 +736,78 @@ class PrimaryToolbar(QToolBar):
         else:
             cancelled("The sketch, target or workspace state changed while choosing the destination. Try exporting again.")
 
-    def _follow_resources_window(self) -> None:
-        from main.qt.download_dialog import resources_window_open
-        up = resources_window_open()
-        if up != self._resources_up:
-            self._resources_up = up
+    @Slot(dict)
+    def _on_package_progress(self, job: dict) -> None:
+        from src.modules.package_jobs import TERMINAL
+        key = str(job.get("job_id", ""))
+        before = dict(self._package_jobs)
+        if job.get("stage") in TERMINAL:
+            self._package_jobs.pop(key, None)
+        else:
+            self._package_jobs[key] = f"{job.get('title') or 'Resources'}: {job.get('message') or 'working'}"
+        if self._package_jobs != before:
             self._update_action_button_states()
 
-    def _save_and_build(self, upload: bool) -> None:
+    def press(self, button: str, done) -> None:
+        """Press Clean, Compile or Upload for the sketch's AI (main/qt/ai_buttons.py), as a click does,
+        without Clean's question. done(reason) follows: "" once the action runs, else why it did not."""
+        self._update_action_button_states()
+        if not self._backend:
+            return done("Open a sketch in MCU Flasher first.")
+        if button == "clean":
+            reason = self._action_block_reason()
+            if not reason:
+                self._backend.clean_cache()
+                reason = "" if self._is_busy() else "MCU Flasher did not start Clean; its Build Console says why."
+            return done(reason)
+        upload = button == "upload"
+        if not (self.btn_upload if upload else self.btn_compile).isEnabled():
+            return done(self._action_reasons[upload])
+        self._save_and_build(upload, done)
+
+    def _not_started(self, name: str) -> str:
+        review = getattr(self._backend, "ai_review_manager", None)
+        count = len(review.get_ai_edit_reviews()) if review and review.has_any_pending_ai_edits() else 0
+        if count:
+            return (f"{name} waits until the user accepts or declines the {count} pending AI "
+                    f"edit{'' if count == 1 else 's'} in the editor (Settings > AI Assistant > Auto Mode "
+                    "accepts them itself). Ask the user to review them, then press again.")
+        return f"MCU Flasher did not start {name}; its Build Console says why."
+
+    def _save_and_build(self, upload: bool, done=None) -> None:
+        name = "Upload" if upload else "Compile"
+
         def ready():
-            from main.qt.download_dialog import resources_window_open
-            return (not self._is_busy() and not resources_window_open()
+            return (not self._is_busy() and not self._package_jobs
                     and (self._upload_ready() if upload else self._compile_ready()))
+
+        def refuse():
+            if done:  # The button is disabled now: its tooltip says why.
+                self._update_action_button_states()
+                done(self._action_reasons[upload])
 
         def run():
             # Saving editor models is asynchronous; selections or busy state
             # can change before the save acknowledgement reaches this callback.
-            if ready():
-                action = self._backend.upload_sketch if upload else self._backend.compile_sketch
-                action()
+            if not ready():
+                return refuse()
+            action = self._backend.upload_sketch if upload else self._backend.compile_sketch
+            action()
+            if done:
+                done("" if self._is_busy() else self._not_started(name))
+
+        def unsaved():
+            if done:
+                done(f"The editor could not save the sketch, so {name} did not start.")
 
         if ready():
             mw = self._workspace()
             if hasattr(mw, "_editor_panel") and mw._editor_panel:
-                mw._editor_panel.trigger_save_all(callback=run)
+                mw._editor_panel.trigger_save_all(callback=run, failure_callback=unsaved)
             else:
                 run()
+        else:
+            refuse()
 
     def _do_stop(self) -> None:
         if self._backend:
@@ -789,8 +911,42 @@ class PrimaryToolbar(QToolBar):
         """Evaluate the gesture after the user pauses."""
         count = self._logo_click_count
         self._logo_click_count = 0
-        if count == 5:
+        if count == 1:
+            self._show_about()
+        elif count == 5:
             self._open_owner_ticket_dialog()
+
+    def set_loading(self, loading: bool) -> None:
+        """The title's spinner: the workspace is open but still loading its editor and boards."""
+        if self.logo.is_loading() == bool(loading):
+            return
+        self.logo.set_loading(bool(loading), glass_inks(Theme.active_theme)["system"])
+        self.logo.setToolTip("MCU Flasher is still loading the editor and the board list"
+                             if loading else "About MCU Flasher")
+        self._responsive_signature = None
+        self._reflow_timer.start(0)
+
+    def _show_about(self) -> None:
+        """Credits, disclaimer and the developer, from one click on the title."""
+        box = QMessageBox(self.window())
+        box.setWindowTitle("About MCU Flasher")
+        box.setIconPixmap(icon("brand", glass_inks(Theme.active_theme)["system"], size=48).pixmap(QSize(48, 48)))
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText("<p style='font-size:16px'><b>MCU Flasher</b></p>"
+                    "<p>Compile, upload and monitor microcontroller sketches in Arduino C++ and "
+                    "MicroPython, over USB or Wi-Fi.</p>")
+        box.setInformativeText(
+            "<p><b>Developer</b><br>Naphtali Williams F. Go</p>"
+            "<p><b>Credits</b><br>Built with PlatformIO, Arduino CLI, esptool, MicroPython and ESP-IDF, "
+            "Qt for Python (PySide6), the Monaco editor and xterm.js. Board packages, libraries and the "
+            "AI assistants you choose come from, and belong to, their own makers.</p>"
+            "<p><b>Disclaimer</b><br>MCU Flasher is free software under the MIT License and comes with "
+            "no warranty. Uploading firmware replaces what a board runs: you are responsible for the "
+            "code you upload, for your hardware, and for using each tool under its owner's terms.</p>"
+            "<p>&copy; 2026 Naphtali Williams F. Go</p>")
+        box.setStandardButtons(QMessageBox.StandardButton.Close)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
 
     def _open_owner_ticket_dialog(self) -> None:
         """Launch or foreground the private ticket portal, including offline."""
@@ -1054,6 +1210,8 @@ class PrimaryToolbar(QToolBar):
                 self.btn_upload.setText("Upload")
                 self.btn_clean.set_icon("clean")
                 self.btn_clean.setText("Cleaning...")
+            # The gating below, which also feeds the Build Console's status, waits for the end: say what runs.
+            self.action_status.emit(self._action_status(phase or op or "current action"))
         else:
             self.btn_compile.set_icon("compile")
             self.btn_compile.setText("Compile")
@@ -1105,19 +1263,46 @@ class PrimaryToolbar(QToolBar):
     def _micropython_project(self) -> bool:
         return getattr(self._backend, "is_micropython", False) is True
 
+    _RUNNING = {"compile": "Compiling", "build": "Building", "upload": "Uploading", "flash": "Uploading",
+                "flashing": "Uploading", "clean": "Cleaning", "cleaning": "Cleaning", "reset": "Resetting",
+                "resetting": "Resetting", "hard_reset": "Resetting", "soft_reset": "Resetting"}
+
+    def _action_status(self, running: str = "") -> dict:
+        """Whether Compile and Upload can run now and, when not, why: the tooltips the buttons carry.
+        ``running`` is the phase an operation signal names, which the backend may record a moment later."""
+        reason = self._action_block_reason()
+        jobs = [f"Resources: {job}" for job in self._package_jobs.values()]
+        if reason or running:
+            phase = running or str(getattr(self._backend, "_current_op_phase", None)
+                                   or getattr(self._backend, "active_operation", None) or "").lower()
+            return {"summary": self._RUNNING.get(phase, "Working") + "…", "tone": "busy",
+                    "lines": [reason or f"Wait for {phase.replace('_', ' ')} to finish.", *jobs]}
+        compile_ok, upload_ok = self.btn_compile.isEnabled(), self.btn_upload.isEnabled()
+        compile_tip, upload_tip = self._action_reasons
+        lines = [f"Compile: {'ready' if compile_ok else compile_tip}",
+                 f"Upload: {'ready' if upload_ok else upload_tip}", *jobs]
+        if jobs:
+            return {"summary": "Resources busy", "tone": "busy", "lines": lines}
+        summary = "Ready" if compile_ok and upload_ok else "Upload not ready" if compile_ok else "Not ready"
+        return {"summary": summary, "tone": "ok" if compile_ok and upload_ok else "warn", "lines": lines}
+
     def _update_action_button_states(self) -> None:
+        self._apply_action_button_states()
+        self.action_status.emit(self._action_status())
+
+    def _apply_action_button_states(self) -> None:
         """Serial uploads require a port; verified native programmers use USB."""
         if self.btn_download.isHidden() != self._micropython_project():
             # Board and library Resources do not apply to MicroPython sketches.
             self.btn_download.setVisible(not self._micropython_project())
             QTimer.singleShot(0, lambda: self.set_responsive_width(self.width()))
         reason = self._action_block_reason()
-        # Resources changes the boards and libraries a build uses: closed to builds, and
-        # no build while it is on screen.
+        # Resources changes the boards and libraries a build uses: closed to builds, and no
+        # build while it downloads or prepares one. An open, idle Resources window blocks nothing.
         self.btn_download.setEnabled(not reason)
         self.btn_download.setToolTip(reason or "Download and manage Arduino boards and libraries")
-        if not reason and self._resources_up:
-            reason = "Close the Resources window to compile or upload."
+        if not reason and self._package_jobs:
+            reason = f"Wait for Resources to finish: {next(iter(self._package_jobs.values()))}."
         if reason:
             # Selection updates and a stale idle event cannot make a running
             # operation clickable. Conversely, a live thread finishing after
@@ -1126,6 +1311,7 @@ class PrimaryToolbar(QToolBar):
                 self._backend.is_busy
                 or getattr(self._backend, "active_operation", None) is not None
                 or getattr(self._backend, "_current_op_phase", None) is not None))
+            self._action_reasons = (reason, reason)
             for button in (self.btn_compile, self.btn_upload, self.btn_export_android):
                 button.setEnabled(False)
                 button.setCursor(Qt.CursorShape.ArrowCursor)
@@ -1145,16 +1331,18 @@ class PrimaryToolbar(QToolBar):
         compile_ready = self._compile_ready()
 
         if python:
-            self.btn_compile.setToolTip("Compile MicroPython source files." if compile_ready else
-                                        "Select a MicroPython board in Controls.")
-            self.btn_upload.setToolTip("Upload sketch files to a board already running MicroPython."
-                                       if upload_ready else "Select a MicroPython board and a serial port.")
+            compile_tip = ("Compile MicroPython source files." if compile_ready else
+                           "Select a MicroPython board in Controls.")
+            upload_tip = ("Upload sketch files to a board already running MicroPython."
+                          if upload_ready else "Select a MicroPython board and a serial port.")
         else:
-            self.btn_compile.setToolTip("Compile sketch" if board_selected else "Select a board to compile.")
-            self.btn_upload.setToolTip("Select a board to upload." if not board_selected else (
+            compile_tip = "Compile sketch" if board_selected else "Select a board to compile."
+            upload_tip = "Select a board to upload." if not board_selected else (
                 "Compile & upload through this board's native USB/programmer interface." if native_upload else (
-                    "Compile & upload" if upload_ready else "Select a serial port to upload.")
-            ))
+                    "Compile & upload" if upload_ready else "Select a serial port to upload."))
+        self.btn_compile.setToolTip(compile_tip)
+        self.btn_upload.setToolTip(upload_tip)
+        self._action_reasons = (compile_tip, upload_tip)
 
         self.btn_clean.setEnabled(True)
         self.btn_clean.setToolTip("Rebuild .venv with fresh tools and remove Python caches"
@@ -1183,6 +1371,8 @@ class PrimaryToolbar(QToolBar):
         sig_bus.project_updated.connect(self._on_target_selection_changed)
         sig_bus.cloud_project_updated.connect(self._on_cloud_project_updated)
         sig_bus.cloud_autosave_activity.connect(self._on_cloud_autosave_activity)
+        if hasattr(sig_bus, "package_progress"):
+            sig_bus.package_progress.connect(self._on_package_progress)
         if connect_theme and hasattr(sig_bus, "theme_changed"):
             sig_bus.theme_changed.connect(self.apply_theme)
 
@@ -1215,6 +1405,8 @@ class PrimaryToolbar(QToolBar):
             self.logo.setStyleSheet(
                 f"color: {glass_inks(Theme.active_theme)['system']}; font-size: 14px; font-weight: 700; font-family: 'Montserrat', 'Segoe UI', sans-serif; background: transparent;"
             )
+            if self.logo.is_loading():
+                self.logo.set_loading(True, glass_inks(Theme.active_theme)["system"])
         if hasattr(self, "lbl_sketch_icon"):
             self.lbl_sketch_icon.refresh_icon()
             self.lbl_sketch_icon.setStyleSheet(
@@ -1303,18 +1495,19 @@ class PrimaryToolbar(QToolBar):
                     right[:0] = [self.lbl_sketch_icon.sizeHint().width(), self.lbl_sketch.sizeHint().width()]
                 # Both ends clear the rounded sheet the window paints under this bar.
                 sheet = 2 * (_TINY_BAR_SHEET_PADDING if tiny else _BAR_SHEET_PADDING)
-                return (self.logo.fontMetrics().horizontalAdvance(logo) + sum(actions)
+                # The title's right margin holds the loading spinner while the workspace loads.
+                return (self.logo.icon_room(not tiny) + self.logo.fontMetrics().horizontalAdvance(logo)
+                        + self.logo.spinner_margin(not tiny) + sum(actions)
                         + action_spacing * (len(actions) - 1) + sum(right)
                         + right_spacing * (len(right) - 1) + chrome + sheet)
 
             # The optional project caption yields before application actions.
             # Each candidate is measured afresh, never from a collapsed layout.
             candidates = (
-                (False, True, True, "MCU Flasher by Naph", False),
-                (False, False, True, "MCU Flasher by Naph", False),
-                (True, True, True, "MCU Flasher by Naph", False),
-                (True, False, True, "MCU Flasher by Naph", False),
-                (True, False, False, "MCU Flasher by Naph", False),
+                (False, True, True, "MCU Flasher", False),
+                (False, False, True, "MCU Flasher", False),
+                (True, True, True, "MCU Flasher", False),
+                (True, False, True, "MCU Flasher", False),
                 (True, False, False, "MCU Flasher", False),
                 (True, False, False, "MCU", False),
                 (True, False, False, "MCU", True),
@@ -1328,6 +1521,8 @@ class PrimaryToolbar(QToolBar):
             self._responsive_signature = signature
             compact, sketch, resource_text, logo, tiny = state
             self._is_compact = compact
+            self.logo.set_spinner_room(not tiny)
+            self.logo.set_icon_shown(not tiny)
             for button in secondary:
                 button.setVisible(not compact)
             if self._saves_hidden:  # Auto-Save saves every edit: Save and Save All have nothing to do.
@@ -1341,7 +1536,8 @@ class PrimaryToolbar(QToolBar):
             self.logo.setText(logo)
             sheet_padding = _TINY_BAR_SHEET_PADDING if tiny else _BAR_SHEET_PADDING
             if self.logo.contentsMargins().left() != sheet_padding:
-                self.logo.setContentsMargins(sheet_padding, 0, 0, 0)
+                # The right margin holds the loading spinner.
+                self.logo.setContentsMargins(sheet_padding, 0, self.logo.contentsMargins().right(), 0)
                 self.right_container.layout().setContentsMargins(0, 0, sheet_padding, 0)
             self.lbl_sketch.setVisible(sketch)
             self.lbl_sketch_icon.setVisible(sketch)
@@ -1884,6 +2080,118 @@ class MarqueeBoardSelector(_MarqueeBehavior, QWidget):
             p.drawText(inner.x() - self._offset, y, display_text)
 
 
+class _PortStatus(QWidget):
+    """Beside the Serial port caption: a Wi-Fi mark for a Wi-Fi (OTA) port, a dot for a serial port;
+    green when connected, yellow while connecting, red when unreachable. While an action runs (compiling,
+    uploading and the rest) the Serial Monitor lets go of the port, so the mark blinks cyan instead of
+    reading red for a board that is still plugged in. Hovering shows the status."""
+
+    clicked = Signal()
+    _INK = {"connected": "success", "connecting": "warning", "reconnecting": "warning"}
+    _BUSY_INK = "header"        # Cyan
+    _DARKER = 135               # The user asked for darker red, yellow and green ...
+    _BUSY_DARKER = 165          # ... and an even darker cyan.
+    _BLINK_MS = 500
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # No taller than the 10 px caption's 13 px line it follows: on short windows Controls keeps that
+        # pixel under its fields, off the sheet's rim.
+        self.setFixedSize(14, 13)
+        self._port, self._state = "", "disconnected"
+        self._busy, self._blink_on = False, True
+        self._blink = QTimer(self)
+        self._blink.setInterval(self._BLINK_MS)
+        self._blink.timeout.connect(self._toggle_blink)
+        self.setVisible(False)
+
+    def set_status(self, port: str, state: str) -> None:
+        self._port, self._state = port or "", state if state in self._INK else "disconnected"
+        self._describe()
+        self.setVisible(bool(self._port))
+        self.repaint_area()  # Hidden too: where it was must not keep the old mark.
+
+    def set_busy(self, busy: bool) -> None:
+        """Blink cyan while the app compiles, uploads or runs any other action."""
+        busy = bool(busy)
+        if busy == self._busy:
+            return
+        self._busy, self._blink_on = busy, True
+        if busy:
+            self._blink.start()
+        else:
+            self._blink.stop()
+        self._describe()
+        self.repaint_area()
+
+    def busy(self) -> bool:
+        return self._busy
+
+    def _toggle_blink(self) -> None:
+        self._blink_on = not self._blink_on
+        self.repaint_area()
+
+    def _describe(self) -> None:
+        from main.core.ota import is_network_port
+        wifi = is_network_port(self._port)
+        words = {"connected": ("Connected", "Connected over Wi-Fi"),
+                 "connecting": ("Connecting…", "Connecting over Wi-Fi…"),
+                 "reconnecting": ("Reconnecting…", "Reconnecting over Wi-Fi…")}
+        serial_words, wifi_words = words.get(self._state, ("Disconnected", "Unreachable over Wi-Fi"))
+        status = wifi_words if wifi else serial_words
+        if self._busy:
+            status = "Busy with the current action"
+        clickable = self._state == "connected" and not self._busy
+        self.setToolTip(f"{self._port}: {status}" + ("\nClick to disconnect." if clickable else ""))
+        self.setAccessibleName(f"{'Wi-Fi' if wifi else 'Serial'} status: {status}")
+        self.setCursor(Qt.CursorShape.PointingHandCursor if clickable else Qt.CursorShape.ArrowCursor)
+
+    def ink(self) -> QColor:
+        inks = glass_inks(Theme.active_theme)
+        if self._busy:
+            return QColor(inks[self._BUSY_INK]).darker(self._BUSY_DARKER)
+        return QColor(inks[self._INK.get(self._state, "error")]).darker(self._DARKER)
+
+    def state(self) -> str:
+        return self._state
+
+    def repaint_area(self, area: QRect | None = None) -> None:
+        """Repaint the bar a little past the mark's edges as well as the mark. At an Interface size
+        below 100% (87.5% on a 1366x768 Mint laptop) a 14 px repaint missed the last rows of the
+        screen pixels it covers, so part of an old dot stayed under a new Wi-Fi mark."""
+        parent = self.parentWidget()
+        if parent is not None:
+            parent.update((area if area is not None else self.geometry()).adjusted(-2, -2, 2, 2))
+        self.update()
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        self.repaint_area(QRect(event.oldPos(), self.size()))
+        self.repaint_area()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if (event.button() == Qt.MouseButton.LeftButton and self._state == "connected" and not self._busy
+                and self.rect().contains(event.position().toPoint())):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        from main.core.ota import is_network_port
+        color = self.ink()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._busy and not self._blink_on:
+            painter.setOpacity(0.25)  # The off half of a blink: faint, so the mark keeps its place.
+        # Drawn against the mark's left edge, so it sits right after "Serial port".
+        if is_network_port(self._port):
+            icon("wifi", color.name(), size=12).paint(painter, QRect(0, 1, 12, 12))
+        else:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            painter.drawEllipse(QPointF(5.0, self.height() / 2), 4.0, 4.0)
+        painter.end()
+
+
 class ControlsBar(QWidget):
     """
     Secondary controls bar: Board, Port, Upload Speed, Options checkboxes,
@@ -1927,7 +2235,13 @@ class ControlsBar(QWidget):
         self.board_selector.clicked.connect(self._open_board_search_dialog)
 
         # The board field is the picker's only entry: clicking it opens the search.
-        board_row.addWidget(self.board_selector)
+        # Each field starts at its caption's left edge: once a field reaches its
+        # maximum width, the rest of its column stays on its right, never split
+        # around it (which left the port field centred away from "Serial port").
+        # The selector draws its own box; it matches the 30 px combo boxes beside it.
+        self.board_selector.setFixedHeight(30)
+        board_row.addWidget(self.board_selector, 1)
+        board_row.addStretch(0)
 
         board_group.addWidget(lbl_board)
         board_group.addLayout(board_row)
@@ -1941,6 +2255,16 @@ class ControlsBar(QWidget):
         port_group.setSpacing(1)
         lbl_port = QLabel("Serial port")
         lbl_port.setObjectName("controls-caption")
+        # Fixed, so the status mark stays right after the caption at every window size.
+        lbl_port.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.port_status = _PortStatus(self)
+        self._serial_state = ("", "disconnected", None)
+        port_caption = QHBoxLayout()
+        port_caption.setContentsMargins(0, 0, 0, 0)
+        port_caption.setSpacing(3)
+        port_caption.addWidget(lbl_port, 0, Qt.AlignmentFlag.AlignVCenter)
+        port_caption.addWidget(self.port_status, 0, Qt.AlignmentFlag.AlignVCenter)
+        port_caption.addStretch(1)  # The caption starts at its field's left edge.
         port_row = QHBoxLayout()
         port_row.setSpacing(4)
         self.port_combo = MarqueeComboBox(self)
@@ -1951,8 +2275,9 @@ class ControlsBar(QWidget):
         self.port_combo.showPopup = self._refresh_ports_and_show  # type: ignore
         self.port_combo.setMaxVisibleItems(20)  # The list shows every port rather than scrolling.
         self.port_combo.currentIndexChanged.connect(self._on_port_changed)
-        port_row.addWidget(self.port_combo)
-        port_group.addWidget(lbl_port)
+        port_row.addWidget(self.port_combo, 1)
+        port_row.addStretch(0)
+        port_group.addLayout(port_caption)
         port_group.addLayout(port_row)
         layout.addLayout(port_group, 0, 1)
 
@@ -1968,7 +2293,7 @@ class ControlsBar(QWidget):
         self.upload_speed_combo.setToolTip("Upload baud rate for flashing firmware")
         self.upload_speed_combo.currentTextChanged.connect(self._on_upload_speed_changed)
         spd_group.addWidget(self.lbl_spd)
-        spd_group.addWidget(self.upload_speed_combo)
+        spd_group.addWidget(self.upload_speed_combo, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addLayout(spd_group, 0, 2)
 
         # ── OPTIONS section ───────────────────────────────────────────────────
@@ -1983,6 +2308,9 @@ class ControlsBar(QWidget):
 
         self.cb_timestamp = QCheckBox("Timestamps")
         self.cb_timestamp.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        # As tall as the buttons in its row: the style centers box and text in that height, as the
+        # buttons center their labels. At its own font height it sat high on small Windows screens.
+        self.cb_timestamp.setFixedHeight(26)
         self.cb_timestamp.setToolTip("Show timestamps in console and monitor output")
         from main.core.config import load_gui_config
         init_ts = bool(getattr(self._backend, "timestamp_enabled", False)) if (self._backend and hasattr(self._backend, "timestamp_enabled")) else bool(load_gui_config().get("timestamp_enabled", False))
@@ -1992,6 +2320,7 @@ class ControlsBar(QWidget):
 
         self.cb_skip_compile = QCheckBox("Skip Compile")
         self.cb_skip_compile.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.cb_skip_compile.setFixedHeight(26)
         self.cb_skip_compile.setToolTip("Reuse this board's saved build when its source files and target settings are unchanged")
         self._skip_compile_requested = bool(load_gui_config().get("skip_compile", True))
         self.cb_skip_compile.setEnabled(False)
@@ -2051,17 +2380,28 @@ class ControlsBar(QWidget):
         self._opt_popup = None
         self._is_compact = False
 
-        # Keep the caption in the actions column so spare width never separates
-        # it from Detach Editor (or Options in compact layouts). The checkboxes
-        # share the buttons' row and stay together at their natural widths.
-        workspace_grid = QGridLayout()
+        # The checkboxes and buttons stay together at their natural widths, and the
+        # caption starts over the first of them, like every other caption: spare
+        # width goes to the left of the group, never between the caption and its row.
+        workspace_row = QHBoxLayout()
+        workspace_row.setContentsMargins(0, 0, 0, 0)
+        workspace_row.setSpacing(3)
+        # The buttons are 26 px; centred on the 30 px fields' line, checkboxes included.
+        workspace_row.addSpacerItem(QSpacerItem(0, 30, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed))
+        workspace_row.addLayout(checkbox_row)
+        workspace_row.addLayout(opt_row)
+        workspace_row.addStretch(1)  # Only when the caption is wider than the row.
+        workspace_column = QVBoxLayout()
+        workspace_column.setContentsMargins(0, 0, 0, 0)
+        workspace_column.setSpacing(1)
+        workspace_column.addWidget(lbl_opt, 0, Qt.AlignmentFlag.AlignLeft)
+        workspace_column.addLayout(workspace_row)
+        self._workspace_grid = workspace_column
+        workspace_grid = QHBoxLayout()
         workspace_grid.setContentsMargins(0, 0, 0, 0)
-        workspace_grid.setHorizontalSpacing(3)
-        workspace_grid.setVerticalSpacing(2)
-        workspace_grid.addLayout(checkbox_row, 1, 0)
-        workspace_grid.setColumnStretch(1, 1)
-        workspace_grid.addWidget(lbl_opt, 0, 2, alignment=Qt.AlignmentFlag.AlignLeft)
-        workspace_grid.addLayout(opt_row, 1, 2)
+        workspace_grid.setSpacing(0)
+        workspace_grid.addStretch(1)
+        workspace_grid.addLayout(workspace_column)
         opt_group.addLayout(workspace_grid)
         layout.addLayout(opt_group, 0, 3)
         self._groups = (board_group, port_group, spd_group, opt_group)
@@ -2271,6 +2611,7 @@ class ControlsBar(QWidget):
             if owner:
                 self._refresh_ports()
         self._update_action_button_states_on_controls()
+        self._refresh_port_status()
 
     def _on_upload_speed_changed(self, speed: str) -> None:
         if getattr(self, "_upload_phase_locked", False):
@@ -2551,6 +2892,7 @@ class ControlsBar(QWidget):
         self.port_combo.setCurrentIndex(self.port_combo.findData(port) if port else -1)
         self.port_combo.blockSignals(previous)
         self.port_combo.refresh_current_text()
+        self._refresh_port_status()
         self._update_action_button_states_on_controls()
         self._controls_reflow_timer.start(0)  # A Wi-Fi port hides Upload speed.
 
@@ -2649,9 +2991,31 @@ class ControlsBar(QWidget):
         )
 
         self.set_upload_phase_locked(is_operation_phase)
+        # Any action, not only compile and upload: the Serial Monitor lets go of the port while it runs.
+        self.port_status.set_busy(is_busy)
+
+    @Slot(dict)
+    def on_serial_status(self, payload: dict) -> None:
+        """The Serial Monitor's link state colors the mark beside the Serial port caption."""
+        generation = payload.get("generation")
+        previous = self._serial_state[2]
+        if generation is not None and previous is not None and generation < previous:
+            return
+        state = payload.get("state") or ("connected" if payload.get("connected") else "disconnected")
+        if payload.get("connected"):
+            state = "connected"
+        self._serial_state = (payload.get("port") or "", state, generation if generation is not None else previous)
+        self._refresh_port_status()
+
+    def _refresh_port_status(self) -> None:
+        port = self.port_combo.currentData() or ""
+        known, state, _generation = self._serial_state
+        self.port_status.set_status(port, state if port and known == port else "disconnected")
 
     def connect_signals(self, sig_bus, *, connect_theme: bool = True) -> None:
         sig_bus.ports_updated.connect(self.on_ports_updated)
+        if hasattr(sig_bus, "serial_status"):
+            sig_bus.serial_status.connect(self.on_serial_status)
         if hasattr(sig_bus, "port_selected"):
             sig_bus.port_selected.connect(self.on_port_selected)
         sig_bus.board_selected.connect(self.on_board_selected)
@@ -2677,6 +3041,8 @@ class ControlsBar(QWidget):
             for index in range(self.port_combo.count()):
                 self._set_port_icon(index)
             self.port_combo.update()
+        if hasattr(self, "port_status"):
+            self.port_status.update()
         self._controls_reflow_timer.start(0)
         self.update()
 
@@ -2718,22 +3084,35 @@ class ControlsBar(QWidget):
         # Use actual content hints so translated labels and system fonts fit too.
         groups = self._groups
         tiny = self._is_tiny(width)
-        # On a short window captions yield to the editor: their fields explain
-        # themselves and keep their tooltips.
+        # Every caption stays above its field at every window size, so the port
+        # mark always sits beside "Serial port" and never beside a field. Short
+        # windows only tighten the gaps around them.
         short = tiny or self._short_window
-        for index, group in enumerate(groups):
-            group.setDirection(QBoxLayout.Direction.LeftToRight if short else QBoxLayout.Direction.TopToBottom)
-            self._group_labels[index].setVisible(not short or (index == 2 and getattr(self, "_speed_caption_inline", False)))
         no_speed = self._speed_hidden(micropython)
+        # Every caption line has one height (the port mark's line included), so the
+        # fields under them start on one line too.
+        caption_height = max([label.fontMetrics().height() for label in self._group_labels]
+                             + [self.port_status.height()])
+        gap = 0 if short else 1
+        for index, group in enumerate(groups):
+            if group.direction() != QBoxLayout.Direction.TopToBottom:
+                group.setDirection(QBoxLayout.Direction.TopToBottom)
+            group.setSpacing(gap)
+            label = self._group_labels[index]
+            if label.height() != caption_height or label.minimumHeight() != caption_height:
+                label.setFixedHeight(caption_height)
+            label.setVisible(not (index == 2 and no_speed))
+        self._workspace_grid.setSpacing(gap)
         self.upload_speed_combo.setVisible(not no_speed)
-        if no_speed:
-            self.lbl_spd.setVisible(False)
         self.cb_timestamp.setVisible(not tiny)
         self.cb_skip_compile.setVisible(not tiny and not micropython)
         if tiny:
             self.board_selector.setMinimumWidth(70)
             self.port_combo.setMinimumWidth(100)
-        self._grid.setContentsMargins(*(8, 2, 8, 2) if self._cramped_window else (14, 4, 14, 4) if short else (14, 6, 14, 6))
+        # Even insets keep the captions off the rounded sheet's top edge and the
+        # fields off its lower edge; very short windows give up a pixel at the top (the
+        # sheet is inset from the bar, so one pixel below the fields left them on its rim).
+        self._grid.setContentsMargins(*(8, 1, 8, 2) if self._cramped_window else (14, 4, 14, 4) if short else (14, 6, 14, 6))
         self._grid.setSpacing(3 if short else 6)
         if getattr(self, "_options_short", None) != short:
             self.btn_opt_dropdown.setText("" if short else "Options ")
@@ -2744,10 +3123,9 @@ class ControlsBar(QWidget):
         self.btn_opt_dropdown.setMaximumWidth(30 if short else 16777215)
         # The action buttons' minimums would squeeze their labels, so they count at full width.
         required = sum(group.minimumSize().width() for group in groups[:3]) + groups[3].sizeHint().width() + _CONTROLS_CHROME
-        if tiny or (short and width >= required):
+        if short:
+            # Short windows always keep one row (see _squeezed); captions stay above fields.
             mode = 5
-        elif short:
-            mode = 4
         else:
             mode = 1 if width >= required else (2 if width >= 520 else 3)
         if mode != self._row_mode:
@@ -2797,14 +3175,28 @@ class ControlsBar(QWidget):
             if (self._grid.columnMinimumWidth(1), self._grid.columnMinimumWidth(2)) != (between, speed):
                 self._grid.setColumnMinimumWidth(1, between)
                 self._grid.setColumnMinimumWidth(2, speed)
-        port_maximum = 16777215 if mode == 4 else 420
+        # Where a field's column stretches, the field fills it: a capped field left a
+        # wide empty gap before the next caption.
+        port_maximum = 16777215 if mode in (2, 4, 5) else 420
         if self.port_combo.maximumWidth() != port_maximum:
             self.port_combo.setMaximumWidth(port_maximum)
-        self.setFixedHeight(max(30 if short else 54, self._grid.sizeHint().height()))
+        board_maximum = 16777215 if mode == 5 else 420
+        if self.board_selector.maximumWidth() != board_maximum:
+            self.board_selector.setMaximumWidth(board_maximum)
+        # A nested layout keeps its old size hint after its spacing changes, so a
+        # tall window made short stayed a pixel taller than one opened short.
+        pending = [self._grid]
+        while pending:
+            layout = pending.pop()
+            layout.invalidate()
+            pending.extend(child.layout() for child in (layout.itemAt(i) for i in range(layout.count()))
+                           if child is not None and child.layout() is not None)
+        self.setFixedHeight(self._grid.sizeHint().height() if short else max(54, self._grid.sizeHint().height()))
 
     def _is_tiny(self, width: int) -> bool:
-        """One row of essentials: very short windows, or short ones too narrow to share a row."""
-        return width < 900 and (self._tiny_window or (self._cramped_window and width < 520))
+        """One row of essentials on very short windows: captions stand above their fields,
+        so two rows would take too much of the height there."""
+        return getattr(self, "_squeezed", False) or (width < 900 and (self._tiny_window or self._cramped_window))
 
     def set_responsive_height(self, height: int) -> None:
         short = height < 800
@@ -2834,9 +3226,6 @@ class ControlsBar(QWidget):
                 widget.ensurePolished()
             board_width = max(140, self.board_selector._get_adaptive_width())
             port_width = max(140, self.port_combo.fontMetrics().horizontalAdvance("Select serial port") + 56)
-            tiny = self._is_tiny(width)
-            if tiny:
-                board_width, port_width = 70, 100
             speed_width = self._get_adaptive_upload_speed_width()
             detached = getattr(self, "_editor_detached_state", False)
             actions = tuple(button for button in (self.btn_detach_editor, self.btn_toggle_editor,
@@ -2860,19 +3249,29 @@ class ControlsBar(QWidget):
                 checkboxes += checkbox_width(self.cb_skip_compile, "Skip Compile") + 3
             workspace = checkboxes + sum(max(button.minimumWidth(), button.sizeHint().width()) for button in actions) + 18
             caption = self.lbl_spd.fontMetrics().horizontalAdvance("Upload speed")
-            # Stacked above its field the caption shares the field's width. On one row it
-            # needs its own, so it is the first thing to yield there.
-            one_row = tiny or self._short_window
-            fields = board_width + port_width + (
-                0 if no_speed else speed_width if one_row else max(speed_width, caption))
-            compact = tiny or width < fields + workspace + _CONTROLS_CHROME
+            # The caption always stands above its field and shares the field's width.
+            speed_field = 0 if no_speed else max(speed_width, caption)
             compact_workspace = checkboxes + PrimaryToolbar._button_width(
                 self.btn_opt_dropdown, "Options", plain_icon=True) + 6
+            # A short window keeps one row: two rows of captioned fields would take too
+            # much of its height. A row too narrow for its fields first lets the board and
+            # port fields shrink, and only then moves the checkboxes into Options.
+            narrow = self._short_window and width < (
+                board_width + port_width + speed_field + compact_workspace + _CONTROLS_CHROME + 24)
+            if narrow:
+                board_width, port_width = 70, 100
+            self._squeezed = narrow and width < (
+                board_width + port_width + speed_field + compact_workspace + _CONTROLS_CHROME + 24)
+            tiny = self._is_tiny(width)
+            if tiny:
+                board_width, port_width = 70, 100
+            fields = board_width + port_width + speed_field
+            compact = tiny or width < fields + workspace + _CONTROLS_CHROME
             abbreviate = compact and width < fields + compact_workspace + _CONTROLS_CHROME
             spare = max(0, width - (fields + (compact_workspace if compact else workspace) + _CONTROLS_CHROME))
-            self._speed_caption_inline = one_row and not tiny and not no_speed and spare >= caption + 6
-            if self._speed_caption_inline:
-                spare -= caption + 6
+            if self._short_window:
+                # One row has no second row to fall back on, so leave room for rounding.
+                spare = max(0, spare - 24)
             if not tiny:
                 # Long board and port names read better than empty space on wide
                 # monitors, and need no scrolling marquee once they fit.
@@ -2880,7 +3279,7 @@ class ControlsBar(QWidget):
                 port_width += min(spare // 4, max(0, 320 - port_width))
             signature = (micropython, no_speed, detached, width, board_width, port_width, speed_width, fields, workspace,
                          compact, abbreviate, self._short_window, self._tiny_window, self._cramped_window,
-                         self._speed_caption_inline, self.font().toString())
+                         self.font().toString())
             previous_signature = getattr(self, "_controls_signature", None)
             if signature == previous_signature:
                 return
