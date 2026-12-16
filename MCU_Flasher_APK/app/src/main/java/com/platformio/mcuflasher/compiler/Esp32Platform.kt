@@ -5,6 +5,7 @@ import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -19,6 +20,11 @@ internal class BoardPackage(
     /** The space the unpacked package takes. */
     val diskBytes: Long,
     val installed: () -> Boolean,
+    /**
+     * Checks the installed files against the list kept at install time, reporting progress from 0 to 1. A damaged
+     * package is removed, so [installed] turns false and [install] prepares it again.
+     */
+    val check: suspend (progress: (Float) -> Unit) -> IntegrityReport,
     /** Installs the package, reporting a status line and this package's progress from 0 to 1. */
     val install: suspend (report: (String, Float) -> Unit) -> Unit,
 )
@@ -28,7 +34,9 @@ internal class Esp32Platform(private val context: Context) {
     private val esp32Root = File(context.filesDir, "arduino-esp32/$VERSION")
     private val esp8266Root = File(context.filesDir, "arduino-esp8266/$ESP8266_VERSION")
     private val downloads = File(context.cacheDir, "downloads")
-    private val installing = Mutex()
+    // Bootstrap prepares several packages at once, so each destination has its own lock.
+    private val installing = ConcurrentHashMap<String, Mutex>()
+    private fun lockFor(destination: File) = installing.getOrPut(destination.path) { Mutex() }
 
     suspend fun prepare(board: SketchBoard, status: (String) -> Unit): EspPlatform {
         val report = { text: String, _: Float -> status(text) }
@@ -62,14 +70,14 @@ internal class Esp32Platform(private val context: Context) {
         val sdks = sdkArchives.map { (chip, remote) ->
             val title = chip.uppercase(Locale.ROOT).replaceFirst("ESP32", "ESP32-").removeSuffix("-") + " SDK"
             val sdk = File(esp32Root, "$chip-libs")
-            BoardPackage(title, remote.size, unpackedBytes.getValue(chip), { isInstalled(sdk) }) {
+            BoardPackage(title, remote.size, unpackedBytes.getValue(chip), { isInstalled(sdk) }, { check(sdk, it) }) {
                 install(sdk, remote, title, "$chip-libs/", it)
             }
         }
         val esp32Core = BoardPackage("Arduino-ESP32 $VERSION core", ESP32_CORE.size, unpackedBytes.getValue("esp32-core"),
-            { isInstalled(core) }) { install(core, ESP32_CORE, "Arduino-ESP32 $VERSION", "esp32-core-$VERSION/", it, ::keepEsp32Core) }
+            { isInstalled(core) }, { check(core, it) }) { install(core, ESP32_CORE, "Arduino-ESP32 $VERSION", "esp32-core-$VERSION/", it, ::keepEsp32Core) }
         val esp8266Core = BoardPackage("Arduino ESP8266 $ESP8266_VERSION core", ESP8266_CORE.size, unpackedBytes.getValue("esp8266"),
-            { isInstalled(esp8266) }) { install(esp8266, ESP8266_CORE, "Arduino ESP8266 $ESP8266_VERSION", "esp8266-$ESP8266_VERSION/", it) }
+            { isInstalled(esp8266) }, { check(esp8266, it) }) { install(esp8266, ESP8266_CORE, "Arduino ESP8266 $ESP8266_VERSION", "esp8266-$ESP8266_VERSION/", it) }
         return listOf(esp32Core) + sdks + esp8266Core
     }
 
@@ -77,11 +85,28 @@ internal class Esp32Platform(private val context: Context) {
     private fun isInstalled(destination: File) = File(destination, ".installed").isFile ||
         destination.name == "esp32-libs" && File(destination, "flags/ld_libs").isFile && File(esp32Root, ".installed").isFile
 
-    // Bootstrap and a compile may prepare the same package at once: one install runs at a time.
+    /** The files a build of this package reads first; the integrity check compares their contents too. */
+    private fun critical(destination: File) =
+        if (destination.name.endsWith("-libs")) listOf("flags/ld_libs") else listOf("platform.txt", "boards.txt")
+
+    /** Verifies an installed package and removes it when it is damaged, so the next install starts clean. */
+    private suspend fun check(destination: File, progress: (Float) -> Unit): IntegrityReport =
+        lockFor(destination).withLock {
+            if (!isInstalled(destination)) return@withLock IntegrityReport.Missing
+            val operation = currentCoroutineContext()
+            val report = PackageIntegrity.verify(destination, critical(destination), checkCancelled = operation::ensureActive, progress = progress)
+            if (report is IntegrityReport.Damaged && !destination.deleteRecursively()) {
+                throw IOException("Could not remove the damaged ${destination.name} package.")
+            }
+            report
+        }
+
+    // Bootstrap and a compile may prepare the same package at once: one install per destination runs at a time,
+    // while different packages install side by side.
     private suspend fun install(
         destination: File, remote: Remote, name: String, strip: String, report: (String, Float) -> Unit,
         keep: (String) -> Boolean = { true },
-    ) = installing.withLock {
+    ) = lockFor(destination).withLock {
         if (isInstalled(destination)) return@withLock
         val archive = File(downloads, remote.url.substringAfterLast('/'))
         var lastMiB = -1L
@@ -109,7 +134,7 @@ internal class Esp32Platform(private val context: Context) {
         }
     }
 
-    private suspend fun installC2(destination: File, status: (String) -> Unit) = installing.withLock {
+    private suspend fun installC2(destination: File, status: (String) -> Unit) = lockFor(destination).withLock {
         if (File(destination, ".installed").isFile) return@withLock
         val source = try {
             context.assets.open("toolchain/esp32c2-libs-$VERSION.zip")
@@ -129,13 +154,18 @@ internal class Esp32Platform(private val context: Context) {
     private suspend fun unpack(destination: File, extract: (File) -> Unit) {
         val parent = checkNotNull(destination.parentFile)
         if (!parent.isDirectory && !parent.mkdirs()) throw IOException("Could not prepare the core package directory.")
-        // An install the system stopped mid-way leaves its stage behind; installs run one at a time, so none is in use.
-        parent.listFiles { file -> file.name.startsWith(".preparing-") }?.forEach(File::deleteRecursively)
-        val stage = File(parent, ".preparing-${UUID.randomUUID()}")
+        // An install the system stopped mid-way leaves its stage behind. Each destination installs under its own lock,
+        // so only this destination's stale stages are removed; other packages may be unpacking beside it.
+        val prefix = ".preparing-${destination.name}-"
+        parent.listFiles { file -> file.name.startsWith(prefix) }?.forEach(File::deleteRecursively)
+        val stage = File(parent, "$prefix${UUID.randomUUID()}")
         if (!stage.mkdir()) throw IOException("Could not stage the board package.")
         try {
             extract(stage)
-            currentCoroutineContext().ensureActive()
+            val operation = currentCoroutineContext()
+            operation.ensureActive()
+            // The file list lets every later start check that nothing was deleted or changed since.
+            PackageIntegrity.record(stage, critical(destination), checkCancelled = operation::ensureActive)
             File(stage, ".installed").writeText(destination.name)
             if (destination.exists() || !stage.renameTo(destination)) {
                 throw IOException("Could not publish the prepared board package.")

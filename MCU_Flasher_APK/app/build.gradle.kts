@@ -93,6 +93,8 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.sora.editor)
     implementation(libs.usb.serial)
+    // Chat replies: headers, lists, tables and code blocks (GitHub-flavoured Markdown).
+    implementation(libs.markdown.renderer.m3)
     implementation(libs.prism4j) {
         exclude(group = "org.jetbrains", module = "annotations-java5")
     }

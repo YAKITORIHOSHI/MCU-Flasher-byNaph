@@ -29,15 +29,47 @@ internal class Toolchain(private val context: Context) {
 
     val version: String get() = manifest["version"].asString
 
+    /** Written once the archive is unpacked; holds the manifest stamp of what was unpacked. */
     private val marker = File(root, ".installed")
+    /** Holds the native library folder the compiler links point into. */
+    private val linked = File(root, ".linked")
 
-    /** The compilers are unpacked for this installation of the APK. */
-    fun installed() = marker.isFile && marker.readText() == stamp()
+    /**
+     * The compilers are unpacked and linked for this installation of the APK. Reinstalling the same APK build moves
+     * the native library folder, which only needs the links rebuilt, not the 506 MB archive unpacked again.
+     */
+    fun installed() = unpacked() && linksCurrent()
 
-    private fun stamp(): String {
-        val native = context.applicationInfo.nativeLibraryDir
-        val updated = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        return "${manifest["stamp"].asString}|$native|$updated"
+    private fun unpacked(): Boolean {
+        val written = marker.takeIf(File::isFile)?.readText() ?: return false
+        val stamp = manifest["stamp"].asString
+        // Older builds wrote "stamp|native folder|install time"; the stamp alone says what was unpacked.
+        return written == stamp || written.startsWith("$stamp|")
+    }
+
+    /** False when only the links need rebuilding, which takes no extra storage. */
+    fun unpackNeeded() = !unpacked()
+
+    private fun linksCurrent() = linked.isFile && linked.readText() == context.applicationInfo.nativeLibraryDir
+
+    /** The compiler programs, which are links into the native library folder that [link] rebuilds. */
+    private fun linkPaths(): Set<String> = manifest["links"].asJsonObject.keySet()
+
+    /**
+     * Checks the unpacked compilers against the file list kept at unpack time. A damaged unpack loses its marker,
+     * so [ensureInstalled] unpacks the archive again; a broken link only means the links are rebuilt.
+     */
+    @Synchronized
+    fun check(checkCancelled: () -> Unit = {}, progress: (Float) -> Unit = {}): IntegrityReport {
+        if (!unpacked()) return IntegrityReport.Missing
+        val report = PackageIntegrity.verify(root, emptyList(), linkPaths(), checkCancelled, progress)
+        if (report is IntegrityReport.Damaged) {
+            marker.delete()
+        } else if (linkPaths().any { !File(root, it).isFile }) {
+            // A link whose library is gone points nowhere: rebuilding the links fixes it without unpacking.
+            linked.delete()
+        }
+        return report
     }
 
     @Synchronized
@@ -49,9 +81,14 @@ internal class Toolchain(private val context: Context) {
         if (farm.canonicalPath != root.canonicalPath) {
             throw IOException("The compiler runs only in the device owner's profile.")
         }
-        val native = context.applicationInfo.nativeLibraryDir
-        val stamp = stamp()
-        if (marker.isFile && marker.readText() == stamp) return
+        if (unpacked()) {
+            if (!linksCurrent()) {
+                progress("Linking the Arduino compilers…")
+                link(checkCancelled)
+            }
+            unpacked(1f)
+            return
+        }
         progress("Preparing the Arduino compilers…")
         root.deleteRecursively()
         root.mkdirs()
@@ -61,15 +98,27 @@ internal class Toolchain(private val context: Context) {
         Archives.counting(context.assets.open(archive), size, unpacked).use {
             Archives.unzip(it, root, checkCancelled = checkCancelled)
         }
+        link(checkCancelled)
+        // The file list lets every later start check that nothing was deleted or changed since.
+        PackageIntegrity.record(root, emptyList(), linkPaths(), checkCancelled)
+        marker.writeText(manifest["stamp"].asString)
+    }
+
+    /** Points every compiler program at its library in this installation's native library folder. */
+    private fun link(checkCancelled: () -> Unit) {
+        val native = context.applicationInfo.nativeLibraryDir
+        linked.delete()
         for ((path, library) in manifest["links"].asJsonObject.entrySet()) {
             checkCancelled()
             val target = File(native, library.asString)
             if (!target.isFile) throw IOException("The APK is missing $library. Reinstall the app.")
             val link = File(root, path)
             link.parentFile?.mkdirs()
+            // A link into the previous installation's folder is dangling, so exists() is false; delete() still removes it.
+            link.delete()
             Os.symlink(target.path, link.path)
         }
-        marker.writeText(stamp)
+        linked.writeText(native)
     }
 
     /** Runs a compiler program and streams its merged output, line by line. */

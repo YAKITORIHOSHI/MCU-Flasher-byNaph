@@ -132,19 +132,7 @@ internal fun SketchFilesDialog(
     }
 
     if (adding) {
-        FileNameDialog(
-            title = "Add file",
-            label = "File name",
-            confirm = "Add",
-            initial = "",
-            hint = "Arduino C++ (.ino, .cpp, .c, .h, .hpp) or a .txt note. Without an extension the file is an .ino tab.",
-            check = { input ->
-                val name = sketchFileName(input)
-                require(document.files.none { it.name.equals(name, ignoreCase = true) }) { "$name already exists." }
-            },
-            onConfirm = { model.addFile(document, it) },
-            onDismiss = { adding = false },
-        )
+        AddSketchFileDialog(document, { model.addFiles(document, it) }) { adding = false }
     }
     renaming?.let { from ->
         val file = document.files.firstOrNull { it.name == from }

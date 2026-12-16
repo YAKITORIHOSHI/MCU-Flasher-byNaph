@@ -21,7 +21,15 @@ import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.FirebaseUser
+import com.platformio.mcuflasher.assistant.AiEdit
+import com.platformio.mcuflasher.assistant.AiEditHistory
+import com.platformio.mcuflasher.assistant.AiFileChange
+import com.platformio.mcuflasher.assistant.AiRevert
+import com.platformio.mcuflasher.assistant.AssistantHistory
+import com.platformio.mcuflasher.assistant.RevertMode
+import com.platformio.mcuflasher.assistant.RevertPlan
 import com.platformio.mcuflasher.assistant.AssistantSettings
+import com.platformio.mcuflasher.assistant.ConversationInfo
 import com.platformio.mcuflasher.assistant.ChatMessage
 import com.platformio.mcuflasher.assistant.NimClient
 import com.platformio.mcuflasher.assistant.SketchAssistant
@@ -67,6 +75,8 @@ internal class SketchFileDocument(name: String, initial: String) {
         })
     }
     val dirty: Boolean get() = source != savedSource
+    /** A 0-based line the editor moves the cursor to once it shows this tab, as a search result asks. */
+    var jumpTo by mutableStateOf<Int?>(null)
     // Sora's undo history is not Compose state; reading source recomposes callers after every edit.
     val canUndo: Boolean get() = source.let { content.canUndo() }
     val canRedo: Boolean get() = source.let { content.canRedo() }
@@ -110,8 +120,15 @@ internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
         selected = files.indexOf(file)
     }
 
-    /** This sketch's conversation with the AI assistant, kept while the sketch is open. */
+    /** This sketch's open conversation with the AI assistant; each one is also kept in the sketch's history. */
     val assistant = mutableStateListOf<ChatMessage>()
+    /** The history ID of [assistant], given when its first question is sent. */
+    var conversationId by mutableStateOf<String?>(null)
+    /**
+     * The reply as it streams in. It is kept apart from [assistant] until it is finished: every change to that list
+     * redrew every message on screen, which made long conversations lag while a reply came in.
+     */
+    var streamingReply by mutableStateOf<String?>(null)
 
     /** The Cloud sketch this one is linked to; [cloudLinkRead] once the Files & Cloud card has read it. */
     var cloudLink by mutableStateOf<CloudLinkState?>(null)
@@ -120,6 +137,7 @@ internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
     /** This sketch reopened as [stored], after a rename or a pull: the AI chat stays. */
     fun reopened(stored: StoredSketch, buildFolder: File, link: CloudLinkState?) = SketchDocument(stored, buildFolder).also {
         it.assistant.addAll(assistant)
+        it.conversationId = conversationId
         it.cloudLink = link
         it.cloudLinkRead = true
     }
@@ -230,6 +248,20 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         notice = null
     }
 
+    /** Opens [name] at a search result: its tab [fileName] selected, the cursor on [line] when one is given. */
+    fun openAt(name: SketchName, fileName: String?, line: Int?) =
+        work("Could not open the sketch.", { it.open(name) }) { opened ->
+            updateEntry(opened.entry)
+            val opening = SketchDocument(opened, store.buildFolder(opened.entry.name))
+            val index = fileName?.let { file -> opening.files.indexOfFirst { it.name == file } } ?: -1
+            if (index >= 0) {
+                opening.selected = index
+                opening.files[index].jumpTo = line
+            }
+            document = opening
+            notice = if (fileName != null && index < 0) "$fileName is not a tab in the editor, so the sketch opened at its main file." else null
+        }
+
     fun refreshCloud() {
         val active = session ?: return
         if (active.busy) return
@@ -273,13 +305,28 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
     }
 
     /** Adds an empty file to the open sketch and shows its tab. */
-    fun addFile(document: SketchDocument, input: String) = fileWork(document, "Could not add the file.", { store ->
-        sketchFileName(input).also { store.addFile(document.name, it) }
-    }) { name ->
-        val file = SketchFileDocument(name, "")
-        document.files.add(file)
-        document.place(file)
-        filesStatus = CardStatus("Added $name.", failed = false)
+    fun addFile(document: SketchDocument, input: String) = addFiles(document, listOf(input to ""))
+
+    /**
+     * Adds files with their text to the open sketch, all or none, and shows the first one's tab: a new file from
+     * a template, a header with its source, or files imported from the phone.
+     */
+    fun addFiles(document: SketchDocument, added: List<Pair<String, String>>) {
+        if (added.isEmpty()) return
+        fileWork(document, if (added.size == 1) "Could not add the file." else "Could not add the files.", { store ->
+            val checked = added.map { (name, content) -> sketchFileName(name) to content }
+            store.addFiles(document.name, checked)
+            checked
+        }) { checked ->
+            val files = checked.map { (name, content) -> SketchFileDocument(name, content) }
+            files.forEach { document.files.add(it) }
+            files.forEach { document.place(it) }
+            document.place(files.first())
+            filesStatus = CardStatus(
+                if (files.size == 1) "Added ${files.first().name}." else "Added ${files.joinToString(", ") { it.name }}.",
+                failed = false,
+            )
+        }
     }
 
     /**
@@ -290,10 +337,15 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         val from = file.name
         if (from == document.name.fileName) {
             val saves = pendingSaves(document)
+            val uid = session?.uid ?: return
             fileWork(document, "Could not rename the sketch.", { store ->
                 val to = SketchName.parse(input)
                 if (saves.isNotEmpty()) store.save(document.name, saves.map { it.second })
                 val renamed = store.renameFile(document.name, from, to.fileName)
+                // The sketch's AI conversations follow it to its new name.
+                try { assistantHistory.rename(uid, document.name.stem, renamed.stem) } catch (_: IOException) {}
+                // So do its AI edits.
+                try { aiEditHistory.rename(uid, document.name.stem, renamed.stem) } catch (_: IOException) {}
                 store.open(renamed) to store.list()
             }) { (opened, list) ->
                 saves.forEach { (tab, save) -> tab.saved(save.source) }
@@ -527,6 +579,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
     }
     private var assistantJob: Job? = null
     private var modelsJob: Job? = null
+    private val assistantHistory = AssistantHistory(File(application.filesDir, "assistant-history"))
 
     var assistantKeySaved by mutableStateOf(assistantSettings.apiKey() != null)
         private set
@@ -610,31 +663,48 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         val model = assistantModel
         val thinking = assistantThinking
         if (assistantBusy || question.isBlank() || key == null || model == null) return false
-        val system = SketchAssistant.systemPrompt(
-            document.name.fileName, board, document.file.name, document.files.map { it.name to it.source }, skills,
-        )
+        if (document.conversationId == null) document.conversationId = assistantHistory.newId()
         document.assistant += ChatMessage("user", question.trim())
-        val messages = SketchAssistant.conversation(system, document.assistant.toList())
-        document.assistant += ChatMessage("assistant", "")
-        val reply = document.assistant.lastIndex
         assistantBusy = true
         assistantFailed = false
-        assistantStatus = "Waiting for $model…"
         assistantJob = viewModelScope.launch {
+            val client = NimClient(key)
+            fun system() = SketchAssistant.systemPrompt(
+                document.name.fileName, board, document.file.name, document.files.map { it.name to it.source }, skills,
+                SketchAssistant.summary(document.assistant),
+            )
+            var reply = -1
             val text = StringBuilder()
             try {
-                NimClient(key).chat(model, messages, thinking) { piece ->
+                if (SketchAssistant.needsCompaction(system(), document.assistant)) compact(client, model, document)
+                val messages = SketchAssistant.conversation(system(), document.assistant.toList())
+                assistantStatus = "Waiting for $model…"
+                document.assistant += ChatMessage("assistant", "")
+                reply = document.assistant.lastIndex
+                // The model streams a few characters at a time; redrawing the chat for each piece kept the bubble
+                // resizing dozens of times a second. The chat now takes the text at most every STREAM_FRAME_MS.
+                var shownAt = 0L
+                client.chat(model, messages, thinking) { piece ->
                     text.append(piece)
+                    val now = System.nanoTime() / 1_000_000
+                    if (now - shownAt < STREAM_FRAME_MS) return@chat
+                    shownAt = now
                     val shown = text.toString()
                     withContext(Dispatchers.Main) {
-                        document.assistant[reply] = ChatMessage("assistant", shown)
-                        // Reasoning models think inside <think> first, which the chat does not show.
-                        assistantStatus = if (SketchAssistant.visible(shown).isBlank()) "$model is thinking…" else null
+                        document.streamingReply = shown
+                        assistantStatus = if (SketchAssistant.stillThinking(shown)) "$model is thinking…" else null
                     }
                 }
-                if (SketchAssistant.visible(text.toString()).isBlank()) {
+                val answer = text.toString()
+                document.assistant[reply] = ChatMessage("assistant", answer)
+                document.streamingReply = null
+                assistantStatus = null
+                if (SketchAssistant.visible(answer).isBlank()) {
                     assistantFailed = true
                     assistantStatus = "$model sent no answer. Send again or choose another model."
+                } else if (SketchAssistant.changesFiles(answer)) {
+                    // The user asked for edits in the editor, so a finished reply applies them; each tab's Undo reverts.
+                    applyAssistantEdits(document, reply)
                 }
             } catch (cancelled: CancellationException) {
                 assistantStatus = "Stopped."
@@ -644,29 +714,284 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
                 assistantFailed = isActive
                 assistantStatus = if (isActive) failure.message ?: "Could not reach NVIDIA." else "Stopped."
             } finally {
-                document.assistant.getOrNull(reply)?.let { if (SketchAssistant.visible(it.content).isBlank()) document.assistant.removeAt(reply) }
+                // A stopped or failed reply keeps every piece that arrived, including the last unshown ones.
+                if (reply >= 0) document.assistant.getOrNull(reply)?.let {
+                    if (it.role == "assistant" && !it.applied && it.content.length < text.length) {
+                        document.assistant[reply] = ChatMessage("assistant", text.toString())
+                    }
+                }
+                document.streamingReply = null
+                document.assistant.getOrNull(reply)?.let {
+                    if (it.role == "assistant" && SketchAssistant.visible(it.content).isBlank() && SketchAssistant.thoughts(it.content) == null) {
+                        document.assistant.removeAt(reply)
+                    }
+                }
                 assistantBusy = false
+                saveConversation(document)
             }
         }
         return true
+    }
+
+    /**
+     * Folds everything but the newest messages into a summary written by [model], once the conversation reaches
+     * [SketchAssistant.COMPACT_AT_TOKENS]. The summary stays in the chat as a marker and rides in the system prompt.
+     */
+    private suspend fun compact(client: NimClient, model: String, document: SketchDocument) {
+        assistantStatus = "Compacting the conversation…"
+        val request = SketchAssistant.compactionRequest(document.assistant.toList())
+        val cut = SketchAssistant.compactionCut(document.assistant)
+        val summary = StringBuilder()
+        client.chat(model, request, Thinking.DEFAULT) { summary.append(it) }
+        val text = SketchAssistant.visible(summary.toString()).trim()
+        if (text.isEmpty()) throw IOException("$model could not summarise the conversation. Start a new conversation.")
+        document.assistant.add(cut, ChatMessage(SketchAssistant.SUMMARY_ROLE, text))
     }
 
     fun stopAssistant() {
         assistantJob?.cancel()
     }
 
-    fun clearAssistant(document: SketchDocument) {
-        if (!assistantBusy) document.assistant.clear()
+    /** Starts an empty conversation; the current one stays in the sketch's history. */
+    fun newConversation(document: SketchDocument) {
+        if (assistantBusy) return
+        saveConversation(document)
+        document.assistant.clear()
+        document.conversationId = null
+        assistantStatus = null
+        assistantFailed = false
     }
 
-    /** Puts a reply's whole files into their tabs as ordinary edits, which each tab's Undo reverts. */
+    /** The open sketch's past conversations, newest first, for the history list. */
+    var conversations by mutableStateOf(emptyList<ConversationInfo>())
+        private set
+
+    fun loadConversations(document: SketchDocument) {
+        val uid = session?.uid ?: return
+        val sketch = document.name.stem
+        viewModelScope.launch {
+            conversations = withContext(Dispatchers.IO) { assistantHistory.list(uid, sketch) }
+        }
+    }
+
+    fun openConversation(document: SketchDocument, id: String) {
+        val uid = session?.uid ?: return
+        if (assistantBusy) return
+        saveConversation(document)
+        val sketch = document.name.stem
+        viewModelScope.launch {
+            val conversation = withContext(Dispatchers.IO) { assistantHistory.load(uid, sketch, id) }
+            if (conversation == null) {
+                assistantFailed = true
+                assistantStatus = "That conversation could not be opened."
+                return@launch
+            }
+            document.assistant.clear()
+            document.assistant.addAll(conversation.messages)
+            document.conversationId = conversation.id
+            assistantFailed = false
+            assistantStatus = null
+        }
+    }
+
+    fun deleteConversation(document: SketchDocument, id: String) {
+        val uid = session?.uid ?: return
+        if (assistantBusy) return
+        val sketch = document.name.stem
+        if (document.conversationId == id) {
+            document.assistant.clear()
+            document.conversationId = null
+        }
+        viewModelScope.launch {
+            val failure = withContext(Dispatchers.IO) { runCatching { assistantHistory.delete(uid, sketch, id) }.exceptionOrNull() }
+            assistantFailed = failure != null
+            assistantStatus = failure?.message ?: "Deleted the conversation."
+            conversations = withContext(Dispatchers.IO) { assistantHistory.list(uid, sketch) }
+        }
+    }
+
+    fun deleteAllConversations(document: SketchDocument) {
+        val uid = session?.uid ?: return
+        if (assistantBusy) return
+        val sketch = document.name.stem
+        document.assistant.clear()
+        document.conversationId = null
+        viewModelScope.launch {
+            val failure = withContext(Dispatchers.IO) { runCatching { assistantHistory.deleteAll(uid, sketch) }.exceptionOrNull() }
+            assistantFailed = failure != null
+            assistantStatus = failure?.message ?: "Deleted every conversation of ${document.name.stem}."
+            conversations = emptyList()
+        }
+    }
+
+    /** Keeps the open conversation in the sketch's history; one without a question is not kept. */
+    private fun saveConversation(document: SketchDocument) {
+        val uid = session?.uid ?: return
+        val id = document.conversationId ?: return
+        val messages = document.assistant.toList()
+        val sketch = document.name.stem
+        viewModelScope.launch(Dispatchers.IO) {
+            try { assistantHistory.save(uid, sketch, id, messages) } catch (_: IOException) {}
+        }
+    }
+
+    /**
+     * Applies a reply's edits to the editor as ordinary edits, which each tab's Undo reverts: edit blocks change the
+     * lines they name, whole files replace their tab, and new files become new tabs.
+     */
     fun applyAssistantEdits(document: SketchDocument, index: Int) {
         val message = document.assistant.getOrNull(index) ?: return
-        if (message.applied || assistantBusy) return
-        for (edit in SketchAssistant.fileEdits(message.content)) {
-            document.files.firstOrNull { it.name.equals(edit.name, ignoreCase = true) }?.replaceAll(edit.text + "\n")
+        if (message.applied) return
+        val plan = SketchAssistant.plan(message.content, document.files.map { it.name to it.source })
+        val before = document.files.associate { it.name to it.source }
+        for ((name, text) in plan.updated) {
+            document.files.firstOrNull { it.name == name }?.replaceAll(text)
         }
-        document.assistant[index] = message.copy(applied = true)
+        val created = plan.created.filter { edit -> document.files.none { it.name.equals(edit.name, ignoreCase = true) } }
+        if (created.isNotEmpty()) addFiles(document, created.map { it.name to it.text })
+        recordAiEdit(
+            document, message.content,
+            plan.updated.mapNotNull { (name, text) -> before[name]?.takeIf { it != text }?.let { AiFileChange(name, it, text) } } +
+                created.map { AiFileChange(it.name, null, it.text) },
+        )
+        plan.updated.keys.firstOrNull()?.let { name -> document.files.indexOfFirst { it.name == name }.takeIf { it >= 0 }?.let { document.selected = it } }
+        val changed = plan.updated.keys.toList() + created.map { it.name }
+        val note = buildString {
+            if (changed.isNotEmpty()) {
+                append("Applied to ${changed.joinToString()}. Undo in a tab or AI edits above takes it back; Save keeps it.")
+            }
+            if (plan.problems.isNotEmpty()) {
+                if (isNotEmpty()) append(' ')
+                append(plan.problems.joinToString(" "))
+            }
+        }.ifEmpty { "Nothing to apply." }
+        document.assistant[index] = message.copy(applied = true, note = note)
+        if (plan.problems.isNotEmpty()) {
+            assistantFailed = true
+            assistantStatus = "Some changes did not apply. Ask the assistant to try again."
+        }
+        saveConversation(document)
+    }
+
+    private val aiEditHistory = AiEditHistory(File(getApplication<Application>().filesDir, "ai-edits"))
+
+    /** The open sketch's AI edits, newest first, for the AI edits list. */
+    var aiEdits by mutableStateOf(emptyList<AiEdit>())
+        private set
+    /** The sketch [aiEdits] belongs to, so another sketch's list never shows for a moment. */
+    private var aiEditsSketch: String? = null
+
+    /** Keeps an applied reply's changes in the sketch's AI edits, with the question that asked for them. */
+    private fun recordAiEdit(document: SketchDocument, reply: String, changes: List<AiFileChange>) {
+        val uid = session?.uid ?: return
+        if (changes.isEmpty()) return
+        val sketch = document.name.stem
+        val replyAt = document.assistant.indexOfLast { it.role == "assistant" && it.content == reply }
+        val request = document.assistant.subList(0, replyAt.coerceAtLeast(0)).lastOrNull { it.role == "user" }?.content.orEmpty()
+        val edit = AiEdit(
+            aiEditHistory.newId(), System.currentTimeMillis(), request.trim(), changes,
+            document.conversationId, AiEditHistory.replyKey(reply),
+        )
+        viewModelScope.launch {
+            val failure = withContext(Dispatchers.IO) { runCatching { aiEditHistory.record(uid, sketch, edit) }.exceptionOrNull() }
+            if (failure != null) {
+                assistantFailed = true
+                assistantStatus = failure.message ?: "Could not keep this edit in AI edits."
+            }
+            if (aiEditsSketch == sketch) aiEdits = withContext(Dispatchers.IO) { aiEditHistory.list(uid, sketch) }
+        }
+    }
+
+    fun loadAiEdits(document: SketchDocument) {
+        val uid = session?.uid ?: return
+        val sketch = document.name.stem
+        if (aiEditsSketch != sketch) aiEdits = emptyList()
+        aiEditsSketch = sketch
+        viewModelScope.launch {
+            aiEdits = withContext(Dispatchers.IO) { aiEditHistory.list(uid, sketch) }
+        }
+    }
+
+    /** What reverting edit [id] would do to the tabs as they are now; nothing is written. */
+    suspend fun planAiRevert(document: SketchDocument, id: String, mode: RevertMode): RevertPlan? {
+        val edits = aiEdits
+        val current = document.files.associate { it.name to it.source }
+        return withContext(Dispatchers.Default) {
+            runCatching { AiRevert.plan(edits, id, mode, current) }.getOrNull()
+        }
+    }
+
+    /**
+     * Writes [plan] into the tabs as ordinary edits, one undo step each, so each tab's Undo brings the AI's text back;
+     * Save keeps the revert. The reverted edits stay in the list, marked.
+     */
+    fun applyAiRevert(document: SketchDocument, plan: RevertPlan) {
+        val uid = session?.uid ?: return
+        if (assistantBusy) return
+        val sketch = document.name.stem
+        val written = plan.writes.mapNotNull { file ->
+            document.files.firstOrNull { it.name == file.name }?.also { it.replaceAll(file.text!!) }?.name
+        }
+        written.firstOrNull()?.let { name -> document.files.indexOfFirst { it.name == name }.takeIf { it >= 0 }?.let { document.selected = it } }
+        assistantFailed = false
+        assistantStatus = if (written.isEmpty()) "Nothing needed changing." else
+            "Reverted ${written.joinToString()}. Undo in a tab brings the AI's text back; Save keeps the revert."
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { aiEditHistory.markReverted(uid, sketch, plan.editIds, System.currentTimeMillis()) }
+            }
+            if (aiEditsSketch == sketch) aiEdits = withContext(Dispatchers.IO) { aiEditHistory.list(uid, sketch) }
+        }
+    }
+
+    /** Deletes the open sketch's AI edits from this phone; the sketch's files do not change. */
+    fun clearAiEdits(document: SketchDocument) {
+        val uid = session?.uid ?: return
+        val sketch = document.name.stem
+        viewModelScope.launch {
+            val failure = withContext(Dispatchers.IO) { runCatching { aiEditHistory.clear(uid, sketch) }.exceptionOrNull() }
+            assistantFailed = failure != null
+            assistantStatus = failure?.message ?: "Cleared the AI edits of $sketch."
+            aiEdits = withContext(Dispatchers.IO) { aiEditHistory.list(uid, sketch) }
+        }
+    }
+
+    /** How many of the AI's applied edits came at or after message [index] of the open conversation. */
+    fun editsAfter(document: SketchDocument, index: Int): Int =
+        document.assistant.drop(index).count { it.role == "assistant" && it.applied }
+
+    /**
+     * Goes back to message [index] of the open conversation: it and every message after it leave the chat, and its
+     * text is returned for the message box. With [takeBackEdits], the AI edits those replies made are reverted too,
+     * as "Go back to before it" in AI edits does.
+     */
+    fun restoreConversation(document: SketchDocument, index: Int, takeBackEdits: Boolean): String? {
+        if (assistantBusy) return null
+        val message = document.assistant.getOrNull(index)?.takeIf { it.role == "user" } ?: return null
+        val removed = document.assistant.drop(index)
+        val replies = removed.filter { it.role == "assistant" && it.applied }.map { AiEditHistory.replyKey(it.content) }.toSet()
+        val conversation = document.conversationId
+        while (document.assistant.size > index) document.assistant.removeAt(document.assistant.lastIndex)
+        assistantFailed = false
+        assistantStatus = "Went back to your message. Change it and send it again."
+        saveConversation(document)
+        val uid = session?.uid
+        if (takeBackEdits && replies.isNotEmpty() && uid != null) {
+            val sketch = document.name.stem
+            viewModelScope.launch {
+                val edits = withContext(Dispatchers.IO) { aiEditHistory.list(uid, sketch) }
+                aiEditsSketch = sketch
+                aiEdits = edits
+                val oldest = edits.lastOrNull { it.reverted == null && it.conversation == conversation && it.reply in replies }
+                if (oldest == null) {
+                    assistantStatus = "Went back to your message. The AI's edits from after it were not found in AI edits."
+                    return@launch
+                }
+                val plan = planAiRevert(document, oldest.id, RevertMode.GO_BACK) ?: return@launch
+                applyAiRevert(document, plan)
+            }
+        }
+        return message.content
     }
 
     override fun onCleared() {
@@ -677,3 +1002,6 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
 
 /** The phone versions of MCU Flasher's sketch skills, sent to the assistant with every question. */
 private const val SKILLS = "assistant/skills"
+
+/** The shortest time between two redraws of a streaming reply: about 12 a second, smooth to read and steady. */
+private const val STREAM_FRAME_MS = 80L

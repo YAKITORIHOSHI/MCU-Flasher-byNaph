@@ -1,6 +1,9 @@
 package com.platformio.mcuflasher.sketches
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -72,6 +75,10 @@ internal fun ArduinoLibraryDialog(controller: FlashController, flash: FlashState
     }
     val installed = remember(catalog.installed) { catalog.installed.entries.sortedBy { it.value.name.lowercase() } }
     val scroll = rememberLazyListState()
+    // The library whose details and examples are open, by its key.
+    var opened by rememberSaveable { mutableStateOf<String?>(null) }
+    // The first load has nothing to show yet: ghost rows stand in the list until the index arrives.
+    val ghost = catalog.loading && catalog.releases.isEmpty()
     LaunchedEffect(architecture) { controller.loadLibraries() }
     LaunchedEffect(query, matches, showInstalled) { scroll.requestScrollToItem(0) }
 
@@ -80,8 +87,8 @@ internal fun ArduinoLibraryDialog(controller: FlashController, flash: FlashState
         onDismiss = onDismiss,
         expanded = true,
         status = {
-            if (catalog.loading || working) GlassSpinner(description = "Working")
-            Text(
+            if (working) GlassSpinner(description = "Working")
+            if (!ghost) Text(
                 catalog.message,
                 color = if (catalog.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
@@ -128,50 +135,61 @@ internal fun ArduinoLibraryDialog(controller: FlashController, flash: FlashState
                 keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
             )
         }
-        LazyColumn(
-            state = scroll,
-            modifier = Modifier.weight(1f).fillMaxWidth().smokedGlass(),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (showInstalled) {
-                if (installed.isEmpty()) emptyRow("No libraries installed.")
-                items(installed, key = { it.key }) { (key, library) ->
-                    val update = updates[key]
-                    LibraryRow(
-                        library.name,
-                        if (update != null) "Version ${library.version} · ${update.version} available" else "Version ${library.version}",
-                        latest[key]?.description.orEmpty(),
-                    ) {
-                        if (update != null) GlassButton("Update", { controller.installLibrary(update) }, enabled = canChange)
-                        GlassButton("Delete", { controller.removeLibrary(key) }, enabled = canChange)
+        Box(Modifier.weight(1f).fillMaxWidth().smokedGlass()) {
+            if (ghost) {
+                LibraryGhostList(catalog.message)
+            } else LazyColumn(
+                state = scroll,
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (showInstalled) {
+                    if (installed.isEmpty()) emptyRow("No libraries installed.")
+                    items(installed, key = { it.key }) { (key, library) ->
+                        val update = updates[key]
+                        LibraryRow(
+                            library.name,
+                            if (update != null) "Version ${library.version} · ${update.version} available" else "Version ${library.version}",
+                            latest[key]?.description.orEmpty(),
+                            open = { opened = key },
+                        ) {
+                            if (update != null) GlassButton("Update", { controller.installLibrary(update) }, enabled = canChange)
+                            GlassButton("Delete", { controller.removeLibrary(key) }, enabled = canChange)
+                        }
                     }
-                }
-            } else {
-                if (!catalog.loading && !catalog.failed && matches.isEmpty()) emptyRow("No matching libraries.")
-                items(matches, key = { it.key }) { release ->
-                    val current = catalog.installed[release.key]
-                    val update = updates[release.key]
-                    LibraryRow(
-                        release.name,
-                        when {
-                            current == null -> release.version
-                            update != null -> "Installed ${current.version} · ${update.version} available"
-                            else -> "Installed ${current.version}"
-                        },
-                        release.description,
-                    ) {
-                        when {
-                            current == null -> GlassButton("Install", {
-                                focus.clearFocus()
-                                controller.installLibrary(release)
-                            }, enabled = canChange)
-                            update != null -> GlassButton("Update", { controller.installLibrary(update) }, enabled = canChange)
-                            else -> InstalledBadge()
+                } else {
+                    if (!catalog.loading && !catalog.failed && matches.isEmpty()) emptyRow("No matching libraries.")
+                    items(matches, key = { it.key }) { release ->
+                        val current = catalog.installed[release.key]
+                        val update = updates[release.key]
+                        LibraryRow(
+                            release.name,
+                            when {
+                                current == null -> release.version
+                                update != null -> "Installed ${current.version} · ${update.version} available"
+                                else -> "Installed ${current.version}"
+                            },
+                            release.description,
+                            open = if (current != null) ({ opened = release.key }) else null,
+                        ) {
+                            when {
+                                current == null -> GlassButton("Install", {
+                                    focus.clearFocus()
+                                    controller.installLibrary(release)
+                                }, enabled = canChange)
+                                update != null -> GlassButton("Update", { controller.installLibrary(update) }, enabled = canChange)
+                                else -> InstalledBadge()
+                            }
                         }
                     }
                 }
             }
+            // A reload over a list already shown turns in the middle of the list, not in the footer.
+            if (catalog.loading && !ghost) {
+                GlassSpinner(Modifier.align(Alignment.Center), size = 28.dp, description = "Loading libraries")
+            }
         }
+        opened?.let { key -> LibraryDetailsDialog(controller, key) { opened = null } }
     }
 }
 
@@ -180,9 +198,18 @@ private fun LazyListScope.emptyRow(message: String) = item {
 }
 
 @Composable
-private fun LibraryRow(name: String, detail: String, description: String, buttons: @Composable () -> Unit) {
+private fun LibraryRow(
+    name: String,
+    detail: String,
+    description: String,
+    /** Opens an installed library's details and examples; null for a library that is not installed. */
+    open: (() -> Unit)? = null,
+    buttons: @Composable () -> Unit,
+) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+        Modifier.fillMaxWidth()
+            .then(if (open != null) Modifier.clickable(onClickLabel = "Show details and examples", onClick = open) else Modifier)
+            .padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -191,6 +218,9 @@ private fun LibraryRow(name: String, detail: String, description: String, button
             Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             if (description.isNotBlank()) {
                 Text(description, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (open != null) {
+                Text("Details & examples ›", color = FlasherMint, style = MaterialTheme.typography.labelMedium)
             }
         }
         buttons()

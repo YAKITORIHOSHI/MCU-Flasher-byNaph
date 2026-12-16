@@ -12,6 +12,7 @@ import androidx.annotation.RequiresApi
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -165,6 +166,8 @@ internal fun SketchUploadDialog(
     notifications: Boolean,
     enableNotifications: () -> Unit,
     upload: () -> Unit,
+    /** Opens the board list; the card's board row is tappable while nothing runs. */
+    chooseBoard: () -> Unit,
     openMonitor: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -235,7 +238,10 @@ internal fun SketchUploadDialog(
                     Modifier.fillMaxWidth().heightIn(max = controlsHeight).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    UploadContent(state, compiling, notifications, enableNotifications, controller, holding = opensIn > 0)
+                    UploadContent(
+                        state, compiling, notifications, enableNotifications, controller,
+                        holding = opensIn > 0, chooseBoard = chooseBoard,
+                    )
                 }
                 BuildTranscript(log, Modifier.weight(1f).fillMaxWidth(), placeholder = "Compile and upload messages appear here.")
             }
@@ -293,12 +299,18 @@ private fun UploadContent(
     controller: FlashController,
     /** The upload just succeeded: its view stays as it was until the Serial monitor opens. */
     holding: Boolean,
+    chooseBoard: () -> Unit,
 ) {
     val board = state.board ?: return
     val wifi = state.wifiSelected
     val settled = !state.uploadRunning && !holding
+    // The board can change while the card only listens to the board (the monitor), never during a compile or write.
+    val canChangeBoard = settled && !state.uploadQueued &&
+        (state.phase == FlashPhase.READY || state.phase == FlashPhase.MONITORING)
     Row(
-        Modifier.fillMaxWidth().glassSheet(RoundedCornerShape(14.dp)).padding(12.dp),
+        Modifier.fillMaxWidth().glassSheet(RoundedCornerShape(14.dp))
+            .clickable(enabled = canChangeBoard, role = Role.Button, onClickLabel = "Change board", onClick = chooseBoard)
+            .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -314,6 +326,9 @@ private fun UploadContent(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        if (canChangeBoard) {
+            Text("Change", style = MaterialTheme.typography.labelLarge, color = FlasherMint)
         }
     }
     if (state.interrupted) {

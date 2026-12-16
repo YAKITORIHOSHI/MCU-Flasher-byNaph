@@ -13,6 +13,8 @@ import java.util.UUID
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 internal data class LibrarySource(val name: String, val version: String, val folder: File)
 internal data class LibraryDependency(val name: String, val constraint: String = "")
@@ -28,6 +30,21 @@ internal data class LibraryRelease(
 }
 
 internal data class InstalledLibrary(val name: String, val version: String, val checksum: String)
+
+/** One example sketch an installed library ships, by its path under examples/. */
+internal data class LibraryExample(val path: String, val code: String, val truncated: Boolean)
+
+/** An installed library's own description: library.properties, the headers to include and its examples. */
+internal data class LibraryDetails(
+    val name: String,
+    val version: String,
+    val properties: Map<String, String>,
+    val includes: List<String>,
+    val examples: List<LibraryExample>,
+)
+
+private const val MAX_EXAMPLES = 80
+private const val MAX_EXAMPLE_BYTES = 128 * 1024
 
 /** The catalog's newest releases of installed libraries that are newer than the installed ones. */
 internal fun libraryUpdates(releases: List<LibraryRelease>, installed: Map<String, InstalledLibrary>): List<LibraryRelease> =
@@ -129,6 +146,42 @@ internal class ArduinoLibraries(files: File, private val cache: File) {
     fun sources(architecture: String): List<LibrarySource> = installed().values.map { lib ->
         LibrarySource(lib.name, lib.version, sourceFolder(File(packages, lib.checksum)))
     }.sortedBy { !supports(it.folder, architecture) }
+
+    /** What an installed library says about itself in library.properties, with its example sketches. */
+    fun details(key: String): LibraryDetails {
+        val library = installed()[key] ?: throw IOException("This library is no longer installed.")
+        val folder = sourceFolder(File(packages, library.checksum))
+        val properties = File(folder, "library.properties").readLines()
+            .mapNotNull { line ->
+                val name = line.substringBefore('=', "").trim()
+                if (name.isEmpty() || line.trimStart().startsWith("#")) null else name to line.substringAfter('=').trim()
+            }
+            .filter { (_, value) -> value.isNotEmpty() }
+            .toMap()
+        val includes = properties["includes"]?.split(',')?.map(String::trim)?.filter(String::isNotEmpty)
+            ?: headers(folder)
+        val examples = File(folder, "examples").takeIf(File::isDirectory)?.let { root ->
+            root.walkTopDown().maxDepth(6)
+                .filter { it.isFile && it.extension.lowercase(Locale.ROOT) in setOf("ino", "pde") }
+                .sortedBy { it.relativeTo(root).path.lowercase(Locale.ROOT) }
+                .take(MAX_EXAMPLES)
+                .map { file ->
+                    val bytes = file.inputStream().use { it.readAtMost(MAX_EXAMPLE_BYTES + 1) }
+                    val truncated = bytes.size > MAX_EXAMPLE_BYTES
+                    val code = String(bytes, 0, minOf(bytes.size, MAX_EXAMPLE_BYTES), Charsets.UTF_8)
+                    LibraryExample(file.relativeTo(root).path.removeSuffix(".${file.extension}"), code, truncated)
+                }
+                .toList()
+        }.orEmpty()
+        return LibraryDetails(library.name, library.version, properties, includes, examples)
+    }
+
+    /** The headers a sketch can include, for libraries whose properties do not list them. */
+    private fun headers(folder: File): List<String> {
+        val source = File(folder, "src").takeIf(File::isDirectory) ?: folder
+        return source.listFiles { file -> file.isFile && file.extension.lowercase(Locale.ROOT) in setOf("h", "hpp") }
+            ?.map(File::getName)?.sortedBy { it.lowercase(Locale.ROOT) }.orEmpty()
+    }
 
     private fun supports(folder: File, architecture: String): Boolean {
         val line = File(folder, "library.properties").readLines()
@@ -387,4 +440,15 @@ private class LibraryVersion(private val numbers: List<Int>, private val prerele
             }
         }
     }
+}
+
+private fun InputStream.readAtMost(limit: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (out.size() < limit) {
+        val read = read(buffer, 0, minOf(buffer.size, limit - out.size()))
+        if (read < 0) break
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
 }
