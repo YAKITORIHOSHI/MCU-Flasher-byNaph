@@ -113,7 +113,7 @@ them, see the [README](README.md).
   MicroPython datatype, and a build writes the value as that type: C/C++ as
   macros, MicroPython as `secret_keys.py` sent with the program, only the keys
   its sources name. Saving a name that exists asks before replacing it. With an
-  account signed in, every opening asks for its Secret Keys password (8 or more
+  account signed in, every opening asks for its Secret Keys password (6 to 18
   characters, the same on every computer, made on first use); the account's own
   password also opens it, online, and then offers a new one. With no account,
   Local and Global Keys open without a password, and only Cloud Keys shows a
@@ -501,7 +501,9 @@ them, see the [README](README.md).
   and offers MicroPython samples, from digital and analog read and write to
   classes, Wi-Fi and a web server. Lite builds a sketch's `src/h`, `src/cpp`
   and `data/` folders with it, and uses the main app's Secret Keys: Local Keys
-  travel with the sketch, Global and Cloud Keys come from the main app.
+  travel with the sketch, Global and Cloud Keys come from the main app. Its own
+  **Secret Keys** window, under Open sketch, edits all three behind the same
+  password, and a save puts the cursor back in Variable.
 - **Developer Access.** Private issue tickets shared across your signed-in
   devices, with aligned search and filter fields and evenly spaced count tiles.
 - **Android app.** Edits Arduino sketches and compiles them on the phone for

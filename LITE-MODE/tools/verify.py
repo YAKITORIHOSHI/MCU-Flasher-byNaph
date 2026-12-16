@@ -119,6 +119,89 @@ def verify_cloud(check, worker, base):
           "Save a copy keeps both Cloud sketches")
 
 
+def verify_secret_keys(check, worker, base):
+    """The Secret Keys window, worker side: the main app's keys in a private key home; no account, no network."""
+    import keys as lite_keys
+    from main.core import secret_keys
+    sketch = base / "KeysSketch"
+    sketch.mkdir(parents=True, exist_ok=True)
+    (sketch / "KeysSketch.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+
+    class Output:
+        def __init__(self):
+            self.sent = []
+
+        def send(self, event, data=None):
+            self.sent.append((event, data))
+
+    class SignedOut:
+        def account(self):
+            return None
+
+    with patch.object(secret_keys, "_home", lambda: base / "secret-keys-home"), \
+            patch.object(secret_keys, "_computer_key_cache", None):
+        window = lite_keys.LiteKeys(Output(), SignedOut(), lambda: sketch)
+
+        def ask(**request):
+            return getattr(window, "_" + request["action"])(request)
+
+        opened = ask(action="open")
+        check(opened["unlocked"] and opened["scope"] == "local" and opened["rows"] == []
+              and opened["hint"].startswith("Sketch KeysSketch."),
+              "Secret Keys opens on the sketch's Local Keys with no account and no password")
+        refused = ask(action="store", name="PORT", value="eighty", type="int")
+        check(refused["problem"] and "whole number" in refused["status"], "a value its type cannot hold is refused")
+        saved = ask(action="store", name="PORT", value="8080", type="int")
+        check(saved.get("saved") and saved["rows"] == [{"name": "PORT", "type": "int", "label": "int", "value": "8080"}]
+              and secret_keys.entries("local", sketch) == [("PORT", "int", "8080")],
+              "Lite saves a typed key into the main app's Local Keys")
+        asked = ask(action="store", name="PORT", value="9090", type="int")
+        check(asked.get("confirm") == "PORT" and not asked.get("saved")
+              and secret_keys.reveal("local", "PORT", sketch) == "8080", "a taken name asks before it is replaced")
+        ask(action="store", name="PORT", value="9090", type="int", replace=True)
+        replaced = secret_keys.reveal("local", "PORT", sketch)
+        ask(action="store", name="PORT", value="7070", type="int", editing="PORT")
+        check(replaced == "9090" and secret_keys.reveal("local", "PORT", sketch) == "7070",
+              "Replace, or saving the key picked from the list, writes the new value")
+        shared = ask(action="scope", scope="global")
+        ask(action="store", name="WIFI_SSID", value="Workshop")
+        check(shared["unlocked"] and shared["usable"] and secret_keys.reveal("global", "WIFI_SSID") == "Workshop",
+              "Global Keys save for every sketch on this computer")
+        cloud = ask(action="scope", scope="cloud")
+        check(not cloud["signed_in"] and not cloud["usable"] and cloud["rows"] == [] and "Cloud tab" in cloud["hint"],
+              "signed out, Cloud Keys asks to sign in on the Cloud tab")
+        ask(action="scope", scope="local")
+        removed = ask(action="remove", name="PORT")
+        check(removed["rows"] == [] and secret_keys.entries("local", sketch) == [], "Delete removes the key")
+        check(not ask(action="close")["unlocked"], "closing the window locks it for the next opening")
+        secret_keys.store("global", "OTHER", "x")
+        (base / "secret-keys-home" / "cloud.json").write_text('{"password": "' + secret_keys._password_check(
+            "open sesame", b"0123456789abcdef") + '"}', encoding="utf-8")
+        gate = ask(action="open")
+        check(not gate["unlocked"] and gate["gate"]["mode"] == "enter" and gate["gate"]["fields"] == 1
+              and "rows" not in gate, "with a Secret Keys password on this computer, an opening asks for it first")
+        wrong = ask(action="unlock", password="wrong one")
+        check(not wrong["unlocked"] and wrong["problem"] and wrong["status"] == "Wrong password.",
+              "a wrong password keeps the keys hidden")
+        check(ask(action="unlock", password="open sesame")["unlocked"], "the right password opens the keys")
+        # The worker routes the window's requests to their own thread, which answers with one event.
+        probe = Output()
+        worker.keys.output = probe
+        routed = worker.dispatch({"cmd": "secret_keys", "action": "close"})
+        deadline = time.monotonic() + 5
+        while not probe.sent and time.monotonic() < deadline:
+            time.sleep(.02)
+        check(routed is True and [event for event, _data in probe.sent] == ["secret_keys"]
+              and probe.sent[0][1]["unlocked"] is False, "the worker answers Secret Keys requests on their own thread")
+    try:
+        worker.dispatch({"cmd": "secret_keys", "action": "format the disk"})
+    except ValueError as error:
+        refused_action = str(error)
+    else:
+        refused_action = ""
+    check(refused_action == "Unknown Secret Keys request", "the worker refuses an unknown Secret Keys request")
+
+
 def verify_wifi_board(check, worker, output, uno, esp32):
     """A Wi-Fi (OTA) board: its address is a port, Upload uses ArduinoOTA, the monitor a TCP command server."""
     import socket
@@ -856,6 +939,7 @@ def main():
             probe.close()
             verify_micropython(check, worker, base, multi_name, uno, refusal)
             verify_cloud(check, worker, base)
+            verify_secret_keys(check, worker, base)
             worker.close()
             child_state = base / "protocol-state"
             program = (

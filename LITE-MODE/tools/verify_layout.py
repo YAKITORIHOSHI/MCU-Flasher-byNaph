@@ -116,6 +116,8 @@ def main():
             ("logs-guide-dark-smallest", "360x240", ["--preview-logs", "--preview-dark"]),
             ("about", "900x600", ["--preview-about", "--preview-serial", "--preview-target"]),
             ("about-dark-smallest", "360x240", ["--preview-about", "--preview-dark"]),
+            ("secret-keys", "900x600", ["--preview-keys", "--preview-sketch", "--preview-target"]),
+            ("secret-keys-dark-smallest", "360x240", ["--preview-keys", "--preview-dark"]),
         ]
         captures = []
         for name, size, flags in cases:

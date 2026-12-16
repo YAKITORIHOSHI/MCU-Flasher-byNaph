@@ -69,6 +69,16 @@ class LiteCloud:
             self._service = CloudSketchService(source_root_provider=lambda: self.download_root)
         return self._service
 
+    def account(self):
+        """The signed-in service for Secret Keys, restoring a saved session once as the Cloud tab does;
+        None when signed out."""
+        with self._running:  # Not while a Cloud request is using the service.
+            service = self.service
+            if service.configured and not service.is_authenticated and not self._restored:
+                self._restored = True
+                service.restore_session()
+            return service if service.is_authenticated else None
+
     def request(self, request):
         action = str(request.get("action", ""))
         if action not in _WORKING:

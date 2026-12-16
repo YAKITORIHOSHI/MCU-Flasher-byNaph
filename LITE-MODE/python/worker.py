@@ -17,6 +17,7 @@ import threading
 import time
 
 from cloud import LiteCloud
+from keys import LiteKeys
 from isolation import adopt_legacy_state, child_setup, environment, protect_original, state_directory
 from preparation import main_core_directory
 from search import BoardSearch, rank_libraries
@@ -478,6 +479,7 @@ class Worker:
             self.protected.append(Path(main_download).resolve())
         # The Open sketch dialog's Cloud tab: Cloud sketches download into the main app's Cloud folder.
         self.cloud = LiteCloud(output, main_download or main_download_directory(ORIGINAL), lambda: self.source)
+        self.keys = LiteKeys(output, self.cloud, lambda: self.source)
         from main.web_bridge import MCUWebBackendAPI, SUPPORTED_BOARDS
         self.boards = SUPPORTED_BOARDS
         # Official PlatformIO catalog, bundled for offline board selection.
@@ -1441,6 +1443,9 @@ class Worker:
             return True
         if cmd == "cloud":
             self.cloud.request(request)  # On its own thread: a compile or upload may run meanwhile.
+            return True
+        if cmd == "secret_keys":
+            self.keys.request(request)  # Also on its own thread; a build reads the keys as they are saved.
             return True
         if self.busy():
             raise RuntimeError("Wait for the current operation to finish")

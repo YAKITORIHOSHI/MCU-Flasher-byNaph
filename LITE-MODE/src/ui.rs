@@ -316,6 +316,7 @@ fn icon(name: &str) -> egui::ImageSource<'static> {
         "clean" => egui::include_image!("../assets/clean.svg"),
         "resources" => egui::include_image!("../assets/resources.svg"),
         "folder" => egui::include_image!("../assets/folder.svg"),
+        "key" => egui::include_image!("../assets/key.svg"),
         "serial" => egui::include_image!("../assets/serial.svg"),
         "refresh" => egui::include_image!("../assets/refresh.svg"),
         "stop" => egui::include_image!("../assets/stop.svg"),
@@ -488,6 +489,58 @@ const SPEED_DIALOG: &str = "Upload speed";
 const QUESTION_DIALOG: &str = "Wi-Fi upload";
 const LOGS_GUIDE_DIALOG: &str = "How to use logs";
 const ABOUT_DIALOG: &str = "About MCU Lite";
+const SECRET_KEYS_DIALOG: &str = "Secret Keys";
+
+/// The Secret Keys window as python/keys.py describes it: its password gate while locked, else one list.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct KeysView {
+    unlocked: bool,
+    scope: String,
+    status: String,
+    problem: bool,
+    scopes: Vec<KeyChoice>,
+    gate: Option<KeyGate>,
+    hint: String,
+    usage: String,
+    signed_in: bool,
+    usable: bool,
+    rows: Vec<KeyRow>,
+    types: Vec<KeyChoice>,
+    default_type: String,
+    /// A taken name the save stopped at: Replace or Keep.
+    confirm: Option<String>,
+    /// The key was saved or deleted: the entry row empties and Variable takes the cursor.
+    saved: bool,
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct KeyChoice {
+    id: String,
+    label: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct KeyGate {
+    mode: String,
+    title: String,
+    text: String,
+    fields: u8,
+    button: String,
+    skip: bool,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct KeyRow {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    label: String,
+    /// None: saved on another computer, so its value must be entered again.
+    value: Option<String>,
+}
 const PROJECT_PATH: &str = "lite-project-path";
 const STARTING_TOOLS: &str = "Starting Python tools";
 const FINISHING_START: &str = "Finishing start";
@@ -1297,6 +1350,20 @@ pub struct LiteApp {
     /// The Logs list's guide is open.
     logs_guide: bool,
     about_open: bool,
+    /// Secret Keys: the window, the worker's view of it, and its entry row and password fields.
+    keys_open: bool,
+    keys: KeysView,
+    keys_waiting: bool,
+    key_type: String,
+    key_name: String,
+    key_value: String,
+    /// The key picked from the list: saving it again does not ask to replace it.
+    key_editing: String,
+    key_password: String,
+    key_again: String,
+    /// Variable (or the password, while locked) takes the cursor on the next frame.
+    key_focus: bool,
+    key_shown: HashSet<String>,
     serial_tab: bool,
     build_log: Log,
     serial_log: Log,
@@ -1552,6 +1619,17 @@ impl LiteApp {
             question_password: String::new(),
             logs_guide: false,
             about_open: false,
+            keys_open: false,
+            keys: KeysView::default(),
+            keys_waiting: false,
+            key_type: String::new(),
+            key_name: String::new(),
+            key_value: String::new(),
+            key_editing: String::new(),
+            key_password: String::new(),
+            key_again: String::new(),
+            key_focus: false,
+            key_shown: HashSet::new(),
             serial_tab: false,
             build_log: Log::default(),
             serial_log: Log::default(),
@@ -1702,6 +1780,25 @@ impl LiteApp {
                     );
                     app.build_log.push(&line, "dim", true);
                 }
+            }
+            if std::env::args().any(|arg| arg == "--preview-keys") {
+                app.keys_open = true;
+                app.keys = serde_json::from_value(json!({
+                    "unlocked": true, "scope": "local", "signed_in": true, "usable": true,
+                    "hint": "Sketch Blink. Only this sketch can use these keys. They are encrypted in its \
+                             hidden build folder and work only on this computer.",
+                    "usage": "Use a key by its name. C++: WiFi.begin(WIFI_SSID, WIFI_PASSWORD); with no \
+                              #include. MicroPython: from secret_keys import WIFI_SSID.",
+                    "status": "Saved PORT in Local Keys.", "default_type": "const char*",
+                    "scopes": [{"id": "local", "label": "Local Keys"}, {"id": "global", "label": "Global Keys"},
+                               {"id": "cloud", "label": "Cloud Keys"}],
+                    "types": [{"id": "const char*", "label": "const char*"}, {"id": "int", "label": "int"}],
+                    "rows": [{"name": "WIFI_SSID", "type": "const char*", "label": "const char*", "value": "Workshop"},
+                             {"name": "WIFI_PASSWORD", "type": "const char*", "label": "const char*", "value": null},
+                             {"name": "PORT", "type": "int", "label": "int", "value": "8080"}]}))
+                .unwrap_or_default();
+                app.key_type = app.keys.default_type.clone();
+                app.key_shown.insert("WIFI_SSID".into());
             }
             app.project_dialog = std::env::args().any(|arg| arg == "--preview-projects");
             app.board_dialog = std::env::args().any(|arg| arg == "--preview-boards");
@@ -2072,6 +2169,7 @@ impl LiteApp {
             (self.speed_question.is_some(), SPEED_DIALOG),
             (self.question.is_some(), QUESTION_DIALOG),
             (self.logs_guide, LOGS_GUIDE_DIALOG),
+            (self.keys_open, SECRET_KEYS_DIALOG),
             (self.about_open, ABOUT_DIALOG),
         ];
         let Some(top) = open
@@ -2110,6 +2208,7 @@ impl LiteApp {
                 PROJECT_DIALOG if self.folder_picker.is_none() => self.project_dialog = false,
                 PROJECT_DIALOG => (),
                 LOGS_GUIDE_DIALOG => self.logs_guide = false,
+                SECRET_KEYS_DIALOG => self.close_keys(),
                 ABOUT_DIALOG => self.about_open = false,
                 _ => self.resources_open = false,
             }
@@ -2190,6 +2289,7 @@ impl LiteApp {
                 }
             }
             "ports" => self.ports = serde_json::from_value(data).unwrap_or_default(),
+            "secret_keys" => self.keys_event(data),
             "sketches" => {
                 self.open_elsewhere =
                     serde_json::from_value(data["open_elsewhere"].clone()).unwrap_or_default();
@@ -3422,6 +3522,19 @@ impl LiteApp {
                 if let Some(path) = recent {
                     self.open_project(path);
                 }
+                ui.add_space(4.0);
+                if button(
+                    ui,
+                    "Secret Keys",
+                    "key",
+                    Tone::Danger,
+                    egui::vec2(ui.available_width(), 36.0),
+                )
+                .on_hover_text("Wi-Fi passwords, API tokens and other values a sketch uses by name")
+                .clicked()
+                {
+                    self.open_keys();
+                }
                 if !self.files.is_empty() {
                     ui.add_space(6.0);
                     let mut reveal = false;
@@ -4603,8 +4716,373 @@ impl LiteApp {
         if self.logs_guide {
             self.logs_guide_window(ctx);
         }
+        if self.keys_open {
+            self.keys_window(ctx);
+        }
         if self.about_open {
             self.about_window(ctx);
+        }
+    }
+
+    fn open_keys(&mut self) {
+        self.keys = KeysView::default();
+        self.key_shown.clear();
+        self.clear_key_entry();
+        self.keys_open = true;
+        self.keys_request(json!({"action": "open"}));
+    }
+
+    /// Closing locks it: the next opening asks for the password again, as in the main app.
+    fn close_keys(&mut self) {
+        self.keys_open = false;
+        self.keys = KeysView::default();
+        self.key_shown.clear();
+        self.clear_key_entry();
+        self.key_password.clear();
+        self.key_again.clear();
+        if self.bridge.is_some() {
+            self.send(json!({"cmd": "secret_keys", "action": "close"}));
+        }
+    }
+
+    fn clear_key_entry(&mut self) {
+        self.key_name.clear();
+        self.key_value.clear();
+        self.key_editing.clear();
+        self.key_type = self.keys.default_type.clone();
+    }
+
+    /// Sends one Secret Keys request; the worker answers each with one "secret_keys" event.
+    fn keys_request(&mut self, mut request: Value) {
+        if self.bridge.is_none() {
+            self.keys.status = "Secret Keys needs Lite's Python tools.".into();
+            self.keys.problem = true;
+            return;
+        }
+        request["cmd"] = json!("secret_keys");
+        self.keys_waiting = true;
+        self.send(request);
+        if !self.awaiting.contains(&self.next_id) {
+            self.keys_waiting = false; // It never reached the worker.
+        }
+    }
+
+    fn keys_event(&mut self, data: Value) {
+        let view: KeysView = serde_json::from_value(data).unwrap_or_default();
+        self.keys_waiting = false;
+        if !self.keys_open {
+            return; // A late answer for a window already closed.
+        }
+        let opened = view.unlocked && !self.keys.unlocked;
+        let gate = |view: &KeysView| view.gate.as_ref().map(|gate| gate.mode.clone());
+        if view.unlocked || gate(&view) != gate(&self.keys) || view.problem {
+            self.key_password.clear();
+            self.key_again.clear();
+        }
+        if !view.unlocked || view.scope != self.keys.scope {
+            self.key_shown.clear();
+        }
+        let keep_entry = view.unlocked && !opened && view.scope == self.keys.scope && !view.saved;
+        self.keys = view;
+        if !keep_entry {
+            self.clear_key_entry();
+        }
+        // After a save, the next key's name; on opening, the first; while locked, the password.
+        self.key_focus = opened || self.keys.saved || !self.keys.unlocked;
+    }
+
+    /// Secret Keys (python/keys.py): the main app's Local, Global and Cloud Keys, behind the same password.
+    fn keys_window(&mut self, ctx: &egui::Context) {
+        let palette = Palette::from_context(ctx);
+        let mut open = true;
+        picker_window(ctx, SECRET_KEYS_DIALOG, egui::vec2(660.0, 540.0), 300.0)
+            .open(&mut open)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if self.keys.unlocked {
+                    self.keys_page(ui);
+                } else {
+                    self.keys_gate(ui);
+                }
+                if self.keys_waiting || !self.keys.status.is_empty() {
+                    ui.horizontal(|ui| {
+                        if self.keys_waiting {
+                            ui.add(egui::Spinner::new().size(14.0));
+                        }
+                        let color = if self.keys.problem {
+                            palette.log_color(LogTone::Error)
+                        } else {
+                            palette.muted
+                        };
+                        ui.add(egui::Label::new(RichText::new(&self.keys.status).color(color)).wrap());
+                    });
+                }
+            });
+        if !open {
+            self.close_keys();
+        }
+    }
+
+    fn keys_gate(&mut self, ui: &mut egui::Ui) {
+        let palette = Palette::from_context(ui.ctx());
+        let Some(gate) = self.keys.gate.clone() else {
+            ui.label(RichText::new("Opening Secret Keys…").font(bold(17.0)));
+            return;
+        };
+        ui.label(RichText::new(&gate.title).font(bold(17.0)));
+        if !gate.text.is_empty() {
+            ui.add(egui::Label::new(RichText::new(&gate.text).color(palette.muted)).wrap());
+        }
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let mut submit = false;
+        if gate.fields >= 1 {
+            let field = ui.add_enabled(
+                !self.keys_waiting,
+                egui::TextEdit::singleline(&mut self.key_password)
+                    .password(true)
+                    .hint_text(if gate.fields == 2 {
+                        "New Secret Keys password"
+                    } else {
+                        "Secret Keys password"
+                    })
+                    .margin(egui::vec2(6.0, 6.0))
+                    .desired_width(f32::INFINITY),
+            );
+            if std::mem::take(&mut self.key_focus) {
+                field.request_focus();
+            }
+            submit |= gate.fields == 1 && field.lost_focus() && enter;
+        }
+        if gate.fields == 2 {
+            let again = ui.add_enabled(
+                !self.keys_waiting,
+                egui::TextEdit::singleline(&mut self.key_again)
+                    .password(true)
+                    .hint_text("The same password again")
+                    .margin(egui::vec2(6.0, 6.0))
+                    .desired_width(f32::INFINITY),
+            );
+            submit |= again.lost_focus() && enter;
+        }
+        let mut skip = false;
+        action_row(ui, false, 36.0, |ui| {
+            ui.add_enabled_ui(!self.keys_waiting, |ui| {
+                if !gate.button.is_empty() {
+                    submit |= button(ui, &gate.button, "", Tone::Primary, egui::vec2(170.0, 36.0))
+                        .clicked();
+                }
+                if gate.skip {
+                    skip = button(ui, "Keep my password", "", Tone::Secondary, egui::vec2(170.0, 36.0))
+                        .clicked();
+                }
+            });
+        });
+        if self.keys_waiting {
+            return;
+        }
+        if skip {
+            self.keys_request(json!({"action": "skip"}));
+        } else if submit {
+            let request = match gate.mode.as_str() {
+                "retry" => json!({"action": "retry"}),
+                "enter" => json!({"action": "unlock", "password": self.key_password}),
+                _ => json!({"action": "set_password", "password": self.key_password, "again": self.key_again}),
+            };
+            self.keys_request(request);
+        }
+    }
+
+    fn keys_page(&mut self, ui: &mut egui::Ui) {
+        let palette = Palette::from_context(ui.ctx());
+        let mut chosen = None;
+        ui.horizontal_wrapped(|ui| {
+            for scope in &self.keys.scopes {
+                let selected = scope.id == self.keys.scope;
+                let tone = if selected { Tone::Primary } else { Tone::Secondary };
+                if button(ui, &scope.label, "", tone, egui::vec2(132.0, 36.0)).clicked() && !selected {
+                    chosen = Some(scope.id.clone());
+                }
+            }
+        });
+        if let Some(scope) = chosen {
+            self.keys_request(json!({"action": "scope", "scope": scope}));
+        }
+        ui.add(egui::Label::new(RichText::new(&self.keys.hint).color(palette.muted)).wrap());
+        if !self.keys.signed_in {
+            // Cloud Keys, signed out: the Open sketch dialog's Cloud tab signs in.
+            if button(ui, "Sign in", "", Tone::Primary, egui::vec2(116.0, 36.0)).clicked() {
+                self.close_keys();
+                self.project_dialog = true;
+                self.cloud_tab = true;
+            }
+            return;
+        }
+        let mut picked = None;
+        egui::Frame::new()
+            .fill(palette.surface)
+            .stroke(Stroke::new(2.0_f32, palette.border))
+            .inner_margin(8)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                // A narrow window scrolls the table sideways rather than growing past the screen.
+                egui::ScrollArea::both()
+                    .id_salt("secret-key-rows")
+                    .max_height(220.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        // The Key column reaches the table's right edge, so each stripe spans the table.
+                        let right = ui.max_rect().right();
+                        egui::Grid::new("secret-key-grid")
+                            .num_columns(3)
+                            .spacing([18.0, 8.0])
+                            .striped(true)
+                            .show(ui, |ui| {
+                                caption(ui, "Type");
+                                caption(ui, "Variable");
+                                caption(ui, "Key");
+                                ui.end_row();
+                                for row in &self.keys.rows {
+                                    ui.label(RichText::new(&row.label).monospace().size(12.0));
+                                    if ui
+                                        .add(
+                                            egui::Label::new(RichText::new(&row.name).font(bold(13.0)))
+                                                .sense(Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text("Edit this key")
+                                        .clicked()
+                                    {
+                                        picked = Some(row.clone());
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.set_min_width((right - ui.min_rect().left()).max(140.0));
+                                        let Some(value) = &row.value else {
+                                            ui.label(
+                                                RichText::new("Saved on another computer")
+                                                    .italics()
+                                                    .color(palette.muted),
+                                            );
+                                            return;
+                                        };
+                                        let shown = self.key_shown.contains(&row.name);
+                                        ui.label(
+                                            RichText::new(if shown { value.as_str() } else { "••••••••" })
+                                                .monospace(),
+                                        );
+                                        if ui.small_button(if shown { "Hide" } else { "Show" }).clicked()
+                                            && !self.key_shown.remove(&row.name)
+                                        {
+                                            self.key_shown.insert(row.name.clone());
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+                            });
+                        if self.keys.rows.is_empty() {
+                            ui.label(RichText::new("No keys yet.").color(palette.muted));
+                        }
+                    });
+            });
+        if let Some(row) = picked {
+            self.key_type = row.kind;
+            self.key_value = row.value.unwrap_or_default();
+            self.key_editing = row.name.clone();
+            self.key_name = row.name;
+        }
+        let ready = self.keys.usable && !self.keys_waiting;
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let mut save = false;
+        ui.add_enabled_ui(ready, |ui| {
+            let width = ui.available_width();
+            // Side by side when they fit, else one under another at full width.
+            let narrow = width < 520.0;
+            let mut fields = |ui: &mut egui::Ui| {
+                let (type_width, name_width) = if narrow {
+                    (width - 24.0, width)
+                } else {
+                    ((width * 0.26).max(110.0), (width * 0.34).max(120.0))
+                };
+                let label = self
+                    .keys
+                    .types
+                    .iter()
+                    .find(|kind| kind.id == self.key_type)
+                    .map_or(self.key_type.clone(), |kind| kind.label.clone());
+                egui::ComboBox::from_id_salt("secret-key-type")
+                    .width(type_width)
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for kind in &self.keys.types {
+                            ui.selectable_value(&mut self.key_type, kind.id.clone(), &kind.label);
+                        }
+                    });
+                let name = ui.add(
+                    egui::TextEdit::singleline(&mut self.key_name)
+                        .hint_text("VARIABLE_NAME")
+                        .font(egui::TextStyle::Monospace)
+                        .margin(egui::vec2(6.0, 6.0))
+                        .desired_width(name_width),
+                );
+                if name.changed() {
+                    // Names are constants: capitals, digits and underscores, as the main app types them.
+                    self.key_name = self.key_name.to_uppercase().replace([' ', '-'], "_");
+                    if self.key_name != self.key_editing {
+                        self.key_editing.clear(); // A new name: saving over a taken one asks first.
+                    }
+                }
+                if std::mem::take(&mut self.key_focus) {
+                    name.request_focus();
+                }
+                let value = ui.add(
+                    egui::TextEdit::singleline(&mut self.key_value)
+                        .password(true)
+                        .hint_text("Key")
+                        .margin(egui::vec2(6.0, 6.0))
+                        .desired_width(f32::INFINITY),
+                );
+                save |= (name.lost_focus() || value.lost_focus()) && enter;
+            };
+            if narrow {
+                ui.vertical(|ui| fields(ui));
+            } else {
+                ui.horizontal(|ui| fields(ui));
+            }
+        });
+        let confirm = self.keys.confirm.clone();
+        let (mut replace, mut keep, mut delete) = (false, false, false);
+        action_row(ui, false, 36.0, |ui| {
+            ui.add_enabled_ui(ready, |ui| {
+                if let Some(name) = &confirm {
+                    replace = button(ui, &format!("Replace {name}"), "", Tone::Danger, egui::vec2(170.0, 36.0))
+                        .clicked();
+                    keep = button(ui, "Keep it", "", Tone::Secondary, egui::vec2(110.0, 36.0)).clicked();
+                } else {
+                    save |= button(ui, "Save", "", Tone::Primary, egui::vec2(110.0, 36.0)).clicked();
+                    delete = button(ui, "Delete", "", Tone::Danger, egui::vec2(110.0, 36.0))
+                        .on_hover_text("Delete the key named in Variable")
+                        .clicked();
+                }
+            });
+        });
+        ui.add(egui::Label::new(RichText::new(&self.keys.usage).size(12.0).color(palette.muted)).wrap());
+        if !ready {
+            return;
+        }
+        let store = |replace: bool, app: &Self| {
+            json!({"action": "store", "name": app.key_name.trim(), "value": app.key_value,
+                   "type": app.key_type, "editing": app.key_editing, "replace": replace})
+        };
+        if keep {
+            self.keys.confirm = None;
+            self.keys.status = format!("{} was kept as it was.", confirm.unwrap_or_default());
+            self.keys.problem = false;
+        } else if replace {
+            self.keys_request(store(true, self));
+        } else if save && confirm.is_none() {
+            self.keys_request(store(false, self));
+        } else if delete {
+            self.keys_request(json!({"action": "remove", "name": self.key_name.trim()}));
         }
     }
 
@@ -5362,6 +5840,57 @@ mod verification {
     }
 
     /// The worker's "cloud" event: signed in with one sketch and a Save to Cloud name conflict, or signed out.
+    fn keys_fixture(extra: Value) -> Event {
+        let mut data = json!({"unlocked": true, "scope": "local", "signed_in": true, "usable": true,
+            "hint": "Sketch Blink. Only this sketch can use these keys.", "default_type": "const char*",
+            "scopes": [{"id": "local", "label": "Local Keys"}, {"id": "global", "label": "Global Keys"},
+                       {"id": "cloud", "label": "Cloud Keys"}],
+            "types": [{"id": "const char*", "label": "const char*"}, {"id": "int", "label": "int"}],
+            "rows": []});
+        for (key, value) in extra.as_object().unwrap() {
+            data[key] = value.clone();
+        }
+        Event {
+            event: "secret_keys".into(),
+            data,
+        }
+    }
+
+    #[test]
+    fn secret_keys_follow_the_worker_and_a_save_returns_to_variable() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.keys_open = true;
+        app.event(keys_fixture(json!({"unlocked": false, "gate": {"mode": "enter",
+            "title": "Enter your Secret Keys password", "text": "", "fields": 1, "button": "Unlock", "skip": false}})));
+        assert!(!app.keys.unlocked && app.key_focus, "Locked, the password takes the cursor");
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
+        assert!(!app.key_focus, "The gate's field took the focus");
+        app.event(keys_fixture(json!({})));
+        assert!(app.keys.unlocked && app.key_focus && app.key_type == "const char*",
+            "Opening puts the cursor in Variable with the default type");
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
+        assert!(!app.key_focus);
+        (app.key_type, app.key_name, app.key_value) = ("int".into(), "PORT".into(), "8080".into());
+        app.event(keys_fixture(json!({"confirm": "PORT",
+            "status": "PORT already exists in Local Keys. Do you want to replace it?"})));
+        assert!(app.key_name == "PORT" && app.key_value == "8080" && app.key_type == "int" && !app.key_focus,
+            "A question keeps what was typed");
+        app.event(keys_fixture(json!({"saved": true, "status": "Saved PORT in Local Keys.",
+            "rows": [{"name": "PORT", "type": "int", "label": "int", "value": "8080"}]})));
+        assert!(app.key_name.is_empty() && app.key_value.is_empty() && app.key_type == "const char*"
+            && app.key_focus && app.keys.rows.len() == 1,
+            "A save empties the entry row and returns the cursor to Variable");
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
+        assert!(!app.key_focus, "Variable took the focus");
+        app.event(keys_fixture(json!({"scope": "cloud", "signed_in": false, "usable": false, "rows": []})));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
+        app.close_keys();
+        assert!(!app.keys_open && !app.keys.unlocked && app.key_password.is_empty());
+        app.event(keys_fixture(json!({})));
+        assert!(!app.keys.unlocked, "A late answer cannot reopen a closed window");
+    }
+
     fn cloud_fixture(signed_in: bool) -> Event {
         let rover = json!({"id": "s1", "name": "Rover", "revision": 3,
                            "detail": "Updated Dec 10, 2026 10:00 · 2 files", "language": "Arduino C++"});
