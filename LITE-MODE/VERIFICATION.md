@@ -1,5 +1,21 @@
 # Lite verification
 
+## About, port status and USB access (main app round of 2026-12-15)
+
+- 62 Rust tests pass, including `one_click_on_the_logo_opens_about_even_while_starting`
+  (five clicks still wait for the Python tools) and
+  `port_mark_colors_follow_the_monitor_state`. Clippy has no warnings.
+- `tools/verify_layout.py` renders all 39 previews on a private Xvfb, including the
+  new `about` (900x600) and `about-dark-smallest` (360x240); the Wi-Fi mark sits on
+  the Serial port caption line in `wifi-question`.
+- `run.sh` picks up `dialout`/`uucp` through `sg` only when the account is listed in
+  the group, this session lacks it and `sg` grants it without a password; checked
+  with stub `getent`, `id` and `sg` for each case, including a missing `uucp` group.
+- All three launchers are rebuilt: `UBUNTU` and `UBUNTU_ARM64` with cargo-zigbuild
+  for glibc 2.39, `WINDOWS.exe` linked by zig (GUI subsystem, Universal C Runtime).
+  Main's `direct/verify_lite_launch.py` (10 tests) passes.
+- Not yet seen in a running Lite window on Mint, Ubuntu or Windows.
+
 ## Port list, monitor options and sketch switch (main app round of 2026-12-13)
 
 - 60 Rust tests pass, including `the_port_list_fits_every_port_without_scrolling`
@@ -9,6 +25,13 @@
 - `tools/verify_history_search.py` (30 checks) opens another sketch in the same
   worker and checks that the board and port are cleared, the monitor stopped and the
   port claim released.
+- Both launchers are rebuilt with these changes. `UBUNTU` is linked through
+  cargo-zigbuild for `x86_64-unknown-linux-gnu.2.39` and needs nothing newer than
+  GLIBC_2.39; the copy it replaces asked for GLIBC_2.43, which Mint 22 and Ubuntu
+  24.04 do not have. `WINDOWS.exe` is a GNU cross-build linked by zig: GUI
+  subsystem, icon resource from `zig rc`, and the Universal C Runtime that
+  Windows 10 and 11 include, with no MinGW DLL. Main's `direct/verify_lite_launch.py`
+  (10 tests) passes.
 - Not yet seen in a running Lite window on Mint, Ubuntu or Windows.
 
 ## Wi-Fi (OTA) boards

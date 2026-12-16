@@ -176,7 +176,7 @@ class UploadPresentationChecks(unittest.TestCase):
         info = board_info(name)
         api = Collector(info, name)
         log = MicroPythonBuildLog(api, None, name, "/dev/ttyACM0")
-        log.heading("UPLOADING", "esptool", stage="Upload", activity="Uploading")
+        log.heading("FLASHING MICROPYTHON FIRMWARE", "esptool", stage="Firmware flash", activity="Flashing Firmware")
         log.esptool(info, "/dev/ttyACM0", "460800")
         # esptool v4 from ESP-IDF, as MicroPython's flash prints it: a line per written block.
         lines = ["esptool.py v4.8.1", "Serial port /dev/ttyACM0", "Connecting...",

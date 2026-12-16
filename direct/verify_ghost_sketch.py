@@ -356,7 +356,34 @@ class GhostSketchChecks(unittest.TestCase):
         self.assertFalse(new_path.exists())
         self.assertTrue(other.is_dir())
 
-    def test_automatic_release_preserves_ghost_ai_recovery_history(self):
+    def test_save_copies_src_and_web_bundle_files_and_moves_every_tab(self):
+        # A C++ sketch keeps .h/.cpp in src/h and src/cpp and a Web Bundle in data/;
+        # saving must carry them, or deleting the Ghost would lose them.
+        api = self.backend()
+        self.assertTrue(api.create_ghost_project()["success"])
+        original = api.sketch_dir_path
+        extra = {"src/h/pins.h": b"#pragma once\n", "src/cpp/pins.cpp": b"// pins\n",
+                 "data/index.html": b"<p>hi</p>\n", "data/style.css": b"p{}\n", "data/app.js": b"// js\n"}
+        for name, content in extra.items():
+            (original / name).parent.mkdir(parents=True, exist_ok=True)
+            (original / name).write_bytes(content)
+        result = api.save_ghost_project(str(self.root), sketch_name="Bundle")
+        self.assertTrue(result["success"], result)
+        saved = self.root / "Bundle"
+        for name, content in extra.items():
+            self.assertEqual((saved / name).read_bytes(), content)
+        self.assertTrue((saved / "Bundle.ino").is_file())
+        mapping = result["path_mapping"]
+        self.assertEqual(mapping[str(original / "GhostSketch.ino")], str(saved / "Bundle.ino"))
+        for name in extra:
+            self.assertEqual(mapping[str(original / name)], str(saved / name))
+        self.assertTrue(all(not value.startswith(str(original)) for value in mapping.values()))
+        self.assertTrue(api.release_saved_ghost(str(original))["success"])
+        self.assertFalse(original.exists())
+        self.assertFalse(original.parent.exists())
+        self.assertEqual((saved / "data/index.html").read_bytes(), extra["data/index.html"])
+
+    def test_automatic_release_deletes_ghost_even_with_ai_history(self):
         api = self.backend()
         self.assertTrue(api.create_ghost_project()["success"])
         original = api.sketch_dir_path
@@ -365,12 +392,13 @@ class GhostSketchChecks(unittest.TestCase):
         history.write_bytes(b"exact fixture recovery history\r\n")
         self.assertTrue(api.save_ghost_project(str(self.root / "saved-with-history"))["success"])
         release = getattr(api, "release_saved_ghost", None)
-        self.assertTrue(callable(release), "Automatic release must preserve AI history")
+        self.assertTrue(callable(release), "Automatic release is missing")
         result = release(str(original))
         self.assertTrue(result["success"], result)
-        self.assertTrue(result["retained"])
-        self.assertEqual(result["recovery_path"], str(original))
-        self.assertEqual(history.read_bytes(), b"exact fixture recovery history\r\n")
+        self.assertFalse(result.get("retained"))
+        # The owner wants the Ghost gone once saved; the saved copy stays whole.
+        self.assertFalse(original.exists())
+        self.assertTrue(api.sketch_dir_path.is_dir())
         self.assertFalse((api.sketch_dir_path / ".mcu_flasher_build_cache").exists())
 
     def test_automatic_release_removes_ghost_without_ai_history(self):
@@ -383,7 +411,7 @@ class GhostSketchChecks(unittest.TestCase):
         self.assertTrue(release(str(original))["success"])
         self.assertFalse(original.exists())
 
-    def test_first_ai_edit_in_an_open_ghost_defers_cleanup_for_recovery(self):
+    def test_ai_edited_ghost_is_still_deleted_after_save(self):
         from main.core.ai_review import AIReviewManager
         api = self.backend()
         api.ai_review_manager = AIReviewManager()
@@ -399,8 +427,8 @@ class GhostSketchChecks(unittest.TestCase):
         self.assertTrue(self.ghost.has_ghost_recovery_history(original))
         self.assertTrue(api.save_ghost_project(str(self.root / "saved-with-review"))["success"])
         result = api.release_saved_ghost(str(original))
-        self.assertTrue(result.get("retained"), result)
-        self.assertTrue(original.is_dir())
+        self.assertTrue(result.get("success"), result)
+        self.assertFalse(original.exists())
 
 
 if __name__ == "__main__":

@@ -404,7 +404,16 @@ class GhostSketchController(QObject):
                 "type": "warning" if warning else "success"})
         except Exception:
             pass  # Reporting cannot veto already-published source files.
+        leaving = self._leaving
         self._complete(True)
+        # Refresh the editor from the saved folder (owner's ask), so every tab
+        # reads the saved copy and nothing is left from the deleted Ghost.
+        try:
+            backend = self.workspace._backend
+            if not leaving and str(backend.sketch_dir_path) == saved_path:
+                self.workspace._editor_panel.reload_project()
+        except Exception:
+            pass  # The tabs already point at the saved paths.
 
     def _release_project(self, path: str, preserve_recovery: bool = False, *, retirements=(), saved_path="") -> None:
         backend = self.workspace._backend
@@ -426,7 +435,7 @@ class GhostSketchController(QObject):
                 self._saved_cleanup_finished.emit(saved_path, error)
             elif error:
                 try:
-                    backend.emit("console:log", {"text": error, "tag": "warning", "newline": True})
+                    backend.emit("notification", {"title": "Temporary sketch kept", "message": error, "type": "warning"})
                 except Exception:
                     pass  # Retain the temporary project when reporting is unavailable.
         try:

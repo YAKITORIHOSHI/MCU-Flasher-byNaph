@@ -4,7 +4,8 @@ Windows lists the shortcuts in this account's Start Menu\\Programs folder among 
 so with one there MCU Flasher is found by name wherever its folder is. The shortcut starts
 the launcher in that folder (LAUNCHER\\WINDOWS.exe) with the app's icon, and carries the
 app's AppUserModelID, so the taskbar shows the app's own name and icon for its windows.
-Setup writes it each time it runs, so a moved folder is followed.
+Setup writes it each time it runs, so a moved folder is followed. Start and Search draw no
+icon from a network share (a blank page), so an icon there is copied to this PC first.
 
 The shortcut is written in a child process (this file run as a script), so a shell that
 misbehaves can only cost the entry, never Setup itself. Standard library only: Setup runs
@@ -17,13 +18,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-NAME = "MCU Flasher by Naph"
+NAME = "MCU Flasher"
 DESCRIPTION = "Compile and upload sketches to microcontroller boards"
 LITE_NAME = "MCU Lite"
-# Lite's shortcut before it was renamed; Setup removes it so Search lists Lite once.
+# Shortcuts from before each rename; Setup removes them so Search lists each app once.
+# Bootstrap has no entry of its own: it runs whenever the app or Lite starts.
+LEGACY_NAMES = ("MCU Flasher by Naph", "MCU Flasher Bootstrap")
 LEGACY_LITE_NAMES = ("MCU Flasher Lite",)
 LITE_DESCRIPTION = "A lightweight workbench for compiling and uploading sketches"
 # main.qt.taskbar's ID: the taskbar shows this shortcut's name and icon for those windows.
@@ -41,6 +45,7 @@ _RPC_E_CHANGED_MODE = -2147417850       # 0x80010106: this thread already chose 
 _QUERY_INTERFACE, _RELEASE = 0, 2
 _LINK_GET_PATH, _LINK_SET_DESCRIPTION, _LINK_SET_WORKING_DIRECTORY = 3, 7, 9      # IShellLinkW
 _LINK_GET_ARGUMENTS, _LINK_SET_ARGUMENTS, _LINK_SET_ICON_LOCATION, _LINK_SET_PATH = 10, 11, 17, 20
+_LINK_GET_ICON_LOCATION = 16
 _FILE_LOAD, _FILE_SAVE = 5, 6                                                     # IPersistFile
 _STORE_GET_VALUE, _STORE_SET_VALUE, _STORE_COMMIT = 5, 6, 7                       # IPropertyStore
 
@@ -90,6 +95,38 @@ def programs_folder() -> Path | None:
         pass
     appdata = os.environ.get("APPDATA", "").strip()
     return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" if appdata else None
+
+
+def _on_network(path: Path) -> bool:
+    """A UNC path or a mapped network drive."""
+    text = str(path)
+    if text.startswith(("\\\\", "//")):
+        return True
+    drive = os.path.splitdrive(text)[0]
+    if sys.platform != "win32" or not drive.endswith(":"):
+        return False
+    try:
+        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4  # DRIVE_REMOTE
+    except (AttributeError, OSError):
+        return False
+
+
+def local_icon(icon: Path) -> Path:
+    """The icon a shortcut names: one on a network share is copied to this PC's own disk first."""
+    base = os.environ.get("LOCALAPPDATA", "").strip()
+    if not base or not _on_network(icon):
+        return icon
+    copy = Path(base) / "MCU-Flasher" / "icons" / icon.name
+    try:
+        data = icon.read_bytes()
+        if not copy.is_file() or copy.read_bytes() != data:
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            staged = copy.with_name(copy.name + ".partial")
+            staged.write_bytes(data)
+            os.replace(staged, copy)
+        return copy
+    except OSError:
+        return icon  # Never a reason to go without the entry.
 
 
 def entry_path(folder: Path | None = None, name: str = NAME) -> Path | None:
@@ -157,6 +194,10 @@ def write_link(link_path: Path, target: Path, icon: Path, working: Path, *, argu
     """Write one shortcut, complete or not at all; raises OSError with the step that failed."""
     link_path = Path(link_path)
     link_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        new_icon = os.path.normcase(read_link(link_path)["icon"]) != os.path.normcase(str(icon))
+    except OSError:
+        new_icon = False  # No shortcut yet, or one Windows cannot read: it is replaced either way.
     staged = link_path.with_name(link_path.name + ".partial")
     with _Apartment():
         link = _new_link()
@@ -180,11 +221,20 @@ def write_link(link_path: Path, target: Path, icon: Path, working: Path, *, argu
         finally:
             for pointer in (persist, store, link):
                 _release(pointer)
+    if new_icon:
+        # Start and Search keep the icon an app ID had when they first saw it (a blank one, from a
+        # network share), even after an update notice. A removed entry drops it; the new one is read afresh.
+        link_path.unlink()
+        ctypes.windll.shell32.SHChangeNotify(0x4, 0x1005, str(link_path), None)  # SHCNE_DELETE, PATHW | FLUSH
+        time.sleep(3)
     os.replace(staged, link_path)
+    if sys.platform == "win32":
+        # SHCNE_CREATE or SHCNE_UPDATEITEM, SHCNF_PATHW: Start and Search read the shortcut again.
+        ctypes.windll.shell32.SHChangeNotify(0x2 if new_icon else 0x2000, 0x0005, str(link_path), None)
 
 
 def read_link(link_path: Path) -> dict:
-    """A shortcut's target, arguments and app ID, as Windows reads them back."""
+    """A shortcut's target, arguments, app ID and icon file, as Windows reads them back."""
     with _Apartment():
         link = _new_link()
         store = persist = None
@@ -197,6 +247,9 @@ def read_link(link_path: Path) -> dict:
             arguments = ctypes.create_unicode_buffer(32768)
             _check(_method(link, _LINK_GET_ARGUMENTS, ctypes.c_wchar_p, ctypes.c_int)(arguments, len(arguments)),
                    "GetArguments")
+            icon, index = ctypes.create_unicode_buffer(32768), ctypes.c_int()
+            _check(_method(link, _LINK_GET_ICON_LOCATION, ctypes.c_wchar_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int))(
+                icon, len(icon), ctypes.byref(index)), "GetIconLocation")
             store = _query(link, _PROPERTY_STORE_IID)
             key, value = _PropertyKey(_APP_ID_FORMAT, _APP_ID), _PropVariant()
             _check(_method(store, _STORE_GET_VALUE, ctypes.POINTER(_PropertyKey), ctypes.POINTER(_PropVariant))(
@@ -205,7 +258,7 @@ def read_link(link_path: Path) -> dict:
                 app_id = value.text if value.type == _VT_LPWSTR else ""
             finally:
                 ctypes.windll.ole32.PropVariantClear(ctypes.byref(value))
-            return {"target": target.value, "arguments": arguments.value, "app_id": app_id}
+            return {"target": target.value, "arguments": arguments.value, "app_id": app_id, "icon": icon.value}
         finally:
             for pointer in (persist, store, link):
                 _release(pointer)
@@ -215,7 +268,7 @@ def read_link(link_path: Path) -> dict:
 
 def ensure_entry(root: Path = ROOT, *, run=subprocess.run, folder: Path | None = None,
                  lite: bool = False) -> tuple[bool, str]:
-    """Write the Start menu entry for the app (or Lite) in ``root``; (written, what to log). Never raises."""
+    """Write the Start menu entry for the app or Lite in ``root``; (written, what to log). Never raises."""
     if sys.platform != "win32" and run is subprocess.run:
         return True, ""
     root = Path(root)
@@ -232,7 +285,7 @@ def ensure_entry(root: Path = ROOT, *, run=subprocess.run, folder: Path | None =
     if link is None:
         return False, f"{what} was not added: this account has no Start menu folder."
     command = [sys.executable, "-I", str(Path(__file__).resolve()), str(link), str(launcher),
-               str(icon if icon.is_file() else launcher), str(working), *extra]
+               str(local_icon(icon) if icon.is_file() else launcher), str(working), *extra]
     options = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
     try:
         result = run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -242,20 +295,19 @@ def ensure_entry(root: Path = ROOT, *, run=subprocess.run, folder: Path | None =
     if result.returncode:
         reason = (result.stderr or "").strip().splitlines()[-1:] or [f"exit {result.returncode}"]
         return False, f"{what} could not be written: {reason[0]}"
-    if lite:
-        for legacy in LEGACY_LITE_NAMES:
-            try:
-                link.with_name(f"{legacy}.lnk").unlink(missing_ok=True)
-            except OSError:
-                pass
+    for legacy in LEGACY_LITE_NAMES if lite else LEGACY_NAMES:
+        try:
+            link.with_name(f"{legacy}.lnk").unlink(missing_ok=True)
+        except OSError:
+            pass
     return True, f"{name} is in the Start menu, so Windows Search finds it by name."
 
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) not in (5, 7):
-            raise SystemExit("usage: start_menu.py LINK TARGET ICON WORKING_FOLDER [APP_ID DESCRIPTION]")
-        named = dict(zip(("app_id", "description"), sys.argv[5:]))
+        if len(sys.argv) not in (5, 7, 8):
+            raise SystemExit("usage: start_menu.py LINK TARGET ICON WORKING_FOLDER [APP_ID DESCRIPTION [ARGUMENTS]]")
+        named = dict(zip(("app_id", "description", "arguments"), sys.argv[5:]))
         write_link(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), **named)
     except OSError as exc:
         print(exc, file=sys.stderr)

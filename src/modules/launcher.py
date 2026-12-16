@@ -73,7 +73,7 @@ def _verify_storage_drive_type():
         drive_type = ctypes.windll.kernel32.GetDriveTypeW(str(drive_root))
         if drive_type == DRIVE_REMOVABLE:
             msg = (
-                f"MCU Flasher by Naph cannot be run directly from a USB flash drive or removable disk ({drive_root}).\n\n"
+                f"MCU Flasher cannot be run directly from a USB flash drive or removable disk ({drive_root}).\n\n"
                 f"Current Path: {SCRIPT_DIR}\n\n"
                 "High-speed disk access (SSD/HDD) is required for toolchain compilation and workspace storage.\n\n"
                 "Please copy the entire MCU Flasher folder to an internal SSD or HDD drive (e.g. C:\\ or D:\\ drive) "
@@ -83,7 +83,7 @@ def _verify_storage_drive_type():
                 ctypes.windll.user32.MessageBoxW(
                     0,
                     msg,
-                    "MCU Flasher by Naph — Storage Location Notice",
+                    "MCU Flasher — Storage Location Notice",
                     0x10,  # MB_ICONERROR
                 )
             except Exception:
@@ -237,9 +237,9 @@ def _notify_already_starting():
     try:
         ctypes.windll.user32.MessageBoxW(
             0,
-            "MCU Flasher by Naph is already starting up in another window.\n\n"
+            "MCU Flasher is already starting up in another window.\n\n"
             "Please wait for it to finish loading before launching it again.",
-            "MCU Flasher by Naph",
+            "MCU Flasher",
             0x40,  # MB_ICONINFORMATION
         )
     except Exception:
@@ -259,7 +259,7 @@ if __name__ == "__main__":
             "MCU Flasher keeps its settings and downloads inside its own folder, but it cannot write to\n"
             f"{APP_ROOT}\n\nAccept the permission prompt at the next start, or move the folder "
             "to one you can write to.",
-            "MCU Flasher by Naph",
+            "MCU Flasher",
             0x30,  # MB_ICONWARNING
         )
         sys.exit(1)
@@ -291,7 +291,7 @@ if __name__ == "__main__":
                     0,
                     f"The sketch project '{cand_project.name}' is already open in another window.\n\n"
                     "Switched focus to the active window.",
-                    "MCU Flasher by Naph",
+                    "MCU Flasher",
                     0x40,
                 )
                 sys.exit(0)
@@ -431,7 +431,7 @@ except Exception as e:
         ctypes.windll.user32.MessageBoxW(
             0,
             msg,
-            "MCU Flasher by Naph — Startup Error",
+            "MCU Flasher — Startup Error",
             0x10,
         )
     except Exception:

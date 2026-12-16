@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-main.qt.settings_dialog — Comprehensive Settings Dialog for MCU Flasher by Naph.
+main.qt.settings_dialog — Comprehensive Settings Dialog for MCU Flasher.
 
 Uses the active glass palette with structured, resource-aware configuration:
   • Performance Settings (CPU multithreading, Continuous panel resize, Console font size, Warning filter)
@@ -67,7 +67,7 @@ class SettingsDialog(GlassDialog):
     def __init__(self, backend: "MCUWebBackendAPI", parent: Optional[QWidget] = None):
         super().__init__(parent)
         self._backend = backend
-        self.setWindowTitle("Settings — MCU Flasher by Naph")
+        self.setWindowTitle("Settings — MCU Flasher")
 
         fit_dialog(self, (560, 680), (340, 300))
         _this_file = Path(__file__).resolve()

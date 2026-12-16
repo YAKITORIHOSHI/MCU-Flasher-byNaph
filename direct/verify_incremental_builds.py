@@ -161,6 +161,41 @@ class RealIncrementalBuilds(unittest.TestCase):
         self.edit_pin(11)
         self.assertEqual(self.compile(), ["Compiling src/first.ino.cpp"])
 
+    def test_organized_sources_and_secret_keys_build(self):
+        from main.core import secret_keys
+        from main.core.sketch_layout import organize
+        (self.sketch / "LED.h").write_text("#pragma once\nvoid blink_once();\n", encoding="utf-8")
+        (self.sketch / "LED.cpp").write_text('#include <Arduino.h>\n#include "LED.h"\n'
+                                             "void blink_once() { Serial.println(WIFI_SSID); }\n", encoding="utf-8")
+        (self.sketch / "first.ino").write_text('#include "LED.h"\nvoid setup() { Serial.begin(9600); '
+                                               "Serial.println(WIFI_SSID); blink_once(); }\nvoid loop() {}\n",
+                                               encoding="utf-8")
+        self.assertEqual(len(organize(self.sketch)), 2)
+        self.assertIn('#include "src/h/LED.h"', (self.sketch / "first.ino").read_text(encoding="utf-8"))
+        self.assertIn('#include "../h/LED.h"', (self.sketch / "src/cpp/LED.cpp").read_text(encoding="utf-8"))
+        home = self.root / "secret-home"
+        self.stack.enter_context(patch.object(secret_keys, "_home", lambda: home))
+        self.stack.enter_context(patch.object(secret_keys, "_computer_key_cache", None))
+        secret_keys.store("global", "WIFI_SSID", "net-one")
+        units = self.compile()
+        self.assertTrue(any("src/src/cpp/LED.cpp" in unit for unit in units), units)
+        firmware = next((self.sketch / ".mcu_flasher_build_cache").rglob("firmware.elf"))
+        self.assertIn(b"net-one", firmware.read_bytes())
+        self.assertNotIn("net-one", "".join(path.read_text(encoding="utf-8", errors="replace")
+                                            for path in self.sketch.rglob("*") if path.is_file()
+                                            and ".pio" not in path.parts and path.suffix != ".h"))
+        # A changed key rebuilds the sketch's own units only.
+        secret_keys.store("global", "WIFI_SSID", "net-two")
+        units = self.compile()
+        self.assertTrue(units and all("FrameworkArduino" not in unit for unit in units), units)
+        self.assertIn(b"net-two", next((self.sketch / ".mcu_flasher_build_cache").rglob("firmware.elf")).read_bytes())
+        # A deleted source leaves no staged copy behind to be linked twice.
+        (self.sketch / "src/cpp/LED.cpp").unlink()
+        (self.sketch / "first.ino").write_text('#include "src/h/LED.h"\nvoid blink_once() {}\n'
+                                               "void setup() { blink_once(); }\nvoid loop() {}\n", encoding="utf-8")
+        self.compile()
+        self.assertEqual(list((self.sketch / ".mcu_flasher_build_cache").rglob("src/cpp/LED.cpp")), [])
+
     def test_saved_upload_reuses_the_verified_firmware(self):
         self.compile()
         self.assertTrue(self.api.check_can_skip_compile())

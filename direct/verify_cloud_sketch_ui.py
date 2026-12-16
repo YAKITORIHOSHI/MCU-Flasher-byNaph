@@ -123,6 +123,11 @@ class FakeService:
     def working_directory(self, sketch_id, sketch_name=None, *, is_project_open=None):
         return self.root / "cloud-copy"
 
+    def local_copy_state(self, root, sketch_id):
+        """(edited here, changed in Cloud): the fixture's cloud snapshot never moves on."""
+        self.record("state", root, sketch_id)
+        return (Path(root) / "Sensor.ino").read_text(encoding="utf-8") != "// cloud snapshot\n", False
+
     def pull_project(self, sketch_id, destination=None, revision=None, **kwargs):
         self.record("pull", sketch_id, destination, revision)
         folder = Path(destination or self.working_directory(sketch_id))
@@ -667,6 +672,33 @@ class CloudUIChecks(unittest.TestCase):
             self.assertTrue(button.isEnabled(), button.text())
         self.assertEqual(panel._linked.text(), "Open sketch: Current cloud sketch", "No version number, and no time yet")
 
+    def test_sign_in_only_dialog_closes_once_signed_in_and_lists_no_sketches(self):
+        # Secret Keys' Cloud Keys opens the Cloud window only to sign in: the sketch list never opens.
+        self.service.authenticated = False
+        dialog = CloudSketchDialog(self.backend, sign_in_only=True)
+        self.widgets.append(dialog)
+        dialog.show()
+        panel = dialog.panel
+        self.wait(lambda: not panel._busy)
+        self.assertTrue(panel._login_fields.isVisible())
+        panel._email.setText("fixture@example.invalid")
+        panel._password.setText("bad-password")
+        panel._sign_in()
+        self.wait(lambda: not panel._busy)
+        self.assertTrue(dialog.isVisible(), "A failed sign-in keeps the window open")
+        panel._password.setText("fixture pass")
+        panel._sign_in()
+        self.wait(lambda: not dialog.isVisible())
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertNotIn("list", [call[0] for call in self.service.calls])
+        # A kept sign-in restored as the window opens closes it as well.
+        again = CloudSketchDialog(self.backend, sign_in_only=True)
+        self.widgets.append(again)
+        again.show()
+        self.wait(lambda: not again.isVisible())
+        self.assertEqual(again.result(), QDialog.DialogCode.Accepted)
+        self.assertNotIn("list", [call[0] for call in self.service.calls])
+
     def test_cloud_view_explains_push_and_pull_for_an_unlinked_sketch(self):
         dialog = CloudSketchDialog(self.backend)
         self.widgets.append(dialog)
@@ -720,13 +752,50 @@ class CloudUIChecks(unittest.TestCase):
         panel = self.panel()
         panel._open_cloud()
         self.wait(lambda: not panel._busy)
-        self.backend.open_project_window.assert_called_once_with(str(self.service.working_directory("fixture")))
-        path = self.service.working_directory("fixture") / "Sensor.ino"
-        path.write_text("// unsaved closed local changes\n")
+        working = str(self.service.working_directory("fixture"))
+        self.backend.open_project_window.assert_called_once_with(working)
+        # The same sketch, unchanged on both sides: it opens without asking.
         panel._open_cloud()
         self.wait(lambda: not panel._busy)
+        self.assertEqual(self.backend.open_project_window.call_count, 2)
+        path = self.service.working_directory("fixture") / "Sensor.ino"
+        path.write_text("// unsaved closed local changes\n")
+        # Changed here: the prompt says the sketch is already on this computer and offers to open it.
+        with patch("main.qt.cloud_sketch_panel._CloudLocalReplaceDialog") as dialog:
+            dialog.OPEN_LOCAL = _CloudLocalReplaceDialog.OPEN_LOCAL
+            dialog.return_value.exec.return_value = _CloudLocalReplaceDialog.OPEN_LOCAL
+            panel._open_cloud()
+            self.wait(lambda: not panel._busy)
+        prompt = dialog.call_args.args[0]
+        self.assertEqual((prompt["root"], prompt["edited"], prompt["moved"]), (working, True, False))
+        self.assertEqual(self.backend.open_project_window.call_args.args, (working,))
+        self.assertEqual(self.backend.open_project_window.call_count, 3)
         self.assertEqual(sum(row[0] == "pull" for row in self.service.calls), 1)
         self.assertEqual(path.read_text(), "// unsaved closed local changes\n")
+        # Use cloud replaces it, only when chosen.
+        with patch("main.qt.cloud_sketch_panel._CloudLocalReplaceDialog") as dialog:
+            dialog.OPEN_LOCAL = _CloudLocalReplaceDialog.OPEN_LOCAL
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            panel._open_cloud()
+            self.wait(lambda: not panel._busy)
+        self.assertEqual([row[2].get("destination", row[1][1]) for row in self.service.calls if row[0] == "pull"][-1],
+                         working)
+        self.assertEqual(path.read_text(), "// cloud snapshot\n")
+        self.assertEqual(self.backend.open_project_window.call_count, 4)
+
+    def test_local_name_collision_can_open_the_local_project_instead(self):
+        panel = self.panel()
+        existing = self.root / "existing"
+        existing.mkdir()
+        collision = CloudLocalConflict(existing, "fixture", "Sensor sketch", "fixture-state", 3)
+        self.service.working_directory = Mock(side_effect=collision)
+        with patch("main.qt.cloud_sketch_panel._CloudLocalReplaceDialog") as dialog:
+            dialog.OPEN_LOCAL = _CloudLocalReplaceDialog.OPEN_LOCAL
+            dialog.return_value.exec.return_value = _CloudLocalReplaceDialog.OPEN_LOCAL
+            panel._open_cloud()
+            self.wait(lambda: not panel._busy)
+        self.assertFalse(any(row[0] == "pull" for row in self.service.calls))
+        self.backend.open_project_window.assert_called_once_with(str(existing))
 
     def test_open_passes_worker_window_lookup_and_focuses_legacy_copy(self):
         panel = self.panel()
@@ -809,9 +878,15 @@ class CloudUIChecks(unittest.TestCase):
         self.assertIn("Close that workspace", panel._status.text())
         self.assertFalse(any(row[0] == "pull" for row in self.service.calls))
 
-    def test_local_replacement_prompt_defaults_to_cancel_and_fits_compact_palettes(self):
+    def test_local_replacement_prompt_defaults_to_open_local_and_fits_compact_palettes(self):
         panel = self.panel()
         conflict = {"root": str(self.root / ("long name Ω " * 15)), "name": "Long sketch Ω " * 6}
+        linked = dict(conflict, edited=True, moved=True)
+        dialog = _CloudLocalReplaceDialog(linked, panel)
+        self.widgets.append(dialog)
+        self.assertEqual(dialog.windowTitle(), "Sketch already on this computer")
+        self.assertEqual(dialog.replace_button.text(), "Use cloud")
+        dialog.close()
         for mode in ("default", "light", "solarized_dark"):
             APP.setStyleSheet(build_stylesheet(mode))
             panel.apply_theme(mode)
@@ -819,10 +894,12 @@ class CloudUIChecks(unittest.TestCase):
             self.widgets.append(dialog)
             dialog.show()
             self.settle_layout()
-            self.assertTrue(dialog.cancel_button.isDefault())
+            self.assertTrue(dialog.open_button.isDefault())
+            self.assertFalse(dialog.cancel_button.isDefault())
             self.assertFalse(dialog.replace_button.isDefault())
             self.assert_visible_in_ancestors(dialog.cancel_button)
             self.assert_visible_in_ancestors(dialog.replace_button)
+            self.assert_visible_in_ancestors(dialog.open_button)
             self.assertEqual(dialog._body_scroll.horizontalScrollBar().maximum(), 0)
             scale = os.environ.get("QT_SCALE_FACTOR", "1")
             self.assertTrue(dialog.grab().save(str(self.output / f"{mode}-local-replace-scale-{scale}.png")))

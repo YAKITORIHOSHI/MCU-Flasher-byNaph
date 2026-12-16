@@ -115,6 +115,8 @@ class PackageOutput:
         self.emit("progress", label)
 
     def _record(self, text):
+        from src.modules.library_names import hide_library_paths
+        text = hide_library_paths(text)  # A library by its name and version, never its folder.
         if notice := known_builder_notice(text):
             self.emit("dim", notice)
             return

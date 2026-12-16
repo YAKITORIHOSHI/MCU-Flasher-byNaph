@@ -952,9 +952,9 @@ class WindowsPanelChecks(unittest.TestCase):
             "WS_MINIMIZEBOX", "WS_MAXIMIZEBOX", "WS_SYSMENU", "WS_POPUP", "WS_BORDER",
             "WS_CHILD", "WS_EX_DLGMODALFRAME", "WS_EX_APPWINDOW", "WS_EX_WINDOWEDGE",
             "WS_EX_CLIENTEDGE", "WS_EX_LAYERED", "WS_EX_TOOLWINDOW", "SWP_FRAMECHANGED",
-            "SWP_NOZORDER", "SWP_NOACTIVATE", "SWP_HIDEWINDOW", "SWP_SHOWWINDOW",
+            "SWP_NOZORDER", "SWP_NOACTIVATE", "SWP_HIDEWINDOW", "SWP_SHOWWINDOW", "SW_SHOWNA",
         ))})
-        for name, value in (("win32gui", native), ("win32con", constants)):
+        for name, value in (("win32gui", native), ("win32con", constants), ("user32", native)):
             patched = patch.object(self.module, name, value)
             patched.start()
             self.addCleanup(patched.stop)
@@ -1002,11 +1002,10 @@ class WindowsPanelChecks(unittest.TestCase):
         panel = self.panel
         native, constants = self.owned_panel()
 
-        def apply_posted_position(_hwnd, _after, _x, _y, _w, _h, flags):
-            if flags & constants.SWP_SHOWWINDOW:
-                native.IsWindowVisible.return_value = True
+        def apply_posted_show(_hwnd, _command):
+            native.IsWindowVisible.return_value = True
 
-        native.SetWindowPos.side_effect = apply_posted_position
+        native.ShowWindowAsync.side_effect = apply_posted_show
         with patch("src.modules.windows_tool_session.owned_tool_window", return_value=99) as lookup:
             panel._poll_for_ai_window()
             lookup.assert_not_called()
@@ -1025,9 +1024,13 @@ class WindowsPanelChecks(unittest.TestCase):
             self.assertTrue(panel._embed_container.isVisible(), "The fitted terminal must render behind the card")
             self.assertEqual(json.loads((self.root / "embedded").read_text(encoding="utf-8")), [600, 360])
             self.assertEqual(panel._status_badge.text(), badge)
-        native.ShowWindow.assert_not_called()
-        self.assertTrue(any(call.args[-1] & constants.SWP_SHOWWINDOW and call.args[-1] & 0x4000
-                            for call in native.SetWindowPos.call_args_list))
+        native.ShowWindow.assert_not_called()  # It would wait on a busy Assistant process.
+        # Only ShowWindow sends WM_SHOWWINDOW: without it WinForms keeps WebView2 hidden, and
+        # the page (document.hidden) never paints or reports ready, so "Loading..." stays.
+        native.ShowWindowAsync.assert_called_with(99, constants.SW_SHOWNA)
+        self.assertFalse(any(call.args[-1] & constants.SWP_SHOWWINDOW for call in native.SetWindowPos.call_args_list),
+                         "SWP_SHOWWINDOW shows the view without WM_SHOWWINDOW")
+        self.assertTrue(all(call.args[-1] & 0x4000 for call in native.SetWindowPos.call_args_list))
         native.EnumChildWindows.assert_not_called()
 
     def test_settings_publish_a_font_update_to_the_owned_session(self):

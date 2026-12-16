@@ -1,5 +1,5 @@
 ' ---------------------------------------------
-'  MCU Flasher by Naph - Auto-Bootstrap Launcher
+'  MCU Flasher - Auto-Bootstrap Launcher
 '  Restores its private Python if needed, installs deps,
 '  and launches the GUI - fully unattended.
 '
@@ -97,10 +97,10 @@ If fso.DriveExists(driveLetter) Then
     Set driveObj = fso.GetDrive(driveLetter)
     If Err.Number = 0 Then
         If driveObj.DriveType = 1 Then ' 1 = Removable media (USB flash drive / SD card)
-            MsgBox "MCU Flasher by Naph cannot be run directly from a USB flash drive or removable disk (" & driveLetter & ")." & vbCrLf & vbCrLf & _
+            MsgBox "MCU Flasher cannot be run directly from a USB flash drive or removable disk (" & driveLetter & ")." & vbCrLf & vbCrLf & _
                    "High-speed disk access (SSD/HDD) is required for toolchain compilation and workspace storage." & vbCrLf & vbCrLf & _
                    "Please copy the entire MCU Flasher folder to an internal SSD or HDD (e.g. C:\ or D:\ drive) and launch it from there.", _
-                   vbCritical, "MCU Flasher by Naph - Storage Location Notice"
+                   vbCritical, "MCU Flasher - Storage Location Notice"
             WScript.Quit 1
         End If
     End If
@@ -114,7 +114,7 @@ bootstrapFile = scriptDir & "src\modules\launcher.py"
 If Not fso.FileExists(bootstrapFile) Then
     MsgBox "launcher.py not found in:" & vbCrLf & scriptDir & "src\modules\" & vbCrLf & vbCrLf & _
            "Please make sure launcher.py is in the src\modules folder.", _
-           vbCritical, "MCU Flasher by Naph"
+           vbCritical, "MCU Flasher"
     WScript.Quit 1
 End If
 
@@ -154,7 +154,7 @@ If Not runtimeReady And runtimeRefreshInUse Then
     MsgBox "MCU Flasher could not update its Python runtime because the folder is still in use:" & vbCrLf & _
            "  " & scriptDir & "src\_python" & vbCrLf & vbCrLf & _
            "Close every MCU Flasher window, wait a few seconds, then start it again.", _
-           vbExclamation, "MCU Flasher by Naph - Runtime Busy"
+           vbExclamation, "MCU Flasher - Runtime Busy"
     WScript.Quit 1
 End If
 If Not runtimeReady Then
@@ -162,7 +162,7 @@ If Not runtimeReady Then
            "  " & scriptDir & "src\python-runtime" & vbCrLf & vbCrLf & _
            "Download MCU Flasher again, or restore that folder, then start it again." & vbCrLf & _
            "Do NOT install a system Python - this application uses its own isolated runtime.", _
-           vbCritical, "MCU Flasher by Naph - Runtime Missing"
+           vbCritical, "MCU Flasher - Runtime Missing"
     WScript.Quit 1
 End If
 
@@ -209,7 +209,7 @@ If Err.Number <> 0 Then
            "Python: " & launchPython & vbCrLf & _
            "Bootstrap: " & bootstrapFile & vbCrLf & vbCrLf & _
            "Details: " & launchErr, _
-           vbCritical, "MCU Flasher by Naph"
+           vbCritical, "MCU Flasher"
 End If
 On Error GoTo 0
 

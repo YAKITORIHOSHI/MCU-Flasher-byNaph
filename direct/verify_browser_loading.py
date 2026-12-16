@@ -488,7 +488,42 @@ class InstalledUpdateChecks(QtBrowserFixture):
         with patch('main.core.config.set_library_enabled') as remember:
             tab.use_toggle.setChecked(False)
         remember.assert_called_once_with(str(folder), False)
-        self.assertEqual(tab.model.data(tab.model.index(0)), 'ArduinoOTA (3.3.2, built into ESP32, off)')
+        self.assertEqual(tab.model.data(tab.model.index(0)),
+                         f'ArduinoOTA (3.3.2, built into ESP32, off)  #{items[0]["hash_id"]}')
+
+    def test_hand_added_libraries_are_external_and_every_package_has_a_hash_id(self):
+        libs = Path(self.app._download_dir) / 'Libs'
+        for folder, fields in (('ArduinoJson-7.4.2', 'name=ArduinoJson\nversion=7.4.2\n'),
+                               ('ESP32-A2DP-main', 'name=ESP32-A2DP\nversion=1.8.7\n'
+                                                   'url=https://github.com/pschatzmann/ESP32-A2DP\n')):
+            (libs / folder).mkdir(parents=True)
+            (libs / folder / 'library.properties').write_text(fields, encoding='utf-8')
+        index = {'ArduinoJson': {'versions': [dict(version='7.4.2', url='https://example.invalid/ArduinoJson-7.4.2.zip')]}}
+        with patch.object(browser, '_bundled_library_folders', lambda: iter(())):
+            items = self.app._compute_installed_items(libraries=index, boards={}, online=False)
+            offline = self.app._compute_installed_items(libraries={}, boards={}, online=False)
+        listed = {item['name']: item for item in items}
+        self.assertEqual(set(listed), {'ArduinoJson', 'ESP32-A2DP'})
+        self.assertFalse(listed['ArduinoJson'].get('external'))
+        self.assertTrue(listed['ESP32-A2DP']['external'])
+        self.assertFalse(any(item.get('external') for item in offline), 'Without the index nothing is called External')
+        for item in items:
+            self.assertRegex(item['hash_id'], r'^[0-9a-f]{8}$')
+        self.assertEqual(listed['ESP32-A2DP']['hash_id'], browser.package_hash_id(dict(listed['ESP32-A2DP'])),
+                         'The same release has the same ID on every computer')
+        self.assertNotEqual(listed['ESP32-A2DP']['hash_id'], listed['ArduinoJson']['hash_id'])
+        tab = self.app.installed_tab
+        tab._disabled = set()
+        tab.populate(items)
+        a2dp = f"ESP32-A2DP (1.8.7, External)  #{listed['ESP32-A2DP']['hash_id']}"
+        self.assertIn(a2dp, [tab.model.data(tab.model.index(row)) for row in range(tab.model.rowCount())])
+        for query in ('external', '#' + listed['ESP32-A2DP']['hash_id']):
+            tab.search_entry.setText(query)
+            tab.execute_search()
+            self.assertEqual([item['name'] for item in tab.filtered_items], ['ESP32-A2DP'], query)
+        tab.listbox.setCurrentIndex(tab.model.index(0))
+        self.assertIn('External', tab.lbl_type.text())
+        self.assertIn('#' + listed['ESP32-A2DP']['hash_id'], tab.lbl_type.text())
 
 
 class BrowserSleepChecks(QtBrowserFixture):

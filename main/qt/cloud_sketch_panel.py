@@ -22,7 +22,8 @@ from main.qt.glass import GlassDialog
 from main.qt.icons import ActionButton, icon
 from main.qt.setup_components import GlassCard
 from main.qt.assistant_loader import _PhaseTrace
-from main.core.cloud_sketch_service import CloudSketchService, CloudNameConflict, CloudLocalConflict, CloudError, read_project_link
+from main.core.cloud_sketch_service import (CloudSketchService, CloudNameConflict, CloudLocalConflict, CloudLocalCopy,
+                                            CloudError, read_project_link)
 from main.qt.combo_popup import GlassMenu
 from main.qt.sketch_row_delegate import SKETCH_LANGUAGE_ROLE, SketchRowDelegate
 
@@ -317,11 +318,15 @@ class _CloudPasswordDialog(GlassDialog):
 
 
 class _CloudLocalReplaceDialog(GlassDialog):
-    """Explain exactly which local sources an explicitly approved pull replaces."""
+    """Explain exactly which local sources an explicitly approved pull replaces; opening the
+    local copy instead is the default."""
+
+    OPEN_LOCAL = 2  # done() code of "Open local"
 
     def __init__(self, conflict, parent):
         super().__init__(parent)
-        self.setWindowTitle("Local sketch project already exists")
+        linked = "edited" in conflict  # This computer's copy of the same cloud sketch, not a same-name project.
+        self.setWindowTitle("Sketch already on this computer" if linked else "Local sketch project already exists")
         card = GlassCard(self, radius=10)
         card.set_palette(parent._palette)
         outer = QVBoxLayout(self)
@@ -335,23 +340,37 @@ class _CloudLocalReplaceDialog(GlassDialog):
         note.setWordWrap(True)
         note.setMinimumWidth(0)
         note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        note.setText(f'A local sketch project named “{conflict["name"]}” already exists:\n\n'
-                     f'{conflict["root"]}\n\n'
-                     'Replace its root sketch sources and text notes with this cloud version? '
-                     'Local source files absent from the cloud version will be removed. '
-                     'A recovery copy of saved sources is kept. Other files, build caches and AI history are kept.')
+        if linked:
+            difference = ("It has changes that are not in Cloud yet, and Cloud also has a newer version."
+                          if conflict["edited"] and conflict["moved"] else
+                          "It has changes that are not in Cloud yet." if conflict["edited"] else
+                          "Cloud has a newer version of it.")
+            note.setText(f'“{conflict["name"]}” is already saved on this computer:\n\n{conflict["root"]}\n\n'
+                         f'{difference}\n\nOpen the copy on this computer instead? Use cloud replaces its root '
+                         'sketch sources and text notes with the cloud version and keeps a recovery copy of them.')
+        else:
+            note.setText(f'A local sketch project named “{conflict["name"]}” already exists:\n\n'
+                         f'{conflict["root"]}\n\n'
+                         'Open that local project instead, or replace its root sketch sources and text notes '
+                         'with this cloud version? Local source files absent from the cloud version will be '
+                         'removed. A recovery copy of saved sources is kept. Other files, build caches and AI '
+                         'history are kept.')
         content.addWidget(note)
         content.addStretch(1)
         actions = QHBoxLayout()
         self.cancel_button = QPushButton("Cancel", card)
-        self.cancel_button.setDefault(True)
+        self.cancel_button.setAutoDefault(False)
         self.cancel_button.clicked.connect(self.reject)
-        self.replace_button = QPushButton("Replace", card)
+        self.replace_button = QPushButton("Use cloud" if linked else "Replace", card)
         self.replace_button.setAutoDefault(False)
-        self.replace_button.setProperty("cloudPrimary", True)
         self.replace_button.clicked.connect(self.accept)
+        self.open_button = QPushButton("Open local", card)
+        self.open_button.setDefault(True)
+        self.open_button.setProperty("cloudPrimary", True)
+        self.open_button.clicked.connect(lambda: self.done(self.OPEN_LOCAL))
         actions.addWidget(self.cancel_button)
         actions.addWidget(self.replace_button)
+        actions.addWidget(self.open_button)
         layout.addLayout(actions)
         self.setStyleSheet(parent.styleSheet())
         from main.qt.responsive import fit_dialog, ScreenWatcher
@@ -363,6 +382,7 @@ class CloudSketchPanel(QWidget):
     palette_changed = Signal(dict)
     project_pulled = Signal(str)
     cloud_opened = Signal(str)
+    signed_in = Signal()
     _finished = Signal(int, object)
     _job_phase = Signal(int, int)
 
@@ -384,9 +404,11 @@ class CloudSketchPanel(QWidget):
     }
     LOADING_ELAPSED_AFTER_SECONDS = 5
 
-    def __init__(self, backend=None, parent=None, *, service=None, offer_sync=False):
+    def __init__(self, backend=None, parent=None, *, service=None, offer_sync=False, sign_in_only=False):
         super().__init__(parent)
         self._backend = backend
+        # Opened only to sign in (Secret Keys' Cloud Keys): the sketch list is never loaded.
+        self._sign_in_only = bool(sign_in_only)
         # The workspace's Cloud view always shows Push/Pull for its open project, disabled
         # with the reason when that project has no cloud link. The project selector, made for
         # choosing projects, keeps its compact footer and shows them only for a linked project.
@@ -822,6 +844,7 @@ class CloudSketchPanel(QWidget):
     def _snapshot(self, root, *, load_sketches=True, include_saved=False, include_connectivity=False,
                   progress=None):
         service = self._service
+        load_sketches = load_sketches and not self._sign_in_only
         state = {"configured": service.configured, "authenticated": service.is_authenticated,
                  "account": service.account_info, "secure": service.secure_storage_status,
                  "root": root, "link": read_project_link(root) if root else None}
@@ -892,6 +915,9 @@ class CloudSketchPanel(QWidget):
                 if isinstance(exc, CloudLocalConflict):
                     result["local_conflict"] = {"root": exc.root, "name": exc.name, "sketch_id": exc.sketch_id,
                                                 "local_state": exc.local_state, "revision": exc.revision}
+                if isinstance(exc, CloudLocalCopy):
+                    result["local_copy"] = {"root": exc.root, "name": exc.name, "sketch_id": exc.sketch_id,
+                                            "edited": exc.edited, "moved": exc.moved}
                 if getattr(exc, "local_sources_changed", False) and str(getattr(exc, "project_root", root)) == str(root):
                     result["sources_changed"] = True
                     result["value"] = root
@@ -936,6 +962,10 @@ class CloudSketchPanel(QWidget):
         if result.get("local_conflict"):
             self._complete_job()
             self._resolve_local_conflict(result["local_conflict"])
+            return
+        if result.get("local_copy"):
+            self._complete_job()
+            self._resolve_local_copy(result["local_copy"])
             return
         if result.get("upload_conflict"):
             self._complete_job()
@@ -1028,6 +1058,9 @@ class CloudSketchPanel(QWidget):
                 and not result.get("error")):
             self._status.setText(self._state["configuration_error"])
         self._complete_job()
+        if kind in {"initialize", "sign_in", "create"} and not result.get("error") \
+                and self._state.get("authenticated"):
+            self.signed_in.emit()
 
     def _complete_job(self, *, restart_autosave=True):
         token = self._project_token
@@ -1560,7 +1593,13 @@ class CloudSketchPanel(QWidget):
             from main.core.config import find_project_window
             working = self._service.working_directory(sketch_id, sketch_name=row.get("name"),
                 is_project_open=lambda path: bool(find_project_window(str(path))))
-            if find_project_window(str(working)) or read_project_link(working):
+            if find_project_window(str(working)):
+                return working
+            if read_project_link(working):
+                # This computer already holds it: never replace it without asking.
+                edited, moved = self._service.local_copy_state(working, sketch_id)
+                if edited or moved:
+                    raise CloudLocalCopy(working, sketch_id, row.get("name") or working.name, edited, moved)
                 return working
             return self._service.pull_project(sketch_id)
         self._request("open", "Opening cloud sketch in another workspace…", download)
@@ -1574,9 +1613,12 @@ class CloudSketchPanel(QWidget):
             return
         account_uid = self._state.get("account", {}).get("uid")
         dialog = _CloudLocalReplaceDialog(conflict, self)
-        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        choice = dialog.exec()
         dialog.deleteLater()
-        if not accepted:
+        if choice == _CloudLocalReplaceDialog.OPEN_LOCAL:
+            self._request("open", "Opening the local sketch…", lambda: Path(conflict["root"]))
+            return
+        if choice != QDialog.DialogCode.Accepted:
             self._status.setText("Download cancelled. The existing local project is kept.")
             return
         if account_uid != self._state.get("account", {}).get("uid") or not self._can_change_project():
@@ -1590,6 +1632,26 @@ class CloudSketchPanel(QWidget):
                 replace_existing=True, expected_local_state=conflict["local_state"],
                 expected_revision=conflict["revision"], publication_guard=check_target)
         self._request("open", "Replacing existing local sketch sources…", replace, project_io=True)
+
+    def _resolve_local_copy(self, copy):
+        """This computer's copy of the cloud sketch differs from Cloud: open it, or use the cloud version."""
+        if self._closed or self._busy or not self._state.get("authenticated") or not self._can_change_project():
+            return
+        dialog = _CloudLocalReplaceDialog(copy, self)
+        choice = dialog.exec()
+        dialog.deleteLater()
+        if choice == _CloudLocalReplaceDialog.OPEN_LOCAL:
+            self._request("open", "Opening the copy on this computer…", lambda: Path(copy["root"]))
+        elif choice == QDialog.DialogCode.Accepted:
+            from main.core.config import find_project_window
+
+            def replace():
+                if find_project_window(copy["root"]):
+                    raise CloudError("The sketch was opened. Pull the cloud version in its workspace.")
+                return self._service.pull_project(copy["sketch_id"], destination=copy["root"])
+            self._request("open", "Downloading the cloud version…", replace, project_io=True)
+        else:
+            self._status.setText("Kept the copy on this computer as it is.")
 
     def _current_link(self):
         root = self._active_root()
@@ -1746,19 +1808,22 @@ class CloudSketchPanel(QWidget):
 
 
 class CloudSketchDialog(GlassDialog):
-    def __init__(self, backend, parent=None, *, on_pulled=None):
+    def __init__(self, backend, parent=None, *, on_pulled=None, sign_in_only=False):
         super().__init__(parent)
-        self.setWindowTitle("Cloud sketches — MCU Flasher")
+        self.setWindowTitle("Cloud sign-in — MCU Flasher" if sign_in_only else "Cloud sketches — MCU Flasher")
         self.setModal(True)
         self._glass = GlassCard(self, radius=0)
         self._glass.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._glass.lower()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
-        self.panel = CloudSketchPanel(backend, self, offer_sync=True)
+        self.panel = CloudSketchPanel(backend, self, offer_sync=True, sign_in_only=sign_in_only)
         self._glass.set_palette(self.panel._palette)
         self.panel.palette_changed.connect(self._glass.set_palette)
         self.panel.cloud_opened.connect(self.accept)
+        if sign_in_only:
+            # Its caller shows what the account unlocks; the cloud sketch list never opens here.
+            self.panel.signed_in.connect(self.accept)
         layout.addWidget(self.panel)
         if on_pulled and self.panel._pull_handler() is None:
             self.panel.project_pulled.connect(on_pulled)
@@ -1779,8 +1844,8 @@ class CloudSketchDialog(GlassDialog):
         super().done(code)
 
 
-def show_cloud_dialog(backend, parent=None, *, on_pulled=None):
-    dialog = CloudSketchDialog(backend, parent, on_pulled=on_pulled)
+def show_cloud_dialog(backend, parent=None, *, on_pulled=None, sign_in_only=False):
+    dialog = CloudSketchDialog(backend, parent, on_pulled=on_pulled, sign_in_only=sign_in_only)
     dialog.exec()
     dialog.deleteLater()
     return dialog

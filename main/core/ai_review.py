@@ -37,6 +37,10 @@ from main.core.file_utils import (
     hide_hidden_attribute,
     get_ai_review_state_file,
     AIEditBackupStore,
+    C_SOURCE_EXTENSIONS,
+    SOURCE_FOLDERS,
+    WEB_EXTENSIONS,
+    WEB_FOLDER,
     retry_transient_file_operation,
 )
 from main.core import ai_revert
@@ -1624,27 +1628,40 @@ class AIEditWatcher(QObject):
             signal_file.unlink(missing_ok=True)
         except OSError:
             pass
-        current = {}
-        with os.scandir(project) as entries:
-            for entry in entries:
-                path = Path(entry.path)
-                # Filter names before metadata access: user asset directories or
-                # thousands of unrelated files cost no per-entry stat/resolve.
-                if (path.name.startswith(".") or path.suffix.lower() not in self.SKETCH_EXTS
-                        or not entry.is_file(follow_symlinks=False)):
-                    continue
-                key = (AIReviewManager._path_key(path) if entry.is_symlink()
-                       else os.path.normcase(os.path.abspath(entry.path)))
-                try:
-                    stat = entry.stat()
-                    # Windows directory snapshots can omit file identity and
-                    # report different creation metadata than a handle stat.
-                    # Use the same reliable identity for scan and read checks.
-                    if not stat.st_ino:
-                        stat = path.stat()
-                    current[key] = (path, self._signature(stat))
-                except OSError:
-                    continue
+        current, watched = {}, []
+        # Files added by hand or by an AI to src/ or data/ count too. Those folders are polled, never
+        # watched: Windows refuses to rename or delete a watched folder.
+        folders = ((project, self.SKETCH_EXTS), *((project / name, C_SOURCE_EXTENSIONS) for name in SOURCE_FOLDERS),
+                   (project / WEB_FOLDER, WEB_EXTENSIONS))
+        for folder, extensions in folders:
+            try:
+                entries = os.scandir(folder)
+            except OSError:
+                if folder is project:
+                    raise
+                continue  # Most sketches have no src/ or data/.
+            with entries:
+                for entry in entries:
+                    path = Path(entry.path)
+                    # Filter names before metadata access: user asset directories or
+                    # thousands of unrelated files cost no per-entry stat/resolve.
+                    if (path.name.startswith(".") or path.suffix.lower() not in extensions
+                            or not entry.is_file(follow_symlinks=False)):
+                        continue
+                    key = (AIReviewManager._path_key(path) if entry.is_symlink()
+                           else os.path.normcase(os.path.abspath(entry.path)))
+                    try:
+                        stat = entry.stat()
+                        # Windows directory snapshots can omit file identity and
+                        # report different creation metadata than a handle stat.
+                        # Use the same reliable identity for scan and read checks.
+                        if not stat.st_ino:
+                            stat = path.stat()
+                        current[key] = (path, self._signature(stat))
+                    except OSError:
+                        continue
+                    if folder is project:
+                        watched.append(path)
         for key, (path, signature) in current.items():
             if not ready:
                 try:
@@ -1752,7 +1769,7 @@ class AIEditWatcher(QObject):
             if result and result != "cancelled":
                 published.append((key, *event))
         return {"generation": generation, "events": published,
-                "files": [str(path) for path, _ in current.values()], "save_versions": versions}
+                "files": [str(path) for path in watched], "save_versions": versions}
 
     def _finish_scan(self, result) -> None:
         """Queued GUI completion: Qt watcher/timer changes never run in workers."""

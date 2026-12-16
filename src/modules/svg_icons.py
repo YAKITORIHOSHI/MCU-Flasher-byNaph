@@ -59,7 +59,7 @@ def status_name(tag):
             "error": "error", "fail": "error", "severe_alert": "error",
             "warning": "warning", "warn": "warning", "header": "compile",
             "section": "setup", "subsection": "package", "system": "info",
-            "info": "info", "update": "upload"}.get(str(tag), "")
+            "info": "info", "update": "upload", "littlefs": "upload"}.get(str(tag), "")
 
 
 def control_assets(mode):

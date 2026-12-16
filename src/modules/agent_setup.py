@@ -406,7 +406,7 @@ def install(agent_id: str, *, on_line=lambda _line: None, cancelled=lambda: Fals
     """Download one agent and return its executable; raises AgentSetupError with words otherwise."""
     spec, plan = ai_agents.agent(agent_id), ai_agents.install_plan(agent_id)
     if plan is None:
-        raise AgentSetupError(f"{spec.name} is provided by Setup. Run it with --repair if it is missing.")
+        raise AgentSetupError(f"{spec.name} is provided by setup, which installs it again the next time MCU Flasher opens.")
     existing = ai_agents.find_agent(agent_id)
     if existing:
         return existing

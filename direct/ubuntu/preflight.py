@@ -184,7 +184,7 @@ def _check_qt_runtime_files(qt_root: Path, architecture: str, *, lite=False) -> 
             raise RuntimeError(f"A Qt runtime file is missing: {native}. Rerun {linux_label()} Bootstrap.")
         if not elf_matches_host(native, architecture):
             raise RuntimeError(f"{linux_label()}'s Qt runtime was copied from another CPU architecture. "
-                               "Run bash direct/ubuntu/run.sh --repair on this computer.")
+                               "Setup prepares one for this computer when MCU Flasher opens.")
     _check_linked_libraries(paths)
 
 
@@ -225,12 +225,12 @@ def check_qt_python_compatibility() -> None:
         release = int(parts[0]), int(parts[1])
     except (metadata.PackageNotFoundError, ValueError, IndexError) as exc:
         raise RuntimeError(f"The {linux_label()} Qt runtime version cannot be validated. "
-                           "Run bash direct/ubuntu/run.sh --repair.") from exc
+                           "Setup repairs this when MCU Flasher opens.") from exc
     if release >= (6, 12):
         raise RuntimeError(f"PySide6 {version} is incompatible with {linux_label()} Python "
                            f"{sys.version_info[0]}.{sys.version_info[1]}. "
                            "This Linux wheel can crash while rendering. "
-                           "Run bash direct/ubuntu/run.sh --repair to install PySide6 below 6.12.")
+                           "Setup installs PySide6 below 6.12 when MCU Flasher opens.")
 
 
 def check_platformio_click_compatibility() -> None:
@@ -246,11 +246,11 @@ def check_platformio_click_compatibility() -> None:
         release = tuple(int(part) for part in match.groups())
     except (metadata.PackageNotFoundError, ValueError, TypeError) as exc:
         raise RuntimeError(f"The {linux_label()} PlatformIO Click dependency cannot be validated. "
-                           "Run bash direct/ubuntu/run.sh --repair.") from exc
+                           "Setup repairs this when MCU Flasher opens.") from exc
     if not (8, 1, 8) <= release < (8, 2, 0):
         raise RuntimeError(f"Click {version} is incompatible with {linux_label()}'s PlatformIO runtime. "
                            "PlatformIO still uses parsing APIs deprecated in Click 8.2. "
-                           "Run bash direct/ubuntu/run.sh --repair to install Click >=8.1.8,<8.2.")
+                           "Setup installs Click >=8.1.8,<8.2 when MCU Flasher opens.")
 
 
 def runtime_preflight(root=ROOT, *, lite=False) -> None:

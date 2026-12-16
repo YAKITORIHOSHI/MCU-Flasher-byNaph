@@ -5,6 +5,7 @@ outside PIO's enumerated stores, then let the normal checksum-validating package
 manager install its replacement. Staging is retained on interruption.
 """
 from contextlib import contextmanager
+import ctypes
 import hashlib
 import json
 import os
@@ -43,6 +44,38 @@ def _local(path, core):
     if not path.resolve().is_relative_to(core.resolve()):
         raise RuntimeError(f"Package path is redirected outside configured core: {path}")
     return path
+
+
+def _linux_syncfs():
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        function = ctypes.CDLL(None, use_errno=True).syncfs
+    except (AttributeError, OSError):
+        return None
+    function.argtypes = [ctypes.c_int]
+    function.restype = ctypes.c_int
+    return function
+
+
+# Ubuntu, Mint and Fedora: one syncfs commits a staged package (every file and
+# directory) in a single journal flush. A fsync per file waits for its own
+# commit, which on a laptop hard disk took minutes for one ESP32 libs package.
+_SYNCFS = _linux_syncfs()
+
+
+def _sync_filesystem(path):
+    """Flush the whole filesystem holding ``path``; returns False where unsupported."""
+    if _SYNCFS is None:
+        return False
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if _SYNCFS(descriptor) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), str(path))
+    finally:
+        os.close(descriptor)
+    return True
 
 
 def _sync_dir(path):
@@ -182,7 +215,12 @@ def recover_packages(core, log=print):
 
 
 def _tree_signature(folder, *, sync=False, progress=None):
-    """Hash a package tree concurrently; the result is independent of file order."""
+    """Hash a package tree concurrently; the result is independent of file order.
+
+    With ``sync`` the tree is durable on return: one syncfs on Linux, else a
+    fsync per file and directory (Windows keeps its native copier's guarantees).
+    """
+    per_file = _SYNCFS is None
     from src.modules.bootstrap_file_pool import run_all
     from src.modules.bootstrap_platformio import extended_windows_path
     folder = Path(extended_windows_path(folder))
@@ -211,15 +249,17 @@ def _tree_signature(folder, *, sync=False, progress=None):
             # Windows FlushFileBuffers needs a writable handle; source
             # archives may legitimately contain read-only payloads.
             # Publication still waits for the complete verified copy.
-            if sync and sys.platform != "win32":
+            if sync and per_file and sys.platform != "win32":
                 os.fsync(stream.fileno())
         # Dictionary assignment is atomic; each worker owns one distinct key.
         result[relative] = ("file", info.st_size, stat.S_IMODE(info.st_mode), digest.hexdigest())
 
     run_all(hash_file, files, progress=progress)
-    if sync:
+    if sync and per_file:
         for root in roots:
             _sync_dir(root)
+    elif sync:
+        _sync_filesystem(folder)
     return result
 
 

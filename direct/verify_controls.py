@@ -751,6 +751,48 @@ class ControlChecks(unittest.TestCase):
         window._editor_panel.trigger_save_all.assert_not_called()
         self.backend.clean_cache.assert_not_called()
 
+    def test_ai_presses_buttons_like_a_click(self):
+        """`mcu-flasher` (main/qt/ai_buttons.py) goes through a click's checks and save, and hears why not."""
+        window = self.own(QMainWindow())
+        window._editor_panel = SimpleNamespace(trigger_save_all=Mock())
+        toolbar = PrimaryToolbar(self.backend, window)
+        window.addToolBar(toolbar)
+        answers = []
+        toolbar.press("compile", answers.append)
+        self.assertEqual(answers, ["Select a board to compile."], "The disabled button's tooltip says why")
+        window._editor_panel.trigger_save_all.assert_not_called()
+
+        def starts():
+            self.backend.is_busy = True
+        self.backend.current_board, self.backend.current_port = "Demo", "COM99"
+        self.backend.compile_sketch.side_effect = starts
+        toolbar.press("compile", answers.append)
+        self.backend.compile_sketch.assert_not_called()
+        window._editor_panel.trigger_save_all.call_args.kwargs["callback"]()
+        self.backend.compile_sketch.assert_called_once()
+        self.assertEqual(answers[-1], "", "Pressed after the editor saved")
+        toolbar.press("upload", answers.append)
+        self.assertIn("Wait for", answers[-1], "One action at a time")
+        self.backend.is_busy = False
+
+        self.backend.upload_sketch.side_effect = None  # The backend paused it for unreviewed AI edits.
+        self.backend.ai_review_manager = SimpleNamespace(has_any_pending_ai_edits=lambda: True,
+                                                         get_ai_edit_reviews=lambda: [{}, {}])
+        toolbar.press("upload", answers.append)
+        window._editor_panel.trigger_save_all.call_args.kwargs["callback"]()
+        self.backend.upload_sketch.assert_called_once()
+        self.assertIn("accepts or declines the 2 pending AI edits", answers[-1])
+        toolbar.press("compile", answers.append)
+        window._editor_panel.trigger_save_all.call_args.kwargs["failure_callback"]()
+        self.assertIn("could not save the sketch", answers[-1])
+
+        self.question.reset_mock()
+        self.backend.clean_cache.side_effect = starts
+        toolbar.press("clean", answers.append)
+        self.backend.clean_cache.assert_called_once()
+        self.question.assert_not_called()  # The AI was asked to; the button's question is for a click.
+        self.assertEqual(answers[-1], "")
+
     def test_resources_and_builds_exclude_each_other(self):
         window = self.own(QMainWindow())
         window._editor_panel = SimpleNamespace(trigger_save_all=Mock())
@@ -765,17 +807,38 @@ class ControlChecks(unittest.TestCase):
         self.assertIn("compile", toolbar.btn_download.toolTip())
         self.backend.is_busy, self.backend.active_operation = False, None
         self.resources_up.return_value = True
-        toolbar._follow_resources_window()
+        toolbar._update_action_button_states()
+        self.assertTrue(toolbar.btn_compile.isEnabled() and toolbar.btn_upload.isEnabled(),
+                        "An open, idle Resources window leaves Compile and Upload alone")
+        statuses = []
+        toolbar.action_status.connect(statuses.append)
+        toolbar._on_package_progress({"job_id": "lib", "stage": "downloading", "title": "ESP32-A2DP",
+                                      "message": "Downloading package archive"})
         self.assertTrue(toolbar.btn_download.isEnabled(), "Resources can still be raised")
         for button in (toolbar.btn_compile, toolbar.btn_upload):
             self.assertFalse(button.isEnabled())
-            self.assertIn("Resources", button.toolTip())
+            self.assertIn("ESP32-A2DP: Downloading package archive", button.toolTip())
+        self.assertEqual(statuses[-1]["summary"], "Resources busy", "The Build Console's status says why")
+        self.assertIn("Resources: ESP32-A2DP: Downloading package archive", statuses[-1]["lines"])
         toolbar._do_compile()
         toolbar._do_upload()
         window._editor_panel.trigger_save_all.assert_not_called()
-        self.resources_up.return_value = False
-        toolbar._follow_resources_window()
+        toolbar._on_package_progress({"job_id": "lib", "stage": "ready", "title": "ESP32-A2DP", "message": "Done"})
         self.assertTrue(toolbar.btn_compile.isEnabled() and toolbar.btn_upload.isEnabled())
+        self.assertEqual(statuses[-1], {"summary": "Ready", "tone": "ok", "lines": ["Compile: ready", "Upload: ready"]})
+        self.backend.current_port = ""
+        toolbar._update_action_button_states()
+        self.assertEqual(statuses[-1]["summary"], "Upload not ready")
+        self.assertIn("Upload: Select a serial port to upload.", statuses[-1]["lines"])
+        # A running build says so at once, before the backend records its phase (seen on Windows: "Ready").
+        self.backend.current_port = "COM99"
+        toolbar.on_operation_phase({"is_busy": True, "phase": "compile", "op": "upload"})
+        self.assertEqual(statuses[-1], {"summary": "Compiling…", "tone": "busy",
+                                        "lines": ["Wait for compile to finish."]})
+        toolbar.on_operation_phase({"is_busy": True, "phase": "flash", "op": "upload", "can_stop": False})
+        self.assertEqual(statuses[-1]["summary"], "Uploading…")
+        toolbar.on_operation_phase({"is_busy": False})
+        self.assertEqual(statuses[-1]["summary"], "Ready")
 
     def test_android_export_stays_hidden_until_the_android_app_is_ready(self):
         window = self.own(QMainWindow())

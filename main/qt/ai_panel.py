@@ -30,6 +30,11 @@ try:
 except ImportError:
     win32gui = None
     win32con = None
+if sys.platform == "win32":
+    import ctypes
+    user32 = ctypes.windll.user32
+else:
+    user32 = None
 
 from main.core.ai_agents import DEFAULT_AGENT, agent as agent_spec, last_agent, remember_agent
 from main.core.log_colors import glass_inks
@@ -675,8 +680,12 @@ class AIPanel(QWidget):
             flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE | 0x4000  # SWP_ASYNCWINDOWPOS
             if applied is None:
                 flags |= win32con.SWP_FRAMECHANGED  # Once after embedding, for the new window styles.
-            if visible != should_show:
-                flags |= win32con.SWP_SHOWWINDOW if should_show else win32con.SWP_HIDEWINDOW
+            if should_show and not visible:
+                # Only ShowWindow sends WM_SHOWWINDOW, which tells WinForms the form is visible.
+                # Without it WebView2 keeps the page hidden: it never paints or reports ready.
+                user32.ShowWindowAsync(hwnd, win32con.SW_SHOWNA)
+            elif visible and not should_show:
+                flags |= win32con.SWP_HIDEWINDOW
 
             # WinForms lays out its docked WebView2 control after the form is
             # resized. Chromium owns the sizes of its descendant windows.

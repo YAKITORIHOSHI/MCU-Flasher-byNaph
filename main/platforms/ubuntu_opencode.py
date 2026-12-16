@@ -33,10 +33,17 @@ def managed_opencode_cli() -> str | None:
         # Legacy receipts were produced by the amd64-only installer.
         if state.get("architecture", "linux-amd64") != native_tool_architecture():
             return None
-        executable = directory / "opencode"
-        if executable.is_symlink():
+        if state.get("npm_prefix") not in (None, "opencode-npm"):
             return None
-        stat = executable.stat()
+        if state.get("npm_prefix"):
+            # npm links bin/opencode to the package's program; the certificate describes that program.
+            executable = directory.parent / state["npm_prefix"] / "bin" / "opencode"
+            stat = executable.resolve(strict=True).stat()
+        else:
+            executable = directory / "opencode"
+            if executable.is_symlink():
+                return None
+            stat = executable.stat()
         if stat.st_size != state.get("size") or stat.st_mtime_ns != state.get("mtime_ns"):
             return None
         return _native_executable(executable)
@@ -53,8 +60,6 @@ def _native_executable(candidate) -> str | None:
         if path.suffix.casefold() in _WINDOWS_SUFFIXES:
             return None
         target = path.resolve(strict=True)
-        if target.suffix.casefold() in _WINDOWS_SUFFIXES:
-            return None
         if not target.is_file() or not os.access(path, os.X_OK):
             return None
         # A copied Windows binary may have been renamed to "opencode".
@@ -62,8 +67,12 @@ def _native_executable(candidate) -> str | None:
             header = stream.read(4)
             if header[:2] == b"MZ":
                 return None
+        native = header == b"\x7fELF" or header in MACH_O_MAGICS
+        # npm names OpenCode's native program bin/opencode.exe on every OS; other Windows files stay refused.
+        if not native and target.suffix.casefold() in _WINDOWS_SUFFIXES:
+            return None
         # PATH/npm wrappers remain valid; native binaries must match this OS and CPU.
-        if (header == b"\x7fELF" or header in MACH_O_MAGICS) and not elf_matches_host(path):
+        if native and not elf_matches_host(path):
             return None
         return str(path)
     except (OSError, RuntimeError, TypeError, ValueError):

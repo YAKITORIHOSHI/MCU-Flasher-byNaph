@@ -1,0 +1,683 @@
+"""Secret Keys window: named values a sketch uses without writing them into its files.
+
+Every opening asks for the account's Secret Keys password: made once per account (6 to 18
+characters), the same on every computer the account signs in on, and checked against this computer's
+copy, so it opens offline too. The account's own password also opens it (online) and then offers a
+new Secret Keys password. Keys show as Type | Variable | Key rows, each key masked until its eye shows
+it; the entry row under the table lines up with those columns. Local and computer-wide keys are small
+local files, read and written here directly; every Cloud request runs on a worker thread and answers
+through a queued signal. Values never reach a log or notification.
+"""
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QObject, Qt, Signal, Slot
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QHBoxLayout, QHeaderView, QLabel,
+                               QLineEdit, QMessageBox, QPushButton, QStackedWidget, QStyle, QStyleOptionComboBox,
+                               QStylePainter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+
+from main.core import secret_keys
+from main.qt.cloud_sketch_panel import add_password_toggle, hide_password
+from main.qt.glass import GlassDialog
+from main.qt.icons import icon
+from main.qt.responsive import fit_dialog
+
+SCOPES = (("local", "Local Keys"), ("global", "Global Keys"), ("cloud", "Cloud Keys"))
+_USAGE = ("Use a key by its name. C++: <code>WiFi.begin(WIFI_SSID, WIFI_PASSWORD);</code> with no #include. "
+          "MicroPython: <code>from secret_keys import WIFI_SSID</code>. Values never enter the sketch's files: "
+          "each build gets only the keys its sketch names, so the firmware holds those values.")
+_HINTS = {
+    "local": "Only this sketch can use these keys. They are encrypted in its hidden build folder and work "
+             "only on this computer.",
+    "global": "Every sketch on this computer can use these keys, e.g. your Wi-Fi name and password. "
+              "A sketch's own key with the same name wins.",
+    "cloud": "Your MCU Flasher account keeps these keys, so every computer you sign in on can use them. "
+             "Signing out removes them from this computer only.",
+}
+_MASK = "•" * 8  # Every hidden key looks alike, whatever its length.
+_GAP = 8
+_TYPE_WIDTH = 210
+_LENGTH = f"{secret_keys.MIN_PASSWORD} to {secret_keys.MAX_PASSWORD} characters"
+_GATE = {  # mode: title, text, password fields, button
+    "checking": ("Opening Secret Keys…", "", 0, ""),
+    "retry": ("Secret Keys could not reach your account", "", 0, "Try again"),
+    "enter": ("Enter your Secret Keys password",
+              "Forgot it? Enter your MCU Flasher account password instead (this needs the internet).", 1, "Unlock"),
+    "create": ("Create your Secret Keys password",
+               f"Secret Keys will ask for it every time it opens, on every computer you sign in on. "
+               f"Use {_LENGTH}.", 2, "Create password"),
+    "change": ("Change your Secret Keys password?",
+               f"You opened Secret Keys with your account password. Choose a new Secret Keys password "
+               f"({_LENGTH}), or keep the one you have.", 2, "Change password"),
+}
+
+
+class _Relay(QObject):
+    finished = Signal(object, object, object, object, object)  # opening, done, failed, result, error
+
+
+class _KeyCell(QWidget):
+    """A key's value, masked until its eye shows it."""
+
+    def __init__(self, value, parent=None):
+        super().__init__(parent)
+        self._value = value
+        row = QHBoxLayout(self)
+        row.setContentsMargins(4, 0, 2, 0)  # The text starts where the other cells' text does.
+        row.setSpacing(4)
+        self.text = QLabel(self)
+        self.text.setTextFormat(Qt.TextFormat.PlainText)  # A value is never markup.
+        row.addWidget(self.text, 1)
+        self.eye = QToolButton(self)
+        self.eye.setObjectName("secret-keys-eye")
+        self.eye.setCheckable(True)
+        self.eye.setAutoRaise(True)
+        self.eye.setStyleSheet("QToolButton { border: none; background: transparent; padding: 2px; }")
+        self.eye.setEnabled(value is not None)
+        self.eye.toggled.connect(self._show)
+        row.addWidget(self.eye)
+        self._show(False)
+
+    def _show(self, shown: bool) -> None:
+        if self._value is None:
+            self.text.setText("Saved on another computer: enter it again")
+        else:
+            self.text.setText(self._value.replace("\n", " ↵ ") if shown else _MASK)
+        self.eye.setIcon(icon("eye-off" if shown else "eye", size=16))
+        label = "Hide key" if shown else "Show key"
+        self.eye.setToolTip(label)
+        self.eye.setAccessibleName(label)
+
+
+class _TypeBox(QComboBox):
+    """Lists each type by name under its language's heading. Closed, it names the language too:
+    int, float and bool are both Arduino C++ and MicroPython types."""
+
+    def shown_text(self) -> str:
+        return secret_keys.type_label(self.currentData()) if self.currentData() else self.currentText()
+
+    def paintEvent(self, event):  # QComboBox's own painting, with the shown text.
+        painter = QStylePainter(self)
+        painter.setPen(self.palette().color(QPalette.ColorRole.Text))
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.currentText = self.shown_text()
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+
+
+class SecretKeysWindow(GlassDialog):
+    """One window per main window: shown again rather than opened twice, and locked at every close."""
+
+    def __init__(self, backend, parent=None):
+        super().__init__(parent)
+        self._backend = backend
+        self._scope = "local"
+        self._busy = False
+        self._unlocked = False
+        self._open_check = ""  # The password check that opened it; "" when it opened with no account.
+        self._opening = 0  # Work started before a close answers an opening that is over.
+        self._rows: list[tuple[str, str, str | None]] = []
+        self._editing = ""  # The key picked from the table: saving it again replaces it without asking.
+        self._gate_mode = ""
+        self._relay = _Relay(self)
+        self._relay.finished.connect(self._finish)
+        self.setObjectName("secret-keys-window")
+        self.setWindowTitle("Secret Keys")
+        self.setModal(False)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.pages = QStackedWidget(self)
+        outer.addWidget(self.pages)
+        self.gate = self._build_gate()
+        self.pages.addWidget(self.gate)
+        self.keys_page = QWidget(self)
+        self.pages.addWidget(self.keys_page)
+        layout = QVBoxLayout(self.keys_page)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+        title = QLabel("Secret Keys", self.keys_page)
+        title.setProperty("role", "title")
+        layout.addWidget(title)
+        usage = QLabel(_USAGE, self.keys_page)
+        usage.setWordWrap(True)
+        usage.setTextFormat(Qt.TextFormat.RichText)
+        layout.addWidget(usage)
+
+        scopes = QHBoxLayout()
+        scopes.setSpacing(6)
+        self._scope_group = QButtonGroup(self)
+        self._scope_group.setExclusive(True)
+        self.scope_buttons = {}
+        for scope, label in SCOPES:
+            button = QPushButton(label, self.keys_page)
+            button.setCheckable(True)
+            button.setAccessibleName(f"{label} keys")
+            button.clicked.connect(lambda _checked=False, scope=scope: self.show_scope(scope))
+            self._scope_group.addButton(button)
+            self.scope_buttons[scope] = button
+            scopes.addWidget(button)
+        scopes.addStretch(1)
+        layout.addLayout(scopes)
+        self.hint = QLabel("", self.keys_page)
+        self.hint.setWordWrap(True)
+        layout.addWidget(self.hint)
+
+        # Signed out, Cloud Keys shows no names at all: only a way to sign in.
+        self.sign_in_panel = QWidget(self.keys_page)
+        self.sign_in_panel.setObjectName("secret-keys-sign-in")
+        panel = QVBoxLayout(self.sign_in_panel)
+        panel.setContentsMargins(0, 12, 0, 12)
+        panel.setSpacing(8)
+        heading = QLabel("Sign in to use Cloud Keys", self.sign_in_panel)
+        heading.setProperty("role", "title")
+        heading.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        panel.addWidget(heading)
+        about = QLabel("Cloud Keys belong to your MCU Flasher account. Sign in to see them, add keys "
+                       "and use them on every computer you sign in on.", self.sign_in_panel)
+        about.setWordWrap(True)
+        about.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        panel.addWidget(about)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.sign_in_button = QPushButton("Sign in", self.sign_in_panel)
+        self.sign_in_button.setProperty("role", "primary")
+        self.sign_in_button.setAccessibleName("Sign in to use Cloud Keys")
+        self.sign_in_button.clicked.connect(self._sign_in)
+        row.addWidget(self.sign_in_button)
+        row.addStretch(1)
+        panel.addLayout(row)
+        panel.addStretch(1)
+        self.sign_in_panel.hide()
+        layout.addWidget(self.sign_in_panel, 1)
+
+        self.table = QTableWidget(0, 3, self.keys_page)
+        self.table.setObjectName("secret-keys-table")
+        self.table.setAccessibleName("Saved keys")
+        self.table.setHorizontalHeaderLabels(["Type", "Variable", "Key"])
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        header = self.table.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)  # Sized with the entry row: _fit_columns.
+        self.table.viewport().installEventFilter(self)
+        self.table.currentCellChanged.connect(lambda row, *_args: self._pick(row))
+        layout.addWidget(self.table, 1)
+
+        # The entry row: each field under its column, the type list under Type.
+        self.editor_row = QWidget(self.keys_page)
+        editor = QHBoxLayout(self.editor_row)
+        editor.setContentsMargins(0, 0, 0, 0)
+        editor.setSpacing(_GAP)
+        self.type_box = _TypeBox(self.editor_row)
+        self.type_box.setAccessibleName("Key type")
+        for group, types in secret_keys.TYPES:
+            if self.type_box.count():
+                self.type_box.insertSeparator(self.type_box.count())
+            self.type_box.addItem(group)
+            self.type_box.model().item(self.type_box.count() - 1).setEnabled(False)  # A heading, not a type.
+            for type_ in types:
+                self.type_box.addItem(type_.removeprefix("py:"), type_)  # Its heading names the language.
+        self._default_type()
+        editor.addWidget(self.type_box)
+        self.name_edit = QLineEdit(self.editor_row)
+        self.name_edit.setPlaceholderText("Variable, e.g. WIFI_SSID")
+        self.name_edit.setAccessibleName("Key name")
+        self.name_edit.setMaxLength(64)
+        self.name_edit.textEdited.connect(self._upper_name)
+        editor.addWidget(self.name_edit)
+        self.value_edit = QLineEdit(self.editor_row)
+        self.value_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.value_edit.setPlaceholderText("Key")
+        self.value_edit.setAccessibleName("Key value")
+        self.value_edit.setMaxLength(secret_keys.MAX_VALUE)
+        add_password_toggle(self.value_edit)
+        self.value_edit.returnPressed.connect(self._save)
+        editor.addWidget(self.value_edit)
+        editor.addStretch(1)
+        layout.addWidget(self.editor_row)
+
+        self.status = QLabel("", self.keys_page)
+        self.status.setWordWrap(True)
+        self.status.setObjectName("secret-keys-status")
+        layout.addWidget(self.status)
+        actions = QHBoxLayout()
+        self.delete_button = QPushButton("Delete", self.keys_page)
+        self.delete_button.clicked.connect(self._delete)
+        actions.addWidget(self.delete_button)
+        actions.addStretch(1)
+        close = QPushButton("Close", self.keys_page)
+        close.clicked.connect(self.close)
+        actions.addWidget(close)
+        self.save_button = QPushButton("Save key", self.keys_page)
+        self.save_button.setProperty("role", "primary")
+        self.save_button.clicked.connect(self._save)
+        actions.addWidget(self.save_button)
+        layout.addLayout(actions)
+        fit_dialog(self, (760, 600), (480, 440))
+        self.scope_buttons["local"].setChecked(True)
+
+    def _build_gate(self) -> QWidget:
+        gate = QWidget(self)
+        gate.setObjectName("secret-keys-gate")
+        column = QVBoxLayout(gate)
+        column.setContentsMargins(32, 24, 32, 24)
+        column.setSpacing(10)
+        column.addStretch(1)
+        self.gate_title = QLabel("", gate)
+        self.gate_title.setProperty("role", "title")
+        self.gate_title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        column.addWidget(self.gate_title)
+        self.gate_text = QLabel("", gate)
+        self.gate_text.setWordWrap(True)
+        self.gate_text.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        column.addWidget(self.gate_text)
+        self.password_edit = self._password_field("Secret Keys password", gate)
+        self.confirm_edit = self._password_field("Repeat the new password", gate)
+        for field in (self.password_edit, self.confirm_edit):
+            column.addWidget(field, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.gate_status = QLabel("", gate)
+        self.gate_status.setWordWrap(True)
+        self.gate_status.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        column.addWidget(self.gate_status)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.gate_skip = QPushButton("Not now", gate)
+        self.gate_skip.clicked.connect(self._enter_keys)
+        buttons.addWidget(self.gate_skip)
+        self.gate_button = QPushButton("", gate)
+        self.gate_button.setProperty("role", "primary")
+        self.gate_button.clicked.connect(self._gate_action)
+        buttons.addWidget(self.gate_button)
+        buttons.addStretch(1)
+        column.addLayout(buttons)
+        column.addStretch(2)
+        return gate
+
+    def _password_field(self, placeholder: str, parent) -> QLineEdit:
+        field = QLineEdit(parent)
+        field.setEchoMode(QLineEdit.EchoMode.Password)
+        field.setPlaceholderText(placeholder)
+        field.setAccessibleName(placeholder)
+        field.setMinimumWidth(320)
+        field.setMaxLength(128)  # Unlock takes older, longer passwords and the account password.
+        add_password_toggle(field)
+        field.returnPressed.connect(self._gate_action)
+        return field
+
+    # Opening and closing ---------------------------------------------------------------------------
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not event.spontaneous() and not self._unlocked:
+            self._open_gate()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        if not event.spontaneous():  # Closed, not minimized: the next opening asks again.
+            self._lock()
+
+    def _lock(self) -> None:
+        self._opening += 1
+        self._busy = self._unlocked = False
+        self._open_check = ""
+        self._rows, self._editing = [], ""
+        self.table.setRowCount(0)
+        self._clear_editor()
+        self._say("")
+        self.pages.setCurrentWidget(self.gate)
+
+    def _open_gate(self) -> None:
+        """Every opening starts here: the account's password check, fetched fresh when it can be.
+        With no account and no password on this computer, Local and Global Keys open at once."""
+        service = self._service()
+        if service and service.is_authenticated:
+            self._gate("checking")
+            self._run(lambda: secret_keys.refresh_cloud(service), lambda _names: self._checked(None),
+                      failed=self._checked)
+        elif secret_keys.cached_password():
+            self._gate("enter", "You are signed out, so only your Secret Keys password opens it.")
+        else:
+            self._enter_keys()  # Cloud Keys shows its own sign-in.
+
+    def _checked(self, error) -> None:
+        if secret_keys.cached_password(self._service().account_id):
+            self._gate("enter", "" if error is None else
+                       "Your account did not answer, so only your Secret Keys password opens it now.")
+        elif error is None:
+            self._gate("create")
+        else:
+            self._gate("retry", str(error) or "Your account did not answer.", True)
+
+    def _gate(self, mode: str, message: str = "", problem: bool = False) -> None:
+        title, text, fields, button = _GATE[mode]
+        self._gate_mode = mode
+        self.pages.setCurrentWidget(self.gate)
+        self.gate_title.setText(title)
+        self.gate_text.setText(text)
+        self.gate_text.setVisible(bool(text))
+        self.password_edit.setPlaceholderText("New Secret Keys password" if fields == 2 else "Secret Keys password")
+        for field in (self.password_edit, self.confirm_edit):
+            field.clear()
+            hide_password(field)
+        self.password_edit.setVisible(fields >= 1)
+        self.confirm_edit.setVisible(fields == 2)
+        self.gate_button.setText(button)
+        self.gate_button.setVisible(bool(button))
+        self.gate_skip.setVisible(mode == "change")
+        self._gate_say(message, problem)
+        if fields:
+            self.password_edit.setFocus()
+
+    def _gate_say(self, text: str, problem: bool = False) -> None:
+        self._ink(self.gate_status, problem)
+        self.gate_status.setText(text)
+
+    def _gate_action(self) -> None:
+        if self._busy:
+            return
+        mode = self._gate_mode
+        if mode == "retry":
+            self._open_gate()
+        elif mode == "enter":
+            self._unlock()
+        elif mode in ("create", "change"):
+            self._set_password()
+
+    def _unlock(self) -> None:
+        password = self.password_edit.text()
+        if not password:
+            self._gate_say("Enter your Secret Keys password.", True)
+            return
+        service = self._service()
+        signed_in = bool(service and service.is_authenticated)
+        if secret_keys.password_matches(password, secret_keys.cached_password(service.account_id if signed_in else None)):
+            self._enter_keys()
+        elif signed_in:
+            self._gate_say("Checking your account password…")
+            self._run(lambda: service.verify_account_password(password), self._account_checked,
+                      failed=lambda error: self._gate_say(
+                          f"Wrong password. Your account password could not be checked: {error}", True))
+        else:
+            self._gate_say("Wrong password.", True)
+
+    def _account_checked(self, matched) -> None:
+        if matched:
+            self._gate("change")  # Opened with the account password: offer a new Secret Keys password.
+        else:
+            self._gate_say("Wrong password.", True)
+            self.password_edit.selectAll()
+
+    def _set_password(self) -> None:
+        new, again = self.password_edit.text(), self.confirm_edit.text()
+        problem = secret_keys.password_problem(new)
+        if problem:
+            self._gate_say(problem, True)
+            return
+        if new != again:
+            self._gate_say("The two passwords do not match.", True)
+            return
+        service = self._service()
+        self._gate_say("Saving your Secret Keys password…")
+        self._run(lambda: secret_keys.set_password(service, new), lambda _result: self._enter_keys(),
+                  failed=lambda error: self._gate_say(str(error) or "Your account did not answer.", True))
+
+    def _enter_keys(self) -> None:
+        self._unlocked = True
+        service = self._service()
+        self._open_check = secret_keys.cached_password(
+            service.account_id if service and service.is_authenticated else None)
+        for field in (self.password_edit, self.confirm_edit):
+            field.clear()
+        self.pages.setCurrentWidget(self.keys_page)
+        self.show_scope(self._scope)
+
+    # State ---------------------------------------------------------------------------------------
+
+    def _sketch_dir(self):
+        folder = getattr(self._backend, "sketch_dir_path", None)
+        return Path(folder) if folder else None
+
+    def _service(self):
+        return getattr(self._backend, "cloud_sketch_service", None)
+
+    @staticmethod
+    def _ink(label: QLabel, problem: bool) -> None:
+        from main.core.log_colors import glass_inks
+        from main.core.theme import Theme
+        label.setStyleSheet(f"color: {glass_inks(Theme.active_theme)['error']};" if problem else "")
+
+    def _say(self, text: str, problem: bool = False) -> None:
+        self._ink(self.status, problem)
+        self.status.setText(text)
+
+    def show_scope(self, scope: str) -> None:
+        self._scope = scope
+        self.scope_buttons[scope].setChecked(True)
+        if not self._unlocked:
+            return  # Nothing shows until the password does.
+        sketch = self._sketch_dir()
+        hint = _HINTS[scope]
+        if scope == "local":
+            hint = (f"Sketch {sketch.name}. " + hint) if sketch else "Open a sketch to keep keys for it."
+        self.hint.setText(hint)
+        self._say("")
+        self._clear_editor()
+        if scope == "cloud":
+            self._show_cloud()
+        else:
+            self._show_key_editor(True)
+            self._fill(lambda: secret_keys.entries(scope, sketch), usable=scope != "local" or sketch is not None)
+
+    def _fill(self, read, usable=True) -> None:
+        try:
+            rows = read() if usable else []
+        except secret_keys.SecretKeyError as error:
+            rows = []
+            self._say(str(error), True)
+        self._rows = rows
+        self.table.setRowCount(0)
+        self.table.setRowCount(len(rows))
+        for row, (name, type_, value) in enumerate(rows):
+            self.table.setItem(row, 0, QTableWidgetItem(secret_keys.type_label(type_)))
+            self.table.setItem(row, 1, QTableWidgetItem(name))
+            self.table.setCellWidget(row, 2, _KeyCell(value, self.table))
+        for widget in (self.table, self.type_box, self.name_edit, self.value_edit, self.save_button,
+                       self.delete_button):
+            widget.setEnabled(usable and not self._busy)
+
+    def _show_cloud(self, refresh: bool = True) -> None:
+        """Signed in, this computer's copy at once, then the account's own list."""
+        service = self._service()
+        signed_in = bool(service and service.is_authenticated)
+        self._show_key_editor(signed_in)
+        if not signed_in:
+            self.hint.setText("")
+            self._rows = []
+            self.table.setRowCount(0)  # No account, no names: not even ones kept from an earlier sign-in.
+            return
+        if not self._open_check or self._open_check != secret_keys.cached_password(service.account_id):
+            # Opened with no account (or by another account's password): this account's password opens its keys.
+            self._lock()
+            self._open_gate()
+            return
+        self._fill(lambda: secret_keys.entries("cloud"))
+        if refresh and not self._busy:
+            self._say("Working with your Cloud Keys…")
+            self._run(lambda: secret_keys.refresh_cloud(service), self._cloud_listed)
+
+    def _show_key_editor(self, shown: bool) -> None:
+        """The key table, entry row and Save/Delete, or (Cloud Keys signed out) the sign-in panel."""
+        for widget in (self.table, self.editor_row, self.delete_button, self.save_button):
+            widget.setVisible(shown)
+        self.sign_in_panel.setVisible(not shown)
+
+    def _sign_in(self) -> None:
+        """Open the Cloud sign-in, which closes itself once the account is in; Cloud Keys then asks for
+        the account's Secret Keys password (or a new one) before it shows them."""
+        service = self._service()
+        if not (service and service.is_authenticated):  # Signed in elsewhere meanwhile: nothing to ask.
+            from main.qt.cloud_sketch_panel import show_cloud_dialog
+            show_cloud_dialog(self._backend, parent=self, sign_in_only=True)
+        if self._scope == "cloud":
+            self.show_scope("cloud")
+            self.raise_()
+            self.activateWindow()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.table.viewport() and event.type() == QEvent.Type.Resize:
+            self._fit_columns()  # Qt reports no new sizes when it stretches columns, so size them here.
+        return super().eventFilter(watched, event)
+
+    def _fit_columns(self) -> None:
+        """Type keeps its width and Variable and Key share the rest; each entry field sits under its column."""
+        rest = max(80, self.table.viewport().width() - _TYPE_WIDTH)
+        header = self.table.horizontalHeader()
+        fields = (self.type_box, self.name_edit, self.value_edit)
+        for column, (field, size) in enumerate(zip(fields, (_TYPE_WIDTH, rest // 2, rest - rest // 2))):
+            header.resizeSection(column, size)
+            field.setFixedWidth(max(40, size - (_GAP if column < len(fields) - 1 else 0)))
+        self.editor_row.layout().setContentsMargins(self.table.frameWidth(), 0, 0, 0)
+
+    def _default_type(self) -> None:
+        self.type_box.setCurrentIndex(self.type_box.findData(secret_keys.DEFAULT_TYPE))
+
+    def _clear_editor(self) -> None:
+        self._editing = ""
+        self.table.clearSelection()
+        self.table.setCurrentCell(-1, -1)
+        self._default_type()
+        self.name_edit.clear()
+        self.value_edit.clear()
+        hide_password(self.value_edit)
+
+    # Actions ---------------------------------------------------------------------------------------
+
+    def _upper_name(self, text: str) -> None:
+        cursor = self.name_edit.cursorPosition()
+        self.name_edit.setText(text.upper().replace(" ", "_").replace("-", "_"))
+        self.name_edit.setCursorPosition(cursor)
+        if self.name_edit.text() != self._editing:
+            self._editing = ""  # A new name: saving over an existing one asks first.
+
+    def _pick(self, row: int) -> None:
+        if not 0 <= row < len(self._rows):
+            return
+        name, type_, value = self._rows[row]
+        self._editing = name
+        self.type_box.setCurrentIndex(max(0, self.type_box.findData(type_)))
+        self.name_edit.setText(name)
+        self.value_edit.setText(value or "")
+        hide_password(self.value_edit)
+        self._say("" if value is not None else "This key was saved on another computer. Enter its value again "
+                  "and save it.", value is None)
+
+    def _replace(self, name: str) -> bool:
+        where = dict(SCOPES)[self._scope]
+        answer = QMessageBox.question(
+            self, "Replace key?", f"{name} already exists in {where}. Do you want to replace it?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _save(self) -> None:
+        name, value = self.name_edit.text().strip(), self.value_edit.text()
+        type_ = self.type_box.currentData() or secret_keys.DEFAULT_TYPE
+        problem = secret_keys.name_problem(name) or secret_keys.value_problem(type_, value)
+        if problem:
+            self._say(problem, True)
+            return
+        if name != self._editing and any(row[0] == name for row in self._rows) and not self._replace(name):
+            self._say(f"{name} was kept as it was.")
+            return
+        if self._scope == "cloud":
+            service = self._service()
+            self._say("Working with your Cloud Keys…")
+            self._run(lambda: secret_keys.store_cloud(service, name, value, type_),
+                      lambda _result: self._saved(name, "cloud"))
+            return
+        try:
+            secret_keys.store(self._scope, name, value, self._sketch_dir(), type_)
+        except secret_keys.SecretKeyError as error:
+            self._say(str(error), True)
+            return
+        self._saved(name, self._scope)
+
+    def _saved(self, name: str, scope: str) -> None:
+        if self._scope == "cloud":
+            self._clear_editor()
+            self._fill(lambda: secret_keys.entries("cloud"))
+        else:
+            self.show_scope(self._scope)
+        self._say(f"Saved {name} in {dict(SCOPES)[scope]}.")
+
+    def _delete(self) -> None:
+        name = self.name_edit.text().strip()
+        if not name and 0 <= self.table.currentRow() < len(self._rows):
+            name = self._rows[self.table.currentRow()][0]
+        if not name:
+            self._say("Choose a key to delete.", True)
+            return
+        if self._scope == "cloud":
+            service = self._service()
+            self._say("Working with your Cloud Keys…")
+            self._run(lambda: secret_keys.remove_cloud(service, name), lambda _result: self._deleted(name))
+            return
+        try:
+            secret_keys.remove(self._scope, name, self._sketch_dir())
+        except secret_keys.SecretKeyError as error:
+            self._say(str(error), True)
+            return
+        self._deleted(name)
+
+    def _deleted(self, name: str) -> None:
+        self.show_scope(self._scope)
+        self._say(f"Deleted {name}.")
+
+    def _cloud_listed(self, _names) -> None:
+        if self._scope == "cloud":
+            self._fill(lambda: secret_keys.entries("cloud"))
+
+    # Cloud work ------------------------------------------------------------------------------------
+
+    def _run(self, work, done, failed=None) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        opening = self._opening
+        for widget in (self.save_button, self.delete_button, self.gate_button, self.gate_skip):
+            widget.setEnabled(False)
+
+        def worker():
+            try:
+                result, error = work(), None
+            except Exception as exc:  # Shown to the user below; values are never part of a message.
+                result, error = None, exc
+            self._relay.finished.emit(opening, done, failed, result, error)
+
+        threading.Thread(target=worker, name="secret-keys-cloud", daemon=True).start()
+
+    @Slot(object, object, object, object, object)
+    def _finish(self, opening, done, failed, result, error) -> None:
+        if opening != self._opening:
+            return  # Started before the window closed: that opening is over.
+        self._busy = False
+        for widget in (self.save_button, self.delete_button, self.gate_button, self.gate_skip):
+            widget.setEnabled(True)
+        if error is None:
+            if self._unlocked:
+                self._say("")
+            done(result)
+        elif failed is not None:
+            failed(error)
+        else:
+            if self._scope == "cloud":
+                self._show_cloud(refresh=False)  # Asking again at once would repeat the same failure.
+            self._say(str(error) or "Your account did not answer.", True)

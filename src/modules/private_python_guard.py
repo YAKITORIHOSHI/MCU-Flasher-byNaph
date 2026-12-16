@@ -109,6 +109,36 @@ def restore_private_runtime(target_dir: Path) -> bool:
     return True
 
 
+def restore_missing_runtime_files(target_dir: Path, source_dir: Path = RUNTIME_SOURCE) -> list[str]:
+    """Copy back files of src/python-runtime that ``target_dir`` lost; nothing present is replaced.
+
+    A copy missing Lib\\html\\entities.pyc still passes the start probe, then pip fails with
+    "No module named 'html.entities'". One listing per folder keeps this quick on a network share.
+    """
+    import shutil
+
+    restored = []
+    if not (target_dir / "python.exe").is_file():
+        return restored  # Not a runtime copy: run.vbs or restore_private_runtime makes a whole one.
+    for folder, _directories, files in os.walk(source_dir):
+        relative = Path(folder).relative_to(source_dir)
+        destination = target_dir / relative
+        try:
+            present = set(os.listdir(destination))
+        except FileNotFoundError:
+            present = set()
+        except OSError:
+            continue
+        for name in sorted(set(files) - present):
+            try:
+                destination.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(Path(folder) / name, destination / name)
+            except OSError:
+                continue
+            restored.append((relative / name).as_posix())
+    return restored
+
+
 def get_private_python_exe(prefer_pythonw: bool = False, *, allow_repair: bool = False) -> Path:
     """
     Get this host's private interpreter; never borrow the other host's runtime.
@@ -127,7 +157,7 @@ def get_private_python_exe(prefer_pythonw: bool = False, *, allow_repair: bool =
                         return candidate
                 except (OSError, subprocess.TimeoutExpired):
                     continue
-        raise RuntimeError("Ubuntu runtime is missing or damaged. Run: bash direct/ubuntu/run.sh --repair")
+        raise RuntimeError("Ubuntu runtime is missing or damaged. Close MCU Flasher and open it again; setup repairs it on its own.")
     pyw = PRIVATE_PYTHON_DIR / "pythonw.exe"
     py  = PRIVATE_PYTHON_DIR / "python.exe"
 

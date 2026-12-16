@@ -188,7 +188,7 @@ class NativePtySupervisorChecks(unittest.TestCase):
                 redirect_stderr(io.StringIO()) as diagnostic:
             self.assertEqual(supervisor.supervise(["fixture-command"]), 125)
         spawn.assert_not_called()
-        self.assertIn("Bootstrap --repair", diagnostic.getvalue())
+        self.assertIn("setup repairs this on its own", diagnostic.getvalue())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

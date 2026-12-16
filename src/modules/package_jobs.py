@@ -77,7 +77,7 @@ def _bounded(value, depth=0):
     return str(value)[:512]
 
 
-def publish_event(job_id, stage, *, root=None, title=None, message=None, progress=None, **details):
+def publish_event(job_id, stage, *, root=None, title=None, kind=None, message=None, progress=None, **details):
     """Atomically replace live progress; retain transitions, never percentage chatter."""
     if stage not in STAGES:
         raise ValueError("Unknown package preparation stage")
@@ -92,6 +92,8 @@ def publish_event(job_id, stage, *, root=None, title=None, message=None, progres
                  "seq": int(previous.get("seq", 0)) + 1, "stage": stage,
                  "created": previous.get("created", now), "updated": now,
                  "title": str(title or previous.get("title") or "Board preparation")[:200],
+                 # "library" or "board", kept from the job's first event like its title.
+                 "kind": str(kind or previous.get("kind") or "")[:16],
                  "message": str(message or stage.capitalize())[:2048],
                  "progress": max(0, min(100, int(progress))) if progress is not None else None,
                  "details": _bounded(details)}
@@ -265,6 +267,12 @@ class JobReader:
         return sorted(updates, key=lambda pair: pair[0]["updated"])
 
 
+def builds_running(core=None):
+    """A Compile, Upload or other build holds the package store right now."""
+    return any(entry.get("mode") == "use"
+               for _path, entry in _live_leases(_store_directory(core or package_core_directory())))
+
+
 class PackageStoreBusy(RuntimeError):
     pass
 
@@ -413,6 +421,6 @@ def guarded_package_operation(method):
             try:
                 lease.__exit__(None, None, None)
             except OSError as exc:
-                self.emit("console:log", {"text": f"Could not release the package-use marker: {exc}",
-                                          "tag": "warning", "newline": True})
+                self.emit("notification", {"title": "Package coordination", "type": "warning",
+                                           "message": f"Could not release the package-use marker: {exc}"})
     return wrapped

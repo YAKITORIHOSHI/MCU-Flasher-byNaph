@@ -204,7 +204,7 @@ def main(argv=None) -> int:
     from PySide6.QtWidgets import QApplication
     QGuiApplication.setDesktopFileName("mcu-flasher")
     app = QApplication.instance() or QApplication([sys.argv[0] if sys.argv else "MCU Flasher"])
-    app.setApplicationDisplayName("MCU Flasher by Naph")
+    app.setApplicationDisplayName("MCU Flasher")
     try:
         from main.qt.theme import install_no_focus_lines, register_fonts
         register_fonts()

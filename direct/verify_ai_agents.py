@@ -419,7 +419,7 @@ class DownloadChecks(Fixture):
             with self.assertRaisesRegex(agent_setup.AgentSetupError, "was not found"):
                 agent_setup.install("codex", fetch=lambda *_a, **_k: b"#!/bin/sh\necho done\n" + b"# padding\n" * 10)
         self.assertEqual(set(Path(tempfile.gettempdir()).glob("mcu-agent-*")), before)
-        with self.assertRaisesRegex(agent_setup.AgentSetupError, "repair"):
+        with self.assertRaisesRegex(agent_setup.AgentSetupError, "installs it again"):
             agent_setup.install("opencode")
 
     @unittest.skipIf(sys.platform == "win32", "POSIX process groups")
@@ -762,7 +762,9 @@ class ChooserChecks(unittest.TestCase):
         self.assertEqual(widget.detail.text(), "It failed", "the owner's next look at the files keeps the message")
         widget.select("opencode")
         widget.set_installed({})
-        self.assertIn("--repair", widget.detail.text().replace("​", ""))
+        detail = widget.detail.text().replace("​", "")
+        self.assertIn("installs it again on its own", detail)
+        self.assertNotIn("--repair", detail)
         self.assertFalse(widget.download_button.isVisible(), "Setup, not this list, provides the built-in assistant")
         widget.row("opencode").click()
         self.assertEqual(started, ["claude", "opencode"])
@@ -784,7 +786,11 @@ class ChooserChecks(unittest.TestCase):
         builtin = widget.row_menu(widget.row("opencode"))
         self.addCleanup(builtin.deleteLater)
         self.assertEqual([(action.text(), action.isEnabled()) for action in builtin.actions()],
-                         [("OpenCode comes with MCU Flasher", False)])
+                         [("OpenCode comes with MCU Flasher", False), ("Repair OpenCode…", True)])
+        repairs = []
+        widget.repair_requested.connect(repairs.append)
+        builtin.actions()[1].trigger()
+        self.assertEqual((repairs, started), (["opencode"], []), "Repair asks; it starts nothing")
         self.assertIsNone(widget.row_menu(widget.row("hermes")), "Nothing to uninstall")
         unchecked = AgentChooser()
         self.addCleanup(unchecked.deleteLater)
@@ -1151,8 +1157,8 @@ class SessionEnvironmentChecks(unittest.TestCase):
 
 
 class SketchSkillChecks(Fixture):
-    NAMES = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output", "wifi-ota", "html-preview",
-             "sketch-schematic")
+    NAMES = ("sketch-workflow", "mcu-flasher-buttons", "mcu-sketch-target", "serial-monitor-output", "wifi-ota",
+             "html-preview", "sketch-schematic")
 
     def generate(self, sketch, installed):
         from main.core import file_utils
@@ -1245,14 +1251,18 @@ class SketchSkillChecks(Fixture):
         from main.core.sketch_guidance import sketch_skills
         from main.qt.sketch_tools.source import extract_pages
         from main.qt.sketch_tools.wiring_model import analyze_project_gpio
+        from main.core.sketch_layout import _WEB_FILES
         for micropython, page_file, sketch_file in ((False, "web_page.h", "Sketch.ino"), (True, "web_page.py", "main.py")):
             with self.subTest(micropython=micropython):
                 skills = sketch_skills(micropython=micropython)
-                page = re.findall(r"```(?:cpp|python)\n(.*?)```", skills["html-preview"], re.DOTALL)[0]
-                pages = extract_pages(page, page_file)
-                self.assertEqual([found.title for found in pages], ["INDEX_HTML"], "Preview lists the page by name")
-                self.assertIn('fetch("/api/state")', pages[0].markup)
-                self.assertNotIn("http", pages[0].markup.replace("http-equiv", ""), "The page loads nothing external")
+                # The page is the Web Bundle's: the sketch only serves data/ and answers the page's routes.
+                self.assertIn("mcu-flasher web-bundle", skills["html-preview"])
+                server = re.findall(r"```(?:cpp|python)\n(.*?)```", skills["html-preview"], re.DOTALL)[0]
+                self.assertEqual(extract_pages(server, sketch_file), [], "No HTML in the sketch's code")
+                self.assertIn('"/api/led"', server)
+                self.assertIn('fetch("/api/led"', _WEB_FILES["app.js"], "The route the template's app.js calls")
+                self.assertIn("/data" if micropython else "LittleFS", server)
+                self.assertIn("mcu-flasher web-bundle", skills["mcu-flasher-buttons"])
                 wiring = re.findall(r"```(?:cpp|python)\n(.*?)```", skills["sketch-schematic"], re.DOTALL)[0]
                 analysis = analyze_project_gpio({self.root / sketch_file: wiring})
                 self.assertEqual(analysis.issues, ())

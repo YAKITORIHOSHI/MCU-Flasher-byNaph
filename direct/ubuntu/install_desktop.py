@@ -103,6 +103,15 @@ def desktop_entry(root: Path, *, portable: bool = False) -> str:
     ))
 
 
+# Bootstrap runs whenever the app or Lite starts, so it has no All Apps entry of its own;
+# setup removes the one an earlier build wrote.
+BOOTSTRAP_ENTRY = "mcu-flasher-bootstrap.desktop"
+
+
+def remove_bootstrap_entry(data_home: Path) -> None:
+    (data_home / "applications" / BOOTSTRAP_ENTRY).unlink(missing_ok=True)
+
+
 # Lite registers under its Wayland app ID, so GNOME pairs its window with this entry.
 LITE_ENTRY = "dev.naph.mcuflasher.lite.desktop"
 LITE_ICON = "mcu-flasher-lite"
@@ -200,6 +209,8 @@ def main(argv=None) -> int:
         for path, text in entries:
             write_if_changed(path, text.encode("utf-8"), 0o755)
             print(f"Shortcut created: {path}")
+        if args.install:
+            remove_bootstrap_entry(data_home)
         if args.install and register_lite(ROOT, data_home):
             print(f"Shortcut created: {data_home / 'applications' / LITE_ENTRY}")
     except OSError as exc:

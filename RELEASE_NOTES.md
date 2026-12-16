@@ -1,4 +1,4 @@
-# MCU Flasher by Naph — Release Notes
+# MCU Flasher — Release Notes
 
 **Downloads:**
 [`MCU_Flasher.zip`](https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/latest/download/MCU_Flasher.zip) (Desktop) ·
@@ -51,7 +51,13 @@ them, see the [README](README.md).
   grayed out), and hides Upload speed, which a Wi-Fi upload does not use. With an
   address selected, Serial Monitor connects to the sketch's command server on TCP
   port 5000, shows what it sends, and Send writes commands to it. A Wi-Fi port
-  has no baud rate, so only the Logs list shows there.
+  has no baud rate, so only the Logs list shows there. A mark beside **Serial
+  port** shows the selected port: a Wi-Fi mark for an address, a dot for a USB
+  port; green when connected, yellow while connecting, red when unreachable.
+  Hovering it shows the state on a card in the theme. Boards MCU Flasher already
+  knows, and the selected one, are also asked at their own addresses on every
+  pass, so a board that comes up later is found within seconds, even on networks
+  that drop mDNS answers.
 - **Serial Monitor.** Opening, reconnecting and closing never reset the board, and
   a board that is unplugged and plugged back in is picked up again.
   The baud menu is the Arduino IDE's (300 to 2000000) plus 1500000, and the rate follows the
@@ -68,17 +74,50 @@ them, see the [README](README.md).
   The monitors' options (**Clear Build Console on Action**, **Serial on
   Success** and the others) sit in one row at each monitor's bottom-left at
   every window size, full screen included, and wrap only when the window is
-  narrow. MCU Flasher's own log lines carry an SVG icon and no emoji; what the
-  board prints keeps every character it sent.
+  narrow, centred in their strip on small screens. The connection state is the
+  mark beside **Serial port**, not a label in the monitor. MCU Flasher's own log
+  lines carry an SVG icon and no emoji; what the board prints keeps every
+  character it sent. A status button at the Build Console's bottom-right says
+  whether Compile and Upload are ready and, when not, why: no board or port, an
+  action running, or a Resources download or board preparation. An open, idle
+  Resources window blocks nothing.
   Public web links open in the default browser. MCU links open HTML Preview
   when the current sketch contains HTML.
 - **Editor.** An offline Monaco editor with source tabs, bracket pairing,
   auto-save, Ctrl+Click / F12 into sketch and library headers and project-wide
   search. Code is checked by compiling: the Build Console shows each error with
-  its file and line. Save and Auto-Save support writable SMB/network
+  its file and line. HTML, CSS and JavaScript are colored as fully as C++ and
+  Python, in every theme. Save and Auto-Save support writable SMB/network
   folders whose permissions are managed by the share. With Auto-Save on, edits
   save themselves and Save and Save All are hidden; a Ghost Sketch keeps Save,
-  which chooses its folder.
+  which chooses its folder. The **+** chip sits after the last source tab and
+  adds a file or a Web Bundle; once the sketch has its Web Bundle, it adds a file
+  straight away. The red glass **SECRET KEY** button at the row's end opens
+  Secret Keys. A tab opens as soon as it is pressed, so switching quickly between
+  files no longer leaves the next tab unclickable for a moment. Source tabs can be
+  dragged into a new order, and the + chip sits right after them; Web Bundle
+  files sit after a divider, in a fixed order, and do not move.
+- **Secret Keys.** Named values, such as Wi-Fi passwords and API tokens, that a
+  sketch uses without writing them into its files: **Local Keys** for one sketch,
+  **Global Keys** for every sketch on this computer, or **Cloud Keys** kept in
+  the signed-in account, so every computer it signs in on can use them; each is
+  sealed with AES-GCM. Each key is a **Type | Variable | Key** row, the key
+  hidden until its eye shows it; the type list holds every Arduino C++ and
+  MicroPython datatype, and a build writes the value as that type: C/C++ as
+  macros, MicroPython as `secret_keys.py` sent with the program, only the keys
+  its sources name. Saving a name that exists asks before replacing it. With an
+  account signed in, every opening asks for its Secret Keys password (8 or more
+  characters, the same on every computer, made on first use); the account's own
+  password also opens it, online, and then offers a new one. With no account,
+  Local and Global Keys open without a password, and only Cloud Keys shows a
+  Sign in button; once the account is in, the sign-in window closes and Cloud
+  Keys asks for the password before it shows.
+- **Sketch layout and web files.** Opening or creating a sketch keeps its C++
+  headers in `src/h` and sources in `src/cpp`, with quoted includes updated.
+  **Web Bundle** adds `data/index.html`, `style.css` and `app.js`. On every
+  computer, Upload writes an ESP32's firmware and `data/` (its LittleFS) in one
+  write; an ESP8266 gets `data/` right after its firmware, and a MicroPython
+  board gets it in `/data`. `data/` is never created unless asked for.
 - **Projects.** Local sketches, new-project templates, temporary Ghost Sketches
   and Cloud sketches with conflict-safe Push and Pull; Recent and Cloud lists tag
   each sketch Arduino C++ or MicroPython, and a cloud mark sets a Cloud sketch
@@ -88,7 +127,10 @@ them, see the [README](README.md).
   their next edit); **Cloud Auto-Save** in Settings pushes an open cloud
   sketch's saved changes in the background while the app is idle, at most once
   per the seconds typed beside it (5 to 3600, 15 by default). The toolbar cloud
-  arrow rises while Auto-Save pushes the sketch. Cloud sign-in offers Forgot password,
+  arrow rises while Auto-Save pushes the sketch. Opening a Cloud sketch that is
+  already saved on this computer with different changes asks first and opens the
+  saved copy unless you choose the cloud version; a hidden sketch ID tells whether
+  the two still match. Cloud sign-in offers Forgot password,
   and the account menu changes the password. Every Cloud password field has an eye
   button that shows or hides what was typed, and a sign-in that fails keeps the
   email and password as typed. When the system keyring is locked or does not
@@ -96,7 +138,10 @@ them, see the [README](README.md).
   says so, where it used to wait and then refuse. On Linux, setup offers once to
   add your account to the serial-port group (`dialout`) through the system's
   administrator prompt, and an upload refused with "Permission denied" now names
-  that group and the command to fix it. A touchpad pinch no longer scales the
+  that group and the command to fix it. A copy installed before that offer asks
+  inside the app the first time a USB port refuses it. MCU Flasher and MCU Lite
+  pick the group up as they open, even when the desktop session started before
+  your account joined, so the port opens without signing out. A touchpad pinch no longer scales the
   editor's tabs and **+** button; Ctrl + and Ctrl - change the editor's text size,
   and Ctrl+wheel does nothing there. Each project can open in
   its own window. **Rename sketch…** in a source tab's menu, **Rename…** on the
@@ -121,7 +166,9 @@ them, see the [README](README.md).
   Build Console shows what the board reports (MicroPython version, CPU, flash,
   RAM, filesystem and MAC) and, after the upload, its RAM and Flash use. A board
   without MicroPython gets the firmware Bootstrap prepared first, and an ESP32-S3 with octal PSRAM (R8, R16V) gets the
-  Octal-SPIRAM build its eFuses call for. MicroPython sizes its filesystem from the
+  Octal-SPIRAM build its eFuses call for. The Build Console names that step
+  FLASHING MICROPYTHON FIRMWARE, writes bootloader, partitions and firmware in
+  address order, and then shows RESUMING UPLOAD for the sketch. MicroPython sizes its filesystem from the
   flash at every start. A board whose `boot.py` joins Wi-Fi and starts WebREPL
   appears in the port list as **MicroPython board (Wi-Fi WebREPL)** without a
   cable: MCU Flasher and MCU Lite find WebREPL on the local network, so a board
@@ -134,6 +181,11 @@ them, see the [README](README.md).
   not enter raw repl". Over USB, Upload interrupts a running sketch round after
   round and, if it still does not stop, restarts the board as esptool does and
   stops it while `boot.py` starts, instead of rewriting MicroPython's firmware.
+  That restart, and the one after writing firmware, also reach a board on
+  Windows' built-in USB serial driver, which sends an RTS change only together
+  with DTR. A board whose filesystem MicroPython cannot read ("The filesystem
+  appears to be corrupted", after firmware was written over other data) gets a
+  new, empty one before the upload, as on MicroPython's first start.
   **Settings → Hard Reset (Erase Flash)** erases a
   MicroPython board and reinstalls its firmware over USB. Open With opens any `.py`
   file as a sketch. Right after installing
@@ -163,6 +215,10 @@ them, see the [README](README.md).
   cross as little as possible. Choose another ground socket for any component,
   hover to trace a wire, and save a PNG to MCU Flasher Snapshots in Pictures. Documented board layouts
   include the 38-pin ESP32-DevKitC V4 and the 32-pin ESP32-C6-DevKitC-1.
+  Arduino C++ and MicroPython draw the same board for the same chip (ESP32S3 Dev
+  Module and MicroPython's ESP32_GENERIC_S3, for example), and on ESP32-S3 boards
+  a NeoPixel on IO48 is the board's own
+  SMD RGB LED, drawn lit on the board with no separate part or wires.
   The diagram browser opens on demand and is released when you leave Schematic.
   Workbench dialogs fit the current monitor and display scaling.
 - **Terminals and AI assistant.** PowerShell and CMD on Windows, Bash on Linux,
@@ -170,7 +226,11 @@ them, see the [README](README.md).
   Antigravity or Hermes, downloaded only when you ask for it. One click on a tool
   starts it. A file dropped on a terminal or the Assistant types its quoted path;
   OpenCode restarts in the new colors when the theme turns light or dark. Agent rows highlight on hover. Right-click offers to uninstall a
-  downloaded agent, keeping its settings and sign-ins. The list shows only while the computer is online and
+  downloaded agent, keeping its settings and sign-ins. On OpenCode it offers Repair: OpenCode's settings
+  and auth.json are copied to `~/opencode-backup-<date>`, OpenCode is closed, uninstalled from every
+  channel (winget, npm, Scoop and Chocolatey on Windows; npm, Homebrew and its installer on Linux), its
+  data is wiped, and it is installed again with `winget install -e --id SST.opencode` or opencode.ai's
+  installer. Steps that need an administrator are listed for you, never run. The list shows only while the computer is online and
   returns by itself when it reconnects; its ⓘ opens a disclaimer stating that each
   tool belongs to its own maker, not to MCU Flasher. The Assistant starts the
   selected CLI at the pane's size behind one themed card and reveals its live
@@ -195,7 +255,11 @@ them, see the [README](README.md).
   Assistant → Auto Mode, also when several arrive at once. In Auto Mode the
   review bar stays hidden and edits are not colored on every desktop OS; the
   review button beside + opens the bar on request. AI Changes retains the edits,
-  including pending conflicts and failed decisions.
+  including pending conflicts and failed decisions. The assistant may read what
+  the Build Console and Serial Monitor show, and it presses **Clean**,
+  **Compile** and **Upload** with the `mcu-flasher` command instead of building
+  in its terminal: the action runs in MCU Flasher, where you watch it, the Build
+  Console says the AI pressed it, and the assistant reads the outcome.
   One AI works on a
   sketch at a time: an assistant given a task while another works on the sketch,
   in the Assistant or a terminal, says so and waits; the subagents an assistant
@@ -223,10 +287,18 @@ them, see the [README](README.md).
   one after another. The Installed tab also lists the libraries each board core
   brings, such as ArduinoOTA, WiFi and Servo, which cannot be deleted there, and
   **Use in builds** turns any library off so Compile and Upload leave it out.
+  Each installed library and board shows a short hash ID (the same release has
+  the same ID on every computer; search finds it), and a library added by hand,
+  such as a GitHub copy, that the Arduino library index does not list is
+  labelled **External**.
   When a sketch's library is in more than one folder, the Build Console names
   the copy it uses; the board core's own copy comes first. Resources is hidden for MicroPython sketches, which do not
-  use it. Resources is unavailable while a compile or upload runs, and Compile
-  and Upload are unavailable while Resources is open.
+  use it. While a compile or upload runs, Resources downloads and deletes
+  nothing; Compile and Upload wait only while a Resources download, update or
+  delete runs. A library a sketch uses
+  brings the libraries it depends on (Adafruit SSD1306 brings Adafruit GFX Library
+  and Adafruit BusIO): Compile and Upload use a copy already prepared and download
+  a missing one once, from the Arduino library index into the Libs folder.
   Offline Mode, for coding where there is no internet, prepares every default
   board's tools and, for MicroPython, ESP-IDF, every board's firmware and the
   sketch tools in advance, then uses local packages only.
@@ -236,10 +308,16 @@ them, see the [README](README.md).
   other MCU Flasher and Lite windows show it as in use. A window cannot close
   while firmware is being written, erased or recovered.
 - **Setup and repair.** The first launch prepares a private Python runtime, the
-  required packages, the board list and the default boards' tools (Arduino
-  Uno, NodeMCU and ESP32 Dev Module), plus the CP210x and CH34x USB drivers on
-  Windows, in its own setup window, and adds MCU Flasher and MCU Lite to
-  the Windows Start menu so Windows Search finds them. Bootstrap stages the
+  required packages, the board list and the boards' tools: every ESP32 board in
+  the board list (342 Arduino ESP32 boards, about 420 MB more to download, 1.6 GB
+  on disk), plus Arduino Uno and NodeMCU, so no ESP32 board waits for a download
+  on its first compile. It also installs the CP210x and CH34x USB drivers on
+  Windows, in its own setup window. MCU Flasher and MCU Lite are added to the
+  Windows Start menu, with their icons even when the app runs from a network
+  share, and to All Apps on Ubuntu, Linux Mint and Fedora. Bootstrap runs
+  whenever either starts, so it has no entry of its own. On Linux, each
+  downloaded package is committed to disk with one flush instead of one per
+  file, which took minutes per ESP32 package on a laptop hard disk. Bootstrap stages the
   CH34x driver from WCH's bundled INF with PnPUtil, with no window to click, and
   waits until Windows verifies the driver, which Windows 11 reports by the
   driver package's short name. WCH's own setup window is no longer used. Driver
@@ -358,7 +436,13 @@ them, see the [README](README.md).
   still opens and the next start tries again. If setup is ended part-way (for example from Task
   Manager), the next start stops what it left running, returns the boards and tools
   to the last safe point and continues, resuming partial downloads; a failed board
-  step is retried once the same way.
+  step is retried once the same way. Every start also restores files missing from
+  the private Windows Python (a debloated Windows can remove some, such as
+  `html.entities`) from the bundled runtime. OpenCode installs through npm on every
+  system, falling back to the pinned release; when OpenCode refuses its session
+  database ("Database is not empty and has no session table"), Bootstrap and the
+  AI panel set it aside as `opencode.db.unusable-<date>` and OpenCode starts with
+  a fresh one. A working OpenCode is never updated or reinstalled.
 - **Memory and CPU.** Builds run as many compilers at once as the computer's
   cores and memory allow, counting about 0.7 GB for each, so a PC with many
   cores and modest memory is not pushed into swapping. The search for
@@ -385,7 +469,12 @@ them, see the [README](README.md).
   Upload Ctrl+U, Save Ctrl+S, Save All Ctrl+Shift+S, Project Ctrl+O, the search's
   F3 / Shift+F3, and the Terminal tab's zoom keys. Also an
   automatic interface size, and layouts that fit monitors from 800×600 to 8K,
-  including half-screen tiling.
+  including half-screen tiling. At 1366×768 and 1024×768 the Controls keep
+  their captions above their fields, and the title bar drops optional captions
+  before any action. On Linux at an Interface size between whole steps (87.5%,
+  for example) every change reaches the screen whole. The title shows a spinner
+  until the editor and board list finish loading, and one click on it shows the
+  credits, disclaimer and developer.
 - **MCU Lite.** A separate lightweight workbench for Ubuntu and Windows
   that shares the prepared tools, boards and libraries with the main app.
   Open sketches refresh after external saves. Upload checks the latest saved
@@ -396,7 +485,9 @@ them, see the [README](README.md).
   window Lite opens wears Lite's own paper look. Lite shows that it is loading
   until its controls respond, tags the open sketch Arduino C++ or MicroPython,
   and offers MicroPython samples, from digital and analog read and write to
-  classes, Wi-Fi and a web server.
+  classes, Wi-Fi and a web server. Lite builds a sketch's `src/h`, `src/cpp`
+  and `data/` folders with it, and uses the main app's Secret Keys: Local Keys
+  travel with the sketch, Global and Cloud Keys come from the main app.
 - **Developer Access.** Private issue tickets shared across your signed-in
   devices, with aligned search and filter fields and evenly spaced count tiles.
 - **Android app.** Edits Arduino sketches and compiles them on the phone for

@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # The launcher and workspace use this same ID for their processes; a different one
 # would split their windows into separate taskbar groups.
 APP_USER_MODEL_ID = "naph.mcuflasher.gui.v3"
-DISPLAY_NAME = "MCU Flasher by Naph"
+DISPLAY_NAME = "MCU Flasher"
 # A first launch can build the button without the icon, so ask again once it exists.
 REFRESH_DELAYS_MS = (500, 2000)
 

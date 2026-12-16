@@ -233,6 +233,24 @@ class DiscoveryChecks(Fixture):
                 patch.object(ota_network, "_avahi", return_value=[]):
             self.assertEqual(ota_network.discover(0.1), [])
 
+    def test_a_known_board_is_asked_at_its_own_address(self):
+        board = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        board.bind(("127.0.0.1", 0))
+        board.settimeout(5)
+        self.addCleanup(board.close)
+
+        def answer():
+            try:
+                question, sender = board.recvfrom(9000)
+            except OSError:
+                return
+            if question == ota_network.query_packet():
+                board.sendto(mdns_answer(), sender)  # Legacy unicast: straight back to the asking port.
+        threading.Thread(target=answer, daemon=True).start()
+        with patch.object(ota_network, "MDNS_PORT", board.getsockname()[1]), \
+                patch.object(ota_network, "_interfaces", return_value=["127.0.0.1"]):
+            self.assertEqual(ota_network.query(2.0, hosts=["127.0.0.1"]), [self.BOARD])
+
     def test_damaged_or_foreign_packets_are_ignored(self):
         looping = bytearray(struct.pack("!6H", 0, 0x8400, 0, 1, 0, 0)) + struct.pack("!H", 0xC00C)
         self.assertEqual(ota_network.parse_response(bytes(looping) + b"\0" * 10, "x"), [])

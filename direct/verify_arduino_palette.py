@@ -62,6 +62,49 @@ C = '\n'.join((
 ))
 
 
+# HTML, CSS and JavaScript: VS Code's Dark+ and Light+ hues, as src/editor/index.html's webDark and webLight.
+WEB_COLORS = {
+    "light": {"tag":"#800000", "attribute":"#cd0000", "attrValue":"#0000ff", "selector":"#800000",
+        "property":"#cd0000", "cssValue":"#0451a5", "number":"#077a4f", "atRule":"#af00db", "keyword":"#0000ff",
+        "control":"#af00db", "function":"#795e26", "type":"#21728a", "identifier":"#001080", "string":"#a31515"},
+    "default": {"tag":"#62a8e2", "attribute":"#9cdcfe", "attrValue":"#ce9178", "selector":"#d7ba7d",
+        "property":"#9cdcfe", "cssValue":"#ce9178", "number":"#b5cea8", "atRule":"#c586c0", "keyword":"#62a8e2",
+        "control":"#c586c0", "function":"#dcdcaa", "type":"#4ec9b0", "identifier":"#9cdcfe", "string":"#ce9178"},
+}
+WEB_COLORS["solarized_dark"] = WEB_COLORS["default"]
+WEB = [
+    {"name":"index.html", "language":"html", "source":"\n".join((
+        '<!doctype html>',
+        '<html lang="en">',
+        '<!-- served from LittleFS -->',
+        '<meta charset="utf-8">',
+        '<style>body { margin: 0; }</style>',
+        '<script>const ready = fetch("/api");</script>')),
+     "expected":[(1,"doctype","tag"), (2,"html","tag"), (2,"lang","attribute"), (2,'"en"',"attrValue"),
+                 (3,"served","comment"), (4,"charset","attribute"), (4,'"utf-8"',"attrValue"),
+                 (5,"body","selector"), (5,"margin","property"), (6,"const","keyword"), (6,"fetch","function"),
+                 (6,'"/api"',"string")]},
+    {"name":"style.css", "language":"css", "source":"\n".join((
+        '/* layout */',
+        'body { margin: 0; min-height: 100vh; }',
+        '@media (max-width: 600px) { main { padding: 24px; } }',
+        'button { color: #ff0000; font-family: "Inter"; }')),
+     "expected":[(1,"layout","comment"), (2,"body","selector"), (2,"min-height","property"), (2,"100","number"),
+                 (3,"@media","atRule"), (4,"#ff0000","cssValue"), (4,'"Inter"',"string")]},
+    {"name":"app.js", "language":"javascript", "source":"\n".join((
+        '// served from LittleFS',
+        'async function led(method) {',
+        '  try { return await fetch("/api/led", { method }); }',
+        '  catch (error) { return Promise.reject(error); }',
+        '}',
+        'const total = 42;')),
+     "expected":[(1,"served","comment"), (2,"async","keyword"), (2,"led","function"), (2,"method","identifier"),
+                 (3,"try","control"), (3,"await","control"), (3,"fetch","function"), (3,'"/api/led"',"string"),
+                 (4,"catch","control"), (4,"Promise","type"), (4,"reject","function"), (6,"const","keyword"),
+                 (6,"42","number")]},
+]
+
+
 def alpha_rounded(color):
     """Chromium and Python round the same alpha differently past two places."""
     head, _, alpha = color.rpartition(",")
@@ -187,6 +230,45 @@ class ArduinoPaletteChecks(fixture.EmbeddedViewportChecks):
         self.js("paletteModels[0].redo();true")
         self.assertEqual(self.js("paletteModels[0].getValue()"), self.js("paletteDirty"))
 
+    def test_web_bundle_html_css_and_javascript_are_colored(self):
+        self.load("index.html")
+        fixture.wait_for(lambda: self.js("!!window.editorInstance && !!window.monaco"),
+                         "The offline editor did not initialize")
+        self.js("window.webSources=" + json.dumps([{k: f[k] for k in ("name", "language", "source")} for f in WEB])
+                + r"""; window.webModels=webSources.map(file=>monaco.editor.createModel(
+                  file.source,file.language,monaco.Uri.file('/fixture/data/'+file.name)));
+                editorInstance.updateOptions({minimap:{enabled:false}}); true""")
+        for mode in ("light", "default", "solarized_dark"):
+            for ink_name, ink in {**WEB_COLORS[mode], "comment": EXPECTED[mode]["comment"]}.items():
+                self.assertGreaterEqual(contrast_ratio(ink, glass_worst(mode)["reading"]), 4.5, (mode, ink_name))
+            for index, file in enumerate(WEB):
+                with self.subTest(theme=mode, file=file["name"]):
+                    self.js(f"editorInstance.setModel(webModels[{index}]);setEditorTheme({json.dumps(mode)});"
+                            "forceEditorLayout();editorInstance.setScrollTop(0);"
+                            "editorInstance.getModel().tokenization?.forceTokenization?.("
+                            "editorInstance.getModel().getLineCount());true")
+                    last = file["source"].splitlines()[-1]
+                    # The last line holds several tokens in every file: painted in pieces means tokenized.
+                    fixture.wait_for(lambda: self.js(
+                        "[...document.querySelectorAll('.view-lines .view-line')].some(line=>line.textContent"
+                        f".replace(/\\u00a0/g,' ')==={json.dumps(last)}&&line.querySelectorAll('span span').length>1)"),
+                        "Monaco did not paint tokenized web source")
+                    QTest.qWait(100)
+                    rendered = self.state(r"""
+                      return Array.from(document.querySelectorAll('.view-lines .view-line'))
+                        .sort((a,b)=>parseFloat(a.style.top)-parseFloat(b.style.top)).map(line=>
+                        Array.from(line.querySelectorAll('span[class]')).map(span=>({
+                          text:span.textContent.replace(/\u00a0/g,' '), color:getComputedStyle(span).color})));
+                    """)
+                    colors = {**WEB_COLORS[mode], "comment": EXPECTED[mode]["comment"]}
+                    for line, word, role in file["expected"]:
+                        matches = [span for span in rendered[line - 1] if word in span["text"]]
+                        self.assertTrue(matches, f"{file['name']}:{line}: {word!r} was not rendered: {rendered[line - 1]}")
+                        self.assertTrue(any(span["color"] == rgb(colors[role]) for span in matches),
+                                        f"{file['name']}:{line}: {word!r} needs {role} {colors[role]}, got {matches}")
+                    if CAPTURES is not None:
+                        self.assertTrue(self.view.grab().save(str(CAPTURES / f"web-{mode}-{file['name']}.png")))
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -199,7 +281,8 @@ if __name__ == "__main__":
     if args.render_dir:
         CAPTURES = args.render_dir.resolve()
         CAPTURES.mkdir(parents=True, exist_ok=True)
-    suite = unittest.TestSuite([ArduinoPaletteChecks("test_arduino_rendered_tokens_and_retained_state")])
+    suite = unittest.TestSuite([ArduinoPaletteChecks("test_arduino_rendered_tokens_and_retained_state"),
+                                ArduinoPaletteChecks("test_web_bundle_html_css_and_javascript_are_colored")])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

@@ -352,7 +352,7 @@ class ConnectionLossChecks(unittest.TestCase):
         exec(compile(ast.Module(body=[method], type_ignores=[]), "isolated_controls", "exec"), namespace)
         combo = Combo()
         self.api.current_port = ""
-        controls = SimpleNamespace(port_combo=combo, _backend=self.api, _set_port_icon=Mock(),
+        controls = SimpleNamespace(_refresh_port_status=Mock(), port_combo=combo, _backend=self.api, _set_port_icon=Mock(),
                                    _update_action_button_states_on_controls=Mock())
         ports = [{"device": "COM5", "description": "Held by Lite", "occupied": True},
                  {"device": "COM6", "description": "Free adapter", "occupied": False}]
@@ -394,7 +394,7 @@ class ConnectionLossChecks(unittest.TestCase):
         combo = Combo()
         combo.addItem("/dev/ttyUSB0  -  USB Serial", userData="/dev/ttyUSB0")
         backend = SimpleNamespace(current_port="", select_port=Mock(return_value=True), emit=Mock())
-        controls = SimpleNamespace(port_combo=combo, _backend=backend, _refresh_ports=Mock(),
+        controls = SimpleNamespace(_refresh_port_status=Mock(), port_combo=combo, _backend=backend, _refresh_ports=Mock(),
                                    _update_action_button_states_on_controls=Mock())
         combo.setCurrentIndex(0)  # The user picks the held port before the list was marked.
         with patch("main.core.config.port_owner_window", return_value="MCU Lite (PID 38737)"):
@@ -427,7 +427,7 @@ class ConnectionLossChecks(unittest.TestCase):
         method.decorator_list = []
         namespace = {}
         exec(compile(ast.Module(body=[method], type_ignores=[]), "isolated_controls", "exec"), namespace)
-        controls = SimpleNamespace(port_combo=Combo(), _backend=self.api, _set_port_icon=Mock(),
+        controls = SimpleNamespace(_refresh_port_status=Mock(), port_combo=Combo(), _backend=self.api, _set_port_icon=Mock(),
                                    _update_action_button_states_on_controls=Mock())
         guard = self.guard(expected_handoff=True)
         namespace["on_ports_updated"](controls, [])

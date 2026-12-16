@@ -131,7 +131,7 @@ class PtySession(TerminalInteractionBridge):
             env.pop("PIP_NO_INDEX", None)
             if "NO_COLOR" in env:
                 env.pop("FORCE_COLOR", None)
-            terminal_environment(env)
+            terminal_environment(env, sketch=self.cwd)
             from src.modules.ai_prompt_context import SLOT_VARIABLE
             env[SLOT_VARIABLE] = self.ai_slot
             for key, value in self.extra_environment.items():

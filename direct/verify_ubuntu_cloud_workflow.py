@@ -20,7 +20,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from direct import verify_board_build_cache as board_fixture
-from direct.verify_cloud_sketch_service import CONFIG, MemoryHTTP, MemoryStore
+from direct.verify_cloud_sketch_service import CONFIG, MemoryHTTP, MemoryStore, isolate_secret_keys
 from main import web_bridge
 from main.core import cloud_sketch_service as cloud, compiled_cache
 from main.platforms import ubuntu
@@ -65,6 +65,7 @@ class UbuntuCloudWorkflowChecks(unittest.TestCase):
         # Do not change HOME or discover actual account library folders.
         self.build.stack.enter_context(patch.object(web_bridge.os.path, "expanduser",
             side_effect=lambda path: str(self.root / "fixture-home") if path == "~" else path))
+        self.build.stack.enter_context(isolate_secret_keys(self.root))
         self.service.sign_in("fixture@example.com", "fixture password")
 
     def snapshot_build(self, project):

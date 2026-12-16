@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from http import HTTPStatus
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
@@ -294,13 +295,21 @@ class ViewerPane(QWidget):
             case state.LoadSucceededStatus:
                 self._show_view("Device controls enabled")
             case state.LoadFailedStatus:
-                self._live_failed(surface)
+                if info.errorDomain() == QWebEngineLoadingInfo.ErrorDomain.HttpStatusCodeDomain:
+                    # The board answered with an error page (such as "Web Bundle index.html is
+                    # missing."): show its own words, as a browser does, not "cannot connect".
+                    self._show_view(device_answer(info.errorCode()))
+                else:
+                    self._live_failed(surface, reason=info.errorString())
 
-    def _live_failed(self, surface, *, retire=False):
+    def _live_failed(self, surface, *, retire=False, reason=""):
         if self.live is surface:
             if retire:
                 self._retire_live()
-            self._show_view("Connection failed", "Check the device address and network, then open the address again.")
+            cause = failure_reason(reason)
+            self._show_view("Connection failed" + (f": {cause}" if cause else ""),
+                            "Nothing answered at this address. Check the device address and network, "
+                            "then open the address again.")
 
     def reload_current(self):
         if self.view_button.isChecked():
@@ -354,3 +363,20 @@ class ViewerPane(QWidget):
             surface.hide()
             surface.retire()
         self._rendered = None
+
+
+def device_answer(code: int) -> str:
+    """Status line for a device that answered with an HTTP error; its page shows below."""
+    try:
+        phrase = HTTPStatus(int(code)).phrase
+    except ValueError:
+        phrase = ""
+    return f"The device answered: HTTP {code}" + (f" {phrase}" if phrase else "") + ". Its message is below."
+
+
+def failure_reason(text: str) -> str:
+    """Chromium's net::ERR_CONNECTION_REFUSED becomes "connection refused"."""
+    text = str(text or "").strip()
+    if text.startswith("net::ERR_"):
+        text = text[len("net::ERR_"):].replace("_", " ").lower()
+    return text[:120]

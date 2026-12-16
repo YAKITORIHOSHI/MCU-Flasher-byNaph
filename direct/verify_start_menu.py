@@ -15,6 +15,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -52,13 +53,19 @@ class SetupCall(unittest.TestCase):
     def test_setup_writes_it_in_a_child_process(self):
         ok, message = self.ensure()
         self.assertTrue(ok)
-        self.assertEqual(message, "MCU Flasher by Naph is in the Start menu, so Windows Search finds it by name.")
+        self.assertEqual(message, "MCU Flasher is in the Start menu, so Windows Search finds it by name.")
         [(command, options)] = self.calls
         self.assertEqual(command, [sys.executable, "-I", str(Path(start_menu.__file__).resolve()),
-                                   str(self.folder / "MCU Flasher by Naph.lnk"),
+                                   str(self.folder / "MCU Flasher.lnk"),
                                    str(self.root / "LAUNCHER" / "WINDOWS.exe"),
                                    str(self.root / "src" / "assets" / "mcu_icon.ico"), str(self.root)])
         self.assertEqual((options["timeout"], options["capture_output"]), (start_menu.WRITE_SECONDS, True))
+        # The shortcut under the app's old name goes once the renamed one is written.
+        self.folder.mkdir(parents=True, exist_ok=True)
+        legacy = self.folder / "MCU Flasher by Naph.lnk"
+        legacy.write_bytes(b"L")
+        self.assertTrue(self.ensure()[0])
+        self.assertFalse(legacy.exists())
 
     def test_lite_gets_its_own_entry_without_the_apps_taskbar_id(self):
         lite = self.root / "LITE-MODE"
@@ -80,6 +87,34 @@ class SetupCall(unittest.TestCase):
         legacy.write_bytes(b"L")
         self.assertTrue(self.ensure(lite=True)[0])
         self.assertFalse(legacy.exists())
+
+    def test_bootstrap_has_no_entry_of_its_own(self):
+        # It runs whenever the app or Lite starts: the entry an earlier build wrote goes.
+        self.folder.mkdir(parents=True, exist_ok=True)
+        old = self.folder / "MCU Flasher Bootstrap.lnk"
+        old.write_bytes(b"L")
+        self.assertTrue(self.ensure()[0])
+        self.assertFalse(old.exists())
+        source = (ROOT / "src" / "modules" / "bootstrap.py").read_text(encoding="utf-8")
+        self.assertIn('for choice in ({}, {"lite": True}):', source, "Setup writes the app's and Lite's entries only")
+        self.assertNotIn("from the Start menu", source)
+
+    @unittest.skipIf(os.sep != "/", "POSIX spells a share path with a leading //")
+    def test_an_icon_on_a_network_share_is_copied_to_this_pc(self):
+        # Start and Search draw no icon from a share (a blank page): the shortcut names a local copy.
+        local, shared = self.base / "Local", Path("/" + str(self.root))
+        icon = self.root / "src" / "assets" / "mcu_icon.ico"
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(local)}):
+            run = lambda command, **options: self.calls.append((command, options)) or SimpleNamespace(returncode=0, stderr="")
+            self.assertTrue(start_menu.ensure_entry(shared, run=run, folder=self.folder)[0])
+            copy = local / "MCU-Flasher" / "icons" / "mcu_icon.ico"
+            self.assertEqual(self.calls[-1][0][5], str(copy))
+            self.assertEqual(copy.read_bytes(), icon.read_bytes())
+            self.ensure()  # A folder on this PC keeps naming its own icon.
+            self.assertEqual(self.calls[-1][0][5], str(icon))
+        with patch.dict(os.environ, {"LOCALAPPDATA": ""}):
+            shared_icon = shared / "src" / "assets" / "mcu_icon.ico"
+            self.assertEqual(start_menu.local_icon(shared_icon), shared_icon, "Without a local folder the shared icon stays")
 
     def test_failures_are_words_and_never_exceptions(self):
         ok, message = self.ensure(SimpleNamespace(returncode=1, stderr="first\nSave failed (0x80070005)\n"))
@@ -127,6 +162,7 @@ class SetupCall(unittest.TestCase):
                 ("_LINK_GET_PATH", link, "GetPath"), ("_LINK_SET_DESCRIPTION", link, "SetDescription"),
                 ("_LINK_SET_WORKING_DIRECTORY", link, "SetWorkingDirectory"),
                 ("_LINK_GET_ARGUMENTS", link, "GetArguments"), ("_LINK_SET_ARGUMENTS", link, "SetArguments"),
+                ("_LINK_GET_ICON_LOCATION", link, "GetIconLocation"),
                 ("_LINK_SET_ICON_LOCATION", link, "SetIconLocation"), ("_LINK_SET_PATH", link, "SetPath"),
                 ("_FILE_LOAD", persist, "Load"), ("_FILE_SAVE", persist, "Save"),
                 ("_STORE_GET_VALUE", store, "GetValue"), ("_STORE_SET_VALUE", store, "SetValue"),
@@ -163,7 +199,7 @@ class RealShortcut(unittest.TestCase):
         self.base = Path(temporary.name)
 
     def test_a_shortcut_is_written_whole_and_read_back(self):
-        link = self.base / "Programs" / "MCU Flasher by Naph.lnk"
+        link = self.base / "Programs" / "MCU Flasher.lnk"
         target = Path(sys.executable)
         start_menu.write_link(link, target, target, self.base, arguments="--fixture")
         self.assertTrue(link.is_file())
@@ -172,16 +208,26 @@ class RealShortcut(unittest.TestCase):
         self.assertTrue(os.path.samefile(found["target"], target), found)
         self.assertEqual((found["arguments"], found["app_id"]), ("--fixture", start_menu.APP_USER_MODEL_ID))
         # Written again, as Setup does on every run, it is replaced in place.
-        start_menu.write_link(link, target, target, self.base)
+        with patch.object(start_menu.time, "sleep") as pause:
+            start_menu.write_link(link, target, target, self.base)
+        pause.assert_not_called()
         self.assertEqual(start_menu.read_link(link)["arguments"], "")
         self.assertEqual(sorted(path.name for path in link.parent.iterdir()), [link.name])
+        self.assertTrue(os.path.samefile(start_menu.read_link(link)["icon"], target))
+        # A new icon file removes the entry first: Start and Search keep an app ID's first icon otherwise.
+        icon = self.base / "copy.ico"
+        icon.write_bytes(b"\0")
+        with patch.object(start_menu.time, "sleep") as pause:
+            start_menu.write_link(link, target, icon, self.base)
+        pause.assert_called_once_with(3)
+        self.assertTrue(os.path.samefile(start_menu.read_link(link)["icon"], icon))
 
     def test_setup_writes_one_through_its_child_process(self):
         root = app_folder(self.base)
         folder = self.base / "Programs"
         ok, message = start_menu.ensure_entry(root, folder=folder)
         self.assertTrue(ok, message)
-        found = start_menu.read_link(folder / "MCU Flasher by Naph.lnk")
+        found = start_menu.read_link(folder / "MCU Flasher.lnk")
         self.assertTrue(os.path.samefile(found["target"], root / "LAUNCHER" / "WINDOWS.exe"), found)
         self.assertEqual(found["app_id"], start_menu.APP_USER_MODEL_ID)
 
@@ -189,7 +235,7 @@ class RealShortcut(unittest.TestCase):
         folder = start_menu.programs_folder()
         self.assertIsNotNone(folder)
         self.assertEqual(folder.name, "Programs")
-        self.assertEqual(start_menu.entry_path(folder), folder / "MCU Flasher by Naph.lnk")
+        self.assertEqual(start_menu.entry_path(folder), folder / "MCU Flasher.lnk")
 
 
 if __name__ == "__main__":

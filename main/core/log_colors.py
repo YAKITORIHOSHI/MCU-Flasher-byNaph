@@ -71,6 +71,9 @@ def themed_log_colors(theme_name: str = "default", *, background: str | None = N
         "purple_value": readable("TEXT_BRIGHT", "#1f2328", "#f6fbff"),
         "success_bold_lg": readable("GREEN", "#1a7f37", "#5ccc6e"),
         "severe_alert": readable("RED", "#cf222e", "#ff7b75"),
+        # Web Bundle / LittleFS rows: their own colorway, apart from the firmware's blue and green.
+        "littlefs": readable("ORANGE", "#bc4c00", "#ff8a54"),
+        "littlefs_header": readable("ORANGE", "#bc4c00", "#ff8a54"),
     }
     return colors
 

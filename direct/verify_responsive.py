@@ -437,6 +437,163 @@ class QtResponsiveChecks(ControlChecks):
         pump()
         self.assertEqual(container.header.cb_auto_clear.text(), "Clear Build Console on Action")
 
+    def test_port_mark_stays_beside_serial_port_caption_at_every_size(self):
+        host = self.own(QWidget())
+        if sys.platform.startswith('linux'):
+            host.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint
+                                | Qt.WindowType.X11BypassWindowManagerHint)
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(0, 0, 0, 0)
+        controls = ControlsBar(self.backend, host)
+        layout.addWidget(controls)
+        layout.addStretch(1)
+        host.show()
+        usb = {"device": "/dev/ttyACM0", "description": "USB Single Serial"}
+        # A running MCU Flasher holding this port on the test machine must not refuse the pick here.
+        owner = patch("main.core.config.port_owner_window", return_value=None)
+        owner.start()
+        self.addCleanup(owner.stop)
+        controls.on_ports_updated([usb])
+        controls.port_combo.setCurrentIndex(controls.port_combo.findData("/dev/ttyACM0"))
+        controls.on_port_selected({"port": "/dev/ttyACM0"})
+        pump()
+
+        def rect(widget):
+            return QRect(widget.mapTo(controls, QPoint()), widget.size())
+
+        lbl_board, lbl_port, lbl_speed, _ = controls._group_labels
+        for height, width in ((900, 1920), (760, 1920), (760, 1280), (700, 900), (600, 700),
+                              (420, 640), (420, 320), (312, 800), (312, 320)):
+            with self.subTest(width=width, height=height):
+                controls.set_responsive_height(height)
+                host.resize(width, height)
+                pump()
+                print(f"controls {width}x{height}: height {controls.height()} mode {controls._row_mode}")
+                for caption, field in ((lbl_board, controls.board_selector),
+                                       (lbl_port, controls.port_combo),
+                                       (lbl_speed, controls.upload_speed_combo)):
+                    self.assertTrue(caption.isVisible(), f'{caption.text()} caption must show on small screens')
+                    self.contained(caption, controls)
+                    self.assertLessEqual(rect(caption).bottom(), rect(field).top(),
+                                         f'{caption.text()} caption must sit above its field')
+                    # The user saw the port field centred well right of "Serial port".
+                    self.assertLessEqual(abs(rect(caption).left() - rect(field).left()), 1,
+                                         f'{caption.text()} caption must start at its field\'s left edge')
+                    self.assertGreaterEqual(rect(caption).top(), 1 if height < 420 else 3,
+                                            f'{caption.text()} caption must keep clear of the bar\'s top edge')
+                fields = [rect(field) for field in (controls.board_selector, controls.port_combo,
+                                                    controls.upload_speed_combo)]
+                self.assertEqual(len({(area.top(), area.height()) for area in fields}), 1,
+                                 f'The fields must share one line: {fields}')
+                workspace = [rect(widget) for widget in (controls.cb_timestamp, controls.cb_skip_compile,
+                                                         controls.btn_detach_editor, controls.btn_opt_dropdown)
+                             if widget.isVisible()]
+                self.assertLessEqual(abs(rect(controls._group_labels[3]).left() - min(a.left() for a in workspace)), 1,
+                                     'Workspace caption must start over its first control')
+                mark, caption = rect(controls.port_status), rect(lbl_port)
+                self.assertTrue(controls.port_status.isVisible())
+                self.assertGreaterEqual(mark.left(), caption.right(), 'The port mark follows the Serial port caption')
+                self.assertLessEqual(mark.left() - caption.right(), 12, 'The port mark sits right beside its caption')
+                self.assertTrue(caption.top() - 2 <= mark.center().y() <= caption.bottom() + 2,
+                                'The port mark shares the caption line')
+                self.assertLessEqual(mark.bottom(), rect(controls.port_combo).top())
+                for field in (controls.board_selector, controls.port_combo, controls.upload_speed_combo):
+                    area = rect(field)
+                    self.assertFalse(area.top() < mark.bottom() and mark.top() < area.bottom(),
+                                     'The port mark must never sit beside a field')
+                if height < 800:
+                    self.assertEqual(controls._row_mode, 5, 'Short windows keep one row of controls')
+                    self.assertLessEqual(controls.height(), 52)
+                for field in (controls.board_selector, controls.port_combo, controls.upload_speed_combo):
+                    self.contained(field, controls)
+
+    def test_port_mark_repaints_the_bar_under_it_when_it_changes(self):
+        # Mint at Interface size 87.5%: the bottom rows of the old dot stayed under the Wi-Fi mark.
+        from main.qt.toolbar import _PortStatus
+        host = self.own(QWidget())
+        host.resize(200, 60)
+        mark = _PortStatus(host)
+        mark.move(40, 10)
+        host.show()
+        pump()
+        areas = []
+        original = host.update
+        host.update = lambda *args: areas.append(QRect(args[0]) if args else host.rect()) or original(*args)
+        mark.set_status("/dev/ttyACM0", "connected")
+        mark.set_status("192.168.18.64", "connecting")
+        mark.move(60, 12)
+        mark.set_status("", "disconnected")
+        host.update = original
+        geometry = QRect(40, 10, 14, 14)
+        self.assertTrue(any(area.contains(geometry) and area != geometry for area in areas),
+                        f'Changing the mark must repaint a little past its edges: {areas}')
+        self.assertTrue(any(area.contains(QRect(40, 10, 14, 14)) for area in areas[2:]),
+                        'Moving the mark must repaint where it was')
+        self.assertTrue(any(area.contains(QRect(60, 12, 14, 14)) for area in areas[-1:]),
+                        'Hiding the mark must repaint where it was')
+
+    def test_port_mark_blinks_dark_cyan_during_any_action(self):
+        # The user saw a red "disconnected" dot while compiling with the board still plugged in.
+        from main.core.log_colors import glass_inks
+        from main.qt.toolbar import _PortStatus
+        from main.core.theme import Theme
+        host = self.own(QWidget())
+        controls = ControlsBar(self.backend, host)
+        host.resize(900, 80)
+        host.show()
+        pump()
+        mark = controls.port_status
+        mark.set_status("/dev/ttyACM0", "disconnected")
+        inks = glass_inks(Theme.active_theme)
+        self.assertEqual(mark.ink().name(), QColor(inks["error"]).darker(_PortStatus._DARKER).name(),
+                         'Red is darker than the plain error ink')
+        mark.set_status("/dev/ttyACM0", "connected")
+        self.assertLess(mark.ink().lightness(), QColor(inks["success"]).lightness(), 'Green is darker')
+        mark.set_status("/dev/ttyACM0", "connecting")
+        self.assertLess(mark.ink().lightness(), QColor(inks["warning"]).lightness(), 'Yellow is darker')
+        mark.set_status("/dev/ttyACM0", "connected")
+        clicks = []
+        mark.clicked.connect(lambda: clicks.append(1))
+        for phase, op in (("compiling", "compile"), ("uploading", "upload"), ("cloud_sync", "cloud_sync")):
+            controls.on_operation_phase({"phase": phase, "op": op, "is_busy": True})
+            self.assertTrue(mark.busy(), f'{phase} makes the mark busy')
+            self.assertEqual(mark.ink().name(), QColor(inks["header"]).darker(_PortStatus._BUSY_DARKER).name(),
+                             'Busy is an even darker cyan')
+            self.assertTrue(mark._blink.isActive(), 'Busy blinks')
+            self.assertIn("Busy", mark.toolTip())
+            self.assertNotIn("Click to disconnect", mark.toolTip())
+            QTest.mouseClick(mark, Qt.MouseButton.LeftButton)
+            self.assertEqual(clicks, [], 'A busy mark does not disconnect')
+            mark._toggle_blink()
+            mark.grab()  # The faint half paints too.
+            controls.on_operation_phase({"phase": "idle", "is_busy": False})
+            self.assertFalse(mark.busy())
+            self.assertFalse(mark._blink.isActive())
+            self.assertEqual(mark.ink().name(), QColor(inks["success"]).darker(_PortStatus._DARKER).name())
+        self.assertGreater(QColor(inks["header"]).darker(_PortStatus._BUSY_DARKER).lightness(), 0)
+
+    def test_a_fractional_scale_window_repaints_whole_on_linux(self):
+        # Mint at Interface size 87.5% with the editor's web view: only part of a changed tab
+        # reached the screen, so the old monitor tab kept its blue fill.
+        from PySide6.QtCore import QCoreApplication
+        from main.qt import glass
+        window = self.own(QWidget())
+        calls = []
+        window.update = lambda *args: calls.append(args)
+        for platform, ratio, expected in (("linux", 0.875, [()]), ("linux", 1.0, []), ("win32", 0.875, [])):
+            calls.clear()
+            window.setProperty("wholeWindowUpdates", False)
+            window.removeEventFilter(glass._WHOLE_WINDOW_UPDATES) if glass._WHOLE_WINDOW_UPDATES else None
+            window.devicePixelRatioF = lambda ratio=ratio: ratio
+            original = glass.sys.platform
+            glass.sys.platform = platform
+            try:
+                glass.keep_whole_window_updates(window)
+            finally:
+                glass.sys.platform = original
+            QCoreApplication.sendEvent(window, QEvent(QEvent.Type.UpdateRequest))
+            self.assertEqual(calls, expected, (platform, ratio))
+
     def test_control_rows_and_serial_reflow(self):
         host = self.own(QWidget())
         if sys.platform.startswith('linux'):
@@ -480,11 +637,15 @@ class QtResponsiveChecks(ControlChecks):
             workspace_label = controls._group_labels[3]
             if workspace_label.isVisible():
                 self.contained(workspace_label, controls)
+                # Like every caption, the heading starts over the group's first control
+                # (Timestamps while it shows), never part-way along the row.
                 first_action = workspace_actions[0]
+                first = min((widget for widget in (controls.cb_timestamp, controls.cb_skip_compile, first_action)
+                             if widget.isVisible()), key=lambda widget: widget.mapTo(controls, QPoint()).x())
                 heading_rect = QRect(workspace_label.mapTo(controls, QPoint()), workspace_label.size())
                 action_rect = QRect(first_action.mapTo(controls, QPoint()), first_action.size())
-                self.assertEqual(heading_rect.left(), action_rect.left(),
-                                 'Workspace heading must align with its actions at every width')
+                self.assertEqual(heading_rect.left(), first.mapTo(controls, QPoint()).x(),
+                                 'Workspace heading must align with its first control at every width')
                 self.assertLess(heading_rect.bottom(), action_rect.top(),
                                 'Workspace heading must stay above its actions')
             for button in (toolbar.btn_compile, toolbar.btn_upload, toolbar.btn_actions_dropdown,
@@ -519,15 +680,28 @@ class QtResponsiveChecks(ControlChecks):
         controls.set_responsive_height(420)
         host.resize(320, 620)
         pump()
-        self.assertLessEqual(controls.height(), 80, 'Short-window chrome must leave room for tool controls')
+        self.assertLessEqual(controls.height(), 52, 'Short-window chrome must leave room for tool controls')
+        print(f"controls at 420 high: width {controls.width()}, checkboxes shown {controls.cb_timestamp.isVisible()}")
         for field in (controls.board_selector, controls.port_combo,
-                      controls.upload_speed_combo, controls.cb_timestamp, controls.cb_skip_compile,
-                      controls.btn_opt_dropdown):
+                      controls.upload_speed_combo, controls.btn_opt_dropdown):
             self.assertTrue(field.isVisible())
             self.contained(field, controls)
+        if controls.cb_timestamp.isVisible():
+            for field in (controls.cb_timestamp, controls.cb_skip_compile):
+                self.contained(field, controls)
+        else:
+            # Too narrow to share the one row: the checkboxes wait in Options.
+            controls._toggle_options_menu()
+            pump()
+            labels = [button.text() for button in controls._opt_popup.findChildren(QAbstractButton)]
+            self.assertTrue(any('Timestamps' in text for text in labels))
+            self.assertTrue(any('Skip Compile' in text for text in labels))
+            controls._opt_popup.close()
+            pump()
         controls.set_responsive_height(312)
         pump()
-        self.assertLessEqual(controls.height(), 42)
+        # One row, with each caption still above its field.
+        self.assertLessEqual(controls.height(), 52)
         for field in (controls.board_selector, controls.port_combo, controls.upload_speed_combo,
                       controls.btn_opt_dropdown):
             self.assertTrue(field.isVisible())
@@ -543,7 +717,7 @@ class QtResponsiveChecks(ControlChecks):
                                 PrimaryToolbar._button_width(compact_workbench, compact_workbench.text()))
         controls._opt_popup.close()
         controls.set_ai_panel_visible(False)
-        # Captions come back once the window has height to give them.
+        # Captions stay at every height.
         controls.set_responsive_height(900)
         host.resize(1920, 620)
         pump()
@@ -562,7 +736,7 @@ class QtResponsiveChecks(ControlChecks):
         for mode in ('default', 'light', 'solarized_dark'):
             APP.setStyleSheet(build_stylesheet(mode))
             serial.apply_theme(mode)
-            host.resize(320, 110)
+            host.resize(240, 110)  # Narrow enough for the compact header that carries Options.
             pump()
             button = serial._display_options
             self.assertTrue(button.isVisible())

@@ -189,6 +189,8 @@ class MCUSignals(QObject):
     compat_confirm_requested = Signal(dict)
     # Payload: {"address": str, "hostname": str, "failed": bool, "callback": Callable[[str | None], None]}
     ota_password_requested = Signal(dict)
+    # Linux: {"port": str, "group": str}; the account cannot open the port until it joins the group.
+    serial_access_needed = Signal(dict)
 
     # ── Project ──────────────────────────────────────────────────────────────
     # Payload: {"path": str, "name": str, "files": list, "active_file": str}

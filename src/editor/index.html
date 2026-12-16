@@ -368,7 +368,8 @@
       display: flex;
       align-items: center;
       gap: 6px;
-      flex: 1 1 auto;
+      /* As wide as its tabs, so the + chip follows the last one as in a browser. */
+      flex: 0 1 auto;
       min-width: 0;
       background: transparent;
       overflow-x: auto;
@@ -376,6 +377,21 @@
       min-height: 46px;
       padding: 6px 8px;
       box-sizing: border-box;
+      /* Room before Secret Keys, so the last tab never touches the red pill. */
+      margin-right: 12px;
+    }
+    /* Tabs that scroll past an edge fade out there instead of being cut off. */
+    #tab-bar.more-end {
+      -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+      mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+    }
+    #tab-bar.more-start {
+      -webkit-mask-image: linear-gradient(to right, transparent, #000 28px);
+      mask-image: linear-gradient(to right, transparent, #000 28px);
+    }
+    #tab-bar.more-start.more-end {
+      -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+      mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
     }
 
     /* A short editor spends its height on code, not on the file tabs above it. */
@@ -553,7 +569,8 @@
     .tab.active::before { background: var(--chip-ink); opacity: 1; }
     .tab.active .dirty-dot { box-shadow: 0 0 0 1.5px var(--chip-ink); }
 
-    /* New file: a round chip at the end of the tabs, the same glass as an unselected tab. */
+    /* New file: a round chip right after the sketch's own tabs (before the Web Bundle divider),
+       the same glass as an unselected tab. */
     #tab-add {
       flex: 0 0 auto;
       width: 30px;
@@ -575,9 +592,56 @@
       background: currentColor;
       -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M7 1.5v11M1.5 7h11' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
     }
+    #tab-bar #tab-add { margin: 0; }
     #tab-add:hover { background: var(--tab-fill-hover); border-color: var(--accent); }
     #tab-add:focus-visible { border-color: var(--accent); }
-    @media (max-height: 460px) { #tab-add { width: 26px; height: 26px; } }
+
+    /* Secret Keys opens its own window: a glass pill at the row's far end, red so it is found. */
+    #tab-secrets {
+      --secret-rgb: 211, 47, 47;
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      margin: 0 10px 0 auto;
+      padding: 0 13px 0 11px;
+      box-sizing: border-box;
+      border: 1px solid rgba(var(--secret-rgb), .38);
+      border-radius: 15px;
+      background: var(--tab-fill);
+      -webkit-backdrop-filter: blur(12px) saturate(150%);
+      backdrop-filter: blur(12px) saturate(150%);
+      box-shadow: inset 0 1px 0 var(--tab-sheen), inset 0 -1px 0 rgba(var(--secret-rgb), .10),
+                  0 2px 10px rgba(var(--secret-rgb), .14);
+      color: rgb(var(--secret-rgb));
+      font: 800 11px 'Montserrat', 'Segoe UI', sans-serif;
+      letter-spacing: .05em;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color .15s ease, border-color .15s ease, box-shadow .15s ease;
+    }
+    #tab-secrets::before {
+      content: '';
+      flex: 0 0 14px;
+      width: 14px;
+      height: 14px;
+      background: currentColor;
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Ccircle cx='4.4' cy='7' r='2.9' fill='none' stroke='black' stroke-width='1.7'/%3E%3Cpath d='M7.3 7h5.4M10.6 7v2.4M12.5 7v1.8' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Ccircle cx='4.4' cy='7' r='2.9' fill='none' stroke='black' stroke-width='1.7'/%3E%3Cpath d='M7.3 7h5.4M10.6 7v2.4M12.5 7v1.8' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+    }
+    body.theme-default #tab-secrets, body.theme-solarized-dark #tab-secrets { --secret-rgb: 255, 107, 107; }
+    #tab-secrets:hover, #tab-secrets:focus-visible {
+      outline: none;
+      background: var(--tab-fill-hover);
+      border-color: rgba(var(--secret-rgb), .75);
+      box-shadow: inset 0 1px 0 var(--tab-sheen), 0 0 0 2px rgba(var(--secret-rgb), .14),
+                  0 4px 14px rgba(var(--secret-rgb), .24);
+    }
+    #tab-secrets:active { box-shadow: inset 0 1px 3px rgba(var(--secret-rgb), .22); }
+    /* A narrow editor keeps the key and drops the words; the title still names it. */
+    @media (max-width: 520px) { #tab-secrets { font-size: 0; gap: 0; padding: 0 8px; } }
+    @media (max-height: 460px) { #tab-add { width: 26px; height: 26px; } #tab-secrets { height: 26px; } }
     @media (max-height: 200px) { #tab-add { width: 22px; height: 22px; } }
 
     .tab .dirty-dot {
@@ -678,6 +742,20 @@
 
     .tab.dragging {
       opacity: 0.5;
+      cursor: grabbing;
+    }
+
+    /* Web Bundle files follow a divider and keep their place. */
+    #tab-bar .tab-divider {
+      flex: 0 0 auto;
+      align-self: stretch;
+      width: 1px;
+      margin: 4px 4px;
+      background: var(--tab-rim);
+      opacity: 0.9;
+    }
+    #tab-bar .tab.web-bundle-tab::before {
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.3' fill='none' stroke='black' stroke-width='1.3'/%3E%3Cpath d='M1.8 8h12.4M8 1.7c1.9 2 1.9 10.6 0 12.6M8 1.7c-1.9 2-1.9 10.6 0 12.6' fill='none' stroke='black' stroke-width='1.2'/%3E%3C/svg%3E") center / contain no-repeat;
     }
 
     /* Modern VS Code / Antigravity Style Floating Definition & Variable Inspection Window */
@@ -1530,6 +1608,7 @@
     <div id="editor-tab-row">
       <div id="tab-bar" role="tablist" aria-label="Source files"></div>
       <button id="tab-add" type="button" aria-label="New file" title="New file (choose its name and extension)"></button>
+      <button id="tab-secrets" type="button" title="Secret Keys: values your sketch uses without keeping them in its files">SECRET KEY</button>
       <button id="ai-banner-toggle" type="button" aria-controls="ai-diff-banner" aria-expanded="false">AI Review</button>
     </div>
     <div id="editor-container" role="tabpanel" aria-label="Source editor">
@@ -1720,6 +1799,7 @@
   <!-- Local Monaco bundle and Python grammar. -->
   <script src="bundle.js"></script>
   <script src="python_language.js"></script>
+  <script src="web_languages.js"></script>
   <script src="editor_pairing.js"></script>
   <script src="project_files.js"></script>
   <script>
@@ -2015,6 +2095,7 @@
             projectLoadInFlight = null;
             const loading = document.getElementById('editor-loading');
             if (loading) loading.hidden = true;
+            window.pywebview?.api?.editor_project_loaded?.();
           });
         return projectLoadInFlight;
       };
@@ -2155,6 +2236,29 @@
           childList: true, subtree: true, attributes: true,
           attributeFilter: ['class', 'style', 'data-file-path']
         });
+
+        // When the tabs scroll, the bar fades the edge that hides more tabs
+        // instead of cutting a tab off against Secret Keys (owner's report).
+        let tabEdgeFrame = 0;
+        function markTabBarEdges() {
+          tabEdgeFrame = 0;
+          const hidden = projectTabBar.scrollWidth - projectTabBar.clientWidth;
+          const start = hidden > 1 && projectTabBar.scrollLeft > 1;
+          const end = hidden > 1 && projectTabBar.scrollLeft < hidden - 1;
+          projectTabBar.classList.toggle('more-start', start);
+          projectTabBar.classList.toggle('more-end', end);
+        }
+        function scheduleTabBarEdges() {
+          if (!tabEdgeFrame) tabEdgeFrame = requestAnimationFrame(markTabBarEdges);
+        }
+        window.markTabBarEdges = markTabBarEdges;
+        projectTabBar.addEventListener('scroll', scheduleTabBarEdges, { passive: true });
+        new MutationObserver(scheduleTabBarEdges).observe(projectTabBar, {
+          childList: true, subtree: true, characterData: true
+        });
+        if (window.ResizeObserver) new ResizeObserver(scheduleTabBarEdges).observe(projectTabBar);
+        window.addEventListener('resize', scheduleTabBarEdges);
+        scheduleTabBarEdges();
         // Page buttons act on click and leave the caret in the editor.
         document.addEventListener('mousedown', event => {
           const control = event.target.closest && event.target.closest('button, a');
@@ -2337,9 +2441,13 @@
               if (!file) return;
               tab._filePath = file.path;
               tab.setAttribute('data-file-path', file.path);
-              tab.setAttribute('draggable', 'true');
+              // Tabs reorder by pointer (below), never by native drag and drop: in
+              // QtWebEngine a native drag starts Qt's own drag loop, which swallows
+              // the next clicks and made a quick switch to another tab miss.
+              tab.setAttribute('draggable', 'false');
             });
             dedupeProjectTabs();
+            arrangeProjectTabs();
             return fileList;
           })
           .catch((error) => {
@@ -2360,17 +2468,23 @@
 
       let tabSyncTimer = null;
       const observer = new MutationObserver(() => {
+        // The loader clears and refills the tab bar; keep the + chip beside the sketch tabs.
+        arrangeProjectTabs();
         clearTimeout(tabSyncTimer);
         tabSyncTimer = setTimeout(syncTabPaths, 0);
       });
 
       const tabBar = document.getElementById('tab-bar');
+      const addButton = document.getElementById('tab-add');
       observer.observe(tabBar, { childList: true });
 
       // Files are added from the + chip and removed or renamed from a tab's own menu; Qt asks
       // for the name and extension and confirms, and a deleted file moves into the project's bak.
       document.getElementById('tab-add')?.addEventListener('click', () => {
         window.pywebview?.api?.request_new_file?.();
+      });
+      document.getElementById('tab-secrets')?.addEventListener('click', () => {
+        window.pywebview?.api?.request_secret_keys?.();
       });
       tabBar.addEventListener('contextmenu', (e) => {
         const tab = e.target.closest('.tab');
@@ -2380,46 +2494,148 @@
         window.pywebview?.api?.request_file_menu?.(tab._filePath);
       });
 
-      let dragSrcEl = null;
+      // ── Web Bundle tabs ───────────────────────────────────────────────────
+      // A sketch's Web Bundle files (data/*.html, .css, .js, .json, .txt) sit after a
+      // divider, in a fixed order; only the sketch's own source tabs can be reordered.
+      // The + chip (New file) sits right after the source tabs, ahead of the divider.
+      const WEB_TAB_EXTENSIONS = new Set(['.html', '.htm', '.css', '.js', '.json', '.txt']);
+      function tabPath(tab) {
+        return String(tab._filePath || tab.getAttribute('data-file-path') || '').replace(/\\/g, '/');
+      }
+      function isWebTab(tab) {
+        if (!tab || tab.dataset.preview) return false;
+        const path = tabPath(tab);
+        const dot = path.lastIndexOf('.');
+        return dot > path.lastIndexOf('/') && WEB_TAB_EXTENSIONS.has(path.slice(dot).toLowerCase())
+          && /\/data\//i.test(path);
+      }
+      window.isWebBundleTab = isWebTab;
 
-      tabBar.addEventListener('dragstart', (e) => {
+      function arrangeProjectTabs() {
+        const tabs = Array.from(tabBar.querySelectorAll(':scope > .tab'));
+        const web = tabs.filter(isWebTab)
+          .sort((a, b) => tabPath(a).toLowerCase().localeCompare(tabPath(b).toLowerCase()));
+        const others = tabs.filter(tab => !isWebTab(tab));
+        let divider = tabBar.querySelector(':scope > .tab-divider');
+        for (const tab of tabs) {
+          const locked = isWebTab(tab);
+          tab.classList.toggle('web-bundle-tab', locked);
+          if (locked) tab.setAttribute('data-web-bundle', '');
+          else tab.removeAttribute('data-web-bundle');
+        }
+        if (!web.length && divider) {
+          divider.remove();
+          divider = null;
+        }
+        if (web.length && !divider) {
+          divider = document.createElement('div');
+          divider.className = 'tab-divider';
+          divider.setAttribute('role', 'separator');
+          divider.setAttribute('aria-orientation', 'vertical');
+          divider.setAttribute('aria-label', 'Web Bundle files');
+          divider.title = 'Web Bundle files';
+        }
+        // Touch the DOM only when the order is wrong, so the observers that run this settle.
+        const wanted = [...others, ...(addButton ? [addButton] : []), ...(web.length ? [divider, ...web] : [])];
+        const current = Array.from(tabBar.querySelectorAll(':scope > .tab, :scope > .tab-divider, :scope > #tab-add'));
+        if (wanted.length === current.length && wanted.every((node, index) => node === current[index])) return;
+        for (const node of wanted) tabBar.appendChild(node);
+      }
+      window.arrangeProjectTabs = arrangeProjectTabs;
+
+      function saveTabOrder() {
+        const tabs = Array.from(tabBar.querySelectorAll(':scope > .tab'))
+          .filter(tab => tab._filePath && !tab.dataset.preview);
+        const paths = [...tabs.filter(tab => !isWebTab(tab)), ...tabs.filter(isWebTab)].map(tab => tab._filePath);
+        window.pywebview?.api?.save_tab_order?.(paths);
+      }
+
+      // ── Switching and reordering by pointer ───────────────────────────────
+      // A tab opens on the press itself, so switching quickly between files never waits
+      // for the click. Dragging a source tab past a small threshold moves it among the
+      // other source tabs; Web Bundle tabs and library previews never move.
+      const DRAG_THRESHOLD = 6;
+      let press = null;
+      let pressActivated = null;
+
+      function interactionLocked() {
+        return typeof window.__mcuTabsLocked === 'function' && window.__mcuTabsLocked();
+      }
+
+      tabBar.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || !e.isPrimary || interactionLocked()) return;
         const tab = e.target.closest('.tab');
-        if (!tab) return;
-        dragSrcEl = tab;
-        e.dataTransfer.effectAllowed = 'move';
-        tab.classList.add('dragging');
+        if (!tab || tab.parentElement !== tabBar) return;
+        if (e.target.closest('button, a, .mcu-close, .mcu-preview-lock')) return;
+        press = {tab, pointerId: e.pointerId, startX: e.clientX, dragging: false,
+                 movable: Boolean(tab._filePath) && !tab.dataset.preview && !isWebTab(tab)};
+        if (!tab.classList.contains('active')) {
+          tab.click();
+          pressActivated = {tab, at: performance.now()};
+        }
       });
 
-      tabBar.addEventListener('dragover', (e) => {
+      // The click that ends a press which already opened its tab opens nothing twice.
+      tabBar.addEventListener('click', (e) => {
+        const tab = e.target.closest && e.target.closest('.tab');
+        const recent = pressActivated;
+        pressActivated = null;
+        if (!e.isTrusted || !recent || recent.tab !== tab || performance.now() - recent.at > 2000) return;
+        if (e.target.closest('button, a, .mcu-close, .mcu-preview-lock')) return;
         e.preventDefault();
-        if (!dragSrcEl || !tabBar.contains(dragSrcEl)) return;
-        const tab = e.target.closest('.tab');
-        if (!tab || tab === dragSrcEl) return;
+        e.stopImmediatePropagation();
+      }, true);
 
-        const rect = tab.getBoundingClientRect();
-        const midpoint = rect.left + rect.width / 2;
-        if (e.clientX < midpoint) {
-          tabBar.insertBefore(dragSrcEl, tab);
-        } else {
-          tabBar.insertBefore(dragSrcEl, tab.nextSibling);
+      function moveDraggedTab(clientX) {
+        const dragged = press.tab;
+        const sources = Array.from(tabBar.querySelectorAll(':scope > .tab'))
+          .filter(tab => tab !== dragged && !tab.dataset.preview && !isWebTab(tab));
+        let before = null;
+        for (const tab of sources) {
+          const rect = tab.getBoundingClientRect();
+          if (clientX < rect.left + rect.width / 2) { before = tab; break; }
         }
+        if (!before) {
+          // After the last source tab: ahead of the divider and the Web Bundle tabs.
+          const last = sources[sources.length - 1];
+          before = last ? last.nextSibling : tabBar.firstChild;
+          if (before === dragged) return;
+        }
+        if (dragged.nextSibling === before || before === dragged) return;
+        tabBar.insertBefore(dragged, before);
+      }
+
+      tabBar.addEventListener('pointermove', (e) => {
+        if (!press || e.pointerId !== press.pointerId) return;
+        if (!press.dragging) {
+          if (!press.movable || Math.abs(e.clientX - press.startX) < DRAG_THRESHOLD) return;
+          if (interactionLocked()) { press = null; return; }
+          press.dragging = true;
+          press.tab.classList.add('dragging');
+          try { tabBar.setPointerCapture(e.pointerId); } catch (_) { }
+        }
+        e.preventDefault();
+        const rect = tabBar.getBoundingClientRect();
+        if (e.clientX < rect.left + 24) tabBar.scrollLeft -= 12;
+        else if (e.clientX > rect.right - 24) tabBar.scrollLeft += 12;
+        moveDraggedTab(e.clientX);
       });
 
-      tabBar.addEventListener('dragend', (e) => {
-        const tab = e.target.closest('.tab');
-        if (tab) tab.classList.remove('dragging');
-        dragSrcEl = null;
-
-        const paths = [];
-        for (const child of tabBar.children) {
-          if (child._filePath && !child.dataset.preview) {
-            paths.push(child._filePath);
-          }
-        }
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.save_tab_order) {
-          window.pywebview.api.save_tab_order(paths);
-        }
-      });
+      function endPress(e) {
+        if (!press || (e && e.pointerId !== press.pointerId)) return;
+        const finished = press;
+        press = null;
+        if (!finished.dragging) return;
+        finished.tab.classList.remove('dragging');
+        try { tabBar.releasePointerCapture(finished.pointerId); } catch (_) { }
+        arrangeProjectTabs();
+        saveTabOrder();
+      }
+      tabBar.addEventListener('pointerup', endPress);
+      tabBar.addEventListener('pointercancel', endPress);
+      tabBar.addEventListener('lostpointercapture', endPress);
+      // A stray native drag (an image, selected text) must never start Qt's drag loop.
+      tabBar.addEventListener('dragstart', (e) => e.preventDefault());
     })();
 
     (function () {
@@ -2682,6 +2898,7 @@
 
       const sourceLanguages = new Map(Object.entries({
         ino:'cpp', cpp:'cpp', h:'cpp', hpp:'cpp', c:'c', py:'python', txt:'plaintext',
+        html:'html', css:'css',
         md:'markdown', json:'json', js:'javascript', ini:'ini'
       }));
       function configureProjectModelLanguage(model, path) {
@@ -2807,6 +3024,8 @@
         return !!(model && dirtyDot && dirtyDot.style.display !== 'none');
       }
 
+      // The tab bar's press-to-open and pointer reordering respect the same lock.
+      window.__mcuTabsLocked = () => tabInteractionLocked;
       const reviewTabBar = document.getElementById('tab-bar');
       if (reviewTabBar) {
         for (const eventName of ['click', 'dragstart', 'drop']) {
@@ -5434,6 +5653,37 @@
           rule('comment', comment, 'italic')
         ];
       }
+      // HTML, CSS and JavaScript take VS Code's Dark+ and Light+ hues; the few that fell under 4.5:1 at the
+      // well's hardest point moved a shade (Dark tags/keywords and regexps; Light red, numbers and types).
+      const webDark = {
+        tag:'62a8e2', delimiter:'959fa0', attribute:'9cdcfe', attrValue:'ce9178', selector:'d7ba7d', property:'9cdcfe',
+        cssValue:'ce9178', number:'b5cea8', atRule:'c586c0', keyword:'62a8e2', control:'c586c0', function:'dcdcaa',
+        type:'4ec9b0', identifier:'9cdcfe', string:'ce9178', regexp:'e88585'
+      };
+      const webLight = {
+        tag:'800000', delimiter:'800000', attribute:'cd0000', attrValue:'0000ff', selector:'800000', property:'cd0000',
+        cssValue:'0451a5', number:'077a4f', atRule:'af00db', keyword:'0000ff', control:'af00db', function:'795e26',
+        type:'21728a', identifier:'001080', string:'a31515', regexp:'811f3f'
+      };
+      function webRules(palette, comment) {
+        // Monaco matches a rule only along a token's whole path, so each emitted token is named.
+        const each = (tokens, foreground, fontStyle = '') => tokens.split(' ').map(token => ({token, foreground, fontStyle}));
+        return [
+          ...each('tag.html metatag.html', palette.tag), ...each('delimiter.html', palette.delimiter),
+          ...each('attribute.name.html metatag.content.html', palette.attribute),
+          ...each('attribute.value.html', palette.attrValue),
+          ...each('comment.html comment.content.html comment.css comment.js comment.doc.js', comment, 'italic'),
+          ...each('tag.css', palette.selector), ...each('attribute.name.css', palette.property),
+          ...each('attribute.value.css attribute.value.hex.css', palette.cssValue),
+          ...each('attribute.value.number.css attribute.value.unit.css', palette.number),
+          ...each('keyword.css', palette.atRule), ...each('string.css', palette.string),
+          ...each('keyword.js', palette.keyword), ...each('keyword.control.js', palette.control),
+          ...each('function.call.js', palette.function), ...each('type.identifier.js', palette.type),
+          ...each('identifier.js', palette.identifier), ...each('string.js string.escape.js', palette.string),
+          ...each('number.js number.float.js number.hex.js number.octal.js number.binary.js', palette.number),
+          ...each('regexp.js regexp.escape.js regexp.escape.control.js', palette.regexp)
+        ];
+      }
       function arduinoBracketColors(palette) {
         // Keep matching-bracket behavior without inherited rainbow inks
         // overriding the Arduino punctuation color.
@@ -5451,7 +5701,7 @@
           monacoObj.editor.defineTheme('mcu-solarized-dark', {
             base: 'vs-dark',
             inherit: true,
-            rules: [...arduinoRules(arduinoDark, '001b22'), ...pythonRules(pythonDark, arduinoDark.comment)],
+            rules: [...arduinoRules(arduinoDark, '001b22'), ...pythonRules(pythonDark, arduinoDark.comment), ...webRules(webDark, arduinoDark.comment)],
             colors: {
               ...arduinoBracketColors(arduinoDark),
               'editor.background': '#00000000',
@@ -5483,7 +5733,7 @@
           monacoObj.editor.defineTheme('mcu-light', {
             base: 'vs',
             inherit: true,
-            rules: [...arduinoRules(arduinoLight, 'f1f7fc'), ...pythonRules(pythonLight, arduinoLight.comment)],
+            rules: [...arduinoRules(arduinoLight, 'f1f7fc'), ...pythonRules(pythonLight, arduinoLight.comment), ...webRules(webLight, arduinoLight.comment)],
             colors: {
               ...arduinoBracketColors(arduinoLight),
               'editor.background': '#00000000',
@@ -5515,7 +5765,7 @@
           monacoObj.editor.defineTheme('mcu-default-dark', {
             base: 'vs-dark',
             inherit: true,
-            rules: [...arduinoRules(arduinoDark, '101b2a'), ...pythonRules(pythonDark, arduinoDark.comment)],
+            rules: [...arduinoRules(arduinoDark, '101b2a'), ...pythonRules(pythonDark, arduinoDark.comment), ...webRules(webDark, arduinoDark.comment)],
             colors: {
               ...arduinoBracketColors(arduinoDark),
               'editor.background': '#00000000',

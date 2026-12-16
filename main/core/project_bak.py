@@ -94,7 +94,9 @@ def ensure_bak_directory(project_dir: Path | str) -> Path:
 def move_to_bak(project_dir: Path | str, target: Path | str) -> Path:
     """Move one root file into ``bak`` under a free name and return where it went."""
     project, source = Path(project_dir), Path(target)
-    if source.parent != project or source.is_symlink() or not source.is_file():
+    from main.core.file_utils import SOURCE_FOLDERS, WEB_FOLDER
+    homes = {project, project / WEB_FOLDER, *(project / folder for folder in SOURCE_FOLDERS)}
+    if source.parent not in homes or source.is_symlink() or not source.is_file():
         raise ProjectBakError("Only a file in the project's own folder can be moved to bak.")
     bak = ensure_bak_directory(project)
     destination = available_bak_name(bak, source.name)

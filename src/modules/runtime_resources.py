@@ -31,7 +31,7 @@ def compatibility_problem(cores: int | None, physical_cores: int | None = None) 
         return ""
     detected = str(cores) if cores is not None else "Unavailable (CPU count could not be determined)"
     return (
-        "MCU Flasher by Naph cannot start on this computer.\n\n"
+        "MCU Flasher cannot start on this computer.\n\n"
         f"Detected physical CPU cores: {physical_cores if physical_cores is not None else 'Unavailable; using logical thread count'}\n"
         f"Detected logical CPU cores/threads: {detected}\n"
         "Minimum required: 4 CPU cores (logical threads when physical detection is unavailable)\n\n"

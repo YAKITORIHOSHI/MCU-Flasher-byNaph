@@ -161,7 +161,7 @@ def ensure_arduino_cli(*, env=None, log=print) -> str:
     architecture = native_tool_architecture()
     archive_url, archive_sha256 = _archive_spec()
     if os.environ.get("MCU_FLASHER_WORKSPACE_RUNTIME") or os.environ.get("MCU_FLASHER_OFFLINE_RUNTIME"):
-        raise RuntimeError("Arduino CLI downloads belong to Bootstrap; restart with --repair.")
+        raise RuntimeError("Arduino CLI downloads belong to setup, which downloads it the next time MCU Flasher opens.")
     found = ubuntu_arduino.find_arduino_cli()
     managed = ubuntu_arduino.managed_arduino_cli(ROOT)
     if found and found != managed and _version(found, env):

@@ -27,6 +27,7 @@ from main.platforms.session_retirement import pending_retirements, start_session
 from main.platforms.ubuntu_opencode import find_opencode_cli, opencode_argv, OpenCodeRestartPolicy
 from main.platforms.ubuntu_assistant import prepare_context
 from src.modules.ai_prompt_context import PromptInputTracker
+from src.modules.opencode_repair import DATABASE_ERROR, set_aside_refused_database, set_aside_unusable_databases
 from src.modules.runtime_resources import performance_profile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -99,6 +100,9 @@ class OpenCodeSession(TerminalInteractionBridge):
         self._diagnostic_tail = ""
         self._output_seen = False
         self._interface_seen = False
+        if self.agent.id == DEFAULT_AGENT:
+            if set_aside_unusable_databases():  # OpenCode would stop on it at once.
+                self.status.emit("loading", "OpenCode could not open its session database; it was set aside and a fresh one starts.")
         argv = (opencode_argv(self.executable, self.cwd) if self.agent.id == DEFAULT_AGENT
                 else agent_argv(self.agent.id, self.executable, self.cwd))
         if self.agent.id == "codex" and self._codex_no_daemon:
@@ -157,6 +161,14 @@ class OpenCodeSession(TerminalInteractionBridge):
             self.status.emit("loading", "Retrying Codex with --no-daemon…")
             self._restart_timer.start()
             return
+        if self.agent.id == DEFAULT_AGENT and DATABASE_ERROR in self._diagnostic_tail:
+            moved = set_aside_refused_database(attempts=1)  # POSIX renames a file OpenCode still holds.
+            if moved:
+                self._diagnostic_tail = ""
+                self.status.emit("loading", "OpenCode could not open its session database; it was set aside "
+                                            f"as {moved[0].name} and a fresh one starts.")
+                self._restart_timer.start()
+                return
         failed_retry = codex_startup and self._codex_no_daemon
         if not failed_retry and self._policy.allow_restart(intentional=intentional):
             self.status.emit("loading", f"Starting a fresh {self.agent.name} session…")
@@ -379,7 +391,7 @@ class PosixAIPanel(QWidget):
                 if Path(cwd).is_dir():
                     executable = find_opencode_cli() if spec.id == DEFAULT_AGENT else find_agent(spec.id)
                 message = "" if executable else (
-                    "OpenCode is unavailable. Close the workspace and run Ubuntu Bootstrap repair: bash direct/ubuntu/run.sh --repair."
+                    "OpenCode is unavailable. Close MCU Flasher and open it again; setup installs OpenCode on its own."
                     if spec.id == DEFAULT_AGENT else f"{spec.name} is not here any more. Choose another assistant or download it again.")
                 if executable and any(not (ROOT / name).is_file() for name in ASSISTANT_ASSETS):
                     executable = None

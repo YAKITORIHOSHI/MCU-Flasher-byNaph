@@ -217,6 +217,50 @@ fn monitor_options_height(ui: &egui::Ui, width: f32) -> f32 {
     rows * row + (rows - 1.0) * spacing.item_spacing.y
 }
 
+/// The mark beside the Serial port caption: green while the port's monitor is connected,
+/// yellow while it connects, red when it is not connected; hovering names the state.
+fn port_status(state: &str, wifi: bool) -> (Color32, &'static str) {
+    let (green, yellow, red) = (
+        Color32::from_rgb(38, 162, 72),
+        Color32::from_rgb(222, 160, 10),
+        Color32::from_rgb(214, 64, 56),
+    );
+    match (state, wifi) {
+        ("connected", false) => (green, "Connected"),
+        ("connected", true) => (green, "Connected over Wi-Fi"),
+        ("connecting", false) => (yellow, "Connecting..."),
+        ("connecting", true) => (yellow, "Connecting over Wi-Fi..."),
+        ("reconnecting", false) => (yellow, "Reconnecting..."),
+        ("reconnecting", true) => (yellow, "Reconnecting over Wi-Fi..."),
+        (_, false) => (red, "Not connected"),
+        (_, true) => (red, "Not connected over Wi-Fi"),
+    }
+}
+
+/// A Wi-Fi mark for a Wi-Fi (OTA) port, a dot for a USB port, colored by `port_status`.
+fn port_mark(ui: &mut egui::Ui, state: &str, wifi: bool, port: &str) -> egui::Response {
+    let (color, status) = port_status(state, wifi);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+    let painter = ui.painter();
+    if wifi {
+        let base = egui::pos2(rect.center().x, rect.bottom() - 1.5);
+        painter.circle_filled(base, 1.6, color);
+        for radius in [3.5_f32, 6.5, 9.5] {
+            let arc = (0..=12)
+                .map(|step| {
+                    let angle = -3.0 * std::f32::consts::FRAC_PI_4
+                        + std::f32::consts::FRAC_PI_2 * step as f32 / 12.0;
+                    base + radius * egui::vec2(angle.cos(), angle.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::line(arc, Stroke::new(1.6_f32, color)));
+        }
+    } else {
+        painter.circle_filled(rect.center(), 4.0, color);
+    }
+    response.on_hover_text(format!("{port}: {status}"))
+}
+
 fn caption(ui: &mut egui::Ui, text: &str) {
     let palette = Palette::from_context(ui.ctx());
     ui.label(
@@ -252,15 +296,16 @@ impl LogoGesture {
         self.count = self.count.saturating_add(1);
         self.last = Some(now);
     }
-    fn take_ready(&mut self, now: Instant) -> bool {
+    /// The clicks of a finished gesture (1 opens About, 5 Developer Access); 0 while it goes on.
+    fn take_clicks(&mut self, now: Instant) -> usize {
         if self
             .last
             .is_some_and(|last| now.duration_since(last) >= Duration::from_millis(800))
         {
             self.last = None;
-            return std::mem::take(&mut self.count) == 5;
+            return std::mem::take(&mut self.count);
         }
-        false
+        0
     }
 }
 
@@ -288,7 +333,8 @@ fn logo_button(ui: &mut egui::Ui, gesture: &mut LogoGesture, now: Instant) -> eg
                 .fit_to_exact_size(egui::vec2(38.0, 38.0))
                 .sense(Sense::click()),
         )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("About MCU Lite");
     // Native hosts may deliver several releases in one rendered frame.
     // Response::clicked is only a boolean, and a layout retry sees the same
     // input again. Process the ordered pointer events once per frame instead.
@@ -441,6 +487,7 @@ const BOARD_DIALOG: &str = "Choose your board";
 const SPEED_DIALOG: &str = "Upload speed";
 const QUESTION_DIALOG: &str = "Wi-Fi upload";
 const LOGS_GUIDE_DIALOG: &str = "How to use logs";
+const ABOUT_DIALOG: &str = "About MCU Lite";
 const PROJECT_PATH: &str = "lite-project-path";
 const STARTING_TOOLS: &str = "Starting Python tools";
 const FINISHING_START: &str = "Finishing start";
@@ -1249,6 +1296,7 @@ pub struct LiteApp {
     question_password: String,
     /// The Logs list's guide is open.
     logs_guide: bool,
+    about_open: bool,
     serial_tab: bool,
     build_log: Log,
     serial_log: Log,
@@ -1503,6 +1551,7 @@ impl LiteApp {
             question: None,
             question_password: String::new(),
             logs_guide: false,
+            about_open: false,
             serial_tab: false,
             build_log: Log::default(),
             serial_log: Log::default(),
@@ -1695,6 +1744,7 @@ impl LiteApp {
                     "Arduino Nano ATmega328 [atmelavr:nanoatmega328]".into(),
                 ];
             }
+            app.about_open = std::env::args().any(|arg| arg == "--preview-about");
             let logs = std::env::args().any(|arg| arg == "--preview-logs");
             if logs || std::env::args().any(|arg| arg == "--preview-wifi") {
                 // A Wi-Fi (OTA) board's monitor, and the question before a risky Wi-Fi upload
@@ -1833,8 +1883,12 @@ impl LiteApp {
         }
     }
 
-    fn take_developer_request(&mut self, now: Instant) -> bool {
-        self.ready && !self.offline_preview && self.logo_gesture.take_ready(now)
+    /// One click on the logo opens About at once; five wait until the Python tools are ready.
+    fn take_logo_clicks(&mut self, now: Instant) -> usize {
+        if self.logo_gesture.count == 5 && (!self.ready || self.offline_preview) {
+            return 0;
+        }
+        self.logo_gesture.take_clicks(now)
     }
 
     fn action_problem(&self, upload: bool) -> Option<&'static str> {
@@ -2018,6 +2072,7 @@ impl LiteApp {
             (self.speed_question.is_some(), SPEED_DIALOG),
             (self.question.is_some(), QUESTION_DIALOG),
             (self.logs_guide, LOGS_GUIDE_DIALOG),
+            (self.about_open, ABOUT_DIALOG),
         ];
         let Some(top) = open
             .iter()
@@ -2055,6 +2110,7 @@ impl LiteApp {
                 PROJECT_DIALOG if self.folder_picker.is_none() => self.project_dialog = false,
                 PROJECT_DIALOG => (),
                 LOGS_GUIDE_DIALOG => self.logs_guide = false,
+                ABOUT_DIALOG => self.about_open = false,
                 _ => self.resources_open = false,
             }
         }
@@ -3448,7 +3504,17 @@ impl LiteApp {
                     self.choose_board(name);
                 }
                 ui.add_space(6.0);
-                caption(ui, "Serial port");
+                ui.horizontal(|ui| {
+                    caption(ui, "Serial port");
+                    if !self.port.is_empty() {
+                        let state = if self.connected {
+                            "connected"
+                        } else {
+                            self.monitor_state.as_str()
+                        };
+                        port_mark(ui, state, self.network_port(), &self.port);
+                    }
+                });
                 let previous = self.port.clone();
                 egui::ComboBox::from_id_salt("port")
                     .width(ui.available_width())
@@ -4044,14 +4110,11 @@ impl LiteApp {
         });
         ui.add_space(4.0);
         let network = self.network_port();
+        // The mark beside the Serial port caption shows whether the monitor is connected.
         let port = if self.port.is_empty() {
             "No port selected".to_owned()
-        } else if !self.connected && self.monitor_active() {
-            format!("{} / {}...", self.port, self.monitor_state)
-        } else if !self.connected {
-            format!("{} / monitor disconnected", self.port)
         } else if self.serial_tab || network {
-            format!("{} / connected", self.port)
+            self.port.clone()
         } else {
             format!("{} / {} baud", self.port, self.baud)
         };
@@ -4413,8 +4476,10 @@ impl LiteApp {
                 self.open_project(path);
             }
         }
-        if self.take_developer_request(Instant::now()) {
-            self.send(json!({"cmd": "developer_access"}));
+        match self.take_logo_clicks(Instant::now()) {
+            1 => self.about_open = true,
+            5 => self.send(json!({"cmd": "developer_access"})),
+            _ => {}
         }
         let palette = Palette::from_context(ctx);
         egui::TopBottomPanel::top("header")
@@ -4433,15 +4498,13 @@ impl LiteApp {
                                 .size(if compact { 20.0 } else { 22.0 })
                                 .family(FontFamily::Name("bold".into())),
                         );
-                        ui.label(
-                            RichText::new(if self.offline_preview {
-                                "Visual preview"
-                            } else {
-                                "by Naph"
-                            })
-                            .size(11.0)
-                            .color(palette.muted),
-                        );
+                        if self.offline_preview {
+                            ui.label(
+                                RichText::new("Visual preview")
+                                    .size(11.0)
+                                    .color(palette.muted),
+                            );
+                        }
                     });
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if button(
@@ -4539,6 +4602,56 @@ impl LiteApp {
         }
         if self.logs_guide {
             self.logs_guide_window(ctx);
+        }
+        if self.about_open {
+            self.about_window(ctx);
+        }
+    }
+
+    /// One click on the logo: what MCU Lite is, who made it, its credits and its disclaimer.
+    fn about_window(&mut self, ctx: &egui::Context) {
+        let muted = Palette::from_context(ctx).muted;
+        let heading = |text: &str| RichText::new(text).family(FontFamily::Name("bold".into()));
+        let (mut open, mut close) = (true, false);
+        picker_window(ctx, ABOUT_DIALOG, egui::vec2(460.0, 400.0), 0.0)
+            .resizable(false)
+            .open(&mut open)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                ui.label(heading("MCU Lite").size(18.0));
+                ui.label(
+                    "The light edition of MCU Flasher: compile, upload and monitor sketches in \
+                     Arduino C++ and MicroPython, over USB or Wi-Fi.",
+                );
+                ui.add_space(4.0);
+                ui.label(heading("Developer"));
+                ui.label("Naphtali Williams F. Go");
+                ui.add_space(4.0);
+                ui.label(heading("Credits"));
+                ui.label(
+                    "Built in Rust with egui, on MCU Flasher's PlatformIO, Arduino CLI, esptool and \
+                     MicroPython tools. Board packages and libraries come from, and belong to, their \
+                     own makers.",
+                );
+                ui.add_space(4.0);
+                ui.label(heading("Disclaimer"));
+                ui.label(
+                    "MCU Lite is free software under the MIT License and comes with no warranty. \
+                     Uploading firmware replaces what a board runs: you are responsible for the code \
+                     you upload, for your hardware, and for using each tool under its owner's terms.",
+                );
+                ui.add_space(4.0);
+                ui.label(RichText::new("\u{a9} 2026 Naphtali Williams F. Go").color(muted));
+                ui.add_space(6.0);
+                action_row(ui, false, 36.0, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        close = button(ui, "Close", "", Tone::Secondary, egui::vec2(96.0, 36.0))
+                            .clicked();
+                    });
+                });
+            });
+        if !open || close {
+            self.about_open = false;
         }
     }
 
@@ -5863,10 +5976,35 @@ mod verification {
             app.logo_gesture
                 .click(start + Duration::from_millis(n * 100));
         }
-        assert!(!app.take_developer_request(start + Duration::from_secs(2)));
+        assert_eq!(app.take_logo_clicks(start + Duration::from_secs(2)), 0);
         app.ready = true;
-        assert!(app.take_developer_request(start + Duration::from_secs(3)));
-        assert!(!app.take_developer_request(start + Duration::from_secs(4)));
+        assert_eq!(app.take_logo_clicks(start + Duration::from_secs(3)), 5);
+        assert_eq!(app.take_logo_clicks(start + Duration::from_secs(4)), 0);
+    }
+
+    #[test]
+    fn port_mark_colors_follow_the_monitor_state() {
+        let (green, _) = port_status("connected", true);
+        let (yellow, words) = port_status("reconnecting", true);
+        let (red, idle) = port_status("disconnected", false);
+        assert_eq!(port_status("connecting", false).0, yellow);
+        assert_eq!(port_status("", true).0, red);
+        assert!(green != yellow && yellow != red && green != red);
+        assert_eq!(words, "Reconnecting over Wi-Fi...");
+        assert_eq!(idle, "Not connected");
+    }
+
+    #[test]
+    fn one_click_on_the_logo_opens_about_even_while_starting() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.offline_preview = false;
+        app.ready = false;
+        let start = Instant::now();
+        app.logo_gesture.click(start);
+        assert_eq!(app.take_logo_clicks(start + Duration::from_millis(799)), 0);
+        assert_eq!(app.take_logo_clicks(start + Duration::from_millis(800)), 1);
+        assert_eq!(app.take_logo_clicks(start + Duration::from_secs(2)), 0);
     }
 
     fn fixture_boards(app: &mut LiteApp) {
@@ -6057,7 +6195,7 @@ mod verification {
             );
         }
         assert_eq!(gesture.count, 5);
-        assert!(gesture.take_ready(start + Duration::from_millis(1301)));
+        assert_eq!(gesture.take_clicks(start + Duration::from_millis(1301)), 5);
     }
 
     fn contrast(a: Color32, b: Color32) -> f32 {
@@ -6177,20 +6315,21 @@ mod verification {
             for n in 0..count {
                 gesture.click(start + Duration::from_millis(n as u64 * 100));
             }
-            assert!(
-                !gesture.take_ready(start + Duration::from_millis((count as u64 - 1) * 100 + 799))
+            assert_eq!(
+                gesture.take_clicks(start + Duration::from_millis((count as u64 - 1) * 100 + 799)),
+                0
             );
             assert_eq!(
-                gesture.take_ready(start + Duration::from_millis((count as u64 - 1) * 100 + 800)),
-                count == 5
+                gesture.take_clicks(start + Duration::from_millis((count as u64 - 1) * 100 + 800)),
+                count
             );
-            assert!(!gesture.take_ready(start + Duration::from_secs(3)));
+            assert_eq!(gesture.take_clicks(start + Duration::from_secs(3)), 0);
         }
         let mut gesture = LogoGesture::default();
         for n in 0..5 {
             gesture.click(start + Duration::from_millis(n * 900));
         }
-        assert!(!gesture.take_ready(start + Duration::from_secs(6)));
+        assert_ne!(gesture.take_clicks(start + Duration::from_secs(6)), 5);
     }
 
     #[test]

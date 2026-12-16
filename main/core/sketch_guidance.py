@@ -8,12 +8,14 @@ from src.modules.ai_prompt_context import SLOT_VARIABLE
 from src.modules.micropython_tools import BOARDS
 
 
-SKILL_NAMES = ("sketch-workflow", "mcu-sketch-target", "serial-monitor-output", "wifi-ota", "html-preview",
-               "sketch-schematic")
+SKILL_NAMES = ("sketch-workflow", "mcu-flasher-buttons", "mcu-sketch-target", "serial-monitor-output", "wifi-ota",
+               "html-preview", "sketch-schematic")
 SKILL_MARKER = "Generated automatically by MCU Flash GUI"
 _STATE = f"{PROJECT_BUILD_CACHE_DIR}/project_state.json"
 _NOTIFICATIONS = f"{PROJECT_BUILD_CACHE_DIR}/dbs_notif.json"
 _HISTORY = f"{PROJECT_BUILD_CACHE_DIR}/{AI_PROJECT_STORAGE_DIR}"
+_BUILD_LOG = f"{PROJECT_BUILD_CACHE_DIR}/build_console.log"  # Written by main/qt/monitor_logs.py.
+_SERIAL_LOG = f"{PROJECT_BUILD_CACHE_DIR}/serial_monitor.log"
 
 _HARDWARE = f"""Use the current MCU Flasher GUI when it is available. Otherwise read `{_STATE}` once,
 read-only, for the active project. Report saved values as saved state. If the file or a requested value is
@@ -21,10 +23,11 @@ missing, say it is unavailable. If `hardware.board_selected` is false or `hardwa
 say no board is selected. If `hardware.mcu_connected` is false or `hardware.port` is null, say no MCU is
 connected. Never infer a target from `platformio.ini`, installed packages, a filename or an older reply."""
 
-_PROTECTED = f"""Keep edits at the sketch root. Use project-relative paths. Leave parent and sibling projects alone.
+_PROTECTED = f"""Keep edits at the sketch root, with C++ helpers in its `src/h` and `src/cpp` and a Web Bundle's files
+in `data/`. Use project-relative paths. Leave parent and sibling projects alone.
 Keep `{PROJECT_BUILD_CACHE_DIR}/`, `.pio/`, `.venv/`, `.venv-previous-*/`, `.vscode/`, `.clangd/`, `.opencode/`,
 `.claude/` and `.agents/` under application or tool ownership. Use only the documented read-only state,
-notifications and recovery files when the task needs them."""
+monitor logs, notifications and recovery files when the task needs them."""
 
 _ONE_AI = f"""Only one AI changes a sketch at a time. Before you change a file, read the JSON files in
 `{PROJECT_BUILD_CACHE_DIR}/ai_working/` (read-only; none there means no other AI). A file whose `slot` is not your
@@ -36,14 +39,21 @@ prompt that it works for you, and pass it the variable if its tool does not pass
 
 _ARDUINO_FILES = """- The main sketch is `<folder name>.ino` with one top-level `setup()` and one `loop()`. In a temporary
   Ghost Sketch, keep the existing `.ino` entry point. MCU Flasher aligns its name with the folder on Save.
-- Edit related root `.ino`, `.cpp`, `.c`, `.h` and `.hpp` files when needed. Preserve the main entry point
-  and keep Arduino libraries compatible with the selected board and framework."""
+- Keep helper headers in `src/h` and their sources in `src/cpp` (MCU Flasher moves root ones there when the
+  sketch opens): the `.ino` includes `"src/h/NAME.h"`, and `src/cpp/NAME.cpp` includes `"../h/NAME.h"`. Preserve
+  the main entry point and keep Arduino libraries compatible with the selected board and framework.
+- Never write Wi-Fi passwords, API keys or tokens into a file. Use a Secret Key by its name, which the build
+  defines as a string macro: `WiFi.begin(WIFI_SSID, WIFI_PASSWORD);`. Ask the user to add a missing key under
+  **SECRET KEY**."""
 
 _MICROPYTHON_FILES = """- `main.py` is the boot entry point. If it launches an imported sketch script, follow the referenced root
   file for the sketch's behavior and preserve the launcher. An existing `boot.py` runs during startup.
 - Use MicroPython built-ins and board APIs such as `machine`. Put supporting `.py` modules at the root
   so Upload sends them alongside `main.py`. Choose dependencies that run on the board's MicroPython port.
-  The sketch's `.venv` holds host tools such as `mpy-cross` and `mpremote`. Packages there are host-only."""
+  The sketch's `.venv` holds host tools such as `mpy-cross` and `mpremote`. Packages there are host-only.
+- Never write Wi-Fi passwords, API keys or tokens into a file. Use a Secret Key by its name from the
+  `secret_keys` module Upload sends with the program: `from secret_keys import WIFI_PASSWORD`. Ask the user to
+  add a missing key under **SECRET KEY**."""
 
 _ARDUINO_RUN = """Select the exact board and framework in **Controls** for **Compile**. **Upload** uses the selected
 target's transport and needs the corresponding connection: a USB port, or for an ESP32 or ESP8266 sketch that runs
@@ -64,8 +74,20 @@ Install ESP-IDF through Bootstrap before creating or opening a MicroPython sketc
 board's firmware. The **MicroPython Firmware** actions flash it to the selected board. Keep firmware flashing
 separate from uploading a sketch."""
 
-_RECOVERY = f"""For a reported Compile, Upload or Reset issue, use the latest **Build Console** output or
-`{_NOTIFICATIONS}` (read-only). Check that the log is from the current attempt before changing source.
+_BUTTONS = """Press MCU Flasher's **Clean**, **Compile** and **Upload** buttons with the `mcu-flasher` command
+(`mcu-flasher-buttons`): the user watches the action in **Build Console** while it runs, and the command prints
+its outcome for you. Never build, upload or clean the sketch yourself with PlatformIO, arduino-cli, esptool,
+mpy-cross or mpremote: MCU Flasher owns those tools, the selected board and port, and the serial connection.
+**Reset** and the MicroPython firmware actions stay with the user."""
+
+_MONITORS = f"""You may read what **Build Console** and **Serial Monitor** show, without asking: `{_BUILD_LOG}`
+and `{_SERIAL_LOG}` (read-only, newest output last). Each follows its monitor within about a second, holds its
+latest 256 KB, empties when the monitor is cleared and starts afresh when another sketch opens."""
+_MONITORS_ITEM = "- " + _MONITORS.replace("\n", "\n  ")
+
+_RECOVERY = f"""For a reported Compile, Upload or Reset issue, read `{_BUILD_LOG}` (the current **Build Console**)
+or `{_NOTIFICATIONS}` (read-only). Check that the log is from the current attempt before changing source.
+For the board's behavior after an upload, its prints, errors and tracebacks, read `{_SERIAL_LOG}`.
 Use `{_HISTORY}/M-D-YY/sessionN/editN.txt` only when asked to recover or compare an AI edit. Read the
 requested copy and leave the backup intact. Never read `{_HISTORY}/.state`. The user can revert from **AI Changes**."""
 
@@ -92,7 +114,9 @@ def project_instructions(*, micropython: bool) -> str:
 ## Build and diagnose
 
 {workflow}
-The user runs Compile, Upload and Reset in MCU Flasher. Keep assistant work on source edits and diagnosis.
+{_BUTTONS}
+
+{_MONITORS}
 
 {_RECOVERY}
 
@@ -104,9 +128,11 @@ The user runs Compile, Upload and Reset in MCU Flasher. Keep assistant work on s
 
 {_ONE_AI}
 
-Use `sketch-workflow` for editing and troubleshooting, `mcu-sketch-target` for board and pin decisions,
+Use `sketch-workflow` for editing and troubleshooting, `mcu-flasher-buttons` to clean, compile or upload,
+`mcu-sketch-target` for board and pin decisions,
 `serial-monitor-output` for diagnostic output, monitor input and log names, `wifi-ota` for Wi-Fi uploads and for
-reading or commanding a board without its USB cable, `html-preview` for web pages the board serves, and
+reading or commanding a board without its USB cable, `html-preview` for web pages the board serves (always in
+the sketch's Web Bundle, `data/`), and
 `sketch-schematic` for the wiring comments that draw the **Schematic**.
 
 """
@@ -128,7 +154,7 @@ def sketch_skills(*, micropython: bool | None = False) -> dict[str, str]:
     workflow = f"""# Sketch workflow in MCU Flasher
 
 Open the current project's `AGENTS.md` and work from its sketch root. Preserve unrelated source and existing
-user instructions. MCU Flasher handles Compile, Upload and Reset when the user invokes those actions.
+user instructions. Clean, Compile and Upload run in MCU Flasher, never in your terminal: `mcu-flasher-buttons`.
 
 ## One AI at a time
 
@@ -142,18 +168,53 @@ user instructions. MCU Flasher handles Compile, Upload and Reset when the user i
 
 {_HARDWARE}
 
+{_MONITORS}
+
 {_RECOVERY}
 
 {_PROTECTED}
 
 ## Related skills
 
+- `mcu-flasher-buttons` to clean, compile or upload the sketch, so the user watches it in **Build Console**.
 - `mcu-sketch-target` before choosing pins, libraries or wiring for the selected board.
 - `sketch-schematic` whenever code adds or changes hardware: give each pin declaration a wiring comment.
-- `html-preview` for a web page the board serves, so **HTML Preview** shows it before upload.
+- `html-preview` for any web page the board serves: it goes in the sketch's Web Bundle (`data/`), never in the
+  `.ino`, a header or a `.cpp`, and **HTML Preview** shows it before upload.
 - `serial-monitor-output` for diagnostic output, baud, colors and log names.
 - `wifi-ota` when the board uploads or reports over Wi-Fi: ArduinoOTA and the Serial Monitor server on port 5000,
   or MicroPython's WebREPL on port 8266; commands from **Send**, and separate logs."""
+
+    buttons = f"""# MCU Flasher's buttons: Clean, Compile, Upload and Web Bundle
+
+{_BUTTONS}
+
+Run the command in the sketch folder (or below it). It presses the button for the sketch MCU Flasher has open,
+exactly as a click would, waits until the action ends, then prints the **Build Console**'s last lines and the
+outcome:
+
+- `mcu-flasher compile` saves the editor's files and compiles for the board selected in **Controls**.
+- `mcu-flasher upload` saves, compiles when the source changed, and uploads through the selected port: USB, or a
+  board's Wi-Fi (OTA) port (`wifi-ota`). Upload writes a real board, so press it only when the user asked for
+  an upload or agreed to one.
+- `mcu-flasher clean` clears this sketch's build caches (a MicroPython sketch rebuilds its `.venv`, which needs
+  internet), without the question the button asks. Use it for a stale or broken build, or when the user asks.
+- `mcu-flasher web-bundle` adds the sketch's **Web Bundle** as the tab bar's **+** chip does: `data/index.html`,
+  `data/style.css` and `data/app.js` from MCU Flasher's template, opened in the editor, while files that already
+  exist stay as they are. Run it before writing a web page the board serves (`html-preview`); it needs no board.
+- `mcu-flasher wait` waits for the press that is still running and prints its outcome.
+
+Exit status: 0 succeeded; 1 failed or the user stopped it; 2 MCU Flasher did not press the button and the
+command printed why (no board or port selected, another action or a Resources download running, or AI edits
+the user has not reviewed yet); 3 MCU Flasher did not answer (closed, or another sketch is open).
+
+- A board's first build can take several minutes. Give the command up to 10 minutes. If your tool stops it
+  sooner, the action goes on in MCU Flasher: run `mcu-flasher wait` for its outcome.
+- One action runs at a time. Never press again while one runs; wait for it instead.
+- When AI edits wait for the user's review, Compile and Upload wait too. Ask the user to accept or decline them
+  in the editor, or to turn on Settings > AI Assistant > Auto Mode, then press again.
+- After a failed Compile or Upload, fix the source from the printed diagnostics or `{_BUILD_LOG}`, then press
+  again. After an Upload, read what the board prints in `{_SERIAL_LOG}` (`serial-monitor-output`)."""
 
     target = f"""# Board, framework and wiring in MCU Flasher
 
@@ -176,29 +237,35 @@ Record the chosen wiring as wiring comments (`sketch-schematic`), so the **Schem
 
     html = f"""# Web pages for ESP boards and HTML Preview
 
-MCU Flasher's **HTML Preview** tab has two modes. **Preview** renders HTML found in this sketch's source, offline
-and before any upload. **View** opens the running board's page by its IP address. Use a board with Wi-Fi (ESP32
-family, ESP8266, Arduino UNO R4 WiFi, Raspberry Pi Pico W) and check it with `mcu-sketch-target`.
+MCU Flasher's **HTML Preview** tab has two modes. **Preview** renders the sketch's web page offline, before any
+upload. **View** opens the running board's page by its IP address. Use a board with Wi-Fi (ESP32 family,
+ESP8266, Arduino UNO R4 WiFi, Raspberry Pi Pico W) and check it with `mcu-sketch-target`.
 
-## Where Preview finds a page
+## Every web page goes in the Web Bundle
 
-- It reads the sketch's root `.ino`, `.h`, `.hpp`, `.c`, `.cc`, `.cpp`, `.cxx`, `.py` and `.txt` files (up to 64
-  files, 512 KiB each), including unsaved editor text. Subfolders, `.html` files and a `data/` filesystem folder
-  are not read: keep each page in a root source file.
-- A page is a string literal that contains HTML tags. Preview lists it by the variable it is assigned to, with
-  its line. A root `.txt` file that starts with HTML is one page named after the file.
+When the user asks for a web page, web server, dashboard or Wi-Fi control page, build it in the sketch's **Web
+Bundle**: `data/index.html`, `data/style.css` and `data/app.js`. While `data/index.html` does not exist, first
+run `mcu-flasher web-bundle` (`mcu-flasher-buttons`): MCU Flasher creates the three files from its template and
+opens them in the editor. Then write the page in them.
 
-## Make one page that works in Preview and on the board
+- Never put the page's HTML, CSS or JavaScript in the `.ino`, a header, a `.cpp` or a `.py` file: no `PROGMEM` or
+  raw-string pages and no HTML in `server.send(...)`. Sketch code only serves the files in `data/` and answers the
+  page's requests, such as the routes that read sensors or switch GPIO pins.
+- Keep every file the page uses directly in `data/` (more pages too, such as `settings.html`) and link them with
+  relative URLs. Upload writes `data/` to the board after the firmware: an ESP32's or ESP8266's LittleFS for
+  Arduino C++, the board's `/data` folder for MicroPython.
 
-- Write one self-contained document: `<!doctype html>`, `<meta name="viewport" content="width=device-width,
-  initial-scale=1">`, inline `<style>` and inline `<script>`. Preview loads no external scripts, stylesheets,
-  fonts or images, so CDN links never load. A board in access-point mode has no internet either. Use inline SVG or
-  `data:` images.
+## Make a page that works in Preview and on the board
+
+- Preview shows each `.html` file in `data/` with the stylesheets and scripts it links from `data/` put inline
+  (`<link rel="stylesheet" href="style.css">`, `<script src="app.js"></script>`), unsaved editor text included.
+  It loads nothing else: CDN scripts, stylesheets, fonts and images never load, and a board in access-point mode
+  has no internet either. Use inline SVG or `data:` images.
 - Preview also blocks `fetch`, XHR, WebSocket, EventSource, form submission, iframes and workers. Draw the
   complete layout with placeholder values first. Then load live values with `fetch` from relative URLs such as
   `/api/state`, send actions with `fetch(..., {{method: "POST"}})`, and catch failures, so Preview shows the whole
   page and the board fills it in.
-- Keep the page small (tens of KiB) and usable on a phone.
+- Keep the bundle small (tens of KiB) and usable on a phone.
 
 {_language_sections(micropython, _ARDUINO_HTML, _MICROPYTHON_HTML)}
 
@@ -280,6 +347,7 @@ The tag is `<start-%TYPE%MODE%OPTION#value%-end>`, with any number of options:
 
 ## Monitor behavior
 
+{_MONITORS_ITEM}
 - Check the current monitor rate in the GUI or read `{_STATE}` for `hardware.baud_rate`. The Send control
   adds the selected line ending. Handle that ending in the sketch and keep the main loop responsive.
 - The monitor adds timestamps when enabled. `ESC[2J` clears the display when its ANSI clear option is enabled.
@@ -326,10 +394,11 @@ update it, read its status or logs, or send it commands. A board on its USB cabl
 {_language_sections(micropython, _ARDUINO_WIFI, _MICROPYTHON_WIFI)}"""
     return {
         "sketch-workflow": _skill("sketch-workflow", "Edit a root MCU Flasher sketch and use its live target, build logs and AI Changes history; start here for any firmware task or a failed Compile or Upload.", workflow),
+        "mcu-flasher-buttons": _skill("mcu-flasher-buttons", "Press MCU Flasher's Clean, Compile and Upload buttons with the mcu-flasher command, so the user watches the build or upload in the Build Console, and add the sketch's Web Bundle (data/ web page files); use it whenever the sketch needs a compile, an upload, a clean or a new web page, instead of running PlatformIO, arduino-cli, esptool, mpy-cross or mpremote yourself.", buttons),
         "mcu-sketch-target": _skill("mcu-sketch-target", "Resolve the selected MCU, framework and serial transport before choosing GPIO, libraries or wiring for this sketch.", target),
         "serial-monitor-output": _skill("serial-monitor-output", "Write and troubleshoot sketch output in MCU Flasher Serial Monitor, including baud, line endings, ANSI colors and <LOGS#Name> log names.", serial),
         "wifi-ota": _skill("wifi-ota", "Upload to an ESP32 or ESP8266 over Wi-Fi (ArduinoOTA, or WebREPL for MicroPython), always with an upload password, read its logs and send it commands from Serial Monitor over Wi-Fi, and split its output into <LOGS#Name> logs; use when a board runs away from the computer, such as on its own power supply.", wifi),
-        "html-preview": _skill("html-preview", "Write an ESP web page (web server, dashboard, Wi-Fi control page) that MCU Flasher's HTML Preview shows before upload and the board serves; open the running page in View.", html),
+        "html-preview": _skill("html-preview", "Write an ESP web page (web server, dashboard, Wi-Fi control page) in the sketch's Web Bundle (data/index.html, style.css, app.js), never in the .ino, a header or a .cpp; HTML Preview shows it before upload, the board serves it, and View opens the running page.", html),
         "sketch-schematic": _skill("sketch-schematic", "Add wiring comments to pin declarations so MCU Flasher's Schematic tab draws the circuit; use whenever a sketch adds or changes LEDs, buttons, sensors, displays, motors or other wiring.", schematic),
     }
 
@@ -352,50 +421,88 @@ _MICROPYTHON_TARGET = """- For sketch upload, select the MicroPython board and t
 - Choose device APIs for the chip and MicroPython port. Preserve the REPL and the console UART for upload
   and troubleshooting when adding a peripheral UART."""
 
-_ARDUINO_HTML = """### Arduino C++ page and server
+_ARDUINO_HTML = """### Arduino C++: serve data/ and control the hardware
 
-Keep the page in a root header as one raw string literal. The board serves it and **Preview** lists it as
-`INDEX_HTML`:
+The sketch serves the Web Bundle from LittleFS and adds one route for each thing the page reads or controls:
 
 ```cpp
-// web_page.h
-#pragma once
-const char INDEX_HTML[] PROGMEM = R"rawliteral(<!doctype html>
-<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sensor</title>
-<style>body{font-family:system-ui,sans-serif;margin:1rem}.value{font-size:2rem}</style></head>
-<body><h1>Sensor</h1><p>Temperature <span id="temp" class="value">--</span> &deg;C</p>
-<script>
-fetch("/api/state").then(r => r.json()).then(s => { temp.textContent = s.temperature.toFixed(1); })
-  .catch(() => { temp.title = "Live values appear when the board serves this page"; });
-</script></body></html>)rawliteral";
+#include <WiFi.h>
+#include <WebServer.h>
+#include <LittleFS.h>
+
+WebServer server(80);
+const int LED_PIN = 2;  // <start-%LED%OUTPUT%RESISTOR#220%-end>
+
+void sendLed() { server.send(200, "text/plain", digitalRead(LED_PIN) ? "on" : "off"); }
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_PIN, OUTPUT);
+  LittleFS.begin(true);  // Upload writes data/ here after the firmware.
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  while (WiFi.status() != WL_CONNECTED) delay(250);
+  server.on("/api/led", HTTP_GET, sendLed);
+  server.on("/api/led", HTTP_POST, [] { digitalWrite(LED_PIN, !digitalRead(LED_PIN)); sendLed(); });
+  server.on("/", HTTP_GET, [] {
+    File page = LittleFS.open("/index.html", "r");
+    server.streamFile(page, "text/html");
+    page.close();
+  });
+  server.serveStatic("/", LittleFS, "/");  // style.css, app.js and every other file in data/
+  server.begin();
+  Serial.print("http://");
+  Serial.println(WiFi.localIP());
+}
+
+void loop() { server.handleClient(); }
 ```
 
-- On ESP32, `#include <WiFi.h>` and `<WebServer.h>`, create `WebServer server(80);`, then
-  `server.on("/", [] { server.send(200, "text/html", INDEX_HTML); });` and a JSON route such as `/api/state`.
-  Call `server.begin()` in `setup()` and `server.handleClient()` in `loop()`, without long `delay()` calls.
-  Keep a web server library the sketch already uses.
-- Print the address: `Serial.print("http://"); Serial.println(WiFi.localIP());`.
-- The closing `)rawliteral"` must not appear inside the page. Prefer `fetch` to ESPAsyncWebServer `%NAME%`
-  templates: Preview shows placeholders as written, and a template needs every literal `%` doubled. Keep templates
-  working if the sketch already uses them."""
+- `/api/led`, answered with `on` or `off`, is the route the template's `data/app.js` calls. Keep the page's
+  requests and the sketch's routes in step, and read or switch the hardware only in those routes.
+- Call `server.handleClient()` often: no long `delay()` in `loop()`. On ESP8266 use `<ESP8266WiFi.h>` and
+  `<ESP8266WebServer.h>` (`ESP8266WebServer server(80);`) and `LittleFS.begin()`. Keep a web server library the
+  sketch already uses; ESPAsyncWebServer serves the bundle with
+  `server.serveStatic("/", LittleFS, "/").setDefaultFile("index.html");`.
+- MCU Flasher writes `data/` only to an ESP32 or ESP8266. Only another Wi-Fi board (Arduino UNO R4 WiFi,
+  Raspberry Pi Pico W) keeps its page in the sketch: one raw string in `src/h/web_page.h`, such as
+  `const char INDEX_HTML[] PROGMEM = R"rawliteral(<!doctype html>...)rawliteral";`, which Preview lists as
+  `INDEX_HTML`."""
 
-_MICROPYTHON_HTML = """### MicroPython page and server
+_MICROPYTHON_HTML = """### MicroPython: serve /data and control the hardware
 
-Keep the page in a root `.py` module as one string assigned to a name. Upload sends it with `main.py`, and
-**Preview** lists it as `INDEX_HTML`:
+Upload copies `data/` to the board's `/data` folder. `main.py` (or a module it imports) serves those files and
+answers the page's requests:
 
 ```python
-# web_page.py
-INDEX_HTML = '''<!doctype html>
-<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sensor</title></head>
-<body><h1>Sensor</h1><p>Temperature <span id="temp">--</span> &deg;C</p>
-<script>
-fetch("/api/state").then(r => r.json()).then(s => { temp.textContent = s.temperature; }).catch(() => {});
-</script></body></html>'''
+import socket
+from machine import Pin
+
+led = Pin(2, Pin.OUT)
+TYPES = {"html": "text/html", "css": "text/css", "js": "application/javascript", "json": "application/json"}
+
+
+def answer(client):
+    method, path = client.recv(1024).decode().split(" ")[:2]
+    if path == "/api/led":
+        if method == "POST":
+            led.value(not led.value())
+        client.send("HTTP/1.0 200 OK\\r\\nContent-Type: text/plain\\r\\n\\r\\n" + ("on" if led.value() else "off"))
+        return
+    name = "/data/index.html" if path == "/" else "/data" + path
+    if ".." in path:  # Never a file outside /data, such as main.py.
+        raise OSError("refused")
+    with open(name, "rb") as page:
+        client.send("HTTP/1.0 200 OK\\r\\nContent-Type: %s\\r\\n\\r\\n" % TYPES.get(name.rsplit(".", 1)[-1], "text/plain"))
+        chunk = page.read(1024)
+        while chunk:
+            client.send(chunk)
+            chunk = page.read(1024)
 ```
 
-- Serve it with `socket` (or a web framework already on the board), answer `/` with the page and `/api/state`
-  with `json.dumps(...)`, and close each client socket.
+- Accept each client from a `socket` bound to port 80 (or use a web framework already on the board), call
+  `answer(client)`, send `HTTP/1.0 404 Not Found` when it raises `OSError`, and close each client socket.
+- `/api/led`, answered with `on` or `off`, is the route the template's `data/app.js` calls. Keep the page's
+  requests and the sketch's routes in step, and read or switch the hardware only in those routes.
 - Print the address after `network.WLAN(network.STA_IF)` connects: `print("http://" + wlan.ifconfig()[0])`."""
 
 _ARDUINO_WIRING = """Put the tag in a `//` comment after a `#define` or `const` pin declaration:
@@ -667,8 +774,11 @@ for _ in range(100):  # Up to 10 s
 webrepl.start(password="your-pass")  # the user sets it: 4 to 9 characters
 ```
 
-- Serial Monitor sees a printed address (`webrepl.start` prints `WebREPL server started on http://<address>:8266/`
-  when Wi-Fi is already up), and the port list then shows the board as **MicroPython board (Wi-Fi WebREPL)**;
+- The port list shows the board as **MicroPython board (Wi-Fi WebREPL)** without a cable: MCU Flasher and MCU
+  Lite sweep this computer's private /24 networks for port 8266 (`webrepl.find_on_lan`: two networks at most,
+  32 probes at a time; MCU Flasher's port monitor sweeps at most once a minute and asks remembered boards on
+  every pass), and a printed address
+  (`webrepl.start` prints `WebREPL server started on http://<address>:8266/`) or a remembered board also counts;
   select it and Upload. MCU Flasher tries the password it saved for that board, then the one the sketch's
   files set, then its own `boot.py` password, and asks only when the board refuses them all; the one that works
   is kept in the computer's credential store.
@@ -684,7 +794,8 @@ webrepl.start(password="your-pass")  # the user sets it: 4 to 9 characters
   closes MCU Flasher's connection before asking for the password. MCU Flasher closes its own Serial Monitor
   before an upload; for anything else, close that session or press the board's Reset button.
 - Upload stops the sketch with Ctrl-C over WebREPL as over USB: keep the main loop short and interruptible (see
-  `serial-monitor-output`), or Wi-Fi uploads never get in.
+  `serial-monitor-output`), or Wi-Fi uploads never get in. Over USB it repeats Ctrl-C and, if needed,
+  restarts the board as esptool does (RTS on EN) to stop it while `boot.py` runs.
 - Firmware flashing (**MicroPython Firmware**) always uses the USB port.
 - Keep the Wi-Fi credentials and WebREPL password in `boot.py` (or a `secrets.py` it imports), never in printed
   output. A board whose `boot.py` joins Wi-Fi still answers when `main.py` crashes.

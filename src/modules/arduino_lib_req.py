@@ -487,6 +487,12 @@ def _archive_filename(url: str, archive_file_name: str = "") -> str:
     return candidate
 
 
+def package_hash_id(item: dict) -> str:
+    """A short label for an installed package: one release has the same ID on every computer."""
+    identity = "\0".join(str(item.get(key, "")) for key in ("type", "name", "installed_version", "source"))
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:8]
+
+
 def _get_folder_name(archive_name: str) -> str:
     """Strip common Arduino package archive extensions to get folder name."""
     for ext in [
@@ -1468,6 +1474,7 @@ class BrowserEngine:
                             "update_available": update_available,
                             "path": path,
                             "archive": archive,
+                            "source": ver_entry.get("url", archive),
                         })
                     if type_label == "Library":
                         if has_folder:
@@ -1507,6 +1514,7 @@ class BrowserEngine:
                 entry_path = os.path.join(libs_dir, entry)
                 lib_name = entry
                 lib_ver = ""
+                lib_url = ""
 
                 if os.path.isdir(entry_path):
                     prop_file = os.path.join(entry_path, "library.properties")
@@ -1521,6 +1529,8 @@ class BrowserEngine:
                                             lib_name = val
                                     elif line.startswith("version="):
                                         lib_ver = line.split("=", 1)[1].strip()
+                                    elif line.startswith("url="):
+                                        lib_url = line.split("=", 1)[1].strip()
                         except Exception:
                             pass
                     if not lib_ver:
@@ -1555,6 +1565,9 @@ class BrowserEngine:
                         "update_available": False,
                         "path": entry_path,
                         "archive": archive_name,
+                        "source": lib_url or entry,
+                        # Added by hand (a GitHub copy, say): only once the index is known can it say so.
+                        "external": bool(libraries) and lib_name not in libraries,
                     })
 
         # --- Direct Filesystem Discovery: Unmatched / Offline Local Boards ---
@@ -1620,6 +1633,7 @@ class BrowserEngine:
                         "update_available": False,
                         "path": entry_path,
                         "archive": archive_name,
+                        "source": entry,
                     })
 
         # Of the libraries board cores bring, only those Bootstrap guarantees (ArduinoOTA) are listed,
@@ -1635,8 +1649,10 @@ class BrowserEngine:
             version = fields.get("version") or "Built-in"
             items.append({"type": "Built-in Library", "name": fields.get("name") or folder.name,
                           "installed_version": version, "latest_version": version, "update_available": False,
-                          "path": str(folder), "archive": "", "builtin": core})
+                          "path": str(folder), "archive": "", "builtin": core, "source": core})
 
+        for item in items:
+            item["hash_id"] = package_hash_id(item)
         # Sort alphabetically
         items.sort(key=lambda x: x["name"].lower())
         if cancel.is_set():
@@ -1843,7 +1859,8 @@ class BrowserEngine:
         folder = os.path.join(destination, _get_folder_name(archive))
         staging = f"{folder}.part-{os.getpid()}-{threading.get_ident()}"
         try:
-            self._publish_job("queued", job_id=job_id, title=metadata.get("name"), message="Checking downloaded board files")
+            self._publish_job("queued", job_id=job_id, title=metadata.get("name"), kind="board",
+                              message="Checking downloaded board files")
             if not os.path.isdir(folder):
                 if not os.path.isfile(archive_path):
                     raise FileNotFoundError("Download this board version before preparing support")
@@ -1889,7 +1906,8 @@ class BrowserEngine:
         retain_partial = False
         try:
             os.makedirs(dest_dir, exist_ok=True)
-            self._publish_job("queued", job_id=job_id, title=(package_metadata or {}).get("name"), message="Starting package download")
+            self._publish_job("queued", job_id=job_id, title=(package_metadata or {}).get("name"),
+                              kind="board" if tab == self.board_tab else "library", message="Starting package download")
             self._publish_job("downloading", job_id=job_id, message="Downloading package archive")
             last_progress = time.monotonic()
 

@@ -173,6 +173,14 @@ The controls have a reserved, visible scrollbar outside their cards. Short
 monitor layouts and dialogs scroll to keep every control reachable, and long
 names/diagnostics retain their complete text in tooltips and the Build monitor.
 
+**About:** click the logo once, then pause: a card shows Lite's credits,
+disclaimer and developer. It needs no Python, so it opens while Lite starts.
+
+**Port status:** the mark beside **Serial port** is green when the selected
+port's monitor is connected, yellow while it connects and red when it is not
+connected; a Wi-Fi port shows a Wi-Fi mark, a USB port a dot. Hover it for the
+state.
+
 **Developer Access:** click the logo exactly five times, with less than 800 ms
 between clicks, then pause. This opens the main application's existing ticket
 portal in an owned helper window; another gesture brings that window forward.

@@ -108,7 +108,7 @@ class PropertyStoreChecks(unittest.TestCase):
         self.assertTrue(all(write[1] == 31 for write in shell.writes), "VT_LPWSTR")
         stored = {pid: text for pid, _, text in shell.writes}
         self.assertEqual(stored[IDENTITY], taskbar.APP_USER_MODEL_ID)
-        self.assertEqual(stored[NAME], "MCU Flasher by Naph")
+        self.assertEqual(stored[NAME], "MCU Flasher")
         self.assertEqual(stored[ICON], f"{ROOT / 'src' / 'assets' / 'mcu_icon.ico'},0")
         self.assertTrue((ROOT / "src/assets/mcu_icon.ico").is_file())
         self.assertEqual(shell.released, 1)

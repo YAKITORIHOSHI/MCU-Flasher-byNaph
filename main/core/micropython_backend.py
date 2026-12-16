@@ -75,7 +75,9 @@ def _flash_recipe(build: Path, chip: str, *, external_bridge: bool):
         command.append("--no-stub")
     images = []
     filenames = set()
-    for offset, relative in recipe["flash_files"].items():
+    # Address order: ESP-IDF lists the app before the partition table, and the Console numbers
+    # the images bootloader, partitions, firmware, so esptool writes them in that order.
+    for offset, relative in sorted(recipe["flash_files"].items(), key=lambda item: int(item[0], 0)):
         address = int(offset, 0)
         image = (build / relative).resolve()
         if not image.is_relative_to(build.resolve()) or not image.is_file() or image.stat().st_size == 0:
@@ -234,7 +236,9 @@ def start(api, kind: str, *, erase: bool = False) -> None:
             log.report(f"Firmware saved to {build}.")
             if kind == "firmware":
                 return
-            log.heading("UPLOADING", "esptool", stage="Upload", activity="Uploading")
+            # Its own heading: this writes MicroPython itself, not the sketch.
+            log.heading("FLASHING MICROPYTHON FIRMWARE", "esptool", stage="Firmware flash",
+                        activity="Flashing Firmware")
             upload_started = time.monotonic()
             bridge = api._monitor_restarts_upload(port, info)
             reset, images = _flash_recipe(build, chip, external_bridge=bridge)
@@ -333,7 +337,8 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                                           "  The board's MicroPython build does not match its PSRAM; writing the "
                                           "build its chip needs first.", "warning")
                                 flash(info, str(DEFAULT_UPLOAD_SPEED), then_upload=True)
-                                log.heading("UPLOADING", protocol, stage="Upload", activity="Uploading")
+                                # The same upload carries on: one sketch upload, paused for the firmware.
+                                log.heading("RESUMING UPLOAD", protocol, stage="Upload", activity="Uploading")
                                 # Native USB drops while the new firmware starts, so the write check would call
                                 # the port lost: the uploader waits for it instead.
                                 api._stop_serial_monitor()
@@ -353,6 +358,8 @@ def start(api, kind: str, *, erase: bool = False) -> None:
             if not wifi and _port_access_denied(error):
                 from src.modules.platform_runtime import serial_access_hint
                 log.write("  " + serial_access_hint(port), "warning")
+                if hasattr(api, "_offer_serial_access"):
+                    api._offer_serial_access(port)
             log.progress("Failed")
             api.emit("notification", {"title": f"MicroPython {log.stage.lower()} failed", "message": detail, "type": "error"})
         finally:
@@ -410,6 +417,18 @@ def _compile(project: Path, staging: Path, report, cancelled):
         target = staging / source.name
         target.write_bytes(read_entry(source))
         staged.append(target)
+    from main.core.secret_keys import MODULE, build_values, python_module
+    skipped = []
+    secrets = build_values(project, sources, skipped)
+    if skipped:
+        report(f"The sketch declares {', '.join(skipped)} itself, so its own value is used, not the Secret Key.")
+    if secrets and any(path.stem == MODULE for path in sources):
+        report(f"This sketch has its own {MODULE}.py, so Secret Keys were not added.")
+    elif secrets:
+        # Secret Keys travel to the board as a module of their own, never through the sketch folder.
+        module = staging / f"{MODULE}.py"
+        module.write_text(python_module(secrets), encoding="utf-8")
+        staged.insert(0, module)
     python = install_project_tools(project, report=report, cancelled=cancelled)
     for target in staged:
         report(f"Compiling {target.name}…")
@@ -421,4 +440,11 @@ def _compile(project: Path, staging: Path, report, cancelled):
             raise MicroPythonCompileError(target.name, result, tuple(output))
         for line in output:
             report(line)
+    # A Web Bundle's data/ goes to the board's /data, ahead of boot.py and main.py.
+    web = sorted(path for path in (project / "data").glob("*") if path.is_file() and not path.name.startswith("."))
+    for source in web:
+        target = staging / "data" / source.name
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes(read_entry(source))
+    staged[:0] = [staging / "data" / source.name for source in web]
     return python, staged

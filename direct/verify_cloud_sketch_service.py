@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -30,6 +31,22 @@ from src.modules import offline_runtime as offline
 CONFIG = cloud.firebase_configuration()
 
 
+def isolate_secret_keys(folder: Path) -> contextlib.ExitStack:
+    """Signing in copies Cloud Keys into Secret Keys' folder: keep it, and its key, out of the app's data."""
+    from main.core import secret_keys
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch.object(secret_keys, "_home", lambda: folder / "secret-keys"))
+    stack.enter_context(patch.object(secret_keys, "_computer_key_cache", None))
+    return stack
+
+
+def setUpModule():
+    (ROOT / "temp" / "audit").mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="cloud-secret-keys-", dir=ROOT / "temp" / "audit"))
+    unittest.addModuleCleanup(shutil.rmtree, folder, True)
+    unittest.addModuleCleanup(isolate_secret_keys(folder).close)
+
+
 class CloudStatusChecks(unittest.TestCase):
     """Exercise the production completion messages without constructing Qt."""
 
@@ -43,7 +60,7 @@ class CloudStatusChecks(unittest.TestCase):
         method.decorator_list = []
         scope = {}
         exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"), scope)
-        panel = SimpleNamespace(_closed=False, _generation=1, _status=Mock(), _complete_job=Mock())
+        panel = SimpleNamespace(_closed=False, _generation=1, _status=Mock(), _complete_job=Mock(), signed_in=Mock())
         panel._apply_state = lambda value: setattr(panel, "_state", value)
         scope["_finish_job"](panel, 1, dict(kind="initialize", state=state,
                                           refresh_error=refresh_error, error=error))
@@ -148,6 +165,7 @@ class MemoryHTTP:
         self.uid = "fixture-user"
         self.force_conflict = False
         self.reject_edit_times = False  # Rules published before edit times existed.
+        self.reject_tags = False  # Rules published before the hidden sketch ID existed.
 
     def response(self):
         return {"localId": self.uid, "idToken": "fixture-id-token", "refreshToken": "fixture-refresh-token",
@@ -173,8 +191,8 @@ class MemoryHTTP:
         names = url.path.removesuffix(".json").strip("/").split("/")
         assert names[:2] == ["users", self.uid]
         parent = self.data
-        for name in names[:-1]:
-            parent = parent.setdefault(name, {})
+        for name in names[:-1]:  # A read never creates the nodes on its way.
+            parent = (parent.get(name) or {}) if request.get_method() == "GET" else parent.setdefault(name, {})
         key = names[-1]
         old = parent.get(key)
         etag = ('"' + hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest() + '"') if old else "null_etag"
@@ -185,7 +203,11 @@ class MemoryHTTP:
         if method == "PUT":
             if self.force_conflict or request.get_header("If-match") != etag:
                 self.fail(request, 412, "Fixture conflict")
-            if self.reject_edit_times and "edited_at" in json.loads(request.data).get("meta", {}):
+            body = json.loads(request.data)
+            meta = body.get("meta", {}) if isinstance(body, dict) else {}
+            if self.reject_edit_times and "edited_at" in meta:
+                self.fail(request, 401, "Permission denied")
+            if self.reject_tags and ("tag" in meta or key == "tag"):
                 self.fail(request, 401, "Permission denied")
             parent[key] = json.loads(request.data)
             return copy.deepcopy(parent[key]), {}
@@ -393,9 +415,10 @@ class CloudChecks(unittest.TestCase):
         self.assertIn("refresh_token", session)
         self.assertNotIn("password", session)
         child = self.make_service()
+        self.http.calls.clear()
         self.assertTrue(child.restore_session())
         self.assertEqual(child.account_info["uid"], "fixture-user")
-        self.assertIn("grant_type=refresh_token", self.http.calls[-1].data.decode())
+        self.assertIn("grant_type=refresh_token", self.http.calls[0].data.decode())
         child.sign_out(forget_saved=True)
         self.assertFalse(self.store.values)
 
@@ -435,6 +458,28 @@ class CloudChecks(unittest.TestCase):
         session = next(value for key, value in self.store.values.items() if key.startswith("session:"))
         self.assertNotIn("password", session)
         self.assertEqual(session["refresh_token"], "fixture-refresh-token")
+
+    def test_account_password_check_leaves_the_session_alone(self):
+        # Secret Keys accepts the account's own password when its own is forgotten.
+        self.assertFalse(self.service.verify_account_password("anything"), "Signed out: nothing to check")
+        self.login()
+        self.service._id_token = "current-session-token"
+        before = len(self.http.calls)
+        self.assertTrue(self.service.verify_account_password(" literal password "))
+        check = self.http.calls[before]
+        self.assertTrue(urllib.parse.urlsplit(check.full_url).path.endswith("accounts:signInWithPassword"))
+        self.assertEqual(json.loads(check.data)["email"], "user@example.com")
+        self.assertEqual(self.service._id_token, "current-session-token", "A check is not a new sign-in")
+        transport = self.service._transport
+        self.service._transport = lambda request, **_: self.http.fail(request)
+        self.assertFalse(self.service.verify_account_password("wrong password"))
+        self.service._transport = lambda request, **_: self.http.fail(request, 400, "TOO_MANY_ATTEMPTS_TRY_LATER")
+        with self.assertRaisesRegex(cloud.CloudError, "Try again later"):
+            self.service.verify_account_password("any password")
+        self.service._transport = transport
+        self.http.uid = "someone-else"
+        self.assertFalse(self.service.verify_account_password(" literal password "), "Another account's password")
+        self.assertTrue(self.service.is_authenticated)
 
     def test_cloud_auth_and_probe_work_independently_of_offline_mode(self):
         original = self.service._transport
@@ -746,6 +791,91 @@ class CloudChecks(unittest.TestCase):
         idle = ("project:cloud_autosave", "")
         self.assertEqual(events, [active, idle, active, idle, active, ("notification", str(self.local)), idle])
         self.assertEqual(cloud.read_project_link(self.local)["revision"], 2, "A conflict never overwrites")
+
+    def test_hidden_sketch_id_marks_each_update_and_stays_out_of_the_sketch(self):
+        tag_format = re.compile(r"\$\d{6}\\\d{4}!sketch#[A-Za-z0-9]{8}")
+        meta = self.upload()
+        self.assertNotIn("tag", meta, "The window never receives the ID")
+        stored = lambda: self.http.data["users"][self.http.uid]["cloud_sketches"][meta["id"]]["meta"]
+        first = stored()["tag"]
+        self.assertRegex(first, tag_format)
+        self.assertNotIn("tag", self.service.list_sketches()[0])
+        for path in self.local.rglob("*"):
+            self.assertNotIn(first.encode(), path.read_bytes() if path.is_file() else b"", path)
+        self.assertEqual(self.service.local_copy_state(self.local, meta["id"]), (False, False))
+        (self.local / "Sketch.ino").write_bytes(b"void setup() {}\nvoid loop() { /* edit */ }\n")
+        self.assertEqual(self.service.local_copy_state(self.local, meta["id"]), (True, False))
+        pushed = self.service.push_project(self.local, meta["id"], 1)
+        self.assertNotIn("tag", pushed)
+        second = stored()["tag"]
+        self.assertRegex(second, tag_format)
+        self.assertNotEqual(first, second, "An update gets a new ID")
+        self.assertEqual(self.service.local_copy_state(self.local, meta["id"]), (False, False))
+        elsewhere = self.service.pull_project(meta["id"], self.folder / "elsewhere")
+        (elsewhere / "Sketch.ino").write_bytes(b"void setup() {}\nvoid loop() { /* other computer */ }\n")
+        self.service.push_project(elsewhere, meta["id"], 2)
+        self.assertEqual(self.service.local_copy_state(self.local, meta["id"]), (False, True))
+        # An old cloud sketch without an ID gets one when it is opened or pulled.
+        del stored()["tag"]
+        self.assertEqual(self.service.local_copy_state(elsewhere, meta["id"]), (False, True),
+                         "Without IDs to compare, the revisions decide")
+        self.assertRegex(stored()["tag"], tag_format)
+        del stored()["tag"]
+        self.service.pull_project(meta["id"], elsewhere)
+        self.assertRegex(stored()["tag"], tag_format)
+        self.assertEqual(self.service.local_copy_state(elsewhere, meta["id"]), (False, False))
+
+    def test_rules_published_before_sketch_ids_still_save_sketches(self):
+        self.http.reject_tags = True
+        meta = self.upload()
+        self.assertNotIn("tag", self.http.data["users"][self.http.uid]["cloud_sketches"][meta["id"]]["meta"])
+        (self.local / "Sketch.ino").write_bytes(b"void setup() {}\nvoid loop() { /* edit */ }\n")
+        self.assertEqual(self.service.local_copy_state(self.local, meta["id"]), (True, False))
+        self.assertEqual(self.service.push_project(self.local, meta["id"], 1)["revision"], 2)
+        self.assertEqual(self.service.local_copy_state(self.local, meta["id"]), (False, False))
+
+    def test_auto_save_restores_the_saved_sign_in_once_the_network_is_back(self):
+        from main.core import cloud_autosave
+        meta = self.upload()
+        self.service.push_project(self.local, meta["id"], 1)
+        (self.local / "Sketch.ino").write_bytes(b"// edited offline\n")
+        self.service._clear_session()  # The app started before the network came up.
+        events = []
+        backend = SimpleNamespace(sketch_dir_path=self.local, is_busy=False, active_operation=None,
+                                  _current_op_phase=None, cloud_sketch_service=self.service,
+                                  emit=lambda kind, payload: events.append((kind, payload)))
+        stopped = threading.Event()
+        stopped.set()
+        attempts = []
+
+        def restore():
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise cloud.CloudError("Fixture offline")
+            self.login()
+            return True
+        with patch.object(cloud_autosave, "_cpu_ready", return_value=True), \
+                patch("main.core.config.get_cloud_autosave", return_value=True), \
+                patch("main.core.config.get_cloud_autosave_seconds", return_value=15), \
+                patch.object(self.service, "restore_session", side_effect=restore):
+            saver = cloud_autosave.CloudAutoSave(backend, stopped)
+            self.assertEqual(saver.tick(now=100.0), "signed out")
+            self.assertEqual(saver.tick(now=130.0), "signed out", "One restore a minute while offline")
+            self.assertEqual(len(attempts), 1)
+            self.assertEqual(saver.tick(now=161.0), "pushed")
+            self.assertEqual(len(attempts), 2)
+        self.assertEqual(cloud.read_project_link(self.local)["revision"], 2)
+        # A push failure is told once, not on every poll.
+        saver._report("Fixture refused.")
+        saver._report("Fixture refused.")
+        self.assertEqual([kind for kind, _ in events].count("notification"), 1)
+        # Nothing saved (or a deliberate sign-out): no more restores.
+        self.service._clear_session()
+        quiet = cloud_autosave.CloudAutoSave(backend, stopped)
+        with patch.object(self.service, "restore_session", return_value=False) as nothing:
+            quiet._restore(self.service, 0.0)
+            quiet._restore(self.service, 1000.0)
+        self.assertEqual(nothing.call_count, 1)
 
     def test_readable_cloud_folder_reopens_saved_edits_without_a_pull(self):
         self.login()
@@ -1273,9 +1403,28 @@ class CloudChecks(unittest.TestCase):
         self.service.delete_account(" current literal password ")
         self.assertEqual(json.loads(self.http.calls[0].data)["password"], " current literal password ")
         self.assertEqual(self.http.calls[1].get_method(), "DELETE")
-        self.assertTrue(self.http.calls[2].full_url.split("?")[0].endswith(":delete"))
+        # The Secret Keys vault goes with the account's sketches, before the identity itself.
+        self.assertEqual(self.http.calls[2].get_method(), "DELETE")
+        self.assertTrue(self.http.calls[2].full_url.split("?")[0].endswith("/secret_vault.json"))
+        self.assertTrue(self.http.calls[3].full_url.split("?")[0].endswith(":delete"))
         self.assertFalse(self.service.is_authenticated)
         self.assertTrue((self.local / "Sketch.ino").exists())
+
+    def test_sign_in_brings_the_accounts_cloud_keys_and_sign_out_takes_them_away(self):
+        import base64
+        from main.core import secret_keys
+        key = os.urandom(32)
+        self.http.data = {"users": {self.http.uid: {"secret_vault": {
+            "key": base64.b64encode(key).decode("ascii"),
+            "keys": {"API_TOKEN": secret_keys._seal(key, "s3cr3t", secret_keys._label("cloud", "API_TOKEN"))}}}}}
+        self.login()  # No passphrase: the account alone opens its Cloud Keys, on any computer.
+        self.assertEqual(secret_keys.reveal("cloud", "API_TOKEN"), "s3cr3t")
+        self.service.sign_out()
+        self.assertEqual(secret_keys.names("cloud"), [])
+        with patch.object(secret_keys, "refresh_cloud", side_effect=cloud.CloudError("Fixture outage")):
+            self.login()  # An unreachable vault never blocks the sign-in itself.
+        self.assertTrue(self.service.is_authenticated)
+        self.assertEqual(secret_keys.names("cloud"), [])
 
     def test_cross_platform_filename_and_configuration_validation(self):
         for filename in ("../bad.ino", "CON.h", "A?.ino", "a.h.", "sub\\a.h", ".private.txt"):

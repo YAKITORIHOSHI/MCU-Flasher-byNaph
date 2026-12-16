@@ -1,6 +1,6 @@
-# MCU Lite 0.1.0 — Release Notes
+# MCU Lite — Release Notes
 
-**Platforms:** Ubuntu 24.04+ (x64; ARM64 with a native build) · Windows 10/11 (x64)
+**Platforms:** Ubuntu 24.04+ (x64, ARM64) · Windows 10/11 (x64)
 
 MCU Lite is a lightweight native workbench for compiling, uploading and
 monitoring sketches you edit in your own editor. It ships inside MCU Flasher and
@@ -19,7 +19,9 @@ uses the same build tools, boards and libraries. To open and use it, see the
   Flasher Cloud account, or stays signed in when the main app or Lite kept the
   session, and lists your Cloud sketches. Choosing one downloads it into the main
   app's Cloud folder and opens it to compile and upload; a copy that has no
-  changes of its own takes the newest Cloud revision first. **Save to Cloud**
+  changes of its own takes the newest Cloud revision first; a saved copy with
+  changes of its own, or another sketch of the same name, opens as it is and is
+  never replaced. **Save to Cloud**
   copies the open sketch to your Cloud, asking before it replaces a Cloud sketch
   of the same name. Accounts are created, and Cloud sketches edited, in the main app.
 - **Boards.** Searches the official PlatformIO board catalog by name, ID, vendor,
@@ -34,7 +36,10 @@ uses the same build tools, boards and libraries. To open and use it, see the
   preparation, Lite reads the latest saved source bytes. Upload reuses firmware
   when the saved build for that board still verifies against those bytes.
   Clean works for MicroPython sketches too, clearing Lite's private copy's
-  compiled files and rebuilding its sketch environment.
+  compiled files and rebuilding its sketch environment. As in the main app,
+  builds pass the sketch's Secret Keys and bring in the libraries its libraries
+  depend on, and Upload writes a Web Bundle's `data/` folder to an ESP board's
+  LittleFS.
 - **Monitors.** Separate Build and Serial monitors with Follow, Copy and Clear.
   Follow, Clear on action and Serial on success sit in one row at the monitor's
   bottom-left at every window size, wrapping only when the window is narrow; Clear
@@ -60,6 +65,10 @@ uses the same build tools, boards and libraries. To open and use it, see the
   OTA settings. A MicroPython board on Wi-Fi takes uploads through its WebREPL,
   and Lite asks for its WebREPL password when the board accepts no saved one. Connect then opens the sketch's command server on TCP port 5000:
   the Serial monitor shows what the board sends and Send writes commands to it.
+- **Port status.** A mark beside **Serial port** shows the selected port's
+  monitor: a Wi-Fi mark for an IP address, a dot for a USB port; green when
+  connected, yellow while connecting, red when not connected. Hovering it names
+  the state, so the monitor's port box shows only the port.
 - **Logs on every port.** The Serial monitor's Logs list shows all of the
   sketch's logs or one at a time, beside the baud rate on USB and in its place
   on Wi-Fi: messages put between two copies of a log's tag, such as
@@ -90,14 +99,20 @@ uses the same build tools, boards and libraries. To open and use it, see the
   Sketch & Connection. Board results and recent sketches scroll while their
   confirmation buttons stay visible. The setup window (Bootstrap) Lite opens
   wears the same paper look, in Lite's Light or Dark theme.
-- **Developer Access.** Opens the main app's private ticket portal with the same
-  account sign-in, aligned filter fields and evenly inset ticket counts.
+- **About.** One click on the Lite logo shows its credits, disclaimer and
+  developer.
+- **USB access on Linux.** When your account joined the `dialout` group after
+  this desktop session started, Lite picks the group up as it opens, so USB
+  ports open without signing out.
+- **Developer Access.** Five clicks on the logo open the main app's private
+  ticket portal with the same account sign-in, aligned filter fields and evenly
+  inset ticket counts.
 
 ## What it contains
 
 | Path | Contents |
 | --- | --- |
-| `UBUNTU`, `WINDOWS.exe` | Ready-to-run Ubuntu x64 and Windows x64 executables |
+| `UBUNTU`, `UBUNTU_ARM64`, `WINDOWS.exe` | Ready-to-run Ubuntu x64, Ubuntu ARM64 and Windows x64 executables |
 | `run.sh`, `WINDOWS.cmd` | Build-and-launch fallbacks |
 | `src/`, `Cargo.toml`, `Cargo.lock`, `build.rs` | The Rust interface source |
 | `python/` | The background worker that runs builds, uploads and searches |
@@ -114,7 +129,7 @@ uses the same build tools, boards and libraries. To open and use it, see the
 
 ## Known limitations
 
-- Ubuntu ARM64 needs a native build (`UBUNTU_ARM64`).
+- `UBUNTU_ARM64` is cross-built for glibc 2.39 and has not yet run on ARM hardware.
 - Native Windows 11 and physical USB upload still need verification on real
   hardware. Wi-Fi uploads and the Wi-Fi monitor have been verified against
   simulated boards only.

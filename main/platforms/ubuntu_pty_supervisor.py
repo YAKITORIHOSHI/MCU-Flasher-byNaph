@@ -98,7 +98,7 @@ def supervise(command: list[str], *, acquire_terminal: bool = False) -> int:
         owner = psutil.Process(os.getpid())
     except Exception as exc:
         print(f"Terminal child containment could not start: {exc}. "
-              "Run Ubuntu Bootstrap --repair and retry.", file=sys.stderr, flush=True)
+              "Close MCU Flasher and open it again; setup repairs this on its own.", file=sys.stderr, flush=True)
         return 125
 
     requested_signal = [0]

@@ -200,6 +200,22 @@ def project_folder(source):
     return source
 
 
+def _layout_folders(language):
+    """The main app's sketch folders besides the root: (folder, extensions, or None for any file)."""
+    try:
+        from main.core.file_utils import ORGANIZED_FOLDERS, WEB_FOLDER
+    except ImportError:  # An older engine snapshot builds root sources only.
+        return ()
+    from main.core import file_utils
+    # C/C++ files in src, src/h and src/cpp; an engine from before src counted only src/h headers and src/cpp sources.
+    folders = getattr(file_utils, "SOURCE_FOLDERS", None)
+    code = (() if language == "micropython" else
+            tuple((folder, set(file_utils.C_SOURCE_EXTENSIONS)) for folder in folders) if folders else
+            tuple((folder, {extension}) for extension, folder in ORGANIZED_FOLDERS.items()))
+    # shortcut: data/'s top level only, like the editor and the MicroPython upload; recurse if sketches nest web files.
+    return (*code, (WEB_FOLDER, None))
+
+
 def project_source_inventory(source, *, language="arduino"):
     """A shallow metadata scan. File bytes still decide build and upload reuse."""
     root = source.lstat()
@@ -209,26 +225,38 @@ def project_source_inventory(source, *, language="arduino"):
     files = {}
     size = 0
     extensions = PYTHON_SOURCE_EXTENSIONS if language == "micropython" else SOURCE_EXTENSIONS
-    with os.scandir(source) as entries:
+    for folder, wanted in (("", extensions), *_layout_folders(language)):
+        try:
+            with os.scandir(source / folder) as scan:
+                entries = [entry for entry in scan if (Path(entry.name).suffix.lower() in wanted if wanted is not None
+                                                       else not entry.name.startswith("."))]
+        except (FileNotFoundError, NotADirectoryError):
+            if not folder:
+                raise
+            continue  # This sketch does not use that folder.
         for entry in entries:
-            if Path(entry.name).suffix.lower() not in extensions:
-                continue
+            name = f"{folder}/{entry.name}" if folder else entry.name
             info = os.stat(entry.path, follow_symlinks=False)
             if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == junction:
-                raise ValueError(f"Linked sources are not supported: {entry.name}")
+                raise ValueError(f"Linked sources are not supported: {name}")
             if not stat.S_ISREG(info.st_mode):
                 continue
-            files[entry.name] = (info.st_size, info.st_mtime_ns, info.st_ctime_ns,
-                                 info.st_dev, info.st_ino)
+            files[name] = (info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+                           info.st_dev, info.st_ino)
             size += info.st_size
             if len(files) > 128 or size > MAX_SOURCE_BYTES:
-                raise ValueError("Root sources exceed Lite's 128-file / 8 MiB snapshot budget")
+                raise ValueError("Sketch files exceed Lite's 128-file / 8 MiB snapshot budget")
     return (root.st_dev, root.st_ino), files
 
 
 def _has_arduino_source(contents):
-    return any(Path(name).suffix.lower() in BUILD_SOURCE_EXTENSIONS and data.strip()
+    return any("/" not in name and Path(name).suffix.lower() in BUILD_SOURCE_EXTENSIONS and data.strip()
                for name, data in contents.items())
+
+
+def _first_root_file(files):
+    """The file an action starts from: a root source, never one in src/h, src/cpp or data/."""
+    return next((name for name in files if "/" not in name), files[0])
 
 
 def read_project_sources(source, *, inventory=None, require_sketch=True, language="arduino"):
@@ -307,14 +335,41 @@ def stage_project_sources(source, state, contents):
                 and entry.name not in contents):
             entry.unlink()
             changed = True
+    # Only Lite writes the copy's layout folders, so whatever the sketch no longer has goes.
+    for folder, _ in _layout_folders("arduino"):
+        for entry in (destination / folder).glob("*"):
+            if entry.is_file() and f"{folder}/{entry.name}" not in contents:
+                entry.unlink()
+                changed = True
     for name, data in contents.items():
         target = destination / name
         if not target.is_file() or target.read_bytes() != data:
+            target.parent.mkdir(parents=True, exist_ok=True)
             temporary = target.with_suffix(target.suffix + ".lite-tmp")
             temporary.write_bytes(data)
             temporary.replace(target)
             changed = True
+    _stage_sealed_keys(source, destination)
     return destination, changed
+
+
+def _stage_sealed_keys(source, destination):
+    """The sketch's own Secret Keys, still sealed, where a build of the copy looks for them."""
+    try:
+        from main.core.secret_keys import local_path
+    except ImportError:  # An older engine has no Secret Keys.
+        return
+    staged = local_path(destination)
+    try:
+        sealed = local_path(source).read_bytes()
+    except FileNotFoundError:
+        staged.unlink(missing_ok=True)
+        return
+    if not staged.is_file() or staged.read_bytes() != sealed:
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        temporary = staged.with_suffix(".lite-tmp")
+        temporary.write_bytes(sealed)
+        temporary.replace(staged)
 
 
 def snapshot_sources(source, state):
@@ -787,7 +842,7 @@ class Worker:
             release()
         elif match_board is not None:
             match_board()
-        self.api.active_file_path = str(staged / ("main.py" if language == "micropython" else files[0]))
+        self.api.active_file_path = str(staged / ("main.py" if language == "micropython" else _first_root_file(files)))
         self.api.modified_files.clear()
         self.api._restore_project_compile_state()
         from main.core.config import add_recent_project
@@ -853,7 +908,7 @@ class Worker:
         if changed or previous is None or previous[1].keys() != contents.keys():
             files = sorted(contents)
             if not self.api.active_file_path or Path(self.api.active_file_path).name not in contents:
-                self.api.active_file_path = str(destination / files[0]) if files else None
+                self.api.active_file_path = str(destination / _first_root_file(files)) if files else None
             from main.core.log_channels import source_channels
             self.output.send("project:files", {"path": str(source), "files": files, "channels": source_channels(source)})
             self.log(f"Refreshed {source.name} from disk ({len(files)} source files).")

@@ -597,5 +597,336 @@ class BuildConsoleChecks(unittest.TestCase):
         console.close()
 
 
+class MonitorLogChecks(unittest.TestCase):
+    """Both monitors follow the screen into the open sketch's build cache, for its AI to read."""
+
+    def test_monitor_logs_follow_clear_and_switch_sketches(self):
+        import tempfile
+        from types import SimpleNamespace
+        from PySide6.QtCore import QObject, Signal
+        from main.core.constants import PROJECT_BUILD_CACHE_DIR
+        from main.qt import monitor_logs
+
+        class Bus(QObject):
+            console_log, serial_log, project_updated = Signal(dict), Signal(dict), Signal(dict)
+            console_clear, serial_clear = Signal(), Signal()
+
+        scratch = ROOT / "temp" / "audit"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as folder:
+            first, second = Path(folder) / "First", Path(folder) / "Second"
+            (first / PROJECT_BUILD_CACHE_DIR).mkdir(parents=True)
+            second.mkdir()  # No build cache yet: a log never creates one.
+            backend, bus = SimpleNamespace(sketch_dir_path=first), Bus()
+            logs = monitor_logs.MonitorLogs(backend)
+            logs.connect_signals(bus)
+            self.addCleanup(logs._writer.shutdown)
+
+            def written(project, name):
+                logs.flush()
+                logs._writer.submit(lambda: None).result(5)
+                path = project / PROJECT_BUILD_CACHE_DIR / name
+                return path.read_text(encoding="utf-8") if path.exists() else None
+
+            bus.console_log.emit({"text": "\x1b[31mCompiling\x1b[0m sketch", "newline": True})
+            bus.serial_log.emit({"text": "T=21.5", "newline": False})
+            bus.serial_log.emit({"text": " C", "newline": True})
+            self.assertEqual(written(first, monitor_logs.BUILD_LOG), "Compiling sketch\n", "Plain text, as on screen")
+            self.assertEqual(written(first, monitor_logs.SERIAL_LOG), "T=21.5 C\n")
+            with patch.object(monitor_logs, "LIMIT", 10):
+                for number in range(6):
+                    bus.serial_log.emit({"text": f"line{number}", "newline": True})
+                self.assertEqual(written(first, monitor_logs.SERIAL_LOG),
+                                 "".join(f"line{number}\n" for number in range(6))[-10:], "Only the newest output")
+            bus.console_clear.emit()
+            self.assertEqual(written(first, monitor_logs.BUILD_LOG), "", "Clear empties the file")
+            bus.console_log.emit({"text": "old sketch", "newline": True})
+            backend.sketch_dir_path = second
+            bus.project_updated.emit({"path": str(second)})
+            self.assertEqual(written(first, monitor_logs.BUILD_LOG), "old sketch\n")
+            bus.console_log.emit({"text": "new sketch", "newline": True})
+            self.assertIsNone(written(second, monitor_logs.BUILD_LOG))
+            self.assertFalse((second / PROJECT_BUILD_CACHE_DIR).exists())
+            (second / PROJECT_BUILD_CACHE_DIR).mkdir()
+            bus.console_log.emit({"text": "again", "newline": True})
+            self.assertEqual(written(second, monitor_logs.BUILD_LOG), "new sketch\nagain\n",
+                             "Another sketch starts afresh, without the first one's output")
+
+
+
+class AIButtonChecks(unittest.TestCase):
+    """`mcu-flasher` in an assistant's terminal presses Clean, Compile and Upload in MCU Flasher."""
+
+    def setUp(self):
+        import tempfile
+        from types import SimpleNamespace
+        from PySide6.QtCore import QObject, Signal
+        from main.core import ai_buttons
+        from main.core.constants import PROJECT_BUILD_CACHE_DIR
+        from main.qt.ai_buttons import AIButtons
+
+        class Bus(QObject):
+            operation_phase = Signal(dict)
+
+            def flush_pending_logs(self, stream):
+                self.flushed = stream
+
+        scratch = ROOT / "temp" / "audit"
+        scratch.mkdir(parents=True, exist_ok=True)
+        holder = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(holder.cleanup)
+        self.sketch = Path(holder.name) / "Blink"
+        (self.sketch / "src" / "h").mkdir(parents=True)
+        (self.sketch / PROJECT_BUILD_CACHE_DIR).mkdir()
+        self.folder = self.sketch / PROJECT_BUILD_CACHE_DIR / ai_buttons.FOLDER
+        self.lines, self.notes, self.presses = [], [], []
+        self.backend = SimpleNamespace(sketch_dir_path=self.sketch, is_busy=False, active_operation=None,
+                                       emit=lambda name, payload: (self.notes.append(payload) if name == "notification"
+                                                                   else self.lines.append(payload.get("text"))))
+        toolbar = SimpleNamespace(press=lambda button, done: self.presses.append((button, done)),
+                                  _is_busy=lambda: self.backend.is_busy)
+        logs = SimpleNamespace(build_console=lambda: "Compiling Blink.ino\nRAM:   [=         ]  6.5%\n")
+        self.bus = Bus()
+        self.buttons = AIButtons(self.backend, toolbar, logs, self.bus)
+        self.addCleanup(self.buttons._io.shutdown)
+        self.addCleanup(self.buttons._timer.stop)
+
+    def command(self, *args):
+        """The real launcher, as an assistant's terminal runs it, below the sketch's root."""
+        import subprocess
+        environment = {key: value for key, value in os.environ.items() if key not in ("DISPLAY", "WAYLAND_DISPLAY")}
+        launcher = ROOT / "src/agent-bin" / ("mcu-flasher.cmd" if sys.platform == "win32" else "mcu-flasher")
+        return subprocess.Popen([str(launcher), *args], cwd=self.sketch / "src" / "h",
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                env=environment)
+
+    def until(self, condition, seconds=20):
+        import time
+        deadline = time.monotonic() + seconds
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "Timed out")
+            QTest.qWait(50)
+
+    def outcome(self, process):
+        self.until(lambda: process.poll() is not None)
+        return process.returncode, process.stdout.read()
+
+    def test_compile_runs_in_mcu_flasher_and_the_ai_reads_its_outcome(self):
+        process = self.command("compile")
+        self.until(lambda: self.presses)
+        button, done = self.presses.pop()
+        self.assertEqual(button, "compile")
+        self.backend.is_busy = True
+        done("")
+        # The user sees who pressed it in a notification, not in the Build Console (December 16).
+        self.assertEqual([note["title"] for note in self.notes], ["The AI pressed Compile"])
+        self.assertFalse(any("AI pressed" in str(line) for line in self.lines), self.lines)
+        QTest.qWait(300)
+        self.bus.operation_phase.emit({"phase": "idle", "is_busy": False, "op": "compile", "success": False})
+        self.backend.is_busy = False  # Above: an earlier action's late idle. Below: another action's outcome.
+        self.bus.operation_phase.emit({"phase": "idle", "is_busy": False, "op": "upload", "success": False})
+        QTest.qWait(500)
+        self.bus.operation_phase.emit({"phase": "idle", "is_busy": False, "op": "compile", "success": True})
+        code, output = self.outcome(process)
+        self.assertEqual(code, 0, output)
+        self.assertIn("MCU Flasher pressed Compile.", output)
+        self.assertIn("RAM:   [=         ]  6.5%", output, "The Build Console's text reaches the AI")
+        self.assertTrue(output.rstrip().endswith("Compile succeeded."), output)
+        self.assertEqual(self.bus.flushed, "console", "Queued console lines land before the answer")
+        from main.core import ai_buttons
+        self.assertFalse((self.folder / ai_buttons.REQUEST).exists())
+        code, output = self.outcome(self.command("wait"))
+        self.assertEqual(code, 0, "wait repeats the last outcome")
+
+    def test_refusals_reach_the_ai_and_stale_requests_never_press(self):
+        import time
+        from main.core import ai_buttons
+        self.folder.mkdir()
+        ai_buttons.write_json(self.folder / ai_buttons.REQUEST,
+                              {"id": "old", "button": "upload", "created": time.time() - 120})
+        self.until(lambda: not (self.folder / ai_buttons.REQUEST).exists())
+        QTest.qWait(200)
+        self.assertEqual(self.presses, [], "A request its command gave up on is never pressed")
+
+        process = self.command("upload")
+        self.until(lambda: self.presses)
+        self.presses.pop()[1]("Select a serial port to upload.")
+        code, output = self.outcome(process)
+        self.assertEqual(code, 2)
+        self.assertIn("MCU Flasher did not press Upload: Select a serial port to upload.", output)
+
+        cleaning = self.command("clean")
+        self.until(lambda: self.presses)
+        self.backend.is_busy = True
+        self.presses.pop()[1]("")
+        code, output = self.outcome(self.command("compile"))
+        self.assertEqual(code, 2)
+        self.assertIn("still running Clean from the AI. Wait for it: mcu-flasher wait", output)
+        self.assertEqual(self.presses, [], "Never pressed meanwhile")
+        self.backend.is_busy = False
+        self.bus.operation_phase.emit({"phase": "idle", "is_busy": False, "op": "clean", "success": False})
+        code, output = self.outcome(cleaning)
+        self.assertEqual(code, 1)
+        self.assertIn("Clean failed or was stopped", output)
+
+    def test_the_ai_adds_the_web_bundle_and_reads_what_it_made(self):
+        made = []
+
+        def add_web_bundle():
+            made.append(True)
+            return ({"success": True, "created": ["index.html", "style.css", "app.js"],
+                     "message": "Created data/index.html, data/style.css, data/app.js."} if len(made) == 1
+                    else {"success": False, "error": "Modifying project files is not allowed while an action is in progress."})
+        self.backend.add_web_bundle = add_web_bundle
+        code, output = self.outcome(self.command("web-bundle"))
+        self.assertEqual(code, 0, output)
+        self.assertIn("Created data/index.html, data/style.css, data/app.js.", output)
+        self.assertNotIn("watching it in the Build Console", output, "Nothing runs there: it is done at once")
+        self.assertTrue(output.rstrip().endswith("Web Bundle succeeded."), output)
+        self.assertEqual(self.presses, [], "No toolbar button is involved")
+        self.assertEqual(self.notes, [{"title": "The AI pressed Web Bundle", "type": "info",
+                                       "message": "Created data/index.html, data/style.css, data/app.js."}],
+                         "The user sees who added it in a notification")
+        self.assertFalse(any("AI pressed" in str(line) for line in self.lines), "Not in the Build Console")
+        code, output = self.outcome(self.command("web-bundle"))
+        self.assertEqual(code, 2, output)
+        self.assertIn("MCU Flasher did not press Web Bundle: Modifying project files is not allowed", output)
+
+    def test_without_mcu_flasher_the_request_is_withdrawn(self):
+        import contextlib
+        import io
+        from main.core import ai_buttons
+        self.buttons._timer.stop()  # MCU Flasher is not looking.
+        with patch.object(ai_buttons, "PICKUP_SECONDS", 0.3), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = ai_buttons.press(self.folder, "compile")
+        self.assertEqual(code, 3)
+        self.assertIn("did not answer", out.getvalue())
+        self.assertFalse((self.folder / ai_buttons.REQUEST).exists(), "Withdrawn: it never fires later")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ai_buttons.wait(self.folder, None), 2, "Nothing to wait for")
+        self.assertEqual(ai_buttons.sketch_folder(self.sketch / "src" / "h", {}), self.sketch)
+        self.assertEqual(ai_buttons.sketch_folder(Path("/nonexistent/x"), {ai_buttons.SKETCH_VARIABLE: str(self.sketch)}),
+                         self.sketch, "Else the sketch its terminal opened in")
+        self.assertIsNone(ai_buttons.sketch_folder(Path("/nonexistent/x"), {}))
+
+    def test_every_app_terminal_finds_the_command(self):
+        from main.core import ai_buttons
+        from main.core.constants import PROJECT_BUILD_CACHE_DIR
+        from main.core.terminal_frames import terminal_environment
+        self.assertEqual(ai_buttons.CACHE, PROJECT_BUILD_CACHE_DIR)
+        environment = terminal_environment({"Path": "/usr/bin"}, sketch=self.sketch)
+        self.assertEqual(environment["Path"].split(os.pathsep), [str(ROOT / "src/agent-bin"), "/usr/bin"],
+                         "Windows spells it Path: no second PATH")
+        self.assertEqual(environment["MCU_FLASHER_SKETCH"], str(self.sketch))
+        self.assertTrue(os.access(ROOT / "src/agent-bin/mcu-flasher", os.X_OK))
+        windows = (ROOT / "src/agent-bin/mcu-flasher.cmd").read_text(encoding="utf-8")
+        for part in ("\\src\\_python\\python.exe", "\\main\\core\\ai_buttons.py", "-I -B -X utf8"):
+            self.assertIn(part, windows)
+
+    def test_app_terminals_never_activate_the_apps_python(self):
+        from main.core.terminal_frames import terminal_environment
+        environment = terminal_environment({"Path": "/usr/bin", "VIRTUAL_ENV": "/app/env", "Virtual_Env_Prompt": "env"})
+        self.assertFalse({"VIRTUAL_ENV", "Virtual_Env_Prompt"} & set(environment),
+                         "uv took the app's Python as the active environment, so Hermes's installer failed")
+
+
+class HousekeepingGoesToNotifications(unittest.TestCase):
+    """The Build Console holds what Compile, Upload, Clean and the other actions print.
+
+    Housekeeping (sorting sketch files, saving project state, background services,
+    the terminal, workspace closing) goes to Notifications instead.
+    """
+    MOVED = {
+        "main/web_bridge.py": ("Organized ", "Could not organize .h/.cpp files", "Background services could not start",
+                               "Cached-build check could not start", "Project connection state",
+                               "pending AI {noun} first"),
+        "main/qt/terminal_panel.py": ("_on_control_failed",),
+        "main/qt/ghost_sketch.py": ("Temporary sketch kept",),
+        "main/qt/editor_panel.py": ("Editor recovery",),
+        "main/qt/main_window.py": ("Cannot close while the operation is running", "Workspace not closed"),
+        "src/modules/package_jobs.py": ("package-use marker",),
+        "main/core/package_activity.py": ("Package progress could not be read",),
+    }
+
+    @staticmethod
+    def console_calls(source: str) -> list[str]:
+        import ast
+        calls = []
+        for node in ast.walk(ast.parse(source)):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "emit"
+                    and node.args and isinstance(node.args[0], ast.Constant)):
+                calls.append((node.args[0].value, ast.unparse(node)))
+        return calls
+
+    def test_housekeeping_lines_are_notifications_not_build_output(self):
+        for name, phrases in self.MOVED.items():
+            source = (ROOT / name).read_text(encoding="utf-8")
+            calls = self.console_calls(source)
+            for phrase in phrases:
+                if phrase == "_on_control_failed":
+                    import ast
+                    tree = ast.parse(source)
+                    node = next(item for item in ast.walk(tree)
+                                if isinstance(item, ast.FunctionDef) and item.name == phrase)
+                    body = ast.unparse(node)
+                    self.assertNotIn("console:log", body)
+                    self.assertIn("notification", body)
+                    continue
+                with self.subTest(file=name, phrase=phrase):
+                    console = [text for kind, text in calls if kind == "console:log" and phrase in text]
+                    self.assertEqual(console, [], "Housekeeping must not print to the Build Console")
+                    notices = [text for kind, text in calls if kind == "notification" and phrase in text]
+                    self.assertTrue(notices, "It still reaches the person, as a notification")
+
+    def test_opening_a_sketch_that_gets_organized_prints_nothing_to_the_console(self):
+        source = (ROOT / "main/web_bridge.py").read_text(encoding="utf-8")
+        start = source.index("from main.core.sketch_layout import organize")
+        block = source[start:source.index("# Update config", start)]
+        self.assertNotIn("console:log", block)
+        self.assertIn('"title": "Sketch files organized"', block)
+
+class LibrariesAreNamedNotLocated(unittest.TestCase):
+    """Every line a person reads names a library by its name and version, never its folder."""
+
+    FOLDER = "symlink://C:/Users/someone/Documents/_MCUFlasherByNaph_src/Libs/Adafruit_NeoPixel-1.16.0"
+
+    def test_linked_libraries_read_as_name_and_version(self):
+        from src.modules.library_names import hide_library_paths
+        cases = {
+            f"  Adding dependencies: {self.FOLDER}": "  Adding dependencies: Adafruit NeoPixel 1.16.0",
+            f"Library Manager: Installing {self.FOLDER}": "Library Manager: Installing Adafruit NeoPixel 1.16.0",
+            "Adding dependencies: symlink:///home/a/My Libs/DHT_sensor_library-1.4.6, "
+            "symlink:///home/a/Libs/Adafruit_Unified_Sensor-1.1.14":
+                "Adding dependencies: DHT sensor library 1.4.6, Adafruit Unified Sensor 1.1.14",
+            "|-- Adafruit NeoPixel @ 1.16.0 (License: BSD, Path: /home/a/Libs/Adafruit_NeoPixel-1.16.0)":
+                "|-- Adafruit NeoPixel @ 1.16.0 (License: BSD)",
+            "src/main.cpp:3:10: fatal error: x.h: No such file or directory":
+                "src/main.cpp:3:10: fatal error: x.h: No such file or directory",
+        }
+        for line, shown in cases.items():
+            with self.subTest(line=line):
+                self.assertEqual(hide_library_paths(line), shown)
+
+    def test_the_library_declares_its_own_name(self):
+        import tempfile
+        from src.modules.library_names import library_label
+        with tempfile.TemporaryDirectory() as parent:
+            folder = Path(parent) / "neopixel-main"
+            folder.mkdir()
+            (folder / "library.properties").write_text("name=Adafruit NeoPixel\nversion=1.16.0\n", encoding="utf-8")
+            self.assertEqual(library_label(f"symlink://{folder.as_posix()}"), "Adafruit NeoPixel 1.16.0")
+
+    def test_the_console_and_notifications_never_show_a_library_folder(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from main.web_bridge import MCUWebBackendAPI
+        bus = Mock()
+        bridge = SimpleNamespace(_get_qt_signals=lambda: bus, _window=None)
+        MCUWebBackendAPI.emit(bridge, "console:log", {"text": f"  Linking {self.FOLDER}", "tag": "info"})
+        shown = bus.queue_log.call_args.args[1]["text"]
+        self.assertEqual(shown, "  Linking Adafruit NeoPixel 1.16.0")
+        self.assertNotIn("Users", shown)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

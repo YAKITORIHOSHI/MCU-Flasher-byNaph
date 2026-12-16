@@ -124,6 +124,15 @@ def child_setup():
     package_jobs.package_core_directory = lambda: core
     # Make missing-package notices useful in this separate product.
     platform_runtime.repair_command = lambda: "retry Compile or Upload in Lite; board tools prepare automatically"
+    # Secret Keys: the engine snapshot's own app folder holds no keys, so read the main app's computer
+    # key and Global/Cloud Keys where it keeps them; a staged sketch carries its sealed Local Keys.
+    try:
+        from main.core import secret_keys
+    except ImportError:  # An older engine has no Secret Keys.
+        pass
+    else:
+        keys_home = platform_runtime.app_home(Path(__file__).resolve().parents[2]) / "data" / "secret-keys"
+        secret_keys._home = lambda: keys_home
     from src.modules import offline_runtime
     offline_runtime.bootstrap_instruction = lambda detail="Missing board dependency": (
         f"{detail}. Lite checks board tools automatically before Compile or Upload. "

@@ -42,7 +42,7 @@ from main.core.project_scaffold import create_project_scaffold
 from main.core.ota import is_network_port
 from main.core.ghost_sketch import (
     create_ghost_project_path, discard_ghost_project_path, ghost_project_language,
-    has_ghost_recovery_history, is_ghost_project, promote_ghost_project, sketch_name_problem,
+    is_ghost_project, promote_ghost_project, sketch_name_problem,
 )
 from main.core.sketch_project import (
     ARDUINO, ARDUINO_SOURCES, MICROPYTHON, MICROPYTHON_SOURCES, inspect_sketch_root,
@@ -707,11 +707,6 @@ class MCUWebBackendAPI:
         reviews = self.ai_review_manager.get_ai_edit_reviews()
         count = len(reviews)
         noun = "edit" if count == 1 else "edits"
-        self.emit("console:log", {
-            "text": f"{action_name} paused: please review and accept/decline {count} pending AI {noun} first.",
-            "tag": "warning",
-            "newline": True,
-        })
         self.emit("notification", {
             "title": "AI Review Required",
             "message": f"{action_name} paused: please review {count} pending AI {noun} first.",
@@ -759,8 +754,8 @@ class MCUWebBackendAPI:
         except Exception as exc:
             with self._services_lock:
                 self._services_started = False
-            self.emit("console:log", {"text": f"Background services could not start: {exc}",
-                                      "tag": "warning", "newline": True})
+            self.emit("notification", {"title": "Background services", "type": "warning",
+                                       "message": f"Background services could not start: {exc}"})
 
     def refresh_board_catalog(self, *, include_registry=False, invalidate_parsed=False):
         """Discover installed board manifests off the GUI thread."""
@@ -911,6 +906,14 @@ class MCUWebBackendAPI:
         pywebview JS   — only when ``self._window`` is set (Monaco editor
                          iframe uses this channel for editor events).
         """
+        if event_name in ("console:log", "notification") and isinstance(data, dict):
+            # A library is named by its name and version in every line a person reads, never its folder.
+            from src.modules.library_names import hide_library_paths
+            for field in (("text",) if event_name == "console:log" else ("message", "history_message")):
+                value = data.get(field)
+                if isinstance(value, str) and ("://" in value or "Path:" in value):
+                    data = dict(data)
+                    data[field] = hide_library_paths(value)
         if event_name == "notification" and isinstance(data, dict):
             data = dict(data)
             data["category"] = data.get("category") or "system"
@@ -971,6 +974,7 @@ class MCUWebBackendAPI:
                     "compat_devices:updated": getattr(bus, "compat_devices_updated", None),
                     "compat_confirm:requested": getattr(bus, "compat_confirm_requested", None),
                     "ota_password:requested": getattr(bus, "ota_password_requested", None),
+                    "serial_access:needed": getattr(bus, "serial_access_needed", None),
                 }
                 sig = _EVENT_TO_SIGNAL.get(event_name)
                 if sig is not None:
@@ -1167,6 +1171,7 @@ class MCUWebBackendAPI:
         A board leaves the list once two looks in a row miss it, unless this window is
         still using it (see ``_merge_network_ports``).
         """
+        from main.core.ota import is_network_port
         from main.core.ota_network import discover
         passes = 0
         while not self._stop_port_monitor.is_set():
@@ -1174,8 +1179,11 @@ class MCUWebBackendAPI:
             thorough = self._network_scan.is_set() or passes % 5 == 0
             self._network_scan.clear()
             passes += 1
+            # This window's Wi-Fi board, selected or waited for, is also asked at its own address.
+            watched = [port for port in dict.fromkeys((self.current_port, getattr(self, "_returning_port", "")))
+                       if is_network_port(port)]
             try:
-                found = discover(thorough=thorough)
+                found = discover(thorough=thorough, hosts=watched)
             except Exception:
                 found = []
             try:
@@ -1186,7 +1194,9 @@ class MCUWebBackendAPI:
                 self._merge_network_ports(found, thorough)
             except Exception:
                 pass  # A malformed reply costs this pass, never the monitor thread.
-            deadline = time.monotonic() + 6.0
+            # While that board is away, look every 2 s: it is picked up as soon as it is back.
+            away = any(port not in self._network_ports for port in watched)
+            deadline = time.monotonic() + (2.0 if away else 6.0)
             while (not self._stop_port_monitor.is_set() and not self._network_scan.is_set()
                    and time.monotonic() < deadline):
                 self._network_scan.wait(0.5)
@@ -1381,8 +1391,10 @@ class MCUWebBackendAPI:
         if not self.sketch_dir_path or not self.sketch_dir_path.is_dir() or is_application_codebase_dir(self.sketch_dir_path):
             return []
         try:
-            paths = (get_project_root_source_files(self.sketch_dir_path, MICROPYTHON_SOURCES)
-                     if self.is_micropython else get_sketch_files_fast(self.sketch_dir_path))
+            from main.core.file_utils import WEB_EXTENSIONS
+            paths = (get_project_root_source_files(self.sketch_dir_path, {*MICROPYTHON_SOURCES, *WEB_EXTENSIONS})
+                     if self.is_micropython else
+                     get_sketch_files_fast(self.sketch_dir_path, {*ARDUINO_SOURCES, *WEB_EXTENSIONS}))
             paths.sort(key=lambda p: (not self._is_main_file(p), p.suffix.lower() != ".ino", p.name.lower()))
             res = []
             for p in paths:
@@ -1402,8 +1414,11 @@ class MCUWebBackendAPI:
         try:
             if not self.sketch_dir_path or not self.sketch_dir_path.is_dir() or is_application_codebase_dir(self.sketch_dir_path):
                 return {"success": False, "files": []}
+            from main.core.file_utils import WEB_EXTENSIONS
+            # The editor's tabs come from this list, so it carries a Web
+            # Bundle's data/ files too, like get_project_files does.
             paths = get_sketch_files_fast(self.sketch_dir_path,
-                supported_extensions=self.project_source_extensions, strict=True)
+                supported_extensions={*self.project_source_extensions, *WEB_EXTENSIONS}, strict=True)
             paths.sort(key=lambda p: (not self._is_main_file(p), p.suffix.lower() != ".ino", p.name.lower()))
             return {"success": True, "files": [{"name": p.name, "path": str(p)} for p in paths]}
         except Exception:
@@ -1750,8 +1765,8 @@ class MCUWebBackendAPI:
             with self._skip_compile_check_lock:
                 self._skip_compile_check_running = False
             self.emit("skip_compile:availability", False)
-            self.emit("console:log", {"text": f"Cached-build check could not start: {exc}",
-                                      "tag": "warning", "newline": True})
+            self.emit("notification", {"title": "Cached-build check", "type": "warning",
+                                       "message": f"Cached-build check could not start: {exc}"})
 
     def check_can_skip_compile_for_upload(self, board_name: str | None = None) -> bool:
         """Check this board's saved build on the upload worker before reuse.
@@ -2641,8 +2656,8 @@ class MCUWebBackendAPI:
         clean_name = filename.strip()
         if not clean_name or Path(clean_name).name != clean_name or "/" in clean_name or "\\" in clean_name:
             return {"success": False, "error": "Filename cannot be empty."}
-        target = self.sketch_dir_path / clean_name
-        if target.exists():
+        target = self._new_file_home(clean_name)
+        if target.exists() or (self.sketch_dir_path / clean_name).exists():
             return {"success": False, "error": f"File '{clean_name}' already exists."}
         ext = target.suffix.lower()
         if ext not in self.project_source_extensions:
@@ -2656,6 +2671,7 @@ class MCUWebBackendAPI:
 
         try:
             watcher = getattr(self, "ai_watcher", None)
+            target.parent.mkdir(parents=True, exist_ok=True)
             with watcher.user_file_operation(target) if watcher else nullcontext():
                 with target.open("x", encoding="utf-8") as stream:
                     stream.write(content)
@@ -2664,14 +2680,66 @@ class MCUWebBackendAPI:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def _project_file(self, name: str) -> Path:
+        """A source by its tab name: in the sketch folder, its src, src/h or src/cpp, or its data/."""
+        from main.core.file_utils import (C_SOURCE_EXTENSIONS, SOURCE_FOLDERS, WEB_EXTENSIONS, WEB_FOLDER,
+                                          organized_destination)
+        root = self.sketch_dir_path / name
+        code = SOURCE_FOLDERS if Path(name).suffix.lower() in C_SOURCE_EXTENSIONS else ()
+        for candidate in (root, organized_destination(self.sketch_dir_path, name),
+                          *(self.sketch_dir_path / folder / name for folder in code), self.sketch_dir_path / WEB_FOLDER / name):
+            if candidate.is_file() and (candidate.parent.name != WEB_FOLDER or candidate.suffix.lower() in WEB_EXTENSIONS):
+                return candidate
+        return root
+
+    def _new_file_home(self, name: str) -> Path:
+        """C++ sketches keep new headers in src/h and new sources in src/cpp."""
+        if self.is_micropython:
+            return self.sketch_dir_path / name
+        from main.core.file_utils import organized_destination
+        return organized_destination(self.sketch_dir_path, name)
+
+    def has_web_bundle(self) -> bool:
+        """True when the open sketch already has its Web Bundle (data/index.html)."""
+        from main.core.file_utils import WEB_FOLDER
+        root = self.sketch_dir_path
+        try:
+            return bool(root) and (Path(root) / WEB_FOLDER / "index.html").is_file()
+        except OSError:
+            return False
+
+    def add_web_bundle(self) -> dict[str, Any]:
+        """The + chip's Web Bundle: data/index.html, style.css and app.js for the board's LittleFS."""
+        if self.is_busy or getattr(self, "active_operation", None) is not None:
+            return {"success": False, "error": "Modifying project files is not allowed while an action is in progress."}
+        if not self.sketch_dir_path or not self.sketch_dir_path.is_dir() or is_application_codebase_dir(self.sketch_dir_path):
+            return {"success": False, "error": "Open a sketch first."}
+        from main.core.file_utils import WEB_FOLDER
+        from main.core.sketch_layout import WEB_BUNDLE_FILES, web_bundle
+        watcher = getattr(self, "ai_watcher", None)
+        targets = [path for path in (self.sketch_dir_path / WEB_FOLDER / name for name in WEB_BUNDLE_FILES)
+                   if not path.exists()]
+        try:
+            # The AI edit watcher reads data/: files the app writes itself are no AI edit. Existing ones stay as they are.
+            with watcher.user_file_operation(*targets) if watcher else nullcontext():
+                created = web_bundle(self.sketch_dir_path)
+        except (OSError, ValueError) as error:
+            return {"success": False, "error": str(error)}
+        for path in created:
+            self._project_files_changed("add", path, content=path.read_text(encoding="utf-8"), activate=path.name == "index.html")
+        names = [path.name for path in created]
+        return {"success": True, "created": names,
+                "message": "Created data/" + ", data/".join(names) + "." if names
+                else "data/ already has " + ", ".join(WEB_BUNDLE_FILES[:-1]) + " and " + WEB_BUNDLE_FILES[-1] + "."}
+
     def rename_project_file(self, old_name: str, new_name: str) -> dict[str, Any]:
         """Rename a file in the sketch folder."""
         if self.is_busy or getattr(self, "active_operation", None) is not None:
             return {"success": False, "error": "Modifying project files is not allowed while an action is in progress."}
         if not self.sketch_dir_path or not self.sketch_dir_path.is_dir() or is_application_codebase_dir(self.sketch_dir_path):
             return {"success": False, "error": "Cannot modify files in the MCU Flasher application folder."}
-        old_file = self.sketch_dir_path / old_name.strip()
-        new_file = self.sketch_dir_path / new_name.strip()
+        old_file = self._project_file(old_name.strip())
+        new_file = self._new_file_home(new_name.strip())
         if any(not name.strip() or Path(name.strip()).name != name.strip() or "/" in name or "\\" in name
                for name in (old_name, new_name)) or old_file.is_symlink() or new_file.is_symlink():
             return {"success": False, "error": "Use a source filename in the project root."}
@@ -2687,6 +2755,7 @@ class MCUWebBackendAPI:
             return {"success": False, "error": f"Save or discard unsaved changes in '{old_file.name}' before renaming it."}
         try:
             watcher = getattr(self, "ai_watcher", None)
+            new_file.parent.mkdir(parents=True, exist_ok=True)
             with watcher.user_file_operation(old_file, new_file) if watcher else nullcontext():
                 old_file.rename(new_file)
             if getattr(self, "active_file_path", "") == str(old_file):
@@ -2703,7 +2772,7 @@ class MCUWebBackendAPI:
             return {"success": False, "error": "Modifying project files is not allowed while an action is in progress."}
         if not self.sketch_dir_path or not self.sketch_dir_path.is_dir() or is_application_codebase_dir(self.sketch_dir_path):
             return {"success": False, "error": "Cannot modify files in the MCU Flasher application folder."}
-        target = self.sketch_dir_path / filename.strip()
+        target = self._project_file(filename.strip())
         if not filename.strip() or Path(filename.strip()).name != filename.strip() or "/" in filename or "\\" in filename or target.is_symlink():
             return {"success": False, "error": "Use a source filename in the project root."}
         if not target.is_file():
@@ -3009,6 +3078,20 @@ class MCUWebBackendAPI:
             hide_internal_project_metadata(p)
         except Exception:
             pass
+        if language != MICROPYTHON and not ghost:
+            # C++ sketches keep headers in src/h and sources in src/cpp; quoted includes follow them.
+            try:
+                from main.core.sketch_layout import organize
+                moved = organize(p)
+            except OSError as error:
+                moved = []
+                self.emit("notification", {"title": "Sketch files not organized", "type": "warning",
+                                           "message": f"Could not organize .h/.cpp files into src/: {error}"})
+            if moved:
+                # Housekeeping, not build output: the Build Console keeps only what an action printed.
+                self.emit("notification", {"title": "Sketch files organized", "type": "info",
+                                           "message": "Organized " + ", ".join(old.name for old, _new in moved)
+                                           + " into src/h and src/cpp; includes were updated."})
 
         # Update config
         if not ghost:
@@ -3314,12 +3397,12 @@ class MCUWebBackendAPI:
                 except (OSError, RuntimeError, ValueError) as error:
                     return {"success": False, "saved_path": str(target),
                             "error": f"The sources were saved to {target}. Creating its .venv failed. {error}"}
-            extensions = self.project_source_extensions
-            saved_as = {renames.get(name, name): name for name in
-                        (path.name for path in old.iterdir()
-                         if path.suffix.lower() in extensions)}
-            mapping = {str(old / saved_as.get(path.name, path.name)): str(path) for path in target.iterdir()
-                       if path.suffix.lower() in extensions}
+            # Every tab moves to the saved copy, src/ and data/ files too, so
+            # nothing is left editing the Ghost once it is deleted.
+            from main.core.ghost_sketch import ghost_source_files
+            mapping = {str(old / name): str(target / renames.get(name, name))
+                       for name in ghost_source_files(old)
+                       if (target / renames.get(name, name)).is_file()}
             if not mapping:
                 return {"success": False, "saved_path": str(target), "error":
                         "The saved source list could not be read. Ghost Sketch remains open."}
@@ -3381,7 +3464,7 @@ class MCUWebBackendAPI:
             self._ghost_project_operation = False
 
     def release_saved_ghost(self, project_path: str) -> dict[str, Any]:
-        """Release a promoted copy while retaining any original AI history."""
+        """Delete the Ghost once the editor has moved to its saved copy."""
         if (self.is_busy or getattr(self, "active_operation", None) is not None
                 or getattr(self, "_current_op_phase", None) is not None):
             return {"success": False, "error": "Ghost Sketch is still in use by the current action."}
@@ -3391,11 +3474,8 @@ class MCUWebBackendAPI:
             original = Path(project_path).absolute()
             if original == self.sketch_dir_path or not is_ghost_project(original):
                 return {"success": False, "error": "Only an inactive owned Ghost Sketch can be released."}
-            # Inspect directory presence only. Backup contents and the private
-            # .state journal remain untouched and are never copied to Save As.
-            if has_ghost_recovery_history(original):
-                return {"success": True, "retained": True, "recovery_path": str(original),
-                        "warning": f"Original Ghost Sketch retained to preserve AI recovery history: {original}"}
+            # The owner wants the Ghost gone once it is saved (Dec 16), AI edit
+            # history included: the saved copy is the project from now on.
             # A queued write to the old folder could recreate its cache during
             # deletion. Let the writers finish off Qt before releasing it.
             state_writer = getattr(self, "_hardware_state_thread", None)
@@ -3700,8 +3780,8 @@ class MCUWebBackendAPI:
             if sys.platform != "win32":
                 return state_payload  # Native assistant waits for this exact durable revision.
         except Exception as exc:
-            self.emit("console:log", {"text": f"Project connection state could not be saved: {exc}",
-                                      "tag": "warning", "newline": True})
+            self.emit("notification", {"title": "Project state not saved", "type": "warning",
+                                       "message": f"Project connection state could not be saved: {exc}"})
 
     def _queue_hardware_state_write(self, project, state_payload, payload_text) -> None:
         """Serialize metadata writes, retaining only the latest pending state.
@@ -3746,8 +3826,8 @@ class MCUWebBackendAPI:
                     ensure_hidden_read_first_md(target)
                     hide_internal_project_metadata(target)
                 except Exception as exc:
-                    self.emit("console:log", {"text": f"Project connection state could not be saved: {exc}",
-                                              "tag": "warning", "newline": True})
+                    self.emit("notification", {"title": "Project state not saved", "type": "warning",
+                                               "message": f"Project connection state could not be saved: {exc}"})
 
         try:
             t = threading.Thread(target=worker, name="MCU_SyncHardwareState", daemon=True)
@@ -3758,8 +3838,18 @@ class MCUWebBackendAPI:
                 self._hardware_state_running = False
                 self._hardware_state_active_payload = None
                 self._hardware_state_pending = None
-            self.emit("console:log", {"text": f"Project connection state writer could not start: {exc}",
-                                      "tag": "warning", "newline": True})
+            self.emit("notification", {"title": "Project state not saved", "type": "warning",
+                                       "message": f"Project connection state writer could not start: {exc}"})
+
+    def _offer_serial_access(self, port: str) -> bool:
+        """Linux: ask once per session to add the account to the group that owns the port."""
+        from src.modules.platform_runtime import serial_access_group
+        group = serial_access_group(port) if port and not is_network_port(port) else None
+        if not group or getattr(self, "_serial_access_offered", False):
+            return False
+        self._serial_access_offered = True
+        self.emit("serial_access:needed", {"port": port, "group": group})
+        return True
 
     def select_port(self, port: str):
         """Select COM port and update serial monitor."""
@@ -3780,6 +3870,7 @@ class MCUWebBackendAPI:
         self._returning_port = ""
         self.current_port = port
         self.emit("port:selected", {"port": port})
+        self._offer_serial_access(port)
         if is_network_port(port) and not self.current_board and not self.is_micropython:
             if remembered := get_remembered_board_for_port(port):
                 self.select_board(remembered)  # The board last used at this address; any other can be chosen.
@@ -4422,6 +4513,8 @@ class MCUWebBackendAPI:
         if delay is None:
             self.emit("serial:log", {"text": f"Serial recovery stopped. {hint}", "tag": "warning", "newline": True,
                                      "generation": generation, "stream": False})
+            if denied:
+                self._offer_serial_access(port)
             return
         if wifi:
             target, needs = ((f"{port}:8266", " The sketch needs WebREPL: webrepl.start(password=...) once it is on Wi-Fi.")
@@ -4790,6 +4883,7 @@ class MCUWebBackendAPI:
             self.emit("notification", {"title": "Build failed", "message": str(exc), "type": "error"})
             self._release_requested_operation()
             return False
+        self._prepare_library_dependencies()
         return self._compile_requested_worker()
 
     def _upload_requested_entry(self, cfg):
@@ -4802,7 +4896,78 @@ class MCUWebBackendAPI:
             self.emit("notification", {"title": "Upload failed", "message": str(exc), "type": "error"})
             self._release_requested_operation()
             return
+        self._prepare_library_dependencies()
         self._upload_requested_worker(cfg)
+
+    def _prepare_library_dependencies(self) -> None:
+        """Download what the sketch's libraries need when no library folder holds it.
+
+        A library declares its own dependencies; one downloaded from Resources arrives
+        without them, and the build would stop at PlatformIO's registry. Best effort: the
+        build itself names a library that is still missing.
+        """
+        try:
+            if getattr(self, "is_micropython", False) is True or not self.sketch_dir_path:
+                return
+            info = dict(self._resolve_board_info(self.current_board) or {})
+            platform_name = str(info.get("platform", "")).strip()
+            if info.get("backend") == "arduino-cli" or not platform_name:
+                return
+            from main.core.board_catalog import _get_download_dir
+            from main.core.board_compat import bundled_libraries, plan_libraries
+            from main.core.config import get_disabled_libraries
+            from src.modules.library_dependencies import closure
+            from src.modules.offline_mode import offline_enabled
+            core = Path(_get_safe_platformio_core_dir(SCRIPT_DIR))
+            collections = self._library_search_directories(core)
+            bundled = bundled_libraries(platform_name, core)
+            disabled = get_disabled_libraries()
+            plan = plan_libraries(self._scan_includes_for_libs(), collections, bundled, disabled)
+            _found, missing = closure(plan["deps"], collections, bundled, disabled, platform_name)
+        except Exception as exc:
+            self.emit("console:log", {"text": f"  Library dependency check skipped: {exc}", "tag": "dim", "newline": True})
+            return
+        if not missing:
+            return
+        names = sorted({name for name, _needed_by in missing})
+        for name, needed_by in missing:
+            self.emit("console:log", {"text": f"  {needed_by} needs the {name} library, which is not installed.",
+                                      "tag": "warning", "newline": True})
+        if offline_enabled():
+            self.emit("console:log", {"text": "  Offline Mode is on, so it is not downloaded. Install it in Resources > Libraries.",
+                                      "tag": "warning", "newline": True})
+            return
+        command = [sys.executable, "-B", str(SCRIPT_DIR / "src/modules/library_dependencies.py"),
+                   "--dest", str(Path(_get_download_dir()) / "Libs"), "--platform", platform_name]
+        if bundled is not None:
+            command += ["--builtin", str(bundled)]
+        for collection in collections:
+            command += ["--collection", str(collection)]
+        env = dict(os.environ)
+        for key in ("MCU_FLASHER_OFFLINE_RUNTIME", "MCU_FLASHER_WORKSPACE_RUNTIME", "PIP_NO_INDEX",
+                    "PYTHONHOME", "PYTHONPATH"):
+            env.pop(key, None)
+        env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+        self.emit("console:log", {"text": f"  Downloading {', '.join(names)} into Libs (once, for every sketch)…",
+                                  "tag": "header", "newline": True})
+        try:
+            process = subprocess.Popen([*command, *names], cwd=str(SCRIPT_DIR), env=env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                       encoding="utf-8", errors="replace",
+                                       **_HOST_RUNTIME.process_options(session=True))
+        except OSError as exc:
+            self.emit("console:log", {"text": f"  Library download could not start: {exc}", "tag": "error", "newline": True})
+            return
+        self._active_process = process
+        try:
+            for raw in iter(process.stdout.readline, ""):
+                line = raw.rstrip()
+                if line:
+                    self.emit("console:log", {"text": f"  {line}", "tag": "error" if line.startswith("Error") else "info",
+                                              "newline": True})
+            process.wait()
+        finally:
+            self._active_process = None
 
     def _prepare_target_tools(self, action: str) -> bool:
         """Download the selected board's compiler, framework and uploader the first time it is used.
@@ -5174,8 +5339,10 @@ class MCUWebBackendAPI:
             src_dir.mkdir(parents=True, exist_ok=True)
             hide_generated_directory(src_dir)
 
+            # Keyed by the path inside the sketch: src/h/LED.h is staged as src/src/h/LED.h, where the
+            # converted sketch's #include "src/h/LED.h" finds it and PlatformIO compiles src/cpp.
             sketch_files = {
-                path.name: path
+                path.relative_to(sketch_dir).as_posix(): path
                 for path in get_project_root_source_files(
                     sketch_dir, (".ino", ".cpp", ".c", ".h", ".hpp")
                 )
@@ -5188,6 +5355,7 @@ class MCUWebBackendAPI:
 
             for name, src_path in non_ino_files.items():
                 dst_path = src_dir / name
+                dst_path.parent.mkdir(parents=True, exist_ok=True)
                 self._stage_root_source_file(src_path, dst_path)
 
             target_ino_cpp_names: set[str] = set()
@@ -5228,7 +5396,19 @@ class MCUWebBackendAPI:
             allowed_names = set(non_ino_files.keys()) | target_ino_cpp_names
 
             # Remove stale entries that no longer have a source file
+            from main.core.file_utils import SOURCE_FOLDERS
+            for folder in SOURCE_FOLDERS:
+                staged_folder = src_dir / folder
+                for dst_path in list(staged_folder.iterdir()) if staged_folder.is_dir() else ():
+                    if f"{folder}/{dst_path.name}" not in allowed_names:
+                        try:
+                            ensure_file_writable(dst_path)
+                            dst_path.unlink()
+                        except OSError:
+                            pass
             for dst_path in list(src_dir.iterdir()):
+                if dst_path.is_dir():
+                    continue
                 if dst_path.name not in allowed_names:
                     try:
                         ensure_file_writable(dst_path)
@@ -5402,8 +5582,9 @@ class MCUWebBackendAPI:
                 re.IGNORECASE,
             )
             _build_promotion_pattern = re.compile(
-                r"^(?:Looking for\s+.*\blibrar(?:y|ies)\b|Check our library registry|"
-                r"\*\s+(?:CLI|WEB)\s*>|If you like PlatformIO|Star it on GitHub|"
+                # PlatformIO 6.1.17+ lists its promotions as "- star it on GitHub > ...".
+                r"^[\s\-*•]*(?:Looking for\s+.*\blibrar(?:y|ies)\b|Check our library registry|"
+                r"(?:CLI|WEB)\s*>|If you like PlatformIO|Star it on GitHub|"
                 r"Follow us on LinkedIn|Try PlatformIO IDE|Please wait while upgrading|"
                 r"Successfully upgraded)(?=\W|$)",
                 re.IGNORECASE,
@@ -6021,7 +6202,7 @@ class MCUWebBackendAPI:
                     self.is_busy = False
                     self.active_operation = None
                     self._current_op_phase = None
-                    self.emit("operation:phase", {"phase": "idle", "is_busy": False})
+                    self.emit("operation:phase", {"phase": "idle", "is_busy": False, "op": "compile", "success": True})
                     self.emit("window:closable", {"closable": True})
                 return True
             else:
@@ -6292,7 +6473,284 @@ class MCUWebBackendAPI:
                         hasher.update(chunk)
         except OSError as exc:
             raise RuntimeError(f"Cannot verify source content: {exc}") from exc
+        # Firmware built with other Secret Keys values is never reused; no keys, no change.
+        from main.core.secret_keys import SecretKeyError, build_values, digest
+        try:
+            used = digest(build_values(self.sketch_dir_path, files.values()))
+        except SecretKeyError:
+            used = "unreadable"  # The build itself reports why.
+        if used:
+            hasher.update(b"secret-keys:" + used.encode("ascii"))
         return hasher.hexdigest()
+
+    def _web_bundle_dir(self, platform: str | None = None):
+        """The sketch's data/ folder when an ESP board can take it as a LittleFS image, else None."""
+        if platform is None:
+            platform = str(self._resolve_board_info(self.current_board).get("platform") or "")
+        folder = self.sketch_dir_path / "data" if self.sketch_dir_path else None
+        return folder if folder and folder.is_dir() and platform in ("espressif32", "espressif8266") else None
+
+    # ── Web Bundle (LittleFS): its own section, box, progress row and color ──
+    WEB_BUNDLE_TRIES = 3
+
+    def _littlefs_log(self, text: str, tag: str = "littlefs", **details) -> None:
+        """LittleFS rows keep their own color, apart from the firmware's."""
+        self.emit("console:log", {"text": text, "tag": tag, "newline": True, **details})
+
+    def _littlefs_row(self, key: str, text: str) -> None:
+        """A LittleFS status row that the next status of the same kind replaces in place."""
+        self._littlefs_log(text, progress_key=f"{getattr(self, '_op_session_id', 0)}:littlefs-{key}")
+
+    def _littlefs_section(self) -> None:
+        self.emit("console:log", {"text": "", "newline": True})
+        for text in ("=" * 50, "   WEB BUNDLE (LittleFS)", "=" * 50):
+            self._littlefs_log(text, "littlefs_header")
+
+    def _littlefs_bar(self, state: dict, percent: float, note: str = "") -> None:
+        total = state.get("total")
+        written = int(total * min(100.0, percent) / 100) if total else None
+        self._append_upload_progress("LittleFS", 1, 1, percent, written, total, note=note, key="littlefs-flash")
+
+    def _littlefs_progress(self, line: str, state: dict) -> None:
+        """One esptool / uploadfs line as the console's own rows; the raw line stays hidden
+        (kept in state["raw"] for a failure)."""
+        clean = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", line).strip()
+        if not clean:
+            return
+        state.setdefault("raw", []).append(clean)
+        low = clean.lower()
+        if low.startswith("connecting"):
+            if not state.get("connecting"):
+                state["connecting"] = True
+                self._littlefs_row("connect", "  ◇ Connecting to the board…")
+        elif low.startswith(("connected to", "chip is ", "chip type")):
+            if not state.get("connected"):
+                state["connected"] = True
+                self._littlefs_row("connect", "  Connected to the bootloader")
+        elif match := re.match(r"Compressed (\d+) bytes to \d+", clean):
+            state["total"] = int(match.group(1))
+            self._littlefs_bar(state, 0.0)
+        elif match := re.match(r"Writing at 0x[0-9a-fA-F]+\D*?(\d+(?:\.\d+)?)\s*%", clean):
+            self._littlefs_bar(state, float(match.group(1)))
+        elif match := re.match(r"Wrote (\d+) bytes", clean):
+            state["total"] = state.get("total") or int(match.group(1))
+            self._littlefs_bar(state, 100.0)
+        elif low.startswith("hash of data verified"):
+            state["verified"] = True
+            self._littlefs_bar(state, 100.0, "verified")
+
+    def _littlefs_failure(self, state: dict, *, last: bool) -> None:
+        """A failed write shows what the tool said: its error lines, and everything on the last try."""
+        raw = state.get("raw") or []
+        errors = [line for line in raw if re.search(r"error|fatal|failed|could not|no such|permission|timed? ?out", line, re.I)]
+        for line in errors or raw[-3:]:
+            self.emit("console:log", {"text": "    " + line, "tag": "error", "newline": True})
+        if last and len(raw) > len(errors or raw[-3:]):
+            self.emit("console:log", {"text": "  What the tool said:", "tag": "dim", "newline": True})
+            for line in raw[-40:]:
+                self.emit("console:log", {"text": "    " + line, "tag": "dim", "newline": True})
+
+    def _web_bundle_retry_line(self, attempt: int, wait: int) -> None:
+        self.emit("console:log", {
+            "text": (f"  The board didn't answer the web-file write (try {attempt} of {self.WEB_BUNDLE_TRIES}). "
+                     f"Trying again in {wait} s…"),
+            "tag": "warning", "newline": True})
+
+    def _web_bundle_not_uploaded(self, detail: str = "") -> None:
+        self.emit("console:log", {
+            "text": (f"  The firmware is on the board, but the web files in data/ did not upload{detail}. "
+                     "Unplug and replug the board, then press Upload again."),
+            "tag": "error", "newline": True})
+        self.emit("notification", {"title": "Web files not uploaded",
+                                   "message": "The firmware uploaded; data/ did not reach LittleFS. See the console.",
+                                   "type": "warning"})
+
+    def _upload_web_bundle(self, pio_cmd, port, launch_env, cwd, creation_flags, startupinfo) -> bool:
+        """ESP8266: write the sketch's data/ folder to the board's LittleFS with PlatformIO uploadfs."""
+        self._littlefs_section()
+        self._littlefs_log("  ◇ Building and writing the LittleFS image from data/ (PlatformIO uploadfs)…")
+        command = pio_cmd + ["run", *PLATFORMIO_RUN_OPTIONS, "-e", "mcu_env", "-t", "uploadfs", "--upload-port", port]
+        attempt = 0
+        for attempt in range(1, self.WEB_BUNDLE_TRIES + 1):
+            if attempt > 1:
+                self._web_bundle_retry_line(attempt - 1, 2 * (attempt - 1))
+                time.sleep(2 * (attempt - 1))
+            self._wait_for_port(port)
+            state, started = {}, time.monotonic()
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                       encoding="utf-8", errors="replace", creationflags=creation_flags,
+                                       startupinfo=startupinfo, cwd=str(cwd), env=launch_env)
+            self._active_process = process
+            for line in process.stdout:
+                self._littlefs_progress(line, state)
+                if self._stop_requested and process.poll() is None:
+                    process.terminate()
+            if process.wait() == 0:
+                self._print_info_box("LittleFS Upload", [
+                    ("Result", "Written and verified" if state.get("verified") else "Written"),
+                    ("Write Time", f"{round(time.monotonic() - started, 2)}s")], tag="littlefs_header")
+                self._littlefs_log("  Web files written to LittleFS.")
+                return True
+            last = self._stop_requested or attempt == self.WEB_BUNDLE_TRIES
+            self._littlefs_failure(state, last=last)
+            if self._stop_requested:
+                break
+        self._web_bundle_not_uploaded(f" after {attempt} tries" if attempt > 1 else "")
+        return False
+
+    def _web_bundle_image(self, platform: str, build_dir) -> dict | None:
+        """data/ as a LittleFS image for the partition scheme just built (ESP32), or None: no Web
+        Bundle, or it can't go (an error line and a notification say why; the firmware still uploads)."""
+        folder = self._web_bundle_dir(platform)
+        if folder is None or platform != "espressif32":
+            return None
+        from main.core.web_bundle_image import WebBundleError, prepare
+        self._littlefs_section()
+        self._littlefs_row("build", "  ◇ Building the LittleFS image from data/…")
+        try:
+            core_dir, _ = _refresh_platformio_core_environment(SCRIPT_DIR)
+            build_dir = Path(build_dir)
+            bundle = prepare(folder, build_dir / "partitions.bin", core_dir, build_dir / "web_bundle_littlefs.bin",
+                             **_HOST_RUNTIME.process_options())
+        except Exception as error:  # A broken tool must never stop the firmware upload.
+            message = str(error) if isinstance(error, WebBundleError) else f"The LittleFS image could not be built ({error})."
+            self.emit("console:log", {"text": f"  Web Bundle not uploaded: {message}", "tag": "error", "newline": True})
+            self.emit("notification", {"title": "Web files not uploaded", "message": message, "type": "warning"})
+            return None
+        self._littlefs_row("build", "  LittleFS image built from data/")
+        self._print_info_box("Web Bundle", [
+            ("Files", f"{bundle['files']} from data/ ({max(1, round(bundle['bytes'] / 1024))} KB)"),
+            ("Partition", f"{bundle['name']} ({bundle['size'] // 1024} KB)"),
+            ("LittleFS at", f"0x{bundle['offset']:X}")], tag="littlefs_header")
+        return bundle
+
+    def _attach_web_bundle(self, fast_bins: dict, binfo: dict) -> None:
+        """Put data/ in the fast esptool write (ESP32), so firmware and web files go in one session."""
+        fast_bins.pop("web_bundle", None)
+        if fast_bins.get("recovery_only") or not fast_bins.get("firmware"):
+            return
+        platform = str(fast_bins.get("platform") or binfo.get("platform") or "").lower()
+        bundle = self._web_bundle_image(platform, Path(fast_bins["firmware"]).parent)
+        if bundle:
+            fast_bins["web_bundle"] = bundle
+            self._littlefs_log("  The web files go in the same upload as the firmware (Flashing … LittleFS).")
+
+    def _web_bundle_written(self, bundle: dict, seconds: float | None = None, verified: bool = True) -> None:
+        fields = [("Result", "Written and verified" if verified else "Written"),
+                  ("Written", f"{int(bundle.get('size') or 0):,} bytes at 0x{bundle['offset']:X}")]
+        if seconds is not None:
+            fields.append(("Write Time", f"{round(seconds, 2)}s"))
+        self._print_info_box("LittleFS Upload", fields, tag="littlefs_header")
+        self._littlefs_log(f"  Web files written to LittleFS at 0x{bundle['offset']:X}.")
+
+    def _send_web_bundle(self, port, binfo: dict, platform: str, build_dir, *, reset_after: bool, uploadfs) -> None:
+        """After the firmware and before the board restart: write the sketch's data/ (ESP32 image,
+        ESP8266 uploadfs). The restart attaches the Serial Monitor, which would hold the port."""
+        platform = str(platform or binfo.get("platform") or "").lower()
+        if not port or not self._web_bundle_dir(platform):
+            return
+        if platform == "espressif32":
+            bundle = self._web_bundle_image(platform, build_dir)
+            if bundle:
+                self._write_web_bundle_image(port, binfo, bundle, reset_after=reset_after)
+        else:
+            uploadfs()
+
+    @staticmethod
+    def _wait_for_port(port: str, seconds: float = 8) -> None:
+        """A native USB port comes back under the same name after a reset (Linux shows it as a path)."""
+        if sys.platform == "win32":
+            return
+        deadline = time.monotonic() + seconds
+        while not Path(port).exists() and time.monotonic() < deadline:
+            time.sleep(0.25)
+
+    def _run_web_bundle_esptool(self, command: list, environment: dict, state: dict):
+        """One esptool session, shown as LittleFS rows. Returns the exit code (or the error text)."""
+        try:
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                       encoding="utf-8", errors="replace", env=environment,
+                                       **_HOST_RUNTIME.process_options())
+        except OSError as error:
+            state.setdefault("raw", []).append(str(error))
+            return str(error)
+        self._active_process = process
+        for line in process.stdout:
+            self._littlefs_progress(line, state)
+            if getattr(self, "_stop_requested", False) is True and process.poll() is None:
+                process.terminate()
+        return process.wait()
+
+    def _write_web_bundle_image(self, port: str, binfo: dict, bundle: dict, *, reset_after: bool = True) -> bool:
+        """After a PlatformIO firmware upload: write the image with its own esptool session.
+
+        A native USB port may still be coming back from the firmware write, so a connect that
+        fails is tried again by itself before the upload reports it. Rewriting the image is safe:
+        it replaces the whole filesystem partition and never touches the firmware."""
+        chip, _ = self._esptool_target(self.current_board, binfo)
+        speed = str(getattr(self, "_active_upload_speed", "") or "460800")
+        native_usb = self._is_native_usb_port(port)
+        command = list(self._get_esptool_cmd()) + (["--chip", chip] if chip else []) + [
+            "--port", port, "--baud", speed, "--before", "usb-reset" if native_usb else "default-reset",
+            # The app's own restart follows unless the programmer already restarted the board.
+            "--after", "hard-reset" if reset_after else "no-reset",
+            "write-flash", "-z", f"0x{bundle['offset']:X}", str(bundle["image"])]
+        environment = os.environ.copy()
+        environment["PYTHONUNBUFFERED"] = "1"
+        environment["ESPTOOL_CONNECT_ATTEMPTS"] = "10"
+        resume_monitor = False
+        if (getattr(self, "serial_running", False) is True and getattr(self, "_serial_conn", None) is not None
+                and self.current_port == port):
+            self._stop_serial_monitor()  # esptool and the Serial Monitor can't share the port.
+            resume_monitor = True
+        code, attempt = None, 0
+        try:
+            for attempt in range(1, self.WEB_BUNDLE_TRIES + 1):
+                if attempt > 1:
+                    wait = 2 * (attempt - 1)
+                    self._web_bundle_retry_line(attempt - 1, wait)
+                    time.sleep(wait)
+                if getattr(self, "_stop_requested", False) is True:
+                    break
+                self._wait_for_port(port)
+                self._littlefs_row("connect", "  ◇ Connecting to the board…")
+                state, started = {"connecting": True, "total": int(bundle.get("size") or 0) or None}, time.monotonic()
+                code = self._run_web_bundle_esptool(command, environment, state)
+                if code == 0:
+                    self._web_bundle_written(bundle, seconds=time.monotonic() - started,
+                                             verified=bool(state.get("verified")))
+                    return True
+                stopped = getattr(self, "_stop_requested", False) is True
+                self._littlefs_failure(state, last=stopped or attempt == self.WEB_BUNDLE_TRIES)
+                if stopped:
+                    break
+        finally:
+            if resume_monitor:
+                try:
+                    self._start_serial_monitor()
+                except Exception:
+                    pass
+        self._web_bundle_not_uploaded((f" after {attempt} tries" if attempt > 1 else "") + f" ({code})")
+        return False
+
+    def _secret_key_values(self) -> dict:
+        """The Secret Keys this sketch's root sources name (SecretKeyError when one is unreadable)."""
+        from main.core.secret_keys import build_values
+        skipped = []
+        values = build_values(self.sketch_dir_path, get_sketch_files_fast(self.sketch_dir_path), skipped)
+        # The sketch's own variable wins over a Secret Key of the same name: say so once per change, names only.
+        notice = (str(self.sketch_dir_path), tuple(skipped))
+        if skipped and notice != getattr(self, "_secret_skip_notice", None):
+            names = ", ".join(skipped)
+            self.emit("notification", {
+                "title": "Sketch values used instead of Secret Keys",
+                "message": (f"The sketch declares {names} itself, so its own "
+                            f"{'value is' if len(skipped) == 1 else 'values are'} built in and the Secret "
+                            f"{'Key is' if len(skipped) == 1 else 'Keys are'} left out."),
+                "type": "info",
+            })
+        self._secret_skip_notice = notice
+        return values
 
     @staticmethod
     def _stage_generated_source_text(destination: Path, content: str) -> bool:
@@ -6449,7 +6907,7 @@ class MCUWebBackendAPI:
         }
         return sorted([h for h in detected_headers if h not in core_headers])
 
-    def _print_info_box(self, title: str, fields: list[tuple[str, str]]) -> None:
+    def _print_info_box(self, title: str, fields: list[tuple[str, str]], tag: str = "purple_header") -> None:
         """Render a boxed information panel into the build console using double-line border."""
         if not fields:
             return
@@ -6475,14 +6933,14 @@ class MCUWebBackendAPI:
         bottom    = "╚" + "═" * (inner_width + 2) + "╝"
 
         self.emit("console:log", {"text": "", "newline": True})
-        self.emit("console:log", {"text": top, "tag": "purple_header", "newline": True})
-        self.emit("console:log", {"text": title_row, "tag": "purple_header", "newline": True})
-        self.emit("console:log", {"text": sep, "tag": "purple_header", "newline": True})
+        self.emit("console:log", {"text": top, "tag": tag, "newline": True})
+        self.emit("console:log", {"text": title_row, "tag": tag, "newline": True})
+        self.emit("console:log", {"text": sep, "tag": tag, "newline": True})
         for label_field, value_chunk in rows:
             value_field = value_chunk.ljust(inner_width - len(label_field))
             line_str = f"║ {label_field}{value_field} ║"
-            self.emit("console:log", {"text": line_str, "tag": "purple_header", "newline": True})
-        self.emit("console:log", {"text": bottom, "tag": "purple_header", "newline": True})
+            self.emit("console:log", {"text": line_str, "tag": tag, "newline": True})
+        self.emit("console:log", {"text": bottom, "tag": tag, "newline": True})
         self.emit("console:log", {"text": "", "newline": True})
 
     def _print_chip_info_box(self, chip_model: str, fields: list[tuple[str, str]]) -> None:
@@ -6576,8 +7034,8 @@ class MCUWebBackendAPI:
     def _append_upload_progress(self, label: str, stage: int, stage_total: int,
                                 percent: float, written: int | None = None,
                                 total: int | None = None,
-                                force_new: bool = False, note: str = "") -> None:
-        """Render responsive, in-place firmware flashing progress."""
+                                force_new: bool = False, note: str = "", key: str = "") -> None:
+        """Render responsive, in-place firmware flashing progress (LittleFS rows in their own color)."""
         bar_width = 30
         pct = max(0.0, min(100.0, float(percent)))
         filled = int(pct / 100.0 * bar_width)
@@ -6596,8 +7054,8 @@ class MCUWebBackendAPI:
         # One row per image, in flash order; only that image's updates replace it.
         self.emit("console:log", {
             "text": progress_text,
-            "tag": "success" if pct >= 100.0 else "info",
-            "progress_key": f"{getattr(self, '_op_session_id', 0)}:upload-flash-{stage}",
+            "tag": "littlefs" if label == "LittleFS" else "success" if pct >= 100.0 else "info",
+            "progress_key": f"{getattr(self, '_op_session_id', 0)}:{key or f'upload-flash-{stage}'}",
             "newline": True,
         })
         self.emit("console:progress", {"action": "Uploading"})
@@ -6616,11 +7074,15 @@ class MCUWebBackendAPI:
                 ("firmware", "Firmware"),
             ]
         )
+        if (fast_bins or {}).get("web_bundle"):
+            definitions = [*definitions, ("web_bundle", "LittleFS")]
         stages = []
         for key, label in definitions:
             if key == "firmware" and (fast_bins or {}).get("recovery_only"):
                 continue
             path_value = (fast_bins or {}).get(key)
+            if key == "web_bundle":
+                path_value = path_value["image"]
             path_obj = Path(path_value) if path_value else None
             stages.append({
                 "key": key,
@@ -6636,6 +7098,7 @@ class MCUWebBackendAPI:
             "compressed_total": None,
             # The first progress row of each region carries its start address.
             "expect_region_start": True,
+            "web_bundle_offset": ((fast_bins or {}).get("web_bundle") or {}).get("offset"),
         }
 
     @staticmethod
@@ -6677,6 +7140,8 @@ class MCUWebBackendAPI:
             wanted_key = "partitions"
         elif int_addr < 0x10000:
             wanted_key = "boot_app0"
+        elif state.get("web_bundle_offset") is not None and int_addr >= state["web_bundle_offset"]:
+            wanted_key = "web_bundle"
         else:
             wanted_key = "firmware"
 
@@ -7013,6 +7478,9 @@ class MCUWebBackendAPI:
         ]
         from main.core.android_export import fast_flash_arguments
         write_cmd += fast_flash_arguments(fast_bins)
+        bundle = fast_bins.get("web_bundle")
+        if bundle and not recovery_only:
+            write_cmd += [f"0x{bundle['offset']:X}", str(bundle["image"])]
         launch_env = os.environ.copy()
         reset_mode = str(fast_bins.get("before") or "default-reset")
         if self._is_native_usb_port(port):
@@ -7750,8 +8218,14 @@ class MCUWebBackendAPI:
         from main.core.board_compat import _CORE_PACKAGES, bundled_libraries, plan_libraries
         from main.core.config import get_disabled_libraries
         bundled = bundled_libraries(platform, platformio_core)
-        plan = plan_libraries(self._scan_includes_for_libs(), self._library_search_directories(platformio_core),
-                              bundled, get_disabled_libraries())
+        collections = self._library_search_directories(platformio_core)
+        disabled = get_disabled_libraries()
+        plan = plan_libraries(self._scan_includes_for_libs(), collections, bundled, disabled)
+        # What those libraries need (Adafruit SSD1306: Adafruit BusIO) is pinned too, so
+        # PlatformIO links the local copy instead of asking its registry.
+        from src.modules.library_dependencies import closure
+        needed, _missing = closure(plan["deps"], collections, bundled, disabled, platform)
+        plan["deps"] = sorted(set(plan["deps"]) | set(needed))
         self._report_library_plan(plan, bundled, _CORE_PACKAGES.get(platform, ("", "board"))[1])
         detected_symlinks = sorted(f"symlink://{folder.as_posix()}" for folder in plan["deps"])
         lib_deps_str = ""
@@ -7760,12 +8234,25 @@ class MCUWebBackendAPI:
         if plan["ignore"]:
             lib_deps_str += "lib_ignore =\n" + "".join(f"    {name}\n" for name in plan["ignore"])
 
+        # Secret Keys reach the compiler through a forced include beside platformio.ini, never the sketch.
+        from main.core.secret_keys import HEADER, SecretKeyError, write_header
+        try:
+            secret_mark = write_header(cache_root, self._secret_key_values())
+        except SecretKeyError as error:
+            raise ValueError(str(error)) from None
+        # build_src_flags: a changed key rebuilds the sketch only, never the framework or libraries.
+        secret_flags = f"build_src_flags =\n    -include {HEADER}\n    {secret_mark}\n" if secret_mark else ""
+
         safe_monitor_baud = min(self.current_baud, MAX_BAUD_RATE)
+        web_data = self._web_bundle_dir(platform)
+        web_lines = ("board_build.filesystem = littlefs\n" if web_data else "")
         ini_content = (
             "; PlatformIO Project Configuration File\n"
             "; Generated automatically by MCU Flasher by Naph\n\n"
             "[platformio]\n"
-            "default_envs = mcu_env\n\n"
+            "default_envs = mcu_env\n"
+            + (f"data_dir = {web_data.as_posix()}\n" if web_data else "")
+            + "\n"
             "[env:mcu_env]\n"
             f"platform = {platform}\n"
             f"board = {board}\n"
@@ -7775,6 +8262,8 @@ class MCUWebBackendAPI:
             f"{compatibility_options}"
             f"{lib_extra}"
             f"{lib_deps_str}"
+            f"{secret_flags}"
+            f"{web_lines}"
         )
         ini_file = cache_root / "platformio.ini"
         old_content = ""
@@ -7807,9 +8296,10 @@ class MCUWebBackendAPI:
         old_symlinks = set(re.findall(r"symlink://[^\r\n]+", old_content))
         new_symlinks = set(detected_symlinks)
         added_symlinks = new_symlinks - old_symlinks
+        from src.modules.library_names import library_label
         if added_symlinks:
             self.emit("console:log", {
-                "text": f"  Adding dependencies: {', '.join(sorted(added_symlinks))}",
+                "text": f"  Adding dependencies: {', '.join(sorted(library_label(link) for link in added_symlinks))}",
                 "tag": "warning",
                 "newline": True
             })
@@ -7820,7 +8310,7 @@ class MCUWebBackendAPI:
             })
         elif not old_content and detected_symlinks:
             self.emit("console:log", {
-                "text": f"  Adding dependencies: {', '.join(detected_symlinks)}",
+                "text": f"  Adding dependencies: {', '.join(library_label(link) for link in detected_symlinks)}",
                 "tag": "warning",
                 "newline": True
             })
@@ -8118,6 +8608,11 @@ class MCUWebBackendAPI:
                     })
                 raise RuntimeError(f"PlatformIO upload exited with code {code}. Review the console for the programmer or device requirement.")
             firmware_written = True
+            # data/ before the restart: the restart attaches the Serial Monitor, which would hold the port.
+            self._send_web_bundle(
+                port, info, str(info.get("platform") or ""), cache_root / ".pio" / "build" / "mcu_env",
+                reset_after=uploader_restarted,
+                uploadfs=lambda: self._upload_web_bundle(list(find_pio_executable() or []), port, env, compiler_cwd, 0, None))
             restart = ("Hard reset by esptool (RTS)" if uploader_restarted
                        else self._require_board_restart(port, board_name, info, sketch_firmware=True))
             success = True
@@ -8580,7 +9075,8 @@ class MCUWebBackendAPI:
                     if any(kw in low for kw in (
                         "building in release mode", "took ", "====", "processing mcu_flash",
                         "if you like platformio", "star it on github", "follow us on linkedin",
-                        "looking for ", "check our library registry", "verbose mode can be enabled"
+                        "try platformio ide", "looking for ", "check our library registry",
+                        "verbose mode can be enabled"
                     )):
                         continue
                     if any(token in low for token in ("error", "fatal", "failed")):
@@ -8691,10 +9187,11 @@ class MCUWebBackendAPI:
             elif family == "esp":
                 # Two-transistor auto-reset: RTS=1/DTR=0 holds EN low and
                 # RTS=0 releases it with IO0 high, so the chip boots from flash.
+                from main.core.monitor_connection import set_rts
                 conn.dtr = False
-                conn.rts = True
+                set_rts(conn, True)
                 time.sleep(0.15)
-                conn.rts = False
+                set_rts(conn, False)
                 conn.dtr = False
                 time.sleep(0.05)
             else:
@@ -9122,7 +9619,9 @@ class MCUWebBackendAPI:
             self._check_write_connection(port, binfo)
             # ── Fast direct ESP upload check ──────────────────────────────
             fast_bins = None
-            if is_esp:
+            # shortcut: ESP8266's data/ address is in its linker script, which only PlatformIO reads, so its
+            # upload and uploadfs write the Web Bundle; build that image here to make ESP8266 one write too.
+            if is_esp and not (platform_str == "espressif8266" and self._web_bundle_dir(platform_str)):
                 fast_bins = self._locate_soft_reset_fast_binaries(
                     self.sketch_dir_path,
                     board_name,
@@ -9147,10 +9646,13 @@ class MCUWebBackendAPI:
                     "  Hold BOOT now — the uploader will keep polling the bootloader.",
                 )
 
+                self._attach_web_bundle(fast_bins, binfo)
                 fast_ok, fast_error, fast_attempts = self._soft_reset_esptool_write(fast_bins, port)
                 upload_duration = round(time.time() - upload_start, 2)
                 if fast_ok:
                     rc = 0  # The bytes were written even if the restart fails.
+                    if fast_bins.get("web_bundle"):
+                        self._web_bundle_written(fast_bins["web_bundle"])
                     time.sleep(0.5)
                     restart = self._require_board_restart(port, board_name, binfo, sketch_firmware=True)
                     upload_log.finish(True, upload_duration, restart=restart)
@@ -9631,6 +10133,12 @@ class MCUWebBackendAPI:
             upload_duration = round(time.time() - upload_start, 2)
 
             if rc == 0:
+                if is_esp:  # data/ before the restart, which attaches the Serial Monitor to the port.
+                    self._send_web_bundle(
+                        port, binfo, platform_str, cache_root / ".pio" / "build" / "mcu_env",
+                        reset_after=uploader_restarted,
+                        uploadfs=lambda: self._upload_web_bundle(pio_cmd, port, launch_env, compiler_cwd,
+                                                                 creation_flags, startupinfo))
                 restart = ("Hard reset by esptool (RTS)" if uploader_restarted
                            else self._require_board_restart(port, board_name, binfo, sketch_firmware=True))
                 _flip_to_connected_bar()

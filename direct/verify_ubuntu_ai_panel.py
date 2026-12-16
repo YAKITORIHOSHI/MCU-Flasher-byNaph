@@ -109,6 +109,10 @@ class DedicatedAssistantChecks(unittest.TestCase):
         audit = ROOT / "temp/audit/ubuntu-ai"
         audit.mkdir(parents=True, exist_ok=True)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory(dir=audit)))
+        # OpenCode's session database is checked before each start: never the real one.
+        self.data = self.root / "xdg-data"
+        (self.data / "opencode").mkdir(parents=True)
+        self.stack.enter_context(patch.dict(os.environ, {"XDG_DATA_HOME": str(self.data)}))
         FakePty.instances.clear()
         for name, value in (("PtySession", FakePty), ("QWebEngineView", FakeView),
                             ("QWebChannel", lambda *_: SimpleNamespace(registerObject=Mock())),
@@ -301,8 +305,8 @@ class DedicatedAssistantChecks(unittest.TestCase):
         self.wait_for(lambda: panel._state == "error")
         self.assertIsNone(panel._view)
         self.assertEqual(FakePty.instances, [])
-        self.assertIn("Ubuntu Bootstrap repair", panel._load_sub.text())
-        self.assertIn("bash direct/ubuntu/run.sh --repair", panel._load_sub.text())
+        self.assertIn("setup installs OpenCode on its own", panel._load_sub.text())
+        self.assertNotIn("--repair", panel._load_sub.text())
         self.assertTrue(panel._load_sub.wordWrap())
 
     def test_missing_local_assets_fail_before_creating_a_process_or_view(self):
@@ -451,6 +455,27 @@ class DedicatedAssistantChecks(unittest.TestCase):
         with patch.object(session._policy, "allow_restart", return_value=False) as policy:
             session._child.ended.emit("crashed later")
         policy.assert_called_once_with(intentional=False)
+
+    def test_a_refused_session_database_is_set_aside_and_opencode_starts_again(self):
+        import sqlite3
+        from contextlib import closing
+        from src.modules.opencode_repair import DATABASE_ERROR
+        refused = self.data / "opencode/opencode.db"
+        with closing(sqlite3.connect(refused)) as connection:  # OpenCode 2.x's tables; 1.x refuses them.
+            connection.execute("CREATE TABLE session_v2 (id TEXT)")
+            connection.commit()
+        session = self.session()
+        self.assertTrue(refused.exists(), "A database some OpenCode opens stays before the start")
+        states = []
+        session.status.connect(lambda state, message: states.append((state, message)))
+        with patch.object(session._policy, "allow_restart", return_value=False):  # Not a crash restart.
+            session._child.output.emit(f"Error: {DATABASE_ERROR}\r\n")
+            session._child.ended.emit("exited")
+        self.assertFalse(refused.exists())
+        self.assertEqual(len(list(refused.parent.glob("opencode.db.unusable-*"))), 1)
+        self.assertEqual(states[-1][0], "loading")
+        self.assertIn("set aside", states[-1][1])
+        self.assertTrue(session._restart_timer.isActive())
 
     def test_unexpected_exits_are_bounded_and_owner_shutdown_cancels_restart(self):
         session = self.session()

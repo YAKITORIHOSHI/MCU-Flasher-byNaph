@@ -670,6 +670,7 @@ class AgentChooser(QFrame):
     start_requested = Signal(str)
     download_requested = Signal(str)
     uninstall_requested = Signal(str)
+    repair_requested = Signal(str)
     cancel_requested = Signal()
     retry_requested = Signal()
 
@@ -922,7 +923,7 @@ class AgentChooser(QFrame):
             where = ("into MCU Flasher's own folder, about 3 GB with its own tools" if isolation(row.spec.id)
                      else "for this account only")
             return f"{row.spec.note}. Downloads from {plan.source}, {where}."
-        return "Setup provides OpenCode. Run it with --repair if it is missing."
+        return "Setup provides OpenCode and installs it again on its own the next time MCU Flasher opens."
 
     def _downloadable(self, row) -> bool:
         """Known not to be here and its maker distributes it: choosing it offers the download."""
@@ -968,6 +969,12 @@ class AgentChooser(QFrame):
         if row.spec.builtin:
             # Setup provides it and the app needs it: say so instead of offering nothing.
             menu.addAction(f"{row.spec.name} comes with MCU Flasher").setEnabled(False)
+            if row.spec.id == "opencode":
+                # Back up, uninstall every channel, wipe its leftovers and install it again.
+                repair = menu.addAction(f"Repair {row.spec.name}…")
+                repair.setEnabled(not self._busy)
+                agent_id = row.spec.id
+                repair.triggered.connect(lambda _checked=False: self._request(self.repair_requested, agent_id))
             return menu
         action = menu.addAction(f"Uninstall {row.spec.name}…")
         action.setEnabled(not self._busy)

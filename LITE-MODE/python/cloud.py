@@ -128,23 +128,29 @@ class LiteCloud:
         return {"message": "Signed out. Sketches on this computer are kept."}
 
     def _open(self, request):
-        from main.core.cloud_sketch_service import CloudError, _root_snapshot, _source_hashes, read_project_link
+        from main.core.cloud_sketch_service import CloudError, CloudLocalConflict, read_project_link
         service = self.service
         # "sketch", not "id": the window numbers every request it sends in "id".
         row = next((row for row in self._sketches if row["id"] == request.get("sketch")), None)
         if row is None:
             raise CloudError("Refresh the Cloud list, then choose the sketch again.")
-        working = Path(service.working_directory(row["id"], row["name"]))
+        try:
+            working = Path(service.working_directory(row["id"], row["name"]))
+        except CloudLocalConflict as conflict:
+            # A sketch of this name is already on this computer: it opens, and is never replaced.
+            self.output.send("cloud:open", {"path": conflict.root})
+            return {"message": f"A sketch named {row['name']} is already saved on this computer, so that copy "
+                               "opens. Replace it from Cloud Sketches in MCU Flasher if you want the cloud version."}
         link = read_project_link(working)
         message = ""
         if link is None:
             working = Path(service.pull_project(row["id"], destination=working))
             message = f"Downloaded {row['name']}."
-        elif link["revision"] < row["revision"]:
-            try:
-                unedited = link.get("sha256") == _source_hashes(_root_snapshot(working))
-            except (CloudError, OSError):
-                unedited = False
+        else:
+            # The hidden sketch IDs tell whether this computer's copy and Cloud still hold the same sketch.
+            edited, moved = service.local_copy_state(working, row["id"])
+            unedited = not edited
+        if link is not None and moved:
             source = self.source()
             mine = source is not None and Path(source).resolve() == working.resolve()
             if unedited and (mine or not _open_in_another_window(working)):

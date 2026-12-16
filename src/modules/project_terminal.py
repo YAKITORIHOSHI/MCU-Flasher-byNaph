@@ -731,7 +731,7 @@ def _build_terminal_env(target_dir: str) -> dict[str, str]:
 
     # Terminal capabilities & truecolor support for AI CLIs (Ink, React, Chalk, TrueColor)
     from main.core.terminal_frames import terminal_environment
-    terminal_environment(env)
+    terminal_environment(env, sketch=target_dir)
     # Let each CLI detect this real TTY. FORCE_COLOR=1 both limits truecolor
     # detection and conflicts with an inherited NO_COLOR preference.
     if "NO_COLOR" in env:

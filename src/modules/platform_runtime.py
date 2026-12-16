@@ -371,17 +371,114 @@ def grant_folder_access() -> bool:
     return _writable()
 
 
-def serial_access_hint(port: str) -> str:
-    if sys.platform.startswith("linux") and port and Path(port).exists():
-        if not os.access(port, os.R_OK | os.W_OK):
+def _serial_port_group(port: str) -> tuple[str, bool] | None:
+    """(group that owns a Linux serial port this account cannot open, whether the account is already
+    listed in it). None when the port opens, is missing, or is not a Linux device node."""
+    if not (sys.platform.startswith("linux") and port and port.startswith("/dev/") and Path(port).exists()):
+        return None
+    if os.access(port, os.R_OK | os.W_OK):
+        return None
+    try:
+        import grp
+        import pwd
+        gid = os.stat(port).st_gid
+        group = grp.getgrgid(gid)
+        account = pwd.getpwuid(os.getuid())
+    except (KeyError, OSError, ImportError):
+        return ("dialout", False)
+    return group.gr_name, account.pw_name in group.gr_mem or account.pw_gid == gid
+
+
+def serial_access_group(port: str) -> str | None:
+    """The group this account still has to join so it can open the port, or None."""
+    state = _serial_port_group(port)
+    if not state or state[1] or state[0] == "root":
+        return None
+    return state[0]
+
+
+def serial_access_command(group: str) -> list[str] | None:
+    """The desktop-authenticated command that adds this account to the group, or None."""
+    if not sys.platform.startswith("linux") or not group or os.geteuid() == 0:
+        return None
+    pkexec, usermod = Path("/usr/bin/pkexec"), Path("/usr/sbin/usermod")
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return None
+    if not (os.access(pkexec, os.X_OK) and os.access(usermod, os.X_OK)):
+        return None
+    import pwd
+    return [str(pkexec), str(usermod), "-aG", group, pwd.getpwuid(os.getuid()).pw_name]
+
+
+_SERIAL_GROUPS = ("dialout", "uucp")  # Debian, Ubuntu, Mint and Fedora use dialout; Arch uses uucp.
+_REGAINED = "MCU_FLASHER_SERIAL_GROUP"
+
+
+def serial_group_to_regain() -> str | None:
+    """A serial-port group this account is listed in that this process does not hold: the account
+    joined it after the desktop session started, so every app opened from that session lacks it."""
+    if not sys.platform.startswith("linux") or os.geteuid() == 0 or os.environ.get(_REGAINED):
+        return None
+    try:
+        import grp
+        import pwd
+        account = pwd.getpwuid(os.getuid()).pw_name
+        held = set(os.getgroups()) | {os.getgid(), os.getegid()}
+        for name in _SERIAL_GROUPS:
             try:
-                import grp
-                group = grp.getgrgid(os.stat(port).st_gid).gr_name
-            except (KeyError, OSError):
-                group = "dialout"
-            return (
-                f"Access denied to {port}. Your account is not in the {group} group that owns it. "
-                f"Run `sudo usermod -aG {group} $USER`, "
-                "then sign out and back in."
-            )
+                entry = grp.getgrnam(name)
+            except KeyError:
+                continue
+            if account in entry.gr_mem and entry.gr_gid not in held:
+                return name
+    except (ImportError, KeyError, OSError):
+        pass
+    return None
+
+
+def regain_serial_group() -> None:
+    """Reopen MCU Flasher inside the serial-port group its account already joined, so a board's port
+    opens without signing out and back in. `sg` asks a listed member for no password; if it would
+    ask, or does not give the group, MCU Flasher simply carries on without it."""
+    import shlex
+    import subprocess
+    group = serial_group_to_regain()
+    sg = shutil.which("sg") if group else None
+    if not sg:
+        return
+    try:
+        gid = __import__("grp").getgrnam(group).gr_gid
+        probe = subprocess.run([sg, group, "-c", "id -G"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5)
+    except (OSError, KeyError, subprocess.SubprocessError):
+        return
+    if probe.returncode != 0 or str(gid) not in probe.stdout.split():
+        return
+    os.environ[_REGAINED] = group  # Never asked again in this process or what it starts.
+    argv = list(getattr(sys, "orig_argv", None) or [sys.executable, *sys.argv])
+    argv[0] = sys.executable
+    try:
+        os.execv(sg, [sg, group, "-c", "exec " + shlex.join(argv)])
+    except OSError:
+        os.environ.pop(_REGAINED, None)
+
+
+def keep_files_private_to_group() -> None:
+    """Inside `sg`, new files belong to the serial group: keep them unwritable by its members."""
+    if sys.platform.startswith("linux") and os.environ.get(_REGAINED):
+        os.umask(os.umask(0o022) | 0o022)
+
+
+def serial_access_hint(port: str) -> str:
+    state = _serial_port_group(port)
+    if state:
+        group, listed = state
+        if listed:
+            return (f"Access denied to {port}. Your account is in the {group} group now, but MCU Flasher "
+                    "started before it joined. Close MCU Flasher and open it again, then try again.")
+        return (
+            f"Access denied to {port}. Your account is not in the {group} group that owns it. "
+            f"Run `sudo usermod -aG {group} $USER`, "
+            "then close MCU Flasher and open it again."
+        )
     return "Check that the device is connected and no other application is using its serial port."

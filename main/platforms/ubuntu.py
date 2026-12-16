@@ -124,7 +124,12 @@ def process_options(*, priority: bool = False, session: bool = False) -> dict:
 
 
 def use_native_upload(board_info: dict) -> bool:
-    return True
+    """ESP Arduino boards on a serial port take Windows' esptool route, so the firmware and the
+    Web Bundle (data/) reach the board in one write; every other target uploads through PlatformIO."""
+    from main.core.target_profile import requires_upload_port
+    return (str(board_info.get("platform")) not in {"espressif32", "espressif8266"}
+            or not requires_upload_port(board_info) or board_info.get("framework") != "arduino"
+            or not board_info.get("pio_manifest"))
 
 
 __all__ = ["_get_safe_platformio_core_dir", "_configure_platformio_environment",

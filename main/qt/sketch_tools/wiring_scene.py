@@ -151,10 +151,15 @@ def _esp_pcb(painter, part):
         art.box(x - 10, height - 15, 20, 14, "#b6c6ca", 3)
         art.box(x - 7, height - 7, 14, 4, "#233943", 1)
     if data.get("rgbLed"):
-        art.box(center - 8, height - 37, 16, 9, "#e4eae4", 2)
+        lit = bool(data.get("rgbLedLit"))
+        if lit:
+            # The sketch drives the board's own NeoPixel: it glows, labeled with its GPIO.
+            art.circle(center, height - 32.5, 11, "#66ffe9a6", None)
+        art.box(center - 8, height - 37, 16, 9, "#fff8e1" if lit else "#e4eae4", 2)
         for offset, ink in ((-4, "#bf4b52"), (0, "#468253"), (4, "#4176b0")):
-            art.circle(center + offset, height - 32.5, 1.5, ink, None)
-        art.text(center - 12, height - 28, 24, 9, "RGB", 8, _PCB_INK)
+            art.circle(center + offset, height - 32.5, 2 if lit else 1.5, ink, None)
+        art.text(center - 22, height - 28, 44, 9, f"RGB {data.get('rgbLedPin', '')}".strip() if lit else "RGB", 8,
+                 _PCB_INK)
     if data["logical"] and data["headerCount"]:
         occupied = set(part.pads.values())
         for side in ("left", "right"):

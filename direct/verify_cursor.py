@@ -156,7 +156,7 @@ class CursorChecks(unittest.TestCase):
     def test_catalog_partial_does_not_touch_controls_and_pending_is_latest_only(self):
         from main.qt.main_window import MCUMainWindow
         fake = SimpleNamespace(_pending_catalog=None, _apply_pending_catalog=Mock(),
-                               _set_status_text=Mock())
+                               _set_status_text=Mock(), _loading_done=Mock())
         MCUMainWindow._on_catalog_updated(fake, {"partial": True, "batch": {"a": {}}})
         fake._apply_pending_catalog.assert_not_called()
         first, latest = {"boards": {"a": {}}}, {"boards": {"b": {}}}

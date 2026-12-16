@@ -12,6 +12,13 @@ ESP32_S3_DEVKITC = ("espressif32", "esp32-s3-devkitc-1")
 ESP32_DOIT = ("espressif32", "esp32doit-devkit-v1")
 ESP32_DEVKITC_V4 = ("espressif32", "esp32-devkitc-v4")
 ESP32_C6_DEVKITC = ("espressif32", "esp32-c6-devkitc-1")
+ESP32_C3_DEVKITM = ("espressif32", "esp32-c3-devkitm-1")
+# One board per chip in both languages: Arduino's "<chip> Dev Module" rows (the esp32 core's own
+# generic boards, the Octal WROOM-2 one too) and MicroPython's generic firmware draw the same board.
+_GENERIC_TARGETS = {"esp32": ESP32_DEV_MODULE, "esp32s3": ESP32_S3_DEV_MODULE,
+                    "esp32c3": ESP32_C3_DEVKITM, "esp32c6": ESP32_C6_DEVKITC}
+_ARDUINO_GENERIC = {"esp32": "esp32", "esp32s3": "esp32s3", "esp32s3-octal": "esp32s3",
+                    "esp32c3": "esp32c3", "esp32c6": "esp32c6"}
 
 
 @dataclass(frozen=True)
@@ -90,7 +97,7 @@ _PINOUTS = {
         "https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/user_guide_v1.1.html#header-block",
         "esp",
     ),
-    ("espressif32", "esp32-c3-devkitm-1"): Pinout(
+    ESP32_C3_DEVKITM: Pinout(
         "Espressif ESP32-C3-DevKitM-1", "ESP32-C3", "J1", "J3",
         _gpio_pins(("GND", "3V3", "3V3", 2, 3, "GND", "RST", "GND", 0, 1, 10, "GND", "5V", "5V", "GND")),
         _gpio_pins(("GND", ("TX", 21), ("RX", 20), "GND", 9, 8, "GND", 7, 6, 5, 4, "GND", 18, 19, "GND")),
@@ -118,6 +125,7 @@ class BoardChoice:
     identity: tuple
     target: tuple[str, str] | None
     pin_count: int | None = None
+    octal: bool = False
 
     @property
     def pinout(self):
@@ -167,8 +175,26 @@ def board_choice(label, info):
         board_id == "esp32s3" or (not board_id and info.get("arduino_board_id") == "esp32s3")
     ):
         target = ESP32_S3_DEV_MODULE
+    target = _GENERIC_TARGETS.get(generic_chip(info), target)
     count = 44 if target == ESP32_S3_DEVKITC else None
-    return BoardChoice(label, identity, target, count)
+    return BoardChoice(label, identity, target, count, octal_module(label, info))
+
+
+def generic_chip(info):
+    """The chip of an Espressif generic board, or "": Arduino's "<chip> Dev Module" or MicroPython's
+    generic firmware (``mcu`` names its chip, the Octal PSRAM build's too)."""
+    if info.get("micropython_board"):
+        return str(info.get("mcu") or "").strip().lower()
+    fqbn = str(info.get("arduino_fqbn") or "").strip().lower().split(":")
+    if len(fqbn) >= 3 and fqbn[:2] in (["esp32", "esp32"], ["espressif", "esp32"]):
+        return _ARDUINO_GENERIC.get(fqbn[2], "")
+    return _ARDUINO_GENERIC.get(str(info.get("arduino_board_id") or "").strip().lower(), "")
+
+
+def octal_module(label, info):
+    """ESP32-S3 Dev Module Octal (WROOM-2): GPIO47 and GPIO48 run at 1.8 V there."""
+    return (str(info.get("arduino_board_id") or "").strip().lower() == "esp32s3-octal"
+            or str(info.get("arduino_fqbn") or "").strip().lower().endswith(":esp32s3-octal"))
 
 
 def reference_header(reference, pinout):

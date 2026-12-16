@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-MCU Flasher by Naph — Modularized Architecture
+MCU Flasher — Modularized Architecture
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def get_project_build_cache_root(project_dir, create=True) -> Path:
             marker = root / PROJECT_BUILD_CACHE_MARKER
             if not marker.exists():
                 marker.write_text(
-                    "MCU Flasher by Naph project build cache\n",
+                    "MCU Flasher project build cache\n",
                     encoding="utf-8",
                 )
         except OSError:
@@ -458,8 +458,50 @@ def _write_in_place(target, encoded, check) -> None:
     retry_transient_file_operation(write, attempts=6, delay=0.08)
 
 
+# C++ sketches keep headers in src/h and sources in src/cpp: the Arduino IDE and PlatformIO both
+# compile a sketch's src folder, and the main sketch includes "src/h/NAME.h".
+ORGANIZED_FOLDERS = {".h": "src/h", ".cpp": "src/cpp"}
+# Every C/C++ file in these folders belongs to the sketch, also one added by hand straight into src.
+# shortcut: src's deeper folders (a library copied into src) stay unlisted; list them if sketches need it.
+SOURCE_FOLDERS = ("src", "src/h", "src/cpp")
+C_SOURCE_EXTENSIONS = (".h", ".hpp", ".c", ".cpp")
+# A Web Bundle's files, served from the board's LittleFS: edited in the app, never moved there.
+WEB_FOLDER = "data"
+WEB_EXTENSIONS = (".html", ".css", ".js", ".json", ".txt")
+
+
+def _folder_files(folder: Path, extensions) -> list[Path]:
+    try:
+        with os.scandir(folder) as entries:
+            return [Path(entry.path) for entry in entries
+                    if not entry.name.startswith(".") and entry.is_file(follow_symlinks=False)
+                    and Path(entry.name).suffix.lower() in extensions]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def organized_source_files(sketch_dir, extensions=tuple(ORGANIZED_FOLDERS)) -> list[Path]:
+    """C/C++ files in src, src/h and src/cpp and web files in data/, one directory read each."""
+    root = Path(sketch_dir)
+    files = []
+    code = tuple(extension for extension in C_SOURCE_EXTENSIONS if extension in extensions)
+    for folder in SOURCE_FOLDERS if code else ():
+        files.extend(_folder_files(root / folder, code))
+    web = tuple(extension for extension in WEB_EXTENSIONS if extension in extensions)
+    if web:
+        files.extend(_folder_files(root / WEB_FOLDER, web))
+    return files
+
+
+def organized_destination(sketch_dir, name: str) -> Path:
+    """Where a C++ sketch keeps a file of this name: src/h, src/cpp or the sketch folder."""
+    folder = ORGANIZED_FOLDERS.get(Path(name).suffix.lower())
+    return Path(sketch_dir) / folder / name if folder else Path(sketch_dir) / name
+
+
 def project_source_path(path, project_root):
-    """Return *path* when it is a file directly inside *project_root*, else None.
+    """Return *path* when it is a file directly inside *project_root* (or a C/C++ file in its src,
+    src/h or src/cpp, a web file in its data), else None.
 
     Network shares can resolve differently per call (mapped drive vs UNC on
     Windows, GVfs/CIFS mounts on Linux), so the unresolved and the resolved
@@ -474,9 +516,13 @@ def project_source_path(path, project_root):
     except (OSError, RuntimeError, ValueError):
         pass
     forms.append((candidate.absolute(), root.absolute()))
+    suffix = candidate.suffix.lower()
+    folders = list(SOURCE_FOLDERS) if suffix in C_SOURCE_EXTENSIONS else []
+    if suffix in WEB_EXTENSIONS:
+        folders.append(WEB_FOLDER)
     for file_form, root_form in forms:
-        if os.path.normcase(os.path.normpath(str(file_form.parent))) == \
-                os.path.normcase(os.path.normpath(str(root_form))):
+        parent = os.path.normcase(os.path.normpath(str(file_form.parent)))
+        if any(parent == os.path.normcase(os.path.normpath(str(root_form / folder))) for folder in ("", *folders)):
             return file_form
     return None
 
@@ -1130,7 +1176,7 @@ class AIEditBackupStore:
 
     def _format_session_info(self, closed=False):
         lines = [
-            "MCU Flasher by Naph - AI Edit Backup Session",
+            "MCU Flasher - AI Edit Backup Session",
             "================================================",
             f"Format-Version: {self.FORMAT_VERSION}",
             f"Session: session{self.session_number}",
@@ -1160,7 +1206,7 @@ class AIEditBackupStore:
             for item in history
         ] or ["  (none)"]
         return "\n".join([
-            "MCU Flasher by Naph - AI Edit Backup",
+            "MCU Flasher - AI Edit Backup",
             "=======================================",
             f"Format-Version: {self.FORMAT_VERSION}",
             f"Edit-Number: {record.get('editNumber', '')}",
@@ -1905,6 +1951,8 @@ def get_sketch_files_fast(sketch_dir, supported_extensions=None, *, strict=False
         ".agents", ".github",
         # Deleted files wait here to be restored by hand; they are not project sources.
         "bak",
+        # A Web Bundle: organized_source_files lists its files.
+        WEB_FOLDER,
     }
 
     results = []
@@ -1930,11 +1978,17 @@ def get_sketch_files_fast(sketch_dir, supported_extensions=None, *, strict=False
             pass
 
     _walk(s_dir)
+    try:
+        results.extend(organized_source_files(s_dir, supp_set))
+    except OSError:
+        if strict:
+            raise
     return results
 
 
 def get_project_root_source_files(sketch_dir, supported_extensions=None) -> list[Path]:
-    """List root-level sketch sources with one directory read.
+    """List root-level sketch sources with one directory read, plus a C++ sketch's src/h and
+    src/cpp files and a Web Bundle's data/ files (organized_source_files).
 
     ``Path.glob('*.ino')`` repeated for every extension is noticeably slow on
     SMB/UNC shares and can produce inconsistent results when the share briefly
@@ -1964,6 +2018,7 @@ def get_project_root_source_files(sketch_dir, supported_extensions=None) -> list
                                 files.append(Path(entry.path))
                     except OSError:
                         continue
+            files.extend(organized_source_files(root, extensions))
             return sorted(files, key=lambda path: path.name.lower())
         except OSError:
             if attempt + 1 < attempts:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-main.mcu_flash_gui — PySide6 GUI Entry Point for MCU Flasher by Naph.
+main.mcu_flash_gui — PySide6 GUI Entry Point for MCU Flasher.
 Boots the native Qt desktop application powered by Python and PySide6.
 """
 from __future__ import annotations
@@ -462,7 +462,7 @@ def main() -> int:
                 ctypes.windll.user32.MessageBoxW(
                     0,
                     f"MCU Flasher crashed before it could start.\n\n{err_msg[:800]}\n\nLog: {crash_log}",
-                    "MCU Flasher by Naph — Crash",
+                    "MCU Flasher — Crash",
                     0x10,
                 )
             except Exception:

@@ -244,6 +244,19 @@ class UpdateChecks(unittest.TestCase):
             calls = [ast.unparse(call) for call in ast.walk(node) if isinstance(call, ast.Call)]
             self.assertFalse([call for call in calls if "'upgrade'" in call], (name, calls))
 
+    def test_a_dropped_pypi_request_is_tried_once_more(self):
+        tree = ast.parse((ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig"))
+        node = next(item for item in tree.body
+                    if isinstance(item, ast.FunctionDef) and item.name == "_pip_latest_version")
+        replies = [None, json.dumps({"info": {"version": "5.7.0"}})]
+        namespace = dict(json=json, time=SimpleNamespace(sleep=Mock()), _fetch_url=lambda url: replies.pop(0))
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "bootstrap.py", "exec"), namespace)
+        self.assertEqual(namespace["_pip_latest_version"]("esptool"), "5.7.0")
+        namespace["time"].sleep.assert_called_once_with(2)
+        replies[:] = [None, None]
+        self.assertIsNone(namespace["_pip_latest_version"]("esptool"))
+        self.assertEqual(replies, [])
+
     def test_no_updates_with_metadata_error_reports_incomplete(self):
         namespace = self.functions
         summary = Mock(return_value=[])
