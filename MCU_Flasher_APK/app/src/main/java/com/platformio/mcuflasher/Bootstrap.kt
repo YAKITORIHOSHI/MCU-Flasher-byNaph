@@ -44,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.platformio.mcuflasher.compiler.BoardPackage
+import com.platformio.mcuflasher.compiler.IntegrityReport
 import com.platformio.mcuflasher.sketches.BuildTranscript
 import com.platformio.mcuflasher.ui.FlasherMark
 import com.platformio.mcuflasher.ui.GlassButton
@@ -56,11 +58,16 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 internal enum class SetupTone { ACTIVE, OK, WARN, FAIL }
@@ -75,8 +82,8 @@ internal data class BootstrapState(
     val tone: SetupTone = SetupTone.ACTIVE,
     /** The whole setup's progress from 0 to 1, or null while it is unknown. */
     val progress: Float? = null,
-    /** The board package being prepared. */
-    val active: SetupRow? = null,
+    /** The board packages being prepared side by side. */
+    val active: List<SetupRow> = emptyList(),
     val note: String = "",
     val summary: String = "",
     val details: String = "",
@@ -132,7 +139,7 @@ internal class BootstrapViewModel(application: Application) : AndroidViewModel(a
 
     private fun start() {
         job?.cancel()
-        state.update { it.copy(choice = SetupChoice.NONE, tone = SetupTone.ACTIVE, active = null, skippable = false) }
+        state.update { it.copy(choice = SetupChoice.NONE, tone = SetupTone.ACTIVE, active = emptyList(), skippable = false) }
         job = viewModelScope.launch {
             // An update ends the process, so it never interrupts an upload.
             if (!skipUpdate && updater.enabled && !controller.ui.value.uploadRunning && !update()) return@launch
@@ -175,21 +182,21 @@ internal class BootstrapViewModel(application: Application) : AndroidViewModel(a
     }
 
     private suspend fun prepareBoards() {
-        progress("Checking the board packages…", null)
-        val packages = controller.boardPackages()
-        val pending = withContext(Dispatchers.IO) { packages.filterNot { it.installed() } }
+        progress("Checking the integrity of the board packages…", 0f)
+        val (packages, pending) = checkIntegrity(withContext(Dispatchers.IO) { controller.boardPackages() })
         fun note(ready: Int) = state.update {
             it.copy(note = "${packages.size - pending.size + ready} of ${packages.size} board packages ready")
         }
         note(0)
-        if (pending.isEmpty()) return done("Every board is ready.")
+        if (pending.isEmpty()) return done("Integrity check passed. Every board is ready.")
         val download = pending.sumOf { it.downloadBytes }
         if (download > 0 && metered() && !allowMetered) {
             return ask(SetupChoice.METERED_BOARDS,
                 "The board packages download ${bytes(download)}. This network is metered: download them anyway?")
         }
-        // Each archive is deleted once unpacked, so only the largest one adds to the unpacked packages.
-        val needed = pending.sumOf { it.diskBytes } + pending.maxOf { it.downloadBytes }
+        // Each archive is deleted once unpacked; up to PARALLEL_PACKAGES archives sit on disk at once.
+        val needed = pending.sumOf { it.diskBytes } +
+            pending.map { it.downloadBytes }.sortedDescending().take(PARALLEL_PACKAGES).sum()
         // Packages are written normally, without allocateBytes, so only space that is free now counts.
         @SuppressLint("UsableSpace") val free = getApplication<Application>().filesDir.usableSpace
         log("Preparing ${pending.size} board packages: ${bytes(download)} to download, ${bytes(needed)} of storage.",
@@ -199,46 +206,161 @@ internal class BootstrapViewModel(application: Application) : AndroidViewModel(a
             return ask(SetupChoice.RETRY, "The board packages need ${bytes(needed)} free and ${bytes(free)} is free. " +
                 "Free some storage, then retry.", SetupTone.FAIL)
         }
-        val total = pending.sumOf { it.downloadBytes + it.diskBytes }.toFloat()
-        var finished = 0L
+        val total = pending.sumOf { it.downloadBytes + it.diskBytes }.toFloat().coerceAtLeast(1f)
+        // Up to PARALLEL_PACKAGES packages download and unpack side by side. One failure never stops the others:
+        // every package gets its chance, then the failures are offered for a retry together.
+        val lock = Any()
+        val shares = HashMap<String, Float>()
+        val rows = LinkedHashMap<String, SetupRow>()
+        var ready = 0
+        fun publish() = synchronized(lock) {
+            val doneBytes = pending.sumOf { (it.downloadBytes + it.diskBytes) * (shares[it.title] ?: 0f).toDouble() }
+            val status = "Preparing board packages ($ready of ${pending.size} done, ${rows.size} in progress)…"
+            val active = rows.values.toList()
+            state.update { it.copy(status = status, progress = (doneBytes / total).toFloat(), active = active) }
+        }
         state.update { it.copy(skippable = true) }
-        for ((index, item) in pending.withIndex()) {
-            val started = SystemClock.elapsedRealtime()
-            val weight = item.downloadBytes + item.diskBytes
-            val status = "Preparing board packages (${index + 1} of ${pending.size})…"
-            progress(status, finished / total)
-            state.update { it.copy(active = SetupRow("Preparing ${item.title}…", 0f)) }
-            try {
-                withContext(Dispatchers.IO) {
-                    item.install { text, share ->
-                        state.update {
-                            it.copy(progress = (finished + weight * share) / total, active = SetupRow(text, share))
+        publish()
+        val gate = Semaphore(PARALLEL_PACKAGES)
+        val failures = coroutineScope {
+            pending.map { item ->
+                async(Dispatchers.IO) {
+                    gate.withPermit {
+                        val started = SystemClock.elapsedRealtime()
+                        synchronized(lock) { rows[item.title] = SetupRow("Preparing ${item.title}…", 0f) }
+                        publish()
+                        val failure = try {
+                            item.install { text, share ->
+                                synchronized(lock) {
+                                    shares[item.title] = share.coerceIn(0f, 1f)
+                                    rows[item.title] = SetupRow(text, share)
+                                }
+                                publish()
+                            }
+                            null
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            failure
                         }
+                        synchronized(lock) {
+                            rows.remove(item.title)
+                            if (failure == null) {
+                                shares[item.title] = 1f
+                                ready++
+                            } else {
+                                shares[item.title] = 0f
+                            }
+                        }
+                        if (failure == null) {
+                            log("${item.title} ready (${(SystemClock.elapsedRealtime() - started) / 1000} s).")
+                            note(synchronized(lock) { ready })
+                        } else {
+                            log("${item.title} failed: ${failure.message}", failure.toString())
+                        }
+                        publish()
+                        failure?.let { item to it }
                     }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                log("${item.title} failed: ${failure.message}", failure.toString())
-                return ask(SetupChoice.RETRY, "Could not prepare ${item.title}. ${failure.message.orEmpty()}", SetupTone.FAIL)
-            }
-            finished += weight
-            log("${item.title} ready (${(SystemClock.elapsedRealtime() - started) / 1000} s).")
-            note(index + 1)
+            }.awaitAll().filterNotNull()
+        }
+        if (failures.isNotEmpty()) {
+            val (first, reason) = failures.first()
+            val names = failures.joinToString(", ") { it.first.title }
+            val message = if (failures.size == 1) "Could not prepare ${first.title}. ${reason.message.orEmpty()}"
+            else "Could not prepare ${failures.size} board packages: $names. The others are ready. ${reason.message.orEmpty()}"
+            return ask(SetupChoice.RETRY, message.trim(), SetupTone.FAIL)
         }
         done("Every board is ready.")
+    }
+
+    /**
+     * Verifies every installed board package's files against the list kept when it was installed: each file must
+     * be there with its size, and the key files with their contents. A damaged package is removed and prepared
+     * again with the missing ones. Up to [PARALLEL_CHECKS] packages are verified side by side, each with its own
+     * row, and the check stays on screen at least [INTEGRITY_CHECK_MS] so the rows can be read. Returns the
+     * packages, read again when one was removed, and those that need preparing.
+     */
+    private suspend fun checkIntegrity(packages: List<BoardPackage>): Pair<List<BoardPackage>, List<BoardPackage>> {
+        log("Checking the integrity of ${packages.size} board packages, up to $PARALLEL_CHECKS at once.")
+        val started = SystemClock.elapsedRealtime()
+        val lock = Any()
+        val shares = HashMap<String, Float>()
+        val rows = LinkedHashMap<String, SetupRow>()
+        var finished = 0
+        var removed = false
+        fun publish() = synchronized(lock) {
+            val total = packages.size.coerceAtLeast(1)
+            val share = packages.sumOf { (shares[it.title] ?: 0f).toDouble() } / total
+            val status = "Checking integrity ($finished of ${packages.size} verified, ${rows.size} in progress)…"
+            val active = rows.values.toList()
+            state.update { it.copy(status = status, progress = share.toFloat(), active = active) }
+        }
+        publish()
+        val gate = Semaphore(PARALLEL_CHECKS)
+        coroutineScope {
+            packages.map { item ->
+                async(Dispatchers.IO) {
+                    gate.withPermit {
+                        fun show(share: Float) {
+                            synchronized(lock) {
+                                shares[item.title] = share
+                                rows[item.title] = SetupRow("Verifying ${item.title}… ${(share * 100).toInt()}%", share)
+                            }
+                            publish()
+                        }
+                        show(0f)
+                        val report = try {
+                            item.check { share -> show(share.coerceIn(0f, 1f)) }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: IOException) {
+                            IntegrityReport.Damaged(failure.message ?: "it could not be read", 1)
+                        }
+                        when (report) {
+                            is IntegrityReport.Intact -> log("${item.title}: intact (${report.files} files verified).")
+                            is IntegrityReport.Baseline -> log(
+                                "${item.title}: present. Its file list was recorded now (${report.files} files); " +
+                                    "later starts verify against it.",
+                            )
+                            IntegrityReport.Missing -> log("${item.title}: not installed yet.")
+                            is IntegrityReport.Damaged -> {
+                                synchronized(lock) { removed = true }
+                                val others = if (report.damaged > 1) " and ${report.damaged - 1} more files" else ""
+                                log("${item.title}: damaged, ${report.problem}$others. It was removed and will be prepared again.")
+                            }
+                        }
+                        synchronized(lock) {
+                            shares[item.title] = 1f
+                            rows.remove(item.title)
+                            finished++
+                        }
+                        publish()
+                    }
+                }
+            }.awaitAll()
+        }
+        log("Integrity check took ${SystemClock.elapsedRealtime() - started} ms.")
+        delay((INTEGRITY_CHECK_MS - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0))
+        state.update { it.copy(progress = 1f, active = emptyList()) }
+        // A removed package needs its full download and storage again, which the fresh list reports.
+        val current = if (removed) withContext(Dispatchers.IO) { controller.boardPackages() } else packages
+        return current to withContext(Dispatchers.IO) { current.filterNot { it.installed() } }
     }
 
     private fun progress(status: String, progress: Float?) = state.update { it.copy(status = status, progress = progress) }
 
     private fun ask(choice: SetupChoice, status: String, tone: SetupTone = SetupTone.WARN) {
         log(status)
-        state.update { it.copy(choice = choice, status = status, tone = tone, active = null, skippable = false) }
+        state.update { it.copy(choice = choice, status = status, tone = tone, active = emptyList(), skippable = false) }
     }
 
-    private fun done(line: String) {
+    /** Shows [line] as a finished check for a moment, then opens the workspace. */
+    private suspend fun done(line: String) {
         log(line)
-        state.update { it.copy(status = line, tone = SetupTone.OK, progress = 1f, done = true) }
+        state.update { it.copy(status = line, tone = SetupTone.OK, progress = 1f, active = emptyList(), skippable = false) }
+        delay(READY_HOLD_MS)
+        state.update { it.copy(done = true) }
     }
 
     /** A summary line; technical details add [extra] lines under it. */
@@ -252,6 +374,18 @@ internal class BootstrapViewModel(application: Application) : AndroidViewModel(a
 
     private fun bytes(count: Long) = Formatter.formatShortFileSize(getApplication(), count)
 }
+
+/** Board packages Bootstrap downloads and unpacks at the same time. */
+private const val PARALLEL_PACKAGES = 3
+
+/** Board packages whose integrity is verified at the same time; each reads its own folder. */
+private const val PARALLEL_CHECKS = 4
+
+/** The shortest time the integrity check of every board package stays on screen. */
+private const val INTEGRITY_CHECK_MS = 600L
+
+/** How long the passed check stays on screen before the workspace opens. */
+private const val READY_HOLD_MS = 900L
 
 private val cardShape = RoundedCornerShape(18.dp)
 
@@ -285,7 +419,7 @@ internal fun BootstrapScreen(model: BootstrapViewModel, installUpdate: () -> Uni
                 GlassButton(if (details) "Activity summary" else "Technical details", { details = !details },
                     icon = R.drawable.ic_glass_details)
             }
-            state.active?.let { SetupProgress(it.text, it.progress, SetupTone.ACTIVE, R.drawable.ic_glass_package) }
+            state.active.forEach { SetupProgress(it.text, it.progress, SetupTone.ACTIVE, R.drawable.ic_glass_package) }
             if (state.note.isNotEmpty()) Text(state.note, style = MaterialTheme.typography.bodySmall, color = Mist)
             BuildTranscript(if (details) state.details else state.summary, Modifier.weight(1f).fillMaxWidth())
         }

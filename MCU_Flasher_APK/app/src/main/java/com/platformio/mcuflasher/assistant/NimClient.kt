@@ -14,7 +14,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class ChatMessage(val role: String, val content: String, val applied: Boolean = false)
+/** A chat message; [note] says what applying an assistant reply's edits did. */
+internal data class ChatMessage(val role: String, val content: String, val applied: Boolean = false, val note: String? = null)
+
+/** One streamed event: part of the answer, part of the model's thinking, or both. */
+internal class StreamPiece(val content: String?, val reasoning: String?)
 
 /** How long a model reasons before it answers; DEFAULT sends no setting, so the model works as NVIDIA serves it. */
 internal enum class Thinking(val label: String) { DEFAULT("Default"), OFF("Off"), ON("On"), LOW("Low"), MEDIUM("Medium"), HIGH("High") }
@@ -54,14 +58,25 @@ internal class NimClient(private val apiKey: String, private val base: String = 
                 connection.setRequestProperty("Accept", "text/event-stream")
                 connection.outputStream.use { it.write(requestBody(model, messages, thinking).toByteArray()) }
                 checkStatus(connection)
+                // NIM streams a reasoning model's thinking in reasoning_content; it is kept inside <think> tags,
+                // the form other reasoning models write inline, so the chat can show it apart from the answer.
+                var thinkingOpen = false
                 connection.inputStream.bufferedReader().useLines { lines ->
                     for (line in lines) {
                         ensureActive()
-                        val text = streamText(line) ?: continue
-                        if (text === STREAM_END) break
-                        onText(text)
+                        val piece = streamPiece(line) ?: continue
+                        if (piece === END_PIECE) break
+                        piece.reasoning?.let {
+                            onText(if (thinkingOpen) it else "<think>$it")
+                            thinkingOpen = true
+                        }
+                        piece.content?.let {
+                            onText(if (thinkingOpen) "</think>$it" else it)
+                            thinkingOpen = false
+                        }
                     }
                 }
+                if (thinkingOpen) onText("</think>")
             }
         } finally {
             closer.cancel()
@@ -151,6 +166,23 @@ internal class NimClient(private val apiKey: String, private val base: String = 
             addProperty("max_tokens", if (thinking == Thinking.DEFAULT || thinking == Thinking.OFF) 4096 else 8192)
             addProperty("stream", true)
         }.toString()
+
+        private val END_PIECE = StreamPiece(null, null)
+
+        /** The answer and thinking one server-sent event line adds, [END_PIECE] at the end, or null for other lines. */
+        fun streamPiece(line: String): StreamPiece? {
+            if (!line.startsWith("data:")) return null
+            val data = line.removePrefix("data:").trim()
+            if (data == "[DONE]") return END_PIECE
+            val choice = runCatching { JsonParser.parseString(data).asJsonObject["choices"]?.asJsonArray?.firstOrNull() }
+                .getOrNull()?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+            val delta = choice["delta"]?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+            fun field(name: String) = delta[name]?.takeUnless { it.isJsonNull }?.takeIf { it.isJsonPrimitive }?.asString
+                ?.takeIf(String::isNotEmpty)
+            val reasoning = field("reasoning_content") ?: field("reasoning")
+            val content = field("content")
+            return if (reasoning == null && content == null) null else StreamPiece(content, reasoning)
+        }
 
         /** The text one server-sent event line adds, [STREAM_END] at the end, or null for other lines. */
         fun streamText(line: String): String? {

@@ -153,12 +153,37 @@ internal class SketchStore(storage: File, accountId: String) {
     }
 
     /** Adds an empty [fileName] beside [name]'s other files. */
-    fun addFile(name: SketchName, fileName: String) = synchronized(fileLock) {
+    fun addFile(name: SketchName, fileName: String, content: String = "") = addFiles(name, listOf(fileName to content))
+
+    /** Adds new files with their text, such as a header with its source, or files imported from the phone. */
+    fun addFiles(name: SketchName, added: List<Pair<String, String>>) = synchronized(fileLock) {
         val folder = File(accountDirectory, name.stem)
         val files = readFiles(name)
-        require(files.size < MAX_SKETCH_FILES) { "A sketch holds up to $MAX_SKETCH_FILES files." }
-        require(files.none { it.name.equals(fileName, ignoreCase = true) }) { "$fileName already exists in this sketch." }
-        if (!sketchChild(folder, fileName).createNewFile()) throw IOException("Could not add $fileName.")
+        require(files.size + added.size <= MAX_SKETCH_FILES) { "A sketch holds up to $MAX_SKETCH_FILES files." }
+        val sizes = added.map { (_, content) -> content.encodeToByteArray().size.toLong() }
+        require(sizes.all { it <= MAX_SKETCH_FILE_BYTES } &&
+            files.sumOf { it.source.encodeToByteArray().size.toLong() } + sizes.sum() <= MAX_SKETCH_BYTES) {
+            "A sketch holds files of up to 1 MiB each, 4 MiB in all."
+        }
+        added.forEachIndexed { index, (fileName, _) ->
+            require(files.none { it.name.equals(fileName, ignoreCase = true) } &&
+                added.withIndex().none { (other, entry) -> other != index && entry.first.equals(fileName, ignoreCase = true) }) {
+                "$fileName already exists in this sketch."
+            }
+        }
+        val written = mutableListOf<File>()
+        try {
+            added.forEach { (fileName, content) ->
+                val file = sketchChild(folder, fileName)
+                if (!file.createNewFile()) throw IOException("Could not add $fileName.")
+                written.add(file)
+                if (content.isNotEmpty()) file.writeText(content)
+            }
+        } catch (failure: Exception) {
+            // All or nothing: a pair or an import never leaves half its files behind.
+            written.forEach(File::delete)
+            throw failure
+        }
     }
 
     /**
@@ -215,6 +240,43 @@ internal class SketchStore(storage: File, accountId: String) {
             throw IOException("Could not rename the sketch.")
         }
         to
+    }
+
+    /**
+     * Every file each sketch keeps, in any folder below it, for the search card: hidden files and folders (the
+     * build output, the Cloud link) are left out. Read under the store's lock, so a save never half-shows.
+     */
+    fun searchSketches(query: String): List<SketchSearchResult> = synchronized(fileLock) {
+        val files = sketches().flatMap { (name, folder) ->
+            folder.walkTopDown()
+                .onEnter { it == folder || !it.name.startsWith(".") }
+                .filter { it.isFile && !it.name.startsWith(".") }
+                .map { file ->
+                    // Only a root sketch file is a tab in the editor; anything else is found but opens the sketch only.
+                    val tab = file.parentFile == folder && isSketchFileName(file.name)
+                    SearchableFile(name, file.relativeTo(folder).invariantSeparatorsPath, tab) { readSearchable(file) }
+                }
+                .toList()
+        }
+        searchFiles(query, files)
+    }
+
+    /**
+     * The editor's search over one sketch: its tabs as [tabs] hold them now, unsaved edits included, and every other
+     * file kept with it on disk (in any folder below it, hidden ones left out), which are found but are not tabs.
+     */
+    fun searchSketch(name: SketchName, query: String, tabs: List<SketchFile>): List<SketchSearchResult> = synchronized(fileLock) {
+        val folder = File(accountDirectory, name.stem)
+        val tabNames = tabs.map { it.name }.toSet()
+        val others = if (!folder.isDirectory) emptyList() else folder.walkTopDown()
+            .onEnter { it == folder || !it.name.startsWith(".") }
+            .filter { it.isFile && !it.name.startsWith(".") }
+            .map { it.relativeTo(folder).invariantSeparatorsPath to it }
+            .filter { (path, _) -> path !in tabNames }
+            .map { (path, file) -> SearchableFile(name, path, false) { readSearchable(file) } }
+            .toList()
+        val open = tabs.map { tab -> SearchableFile(name, tab.name, true) { tab.source } }
+        searchFiles(query, open + others)
     }
 
     fun open(name: SketchName): StoredSketch = synchronized(fileLock) {

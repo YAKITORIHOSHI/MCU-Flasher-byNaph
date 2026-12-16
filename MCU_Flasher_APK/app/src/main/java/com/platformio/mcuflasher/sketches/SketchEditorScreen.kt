@@ -84,8 +84,10 @@ internal fun SketchEditorScreen(
     var confirmExit by rememberSaveable { mutableStateOf(false) }
     var showBuild by rememberSaveable { mutableStateOf(false) }
     var showUpload by rememberSaveable { mutableStateOf(false) }
+    var uploadAfterBoard by rememberSaveable { mutableStateOf(false) }
     var showMonitor by rememberSaveable { mutableStateOf(false) }
     var showLibraries by rememberSaveable { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
     var showFiles by rememberSaveable { mutableStateOf(false) }
     var showBoards by rememberSaveable { mutableStateOf(false) }
     var showAssistant by rememberSaveable { mutableStateOf(false) }
@@ -108,6 +110,14 @@ internal fun SketchEditorScreen(
             editor.setText(shown.content, true, null)
             caret = shown.content.cursor.run { leftLine to leftColumn }
         }
+    }
+    // A search result opened this tab at a line: once the editor has laid the text out, the cursor moves there.
+    val jump = shown.jumpTo
+    LaunchedEffect(editor, shown, jump) {
+        if (jump == null) return@LaunchedEffect
+        val line = jump.coerceIn(0, shown.content.lineCount - 1)
+        editor.post { editor.setSelection(line, 0) }
+        shown.jumpTo = null
     }
     val selectFile = { index: Int -> document.selected = index }
     val goBack = {
@@ -143,9 +153,14 @@ internal fun SketchEditorScreen(
             if (!session.busy && controller.ui.value.canStartOperation) {
                 editor.hideSoftInput()
                 controller.refreshDevices()
-                // A connected board with USB access uploads at once, compiling first when needed.
-                controller.upload(document.buildSource())
-                showUpload = true
+                // Upload opens the upload card first: the board, its USB or Wi-Fi device and the Upload button.
+                // Nothing is written until the user presses Upload there. With no board chosen, the board list opens.
+                if (controller.ui.value.board == null) {
+                    uploadAfterBoard = true
+                    showBoards = true
+                } else {
+                    showUpload = true
+                }
             }
         },
         openMonitor = {
@@ -169,6 +184,10 @@ internal fun SketchEditorScreen(
         addLibrary = {
             editor.hideSoftInput()
             showLibraries = true
+        },
+        searchFiles = {
+            editor.hideSoftInput()
+            showSearch = true
         },
         showFiles = {
             if (!session.busy) {
@@ -195,6 +214,12 @@ internal fun SketchEditorScreen(
             enableNotifications = enableNotifications,
             log = if (flash.buildDocument === document.identity) flash.buildOutput else "",
             upload = { controller.upload(document.buildSource()) },
+            // The card closes while the board list is open, so its monitor lets go of the board; it opens again after.
+            chooseBoard = {
+                showUpload = false
+                uploadAfterBoard = true
+                showBoards = true
+            },
             openMonitor = {
                 showUpload = false
                 showMonitor = true
@@ -212,11 +237,22 @@ internal fun SketchEditorScreen(
         )
     }
     if (showLibraries) ArduinoLibraryDialog(controller, flash, onDismiss = { showLibraries = false })
+    if (showSearch) {
+        SketchFileSearchCard(session.store, document, notice = { session.notice = it }) { showSearch = false }
+    }
     if (showBoards) {
+        // Upload with no board chosen, or Change on the upload card, comes back to the upload card after the pick.
+        val closeBoards = {
+            showBoards = false
+            if (uploadAfterBoard) {
+                uploadAfterBoard = false
+                if (controller.ui.value.board != null) showUpload = true
+            }
+        }
         BoardPickerDialog(flash.board, enabled = !session.busy && !flash.busy, pick = { board ->
             controller.selectBoard(board)
-            showBoards = false
-        }, onDismiss = { showBoards = false })
+            closeBoards()
+        }, onDismiss = closeBoards)
     }
     if (showAssistant) AssistantDialog(model, document, flash.board, onDismiss = { showAssistant = false })
     if (showFiles) {
@@ -266,6 +302,7 @@ private fun SketchEditorLayout(
     showOutput: () -> Unit,
     showAssistant: () -> Unit,
     addLibrary: () -> Unit,
+    searchFiles: () -> Unit,
     showFiles: () -> Unit,
 ) {
     val canSave = document.dirty && !saving
@@ -329,6 +366,7 @@ private fun SketchEditorLayout(
                             openMonitor = openMonitor,
                             clean = clean,
                             addLibrary = addLibrary,
+                            searchFiles = searchFiles,
                             showFiles = showFiles,
                             editActions = if (headerOnly) {
                                 { close ->
@@ -452,6 +490,7 @@ private fun SketchActionsMenu(
     openMonitor: () -> Unit,
     clean: () -> Unit,
     addLibrary: () -> Unit,
+    searchFiles: () -> Unit,
     showFiles: () -> Unit,
     editActions: (@Composable (close: () -> Unit) -> Unit)?,
 ) {
@@ -484,6 +523,15 @@ private fun SketchActionsMenu(
                 onClick = {
                     expanded = false
                     addLibrary()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Search files") },
+                enabled = enabled,
+                leadingIcon = { Icon(painterResource(R.drawable.ic_glass_search), contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    searchFiles()
                 },
             )
             DropdownMenuItem(

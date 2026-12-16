@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -73,6 +74,7 @@ import com.platformio.mcuflasher.ui.GlassNotice
 import com.platformio.mcuflasher.ui.GlassSpinner
 import com.platformio.mcuflasher.ui.glassFieldColors
 import com.platformio.mcuflasher.ui.glassSheet
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 
 private enum class SketchSection(val title: String) {
@@ -227,6 +229,8 @@ private fun SketchLibraryScreen(
     selectSection: (SketchSection) -> Unit,
 ) {
     var adding by rememberSaveable { mutableStateOf(false) }
+    var tickets by rememberSaveable { mutableStateOf(false) }
+    var searching by rememberSaveable { mutableStateOf(false) }
     val entries = remember(session.entries, section) {
         when (section) {
             SketchSection.RECENT -> session.entries.filter { it.openedAt > 0 }.sortedByDescending { it.openedAt }
@@ -256,7 +260,11 @@ private fun SketchLibraryScreen(
         refresh = model::refresh,
         refreshCloud = model::refreshCloud,
         signOut = model::signOut,
+        openTickets = { tickets = true },
+        openSearch = { searching = true },
     )
+    if (tickets) DeveloperTicketsScreen(session.uid, session.email) { tickets = false }
+    if (searching) SketchSearchCard(session.store, model::openAt) { searching = false }
     if (adding) {
         NewSketchDialog(model, session) {
             model.clearSketchError()
@@ -279,6 +287,8 @@ private fun SketchLibrary(
     refresh: () -> Unit,
     refreshCloud: () -> Unit,
     signOut: () -> Unit,
+    openTickets: () -> Unit,
+    openSearch: () -> Unit,
 ) {
     val busy = session.busy
     val isCloud = section == SketchSection.CLOUD
@@ -291,17 +301,22 @@ private fun SketchLibrary(
         // The header, title and tabs stay put; only the list below them scrolls, inside its own container.
         Column(Modifier.widthIn(max = 700.dp).fillMaxSize().padding(horizontal = 16.dp)) {
             Column(Modifier.padding(top = 8.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                LibraryHeader(session.email, busy, signOut)
-                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                LibraryHeader(session.email, busy, signOut, openTickets)
+                // A fixed height: the Cloud tab's refresh button never pushes the tabs and the list down.
+                Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "Sketch library", style = MaterialTheme.typography.headlineSmall,
                         modifier = Modifier.weight(1f).semantics { heading() },
                     )
                     // A list on screen keeps its place: refreshing it shows this spinner, not one over the rows.
                     if (busy && listed) GlassSpinner(Modifier.padding(horizontal = 8.dp), description = "Refreshing")
-                    if (isCloud) TextButton(onClick = refreshCloud, enabled = !busy) { Text("Refresh") }
+                    if (isCloud) {
+                        GlassIconButton(R.drawable.ic_glass_refresh, "Refresh Cloud sketches", refreshCloud,
+                            enabled = !busy, size = 40.dp)
+                    }
                 }
                 LibraryTabs(section, selectSection)
+                SearchEntryCard(enabled = !busy, onClick = openSearch)
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
@@ -347,15 +362,63 @@ private fun SketchLibrary(
     }
 }
 
+/** The search card's entry: it looks like a search field and opens the search over every sketch file. */
 @Composable
-private fun LibraryHeader(email: String, busy: Boolean, signOut: () -> Unit) {
+private fun SearchEntryCard(enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(44.dp).glassSheet(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Search sketches", onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_glass_search), contentDescription = null,
+            modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            "Search every sketch file",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun LibraryHeader(email: String, busy: Boolean, signOut: () -> Unit, openTickets: () -> Unit) {
     var showAccount by remember { mutableStateOf(false) }
+    // The desktop's gestures: five taps on the logo, each within 800 ms of the last, open the developer tickets; a
+    // single tap opens About MCU Flasher once the 800 ms pass with no second tap, so five taps never open it too.
+    var taps by remember { mutableIntStateOf(0) }
+    var showAbout by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(taps) {
+        if (taps > 0) {
+            delay(LOGO_TAP_WINDOW_MS)
+            if (taps == 1) showAbout = true
+            taps = 0
+        }
+    }
+    if (showAbout) AboutCard { showAbout = false }
     Row(
         Modifier.fillMaxWidth().glassSheet().padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        FlasherMark(44.dp)
+        Box(
+            Modifier.clip(RoundedCornerShape(12.dp)).clickable(
+                interactionSource = null, indication = null, role = Role.Button, onClickLabel = "About MCU Flasher",
+            ) {
+                if (taps + 1 >= LOGO_TAPS) {
+                    taps = 0
+                    openTickets()
+                } else {
+                    taps += 1
+                }
+            },
+        ) { FlasherMark(44.dp) }
         Text(
             "MCU Flasher",
             style = MaterialTheme.typography.titleLarge,
@@ -487,3 +550,6 @@ private fun NewSketchDialog(model: SketchViewModel, session: SketchSession, dism
         LaunchedEffect(Unit) { focus.requestFocus() }
     }
 }
+
+private const val LOGO_TAPS = 5
+private const val LOGO_TAP_WINDOW_MS = 800L

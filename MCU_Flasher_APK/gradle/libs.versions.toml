@@ -15,6 +15,7 @@ sora = "0.24.7"
 coroutines = "1.11.0"
 gson = "2.15.0"
 usbSerial = "3.12.0"
+markdownRenderer = "0.46.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -39,6 +40,7 @@ prism4j-bundler = { group = "io.noties", name = "prism4j-bundler", version.ref =
 sora-editor = { group = "io.github.rosemoe", name = "editor", version.ref = "sora" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
+markdown-renderer-m3 = { group = "com.mikepenz", name = "multiplatform-markdown-renderer-m3", version.ref = "markdownRenderer" }
 usb-serial = { group = "com.github.mik3y", name = "usb-serial-for-android", version.ref = "usbSerial" }
 
 [plugins]

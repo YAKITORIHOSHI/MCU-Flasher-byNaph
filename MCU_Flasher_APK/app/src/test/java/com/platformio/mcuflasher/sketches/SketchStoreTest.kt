@@ -23,6 +23,18 @@ class SketchStoreTest {
     private fun stems() = store.list().map { it.name.stem }.sorted()
 
     @Test
+    fun searchingASketchReadsTheEditorsTabsAndItsOtherFiles() {
+        store.importCloud("abc", 1, revision1)
+        store.addFiles(cris, listOf("notes.txt" to "Wire the LED to pin 2.\n"))
+        // The editor's unsaved text is searched, not the saved file.
+        val tabs = listOf(SketchFile("CRIS.ino", "// LED blink\n$main"), SketchFile("pins.h", "#define LED 2\n"))
+        val results = store.searchSketch(cris, "LED", tabs)
+        assertEquals(setOf("CRIS.ino", "pins.h", "notes.txt"), results.map { it.path }.toSet())
+        assertTrue(results.first { it.path == "CRIS.ino" }.tab)
+        assertTrue(results.isNotEmpty() && results.all { it.sketch == cris })
+    }
+
+    @Test
     fun openingTheSameCloudSketchAgainReusesItsCopy() {
         store.importCloud("abc", 1, revision1)
         assertEquals(CloudCopy(cris, 1, edited = false), store.cloudCopy("abc"))
@@ -94,6 +106,27 @@ class SketchStoreTest {
         store.unlinkCloud(renamed)
         assertEquals(null, store.cloudLink(renamed, store.open(renamed).files))
         assertEquals(null, store.cloudCopy("abc"))
+    }
+
+    @Test
+    fun aHeaderAndItsSourceAreAddedWithTheirTextOrNotAtAll() {
+        store.importCloud("abc", 1, revision1)
+        store.addFiles(cris, listOf("motor.h" to "#pragma once\n", "motor.cpp" to "#include \"motor.h\"\n"))
+        val files = store.open(cris).files.associate { it.name to it.source }
+        assertEquals("#pragma once\n", files["motor.h"])
+        assertEquals("#include \"motor.h\"\n", files["motor.cpp"])
+        // One name already taken: neither file is written.
+        assertThrows(IllegalArgumentException::class.java) {
+            store.addFiles(cris, listOf("drive.h" to "", "PINS.h" to ""))
+        }
+        // One name is a path: the file written before it is taken back.
+        assertThrows(java.io.IOException::class.java) {
+            store.addFiles(cris, listOf("drive.cpp" to "int speed;\n", "../escape.h" to ""))
+        }
+        assertEquals(
+            listOf("CRIS.ino", "motor.cpp", "motor.h", "pins.h"),
+            store.open(cris).files.map { it.name },
+        )
     }
 
     @Test

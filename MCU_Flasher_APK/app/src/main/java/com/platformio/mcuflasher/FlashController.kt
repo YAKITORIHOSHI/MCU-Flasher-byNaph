@@ -38,6 +38,7 @@ import com.platformio.mcuflasher.compiler.Esp32Platform
 import com.platformio.mcuflasher.compiler.EspPlatform
 import com.platformio.mcuflasher.compiler.InstalledLibrary
 import com.platformio.mcuflasher.compiler.LibraryCatalog
+import com.platformio.mcuflasher.compiler.LibraryDetails
 import com.platformio.mcuflasher.compiler.LibraryRelease
 import com.platformio.mcuflasher.compiler.SavedBuild
 import com.platformio.mcuflasher.compiler.libraryUpdates
@@ -469,6 +470,9 @@ internal class FlashController(private val app: FlasherApplication) {
         }
     }
 
+    /** An installed library's properties and example sketches, read on the library worker beside installs. */
+    suspend fun libraryDetails(key: String): LibraryDetails = withContext(worker) { arduinoLibraries.details(key) }
+
     /** Installs [release], or updates the installed version of it to [release]. */
     fun installLibrary(release: LibraryRelease) {
         val previous = libraryState.value.installed[release.key]
@@ -538,7 +542,14 @@ internal class FlashController(private val app: FlasherApplication) {
     /** The compilers, then every board package, as Bootstrap prepares them before the first compile. */
     fun boardPackages(): List<BoardPackage> = listOf(
         // shortcut: 506 MB is what tools/prepare_toolchain.py's archive unpacks to; remeasure when the toolchain changes.
-        BoardPackage("Arduino compilers", 0, 506_267_941L, toolchain::installed) { report ->
+        // A reinstall of the same build only relinks the compilers, which needs no storage.
+        BoardPackage(
+            "Arduino compilers", 0, if (toolchain.unpackNeeded()) 506_267_941L else 0L, toolchain::installed,
+            { progress ->
+                val operation = currentCoroutineContext()
+                toolchain.check(checkCancelled = operation::ensureActive, progress = progress)
+            },
+        ) { report ->
             val operation = currentCoroutineContext()
             toolchain.ensureInstalled(checkCancelled = operation::ensureActive) { share ->
                 report("Unpacking the Arduino compilers… ${(share * 100).toInt()}%", share)

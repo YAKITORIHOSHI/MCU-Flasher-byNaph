@@ -69,15 +69,80 @@ class SketchAssistantTest {
     }
 
     @Test
-    fun theConversationSendsRecentHistoryWithoutThinking() {
-        val history = (1..20).map { ChatMessage(if (it % 2 == 0) "assistant" else "user", "<think>t</think>m$it") }
+    fun theConversationSendsEverythingSinceTheLastSummaryWithoutThinking() {
+        val history = listOf(ChatMessage("user", "old"), ChatMessage(SketchAssistant.SUMMARY_ROLE, "- asked about pins")) +
+            (1..20).map { ChatMessage(if (it % 2 == 0) "assistant" else "user", "<think>t</think>m$it") }
         val messages = SketchAssistant.conversation("system", history)
         assertEquals("system", messages.first().role)
-        assertEquals(SketchAssistant.HISTORY_LIMIT + 1, messages.size)
+        assertEquals(21, messages.size)
         assertEquals("m20", messages.last().content)
+        assertEquals("- asked about pins", SketchAssistant.summary(history))
         // A reply that only thought is not sent back as an empty turn.
         val thinkingOnly = SketchAssistant.conversation("system", listOf(ChatMessage("user", "q"), ChatMessage("assistant", "<think>hm")))
         assertEquals(listOf("system", "user"), thinkingOnly.map { it.role })
+    }
+
+    @Test
+    fun compactionStartsAt256kTokensAndKeepsTheNewestMessages() {
+        val small = (1..10).map { ChatMessage(if (it % 2 == 0) "assistant" else "user", "m$it") }
+        assertFalse(SketchAssistant.needsCompaction("system", small))
+        val big = (1..10).map { ChatMessage(if (it % 2 == 0) "assistant" else "user", "x".repeat(110_000)) }
+        assertTrue(SketchAssistant.needsCompaction("system", big))
+        assertEquals(big.size - SketchAssistant.KEEP_AFTER_COMPACTION, SketchAssistant.compactionCut(big))
+        val request = SketchAssistant.compactionRequest(big)
+        assertEquals(listOf("system", "user"), request.map { it.role })
+        assertTrue(request[1].content.length < 6 * 6_100 + 200)
+    }
+
+    @Test
+    fun editBlocksChangeOnlyTheMatchedLines() {
+        val reply = """
+            I renamed the pin.
+            ```edit file=Blink.ino
+            <<<<<<< SEARCH
+              pinMode(2, OUTPUT);
+            =======
+              pinMode(LED, OUTPUT);
+            >>>>>>> REPLACE
+            ```
+        """.trimIndent()
+        val source = "void setup() {\n\tpinMode(2, OUTPUT);  \n}\n"
+        assertTrue(SketchAssistant.changesFiles(reply))
+        assertEquals(emptyList<FileEdit>(), SketchAssistant.fileEdits(reply))
+        val plan = SketchAssistant.plan(reply, listOf("Blink.ino" to source))
+        // The model's indentation differed; the line still matched, kept the file's tab, and only it changed.
+        assertEquals("void setup() {\n\tpinMode(LED, OUTPUT);\n}\n", plan.updated["Blink.ino"])
+        assertEquals(emptyList<String>(), plan.problems)
+    }
+
+    @Test
+    fun anEditThatMatchesNowhereOrTwiceLeavesTheFileAlone() {
+        assertNull(SketchAssistant.replaceOnce("a\nb\n", TextChange("c", "d")))
+        assertNull(SketchAssistant.replaceOnce("x\nx\n", TextChange("x", "y")))
+        assertEquals("a\nz\n", SketchAssistant.replaceOnce("a\nb\n", TextChange("b", "z")))
+        val reply = "```edit file=Blink.ino\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE\n```"
+        val plan = SketchAssistant.plan(reply, listOf("Blink.ino" to "void loop() {}\n"))
+        assertTrue(plan.updated.isEmpty())
+        assertEquals(1, plan.problems.size)
+    }
+
+    @Test
+    fun aWholeFileForANewNameCreatesATab() {
+        val reply = "```cpp file=led.h\n#pragma once\n```"
+        val plan = SketchAssistant.plan(reply, listOf("Blink.ino" to "void setup() {}\n"))
+        assertEquals(listOf(FileEdit("led.h", "#pragma once\n")), plan.created)
+        assertTrue(plan.updated.isEmpty())
+    }
+
+    @Test
+    fun thinkingIsShownApartFromTheAnswer() {
+        val reply = "<think>Check the pin.</think>Use GPIO 2."
+        assertEquals("Check the pin.", SketchAssistant.thoughts(reply))
+        assertEquals("Use GPIO 2.", SketchAssistant.visible(reply))
+        assertTrue(SketchAssistant.stillThinking("<think>Hm"))
+        val piece = NimClient.streamPiece("""data: {"choices":[{"delta":{"reasoning_content":"why"}}]}""")
+        assertEquals("why", piece?.reasoning)
+        assertNull(piece?.content)
     }
 
     @Test
