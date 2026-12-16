@@ -2082,12 +2082,13 @@ class MarqueeBoardSelector(_MarqueeBehavior, QWidget):
 
 class _PortStatus(QWidget):
     """Beside the Serial port caption: a Wi-Fi mark for a Wi-Fi (OTA) port, a dot for a serial port;
-    green when connected, yellow while connecting, red when unreachable. While an action runs (compiling,
-    uploading and the rest) the Serial Monitor lets go of the port, so the mark blinks cyan instead of
-    reading red for a board that is still plugged in. Hovering shows the status."""
+    green when connected, yellow while connecting or when a Wi-Fi board is online without a Serial Monitor
+    server, red when unreachable. While an action runs (compiling, uploading and the rest) the Serial Monitor
+    lets go of the port, so the mark blinks cyan instead of reading red for a board that is still plugged in.
+    Hovering shows the status."""
 
     clicked = Signal()
-    _INK = {"connected": "success", "connecting": "warning", "reconnecting": "warning"}
+    _INK = {"connected": "success", "connecting": "warning", "reconnecting": "warning", "no_server": "warning"}
     _BUSY_INK = "header"        # Cyan
     _DARKER = 135               # The user asked for darker red, yellow and green ...
     _BUSY_DARKER = 165          # ... and an even darker cyan.
@@ -2136,7 +2137,8 @@ class _PortStatus(QWidget):
         wifi = is_network_port(self._port)
         words = {"connected": ("Connected", "Connected over Wi-Fi"),
                  "connecting": ("Connecting…", "Connecting over Wi-Fi…"),
-                 "reconnecting": ("Reconnecting…", "Reconnecting over Wi-Fi…")}
+                 "reconnecting": ("Reconnecting…", "Reconnecting over Wi-Fi…"),
+                 "no_server": ("No Serial Monitor", "Online over Wi-Fi; its sketch serves no Serial Monitor")}
         serial_words, wifi_words = words.get(self._state, ("Disconnected", "Unreachable over Wi-Fi"))
         status = wifi_words if wifi else serial_words
         if self._busy:
@@ -3004,6 +3006,8 @@ class ControlsBar(QWidget):
         state = payload.get("state") or ("connected" if payload.get("connected") else "disconnected")
         if payload.get("connected"):
             state = "connected"
+        elif payload.get("online"):
+            state = "no_server"  # The Wi-Fi board answered: it is up, but its sketch serves no Serial Monitor.
         self._serial_state = (payload.get("port") or "", state, generation if generation is not None else previous)
         self._refresh_port_status()
 

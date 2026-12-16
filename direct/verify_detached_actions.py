@@ -35,8 +35,8 @@ def pump():
 
 
 class EditorFixture(QPlainTextEdit):
-    def trigger_save_all(self, callback=None):
-        self.save_all_callback = callback
+    def trigger_save_all(self, callback=None, failure_callback=None):
+        self.save_all_callback, self.save_all_failure_callback = callback, failure_callback
 
     def has_input_focus(self):
         return self.hasFocus()

@@ -1686,6 +1686,12 @@ class SerialPanel(QWidget):
             self.lbl_status.setText("Connected")
             self._connection_color_tag = "success"
             self.lbl_status.set_connected(True)
+        elif payload.get("online"):
+            # The Wi-Fi board answered: it is up, but its sketch serves no Serial Monitor (the output says why).
+            self.lbl_status.set_icon("time")
+            self.lbl_status.setText("No monitor server")
+            self._connection_color_tag = "warning"
+            self.lbl_status.set_connected(False)
         elif state in ("connecting", "reconnecting"):
             self.lbl_status.set_icon("time")
             self.lbl_status.setText(state.capitalize() + "...")

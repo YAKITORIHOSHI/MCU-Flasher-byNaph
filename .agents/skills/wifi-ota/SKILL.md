@@ -47,6 +47,9 @@ If the language is unclear, use the opened root entry point or ask. The language
   now runs on its own power supply?": add the server below and upload it once (over USB, or over Wi-Fi if the
   running sketch already has ArduinoOTA). Then select the board's Wi-Fi port in **Serial Monitor**, connect,
   and send `STATUS`.
+- Serial Monitor reading "No monitor server" (the Wi-Fi mark: "Online over Wi-Fi; its sketch serves no Serial
+  Monitor") means the board is up and Wi-Fi uploads reach it, but the running sketch serves nothing on port 5000.
+  It is not a lost connection: add the server below and upload once.
 
 **Serve Serial Monitor on port 5000**
 

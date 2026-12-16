@@ -398,10 +398,14 @@ class MCUMainWindow(QMainWindow):
         current = self._bottom_tabs.currentWidget()
         if current is None:
             return
+        from main.qt.monitor_options import MonitorOptionsFooter
         for index in range(self._bottom_tabs.count()):
             page = self._bottom_tabs.widget(index)
             if page is not current and page.size() != current.size():
                 page.resize(current.size())
+            if page is not current:
+                for footer in page.findChildren(MonitorOptionsFooter):
+                    footer.fit_width(page.width())  # Its rows count toward the pane's minimum.
 
     def _settle_embedded_layout(self) -> None:
         """Fit embedded views once after a burst of resize/state events."""
@@ -443,14 +447,22 @@ class MCUMainWindow(QMainWindow):
         # Reserve tab navigation, fixed header/send rows, and one output line for
         # the tallest tool, not the active one. A budget that followed the active
         # tab moved the divider on every switch, away from where the user put it.
-        tallest = max((self._bottom_tabs.widget(index).minimumSizeHint().height()
-                       for index in range(self._bottom_tabs.count())), default=0)
-        required = self._bottom_tabs.tabBar().sizeHint().height() + max(24, tallest) + _tool_pane_padding(self._bottom_tabs)
+        from main.qt.monitor_options import MonitorOptionsFooter
+        pages = [self._bottom_tabs.widget(index) for index in range(self._bottom_tabs.count())]
+        tallest = max((page.minimumSizeHint().height() for page in pages), default=0)
+        # Monitor options count one row in a page's minimum; their other rows scroll when they do not fit.
+        every_row = max((page.minimumSizeHint().height() + sum(footer.sizeHint().height() - footer.minimumHeight()
+                                                               for footer in page.findChildren(MonitorOptionsFooter))
+                         for page in pages), default=0)
+        chrome = self._bottom_tabs.tabBar().sizeHint().height() + _tool_pane_padding(self._bottom_tabs)
+        required = chrome + max(24, tallest)
         gap = self._v_splitter.handleWidth()
         # Keep the active tool's fixed controls and first reading line intact
         # on a scaled, short monitor. The editor receives the remaining height
         # and regains its normal minimum as soon as more room is available.
         monitor_min = min(required, max(0, available - gap))
+        # Every row of monitor options too, while the editor keeps its normal minimum.
+        monitor_min = max(monitor_min, min(chrome + max(24, every_row), available - gap - 150))
         editor_min = min(150, max(0, available - monitor_min - gap))
         if self._editor_area.minimumHeight() != editor_min:
             self._editor_area.setMinimumHeight(editor_min)

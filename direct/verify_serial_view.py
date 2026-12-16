@@ -223,6 +223,11 @@ class SerialViewChecks(unittest.TestCase):
         self.assertEqual([panel.logs_combo.itemText(i) for i in range(panel.logs_combo.count())], ["All logs"])
         panel.update_status({"generation": 2, "connected": False, "state": "reconnecting", "port": "192.168.1.50"})
         self.assertEqual(panel.lbl_status.toolTip(), "Reconnecting...")
+        # A refusal on port 5000: the board is up, only its sketch serves no Serial Monitor.
+        panel.update_status({"generation": 2, "connected": False, "state": "reconnecting", "online": True,
+                             "port": "192.168.1.50"})
+        self.assertEqual(panel.lbl_status.toolTip(), "No monitor server")
+        self.assertFalse(panel.btn_send.isEnabled() or panel.btn_pause.isEnabled())
         panel.update_status({"generation": 3, "connected": True, "port": "SIMULATED", "baud": 115200})
         self.assertTrue(panel.baud_container.isEnabled() and panel._baud_menu.isEnabled() and panel.btn_reset.isEnabled())
         self.assertTrue(panel.baud_combo.isVisibleTo(panel) and panel.logs_combo.isVisibleTo(panel),

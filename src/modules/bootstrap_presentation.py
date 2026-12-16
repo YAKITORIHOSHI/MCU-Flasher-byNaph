@@ -249,7 +249,8 @@ class BootstrapPresentation:
                 continue
             if tag in ("section", "subsection"):
                 title = message.strip("─━═ ")
-                if not title or "MCU Flasher" in title:
+                # Only the setup's own banner: "Updating MCU Flasher from GitHub" is a step of its own.
+                if not title or title.endswith("Setup & Verification"):
                     continue
                 self._append(title, tag, accepted)
                 continue

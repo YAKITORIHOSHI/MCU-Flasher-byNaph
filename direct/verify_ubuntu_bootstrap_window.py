@@ -75,11 +75,14 @@ class WindowChecks(unittest.TestCase):
             self.window.grab().save(str(RENDER_DIR / f"{name}.png"))
 
     def test_launcher_events_appear_in_the_shared_setup_view(self):
-        self.feed(("log", "Updating MCU Flasher from GitHub", "section"),
+        self.feed(("log", "  MCU Flasher — Setup & Verification", "section"),
+                  ("log", "Updating MCU Flasher from GitHub", "section"),
                   ("log", "Reusing 905 unchanged files already installed.", "normal"),
                   ("status", "Downloading 15 changed files · 40% · 0:03 elapsed"),
                   ("progress", 40.0), ("cancellable", True))
         self.assertIn("Updating MCU Flasher from GitHub", self.window.summary_edit.toPlainText())
+        # Only the setup's own banner is left out: the rename to "MCU Flasher" dropped every heading naming it.
+        self.assertNotIn("Setup & Verification", self.window.summary_edit.toPlainText())
         self.assertIn("Reusing 905 unchanged files", self.window.log_edit.toPlainText())
         self.assertEqual(self.window.prog_bar.value(), 40)
         self.assertIn("Downloading 15 changed files", self.window.status_lbl.toolTip())

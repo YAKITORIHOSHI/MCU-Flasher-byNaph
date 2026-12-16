@@ -47,7 +47,7 @@ def runtime_preflight_fixture(source: str) -> str:
                            source, re.MULTILINE | re.DOTALL)
     if initialization is None or validation is None:
         raise AssertionError("Missing production runtime preflight")
-    if initialization.start() > source.index("If (Not fso.FileExists(portablePython))"):
+    if initialization.start() > source.index("runtimeReady = IsPythonExeValid(portablePython)"):
         raise AssertionError("Literal percent must be initialized before runtime validation")
     preflight = validation.group().split("    Dim venvDir,", 1)[0]
     if 'runCmd = Replace(runCmd, "%", "%MCU_FLASHER_LITERAL_PERCENT%")' not in preflight:

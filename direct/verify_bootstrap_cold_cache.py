@@ -20,6 +20,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.modules import mbed_compat as compat
 
 
 class ColdCacheChecks(unittest.TestCase):
@@ -30,6 +31,9 @@ class ColdCacheChecks(unittest.TestCase):
             root = Path(directory)
             site = root / "site-packages"
             site.mkdir()
+            # As in a prepared env: setuptools is there, so the source-build pre-step installs nothing.
+            (site / "setuptools").mkdir()
+            (site / "setuptools" / "__init__.py").write_text("", encoding="utf-8")
             temporary = root / "wheelhouse-root"
             temporary.mkdir()
             source = ROOT / "src/modules/bootstrap.py"
@@ -42,7 +46,7 @@ class ColdCacheChecks(unittest.TestCase):
                          _is_network_reachable=lambda **kw: True,
                          _sync_private_python_site_packages=Mock(),
                          status=Mock(), ok=Mock(), warn=Mock(), fail=Mock(),
-                         _LAST_PIP_ERROR="")
+                         _LAST_PIP_ERROR="", _MBED_PYTHON_REQUIREMENTS=compat.REQUIREMENTS)
             exec(compile(ast.Module(body=[node for node in tree.body
                 if isinstance(node, ast.FunctionDef) and node.name in names],
                 type_ignores=[]), str(source), "exec"), scope)

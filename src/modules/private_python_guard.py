@@ -157,7 +157,13 @@ def get_private_python_exe(prefer_pythonw: bool = False, *, allow_repair: bool =
                         return candidate
                 except (OSError, subprocess.TimeoutExpired):
                     continue
-        raise RuntimeError("Ubuntu runtime is missing or damaged. Close MCU Flasher and open it again; setup repairs it on its own.")
+        try:
+            from src.modules.ubuntu_release import linux_label
+            label = linux_label()  # Mint and Fedora name themselves.
+        except ImportError:  # Imported by its bare name (Bootstrap) without the app folder on sys.path.
+            label = "Linux"
+        raise RuntimeError(f"The {label} runtime is missing or damaged. Close MCU Flasher and open it again; "
+                           "setup repairs it on its own.")
     pyw = PRIVATE_PYTHON_DIR / "pythonw.exe"
     py  = PRIVATE_PYTHON_DIR / "python.exe"
 

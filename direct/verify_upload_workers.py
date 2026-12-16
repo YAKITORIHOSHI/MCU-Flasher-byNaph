@@ -51,7 +51,9 @@ class UploadWorkerChecks(unittest.TestCase):
                  "_finish_upload_connection_status", "_esptool_chip_mismatch",
                  "_append_connecting_progress", "_upload_worker", "_platformio_build_environment", "_check_write_connection",
                  "_serial_reset_family", "_run_reset_waveform", "_reset_on_live_monitor",
-                 "_apply_sketch_monitor_baud", "_monitor_restarts_upload"}
+                 "_apply_sketch_monitor_baud", "_monitor_restarts_upload",
+                 # The Web Bundle steps the worker runs; these sketches have no data/ folder.
+                 "_web_bundle_dir", "_web_bundle_image", "_attach_web_bundle", "_send_web_bundle"}
         cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
         cls.bases = []
         iterator = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
