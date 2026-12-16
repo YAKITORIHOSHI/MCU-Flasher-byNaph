@@ -24,6 +24,12 @@ uses the same build tools, boards and libraries. To open and use it, see the
   never replaced. **Save to Cloud**
   copies the open sketch to your Cloud, asking before it replaces a Cloud sketch
   of the same name. Accounts are created, and Cloud sketches edited, in the main app.
+- **Secret Keys.** The button under Open sketch opens the main app's Local,
+  Global and Cloud Keys in Lite's own style: a typed list (Type, Variable, Key)
+  with each value hidden until shown, and an entry row whose Save asks before it
+  replaces a taken name and then puts the cursor back in Variable. With an
+  account signed in, or a Secret Keys password on this computer, every opening
+  asks for that password first; Cloud Keys signs in through Open sketch's Cloud tab.
 - **Boards.** Searches the official PlatformIO board catalog by name, ID, vendor,
   platform, MCU or framework, ranks exact matches first and suggests close
   matches for typos. Each board is listed once, with its platform, MCU and ID.
