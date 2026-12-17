@@ -310,7 +310,8 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                     python, files = _compile(project, Path(staging), log.report, cancelled)
                     if cancelled():
                         raise InterruptedError("MicroPython operation cancelled.")
-                    log.compiled(len(files), compile_started)
+                    data = data_files(files, Path(staging))
+                    log.compiled(len(files) - len(data), compile_started, data=data)
                     if kind == "upload":
                         files = _with_webrepl(files, Path(staging), log, project)
                         log.heading("UPLOADING", protocol, stage="Upload", activity="Uploading")
@@ -345,7 +346,8 @@ def start(api, kind: str, *, erase: bool = False) -> None:
                                 log.connecting("  Connecting to the new MicroPython REPL…")
                                 _run_upload([python, "-I", "-B", "-u", script, "--after-flash", port, chip, *files],
                                             cwd=Path(staging), report=log.report, timeout=240)
-                        log.uploaded(upload_started, files=len(files))
+                        log.uploaded(upload_started, files=len(files) - len(data))
+                        log.data_written(data)
             if cancelled():
                 raise InterruptedError("MicroPython operation cancelled.")
             success = True
@@ -440,11 +442,26 @@ def _compile(project: Path, staging: Path, report, cancelled):
             raise MicroPythonCompileError(target.name, result, tuple(output))
         for line in output:
             report(line)
-    # A Web Bundle's data/ goes to the board's /data, ahead of boot.py and main.py.
-    web = sorted(path for path in (project / "data").glob("*") if path.is_file() and not path.name.startswith("."))
-    for source in web:
-        target = staging / "data" / source.name
-        target.parent.mkdir(exist_ok=True)
+    # data/ goes to the board's own filesystem (LittleFS on ESP32) as /data, subfolders included, ahead of
+    # boot.py and main.py, as an Arduino sketch's data/ goes to its LittleFS partition.
+    folder = project / "data"
+    web = sorted(path for path in folder.rglob("*") if path.is_file()
+                 and not any(part.startswith(".") for part in path.relative_to(folder).parts)) if folder.is_dir() else []
+    places = [path.relative_to(folder).as_posix() for path in web]
+    if len({place.casefold() for place in places}) != len(places):
+        raise ValueError("Use distinct file names in data/, including on case-insensitive filesystems.")
+    data = []
+    for source, place in zip(web, places):
+        if cancelled():
+            raise InterruptedError("MicroPython operation cancelled.")
+        target = staging / "data" / place
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(read_entry(source))
-    staged[:0] = [staging / "data" / source.name for source in web]
+        data.append(target)
+    staged[:0] = data
     return python, staged
+
+
+def data_files(files: list[Path], staging: Path) -> list[Path]:
+    """The staged files that go to the board's /data, not the sketch's own modules."""
+    return [path for path in files if Path(path).relative_to(staging).parts[:1] == ("data",)]

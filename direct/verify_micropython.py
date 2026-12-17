@@ -1888,6 +1888,97 @@ class SketchChecks(unittest.TestCase):
         api.emit.assert_any_call("serial:log", {"text": "Ready", "tag": "serial", "newline": True, "stream": False})
         api.emit.assert_any_call("console:progress", {"action": "Completed"})
 
+    def test_data_folder_goes_to_the_boards_littlefs_with_its_subfolders(self):
+        data = self.root / "data"
+        for name, content in (("index.html", b"<h1>Hi</h1>"), ("css/site.css", b"body{}" * 200),
+                              ("img/icons/led.svg", b"<svg/>"), (".hidden", b"x"), (".git/HEAD", b"ref"),
+                              ("css/.draft.css", b"x")):
+            (data / name).parent.mkdir(parents=True, exist_ok=True)
+            (data / name).write_bytes(content)
+        board = {"version": "v1.29.0", "fs": 6 << 20, "vfs": "VfsLfs2"}
+        sent = []
+
+        def upload(command, *, report, cwd=None, **_options):
+            if any(Path(argument).name == "micropython_serial.py" for argument in command):
+                files = [Path(argument) for argument in command[command.index("esp32") + 1:]]
+                sent.extend((file.relative_to(cwd).as_posix(), file.read_bytes()) for file in files)
+                report("BOARD " + json.dumps(board))
+                report("Connected to ESP32 module with ESP32 on COM10.")
+                for name, _content in sent:
+                    report(f"Uploaded {name}")
+            return 0
+
+        api, console = self.micro_console_operation("upload", upload)
+        # Subfolders keep their place, hidden names stay home, and data/ goes ahead of main.py.
+        self.assertEqual([name for name, _content in sent],
+                         ["data/css/site.css", "data/img/icons/led.svg", "data/index.html", "main.py"])
+        self.assertEqual(dict(sent)["data/css/site.css"], b"body{}" * 200)
+        text = "\n".join(row["text"] for row in console)
+        self.assertIn("Compiled 1 source file", text)
+        self.assertIn("data/ (3 files, 1.2 KB) goes to the board's /data folder with the sketch.", text)
+        self.assertIn({"text": "  Uploaded data/index.html", "tag": "littlefs", "newline": True}, console)
+        self.assertIn({"text": "  Uploaded main.py", "tag": "success", "newline": True}, console)
+        self.assertIn({"text": "   LITTLEFS (data/)", "tag": "littlefs_header", "newline": True}, console)
+        self.assertIn({"text": "  data/ (3 files, 1.2 KB) written to /data on the board's LittleFS.",
+                       "tag": "littlefs", "newline": True}, console)
+        boxes = {call.args[0]: (call.args[1], call.kwargs) for call in api._print_info_box.call_args_list}
+        self.assertEqual(boxes["LittleFS Upload"], ([("Result", "Written and verified"),
+                                                     ("Files", "3 from data/ (1.2 KB)"), ("Board Folder", "/data")],
+                                                    {"tag": "littlefs_header"}))
+        # The sketch's own files are counted apart from data/.
+        self.assertIn(("Written", "1 source file"), boxes["Upload Time"][0])
+        self.assertIn(("Filesystem", "6 MB LittleFS"), boxes["Actual Board"][0])
+        api.emit.assert_any_call("console:progress", {"action": "Completed"})
+
+    def test_data_files_that_differ_only_by_case_are_refused(self):
+        (self.root / "data").mkdir()
+        (self.root / "data/Logo.png").write_bytes(b"a")
+        (self.root / "data/logo.png").write_bytes(b"b")
+        if len(list((self.root / "data").iterdir())) < 2:
+            self.skipTest("This filesystem folds case.")
+        _api, console = self.micro_console_operation("compile", lambda *_args, **_options: 0)
+        self.assertTrue(any("Use distinct file names in data/" in row["text"] for row in console))
+
+    def test_upload_makes_every_folder_above_a_data_file_once(self):
+        mpremote = ModuleType("mpremote")
+        transport = ModuleType("mpremote.transport_serial")
+        transport.SerialTransport = object
+        transport.TransportError = type("TransportError", (Exception,), {})
+        sys.modules.pop("src.modules.micropython_serial", None)
+        with patch.dict(sys.modules, {"mpremote": mpremote, "mpremote.transport_serial": transport}):
+            protocol = importlib.import_module("src.modules.micropython_serial")
+        self.addCleanup(sys.modules.pop, "src.modules.micropython_serial", None)
+        with tempfile.TemporaryDirectory() as folder:
+            files = [Path(folder, name) for name in ("data/css/a.css", "data/css/b.css", "data/index.html", "main.py")]
+            for file in files:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(file.name.encode())
+            device = Mock(is_pty=False)
+            device.eval.return_value = ("esp32", "Generic ESP32 module with ESP32")
+            device.exec.return_value = b""
+            device.read_until.side_effect = [b">>> ", b"soft reboot\r\n"]
+            device.serial.in_waiting = 0
+            written = {}
+            device.fs_writefile.side_effect = lambda path, data, **_: written.__setitem__(path, data)
+            device.fs_readfile.side_effect = lambda path, **_: written[path]
+            here = Path.cwd()
+            os.chdir(folder)
+            self.addCleanup(os.chdir, here)
+            with patch.object(protocol, "PassiveTransport", return_value=device), \
+                    patch.object(protocol.time, "sleep"), redirect_stdout(io.StringIO()) as notes:
+                protocol.upload("COM3", "esp32", files)
+            os.chdir(here)
+            codes = [c.args[0] for c in device.exec.call_args_list]
+            folders = [code for code in codes if "os.mkdir" in code]
+            self.assertEqual(folders, ["import os\nfor d in ['/data', '/data/css']:\n try:\n  os.mkdir(d)\n"
+                                       " except OSError:\n  pass"])
+            renames = [code.split("os.rename(")[1] for code in codes if "os.rename" in code]
+            self.assertEqual([rename.split(", ")[1].rstrip(")") for rename in renames],
+                             ["'/data/css/a.css'", "'/data/css/b.css'", "'/data/index.html'", "'/main.py'"])
+            self.assertIn("Uploaded data/css/b.css", notes.getvalue())
+            # The board names its filesystem: LittleFS on ESP32 builds.
+            self.assertIn("vfs.mount()", protocol._FACTS)
+
     def test_upload_to_a_board_without_micropython_writes_its_firmware_first(self):
         commands, built = [], []
 

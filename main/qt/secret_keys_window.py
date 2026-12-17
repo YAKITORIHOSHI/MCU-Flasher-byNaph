@@ -2,32 +2,33 @@
 
 Every opening asks for the account's Secret Keys password: made once per account (6 to 18
 characters), the same on every computer the account signs in on, and checked against this computer's
-copy, so it opens offline too. The account's own password also opens it (online) and then offers a
-new Secret Keys password. Keys show as Type | Variable | Key rows, each key masked until its eye shows
-it; the entry row under the table lines up with those columns. Local and computer-wide keys are small
+copy, so it opens offline too. It asks in a small window that grows to the keys once it opens. The
+account's own password also opens it (online) and then offers a new Secret Keys password. Keys show as
+Type | Variable | Key rows, each key masked until its eye shows it; the entry row under the table lines up with those columns. Local and computer-wide keys are small
 local files, read and written here directly; every Cloud request runs on a worker thread and answers
 through a queued signal. Values never reach a log or notification.
 
-Cloud Keys are a wallet: builds never read them. "Add from Cloud" on Local and Global Keys copies one
-of them there, with its type, and shows only while the account's Cloud Keys are open here. An account
-that does not answer never locks Local and Global Keys: only the Cloud tab waits for it.
+Cloud Keys are a wallet: builds never read them. "Add from Cloud" on Local and Global Keys opens a window
+of them; the one picked is copied there, with its type. It shows only while the account's Cloud Keys are
+open here. An account that does not answer never locks Local and Global Keys: only the Cloud tab waits for it.
 """
 from __future__ import annotations
 
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt, Signal, Slot
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRect, Qt, Signal, Slot
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QMenu, QMessageBox, QPushButton, QStackedWidget, QStyle, QStyleOptionComboBox,
+                               QLineEdit, QMessageBox, QPushButton, QStackedWidget, QStyle, QStyleOptionComboBox,
                                QStylePainter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from main.core import secret_keys
 from main.qt.cloud_sketch_panel import add_password_toggle, hide_password
 from main.qt.glass import GlassDialog
 from main.qt.icons import icon
-from main.qt.responsive import fit_dialog
+from main.qt.responsive import fit_dialog, work_area
+from src.modules.ui_metrics import fit_rect, preferred_size
 
 SCOPES = (("local", "Local Keys"), ("global", "Global Keys"), ("cloud", "Cloud Keys"))
 _USAGE = ("Use a key by its name. C++: <code>WiFi.begin(WIFI_SSID, WIFI_PASSWORD);</code> with no #include. "
@@ -49,6 +50,10 @@ _UNREACHABLE = "Cloud Keys could not reach your account"
 _MASK = "•" * 8  # Every hidden key looks alike, whatever its length.
 _GAP = 8
 _TYPE_WIDTH = 210
+# The password asks in a small window; the keys open at the full size (or the size it was left at).
+_GATE_SIZE, _GATE_MINIMUM = (440, 330), (380, 280)
+_KEYS_SIZE, _KEYS_MINIMUM = (760, 600), (480, 440)
+_GROW_MS = 240
 _LENGTH = f"{secret_keys.MIN_PASSWORD} to {secret_keys.MAX_PASSWORD} characters"
 _GATE = {  # mode: title, text, password fields, button
     "checking": ("Opening Secret Keys…", "", 0, ""),
@@ -118,6 +123,108 @@ class _TypeBox(QComboBox):
         painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
 
 
+class CloudKeyPicker(GlassDialog):
+    """Add from Cloud: the account's Cloud Keys by name and type (never their values) in a window of its
+    own. Add key, a double-click or Enter accepts the picked key; chosen() names it."""
+
+    def __init__(self, rows, where: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("secret-keys-cloud-picker")
+        self.setWindowTitle("Add from Cloud")
+        self.setModal(True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+        title = QLabel("Add from Cloud", self)
+        title.setProperty("role", "title")
+        layout.addWidget(title)
+        self.about = QLabel(f"Pick a Cloud Key to add to {where}. It is copied with its type, and builds use it "
+                            f"from {where}.", self)
+        self.about.setWordWrap(True)
+        layout.addWidget(self.about)
+        self.find_edit = QLineEdit(self)
+        self.find_edit.setPlaceholderText("Find a key")
+        self.find_edit.setAccessibleName("Find a Cloud Key")
+        self.find_edit.setClearButtonEnabled(True)
+        self.find_edit.textChanged.connect(self._filter)
+        self.find_edit.returnPressed.connect(self._enter)
+        self.find_edit.setVisible(len(rows) > 6)  # A short list needs no search.
+        layout.addWidget(self.find_edit)
+        self.table = QTableWidget(len(rows), 2, self)
+        self.table.setObjectName("secret-keys-cloud-table")
+        self.table.setAccessibleName("Cloud Keys")
+        self.table.setHorizontalHeaderLabels(["Variable", "Type"])
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        header = self.table.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        for row, (name, type_, _value) in enumerate(rows):
+            self.table.setItem(row, 0, QTableWidgetItem(name))
+            self.table.setItem(row, 1, QTableWidgetItem(secret_keys.type_label(type_)))
+        self.table.itemSelectionChanged.connect(self._picked)
+        self.table.cellDoubleClicked.connect(lambda *_args: self._accept())
+        layout.addWidget(self.table, 1)
+        self.empty = QLabel("Your Cloud Keys have no keys yet. Add them on the Cloud Keys tab.", self)
+        self.empty.setWordWrap(True)
+        self.empty.setVisible(not rows)
+        self.table.setVisible(bool(rows))
+        layout.addWidget(self.empty)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        cancel = QPushButton("Cancel", self)
+        cancel.clicked.connect(self.reject)
+        actions.addWidget(cancel)
+        self.add_button = QPushButton("Add key", self)
+        self.add_button.setProperty("role", "primary")
+        self.add_button.setEnabled(False)
+        self.add_button.clicked.connect(self._accept)
+        actions.addWidget(self.add_button)
+        layout.addLayout(actions)
+        fit_dialog(self, (460, 420), (340, 280))
+        if parent is not None:  # Over the Secret Keys window, not the middle of the screen.
+            frame = self.frameGeometry()
+            frame.moveCenter(parent.frameGeometry().center())
+            self.move(*fit_rect(frame.x(), frame.y(), frame.width(), frame.height(), work_area(parent))[:2])
+        if rows:
+            self.table.selectRow(0)
+            self.table.setFocus()
+
+    def chosen(self) -> str:
+        row = self.table.currentRow()
+        item = self.table.item(row, 0) if 0 <= row < self.table.rowCount() else None
+        return item.text() if item is not None and not self.table.isRowHidden(row) else ""
+
+    def _picked(self) -> None:
+        self.add_button.setEnabled(bool(self.chosen()))
+
+    def _filter(self, text: str) -> None:
+        text = text.strip().casefold()
+        first = -1
+        for row in range(self.table.rowCount()):
+            shown = not text or text in self.table.item(row, 0).text().casefold()
+            self.table.setRowHidden(row, not shown)
+            if shown and first < 0:
+                first = row
+        if first >= 0 and self.table.isRowHidden(self.table.currentRow()):
+            self.table.selectRow(first)
+        self._picked()
+
+    def _enter(self) -> None:
+        if self.chosen():
+            self._accept()
+
+    def _accept(self) -> None:
+        if self.chosen():
+            self.accept()
+
+
 class SecretKeysWindow(GlassDialog):
     """One window per main window: shown again rather than opened twice, and locked at every close."""
 
@@ -133,6 +240,9 @@ class SecretKeysWindow(GlassDialog):
         self._rows: list[tuple[str, str, str | None]] = []
         self._editing = ""  # The key picked from the table: saving it again replaces it without asking.
         self._gate_mode = ""
+        self._keys_size = _KEYS_SIZE  # The size the keys were last left at, kept for the next opening.
+        self._grow = None
+        self.cloud_picker = None
         self._relay = _Relay(self)
         self._relay.finished.connect(self._finish)
         self.setObjectName("secret-keys-window")
@@ -278,7 +388,7 @@ class SecretKeysWindow(GlassDialog):
         self.save_button.clicked.connect(self._save)
         actions.addWidget(self.save_button)
         layout.addLayout(actions)
-        fit_dialog(self, (760, 600), (480, 440))
+        fit_dialog(self, _GATE_SIZE, _GATE_MINIMUM)  # Every opening asks for the password first.
         self.scope_buttons["local"].setChecked(True)
 
     def _build_gate(self) -> QWidget:
@@ -334,6 +444,8 @@ class SecretKeysWindow(GlassDialog):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if not event.spontaneous() and not self._unlocked:
+            self._gate_mode = ""
+            self._fit_page(False, animate=False)
             self._open_gate()
 
     def hideEvent(self, event) -> None:
@@ -342,6 +454,10 @@ class SecretKeysWindow(GlassDialog):
             self._lock()
 
     def _lock(self) -> None:
+        if self._unlocked and self.pages.currentWidget() is self.keys_page and self._grow is None:
+            self._keys_size = (self.width(), self.height())
+        if self.cloud_picker is not None:
+            self.cloud_picker.reject()
         self._opening += 1
         self._busy = self._unlocked = False
         self._open_check = self._cloud_problem = ""
@@ -350,6 +466,40 @@ class SecretKeysWindow(GlassDialog):
         self._clear_editor()
         self._say("")
         self.pages.setCurrentWidget(self.gate)
+        self._fit_page(False, animate=self.isVisible())  # Asking again in the open window shrinks it.
+
+    def _fit_page(self, unlocked: bool, animate: bool) -> None:
+        """The password's small window or the keys' full one, kept centered where the window is.
+        A visible change animates; the minimum size follows once the window has its size."""
+        preferred, minimum = (self._keys_size, _KEYS_MINIMUM) if unlocked else (_GATE_SIZE, _GATE_MINIMUM)
+        if self._grow is not None:
+            self._grow.stop()
+            self._grow = None
+        area = work_area(self)
+        width, height = preferred_size(area, *preferred)
+        target = QRect(0, 0, width, height)
+        target.moveCenter(self.geometry().center())
+        target = QRect(*fit_rect(target.x(), target.y(), width, height, area))
+        final_minimum = (min(minimum[0], width), min(minimum[1], height))
+        self.setMinimumSize(min(_GATE_MINIMUM[0], width), min(_GATE_MINIMUM[1], height))
+        if not animate or target == self.geometry():
+            self.setGeometry(target)
+            self.setMinimumSize(*final_minimum)
+            return
+        grow = QPropertyAnimation(self, b"geometry", self)
+        grow.setDuration(_GROW_MS)
+        grow.setEasingCurve(QEasingCurve.Type.OutCubic)
+        grow.setStartValue(self.geometry())
+        grow.setEndValue(target)
+
+        def done():
+            if self._grow is grow:
+                self._grow = None
+                self.setMinimumSize(*final_minimum)
+
+        grow.finished.connect(done)
+        self._grow = grow
+        grow.start()
 
     def _open_gate(self) -> None:
         """Every opening starts here: the account's password check, fetched fresh when it can be.
@@ -450,6 +600,9 @@ class SecretKeysWindow(GlassDialog):
                   failed=lambda error: self._gate_say(str(error) or "Your account did not answer.", True))
 
     def _enter_keys(self) -> None:
+        # Opened from the password it showed: the window grows to the keys. Opened with no password to
+        # ask (signed out, none on this computer), it is the keys' size before it is painted.
+        asked = bool(self._gate_mode) and self.pages.currentWidget() is self.gate
         self._unlocked = True
         service = self._service()
         self._open_check = secret_keys.cached_password(
@@ -457,6 +610,7 @@ class SecretKeysWindow(GlassDialog):
         for field in (self.password_edit, self.confirm_edit):
             field.clear()
         self.pages.setCurrentWidget(self.keys_page)
+        self._fit_page(True, animate=asked and self.isVisible())
         self.show_scope(self._scope)
 
     # State ---------------------------------------------------------------------------------------
@@ -575,24 +729,31 @@ class SecretKeysWindow(GlassDialog):
                 self.cloud_add_button.setEnabled(False)
 
     def _pick_cloud_key(self) -> None:
-        """A menu of the account's Cloud Keys; the one picked is added to this tab with its type."""
+        """A window of the account's Cloud Keys; the one picked is added to this tab with its type."""
         if self._busy or self._scope == "cloud" or not self._cloud_open():
+            return
+        if self.cloud_picker is not None:
+            self.cloud_picker.raise_()
+            self.cloud_picker.activateWindow()
             return
         try:
             rows = secret_keys.entries("cloud")
         except secret_keys.SecretKeyError as error:
             self._say(str(error), True)
             return
-        menu = QMenu(self)
-        menu.setObjectName("secret-keys-cloud-menu")
-        for name, type_, _value in rows:
-            action = menu.addAction(f"{name}    {secret_keys.type_label(type_)}")
-            action.setData(name)
-        if not rows:
-            menu.addAction("Your Cloud Keys have no keys yet.").setEnabled(False)
-        chosen = menu.exec(self.cloud_add_button.mapToGlobal(self.cloud_add_button.rect().bottomLeft()))
-        if chosen is not None and chosen.data():
-            self._add_from_cloud(str(chosen.data()))
+        scope = self._scope
+        picker = CloudKeyPicker(rows, dict(SCOPES)[scope], self)
+        self.cloud_picker = picker
+
+        def closed(result):
+            name = picker.chosen() if int(result) == CloudKeyPicker.DialogCode.Accepted.value else ""
+            self.cloud_picker = None
+            picker.deleteLater()
+            if name and self._unlocked and self._scope == scope:
+                self._add_from_cloud(name)
+
+        picker.finished.connect(closed)
+        picker.open()  # Window-modal over Secret Keys; it answers through finished.
 
     def _add_from_cloud(self, name: str) -> None:
         if self._scope == "cloud" or not self._cloud_open():
