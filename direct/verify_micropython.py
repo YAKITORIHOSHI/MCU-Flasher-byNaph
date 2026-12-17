@@ -2406,5 +2406,98 @@ class WebReplChecks(unittest.TestCase):
             micropython_backend._webrepl_upload(api, ["python", "upload"], Path("."), log, Path("."), "192.168.18.64")
 
 
+class MovedPythonEnvironmentChecks(unittest.TestCase):
+    """An ESP-IDF Python environment whose base Python folder moved heals instead of failing setup."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "v5.5.2"
+        self.environment = self.root / "python"
+        self.python = tools.venv_python(self.environment)
+        for python in (self.environment / "Scripts/python.exe", self.environment / "bin/python"):
+            python.parent.mkdir(parents=True)
+            python.touch()
+        self.base_folder = Path(self.temp.name) / "Documents/MCU_Flasher/src/_python"
+        (self.base_folder / "Lib").mkdir(parents=True)
+        (self.base_folder / "Lib/os.pyc").touch()
+        self.base = self.base_folder / "python.exe"
+        self.base.touch()
+        self.gone = Path(self.temp.name) / "Program Files/MCU_Flasher/src/_python"
+
+    def write_config(self, home, version="3.14.0.final.0"):
+        (self.environment / "pyvenv.cfg").write_text(
+            f"home = {home}\nimplementation = CPython\nversion_info = {version}\n"
+            f"include-system-site-packages = false\nexecutable = {home}\\python.exe\n", encoding="utf-8")
+
+    def test_environment_with_missing_base_folder_is_not_ready(self):
+        self.write_config(self.gone)
+        self.assertTrue(tools._venv_home_lost(self.environment))
+        self.write_config(self.base_folder)
+        self.assertFalse(tools._venv_home_lost(self.environment))
+        (self.environment / "pyvenv.cfg").unlink()
+        self.assertFalse(tools._venv_home_lost(self.environment))
+
+    def test_windows_base_folder_without_standard_library_counts_as_gone(self):
+        empty = Path(self.temp.name) / "empty"
+        empty.mkdir()
+        with patch.object(tools.sys, "platform", "win32"):
+            self.assertFalse(tools._home_has_stdlib(empty))
+            self.assertTrue(tools._home_has_stdlib(self.base_folder))
+
+    def test_moved_environment_is_pointed_at_current_python_and_keeps_packages(self):
+        self.write_config(self.gone)
+        package = self.environment / "Lib/site-packages/esptool/__init__.py"
+        package.parent.mkdir(parents=True)
+        package.touch()
+        report = Mock()
+        with patch.object(tools.sys, "platform", "win32"), \
+                patch.object(tools, "run_tool", return_value=[]) as run:
+            self.assertTrue(tools._heal_idf_python(self.root, self.base, "3.14.2", {}, report, lambda: False))
+        config = tools._venv_config(self.environment)
+        self.assertEqual(config["home"], str(self.base_folder))
+        self.assertEqual(config["executable"], str(self.base))
+        self.assertEqual(config["include-system-site-packages"], "false")
+        self.assertTrue(package.is_file())
+        self.assertIn("pointing it at", report.call_args_list[0].args[0])
+        self.assertEqual(run.call_args.args[0][1:4], ["-I", "-B", "-c"])
+        self.assertEqual(list(self.environment.glob(".pyvenv-*")), [])
+
+    def test_environment_from_another_python_release_is_created_again(self):
+        self.write_config(self.gone, version="3.12.4.final.0")
+        report = Mock()
+        with patch.object(tools.sys, "platform", "win32"), patch.object(tools, "run_tool", return_value=[]):
+            self.assertFalse(tools._heal_idf_python(self.root, self.base, "3.14.2", {}, report, lambda: False))
+        self.assertEqual(tools._venv_config(self.environment)["home"], str(self.gone))
+
+    def test_environment_that_still_fails_after_healing_is_created_again(self):
+        self.write_config(self.gone)
+        with patch.object(tools.sys, "platform", "win32"), \
+                patch.object(tools, "run_tool", return_value=["Fatal Python error"]):
+            self.assertFalse(tools._heal_idf_python(self.root, self.base, "3.14.2", {}, Mock(), lambda: False))
+
+    def test_working_environment_is_left_alone(self):
+        self.write_config(self.base_folder)
+        before = (self.environment / "pyvenv.cfg").read_text(encoding="utf-8")
+        with patch.object(tools, "run_tool", return_value=[]):
+            self.assertTrue(tools._heal_idf_python(self.root, self.base, "3.14.2", {}, Mock(), lambda: False))
+        self.assertEqual((self.environment / "pyvenv.cfg").read_text(encoding="utf-8"), before)
+
+    def test_python_that_cannot_start_is_reported_as_not_starting(self):
+        with patch.object(tools, "run_tool", side_effect=OSError("No module named 'encodings'")):
+            self.assertFalse(tools._python_starts(self.python, cwd=self.root, environment={}, cancelled=None))
+        self.assertFalse(tools._python_starts(self.root / "missing.exe", cwd=self.root, environment={},
+                                              cancelled=None))
+
+    def test_missing_store_folders_are_created(self):
+        tools._ensure_store_folders(self.root)
+        for name in ("dist", "tmp", "builds", "wheels"):
+            self.assertTrue((self.root / name).is_dir(), name)
+        (self.root / "tmp").rmdir()
+        (self.root / "tmp").write_text("", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "is a file"):
+            tools._ensure_store_folders(self.root)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

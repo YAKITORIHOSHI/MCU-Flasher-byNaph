@@ -835,6 +835,27 @@ class MonitorChecks(Fixture):
         self.assertEqual(self.notes("info"), [f"--- Serial Monitor connected to 127.0.0.1:{port} over Wi-Fi ---"])
         self.assertFalse(self.online()[-1])
 
+    def test_a_board_that_announces_itself_but_whose_monitor_port_times_out_is_reachable(self):
+        # A Wi-Fi board whose monitor port does not answer read "Reconnecting" like a board that was gone,
+        # though Upload reached it: while mDNS still announces it, the mark blinks yellow and the note says why.
+        self.use_port(5000)
+        self.api._network_ports = {"127.0.0.1": {"device": "127.0.0.1", "seen": time.monotonic(), "missed": 0}}
+        with patch.object(self.api, "_open_wifi_monitor", side_effect=TimeoutError("timed out")):
+            self.api._start_serial_monitor()
+            self.assertEqual(self.states(), ["connecting", "reconnecting"])
+            self.assertEqual(self.online(), [False, True])
+            status = [payload for name, payload in self.events if name == "serial:status"][-1]
+            self.assertEqual(status.get("issue"), "no_answer")
+            [note] = self.notes("warning")
+            self.assertIn("is on the network and Wi-Fi uploads reach it, but port 5000 does not answer", note)
+            self.api._stop_serial_monitor()
+        # A board missed by discovery, or seen long ago, is not called reachable.
+        self.assertFalse(self.api._wifi_board_announced("127.0.0.2"))
+        self.api._network_ports["127.0.0.1"]["missed"] = 1
+        self.assertFalse(self.api._wifi_board_announced("127.0.0.1"))
+        self.api._network_ports["127.0.0.1"].update(missed=0, seen=time.monotonic() - 120)
+        self.assertFalse(self.api._wifi_board_announced("127.0.0.1"))
+
     def test_a_link_still_connecting_when_an_operation_starts_is_retried_after_it(self):
         # That attempt reported "disconnected" and ended the retries: the board never came back in
         # Serial Monitor until another upload restarted it (and this suite failed now and then).

@@ -1,11 +1,12 @@
 """Secret Keys: named values a sketch uses without writing them into its files.
 
-Three stores; for the same name the sketch's own key wins, then Cloud Keys, then the computer's:
+Three stores. Builds use two of them, and for the same name the sketch's own key wins over the computer's:
 - Local Keys (this sketch): ``<sketch>/.mcu_flasher_build_cache/secret_keys.json``, no other sketch reads it.
 - Global Keys (all sketches on this computer): ``secret-keys/global.json`` in the app's data.
-- Cloud Keys: the signed-in account's ``secret_vault``, so every computer it signs in on can use them;
-  no passphrase. Values are sealed with the vault's own random key, kept beside them, so they are as
-  private as the account. Each sign-in copies them here, sealed, for builds; sign-out removes the copy.
+- Cloud Keys: the signed-in account's ``secret_vault``, kept like a wallet: no build reads it. A key goes
+  into a build once it is added to Local or Global Keys from there (``copy_from_cloud``). Values are
+  sealed with the vault's own random key, kept beside them, so they are as private as the account. Each
+  sign-in copies them here, sealed with this computer's key; sign-out removes the copy.
 
 Each value is sealed with AES-GCM under this computer's key (Windows Credential Manager on Windows,
 a 0600 file in the app's data elsewhere), so a copied sketch folder carries only ciphertext. A build
@@ -397,6 +398,24 @@ def store_cloud(service, name: str, value: str, type_: str = DEFAULT_TYPE) -> No
     refresh_cloud(service)
 
 
+def copy_from_cloud(scope: str, name: str, sketch_dir=None) -> str:
+    """Add a Cloud Key to Local or Global Keys, with its type, from this computer's copy of the vault.
+    Cloud Keys themselves never reach a build: this is how one of them is put to use."""
+    if scope not in ("local", "global"):
+        raise SecretKeyError("Cloud Keys can be added to Local Keys or Global Keys.")
+    data = _read(_cloud_path())
+    token = _keys_of(data).get(name)
+    if token is None:
+        raise SecretKeyError(f"{name} is not in your Cloud Keys.")
+    value = _unseal(_computer_key(), token, _label("cloud", name))
+    if value is None:
+        raise SecretKeyError(f"{name} in Cloud Keys could not be read on this computer. Open Cloud Keys "
+                             "to bring your account's keys here again.")
+    type_ = _types_of(data).get(name, DEFAULT_TYPE)
+    store(scope, name, value, sketch_dir, type_)
+    return type_
+
+
 def remove_cloud(service, name: str) -> None:
     service.secret_vault("DELETE", "keys/" + name)
     service.secret_vault("DELETE", "types/" + name)
@@ -492,12 +511,13 @@ def _declares(text: str, name: str, python: bool) -> bool:
 
 
 def build_values(sketch_dir, sources, skipped: list | None = None) -> dict[str, tuple[str, str]]:
-    """The keys this sketch's sources name, the sketch's own over Cloud Keys over the
-    computer's. Without any store this costs three stat calls and no cryptography.
+    """The keys this sketch's sources name, the sketch's own over the computer's. Cloud Keys are
+    left out: they are storage only, until added to Local or Global Keys. Without any store this
+    costs two stat calls and no cryptography.
 
     A key whose name the sketch declares itself is left out, so the sketch's own value is the
     one built in; its name (never its value) goes into ``skipped`` when a list is given."""
-    stores = [("local", local_path(sketch_dir)), ("cloud", _cloud_path()), ("global", _global_path())]
+    stores = [("local", local_path(sketch_dir)), ("global", _global_path())]
     stores = [(scope, path) for scope, path in stores if path.is_file()]
     if not stores:
         return {}
@@ -523,7 +543,7 @@ def build_values(sketch_dir, sources, skipped: list | None = None) -> dict[str, 
                     continue
                 value = _unseal(_computer_key(), token, _label(scope, name))
                 if value is None:
-                    where = {"local": "Local Keys", "cloud": "Cloud Keys"}.get(scope, "Global Keys")
+                    where = "Local Keys" if scope == "local" else "Global Keys"
                     raise SecretKeyError(f"The secret key {name} in {where} was saved on another computer. "
                                          "Enter it again in Secret Keys.")
                 values[name] = (types.get(name, DEFAULT_TYPE), value)

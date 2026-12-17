@@ -917,7 +917,142 @@ def idf_ready() -> bool:
             and (root / "esp-idf/tools/idf.py").is_file()
             and (root / "tools").is_dir()
             and (root / "build-tools.json").is_file()
-            and venv_python(root / "python").is_file())
+            and venv_python(root / "python").is_file()
+            and not _venv_home_lost(root / "python"))
+
+
+def _venv_config(environment: Path) -> dict[str, str]:
+    """pyvenv.cfg's settings, names in lower case; empty when it is missing or unreadable."""
+    config = environment / "pyvenv.cfg"
+    try:
+        if config.is_symlink():
+            return {}
+        text = config.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    values = {}
+    for line in text.splitlines():
+        name, separator, value = line.partition("=")
+        if separator and name.strip():
+            values[name.strip().lower()] = value.strip()
+    return values
+
+
+def _home_has_stdlib(home: Path) -> bool:
+    """Whether a venv's interpreter finds Python's standard library from ``home``."""
+    try:
+        if not home.is_dir():
+            return False
+        if sys.platform != "win32":
+            return True
+        # The private runtime is python.org's embeddable package with python314.zip unpacked as Lib
+        # (sourceless .pyc files); older copies kept the zip.
+        return ((home / "Lib/os.py").is_file() or (home / "Lib/os.pyc").is_file()
+                or any(home.glob("python3*.zip")))
+    except OSError:
+        return False
+
+
+def _venv_home_lost(environment: Path) -> bool:
+    """Whether ``environment``'s pyvenv.cfg names a base Python folder that is gone.
+
+    A Windows venv's python.exe loads the standard library from that folder. When the application
+    moved (Program Files to Documents, a network share to the PC) or the short drive-root link it
+    was created through was removed, the copy stops at "Fatal Python error: Failed to import
+    encodings module" and every ESP-IDF step fails with python.exe exit code 1. ``python --version``
+    does not notice: it answers before the standard library loads."""
+    home = _venv_config(environment).get("home")
+    return bool(home) and not _home_has_stdlib(Path(home))
+
+
+_PYTHON_STARTS = "import encodings, os, sys; print(sys.version.split()[0])"
+
+
+def _python_starts(python: Path, *, cwd: Path, environment, cancelled) -> bool:
+    """Whether ``python`` starts with its standard library (``--version`` exits before loading it)."""
+    if not python.is_file():
+        return False
+    try:
+        return not run_tool([python, "-I", "-B", "-c", _PYTHON_STARTS], cwd=cwd, environment=environment,
+                            cancelled=cancelled, check=False, timeout=60)
+    except (OSError, TimeoutError, subprocess.SubprocessError):
+        return False
+
+
+def _point_venv_at(environment: Path, base: Path) -> None:
+    """Name ``base`` as ``environment``'s interpreter in pyvenv.cfg, keeping every installed package."""
+    config = environment / "pyvenv.cfg"
+    folder = str(base.parent)
+    wanted = {"home": folder, "executable": str(base), "base-prefix": folder,
+              "base-exec-prefix": folder, "base-executable": str(base)}
+    lines, written = [], set()
+    for line in config.read_text(encoding="utf-8", errors="replace").splitlines():
+        name = line.partition("=")[0].strip().lower()
+        if "=" in line and name in wanted:
+            if name not in written:
+                lines.append(f"{name} = {wanted[name]}")
+                written.add(name)
+            continue
+        lines.append(line)
+    if "home" not in written:
+        lines.insert(0, f"home = {folder}")
+    staging = config.with_name(f".pyvenv-{uuid4().hex[:8]}.cfg")
+    try:
+        staging.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(staging, config)
+    finally:
+        staging.unlink(missing_ok=True)
+
+
+def _same_python_release(environment: Path, version: str) -> bool:
+    """Whether the venv was made by the same Python major.minor as ``version`` (its packages' ABI)."""
+    recorded = _venv_config(environment)
+    recorded = recorded.get("version_info") or recorded.get("version") or ""
+    return recorded.split(".")[:2] == version.split(".")[:2] and len(version.split(".")) >= 2
+
+
+def _heal_idf_python(root: Path, base: Path, version: str, env: dict, report, cancelled) -> bool:
+    """Keep ESP-IDF's Python environment usable; False when it has to be created again.
+
+    An environment whose base Python folder is gone (see ``_venv_home_lost``) is pointed at this
+    application's private Python when that is the same release, so its packages stay and setup
+    does not download them again."""
+    environment = root / "python"
+    python = venv_python(environment)
+    if not python.is_file() or not (environment / "pyvenv.cfg").is_file():
+        return False
+    home = _venv_config(environment).get("home", "")
+    if not _venv_home_lost(environment) and _python_starts(python, cwd=root, environment=env, cancelled=cancelled):
+        return True
+    if sys.platform != "win32":
+        # A Linux or macOS venv's python links to its interpreter; a new one is the only repair.
+        return False
+    if not _same_python_release(environment, version):
+        report("ESP-IDF's Python environment was made by another Python release; creating it again…")
+        return False
+    report(f"ESP-IDF's Python environment pointed at {home or 'no Python'}, which this copy no longer uses; "
+           f"pointing it at {base.parent}…")
+    try:
+        _point_venv_at(environment, base)
+    except OSError as error:
+        report(f"Could not update {environment / 'pyvenv.cfg'} ({error}); creating the environment again…")
+        return False
+    if _python_starts(python, cwd=root, environment=env, cancelled=cancelled):
+        return True
+    report("ESP-IDF's Python environment still did not start; creating it again…")
+    return False
+
+
+def _ensure_store_folders(root: Path) -> None:
+    """Create the store's working folders an older or interrupted setup did not leave."""
+    for name in ("dist", "tmp", "builds", "wheels"):
+        folder = root / name
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except FileExistsError as error:
+            raise RuntimeError(f"{folder} is a file, so setup cannot use it as a folder. Move it aside and retry.") from error
+        except OSError as error:
+            raise RuntimeError(f"Could not create {folder}: {error}") from error
 
 
 def setup_problem() -> str:
@@ -1717,6 +1852,7 @@ def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
     if not base.is_file():
         raise RuntimeError("The application's private Python is unavailable. Run Bootstrap Repair.")
     physical_root, private_base = root, base
+    _ensure_store_folders(physical_root)
     root, base = _idf_execution_paths(root, base)
     if root != physical_root:
         report(f"Using Windows tool path {root}. The SDK stays at {physical_root}.")
@@ -1761,12 +1897,12 @@ def _prepare_idf(root: Path, report, cancelled, progress=None, firmware=None):
     report("Preparing ESP-IDF’s private Python environment…")
     progress.begin("python")
     python = venv_python(root / "python")
-    if (not python.is_file() or not (root / "python/pyvenv.cfg").is_file()
-            or run_tool([python, "--version"], cwd=root, environment=env, cancelled=cancelled, check=False)):
+    if not _heal_idf_python(root, base, versions[-1], env, report, cancelled):
         # The official installer refuses to create its own environment from
         # a venv. Create it with our private host interpreter first. A python.exe
         # that cannot start (empty DLLs from an earlier symlinked copy on a network
-        # share) is never reused: virtualenv would keep those files.
+        # share, or a base Python folder that is gone) is never reused: virtualenv
+        # would keep those files.
         _remove_tree(root / "python")
         _create_venv(base, root / "python", copies=sys.platform == "win32", cwd=root, environment=env,
                      report=report, cancelled=cancelled, timeout=180)

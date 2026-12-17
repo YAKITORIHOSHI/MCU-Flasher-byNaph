@@ -23,6 +23,11 @@ const MUTED: Color32 = Color32::from_rgb(89, 94, 88);
 const TERMINAL: Color32 = Color32::from_rgb(26, 30, 28);
 const LIMIT: usize = 4000;
 
+/// Byte offset of a character index in a row's text.
+fn job_byte(text: &str, chars: usize) -> usize {
+    text.char_indices().nth(chars).map_or(text.len(), |(byte, _)| byte)
+}
+
 fn log_columns(text: &str) -> usize {
     let text = crate::ansi::strip(text);
     text.split('\t').map(UnicodeWidthStr::width).sum::<usize>() + text.matches('\t').count() * 4
@@ -98,6 +103,15 @@ impl Palette {
             Tone::Primary => (YELLOW, INK, INK),
             Tone::Danger => (CORAL, INK, INK),
             Tone::Secondary => (self.surface, self.ink, self.border),
+        }
+    }
+
+    /// Web and IP addresses in the Serial monitor.
+    fn link_color(self) -> Color32 {
+        if self.dark {
+            Color32::from_rgb(122, 184, 255)
+        } else {
+            Color32::from_rgb(18, 92, 196)
         }
     }
 
@@ -217,29 +231,61 @@ fn monitor_options_height(ui: &egui::Ui, width: f32) -> f32 {
     rows * row + (rows - 1.0) * spacing.item_spacing.y
 }
 
-/// The mark beside the Serial port caption: green while the port's monitor is connected,
-/// yellow while it connects, red when it is not connected; hovering names the state.
-fn port_status(state: &str, wifi: bool) -> (Color32, &'static str) {
+/// The mark beside the Serial port caption, in the same colors as the main app on every system:
+/// green connected; blinking green while an action runs (compile, upload, clean, reload);
+/// red not connected; blinking red while Lite pulses DTR/RTS to reset the board; yellow
+/// connecting or reconnecting; blinking yellow when the board is reachable but something is
+/// wrong (a Wi-Fi board that Upload reaches while its monitor port refuses or does not answer).
+/// Returns the color, the words for hovering, and whether the mark blinks.
+fn port_status(state: &str, wifi: bool) -> (Color32, &'static str, bool) {
     let (green, yellow, red) = (
         Color32::from_rgb(38, 162, 72),
         Color32::from_rgb(222, 160, 10),
         Color32::from_rgb(214, 64, 56),
     );
     match (state, wifi) {
-        ("connected", false) => (green, "Connected"),
-        ("connected", true) => (green, "Connected over Wi-Fi"),
-        ("connecting", false) => (yellow, "Connecting..."),
-        ("connecting", true) => (yellow, "Connecting over Wi-Fi..."),
-        ("reconnecting", false) => (yellow, "Reconnecting..."),
-        ("reconnecting", true) => (yellow, "Reconnecting over Wi-Fi..."),
-        (_, false) => (red, "Not connected"),
-        (_, true) => (red, "Not connected over Wi-Fi"),
+        ("resetting", _) => (red, "Resetting the board (DTR/RTS)", true),
+        ("busy", _) => (green, "Busy with the current action", true),
+        ("connected", false) => (green, "Connected", false),
+        ("connected", true) => (green, "Connected over Wi-Fi", false),
+        ("connecting", false) => (yellow, "Connecting...", false),
+        ("connecting", true) => (yellow, "Connecting over Wi-Fi...", false),
+        ("reconnecting", false) => (yellow, "Reconnecting...", false),
+        ("reconnecting", true) => (yellow, "Reconnecting over Wi-Fi...", false),
+        ("no_server", _) => (
+            yellow,
+            "Reachable over Wi-Fi; uploads reach it, but its sketch serves no Serial Monitor",
+            true,
+        ),
+        ("no_answer", _) => (
+            yellow,
+            "Reachable over Wi-Fi; uploads reach it, but its monitor port does not answer yet",
+            true,
+        ),
+        (_, false) => (red, "Not connected", false),
+        (_, true) => (red, "Not connected over Wi-Fi", false),
     }
 }
 
+/// How long the mark blinks red after a DTR/RTS pulse, which itself takes a fraction of a second.
+const RESET_BLINK: Duration = Duration::from_millis(1600);
+/// Half a blink: on, then faint.
+const BLINK_HALF: Duration = Duration::from_millis(500);
+
 /// A Wi-Fi mark for a Wi-Fi (OTA) port, a dot for a USB port, colored by `port_status`.
 fn port_mark(ui: &mut egui::Ui, state: &str, wifi: bool, port: &str) -> egui::Response {
-    let (color, status) = port_status(state, wifi);
+    let (color, status, blink) = port_status(state, wifi);
+    let color = if blink {
+        ui.ctx().request_repaint_after(BLINK_HALF);
+        let half = (ui.input(|input| input.time) / BLINK_HALF.as_secs_f64()) as u64;
+        if half % 2 == 1 {
+            color.gamma_multiply(0.25) // The off half: faint, so the mark keeps its place.
+        } else {
+            color
+        }
+    } else {
+        color
+    };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
     let painter = ui.painter();
     if wifi {
@@ -512,6 +558,21 @@ struct KeysView {
     confirm: Option<String>,
     /// The key was saved or deleted: the entry row empties and Variable takes the cursor.
     saved: bool,
+    /// The question is about a key added from Cloud Keys: Replace adds it again, replacing.
+    confirm_from_cloud: bool,
+    /// Signed in, but the account did not answer at this opening: only the Cloud tab waits for it.
+    cloud_problem: String,
+    cloud_problem_title: String,
+    /// Local and Global Keys, with the account's Cloud Keys open: "Add from Cloud" and its keys.
+    cloud_add: bool,
+    cloud_keys: Vec<CloudKey>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct CloudKey {
+    name: String,
+    label: String,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -1345,6 +1406,11 @@ pub struct LiteApp {
     connected: bool,
     /// The monitor's last state: "connecting" and "reconnecting" mean a Wi-Fi monitor is still trying.
     monitor_state: String,
+    /// A Wi-Fi board that Upload reaches while its monitor port refuses ("no_server") or does not
+    /// answer ("no_answer"); empty otherwise.
+    monitor_issue: String,
+    /// Lite pulsed DTR/RTS on the selected port: the mark blinks red until then.
+    reset_until: Option<Instant>,
     question: Option<Question>,
     question_password: String,
     /// The Logs list's guide is open.
@@ -1615,6 +1681,8 @@ impl LiteApp {
             speed_question: None,
             connected: false,
             monitor_state: String::new(),
+            monitor_issue: String::new(),
+            reset_until: None,
             question: None,
             question_password: String::new(),
             logs_guide: false,
@@ -1917,6 +1985,10 @@ impl LiteApp {
     fn action(&mut self, cmd: &str) {
         self.pending = true;
         self.error.clear();
+        // Compile and Upload report in the Build monitor: show it while they run.
+        if matches!(cmd, "compile" | "upload") {
+            self.show_build_monitor();
+        }
         self.send(
             json!({"cmd": cmd, "clear_build": self.clear_build, "clear_serial": self.clear_serial}),
         );
@@ -2370,9 +2442,22 @@ impl LiteApp {
             "console:clear" => self.build_log = Log::default(),
             "firmware" => self.firmware = serde_json::from_value(data).ok(),
             "serial:clear" => self.serial_log = Log::default(),
+            "port:reset" => {
+                let port = text("port");
+                if !self.port.is_empty() && (port.is_empty() || port == self.port) {
+                    self.reset_until = Some(Instant::now() + RESET_BLINK);
+                }
+            }
             "serial:status" => {
                 self.connected = data["connected"].as_bool().unwrap_or(false);
                 self.monitor_state = text("state");
+                self.monitor_issue = if self.connected || data["online"].as_bool() != Some(true) {
+                    String::new()
+                } else if data["issue"].as_str() == Some("no_answer") {
+                    "no_answer".into()
+                } else {
+                    "no_server".into()
+                };
                 if let Some(baud) = data["baud"].as_u64() {
                     self.baud = baud as u32;
                 }
@@ -3210,6 +3295,26 @@ impl LiteApp {
         ));
     }
 
+    /// What the port mark shows now, in `port_status`'s words.
+    fn port_light(&self, now: Instant) -> &str {
+        let resetting = self.busy
+            && matches!(
+                self.phase.as_str(),
+                "reset" | "resetting" | "hard_reset" | "soft_reset"
+            );
+        if resetting || self.reset_until.is_some_and(|until| now < until) {
+            "resetting"
+        } else if self.busy {
+            "busy"
+        } else if self.connected {
+            "connected"
+        } else if !self.monitor_issue.is_empty() {
+            self.monitor_issue.as_str()
+        } else {
+            self.monitor_state.as_str()
+        }
+    }
+
     fn show_build_monitor(&mut self) {
         self.resources_open = false;
         self.serial_tab = false;
@@ -3620,11 +3725,7 @@ impl LiteApp {
                 ui.horizontal(|ui| {
                     caption(ui, "Serial port");
                     if !self.port.is_empty() {
-                        let state = if self.connected {
-                            "connected"
-                        } else {
-                            self.monitor_state.as_str()
-                        };
+                        let state = self.port_light(Instant::now());
                         port_mark(ui, state, self.network_port(), &self.port);
                     }
                 });
@@ -4353,6 +4454,7 @@ impl LiteApp {
                 } else {
                     count + usize::from(partial.is_some())
                 };
+                let mut clicked_link: Option<String> = None;
                 let output = egui::ScrollArea::both()
                     .max_width(ui.available_width())
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
@@ -4368,6 +4470,8 @@ impl LiteApp {
                     .min_scrolled_height(height)
                     .show_rows(ui, row_height, rows, |ui, range| {
                         ui.set_min_width(content_width);
+                        let link_color = palette.link_color();
+                        let serial = self.serial_tab;
                         for row in range {
                             let line = match &shown {
                                 Some(shown) => shown.get(row).copied(),
@@ -4404,19 +4508,54 @@ impl LiteApp {
                                 |ui| {
                                     // A device's ANSI colors and styles paint the row; other
                                     // escape sequences stay hidden.
-                                    let label = if text.contains('\x1b') {
-                                        egui::Label::new(crate::ansi::layout(
+                                    let mut job = if text.contains('\x1b') {
+                                        crate::ansi::layout(
                                             text,
                                             FontId::monospace(13.0),
                                             color,
                                             &palette.ansi_colors(),
-                                        ))
+                                        )
                                     } else {
-                                        egui::Label::new(
-                                            RichText::new(text).monospace().size(13.0).color(color),
+                                        egui::text::LayoutJob::simple_singleline(
+                                            text.to_owned(),
+                                            FontId::monospace(13.0),
+                                            color,
                                         )
                                     };
-                                    ui.add(label.selectable(true).extend())
+                                    // Serial rows: web and IP addresses open in the browser.
+                                    let links = if serial && !empty {
+                                        crate::links::find(&job.text)
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    crate::links::style(&mut job, &links, link_color);
+                                    let galley = (!links.is_empty())
+                                        .then(|| ui.painter().layout_job(job.clone()));
+                                    let response = ui.add(
+                                        egui::Label::new(job)
+                                            .selectable(true)
+                                            .extend()
+                                            .sense(egui::Sense::click()),
+                                    );
+                                    if let (Some(galley), Some(pointer)) =
+                                        (galley, response.hover_pos())
+                                    {
+                                        let cursor = galley.cursor_from_pos(
+                                            pointer - response.rect.left_top(),
+                                        );
+                                        let byte = job_byte(&galley.job.text, cursor.index);
+                                        if let Some(link) = crate::links::at(&links, byte) {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            if response.clicked() {
+                                                clicked_link = Some(link.url.clone());
+                                            }
+                                            response.clone().on_hover_text(format!(
+                                                "Open {} in your browser",
+                                                link.url
+                                            ));
+                                        }
+                                    }
+                                    response
                                 },
                             );
                             #[cfg(test)]
@@ -4428,6 +4567,11 @@ impl LiteApp {
                             let _ = row;
                         }
                     });
+                if let Some(url) = clicked_link {
+                    if let Err(error) = crate::desktop::open_url(&url) {
+                        self.error = error;
+                    }
+                }
                 #[cfg(test)]
                 {
                     self.monitor_geometry = Some((
@@ -4909,6 +5053,25 @@ impl LiteApp {
             self.keys_request(json!({"action": "scope", "scope": scope}));
         }
         ui.add(egui::Label::new(RichText::new(&self.keys.hint).color(palette.muted)).wrap());
+        if !self.keys.cloud_problem.is_empty() {
+            // Cloud Keys could not reach the account; Local and Global Keys work as usual.
+            ui.label(RichText::new(&self.keys.cloud_problem_title).font(bold(15.0)));
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&self.keys.cloud_problem).color(palette.log_color(LogTone::Error)),
+                )
+                .wrap(),
+            );
+            let again = ui
+                .add_enabled_ui(!self.keys_waiting, |ui| {
+                    button(ui, "Try again", "", Tone::Primary, egui::vec2(116.0, 36.0)).clicked()
+                })
+                .inner;
+            if again {
+                self.keys_request(json!({"action": "retry"}));
+            }
+            return;
+        }
         if !self.keys.signed_in {
             // Cloud Keys, signed out: the Open sketch dialog's Cloud tab signs in.
             if button(ui, "Sign in", "", Tone::Primary, egui::vec2(116.0, 36.0)).clicked() {
@@ -5051,6 +5214,9 @@ impl LiteApp {
         });
         let confirm = self.keys.confirm.clone();
         let (mut replace, mut keep, mut delete) = (false, false, false);
+        let mut from_cloud: Option<String> = None;
+        let cloud_keys = self.keys.cloud_keys.clone();
+        let cloud_add = self.keys.cloud_add;
         action_row(ui, false, 36.0, |ui| {
             ui.add_enabled_ui(ready, |ui| {
                 if let Some(name) = &confirm {
@@ -5062,6 +5228,20 @@ impl LiteApp {
                     delete = button(ui, "Delete", "", Tone::Danger, egui::vec2(110.0, 36.0))
                         .on_hover_text("Delete the key named in Variable")
                         .clicked();
+                    // Cloud Keys are a wallet: a build uses one once it is added here.
+                    if cloud_add {
+                        menu_button(ui, "Add from Cloud", egui::vec2(150.0, 36.0), |ui| {
+                            if cloud_keys.is_empty() {
+                                ui.label("Your Cloud Keys have no keys yet.");
+                            }
+                            for key in &cloud_keys {
+                                if ui.button(format!("{}    {}", key.name, key.label)).clicked() {
+                                    from_cloud = Some(key.name.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
                 }
             });
         });
@@ -5077,12 +5257,17 @@ impl LiteApp {
             self.keys.confirm = None;
             self.keys.status = format!("{} was kept as it was.", confirm.unwrap_or_default());
             self.keys.problem = false;
+        } else if replace && self.keys.confirm_from_cloud {
+            let name = confirm.unwrap_or_default();
+            self.keys_request(json!({"action": "add_from_cloud", "name": name, "replace": true}));
         } else if replace {
             self.keys_request(store(true, self));
         } else if save && confirm.is_none() {
             self.keys_request(store(false, self));
         } else if delete {
             self.keys_request(json!({"action": "remove", "name": self.key_name.trim()}));
+        } else if let Some(name) = from_cloud {
+            self.keys_request(json!({"action": "add_from_cloud", "name": name}));
         }
     }
 
@@ -5885,6 +6070,19 @@ mod verification {
         assert!(!app.key_focus, "Variable took the focus");
         app.event(keys_fixture(json!({"scope": "cloud", "signed_in": false, "usable": false, "rows": []})));
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
+        // An account that does not answer: only the Cloud tab says so, with Try again.
+        app.event(keys_fixture(json!({"scope": "cloud", "usable": false, "rows": [],
+            "cloud_problem": "Fixture outage", "cloud_problem_title": "Cloud Keys could not reach your account"})));
+        assert!(app.keys.unlocked && app.keys.cloud_problem == "Fixture outage");
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
+        // Global Keys with Cloud Keys open: Add from Cloud lists them; a taken name asks first.
+        app.event(keys_fixture(json!({"scope": "global", "cloud_add": true,
+            "cloud_keys": [{"name": "API_PORT", "label": "int (MicroPython)"}]})));
+        assert!(app.keys.cloud_add && app.keys.cloud_keys[0].name == "API_PORT");
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
+        app.event(keys_fixture(json!({"scope": "global", "confirm": "API_PORT", "confirm_from_cloud": true})));
+        assert!(app.keys.confirm_from_cloud);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
         app.close_keys();
         assert!(!app.keys_open && !app.keys.unlocked && app.key_password.is_empty());
         app.event(keys_fixture(json!({})));
@@ -6513,14 +6711,56 @@ mod verification {
 
     #[test]
     fn port_mark_colors_follow_the_monitor_state() {
-        let (green, _) = port_status("connected", true);
-        let (yellow, words) = port_status("reconnecting", true);
-        let (red, idle) = port_status("disconnected", false);
+        let (green, _, steady) = port_status("connected", true);
+        let (yellow, words, _) = port_status("reconnecting", true);
+        let (red, idle, _) = port_status("disconnected", false);
+        assert!(!steady);
         assert_eq!(port_status("connecting", false).0, yellow);
         assert_eq!(port_status("", true).0, red);
         assert!(green != yellow && yellow != red && green != red);
         assert_eq!(words, "Reconnecting over Wi-Fi...");
         assert_eq!(idle, "Not connected");
+        // Blinking: green while an action runs, red for a DTR/RTS reset, yellow when reachable
+        // with an issue. Steady: everything else.
+        assert_eq!(port_status("busy", false), (green, "Busy with the current action", true));
+        assert_eq!(port_status("resetting", true).0, red);
+        assert!(port_status("resetting", false).2);
+        for issue in ["no_server", "no_answer"] {
+            let (color, _, blink) = port_status(issue, true);
+            assert!(color == yellow && blink, "{issue}");
+        }
+        for state in ["connected", "connecting", "reconnecting", "disconnected"] {
+            assert!(!port_status(state, false).2, "{state} is steady");
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.port = "/dev/ttyUSB0".into();
+        let now = Instant::now();
+        let status = |app: &mut LiteApp, data: serde_json::Value| {
+            app.event(Event { event: "serial:status".into(), data });
+        };
+        status(&mut app, json!({"connected": true, "state": "connected"}));
+        assert_eq!(app.port_light(now), "connected");
+        app.busy = true;
+        app.phase = "compiling".into();
+        assert_eq!(app.port_light(now), "busy");
+        app.phase = "reset".into();
+        assert_eq!(app.port_light(now), "resetting");
+        app.busy = false;
+        app.event(Event { event: "port:reset".into(), data: json!({"port": "/dev/ttyUSB9"}) });
+        assert_eq!(app.port_light(now), "connected", "another port's reset leaves this mark alone");
+        app.event(Event { event: "port:reset".into(), data: json!({"port": "/dev/ttyUSB0"}) });
+        assert_eq!(app.port_light(Instant::now()), "resetting");
+        assert_eq!(app.port_light(Instant::now() + RESET_BLINK), "connected");
+        status(&mut app, json!({"connected": false, "state": "reconnecting", "online": true}));
+        assert_eq!(app.port_light(Instant::now() + RESET_BLINK), "no_server");
+        status(&mut app, json!({"connected": false, "state": "reconnecting", "online": true, "issue": "no_answer"}));
+        assert_eq!(app.port_light(Instant::now() + RESET_BLINK), "no_answer");
+        status(&mut app, json!({"connected": false, "state": "reconnecting"}));
+        assert_eq!(app.port_light(Instant::now() + RESET_BLINK), "reconnecting");
+        status(&mut app, json!({"connected": false, "state": "disconnected"}));
+        assert_eq!(app.port_light(Instant::now() + RESET_BLINK), "disconnected");
     }
 
     #[test]
@@ -7614,6 +7854,38 @@ mod verification {
             &mut app,
             json!({"is_busy": false, "phase": "idle", "op": "upload", "success": true})
         ));
+    }
+
+    #[test]
+    fn compile_and_upload_bring_the_build_monitor_forward() {
+        let ctx = egui::Context::default();
+        for cmd in ["compile", "upload"] {
+            let mut app = LiteApp::with_context(&ctx, true);
+            app.serial_tab = true;
+            app.compact_controls = true;
+            app.action(cmd);
+            assert!(!app.serial_tab && !app.compact_controls, "{cmd}");
+        }
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.serial_tab = true;
+        app.action("clean");
+        assert!(app.serial_tab, "other actions leave the chosen monitor alone");
+    }
+
+    #[test]
+    fn serial_addresses_are_underlined_in_the_link_color() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.serial_tab = true;
+        app.serial_log.push("IP address: 192.168.4.1", "", true);
+        let links = crate::links::find(&app.serial_log.lines[0].text);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].url, "http://192.168.4.1");
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.monitor(ui));
+        });
+        assert!(app.error.is_empty());
+        assert_eq!(job_byte("aé1", 2), 3);
     }
 
     #[test]

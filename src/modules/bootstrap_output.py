@@ -39,6 +39,8 @@ class PackageOutput:
         self.item = "PlatformIO package"
         self.phase = None
         self.percent = None
+        self.detail = ""  # Shown after the item, such as "2 of 3 done, 412 of 610 MB".
+        self._shown_detail = ""
         self._line = []
         self._shortened = False
         self._escape = 0
@@ -95,6 +97,7 @@ class PackageOutput:
                     "Copying": "Copied", "Verifying": "Verified"}.get(self.phase, self.phase)
             self.emit("ok", f"{past} {self.item} — 100%")
         self.phase, self.percent = None, None
+        self.detail = self._shown_detail = ""
 
     def _progress(self, phase, percent):
         if percent is not None:
@@ -104,10 +107,14 @@ class PackageOutput:
             if previous is not None and percent < previous:
                 return
             self._phase_progress[key] = percent
+        unchanged = self.detail == self._shown_detail
         if phase == self.phase and (percent is None or (self.percent is not None and percent <= self.percent)):
-            return  # Parallel downloads can report earlier percentages out of order.
+            if unchanged:
+                return  # Parallel downloads can report earlier percentages out of order.
+            percent = self.percent  # New megabytes at the same percent still show.
         self.phase, self.percent = phase, percent
-        label = f"  {phase} — {self.item}"
+        self._shown_detail = self.detail
+        label = f"  {phase} — {self.item}" + (f" ({self.detail})" if self.detail else "")
         if self.percent is not None:
             width = 30
             filled = round(width * self.percent / 100)
@@ -124,8 +131,10 @@ class PackageOutput:
         if files := re.fullmatch(r"Package files: (Copying|Verifying) (\d+)%", text):
             self._progress(files[1], int(files[2]))
             return
-        if archives := re.fullmatch(r"Preloaded package archives: \d+/\d+ \((\d+)%\)", text):
-            self._progress("Downloading", int(archives[1]))
+        if archives := re.fullmatch(r"Preloaded package archives: (\d+)/(\d+) \((\d+)%\)(?:, (.+))?", text):
+            self.item = "package archives"
+            self.detail = f"{archives[1]} of {archives[2]} done" + (f", {archives[4]}" if archives[4] else "")
+            self._progress("Downloading", int(archives[3]))
             return
         manager = re.match(r"(?:Tool|Platform|Library) Manager:\s*(.*)", text, re.I)
         body = manager[1] if manager else text

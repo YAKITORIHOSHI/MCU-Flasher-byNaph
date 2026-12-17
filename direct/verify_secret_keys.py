@@ -195,8 +195,20 @@ class CloudVault(unittest.TestCase):
             sketch = self.tmp / "S"
             sketch.mkdir()
             (sketch / "main.py").write_text("from secret_keys import API_TOKEN\n", encoding="utf-8")
+            # Cloud Keys are a wallet: no build reads them until one is added to Local or Global Keys.
+            self.assertEqual(secret_keys.build_values(sketch, [sketch / "main.py"]), {})
+            secret_keys.store_cloud(self.vault, "API_PORT", "443", "py:int")
+            self.assertEqual(secret_keys.copy_from_cloud("local", "API_PORT", sketch), "py:int")
+            self.assertEqual(secret_keys.copy_from_cloud("global", "API_TOKEN"), secret_keys.DEFAULT_TYPE)
+            (sketch / "main.py").write_text("from secret_keys import API_TOKEN, API_PORT\n", encoding="utf-8")
             self.assertEqual(secret_keys.build_values(sketch, [sketch / "main.py"]),
-                             {"API_TOKEN": (secret_keys.DEFAULT_TYPE, "s3cr3t-value")})
+                             {"API_TOKEN": (secret_keys.DEFAULT_TYPE, "s3cr3t-value"), "API_PORT": ("py:int", "443")})
+            for scope, name in (("cloud", "API_TOKEN"), ("global", "NOT_THERE")):
+                with self.assertRaises(secret_keys.SecretKeyError):
+                    secret_keys.copy_from_cloud(scope, name)
+            secret_keys.remove("global", "API_TOKEN")
+            secret_keys.remove("local", "API_PORT", sketch)
+            secret_keys.remove_cloud(self.vault, "API_PORT")
             vault_key = self.vault.data["key"]
             secret_keys.store_cloud(self.vault, "OTHER_TOKEN", "x")
             self.assertEqual(self.vault.data["key"], vault_key)  # One key per account, made with its first Cloud Key.
@@ -288,6 +300,7 @@ class SecretKeysWindowChecks(unittest.TestCase):
         window.show_scope("global")
         self.assertEqual(window.table.rowCount(), 1)
         self.assertFalse(window.editor_row.isHidden())
+        self.assertTrue(window.cloud_add_button.isHidden(), "Signed out: no Cloud Keys to add from")
         # Only Cloud Keys asks to sign in, and then for the account's Secret Keys password.
         window.show_scope("cloud")
         self.assertFalse(window.sign_in_panel.isHidden())
@@ -482,6 +495,70 @@ class SecretKeysWindowChecks(unittest.TestCase):
         self.assertTrue(window.sign_in_panel.isHidden())
         self.assertFalse(window.table.isHidden())
         self.assertFalse(window.editor_row.isHidden())
+
+    def test_an_account_that_does_not_answer_never_locks_local_and_global_keys(self):
+        window, vault = self.window, self.vault
+        secret_keys.store("global", "OTA_PASSWORD", "board-pass")
+        with mock.patch.object(secret_keys, "refresh_cloud", side_effect=RuntimeError("Fixture outage")):
+            self.open()
+            self.assertIs(window.pages.currentWidget(), window.keys_page)
+            self.assertIn("could not reach your account", window.status.text())
+            window.show_scope("global")
+            self.assertEqual(window.table.rowCount(), 1)
+            self.assertTrue(window.cloud_add_button.isHidden())
+            window.name_edit.setText("WIFI_SSID")
+            window.value_edit.setText("lab-net")
+            window.save_button.click()
+            self.assertEqual(secret_keys.reveal("global", "WIFI_SSID"), "lab-net")
+            # Only the Cloud tab waits for the account, with a way to try it again.
+            window.show_scope("cloud")
+            self.assertFalse(window.sign_in_panel.isHidden())
+            self.assertEqual(window.sign_in_heading.text(), "Cloud Keys could not reach your account")
+            self.assertEqual(window.sign_in_about.text(), "Fixture outage")
+            self.assertEqual(window.sign_in_button.text(), "Try again")
+            for widget in (window.table, window.editor_row, window.save_button, window.delete_button):
+                self.assertTrue(widget.isHidden(), widget)
+            window.show_scope("local")
+            self.assertTrue(window.sign_in_panel.isHidden())
+            window.show_scope("cloud")
+        window.sign_in_button.click()  # The account answers now: it asks for its Secret Keys password.
+        self.settle()
+        self.assertIs(window.pages.currentWidget(), window.gate)
+        self.assertEqual(window._gate_mode, "create")
+        # With a password on this computer, an outage still opens everything with that password.
+        window.hide()
+        secret_keys.set_password(vault, "open sesame")
+        with mock.patch.object(secret_keys, "refresh_cloud", side_effect=RuntimeError("Fixture outage")):
+            self.open("open sesame")
+        self.assertIs(window.pages.currentWidget(), window.keys_page)
+
+    def test_cloud_keys_are_a_wallet_added_to_local_or_global_keys(self):
+        window, vault = self.window, self.vault
+        secret_keys.set_password(vault, "open sesame")
+        secret_keys.store_cloud(vault, "API_TOKEN", "tok-123")
+        secret_keys.store_cloud(vault, "API_PORT", "443", "py:int")
+        self.open("open sesame")
+        window.show_scope("global")
+        self.assertFalse(window.cloud_add_button.isHidden())
+        self.assertTrue(window.cloud_add_button.isEnabled())
+        window._add_from_cloud("API_PORT")
+        self.assertEqual(secret_keys.reveal("global", "API_PORT"), "443")
+        self.assertEqual((window.table.item(0, 0).text(), window.table.item(0, 1).text()),
+                         ("int (MicroPython)", "API_PORT"))
+        self.assertIn("Added API_PORT from Cloud Keys to Global Keys", window.status.text())
+        with mock.patch.object(window, "_replace", return_value=False):
+            window._add_from_cloud("API_PORT")
+        self.assertIn("kept as it was", window.status.text())
+        window.show_scope("local")
+        self.assertFalse(window.cloud_add_button.isHidden())
+        window._add_from_cloud("API_TOKEN")
+        self.assertEqual(secret_keys.reveal("local", "API_TOKEN", self.sketch), "tok-123")
+        window.show_scope("cloud")
+        self.settle()
+        self.assertTrue(window.cloud_add_button.isHidden(), "Only Local and Global Keys add from the cloud")
+        vault.is_authenticated = False
+        window.show_scope("global")
+        self.assertTrue(window.cloud_add_button.isHidden(), "Signed out: the button goes")
 
 
 if __name__ == "__main__":

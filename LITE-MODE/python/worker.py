@@ -521,7 +521,7 @@ class Worker:
                 if name in {"compat_confirm:requested", "ota_password:requested"} and isinstance(data, dict):
                     owner.ask(name, data)
                     return
-                if name not in {"console:log", "serial:log", "console:clear", "serial:clear", "operation:phase", "serial:status", "console:progress", "notification"}:
+                if name not in {"console:log", "serial:log", "console:clear", "serial:clear", "operation:phase", "serial:status", "console:progress", "notification", "port:reset"}:
                     return
                 if name == "notification" and isinstance(data, dict):
                     data = {key: str(data.get(key, ""))[:2048] for key in ("title", "message", "type")}

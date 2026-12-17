@@ -1287,5 +1287,107 @@ class OfflineChecks(unittest.TestCase):
             self.assertEqual(board_catalog.load_registry_board_catalog()[0]["id"], "future")
 
 
+class ArchiveDownloadProgressChecks(unittest.TestCase):
+    """Concurrent package downloads keep the setup progress row moving."""
+
+    def test_progress_line_follows_bytes_while_a_large_archive_arrives(self):
+        self.assertEqual(setup._archive_progress(2, 3, 412_000_000, 610_000_000),
+                         "Preloaded package archives: 2/3 (67%), 412 of 610 MB")
+        self.assertEqual(setup._archive_progress(2, 3, 500_000_000, 610_000_000),
+                         "Preloaded package archives: 2/3 (81%), 500 of 610 MB")
+        self.assertEqual(setup._archive_progress(0, 3, 2_500_000, 0),
+                         "Preloaded package archives: 0/3 (0%), 2.5 MB")
+        self.assertIn("(99%)", setup._archive_progress(2, 3, 700_000_000, 610_000_000))
+        self.assertIn("(100%)", setup._archive_progress(3, 3, 610_000_000, 610_000_000))
+
+    def test_new_download_bytes_count_only_downloads_started_after_the_snapshot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "old-archive").write_bytes(b"x" * 50)
+            (folder / "usage.db").write_bytes(b"x" * 10)
+            before = {path.name for path in folder.iterdir()}
+            (folder / "tmpabc").write_bytes(b"x" * 300)
+            (folder / "finished").write_bytes(b"x" * 200)
+            (folder / "finished.lock").write_bytes(b"x" * 7)
+            self.assertEqual(setup._new_download_bytes(folder, before), 500)
+            self.assertEqual(setup._new_download_bytes(folder / "missing", before), 0)
+
+    def test_setup_row_shows_megabytes_even_when_the_percent_holds(self):
+        from src.modules.bootstrap_output import PackageOutput
+        events = []
+        output = PackageOutput(lambda *event: events.append(event))
+        output.feed("Downloading 3 missing package archives together...\n"
+                    "Preloaded package archives: 0/3 (40%), 244 of 610 MB\n"
+                    "Preloaded package archives: 2/3 (67%), 410 of 610 MB\n"
+                    "Preloaded package archives: 2/3 (67%), 412 of 610 MB\n"
+                    "Preloaded package archives: 3/3 (100%), 610 of 610 MB\n")
+        rows = [text for kind, text in events if kind == "progress"]
+        self.assertIn("  Downloading — package archives (2 of 3 done, 412 of 610 MB)\n", rows[-2])
+        self.assertTrue(rows[-2].endswith("67%"), rows[-2])
+        self.assertTrue(rows[-1].endswith("100%"), rows[-1])
+        output.feed("Tool Manager: Installing toolchain-xtensa-esp32s3 @ 14.2.0\nDownloading 10%\n")
+        self.assertEqual(events[-1], ("progress", "  Downloading — toolchain-xtensa-esp32s3 @ 14.2.0\n  "
+                                      + "▰" * 3 + "▱" * 27 + "  10%"))
+
+    def test_prefetch_reports_bytes_before_any_archive_finishes(self):
+        import threading
+        import time
+        from types import ModuleType
+        with tempfile.TemporaryDirectory() as folder:
+            downloads = Path(folder) / "downloads"
+            downloads.mkdir()
+            release = threading.Event()
+
+            class Manager:
+                log = Mock(level=20)
+
+                def __init__(self, store):
+                    pass
+
+                def get_package(self, spec):
+                    return None
+
+                def get_download_dir(self):
+                    return str(downloads)
+
+                def set_log_level(self, level):
+                    pass
+
+                def fetch_registry_package(self, spec):
+                    return {"versions": [spec.name]}
+
+                def pick_best_registry_version(self, versions, spec):
+                    return {"files": [spec.name]}
+
+                def pick_compatible_pkg_file(self, files):
+                    return {"download_url": files[0], "size": 1_000_000, "checksum": {"sha256": ""}}
+
+                def download(self, url, checksum):
+                    (downloads / f"tmp-{url}").write_bytes(b"x" * 400_000)
+                    release.wait(10)
+                    (downloads / f"tmp-{url}").write_bytes(b"x" * 1_000_000)
+
+            tool = ModuleType("platformio.package.manager.tool")
+            tool.ToolPackageManager = Manager
+            mirror = ModuleType("platformio.registry.mirror")
+            mirror.RegistryFileMirrorIterator = lambda url: iter([(url, "")])
+            specs = [SimpleNamespace(name=name, external=False, humanize=lambda name=name: name)
+                     for name in ("a", "b")]
+            lines = []
+
+            def log(line):
+                lines.append(line)
+                if line.startswith("Preloaded package archives: 0/2") and "0.8 of 2 MB" in line:
+                    release.set()
+
+            with patch.dict(sys.modules, {"platformio.package.manager.tool": tool,
+                                          "platformio.registry.mirror": mirror}):
+                started = time.monotonic()
+                self.assertEqual(setup.prefetch_package_archives(folder, specs, log=log, interval=0.05), 2)
+            self.assertLess(time.monotonic() - started, 9, lines)
+            self.assertIn("Preloaded package archives: 0/2 (40%), 0.8 of 2 MB", lines)
+            self.assertEqual(lines[-1], "Preloaded package archives: 2/2 (100%), 2.0 of 2 MB")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

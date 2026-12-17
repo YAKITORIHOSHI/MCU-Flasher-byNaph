@@ -28,6 +28,7 @@ import json
 import math
 import os
 from pathlib import Path, PurePosixPath
+import platform
 import re
 import shutil
 import stat
@@ -1101,6 +1102,79 @@ def _git_executable() -> str:
     return git
 
 
+# Windows has no Git of its own. The first update fetches the same checksum-pinned
+# MinGit that MicroPython setup uses, into the same private tool store, so this and
+# every later update clone and then download only the files that changed. It gets
+# this long; a slow link resumes the rest on the next update and uses the archive now.
+WINDOWS_GIT_TIMEOUT_SECONDS = 10 * 60
+
+
+class _GitProgress:
+    """MicroPython's download progress (``fraction``) shown on the update's bar."""
+
+    def __init__(self, progress: Callable[[TransferProgress], None] | None, total: int) -> None:
+        self._progress, self._total, self._started, self._sent = progress, total, time.monotonic(), -1.0
+
+    def fraction(self, value: float) -> None:
+        if self._progress is None:
+            return
+        now = time.monotonic()
+        if value < 1.0 and now - self._sent < PROGRESS_INTERVAL_SECONDS:
+            return
+        self._sent = now
+        done = max(0.0, min(1.0, float(value)))
+        megabytes = self._total / 1024 ** 2
+        try:
+            self._progress(TransferProgress("Downloading Git for Windows", done * 100.0,
+                                            f"{done * megabytes:.0f} of {megabytes:.0f} MB",
+                                            now - self._started))
+        except Exception:
+            pass  # A display failure must not stop or fail the update itself.
+
+
+def _provide_windows_git(report: Callable[[str], None],
+                         progress: Callable[[TransferProgress], None] | None = None,
+                         cancelled: Callable[[], bool] | None = None) -> bool:
+    """Make sure a Windows update can clone. True when Git is ready.
+
+    Any failure (no network, ESP-IDF setup holding the tool store, a redirected
+    folder) is reported and leaves the source archive for this update."""
+    if sys.platform != "win32" or shutil.which("git"):
+        return True
+    try:
+        from src.modules import micropython_tools as tools
+
+        root = tools.tool_store()
+        if tools._git_path(root):
+            return True
+        entry = tools._MINGIT.get({"x86_64": "amd64", "aarch64": "arm64", "i386": "x86"}.get(
+            platform.machine().lower(), platform.machine().lower()))
+        size = entry[1] if entry else 40 * 1024 ** 2
+        report(f"Downloading Git for Windows ({size / 1024 ** 2:.0f} MB, once) so updates download "
+               "only what changed…")
+        deadline = time.monotonic() + WINDOWS_GIT_TIMEOUT_SECONDS
+
+        def stop() -> bool:
+            return bool(cancelled is not None and cancelled()) or time.monotonic() > deadline
+
+        with tools._idf_lock(root):
+            if tools._git_path(root) is None:
+                tools._install_mingit(root, report, stop, _GitProgress(progress, size))
+        if tools._git_path(root):
+            report("Git for Windows is ready.")
+            return True
+        report("Git for Windows could not be prepared; using GitHub's source archive for this update.")
+    except InterruptedError as exc:
+        if cancelled is not None and cancelled():
+            raise _Cancelled("The GitHub source update was cancelled.") from exc
+        report("Git for Windows is still downloading; this update uses GitHub's source archive, "
+               "and the next one finishes the download.")
+    except Exception as exc:  # The archive below still installs the update.
+        report(f"Git for Windows could not be prepared ({exc}); using GitHub's source archive "
+               "for this update.")
+    return False
+
+
 def _run_git(arguments: list[str], *, cwd: Path, timeout: float, stdin_data: bytes | None = None) -> bytes:
     git = _git_executable()
     environment = _git_environment()
@@ -1928,6 +2002,8 @@ def _apply_source_update_locked(install_root: Path, candidate: SourceCandidate, 
     install_share = INSTALL_STAGE_SHARE
     try:
         try:
+            if not _provide_windows_git(report, progress, cancelled):
+                raise _GitUnavailable("Git for Windows is not ready yet.")
             source_root, names = _prepare_git_source(stage, candidate, report,
                                                      _stage_progress(progress, CLONE_STAGE_SHARE, began),
                                                      cancelled, cache, installed=install_root)
@@ -1935,7 +2011,10 @@ def _apply_source_update_locked(install_root: Path, candidate: SourceCandidate, 
             if source_root.name == "repository":
                 verified_checkout = source_root
         except _GitUnavailable:
-            report("Clone unavailable; using GitHub's immutable source archive instead…")
+            report("Git is not installed yet, so this update uses GitHub's source archive. Bootstrap "
+                   "installs Git with its other system tools, and later updates download only what changed…"
+                   if sys.platform.startswith("linux") and not shutil.which("git") else
+                   "Clone unavailable; using GitHub's immutable source archive instead…")
             archive = stage / "source.zip"
             recorded = _read_json(state_file).get("archive_bytes")
             expected = recorded if isinstance(recorded, int) and 0 < recorded <= MAX_ARCHIVE_BYTES \

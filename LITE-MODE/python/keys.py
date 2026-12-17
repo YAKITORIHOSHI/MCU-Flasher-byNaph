@@ -2,6 +2,8 @@
 
 With an account signed in, or a Secret Keys password on this computer, every opening asks for that password
 first. Otherwise Local and Global Keys open at once and Cloud Keys asks to sign in on the Cloud tab.
+An account that does not answer never locks Local and Global Keys: only the Cloud tab waits for it.
+Cloud Keys are a wallet that builds never read; "add_from_cloud" copies one to Local or Global Keys.
 Each request answers with one "secret_keys" event that describes the whole window.
 """
 from __future__ import annotations
@@ -15,12 +17,15 @@ HINTS = {
              "only on this computer.",
     "global": "Every sketch on this computer can use these keys, e.g. your Wi-Fi name and password. "
               "A sketch's own key with the same name wins.",
-    "cloud": "Your MCU Flasher account keeps these keys, so every computer you sign in on can use them. "
+    "cloud": "Your MCU Flasher account keeps these keys like a wallet, on every computer you sign in on. "
+             "Builds don't use them directly: add one to Local Keys or Global Keys with Add from Cloud. "
              "Signing out removes them from this computer only.",
 }
 USAGE = ("Use a key by its name. C++: WiFi.begin(WIFI_SSID, WIFI_PASSWORD); with no #include. "
          "MicroPython: from secret_keys import WIFI_SSID. Values never enter the sketch's files.")
-ACTIONS = frozenset(("open", "retry", "unlock", "set_password", "skip", "scope", "store", "remove", "close"))
+ACTIONS = frozenset(("open", "retry", "unlock", "set_password", "skip", "scope", "store", "remove", "close",
+                     "add_from_cloud"))
+UNREACHABLE = "Cloud Keys could not reach your account"
 
 
 def _keys():
@@ -56,6 +61,7 @@ class LiteKeys:
         self.unlocked = False
         self.gate = "checking"
         self.open_check = ""  # The password check that opened it; "" when it opened with no account.
+        self.cloud_problem = ""  # Why the account did not answer at this opening; Local and Global still open.
         self._requests = queue.Queue()
         self._thread = None
 
@@ -85,7 +91,7 @@ class LiteKeys:
             return None
 
     def _open(self, _request=None):
-        self.unlocked, self.open_check, self.gate = False, "", "checking"
+        self.unlocked, self.open_check, self.gate, self.cloud_problem = False, "", "checking", ""
         keys = _keys()
         service = self._account()
         if service is not None:
@@ -99,8 +105,14 @@ class LiteKeys:
                 self.gate = "enter"
                 return self.view("" if failure is None else
                                  "Your account did not answer, so only your Secret Keys password opens it now.")
-            self.gate = "create" if failure is None else "retry"
-            return self.view(failure or "", failure is not None)
+            if failure is None:
+                self.gate = "create"
+                return self.view()
+            # Cloud Keys wait for the account; Local and Global Keys are this computer's and open now.
+            self.cloud_problem = failure
+            self._enter()
+            return self.view("" if self.scope == "cloud" else
+                             f"{UNREACHABLE}, so Cloud Keys are not open. Local and Global Keys work as usual.")
         if keys.cached_password():
             self.gate = "enter"
             return self.view("You are signed out, so only your Secret Keys password opens it.")
@@ -151,6 +163,7 @@ class LiteKeys:
 
     def _close(self, _request):
         self.unlocked, self.open_check, self.gate = False, "", "checking"  # The next opening asks again.
+        self.cloud_problem = ""
         return self.view()
 
     # Keys ----------------------------------------------------------------------------------------
@@ -160,7 +173,7 @@ class LiteKeys:
         if scope not in dict(SCOPES):
             raise ValueError("Unknown Secret Keys list")
         self.scope = scope
-        if scope == "cloud" and self.unlocked:
+        if scope == "cloud" and self.unlocked and not self.cloud_problem:
             service = self._account()
             if service is not None and self.open_check != _keys().cached_password(service.account_id):
                 return self._open()  # Opened with no account (or another one's password): this account's opens it.
@@ -198,6 +211,24 @@ class LiteKeys:
         else:
             keys.remove(self.scope, name, self._sketch_for_scope())
         return {**self.view(f"Deleted {name} from {dict(SCOPES)[self.scope]}."), "saved": True}
+
+    def _cloud_open(self):
+        """The account's Cloud Keys are open here: signed in, and opened with that account's password."""
+        service = self._account()
+        return bool(service is not None and self.open_check
+                    and self.open_check == _keys().cached_password(service.account_id))
+
+    def _add_from_cloud(self, request):
+        keys = _keys()
+        name = str(request.get("name", "")).strip()
+        if self.scope == "cloud" or not self._cloud_open():
+            return self.view("Open Cloud Keys with your account's Secret Keys password first.", True)
+        where = dict(SCOPES)[self.scope]
+        if any(row[0] == name for row in self._rows()) and request.get("replace") is not True:
+            return {**self.view(f"{name} already exists in {where}. Do you want to replace it?"),
+                    "confirm": name, "confirm_from_cloud": True}
+        keys.copy_from_cloud(self.scope, name, self._sketch_for_scope())
+        return {**self.view(f"Added {name} from Cloud Keys to {where}."), "saved": True}
 
     def _signed_in(self):
         service = self._account()
@@ -239,6 +270,19 @@ class LiteKeys:
         signed_in = self.scope != "cloud" or self._account() is not None
         if not signed_in:
             hint = "Sign in on the Cloud tab to use Cloud Keys."
+        cloud_problem = self.cloud_problem if self.scope == "cloud" and signed_in else ""
+        if cloud_problem:  # This opening could not reach the account: only this tab waits for it.
+            view.update(hint="", usage=USAGE, signed_in=True, usable=False, rows=[], types=[],
+                        default_type=keys.DEFAULT_TYPE, cloud_problem=cloud_problem,
+                        cloud_problem_title=UNREACHABLE, cloud_add=False, cloud_keys=[])
+            return view
+        cloud_add, cloud_keys = self.scope != "cloud" and self._cloud_open(), []
+        if cloud_add:
+            try:
+                cloud_keys = [{"name": name, "label": keys.type_label(type_)}
+                              for name, type_, _value in keys.entries("cloud")]
+            except keys.SecretKeyError:
+                cloud_keys = []
         try:
             rows = self._rows()
         except keys.SecretKeyError as error:
@@ -250,5 +294,5 @@ class LiteKeys:
                           for name, type_, value in rows],
                     types=[{"id": type_, "label": keys.type_label(type_)}
                            for type_ in (*keys.CPP_TYPES, *("py:" + name for name in keys.PY_TYPES))],
-                    default_type=keys.DEFAULT_TYPE)
+                    default_type=keys.DEFAULT_TYPE, cloud_add=cloud_add, cloud_keys=cloud_keys)
         return view

@@ -53,9 +53,13 @@ them, see the [README](README.md).
   port 5000, shows what it sends, and Send writes commands to it. A Wi-Fi port
   has no baud rate, so only the Logs list shows there. A mark beside **Serial
   port** shows the selected port: a Wi-Fi mark for an address, a dot for a USB
-  port; green when MCU Flasher reaches the board (a Wi-Fi board whose sketch
-  serves no port 5000 included), yellow while connecting, red when unreachable,
-  in deep colors that stand out on every theme. Hovering the mark or its caption
+  port; green when MCU Flasher reaches the board, blinking green while an
+  upload, compile, clean or reload runs, yellow while connecting or
+  reconnecting, blinking yellow when the board is reachable but its port is not
+  (a Wi-Fi board that takes uploads but whose port 5000 does not answer or is
+  not served; MCU Flasher keeps checking it every few seconds), blinking red
+  while DTR/RTS resets the board, and red when it is disconnected, in deep
+  colors that stand out on every theme. MCU Lite's mark uses the same colors. Hovering the mark or its caption
   shows the state on a card in the theme. Boards MCU Flasher already
   knows, and the selected one, are also asked at their own addresses on every
   pass, so a board that comes up later is found within seconds, even on networks
@@ -108,7 +112,12 @@ them, see the [README](README.md).
   sketch uses without writing them into its files: **Local Keys** for one sketch,
   **Global Keys** for every sketch on this computer, or **Cloud Keys** kept in
   the signed-in account, so every computer it signs in on can use them; each is
-  sealed with AES-GCM. Each key is a **Type | Variable | Key** row, the key
+  sealed with AES-GCM. Cloud Keys is a vault that stores keys, like a wallet:
+  builds use only Local and Global Keys, and **Add from Cloud** on the Local
+  Keys and Global Keys tabs copies a variable and its key from the vault. The
+  button shows only while Cloud Keys is signed in and open. Local and Global
+  Keys keep working when the account is signed out or cannot be reached, in
+  MCU Flasher and MCU Lite alike. Each key is a **Type | Variable | Key** row, the key
   hidden until its eye shows it; the type list holds every Arduino C++ and
   MicroPython datatype, and a build writes the value as that type: C/C++ as
   macros, MicroPython as `secret_keys.py` sent with the program, only the keys
@@ -165,7 +174,11 @@ them, see the [README](README.md).
   MicroPython sketches need ESP-IDF (about 6 GB), which downloads once, only
   when you choose MicroPython on the first start or ask for it later, inside
   the Bootstrap window, and stays in the app folder; later
-  starts use it offline. MicroPython v1.29.0 comes with the app as its official
+  starts use it offline. If the app moved (Program Files to Documents, a shared
+  folder to the PC) or an update replaced its Python, setup points ESP-IDF's
+  Python environment at the app's current Python, keeping its packages, and
+  creates any work folder that is missing, instead of stopping at "No module
+  named 'encodings'". MicroPython v1.29.0 comes with the app as its official
   release archive, which setup unpacks once. An unchanged Ghost Sketch closes without a save
   question before ESP-IDF installs. Each sketch keeps
   its own `.venv` beside `main.py`. The board picker lists MicroPython’s boards
@@ -342,7 +355,13 @@ them, see the [README](README.md).
   **Technical details** shows installer output.
   Windows Bootstrap installs WebView2 and Arduino CLI from their bundled
   installers when they are missing, never through winget, and verifies WebView2's
-  registration. Downloads on Windows also trust the bundled certificate list, so
+  registration. The release now includes `installers/arduino-cli.msi`, so a fresh
+  copy installs Arduino CLI without downloading it. When that installer is not
+  there (copies installed before this release), setup says why (not there, a Git
+  LFS placeholder or damaged) and downloads it once. If Windows does not allow
+  the installer to run as Administrator, setup installs Arduino CLI for this
+  account instead, and the Arduino-CLI step shows only warnings in yellow rather
+  than turning red, since it still ends installed. Downloads on Windows also trust the bundled certificate list, so
   GitHub, PyPI and Espressif downloads work on PCs whose Windows holds only a few
   root certificates; this is what stopped ESP-IDF and MicroPython setup there.
   When Bootstrap must first download its window components (a fresh copy, or a
@@ -419,7 +438,9 @@ them, see the [README](README.md).
   and looks like Windows Bootstrap: board, tool and Python package downloads move one
   live progress bar, packages already installed are counted in one line, and each
   step appears as it happens instead of minutes later. The run log in `logs/` still
-  keeps every line.
+  keeps every line. While several board packages download at once, the setup
+  window counts the finished archives and the megabytes received, so it keeps
+  moving on Windows and Linux instead of standing at one percentage.
   Bootstrap no longer installs Servo, ESP32Servo and ArduinoJson by default. A
   sketch that includes them can still add them from Resources; ArduinoOTA
   comes with the ESP32 and ESP8266 cores.
@@ -433,6 +454,12 @@ them, see the [README](README.md).
   runs and logs every installation check before opening the workspace; a window
   opened while the workspace already runs opens directly. Windows Bootstrap can
   verify a newer branch revision through Git when the GitHub API is unavailable.
+  Updates come straight from the GitHub repository with Git and, after the
+  first, download only the files that changed. A Windows copy without Git
+  downloads the official, checksum-checked Git for Windows (MinGit, about 40 MB)
+  once into the app folder, beside the one MicroPython setup uses; Ubuntu,
+  Linux Mint and Fedora install Git with Bootstrap's other system tools. Until
+  Git is ready, an update uses GitHub's source archive instead.
   An application update shows its stage, percentage and elapsed time on the
   status line, with no progress bar.
   The first start asks, in a floating panel before anything downloads, whether
@@ -501,7 +528,10 @@ them, see the [README](README.md).
   and offers MicroPython samples, from digital and analog read and write to
   classes, Wi-Fi and a web server. Lite builds a sketch's `src/h`, `src/cpp`
   and `data/` folders with it, and uses the main app's Secret Keys: Local Keys
-  travel with the sketch, Global and Cloud Keys come from the main app. Its own
+  travel with the sketch, Global and Cloud Keys come from the main app.
+  Compile and Upload bring the Build monitor to the front, and web addresses,
+  IP addresses and `.local` names in the Serial monitor are links that open in
+  the default browser. Its own
   **Secret Keys** window, under Open sketch, edits all three behind the same
   password, and a save puts the cursor back in Variable.
 - **Developer Access.** Private issue tickets shared across your signed-in

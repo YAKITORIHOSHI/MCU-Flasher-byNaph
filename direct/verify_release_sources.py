@@ -158,7 +158,7 @@ class ReleaseSourceChecks(unittest.TestCase):
         self.assertIn('audit/migration/source-inventory.json', omitted)
         print(f'Committed source selection: {len(included)} included, {len(omitted)} developer files omitted.')
 
-    def test_committed_archive_retains_usb_drivers_webview2_and_micropython_only(self):
+    def test_committed_archive_retains_usb_drivers_webview2_arduino_cli_and_micropython_only(self):
         payload = subprocess.check_output(
             ['git', 'archive', '--format=tar', 'HEAD', 'installers'], cwd=ROOT,
             env={**os.environ, 'GIT_LFS_SKIP_SMUDGE': '1'}, timeout=30)
@@ -173,7 +173,8 @@ class ReleaseSourceChecks(unittest.TestCase):
         self.assertIn('installers/CP210x_Universal_Windows_Driver/silabser.inf', names)
         self.assertEqual({name for name in names if not name.startswith(
             ('installers/CH34x/', 'installers/CP210x/', 'installers/CP210x_Universal_Windows_Driver/'))},
-            {'installers/MicrosoftEdgeWebview2Setup.exe', 'installers/micropython-1.29.0.tar.xz'})
+            {'installers/MicrosoftEdgeWebview2Setup.exe', 'installers/arduino-cli.msi',
+             'installers/micropython-1.29.0.tar.xz'})
 
 
 class ReleaseArchiveChecks(unittest.TestCase):

@@ -32,12 +32,14 @@ installers/**/*.inf -text
 /installers/CP210x_Universal_Windows_Driver/** -text
 /installers/CH34x/** -text
 
-# Public archives bundle the USB drivers and WebView2.
+# Public archives bundle the USB drivers, WebView2 and the Arduino-CLI installer,
+# so a fresh Windows copy installs Arduino-CLI from installers/ without downloading it.
 /installers/* export-ignore
 /installers/CH34x -export-ignore
 /installers/CP210x -export-ignore
 /installers/CP210x_Universal_Windows_Driver -export-ignore
 /installers/MicrosoftEdgeWebview2Setup.exe -export-ignore
+/installers/arduino-cli.msi -export-ignore
 /installers/micropython-*.tar.xz -export-ignore
 
 # MicroPython's official release (161 MB, past GitHub's 100 MB file limit), which ESP-IDF setup unpacks into src/.

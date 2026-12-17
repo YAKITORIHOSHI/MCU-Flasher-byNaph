@@ -163,6 +163,8 @@ class MCUSignals(QObject):
     serial_status = Signal(dict)
     # Emitted when the serial console should be fully cleared
     serial_clear = Signal()
+    # Payload: {"port": str}; MCU Flasher pulses DTR/RTS to reset the board on that port.
+    port_reset = Signal(dict)
 
     # ── Operation State ──────────────────────────────────────────────────────
     # Payload: {"phase": str, "is_busy": bool}

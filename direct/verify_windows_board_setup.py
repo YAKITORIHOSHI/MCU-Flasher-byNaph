@@ -312,6 +312,7 @@ class ArduinoExecutableSetupChecks(unittest.TestCase):
                      _prewarm_arduino_cli_cores=spawn, _LAST_ARDUINO_CLI_ERROR="",
                      section=Mock(), ok=Mock(), warn=Mock(), fail=Mock())
         exec(compile(ast.Module(body=function, type_ignores=[]), str(source), "exec"), scope)
+        self.scope = scope
         self.assertEqual(scope["ensure_arduino_cli"](), expected)
         if expected:
             cache.assert_called_once_with("fixture-arduino-cli.exe")
@@ -333,6 +334,42 @@ class ArduinoExecutableSetupChecks(unittest.TestCase):
         self.ensure_cli(existing=False, msi=False, for_user=True).assert_called_once()
         self.for_user.assert_called_once()
         self.ensure_cli(existing=False, msi=False, for_user=False, expected=False)
+
+    def test_an_installer_that_falls_back_to_the_account_copy_shows_no_failure(self):
+        """A failure line paints the whole Arduino-CLI step red, so only a final failure writes one."""
+        self.ensure_cli(existing=False, msi=False, for_user=True)
+        self.scope["fail"].assert_not_called()
+        self.ensure_cli(existing=False, msi=False, for_user=False, expected=False)
+        self.scope["fail"].assert_called_once()
+
+    def msi_function(self, *names, **values):
+        source = ROOT / "src/modules/bootstrap.py"
+        tree = ast.parse(source.read_text(encoding="utf-8-sig"))
+        body = [node for node in tree.body if (isinstance(node, ast.FunctionDef) and node.name in names) or (
+            isinstance(node, ast.Assign) and any(getattr(t, "id", "") in ("_LFS_POINTER_PREFIX", "_MSIEXEC_ERROR_CODES")
+                                                 for t in node.targets))]
+        scope = dict(Path=Path, _LAST_ARDUINO_CLI_ERROR="", status=Mock(), ok=Mock(), warn=Mock(), fail=Mock(),
+                     _is_process_elevated=Mock(return_value=False), **values)
+        exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
+        return scope
+
+    def test_a_declined_administrator_prompt_warns_and_leaves_the_account_copy(self):
+        for code in (-2, 1603, 1618):
+            scope = self.msi_function("_run_arduino_cli_msi", _run_msiexec=Mock(return_value=(code, "log line")))
+            self.assertFalse(scope["_run_arduino_cli_msi"](Path("arduino-cli.msi")))
+            scope["fail"].assert_not_called()
+            scope["warn"].assert_called()
+            self.assertTrue(scope["_LAST_ARDUINO_CLI_ERROR"], "The final failure still has the reason")
+
+    def test_the_setup_window_says_why_the_bundled_installer_was_not_used(self):
+        scope = self.msi_function("_bundled_msi_problem")
+        with tempfile.TemporaryDirectory() as folder:
+            installer = Path(folder) / "arduino-cli.msi"
+            self.assertIn("not in the installers folder", scope["_bundled_msi_problem"](installer))
+            installer.write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"0" * 64 + b"\nsize 18468864\n")
+            self.assertIn("Git LFS placeholder", scope["_bundled_msi_problem"](installer))
+            installer.write_bytes(bytes.fromhex("D0CF11E0A1B11AE1") + b"short")
+            self.assertIn("incomplete or damaged", scope["_bundled_msi_problem"](installer))
 
 
 if __name__ == "__main__":

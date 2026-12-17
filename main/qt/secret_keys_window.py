@@ -7,6 +7,10 @@ new Secret Keys password. Keys show as Type | Variable | Key rows, each key mask
 it; the entry row under the table lines up with those columns. Local and computer-wide keys are small
 local files, read and written here directly; every Cloud request runs on a worker thread and answers
 through a queued signal. Values never reach a log or notification.
+
+Cloud Keys are a wallet: builds never read them. "Add from Cloud" on Local and Global Keys copies one
+of them there, with its type, and shows only while the account's Cloud Keys are open here. An account
+that does not answer never locks Local and Global Keys: only the Cloud tab waits for it.
 """
 from __future__ import annotations
 
@@ -16,7 +20,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, Qt, Signal, Slot
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QStackedWidget, QStyle, QStyleOptionComboBox,
+                               QLineEdit, QMenu, QMessageBox, QPushButton, QStackedWidget, QStyle, QStyleOptionComboBox,
                                QStylePainter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from main.core import secret_keys
@@ -34,9 +38,14 @@ _HINTS = {
              "only on this computer.",
     "global": "Every sketch on this computer can use these keys, e.g. your Wi-Fi name and password. "
               "A sketch's own key with the same name wins.",
-    "cloud": "Your MCU Flasher account keeps these keys, so every computer you sign in on can use them. "
+    "cloud": "Your MCU Flasher account keeps these keys like a wallet, on every computer you sign in on. "
+             "Builds don't use them directly: add one to Local Keys or Global Keys with Add from Cloud. "
              "Signing out removes them from this computer only.",
 }
+_SIGN_IN = ("Sign in to use Cloud Keys",
+            "Cloud Keys belong to your MCU Flasher account. Sign in to see them, add keys "
+            "and use them on every computer you sign in on.", "Sign in")
+_UNREACHABLE = "Cloud Keys could not reach your account"
 _MASK = "•" * 8  # Every hidden key looks alike, whatever its length.
 _GAP = 8
 _TYPE_WIDTH = 210
@@ -119,6 +128,7 @@ class SecretKeysWindow(GlassDialog):
         self._busy = False
         self._unlocked = False
         self._open_check = ""  # The password check that opened it; "" when it opened with no account.
+        self._cloud_problem = ""  # Why the account did not answer at this opening; Local and Global still open.
         self._opening = 0  # Work started before a close answers an opening that is over.
         self._rows: list[tuple[str, str, str | None]] = []
         self._editing = ""  # The key picked from the table: saving it again replaces it without asking.
@@ -172,18 +182,17 @@ class SecretKeysWindow(GlassDialog):
         panel = QVBoxLayout(self.sign_in_panel)
         panel.setContentsMargins(0, 12, 0, 12)
         panel.setSpacing(8)
-        heading = QLabel("Sign in to use Cloud Keys", self.sign_in_panel)
+        self.sign_in_heading = heading = QLabel(_SIGN_IN[0], self.sign_in_panel)
         heading.setProperty("role", "title")
         heading.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         panel.addWidget(heading)
-        about = QLabel("Cloud Keys belong to your MCU Flasher account. Sign in to see them, add keys "
-                       "and use them on every computer you sign in on.", self.sign_in_panel)
+        self.sign_in_about = about = QLabel(_SIGN_IN[1], self.sign_in_panel)
         about.setWordWrap(True)
         about.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         panel.addWidget(about)
         row = QHBoxLayout()
         row.addStretch(1)
-        self.sign_in_button = QPushButton("Sign in", self.sign_in_panel)
+        self.sign_in_button = QPushButton(_SIGN_IN[2], self.sign_in_panel)
         self.sign_in_button.setProperty("role", "primary")
         self.sign_in_button.setAccessibleName("Sign in to use Cloud Keys")
         self.sign_in_button.clicked.connect(self._sign_in)
@@ -253,6 +262,13 @@ class SecretKeysWindow(GlassDialog):
         self.delete_button = QPushButton("Delete", self.keys_page)
         self.delete_button.clicked.connect(self._delete)
         actions.addWidget(self.delete_button)
+        # Local and Global Keys only, and only while the account's Cloud Keys are open here.
+        self.cloud_add_button = QPushButton("Add from Cloud", self.keys_page)
+        self.cloud_add_button.setObjectName("secret-keys-add-from-cloud")
+        self.cloud_add_button.setAccessibleName("Add a key from Cloud Keys")
+        self.cloud_add_button.clicked.connect(self._pick_cloud_key)
+        self.cloud_add_button.hide()
+        actions.addWidget(self.cloud_add_button)
         actions.addStretch(1)
         close = QPushButton("Close", self.keys_page)
         close.clicked.connect(self.close)
@@ -328,7 +344,7 @@ class SecretKeysWindow(GlassDialog):
     def _lock(self) -> None:
         self._opening += 1
         self._busy = self._unlocked = False
-        self._open_check = ""
+        self._open_check = self._cloud_problem = ""
         self._rows, self._editing = [], ""
         self.table.setRowCount(0)
         self._clear_editor()
@@ -354,8 +370,11 @@ class SecretKeysWindow(GlassDialog):
                        "Your account did not answer, so only your Secret Keys password opens it now.")
         elif error is None:
             self._gate("create")
-        else:
-            self._gate("retry", str(error) or "Your account did not answer.", True)
+        else:  # Cloud Keys wait for the account; Local and Global Keys are this computer's and open now.
+            self._cloud_problem = str(error) or "Your account did not answer."
+            self._enter_keys()
+            if self._scope != "cloud":
+                self._say(f"{_UNREACHABLE}, so Cloud Keys are not open. Local and Global Keys work as usual.")
 
     def _gate(self, mode: str, message: str = "", problem: bool = False) -> None:
         title, text, fields, button = _GATE[mode]
@@ -472,10 +491,12 @@ class SecretKeysWindow(GlassDialog):
         self._say("")
         self._clear_editor()
         if scope == "cloud":
+            self.cloud_add_button.hide()
             self._show_cloud()
         else:
             self._show_key_editor(True)
             self._fill(lambda: secret_keys.entries(scope, sketch), usable=scope != "local" or sketch is not None)
+            self._show_cloud_add()
 
     def _fill(self, read, usable=True) -> None:
         try:
@@ -491,7 +512,7 @@ class SecretKeysWindow(GlassDialog):
             self.table.setItem(row, 1, QTableWidgetItem(name))
             self.table.setCellWidget(row, 2, _KeyCell(value, self.table))
         for widget in (self.table, self.type_box, self.name_edit, self.value_edit, self.save_button,
-                       self.delete_button):
+                       self.delete_button, self.cloud_add_button):
             widget.setEnabled(usable and not self._busy)
 
     def _show_cloud(self, refresh: bool = True) -> None:
@@ -504,6 +525,12 @@ class SecretKeysWindow(GlassDialog):
             self._rows = []
             self.table.setRowCount(0)  # No account, no names: not even ones kept from an earlier sign-in.
             return
+        if self._cloud_problem:  # This opening could not reach the account: only this tab waits for it.
+            self._show_key_editor(False, problem=self._cloud_problem)
+            self.hint.setText("")
+            self._rows = []
+            self.table.setRowCount(0)
+            return
         if not self._open_check or self._open_check != secret_keys.cached_password(service.account_id):
             # Opened with no account (or by another account's password): this account's password opens its keys.
             self._lock()
@@ -514,15 +541,83 @@ class SecretKeysWindow(GlassDialog):
             self._say("Working with your Cloud Keys…")
             self._run(lambda: secret_keys.refresh_cloud(service), self._cloud_listed)
 
-    def _show_key_editor(self, shown: bool) -> None:
-        """The key table, entry row and Save/Delete, or (Cloud Keys signed out) the sign-in panel."""
+    def _show_key_editor(self, shown: bool, problem: str = "") -> None:
+        """The key table, entry row and Save/Delete, or (Cloud Keys signed out, or its account not
+        answering) the panel that signs in or tries the account again."""
         for widget in (self.table, self.editor_row, self.delete_button, self.save_button):
             widget.setVisible(shown)
+        heading, about, button = (_UNREACHABLE, problem, "Try again") if problem else _SIGN_IN
+        self.sign_in_heading.setText(heading)
+        self.sign_in_about.setText(about)
+        self._ink(self.sign_in_about, bool(problem))
+        self.sign_in_button.setText(button)
+        self.sign_in_button.setAccessibleName("Try your account again" if problem else "Sign in to use Cloud Keys")
         self.sign_in_panel.setVisible(not shown)
+
+    def _cloud_open(self) -> bool:
+        """The account's Cloud Keys are open here: signed in, and opened with that account's password."""
+        service = self._service()
+        if not (service and service.is_authenticated) or not self._open_check:
+            return False
+        return self._open_check == secret_keys.cached_password(service.account_id)
+
+    def _show_cloud_add(self) -> None:
+        shown = self._unlocked and self._scope != "cloud" and self._cloud_open()
+        self.cloud_add_button.setVisible(shown)
+        if shown:
+            try:
+                empty = not secret_keys.names("cloud")
+            except secret_keys.SecretKeyError:
+                empty = True
+            self.cloud_add_button.setToolTip("Your Cloud Keys have no keys yet." if empty else
+                                             f"Add a key from Cloud Keys to {dict(SCOPES)[self._scope]}.")
+            if empty:
+                self.cloud_add_button.setEnabled(False)
+
+    def _pick_cloud_key(self) -> None:
+        """A menu of the account's Cloud Keys; the one picked is added to this tab with its type."""
+        if self._busy or self._scope == "cloud" or not self._cloud_open():
+            return
+        try:
+            rows = secret_keys.entries("cloud")
+        except secret_keys.SecretKeyError as error:
+            self._say(str(error), True)
+            return
+        menu = QMenu(self)
+        menu.setObjectName("secret-keys-cloud-menu")
+        for name, type_, _value in rows:
+            action = menu.addAction(f"{name}    {secret_keys.type_label(type_)}")
+            action.setData(name)
+        if not rows:
+            menu.addAction("Your Cloud Keys have no keys yet.").setEnabled(False)
+        chosen = menu.exec(self.cloud_add_button.mapToGlobal(self.cloud_add_button.rect().bottomLeft()))
+        if chosen is not None and chosen.data():
+            self._add_from_cloud(str(chosen.data()))
+
+    def _add_from_cloud(self, name: str) -> None:
+        if self._scope == "cloud" or not self._cloud_open():
+            return
+        where = dict(SCOPES)[self._scope]
+        if any(row[0] == name for row in self._rows) and not self._replace(name):
+            self._say(f"{name} was kept as it was.")
+            return
+        try:
+            secret_keys.copy_from_cloud(self._scope, name, self._sketch_dir() if self._scope == "local" else None)
+        except secret_keys.SecretKeyError as error:
+            self._say(str(error), True)
+            return
+        self.show_scope(self._scope)
+        self._say(f"Added {name} from Cloud Keys to {where}.")
 
     def _sign_in(self) -> None:
         """Open the Cloud sign-in, which closes itself once the account is in; Cloud Keys then asks for
-        the account's Secret Keys password (or a new one) before it shows them."""
+        the account's Secret Keys password (or a new one) before it shows them. When the account did not
+        answer at this opening, the same button tries it again."""
+        if self._cloud_problem:
+            if not self._busy:
+                self._lock()
+                self._open_gate()
+            return
         service = self._service()
         if not (service and service.is_authenticated):  # Signed in elsewhere meanwhile: nothing to ask.
             from main.qt.cloud_sketch_panel import show_cloud_dialog

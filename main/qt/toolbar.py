@@ -2103,20 +2103,30 @@ class MarqueeBoardSelector(_MarqueeBehavior, QWidget):
 
 class _PortStatus(QWidget):
     """Beside the Serial port caption: a Wi-Fi mark for a Wi-Fi (OTA) port, a dot for a serial port. It says
-    whether MCU Flasher reaches the board: green when connected, and for a Wi-Fi board that answers even
-    when its sketch serves no Serial Monitor (uploads still reach it; the monitor panel says what is
-    missing); yellow while connecting; red when unreachable. While an action runs (compiling, uploading and
-    the rest) the Serial Monitor lets go of the port, so the mark blinks cyan instead of reading red for a
-    board that is still plugged in. Hovering it, or the caption before it, shows the status."""
+    whether MCU Flasher reaches the board, in the same colors as MCU Lite on every system:
+
+    - green: connected;
+    - blinking green: an action runs (compile, upload, clean, reload and the rest), while the Serial
+      Monitor lets go of the port of a board that is still plugged in;
+    - red: disconnected or unreachable;
+    - blinking red: MCU Flasher pulses DTR/RTS to reset the board, as after a successful upload;
+    - yellow: connecting or reconnecting, over USB or Wi-Fi;
+    - blinking yellow: the board is reachable but something is wrong, most often a Wi-Fi board that
+      answers (uploads still reach it) while its Serial Monitor port does not.
+
+    Hovering it, or the caption before it, shows the status."""
 
     clicked = Signal()
     status_changed = Signal(str)  # The tooltip, for the caption beside the mark.
-    _INK = {"connected": "success", "connecting": "warning", "reconnecting": "warning", "no_server": "success"}
+    _INK = {"connected": "success", "connecting": "warning", "reconnecting": "warning",
+            "no_server": "warning", "no_answer": "warning"}
+    _TROUBLED = ("no_server", "no_answer")  # Reachable, with an issue: these blink yellow.
     # Deep, saturated colors (the user asked twice for darker marks): the themes' pale status inks
     # read as grey on the dark glass. Each keeps a 3:1 contrast with its theme's glass.
-    _COLORS = {"light": {"success": "#0f5a24", "warning": "#6e4700", "error": "#8c141c", "busy": "#053b7a"},
-               "dark": {"success": "#1b8a3a", "warning": "#b07800", "error": "#cc2929", "busy": "#0a7299"}}
+    _COLORS = {"light": {"success": "#0f5a24", "warning": "#6e4700", "error": "#8c141c"},
+               "dark": {"success": "#1b8a3a", "warning": "#b07800", "error": "#cc2929"}}
     _BLINK_MS = 500
+    _RESET_MS = 1600  # A DTR/RTS pulse takes a fraction of a second: blink long enough to be seen.
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2124,33 +2134,59 @@ class _PortStatus(QWidget):
         # pixel under its fields, off the sheet's rim.
         self.setFixedSize(14, 13)
         self._port, self._state = "", "disconnected"
-        self._busy, self._blink_on = False, True
+        self._busy, self._resetting, self._pulsing, self._blink_on = False, False, False, True
         self._blink = QTimer(self)
         self._blink.setInterval(self._BLINK_MS)
         self._blink.timeout.connect(self._toggle_blink)
+        self._pulse = QTimer(self)
+        self._pulse.setSingleShot(True)
+        self._pulse.setInterval(self._RESET_MS)
+        self._pulse.timeout.connect(self._pulse_done)
         self.setVisible(False)
 
     def set_status(self, port: str, state: str) -> None:
         self._port, self._state = port or "", state if state in self._INK else "disconnected"
-        self._describe()
-        self.setVisible(bool(self._port))
-        self.repaint_area()  # Hidden too: where it was must not keep the old mark.
+        self._refresh()
 
-    def set_busy(self, busy: bool) -> None:
-        """Blink cyan while the app compiles, uploads or runs any other action."""
+    def set_busy(self, busy: bool, resetting: bool = False) -> None:
+        """Blink green while the app compiles, uploads or runs any other action; red while it resets."""
         busy = bool(busy)
-        if busy == self._busy:
+        resetting = busy and bool(resetting)
+        if (busy, resetting) == (self._busy, self._resetting):
             return
-        self._busy, self._blink_on = busy, True
-        if busy:
-            self._blink.start()
-        else:
-            self._blink.stop()
-        self._describe()
-        self.repaint_area()
+        self._busy, self._resetting = busy, resetting
+        self._refresh()
+
+    def pulse_reset(self) -> None:
+        """MCU Flasher pulsed DTR/RTS on this port: blink red for a moment."""
+        self._pulsing = True
+        self._pulse.start()
+        self._refresh()
+
+    def _pulse_done(self) -> None:
+        self._pulsing = False
+        self._refresh()
 
     def busy(self) -> bool:
         return self._busy
+
+    def resetting(self) -> bool:
+        return self._resetting or self._pulsing
+
+    def blinking(self) -> bool:
+        return self._busy or self.resetting() or self._state in self._TROUBLED
+
+    def _refresh(self) -> None:
+        if self.blinking():
+            if not self._blink.isActive():
+                self._blink_on = True
+                self._blink.start()
+        else:
+            self._blink.stop()
+            self._blink_on = True
+        self._describe()
+        self.setVisible(bool(self._port))
+        self.repaint_area()  # Hidden too: where it was must not keep the old mark.
 
     def _toggle_blink(self) -> None:
         self._blink_on = not self._blink_on
@@ -2158,15 +2194,20 @@ class _PortStatus(QWidget):
 
     def _describe(self) -> None:
         from main.core.ota import is_network_port
+        from main.core.monitor_connection import COMMAND_PORT
         wifi = is_network_port(self._port)
         words = {"connected": ("Connected", "Connected over Wi-Fi"),
                  "connecting": ("Connecting…", "Connecting over Wi-Fi…"),
                  "reconnecting": ("Reconnecting…", "Reconnecting over Wi-Fi…"),
                  "no_server": ("Connected", "Reachable over Wi-Fi; uploads reach it, but its sketch serves "
-                                               "no Serial Monitor")}
+                                               "no Serial Monitor"),
+                 "no_answer": ("Connected", f"Reachable over Wi-Fi; uploads reach it, but port {COMMAND_PORT} "
+                                               "does not answer yet")}
         serial_words, wifi_words = words.get(self._state, ("Disconnected", "Unreachable over Wi-Fi"))
         status = wifi_words if wifi else serial_words
-        if self._busy:
+        if self.resetting():
+            status = "Resetting the board (DTR/RTS)"
+        elif self._busy:
             status = "Busy with the current action"
         clickable = self._state == "connected" and not self._busy
         self.setToolTip(f"{self._port}: {status}" + ("\nClick to disconnect." if clickable else ""))
@@ -2176,7 +2217,11 @@ class _PortStatus(QWidget):
 
     def ink(self) -> QColor:
         colors = self._COLORS["light" if is_light_theme(Theme.active_theme) else "dark"]
-        return QColor(colors["busy" if self._busy else self._INK.get(self._state, "error")])
+        if self.resetting():
+            return QColor(colors["error"])
+        if self._busy:
+            return QColor(colors["success"])
+        return QColor(colors[self._INK.get(self._state, "error")])
 
     def state(self) -> str:
         return self._state
@@ -2206,7 +2251,7 @@ class _PortStatus(QWidget):
         color = self.ink()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self._busy and not self._blink_on:
+        if self.blinking() and not self._blink_on:
             painter.setOpacity(0.25)  # The off half of a blink: faint, so the mark keeps its place.
         # Dark glass is mid-tone: a thin light halo keeps the deep colors easy to spot there.
         halo = not is_light_theme(Theme.active_theme)
@@ -3034,7 +3079,17 @@ class ControlsBar(QWidget):
 
         self.set_upload_phase_locked(is_operation_phase)
         # Any action, not only compile and upload: the Serial Monitor lets go of the port while it runs.
-        self.port_status.set_busy(is_busy)
+        resetting = (phase in ("reset", "resetting", "hard_reset", "soft_reset")
+                     or op in ("reset", "hard_reset", "soft_reset"))
+        self.port_status.set_busy(is_busy, resetting=resetting)
+
+    @Slot(dict)
+    def on_port_reset(self, payload: dict) -> None:
+        """MCU Flasher pulsed DTR/RTS on a port: the mark blinks red if it is the selected one."""
+        port = str((payload or {}).get("port") or "")
+        current = self.port_combo.currentData() or ""
+        if current and (not port or port == current):
+            self.port_status.pulse_reset()
 
     @Slot(dict)
     def on_serial_status(self, payload: dict) -> None:
@@ -3047,7 +3102,9 @@ class ControlsBar(QWidget):
         if payload.get("connected"):
             state = "connected"
         elif payload.get("online"):
-            state = "no_server"  # The Wi-Fi board answered: it is up, but its sketch serves no Serial Monitor.
+            # The Wi-Fi board is up and Upload reaches it, but its Serial Monitor port refuses ("no_server")
+            # or does not answer though the board announces itself ("no_answer"): the mark blinks yellow.
+            state = "no_answer" if payload.get("issue") == "no_answer" else "no_server"
         self._serial_state = (payload.get("port") or "", state, generation if generation is not None else previous)
         self._refresh_port_status()
 
@@ -3060,6 +3117,8 @@ class ControlsBar(QWidget):
         sig_bus.ports_updated.connect(self.on_ports_updated)
         if hasattr(sig_bus, "serial_status"):
             sig_bus.serial_status.connect(self.on_serial_status)
+        if hasattr(sig_bus, "port_reset"):
+            sig_bus.port_reset.connect(self.on_port_reset)
         if hasattr(sig_bus, "port_selected"):
             sig_bus.port_selected.connect(self.on_port_selected)
         sig_bus.board_selected.connect(self.on_board_selected)
