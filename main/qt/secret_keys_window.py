@@ -2,7 +2,7 @@
 
 Every opening asks for the account's Secret Keys password: made once per account (6 to 18
 characters), the same on every computer the account signs in on, and checked against this computer's
-copy, so it opens offline too. It asks in a small window that grows to the keys once it opens. The
+copy, so it opens offline too. The compact password form expands into the keys once unlocked. The
 account's own password also opens it (online) and then offers a new Secret Keys password. Keys show as
 Type | Variable | Key rows, each key masked until its eye shows it; the entry row under the table lines up with those columns. Local and computer-wide keys are small
 local files, read and written here directly; every Cloud request runs on a worker thread and answers
@@ -17,16 +17,19 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRect, Qt, Signal, Slot
-from PySide6.QtGui import QPalette
+from PySide6.QtCore import (QEasingCurve, QEvent, QMargins, QObject, QPoint, QRect, QSize, Qt, Signal, Slot,
+                            QVariantAnimation)
+from PySide6.QtGui import QGuiApplication, QPalette
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QStackedWidget, QStyle, QStyleOptionComboBox,
-                               QStylePainter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+                               QLineEdit, QMessageBox, QPushButton, QSizePolicy, QStackedWidget, QStyle,
+                               QStyleOptionComboBox, QStylePainter, QTableWidget, QTableWidgetItem, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from main.core import secret_keys
 from main.qt.cloud_sketch_panel import add_password_toggle, hide_password
 from main.qt.glass import GlassDialog
 from main.qt.icons import icon
+from main.qt.motion import motion_enabled
 from main.qt.responsive import fit_dialog, work_area
 from src.modules.ui_metrics import fit_rect, preferred_size
 
@@ -242,6 +245,8 @@ class SecretKeysWindow(GlassDialog):
         self._gate_mode = ""
         self._keys_size = _KEYS_SIZE  # The size the keys were last left at, kept for the next opening.
         self._grow = None
+        self._wayland = QGuiApplication.platformName().startswith("wayland")
+        self._page_progress = 0.0
         self.cloud_picker = None
         self._relay = _Relay(self)
         self._relay.finished.connect(self._finish)
@@ -251,6 +256,8 @@ class SecretKeysWindow(GlassDialog):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         self.pages = QStackedWidget(self)
+        if self._wayland:
+            self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         outer.addWidget(self.pages)
         self.gate = self._build_gate()
         self.pages.addWidget(self.gate)
@@ -388,7 +395,10 @@ class SecretKeysWindow(GlassDialog):
         self.save_button.clicked.connect(self._save)
         actions.addWidget(self.save_button)
         layout.addLayout(actions)
-        fit_dialog(self, _GATE_SIZE, _GATE_MINIMUM)  # Every opening asks for the password first.
+        if self._wayland:
+            fit_dialog(self, _KEYS_SIZE, _KEYS_MINIMUM)
+        else:
+            fit_dialog(self, _GATE_SIZE, _GATE_MINIMUM)
         self.scope_buttons["local"].setChecked(True)
 
     def _build_gate(self) -> QWidget:
@@ -453,6 +463,11 @@ class SecretKeysWindow(GlassDialog):
         if not event.spontaneous():  # Closed, not minimized: the next opening asks again.
             self._lock()
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._wayland:
+            self._set_page_progress(self._page_progress)
+
     def _lock(self) -> None:
         if self._unlocked and self.pages.currentWidget() is self.keys_page and self._grow is None:
             self._keys_size = (self.width(), self.height())
@@ -469,33 +484,62 @@ class SecretKeysWindow(GlassDialog):
         self._fit_page(False, animate=self.isVisible())  # Asking again in the open window shrinks it.
 
     def _fit_page(self, unlocked: bool, animate: bool) -> None:
-        """The password's small window or the keys' full one, kept centered where the window is.
-        A visible change animates; the minimum size follows once the window has its size."""
-        preferred, minimum = (self._keys_size, _KEYS_MINIMUM) if unlocked else (_GATE_SIZE, _GATE_MINIMUM)
         if self._grow is not None:
             self._grow.stop()
+            self._grow.deleteLater()
             self._grow = None
+        animate = animate and motion_enabled()
+        if self._wayland:
+            # Wayland owns top-level placement. Grow the page inside a stable native frame.
+            self._animate_resize(self._page_progress, float(unlocked), self._set_page_progress, animate)
+            return
+
+        preferred, minimum = (self._keys_size, _KEYS_MINIMUM) if unlocked else (_GATE_SIZE, _GATE_MINIMUM)
         area = work_area(self)
         width, height = preferred_size(area, *preferred)
-        target = QRect(0, 0, width, height)
-        target.moveCenter(self.geometry().center())
-        target = QRect(*fit_rect(target.x(), target.y(), width, height, area))
-        final_minimum = (min(minimum[0], width), min(minimum[1], height))
+        handle = self.windowHandle()
+        margins = handle.frameMargins() if handle else QMargins()
+        width = min(width, max(1, area.width - margins.left() - margins.right()))
+        height = min(height, max(1, area.height - margins.top() - margins.bottom()))
+        center = self.frameGeometry().center()
         self.setMinimumSize(min(_GATE_MINIMUM[0], width), min(_GATE_MINIMUM[1], height))
-        if not animate or target == self.geometry():
-            self.setGeometry(target)
-            self.setMinimumSize(*final_minimum)
+
+        def apply(size):
+            frame = QRect(QPoint(), size).marginsAdded(margins)
+            frame.moveCenter(center)
+            frame = QRect(*fit_rect(frame.x(), frame.y(), frame.width(), frame.height(), area))
+            self.setGeometry(frame.marginsRemoved(margins))
+
+        def finish():
+            self.setMinimumSize(min(minimum[0], width), min(minimum[1], height))
+
+        self._animate_resize(self.size(), QSize(width, height), apply, animate, finish)
+
+    def _set_page_progress(self, progress: float) -> None:
+        self._page_progress = progress
+        horizontal = round(max(0, self.width() - _GATE_SIZE[0]) * (1.0 - progress))
+        vertical = round(max(0, self.height() - _GATE_SIZE[1]) * (1.0 - progress))
+        self.layout().setContentsMargins(horizontal // 2, vertical // 2,
+                                         horizontal - horizontal // 2, vertical - vertical // 2)
+
+    def _animate_resize(self, start, end, apply, animate: bool, finish=None) -> None:
+        if not animate or start == end:
+            apply(end)
+            if finish is not None:
+                finish()
             return
-        grow = QPropertyAnimation(self, b"geometry", self)
+        grow = QVariantAnimation(self)
         grow.setDuration(_GROW_MS)
         grow.setEasingCurve(QEasingCurve.Type.OutCubic)
-        grow.setStartValue(self.geometry())
-        grow.setEndValue(target)
+        grow.setStartValue(start)
+        grow.setEndValue(end)
+        grow.valueChanged.connect(apply)
 
         def done():
-            if self._grow is grow:
-                self._grow = None
-                self.setMinimumSize(*final_minimum)
+            self._grow = None
+            if finish is not None:
+                finish()
+            grow.deleteLater()
 
         grow.finished.connect(done)
         self._grow = grow

@@ -32,6 +32,10 @@ shadows and original SVG assets. Never add decorative emoji or icon fonts.
 Only Ubuntu 24.04+ and Windows 10/11 x64 are admitted. Keep native host claims
 separate from cross-compilation and physical USB verification.
 
+Center Secret Keys using the outer size of the frame being drawn, including its
+title and borders. Keep the unlocked window movable and resizable after the
+animation. Verify the painted frame in the Secret Keys Rust fixture.
+
 Python is a headless tool worker over bounded JSON lines on stdio. Never expose
 arbitrary module names, methods, commands or shell strings over that protocol.
 Reuse the main backend from a private source snapshot. Changes to the original

@@ -189,6 +189,11 @@ re-gates (`_lock` + `_open_gate`) while it is not the signed-in account's, so a 
 elsewhere asks for that account's password (or a new one) before Cloud Keys shows. The rules gained `types/$name` and `password`: the
 user publishes them; until then saving a type or password is denied.
 
+Center each Secret Keys resize frame using the native window frame and fit it to the
+current work area. On Wayland, the native frame stays fixed and the page expands
+around its center. Honor the shared reduced-motion policy. Verify with
+`direct/verify_secret_keys.py` on X11, Wayland and Windows.
+
 **Web Bundle upload (December 16, owner: "very critical").** Before this, no real upload wrote data/:
 the fast esptool write (Windows, `_upload_worker`) returned after the firmware, and Linux's
 `_native_upload_worker` (`use_native_upload` is True on Ubuntu/Mint/Fedora) ran `-t upload` only, so

@@ -620,25 +620,88 @@ class SecretKeysWindowChecks(unittest.TestCase):
 
     def test_the_password_asks_in_a_small_window_that_grows_to_the_keys(self):
         from main.qt import secret_keys_window as module
+        with mock.patch.object(module, "motion_enabled", return_value=True):
+            self.check_centered_resize()
+
+    def test_wayland_animates_inside_a_stationary_window(self):
+        from main.qt import secret_keys_window as module
+        with mock.patch.object(module.QGuiApplication, "platformName", return_value="wayland"):
+            self.window = module.SecretKeysWindow(self.backend)
+        self.addCleanup(self.window.deleteLater)
+        self.addCleanup(self.window.hide)
+        with mock.patch.object(module, "motion_enabled", return_value=True):
+            self.check_centered_resize()
+
+    def test_growth_near_the_edge_keeps_its_center_until_it_needs_room(self):
+        from main.qt import secret_keys_window as module
+        window = self.window
+        if window._wayland:
+            self.skipTest("Wayland places the native frame")
+        secret_keys.set_password(self.vault, "open sesame")
+        self.open()
+        area = module.work_area(window)
+        window.move(area.x + 60, area.y + 60)
+        self.app.processEvents()
+        center = window.frameGeometry().center()
+        window.password_edit.setText("open sesame")
+        with mock.patch.object(module, "motion_enabled", return_value=True):
+            window.gate_button.click()
+        grow = window._grow
+        grow.pause()
+        grow.setCurrentTime(20)
+        self.app.processEvents()
+        self.assertLessEqual((window.frameGeometry().center() - center).manhattanLength(), 2)
+        grow.resume()
+        self.grown()
+        self.assertGreaterEqual(window.frameGeometry().left(), area.x)
+        self.assertGreaterEqual(window.frameGeometry().top(), area.y)
+
+    def check_centered_resize(self):
+        from main.qt import secret_keys_window as module
         window, vault = self.window, self.vault
+        page = window.pages.geometry if window._wayland else window.frameGeometry
+        size = window.pages.size if window._wayland else window.size
+
+        def check_size(expected):
+            # Fractional DPI can round a native resize by one logical pixel.
+            difference = size() - expected
+            self.assertLessEqual(max(abs(difference.width()), abs(difference.height())), 1)
+
         secret_keys.set_password(vault, "open sesame")
         self.open()
         self.assertIs(window.pages.currentWidget(), window.gate)
-        gate = window.size()
-        self.assertLessEqual((gate.width(), gate.height()), module._GATE_SIZE)
+        frame = window.frameGeometry()
+        gate = size()
+        center = page().center()
+        self.assertLessEqual(gate.width(), module._GATE_SIZE[0])
+        self.assertLessEqual(gate.height(), module._GATE_SIZE[1])
         window.password_edit.setText("open sesame")
         window.gate_button.click()
-        self.settle()
-        self.assertIsNotNone(window._grow, "Unlocking animates the resize")
+        grow = window._grow
+        self.assertIsNotNone(grow, "Unlocking animates the resize")
+        grow.pause()
+        for elapsed in (40, 100, 180):
+            grow.setCurrentTime(elapsed)
+            self.app.processEvents()
+            self.assertLessEqual((page().center() - center).manhattanLength(), 2)
+            self.assertGreater(size().width(), gate.width())
+            if window._wayland:
+                self.assertEqual(window.frameGeometry(), frame)
+        grow.resume()
         self.grown()
-        keys = window.size()
+        keys = size()
+        self.assertLessEqual((page().center() - center).manhattanLength(), 2)
         self.assertGreater(keys.width(), gate.width())
         self.assertGreater(keys.height(), gate.height())
         self.assertGreaterEqual(window.minimumWidth(), min(module._KEYS_MINIMUM[0], keys.width()))
+        window._lock()  # Signing into a different account can show the gate in place.
+        self.assertIsNotNone(window._grow)
+        self.grown()
+        check_size(gate)
+        self.assertLessEqual((page().center() - center).manhattanLength(), 2)
         window.hide()  # The next opening asks in the small window again.
-        self.assertEqual(window.size(), gate)
         self.open()
-        self.assertEqual(window.size(), gate)
+        check_size(gate)
         # No password to ask (signed out, none on this computer): the keys open at full size at once.
         window.hide()
         vault.is_authenticated = False
@@ -646,7 +709,7 @@ class SecretKeysWindowChecks(unittest.TestCase):
             self.open()
         self.assertIs(window.pages.currentWidget(), window.keys_page)
         self.assertIsNone(window._grow)
-        self.assertEqual(window.size(), keys)
+        check_size(keys)
 
 
 if __name__ == "__main__":
