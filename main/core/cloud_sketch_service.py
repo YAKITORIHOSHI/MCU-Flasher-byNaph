@@ -7,6 +7,7 @@ Pull has a recovery copy and only changes linked, root-level source/notes files.
 from __future__ import annotations
 
 import base64
+import binascii
 import concurrent.futures
 import concurrent.futures.thread
 import contextlib
@@ -43,6 +44,18 @@ MAX_REVISIONS = 20
 MAX_SKETCHES = 100
 SOURCE_SUFFIXES = frozenset({".ino", ".cpp", ".c", ".h", ".hpp", ".py", ".txt"})
 LINK_NAME = ".mcu_cloud_link.json"
+# A sketch's src/ folder (its other .cpp and .h files) and data/ folder (its Web Bundle for LittleFS)
+# travel with it. The published database rules take only flat names that end in a sketch suffix, so
+# each such file is kept under one flat name: src/h/Name.h as "src~h~Name.h.txt", data/index.html as
+# "data~index.html.txt". A file whose bytes are not UTF-8 text is kept as Base64, marked by ".b64" after
+# its folder: "data.b64~logo.png.txt". In a part of the path, "%" is written "%25" and "~" "%7E".
+SKETCH_FOLDERS = ("src", "data")
+FOLDER_SEPARATOR = "~"
+_FOLDER_TOKENS = {"src": ("src", False), "data": ("data", False), "src.b64": ("src", True), "data.b64": ("data", True)}
+# Every file in data/ goes to the board; src/ carries what the Arduino IDE and PlatformIO compile there.
+SRC_FOLDER_SUFFIXES = frozenset({".ino", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".s", ".txt"})
+MAX_FOLDER_DEPTH = 8
+MAX_FOLDER_ENTRIES = 4096
 MAX_WORKING_FOLDERS = 1024
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _REVISION_KEY = re.compile(r"^r[1-9][0-9]{0,9}$")
@@ -132,6 +145,99 @@ def _source_name(value: Any) -> str:
                                                 *(f"LPT{i}" for i in range(1, 10))}:
         raise CloudError("A sketch filename is reserved on Windows.")
     return value
+
+
+def _path_part(value: str) -> bool:
+    return bool(value) and value not in (".", "..") and not value.startswith(".") and not value.endswith((".", " ")) \
+        and not any(c in value for c in '/\\:\x00<>"|?*') and not any(ord(c) < 32 for c in value) \
+        and value.split(".", 1)[0].upper() not in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                                                   *(f"LPT{i}" for i in range(1, 10))}
+
+
+def folder_entry(name: str) -> tuple[str, bool] | None:
+    """For the cloud name of a src/ or data/ file: (its path in the sketch, such as "src/h/Name.h", and
+    whether its content is Base64). None for a file of the sketch folder itself."""
+    if FOLDER_SEPARATOR not in name or not name.endswith(".txt"):
+        return None
+    token, _, rest = name[:-4].partition(FOLDER_SEPARATOR)
+    if token not in _FOLDER_TOKENS:
+        return None
+    folder, binary = _FOLDER_TOKENS[token]
+    parts = [re.sub("%(25|7[Ee])", lambda match: "%" if match.group(1) == "25" else "~", part)
+             for part in rest.split(FOLDER_SEPARATOR)]
+    if len(parts) > MAX_FOLDER_DEPTH or not all(_path_part(part) for part in parts):
+        raise CloudError(f"The cloud sketch file {name} has an invalid {folder} folder path.")
+    return "/".join((folder, *parts)), binary
+
+
+def _folder_name(relative: str, binary: bool) -> str:
+    """The flat cloud name of ``relative`` (``src/...`` or ``data/...``); ``binary``: kept as Base64."""
+    folder, *parts = relative.split("/")
+    name = (folder + (".b64" if binary else "") + FOLDER_SEPARATOR
+            + FOLDER_SEPARATOR.join(part.replace("%", "%25").replace("~", "%7E") for part in parts) + ".txt")
+    try:
+        return _source_name(name)
+    except CloudError:
+        raise CloudError(f"{relative} has too long a path or name to save in a cloud sketch.") from None
+
+
+def _sketch_path(root: Path, name: str) -> Path:
+    """Where the cloud file ``name`` lives under the sketch folder ``root``."""
+    entry = folder_entry(name)
+    return root.joinpath(*entry[0].split("/")) if entry else root / _source_name(name)
+
+
+def _check_sketch_parents(root: Path, path: Path) -> None:
+    """Refuse a src/ or data/ path that runs through a link or a file on its way from ``root``."""
+    parent = path.parent
+    while parent != root and root in parent.parents:
+        if _redirected_directory(parent) or (parent.exists() and not parent.is_dir()):
+            raise CloudError("A src or data folder of this sketch is a link or a file. No local files were changed.")
+        parent = parent.parent
+
+
+def _folder_content(relative: str, raw: bytes) -> tuple[str, str]:
+    """(cloud name, cloud content) of a src/ or data/ file: UTF-8 text as it is, other bytes as Base64."""
+    try:
+        return _folder_name(relative, False), raw.decode("utf-8")
+    except UnicodeError:
+        return _folder_name(relative, True), base64.b64encode(raw).decode("ascii")
+
+
+def _folder_files(folder: Path) -> list[tuple[str, Path]]:
+    """(path in the sketch, file) for each src/ and data/ file a cloud sketch carries.
+
+    Hidden files and folders stay out, as in the sketch folder itself; a link is refused, never followed.
+    """
+    found: list[tuple[str, Path]] = []
+    for top_name in SKETCH_FOLDERS:
+        top = folder / top_name
+        if not os.path.lexists(top):
+            continue
+        if _redirected_directory(top):
+            raise CloudError(f"The sketch's {top_name} folder cannot be a symbolic link.")
+        if not top.is_dir():
+            continue
+        pending = [(top, (top_name,))]
+        entries = 0
+        while pending:
+            directory, parts = pending.pop()
+            for item in sorted(directory.iterdir(), key=lambda path: path.name):
+                entries += 1
+                if entries > MAX_FOLDER_ENTRIES:
+                    raise CloudError(f"The sketch's {top_name} folder holds too many entries for a cloud sketch.")
+                if item.name.startswith("."):
+                    continue
+                relative = "/".join((*parts, item.name))
+                if _redirected_directory(item):
+                    raise CloudError(f"{relative} is a symbolic link. Cloud sketches keep real files only.")
+                if item.is_dir():
+                    if len(parts) >= MAX_FOLDER_DEPTH:
+                        raise CloudError(f"{relative} is nested too deeply for a cloud sketch.")
+                    pending.append((item, (*parts, item.name)))
+                elif item.is_file() and (top_name != "src" or item.suffix.lower() in SRC_FOLDER_SUFFIXES):
+                    found.append((relative, item))
+    return found
 
 
 def _working_folder_name(value: Any) -> str:
@@ -230,6 +336,21 @@ def _atomic_json(path: Path, value: Any) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _stable_read(item: Path) -> bytes:
+    """A file's bytes, refused when it changes while being read."""
+    if item.stat().st_size > MAX_FILE_BYTES:
+        raise CloudError("Cloud sketches allow 128 files and 1 MiB per file.")
+    with item.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        raw = stream.read(MAX_FILE_BYTES + 1)
+        after = os.fstat(stream.fileno())
+    if len(raw) > MAX_FILE_BYTES:
+        raise CloudError("Cloud sketches allow 128 files and 1 MiB per file.")
+    if before.st_mtime_ns != after.st_mtime_ns or before.st_size != after.st_size:
+        raise CloudError("A sketch file changed during upload. Save it and try again.")
+    return raw
+
+
 def _root_snapshot(root: Path | str) -> dict[str, dict[str, str]]:
     folder = _io_path(root)
     if folder.is_symlink() or not folder.is_dir():
@@ -259,9 +380,29 @@ def _root_snapshot(root: Path | str) -> dict[str, dict[str, str]]:
             total += len(raw)
             if total > MAX_SOURCE_BYTES:
                 raise CloudError("Cloud sketches allow up to 4 MiB of source and notes.")
+            if folder_entry(name) is not None:
+                raise CloudError(f"Rename {name}: names that start with src~ or data~ stand for files "
+                                 "in the src and data folders of a cloud sketch.")
             text = raw.decode("utf-8")
             key = base64.urlsafe_b64encode(name.encode("utf-8")).decode("ascii").rstrip("=")
             result[key] = {"name": name, "content": text, "sha256": hashlib.sha256(raw).hexdigest()}
+        # The src/ and data/ folders: the sketch's other C/C++ files and its Web Bundle.
+        for relative, item in _folder_files(folder):
+            if relative.casefold() in seen:
+                raise CloudError("Sketch filenames must also be distinct on Windows.")
+            seen.add(relative.casefold())
+            if len(result) >= MAX_FILES:
+                raise CloudError("Cloud sketches allow 128 files, counting those in src and data.")
+            raw = _stable_read(item)
+            name, text = _folder_content(relative, raw)
+            content = text.encode("utf-8")
+            if len(content) > MAX_FILE_BYTES:
+                raise CloudError(f"{relative} is larger than the 1 MiB a cloud sketch file can hold.")
+            total += len(content)
+            if total > MAX_SOURCE_BYTES:
+                raise CloudError("Cloud sketches allow up to 4 MiB of files, counting src and data.")
+            key = base64.urlsafe_b64encode(name.encode("utf-8")).decode("ascii").rstrip("=")
+            result[key] = {"name": name, "content": text, "sha256": hashlib.sha256(content).hexdigest()}
     except CloudError:
         raise
     except UnicodeError:
@@ -286,15 +427,22 @@ def _validate_snapshot(value: Any) -> dict[str, bytes]:
         if not isinstance(entry, dict) or not isinstance(entry.get("content"), str):
             raise CloudError("The cloud snapshot contains an invalid source file.")
         name = _source_name(entry.get("name"))
-        if name.casefold() in seen:
+        folder = folder_entry(name)
+        path = folder[0] if folder else name
+        if path.casefold() in seen:
             raise CloudError("The cloud snapshot contains duplicate filenames.")
-        seen.add(name.casefold())
+        seen.add(path.casefold())
         raw = entry["content"].encode("utf-8")
         total += len(raw)
         if len(raw) > MAX_FILE_BYTES or total > MAX_SOURCE_BYTES:
             raise CloudError("The cloud snapshot exceeds the source size limit.")
         if entry.get("sha256") != hashlib.sha256(raw).hexdigest():
             raise CloudError("Cloud source verification failed. No local files were changed.")
+        if folder and folder[1]:
+            try:
+                raw = base64.b64decode(entry["content"], validate=True)
+            except (binascii.Error, ValueError):
+                raise CloudError(f"The cloud copy of {path} is damaged. No local files were changed.") from None
         result[name] = raw
     if not any((name == "main.py" or Path(name).suffix.lower() in {".ino", ".cpp", ".c"}) and raw.strip()
                for name, raw in result.items()):
@@ -339,7 +487,7 @@ def _edited_at(root: Path | str, files: dict, previous: dict | None) -> int | No
     saved = []
     for name in changed:
         try:
-            saved.append(_io_path(Path(root) / name).stat().st_mtime_ns // 1_000_000)
+            saved.append(_io_path(_sketch_path(Path(root), name)).stat().st_mtime_ns // 1_000_000)
         except OSError:
             saved.append(now)
     # A removed file has no save time of its own: the change is dated now.
@@ -376,6 +524,16 @@ def _local_pull_state(root: Path) -> tuple[str, dict[str, bytes]]:
             if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
                     after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
                 raise CloudError("The local project changed while checking it. Try opening it again.")
+            files[name] = raw
+        for relative, path in _folder_files(folder):
+            raw = _stable_read(path)
+            name, _ = _folder_content(relative, raw)
+            if relative.casefold() in seen or len(files) >= MAX_FILES:
+                raise CloudError("The existing project contains unsafe or conflicting source filenames.")
+            seen.add(relative.casefold())
+            total += len(raw)
+            if total > MAX_SOURCE_BYTES:
+                raise CloudError("The existing project exceeds the cloud source size limit.")
             files[name] = raw
         link_path = folder / LINK_NAME
         link_bytes = b""
@@ -1050,13 +1208,20 @@ class CloudSketchService:
                     raise CloudError("The existing cloud copy contains conflicting filenames.")
                 seen.add(name.casefold())
                 files[name] = content
+            for relative, path in _folder_files(source):
+                content = _stable_read(path)
+                total += len(content)
+                if len(files) >= MAX_FILES or total > MAX_SOURCE_BYTES:
+                    raise CloudError("The existing cloud copy exceeds the source size limit.")
+                files[_folder_content(relative, content)[0]] = content
             return files
 
         files = source_snapshot()
         created: dict[str, tuple[bytes, tuple[int, int]]] = {}
         try:
             for name, content in files.items():
-                with (target / name).open("xb") as stream:
+                _sketch_path(target, name).parent.mkdir(parents=True, exist_ok=True)
+                with _sketch_path(target, name).open("xb") as stream:
                     identity = os.fstat(stream.fileno())
                     created[name] = content, (identity.st_dev, identity.st_ino)
                     stream.write(content)
@@ -1072,7 +1237,7 @@ class CloudSketchService:
                     or source_snapshot() != files):
                 raise CloudError("The existing cloud sources changed while copying. The original folder was preserved.")
             for name, (content, identity) in created.items():
-                path = target / name
+                path = _sketch_path(target, name) if name != LINK_NAME else target / name
                 current = path.stat()
                 if path.is_symlink() or (current.st_dev, current.st_ino) != identity or path.read_bytes() != content:
                     raise CloudError("The new cloud folder changed while copying. Existing files were preserved.")
@@ -1087,7 +1252,7 @@ class CloudSketchService:
             # delete another process's replacement or any changed user content.
             for name, (content, identity) in created.items():
                 try:
-                    path = target / name
+                    path = _sketch_path(target, name) if name != LINK_NAME else target / name
                     current = path.stat()
                     if (not path.is_symlink() and (current.st_dev, current.st_ino) == identity
                             and current.st_size == len(content) and path.read_bytes() == content):
@@ -1475,10 +1640,14 @@ class CloudSketchService:
                     raise CloudConflict("The local project changed after the replacement prompt. Open it again to review the new files.")
                 tracked.update(local_sources)
             tracked_names = {name.casefold() for name in tracked}
-            for filename in sources:
-                path = io_root / filename
+            for filename, content in sources.items():
+                path = _sketch_path(io_root, filename)
+                _check_sketch_parents(io_root, path)
                 known = filename in tracked or (sys.platform == "win32" and filename.casefold() in tracked_names)
-                if path.exists() and not known:
+                # A src/ or data/ file already holding the cloud's bytes (copied by hand, or linked before
+                # cloud sketches carried those folders) is the same file, not an unlinked one.
+                same = path.is_file() and not path.is_symlink() and path.read_bytes() == content
+                if path.exists() and not known and not same:
                     raise CloudError("Pull would overwrite an unlinked local file. Choose an empty cloud folder.")
             # Never follow links, overwrite directories, or delete an unknown file.
             touched = tracked | set(sources)
@@ -1488,7 +1657,8 @@ class CloudSketchService:
                 touched = set(native_names.values())
             old_files: dict[str, bytes] = {}
             for filename in touched:
-                path = io_root / _source_name(filename)
+                path = _sketch_path(io_root, filename)
+                _check_sketch_parents(io_root, path)
                 if path.is_symlink() or (path.exists() and not path.is_file()):
                     raise CloudError("A linked source path is not a regular file. No local files were changed.")
                 if path.exists():
@@ -1536,13 +1706,13 @@ class CloudSketchService:
                         and path.read_bytes() == content)
 
             def check_source(filename):
-                if not matches_file(io_root / filename, old_files.get(filename)):
+                if not matches_file(_sketch_path(io_root, filename), old_files.get(filename)):
                     raise CloudError("A local source changed during pull. Save your changes and try again.")
 
             guard = contextlib.ExitStack()
             if source_guard is not None:
                 try:
-                    guard.enter_context(source_guard([root / name for name in sorted(touched)]))
+                    guard.enter_context(source_guard([_sketch_path(root, name) for name in sorted(touched)]))
                 except ValueError:
                     guard.close()
                     raise CloudError("Review pending AI changes before pulling or reverting this sketch.") from None
@@ -1574,7 +1744,11 @@ class CloudSketchService:
                     check_root()
                     check_source(filename)
                     identity = temporary.stat()
-                    os.replace(temporary, io_root / filename)
+                    target = _sketch_path(io_root, filename)
+                    if target.parent != io_root:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        _check_sketch_parents(io_root, target)
+                    os.replace(temporary, target)
                     published[filename] = identity.st_dev, identity.st_ino
                     changed.append(filename)
                 cloud_names = {name.casefold() for name in sources}
@@ -1583,11 +1757,11 @@ class CloudSketchService:
                         continue  # A case-only rename still denotes the newly installed file.
                     check_root()
                     check_source(filename)
-                    (io_root / filename).unlink(missing_ok=True)
+                    _sketch_path(io_root, filename).unlink(missing_ok=True)
                     changed.append(filename)
                 check_root()
                 for filename in changed:
-                    if not matches_file(io_root / filename, sources.get(filename), published.get(filename)):
+                    if not matches_file(_sketch_path(io_root, filename), sources.get(filename), published.get(filename)):
                         raise CloudError("A local source changed during pull. Save your changes and try again.")
                 if not matches_file(link_path, old_link_bytes):
                     raise CloudError("The local cloud link changed during pull. Try again after checking the project.")
@@ -1600,7 +1774,7 @@ class CloudSketchService:
                 for filename in reversed(changed):
                     try:
                         check_root()
-                        target = io_root / filename
+                        target = _sketch_path(io_root, filename)
                         if not matches_file(target, sources.get(filename), published.get(filename)):
                             # A concurrent writer owns these bytes. Preserve them
                             # and require reload/manual recovery instead of undoing them.

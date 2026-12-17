@@ -148,7 +148,9 @@ them, see the [README](README.md).
   arrow rises while Auto-Save pushes the sketch. Opening a Cloud sketch that is
   already saved on this computer with different changes asks first and opens the
   saved copy unless you choose the cloud version; a hidden sketch ID tells whether
-  the two still match. Cloud sign-in offers Forgot password,
+  the two still match. Push, Pull and Cloud Auto-Save carry the sketch's `src/`
+  folder (`.cpp`, `.h` and other sources, in their subfolders) and its `data/`
+  Web Bundle files too, and Pull puts them back in the same folders. Cloud sign-in offers Forgot password,
   and the account menu changes the password. Every Cloud password field has an eye
   button that shows or hides what was typed, and a sign-in that fails keeps the
   email and password as typed. When the system keyring is locked or does not
