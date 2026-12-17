@@ -119,6 +119,90 @@ def verify_cloud(check, worker, base):
           "Save a copy keeps both Cloud sketches")
 
 
+def verify_cloud_keys(check, ask, window, secret_keys, sketch, base):
+    """An account that does not answer, and Cloud Keys as a wallet added to Local or Global Keys."""
+    class Vault:
+        account_id, is_authenticated = "account0001", True
+
+        def __init__(self):
+            self.data, self.down = {}, False
+
+        def verify_account_password(self, password):
+            return False
+
+        def secret_vault(self, method, path="", payload=None):
+            if self.down:
+                raise RuntimeError("Fixture outage")
+            node, parts = self.data, [part for part in path.split("/") if part]
+            for part in parts[:-1]:
+                node = node.setdefault(part, {})
+            if method == "GET":
+                for part in parts:
+                    node = node.get(part, {})
+                return node or None
+            if method == "PUT":
+                node[parts[-1]] = payload
+            elif method == "DELETE":
+                node.pop(parts[-1], None)
+            return payload
+
+    class SignedIn:
+        def account(self):
+            return vault
+
+    vault, signed_out = Vault(), window.cloud
+    window.cloud = SignedIn()
+    secret_keys.forget_cloud()
+    try:
+        vault.down = True
+        ask(action="close")
+        window.scope = "global"
+        opened = ask(action="open")
+        check(opened["unlocked"] and "could not reach your account" in opened["status"] and not opened["cloud_add"]
+              and any(row["name"] == "WIFI_SSID" for row in opened["rows"]),
+              "an account that does not answer opens Local and Global Keys at once")
+        cloud = ask(action="scope", scope="cloud")
+        check(cloud["unlocked"] and cloud["cloud_problem"] == "Fixture outage" and cloud["rows"] == []
+              and not cloud["usable"], "only the Cloud tab waits for the account, with its reason")
+        vault.down = False
+        retried = ask(action="retry")
+        check(not retried["unlocked"] and retried["gate"]["mode"] == "create",
+              "Try again reaches the account, which asks for its Secret Keys password")
+        secret_keys.set_password(vault, "open sesame")
+        secret_keys.store_cloud(vault, "API_PORT", "443", "py:int")
+        ask(action="close")
+        window.scope = "global"
+        ask(action="open")
+        shared = ask(action="unlock", password="open sesame")
+        check(shared["cloud_add"] and shared["cloud_keys"] == [{"name": "API_PORT", "label": "int (MicroPython)"}],
+              "with Cloud Keys open, Global Keys offers them to add")
+        added = ask(action="add_from_cloud", name="API_PORT")
+        check(added.get("saved") and secret_keys.reveal("global", "API_PORT") == "443"
+              and secret_keys.entries("global")[0][:2] == ("API_PORT", "py:int"), "Add from Cloud copies key and type")
+        again = ask(action="add_from_cloud", name="API_PORT")
+        check(again.get("confirm") == "API_PORT" and again.get("confirm_from_cloud"), "a taken name asks first")
+        ask(action="scope", scope="local")
+        ask(action="add_from_cloud", name="API_PORT")
+        check(secret_keys.reveal("local", "API_PORT", sketch) == "443", "Local Keys add from the cloud too")
+        cloud = ask(action="scope", scope="cloud")
+        check(not cloud["cloud_add"] and ask(action="add_from_cloud", name="API_PORT")["problem"],
+              "Cloud Keys itself has no Add from Cloud")
+        sources = [sketch / "KeysSketch.ino"]
+        sources[0].write_text("int p = API_PORT;\nvoid setup() {}\nvoid loop() {}\n", encoding="utf-8")
+        secret_keys.remove("local", "API_PORT", sketch)
+        secret_keys.remove("global", "API_PORT")
+        check(secret_keys.build_values(sketch, sources) == {}, "builds never read Cloud Keys directly")
+        sources[0].write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+    finally:
+        window.cloud = signed_out
+        secret_keys.forget_cloud()
+        (base / "secret-keys-home" / "cloud.json").write_text('{"password": "' + secret_keys._password_check(
+            "open sesame", b"0123456789abcdef") + '"}', encoding="utf-8")
+        ask(action="close")
+        ask(action="open")
+        ask(action="unlock", password="open sesame")
+
+
 def verify_secret_keys(check, worker, base):
     """The Secret Keys window, worker side: the main app's keys in a private key home; no account, no network."""
     import keys as lite_keys
@@ -184,6 +268,9 @@ def verify_secret_keys(check, worker, base):
         check(not wrong["unlocked"] and wrong["problem"] and wrong["status"] == "Wrong password.",
               "a wrong password keeps the keys hidden")
         check(ask(action="unlock", password="open sesame")["unlocked"], "the right password opens the keys")
+        check(ask(action="scope", scope="global")["cloud_add"] is False,
+              "signed out, Local and Global Keys have no Add from Cloud")
+        verify_cloud_keys(check, ask, window, secret_keys, sketch, base)
         # The worker routes the window's requests to their own thread, which answers with one event.
         probe = Output()
         worker.keys.output = probe

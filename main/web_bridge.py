@@ -955,6 +955,7 @@ class MCUWebBackendAPI:
                     "console:clear":    None,            # special: emit() with no data
                     "serial:log":       bus.serial_log,
                     "serial:status":    bus.serial_status,
+                    "port:reset":       getattr(bus, "port_reset", None),
                     "serial:clear":     None,
                     "operation:phase":  bus.operation_phase,
                     "ports:updated":    bus.ports_updated,
@@ -1250,6 +1251,14 @@ class MCUWebBackendAPI:
             raise WebReplError("Upload over Wi-Fi once to give MCU Flasher the board's WebREPL password; "
                                "Serial Monitor then connects with it.")
         return WebReplLink(host, password, timeout=0.04)
+
+    def _wifi_board_announced(self, address: str, within: float = 30.0) -> bool:
+        """The Wi-Fi board at this address answered the last network discovery pass, recently."""
+        entry = (getattr(self, "_network_ports", None) or {}).get(address)
+        try:
+            return bool(entry) and not entry.get("missed", 0) and time.monotonic() - float(entry["seen"]) <= within
+        except (KeyError, TypeError, ValueError):
+            return False
 
     def _merge_network_ports(self, found: list[dict], thorough: bool) -> None:
         """Apply one discovery pass: a board leaves once two looks in a row miss it, unless this
@@ -4158,6 +4167,8 @@ class MCUWebBackendAPI:
                 }
                 if isinstance(failure, ConnectionRefusedError):
                     status["online"] = True
+                elif wifi and failure is not None and self._wifi_board_announced(wifi):
+                    status["online"], status["issue"] = True, "no_answer"
                 self.emit("serial:status", status)
                 if wifi:
                     # An operation began while this link was connecting: try again after it, as the retries
@@ -4237,6 +4248,10 @@ class MCUWebBackendAPI:
                     # The board answered, so it is up: its sketch serves no monitor on that port (Upload uses
                     # another), which "Reconnecting" misread as a board that had not come back.
                     status["online"] = True
+                elif wifi and self._wifi_board_announced(port):
+                    # No answer on the monitor's port, but the board announced itself on the network just now:
+                    # it is up and Upload reaches it; only its monitor port is not answering.
+                    status["online"], status["issue"] = True, "no_answer"
                 self.emit("serial:status", status)
                 if wifi:  # Its recovery reports the reason once, not at every attempt.
                     self._schedule_serial_recovery(generation, port, e)
@@ -4541,6 +4556,11 @@ class MCUWebBackendAPI:
                          f"The sketch needs a command server there, such as WiFiServer server({COMMAND_PORT})")
                 note = (f"--- {port} is online, but {needs}; its USB port shows its output meanwhile. "
                         f"Checking again every {delay:g} s. ---")
+            elif isinstance(error, TimeoutError) and self._wifi_board_announced(port):
+                needs = (f"port {8266 if self.is_micropython else COMMAND_PORT} does not answer. A busy sketch, "
+                         "Wi-Fi power save or a firewall can cause this")
+                note = (f"--- {port} is on the network and Wi-Fi uploads reach it, but {needs}. "
+                        f"Checking again every {delay:g} s. ---")
             elif isinstance(error, TimeoutError) and getattr(self, "_last_serial_connection_key", None) != (port, "timeout"):
                 # The first timeout stays quiet (the mark keeps reading yellow): a board restarting or waking
                 # from Wi-Fi power save often misses one connection, and the next try says what is wrong.
@@ -4710,6 +4730,7 @@ class MCUWebBackendAPI:
                             or not conn.is_open
                             or (self.is_busy and self.active_operation != "compile")):
                         return
+                    self.emit("port:reset", {"port": str(getattr(conn, "port", "") or "")})  # The status mark blinks red.
                     self._run_reset_waveform(conn, family)
             except Exception:
                 pass  # Port may have been closed or disconnected mid-pulse; ignore silently.
@@ -9298,6 +9319,7 @@ class MCUWebBackendAPI:
             else:
                 self.emit("serial:log", {"text": before, "tag": "info", "newline": True})
             try:
+                self.emit("port:reset", {"port": str(getattr(conn, "port", "") or "")})  # The status mark blinks red.
                 self._run_reset_waveform(conn, family)
             except Exception as exc:
                 failure = (f"--- Could not complete Reset(DTR/RTS): {exc} ---", "error")
@@ -9419,6 +9441,7 @@ class MCUWebBackendAPI:
             # Open idle, then issue exactly the requested reset waveform. Never
             # use a 1200-baud bootloader touch to run freshly written firmware.
             with open_passive_serial(serial.Serial, port, 115200, timeout=0.1) as conn:
+                self.emit("port:reset", {"port": str(getattr(conn, "port", "") or "")})  # The status mark blinks red.
                 self._run_reset_waveform(conn, family)
             return True
         except Exception as e:
@@ -10405,6 +10428,7 @@ class MCUWebBackendAPI:
                                 return
                             with open_passive_serial(serial.Serial, requested_port,
                                                      self.current_baud or 115200, timeout=0.1) as conn:
+                                self.emit("port:reset", {"port": str(getattr(conn, "port", "") or "")})  # The status mark blinks red.
                                 self._run_reset_waveform(conn, family)
                         self.emit("serial:log", {"text": after, "tag": "success", "newline": True})
                     except Exception as e:

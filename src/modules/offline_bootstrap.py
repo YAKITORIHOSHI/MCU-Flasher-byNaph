@@ -622,15 +622,50 @@ def _bootstrap_http_timeouts(connect_timeout=10, read_timeout=30):
             http.HTTPSession.request = original
 
 
-def prefetch_package_archives(core, specs, *, log=print, workers=6):
+def _archive_progress(done, total, received, expected):
+    """One "Preloaded package archives" line: archives finished, overall percent, megabytes.
+
+    The percent follows the bytes received when every archive's size is known, so one
+    large toolchain that is still arriving moves the bar instead of holding it at 67%."""
+    if expected and done < total:
+        percent = min(99, received * 100 // expected)
+    else:
+        percent = done * 100 // total if total else 100
+    megabytes = f"{received / 1_000_000:.1f}" if received < 10_000_000 else f"{received // 1_000_000}"
+    size = f"{megabytes} of {expected // 1_000_000 or 1} MB" if expected else f"{megabytes} MB"
+    return f"Preloaded package archives: {done}/{total} ({percent}%), {size}"
+
+
+def _new_download_bytes(folder, existing_names):
+    """Bytes written to ``folder`` by downloads that started after ``existing_names`` was taken."""
+    received = 0
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name in existing_names or entry.name.endswith((".db", ".lock")):
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        received += entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue
+    except OSError:
+        return 0
+    return received
+
+
+def prefetch_package_archives(core, specs, *, log=print, workers=6, interval=1.5):
     """Download missing archives together, before the serial install loop.
 
     PlatformIO's manager holds one store lock per install, so its downloads run
     one at a time. This fills the same checksum-verified download cache. A failure
     here is only a lost optimization: the install below repeats it and reports it.
+    While the archives arrive, a progress line every ``interval`` seconds reports the
+    bytes received, so setup never looks stuck on one large package.
     """
     import logging
     # From its own module: Python 3.15's concurrent.futures exposes this as a lazy import.
+    from concurrent.futures import as_completed
     from concurrent.futures.thread import ThreadPoolExecutor
     from platformio.package.manager.tool import ToolPackageManager
     from platformio.registry.mirror import RegistryFileMirrorIterator
@@ -640,13 +675,36 @@ def prefetch_package_archives(core, specs, *, log=print, workers=6):
     if not pending:
         return 0
     log(f"Downloading {len(pending)} missing package archives together...")
+    try:
+        download_folder = Path(existing.get_download_dir())
+        before = {entry.name for entry in os.scandir(download_folder)} if download_folder.is_dir() else set()
+    except (OSError, AttributeError):
+        download_folder, before = None, set()
+    sizes = {}
+    written = threading.Lock()
+    finished = threading.Event()
+    state = {"done": 0, "shown": None}
+
+    def report(final=False):
+        received = _new_download_bytes(download_folder, before) if download_folder else 0
+        expected = sum(sizes.values()) if len(sizes) == len(pending) else 0
+        with written:
+            line = _archive_progress(state["done"], len(pending), received, expected)
+            if final or line != state["shown"]:
+                state["shown"] = line
+                log(line)
+
+    def ticker():
+        while not finished.wait(interval):
+            report()
+
     # All managers of one PlatformIO class share one named logger; the workers
     # silence it, and it must be back at its own level before the serial
     # install loop below prints its per-package lines.
     logger = existing.log
     restore_level = logger.level
     try:
-        def fetch(spec):
+        def fetch(index, spec):
             manager = ToolPackageManager(store)
             manager.set_log_level(logging.WARNING)  # Silent: no interleaved progress.
             package = manager.fetch_registry_package(spec)
@@ -654,27 +712,37 @@ def prefetch_package_archives(core, specs, *, log=print, workers=6):
             archive = manager.pick_compatible_pkg_file(version["files"]) if version else None
             if not archive:
                 return False
+            size = archive.get("size")
+            if isinstance(size, int) and size > 0:
+                sizes[index] = size
             for url, checksum in RegistryFileMirrorIterator(archive["download_url"]):
                 manager.download(url, checksum or archive["checksum"]["sha256"])
                 return True
             return False
 
-        def attempt(spec):
+        def attempt(index, spec):
             try:
-                return fetch(spec)
+                return fetch(index, spec)
             except Exception as exc:  # pylint: disable=broad-except
-                log(f"Concurrent download skipped for {spec.humanize()}: {exc}")
+                with written:
+                    log(f"Concurrent download skipped for {spec.humanize()}: {exc}")
                 return False
 
-        preloaded = 0
-        with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="mcu-package-download") as executor:
-            for done in executor.map(attempt, pending):
-                if not done:
-                    continue  # Its own skipped line explains the miss.
-                preloaded += 1
-                percent = preloaded * 100 // len(pending)
-                log(f"Preloaded package archives: {preloaded}/{len(pending)} ({percent}%)")
-        return preloaded
+        progress = threading.Thread(target=ticker, name="mcu-package-download-progress", daemon=True)
+        progress.start()
+        try:
+            with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="mcu-package-download") as executor:
+                futures = [executor.submit(attempt, index, spec) for index, spec in enumerate(pending)]
+                for future in as_completed(futures):
+                    if not future.result():
+                        continue  # Its own skipped line explains the miss.
+                    with written:
+                        state["done"] += 1
+                    report(final=True)
+        finally:
+            finished.set()
+            progress.join(timeout=5)
+        return state["done"]
     finally:
         logger.setLevel(restore_level)
 

@@ -532,7 +532,7 @@ class QtResponsiveChecks(ControlChecks):
         self.assertTrue(any(area.contains(QRect(60, 12, 14, 14)) for area in areas[-1:]),
                         'Hiding the mark must repaint where it was')
 
-    def test_port_mark_blinks_dark_cyan_during_any_action(self):
+    def test_port_mark_blinks_green_during_any_action(self):
         # The user saw a red "disconnected" dot while compiling with the board still plugged in.
         from main.core.log_colors import glass_inks
         from main.qt.toolbar import _PortStatus
@@ -568,7 +568,7 @@ class QtResponsiveChecks(ControlChecks):
         for phase, op in (("compiling", "compile"), ("uploading", "upload"), ("cloud_sync", "cloud_sync")):
             controls.on_operation_phase({"phase": phase, "op": op, "is_busy": True})
             self.assertTrue(mark.busy(), f'{phase} makes the mark busy')
-            self.assertEqual(mark.ink().name(), colors["busy"], 'Busy is a deep cyan')
+            self.assertEqual(mark.ink().name(), colors["success"], 'Busy blinks green')
             self.assertTrue(mark._blink.isActive(), 'Busy blinks')
             self.assertIn("Busy", mark.toolTip())
             self.assertNotIn("Click to disconnect", mark.toolTip())
@@ -587,7 +587,36 @@ class QtResponsiveChecks(ControlChecks):
         mark.set_status("192.168.1.50", "no_server")
         self.assertEqual(mark.toolTip(), "192.168.1.50: Reachable over Wi-Fi; uploads reach it, but its sketch serves "
                                          "no Serial Monitor")
-        self.assertEqual(mark.ink().name(), colors["success"], "The mark says MCU Flasher reaches the board")
+        self.assertEqual(mark.ink().name(), colors["warning"], "Reachable with an issue reads yellow")
+        self.assertTrue(mark.blinking() and mark._blink.isActive(), "and blinks")
+        controls.on_serial_status({"generation": 100, "connected": False, "state": "reconnecting", "online": True,
+                                   "issue": "no_answer", "port": "192.168.1.50"})
+        self.assertEqual(controls._serial_state[1], "no_answer")
+        mark.set_status("192.168.1.50", "no_answer")
+        self.assertIn("does not answer yet", mark.toolTip())
+        self.assertTrue(mark.blinking())
+        # Steady yellow while connecting, steady green when connected, steady red when not.
+        for state, ink in (("reconnecting", "warning"), ("connected", "success"), ("disconnected", "error")):
+            mark.set_status("/dev/ttyACM0", state)
+            self.assertEqual(mark.ink().name(), colors[ink], state)
+            self.assertFalse(mark.blinking() or mark._blink.isActive(), f"{state} is steady")
+        # A reset blinks red: a reset action, and the DTR/RTS pulse after an upload.
+        mark.set_status("/dev/ttyACM0", "connected")
+        controls.on_operation_phase({"phase": "reset", "op": "hard_reset", "is_busy": True})
+        self.assertEqual(mark.ink().name(), colors["error"], "A reset blinks red")
+        self.assertTrue(mark._blink.isActive())
+        self.assertIn("Resetting", mark.toolTip())
+        controls.on_operation_phase({"phase": "idle", "is_busy": False})
+        self.assertEqual(mark.ink().name(), colors["success"])
+        controls.port_combo.currentData = lambda: "/dev/ttyACM0"
+        controls.on_port_reset({"port": "/dev/ttyUSB9"})
+        self.assertFalse(mark.resetting(), "Another port's reset leaves this mark alone")
+        controls.on_port_reset({"port": "/dev/ttyACM0"})
+        self.assertTrue(mark.resetting() and mark._blink.isActive())
+        self.assertEqual(mark.ink().name(), colors["error"])
+        mark._pulse_done()
+        self.assertFalse(mark.blinking())
+        self.assertEqual(mark.ink().name(), colors["success"])
 
     def test_a_fractional_scale_window_repaints_whole_on_linux(self):
         # Mint at Interface size 87.5% with the editor's web view: only part of a changed tab

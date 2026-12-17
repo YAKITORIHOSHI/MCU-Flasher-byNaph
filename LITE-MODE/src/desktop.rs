@@ -83,6 +83,62 @@ pub fn open_directory(directory: &Path) -> Result<(), String> {
     }
 }
 
+/// An address from the Serial monitor that is safe to hand to the system: http or https only,
+/// one line with no spaces, quotes or control characters, and a host after the scheme.
+pub fn browser_url(url: &str) -> Result<String, String> {
+    let lower = url.to_ascii_lowercase();
+    let rest = ["http://", "https://"]
+        .iter()
+        .find_map(|scheme| lower.strip_prefix(scheme))
+        .ok_or_else(|| format!("Only web addresses open in the browser: {url}"))?;
+    if rest.is_empty()
+        || rest.starts_with(['/', '?', '#'])
+        || url.len() > 2048
+        || url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '`' | '^' | '|' | '\\'))
+    {
+        return Err(format!("This address can't be opened: {url}"));
+    }
+    // Windows Explorer reads a comma as a separator between its own options.
+    Ok(if cfg!(target_os = "windows") {
+        url.replace(',', "%2C")
+    } else {
+        url.to_owned()
+    })
+}
+
+fn url_command(url: &str) -> Command {
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let windows = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
+        Command::new(Path::new(&windows).join("explorer.exe"))
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut command = Command::new("xdg-open");
+    command
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+/// Open a web address from the Serial monitor in the computer's default browser, without a
+/// shell. The browser starts on its own; Lite does not wait for it.
+pub fn open_url(url: &str) -> Result<(), String> {
+    let url = browser_url(url)?;
+    url_command(&url)
+        .spawn()
+        .map(|mut child| {
+            // Reap the opener in the background so it never lingers as a zombie.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        })
+        .map_err(|error| format!("Could not open {url} in your browser: {error}"))
+}
+
 fn window_command(executable: &Path, project: &str) -> Command {
     let mut command = Command::new(executable);
     command
@@ -193,6 +249,27 @@ mod verification {
             command.get_args().collect::<Vec<_>>(),
             vec![folder.as_os_str()]
         );
+    }
+
+    #[test]
+    fn only_web_addresses_reach_the_browser_as_one_literal_argument() {
+        assert_eq!(browser_url("http://192.168.4.1/").as_deref(), Ok("http://192.168.4.1/"));
+        assert!(browser_url("HTTPS://rover.local:80/a?b=1").is_ok());
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://",
+            "http:///path",
+            "http://a b",
+            "http://host/\"quoted\"",
+            "http://host/\nnext",
+            "ftp://host/x",
+        ] {
+            assert!(browser_url(bad).is_err(), "{bad}");
+        }
+        let url = "http://host/a&b;$(id)";
+        let command = url_command(url);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), vec![std::ffi::OsStr::new(url)]);
     }
 
     #[test]

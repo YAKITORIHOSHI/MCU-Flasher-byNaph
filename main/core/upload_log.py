@@ -364,6 +364,7 @@ class UploadLog:
             return True
         if re.fullmatch(r"Hard resetting via (?:RTS|DTR) pin\.{0,3}", clean, re.IGNORECASE):
             self._phase_row("resetting", f"  {clean}", "success")
+            self.api.emit("port:reset", {"port": self.port})  # The status mark blinks red.
             return True
         if re.fullmatch(r"Leaving\.{3}|Staying in bootloader\.?", clean, re.IGNORECASE):
             return True  # The application restarts the board itself, then reports it.

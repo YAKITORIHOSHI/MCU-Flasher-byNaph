@@ -97,6 +97,11 @@ class SourceUpdateChecks(unittest.TestCase):
         self.candidate = app_update.SourceCandidate("a" * 40, "main")
         self._write_layout(self.install, "installed")
         self._write_layout(self.source, "staged")
+        # These fixtures choose clone or archive themselves; a Windows run without Git
+        # must not download Git for Windows here. WindowsGitChecks covers that step.
+        windows_git = patch.object(app_update, "_provide_windows_git", return_value=True)
+        windows_git.start()
+        self.addCleanup(windows_git.stop)
 
     @staticmethod
     def _file(root: Path, relative: str, data: bytes) -> Path:
@@ -1440,6 +1445,94 @@ class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
             self.assertIn("--install-esp-idf", sys.argv)
         setup.assert_called_once_with(window)
         workspace.assert_not_called()
+
+
+class WindowsGitChecks(unittest.TestCase):
+    """Windows has no Git of its own: the update fetches the pinned MinGit once, so it
+    can clone and later download only what changed. Nothing here reaches the network."""
+
+    def setUp(self):
+        audit = ROOT / "temp" / "audit" / "app-update"
+        audit.mkdir(parents=True, exist_ok=True)
+        self.fixture = Path(tempfile.mkdtemp(prefix="windows-git-", dir=audit))
+        self.addCleanup(shutil.rmtree, self.fixture, True)
+        from src.modules import micropython_tools
+        self.tools = micropython_tools
+        self.store = self.fixture / "store"
+        self.git = self.store / "mingit" / "cmd" / "git.exe"
+        self.locked = []
+
+        @__import__("contextlib").contextmanager
+        def lock(root):
+            self.locked.append(root)
+            yield
+
+        patcher = patch.multiple(micropython_tools, tool_store=lambda: self.store, _idf_lock=lock,
+                                 _git_path=lambda root: str(self.git) if self.git.is_file() else None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def windows(self):
+        return patch.multiple(app_update, sys=SimpleNamespace(platform="win32"),
+                              shutil=SimpleNamespace(which=lambda _name: None))
+
+    def install(self, root, report, cancelled, progress=None):
+        self.assertEqual(root, self.store)
+        self.assertFalse(cancelled())
+        progress.fraction(0.5)
+        progress.fraction(1.0)
+        self.git.parent.mkdir(parents=True)
+        self.git.write_bytes(b"MZ")
+        return self.git
+
+    def test_a_windows_copy_without_git_downloads_git_for_windows_once_then_reuses_it(self):
+        messages, updates = [], []
+        with self.windows(), patch.object(self.tools, "_install_mingit", side_effect=self.install) as fetch:
+            self.assertTrue(app_update._provide_windows_git(messages.append, updates.append))
+            self.assertTrue(app_update._provide_windows_git(messages.append, updates.append))
+        fetch.assert_called_once()
+        self.assertEqual(self.locked, [self.store], "MicroPython setup and the update share one lock")
+        self.assertIn("Downloading Git for Windows", messages[0])
+        self.assertIn("Git for Windows is ready.", messages)
+        self.assertEqual([update.phase for update in updates], ["Downloading Git for Windows"] * 2)
+        self.assertEqual([update.percent for update in updates], [50.0, 100.0])
+
+    def test_git_that_cannot_be_prepared_leaves_the_source_archive_for_this_update(self):
+        messages = []
+        with self.windows(), patch.object(self.tools, "_install_mingit",
+                                          side_effect=RuntimeError("GitHub is unreachable")):
+            self.assertFalse(app_update._provide_windows_git(messages.append))
+        self.assertIn("GitHub is unreachable", messages[-1])
+        self.assertIn("source archive", messages[-1])
+
+    def test_a_slow_git_download_stops_at_its_deadline_and_a_cancel_cancels_the_update(self):
+        def slow(_root, _report, cancelled, _progress=None):
+            self.assertTrue(cancelled())
+            raise InterruptedError("MicroPython operation cancelled.")
+
+        messages = []
+        with self.windows(), patch.object(self.tools, "_install_mingit", side_effect=slow), \
+                patch.object(app_update, "WINDOWS_GIT_TIMEOUT_SECONDS", -1):
+            self.assertFalse(app_update._provide_windows_git(messages.append))
+        self.assertIn("next one finishes the download", messages[-1])
+        with self.windows(), patch.object(self.tools, "_install_mingit", side_effect=slow), \
+                self.assertRaises(app_update._Cancelled):
+            app_update._provide_windows_git(messages.append, cancelled=lambda: True)
+
+    def test_system_git_and_other_systems_need_nothing(self):
+        with patch.object(self.tools, "_install_mingit", side_effect=AssertionError("downloaded")):
+            with patch.multiple(app_update, sys=SimpleNamespace(platform="win32"),
+                                shutil=SimpleNamespace(which=lambda _name: "C:/Git/cmd/git.exe")):
+                self.assertTrue(app_update._provide_windows_git(lambda _message: None))
+            with patch.multiple(app_update, sys=SimpleNamespace(platform="linux"),
+                                shutil=SimpleNamespace(which=lambda _name: None)):
+                self.assertTrue(app_update._provide_windows_git(lambda _message: None))
+
+    def test_an_update_without_git_for_windows_installs_from_the_archive(self):
+        source = (ROOT / "src/modules/app_update.py").read_text(encoding="utf-8")
+        locked = source[source.index("def _apply_source_update_locked"):]
+        self.assertLess(locked.index("_provide_windows_git("), locked.index("_prepare_git_source("))
+        self.assertIn('raise _GitUnavailable("Git for Windows is not ready yet.")', locked)
 
 
 if __name__ == "__main__":

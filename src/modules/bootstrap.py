@@ -7841,6 +7841,10 @@ def _run_arduino_cli_msi(msi_path: Path) -> bool:
     even though the actual files are missing or damaged), automatically
     retry as a repair install before giving up. That single retry resolves
     the large majority of real-world 1603s without any user action.
+
+    Problems are warnings, not failures: ensure_arduino_cli still installs the
+    official CLI for this account, and a failure line would paint the whole
+    Arduino-CLI step red in the setup window even when that copy works.
     """
     global _LAST_ARDUINO_CLI_ERROR
     if _is_process_elevated():
@@ -7861,7 +7865,8 @@ def _run_arduino_cli_msi(msi_path: Path) -> bool:
             "appeared asking to allow this — please click 'Yes' when it shows up, then "
             "try again."
         )
-        fail(_LAST_ARDUINO_CLI_ERROR)
+        warn("Windows did not give the Arduino-CLI installer Administrator permission; "
+             "installing Arduino CLI for this account instead, which needs none.")
         return False
 
     if code == 1603:
@@ -7889,9 +7894,9 @@ def _run_arduino_cli_msi(msi_path: Path) -> bool:
             "check Task Manager / antivirus isn't holding arduino-cli.exe locked, "
             "close it, and retry."
         )
-    fail(f"msiexec failed (exit code {code}): {reason}")
+    warn(f"msiexec failed (exit code {code}): {reason}")
     if detail:
-        fail(f"  msiexec log: {detail[:800]}")
+        warn(f"  msiexec log: {detail[:800]}")
     return False
 
 
@@ -7918,12 +7923,30 @@ def _install_arduino_cli_for_user(version: str = "") -> bool:
     return True
 
 
+_LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/v1"
+
+
+def _bundled_msi_problem(path: Path) -> str:
+    """Why the bundled installer cannot run, in words the setup window can show."""
+    try:
+        if not path.is_file():
+            return "not in the installers folder"
+        with path.open("rb") as installer_file:
+            if installer_file.read(len(_LFS_POINTER_PREFIX)) == _LFS_POINTER_PREFIX:
+                return "only a Git LFS placeholder (the copy came from Git without Git LFS)"
+        return "incomplete or damaged"
+    except OSError as exc:
+        return f"unreadable ({exc})"
+
+
 def _install_arduino_cli_with_msi() -> bool:
     """Run Arduino's MSI from installers/, downloading it first when it is missing."""
     global _LAST_ARDUINO_CLI_ERROR
     msi_path = SCRIPT_DIR / "installers" / "arduino-cli.msi"
     if not _is_valid_msi(msi_path):
-        warn("Bundled MSI is missing or invalid — preparing latest from GitHub...")
+        # Name the actual reason: "missing" was shown for a placeholder or a damaged file too.
+        warn(f"The bundled Arduino-CLI installer (installers/{msi_path.name}) is "
+             f"{_bundled_msi_problem(msi_path)}; downloading the current one from GitHub...")
         if not _refresh_bundled_msi():          # download into installers/
             _LAST_ARDUINO_CLI_ERROR = (
                 "Could not prepare arduino-cli installer. "
