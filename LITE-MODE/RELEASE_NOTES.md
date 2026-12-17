@@ -30,7 +30,10 @@ uses the same build tools, boards and libraries. To open and use it, see the
   with each value hidden until shown, and an entry row whose Save asks before it
   replaces a taken name and then puts the cursor back in Variable. With an
   account signed in, or a Secret Keys password on this computer, every opening
-  asks for that password first; Cloud Keys signs in through Open sketch's Cloud tab.
+  asks for that password first, in a small window that grows to the keys once
+  unlocked; Cloud Keys signs in through Open sketch's Cloud tab. **Add from
+  Cloud** on Local and Global Keys opens its own window listing the vault's
+  variables to copy one.
 - **Boards.** Searches the official PlatformIO board catalog by name, ID, vendor,
   platform, MCU or framework, ranks exact matches first and suggests close
   matches for typos. Each board is listed once, with its platform, MCU and ID.
@@ -46,7 +49,7 @@ uses the same build tools, boards and libraries. To open and use it, see the
   compiled files and rebuilding its sketch environment. As in the main app,
   builds pass the sketch's Secret Keys and bring in the libraries its libraries
   depend on, and Upload writes a sketch's `data/` folder, subfolders included, to
-  an ESP board's LittleFS, over USB or Wi-Fi.
+  an ESP board's LittleFS, over USB or Wi-Fi; a MicroPython board gets it in `/data`.
 - **Monitors.** Separate Build and Serial monitors with Follow, Copy and Clear.
   Follow, Clear on action and Serial on success sit in one row at the monitor's
   bottom-left at every window size, wrapping only when the window is narrow; Clear

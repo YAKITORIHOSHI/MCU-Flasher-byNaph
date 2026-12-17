@@ -24,6 +24,19 @@ def _usage(name: str, used: int, total: int, where: str) -> str:
     return f"  {name + ':':<6} [{bar:<10}] {percent:5.1f}% (used {used} bytes from {total} bytes) · {where}"
 
 
+# The board's own filesystem at /, by MicroPython's class for it: ESP32 builds use LittleFS v2.
+_FILESYSTEMS = {"VfsLfs2": "LittleFS", "VfsLfs1": "LittleFS v1", "VfsFat": "FAT"}
+
+
+def _data_size(files) -> str:
+    return _size(sum(Path(path).stat().st_size for path in files))
+
+
+def _data_summary(files) -> str:
+    """'data/ (3 files, 12 KB)', as an Arduino sketch's LittleFS rows count its data/ folder."""
+    return f"data/ ({len(files)} file{'' if len(files) == 1 else 's'}, {_data_size(files)})"
+
+
 def _board_rows(facts: dict) -> list[tuple[str, str]]:
     """What the connected board reported about itself, not the selected board's catalog entry."""
     rows = []
@@ -39,7 +52,8 @@ def _board_rows(facts: dict) -> list[tuple[str, str]]:
     if heap:
         rows.append(("RAM", f"{_size(heap)} heap"))
     if isinstance(facts.get("fs"), int) and facts["fs"] > 0:
-        rows.append(("Filesystem", _size(facts["fs"])))
+        kind = _FILESYSTEMS.get(facts.get("vfs"))
+        rows.append(("Filesystem", _size(facts["fs"]) + (f" {kind}" if kind else "")))
     if facts.get("id"):
         rows.append(("MAC Address" if len(str(facts["id"])) == 17 else "Unique ID", str(facts["id"])))
     return rows
@@ -159,7 +173,9 @@ class MicroPythonBuildLog:
             model = line[len("Connected to "):-len(suffix)]
             self.api._print_info_box("Actual Board", [("Model", model), *_board_rows(self._facts), ("Port", self.port)])
             return
-        if line.startswith(("Uploaded ", "Firmware saved to ")):
+        if line.startswith("Uploaded data/"):
+            tag = "littlefs"
+        elif line.startswith(("Uploaded ", "Firmware saved to ")):
             tag = "success"
         elif re.match(r"(?:warning\b|cmake warning\b)", line, re.IGNORECASE):
             tag = "warning"
@@ -191,9 +207,11 @@ class MicroPythonBuildLog:
         if isinstance(total, int) and isinstance(left, int) and total:
             self.write(_usage("Flash", total - left, total, "files on the board's filesystem"))
 
-    def compiled(self, count, started):
+    def compiled(self, count, started, *, data=()):
         noun = "file" if count == 1 else "files"
         self.write(f"  Compiled {count} source {noun}", "success")
+        if data:
+            self.write(f"  {_data_summary(data)} goes to the board's /data folder with the sketch.", "littlefs")
         duration = f"{time.monotonic() - started:.2f}s"
         self.api._print_info_box("Compilation Time Breakdown", [("Total Elapsed Time", duration)])
         self.write(f"  Compilation successful! ({duration})", "success")
@@ -205,6 +223,22 @@ class MicroPythonBuildLog:
             fields += [("Written", f"{files} source {'file' if files == 1 else 'files'}"), ("Restart", "MicroPython soft reboot")]
         self.write("  Upload successful!", "success")
         self.api._print_info_box("Upload Time", [*fields, ("Upload Time", duration)])
+
+    def data_written(self, data):
+        """data/ as an Arduino sketch's LittleFS section shows it: on MicroPython the files go to the
+        board's own filesystem, one by one, each read back to verify it."""
+        if not data:
+            return
+        kind = _FILESYSTEMS.get(self._facts.get("vfs"))
+        self.write("")
+        for text in ("=" * 50, f"   {(kind or 'File System').upper()} (data/)", "=" * 50):
+            self.write(text, "littlefs_header")
+        self.api._print_info_box(f"{kind or 'File System'} Upload", [
+            ("Result", "Written and verified"),
+            ("Files", f"{len(data)} from data/ ({_data_size(data)})"),
+            ("Board Folder", "/data")], tag="littlefs_header")
+        where = f"the board's {kind}" if kind else "the board"
+        self.write(f"  {_data_summary(data)} written to /data on {where}.", "littlefs")
 
     def failed(self, error) -> str:
         diagnostic = error.diagnostic() if isinstance(error, MicroPythonCompileError) else None

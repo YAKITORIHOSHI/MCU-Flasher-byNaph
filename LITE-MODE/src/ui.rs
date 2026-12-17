@@ -536,6 +536,12 @@ const QUESTION_DIALOG: &str = "Wi-Fi upload";
 const LOGS_GUIDE_DIALOG: &str = "How to use logs";
 const ABOUT_DIALOG: &str = "About MCU Lite";
 const SECRET_KEYS_DIALOG: &str = "Secret Keys";
+/// Add from Cloud: the account's Cloud Keys in a window of their own, over Secret Keys.
+const CLOUD_KEYS_DIALOG: &str = "Add from Cloud";
+/// Secret Keys asks for its password in a small window, which grows to the keys once it opens.
+const KEYS_SIZE: Vec2 = egui::vec2(660.0, 540.0);
+const KEYS_GATE_SIZE: Vec2 = egui::vec2(420.0, 240.0);
+const KEYS_GROW_SECONDS: f64 = 0.24;
 
 /// The Secret Keys window as python/keys.py describes it: its password gate while locked, else one list.
 #[derive(Clone, Default, Deserialize)]
@@ -1430,6 +1436,14 @@ pub struct LiteApp {
     /// Variable (or the password, while locked) takes the cursor on the next frame.
     key_focus: bool,
     key_shown: HashSet<String>,
+    /// Add from Cloud's window is open, with its search text.
+    keys_cloud_picker: bool,
+    keys_cloud_find: String,
+    /// When the unlocked keys began growing from the password's small window, and whether they reached full size.
+    keys_grow: Option<f64>,
+    keys_grown: bool,
+    /// The password window's last size, where the keys grow from.
+    keys_gate_size: Vec2,
     serial_tab: bool,
     build_log: Log,
     serial_log: Log,
@@ -1698,6 +1712,11 @@ impl LiteApp {
             key_again: String::new(),
             key_focus: false,
             key_shown: HashSet::new(),
+            keys_cloud_picker: false,
+            keys_cloud_find: String::new(),
+            keys_grow: None,
+            keys_grown: false,
+            keys_gate_size: KEYS_GATE_SIZE,
             serial_tab: false,
             build_log: Log::default(),
             serial_log: Log::default(),
@@ -2242,6 +2261,7 @@ impl LiteApp {
             (self.question.is_some(), QUESTION_DIALOG),
             (self.logs_guide, LOGS_GUIDE_DIALOG),
             (self.keys_open, SECRET_KEYS_DIALOG),
+            (self.keys_open && self.keys_cloud_picker, CLOUD_KEYS_DIALOG),
             (self.about_open, ABOUT_DIALOG),
         ];
         let Some(top) = open
@@ -2281,6 +2301,7 @@ impl LiteApp {
                 PROJECT_DIALOG => (),
                 LOGS_GUIDE_DIALOG => self.logs_guide = false,
                 SECRET_KEYS_DIALOG => self.close_keys(),
+                CLOUD_KEYS_DIALOG => self.keys_cloud_picker = false,
                 ABOUT_DIALOG => self.about_open = false,
                 _ => self.resources_open = false,
             }
@@ -4863,6 +4884,9 @@ impl LiteApp {
         if self.keys_open {
             self.keys_window(ctx);
         }
+        if self.keys_open && self.keys_cloud_picker {
+            self.cloud_keys_window(ctx);
+        }
         if self.about_open {
             self.about_window(ctx);
         }
@@ -4879,6 +4903,9 @@ impl LiteApp {
     /// Closing locks it: the next opening asks for the password again, as in the main app.
     fn close_keys(&mut self) {
         self.keys_open = false;
+        self.keys_cloud_picker = false;
+        self.keys_grow = None;
+        self.keys_grown = false;
         self.keys = KeysView::default();
         self.key_shown.clear();
         self.clear_key_entry();
@@ -4927,6 +4954,10 @@ impl LiteApp {
             self.key_shown.clear();
         }
         let keep_entry = view.unlocked && !opened && view.scope == self.keys.scope && !view.saved;
+        // Add from Cloud belongs to the tab it opened on, while the account's Cloud Keys are open.
+        if !view.unlocked || !view.cloud_add || view.scope != self.keys.scope {
+            self.keys_cloud_picker = false;
+        }
         self.keys = view;
         if !keep_entry {
             self.clear_key_entry();
@@ -4939,10 +4970,15 @@ impl LiteApp {
     fn keys_window(&mut self, ctx: &egui::Context) {
         let palette = Palette::from_context(ctx);
         let mut open = true;
-        picker_window(ctx, SECRET_KEYS_DIALOG, egui::vec2(660.0, 540.0), 300.0)
+        let mut window = picker_window(ctx, SECRET_KEYS_DIALOG, KEYS_SIZE, 300.0)
             .open(&mut open)
-            .vscroll(true)
-            .show(ctx, |ui| {
+            .vscroll(true);
+        if let Some(size) = self.keys_size(ctx) {
+            // The password's small window, or the keys growing from it: fixed until the keys reach full size.
+            let room = (ctx.content_rect().shrink(8.0).size() - egui::vec2(24.0, 64.0)).max(egui::vec2(268.0, 160.0));
+            window = window.fixed_size(size.min(room));
+        }
+        window.show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 if self.keys.unlocked {
                     self.keys_page(ui);
@@ -4965,6 +5001,122 @@ impl LiteApp {
             });
         if !open {
             self.close_keys();
+        }
+    }
+
+    /// Locked, the password asks in a small window sized for its fields; unlocked, the window grows
+    /// to the keys over a short ease-out, then is the keys' resizable window (None).
+    fn keys_size(&mut self, ctx: &egui::Context) -> Option<Vec2> {
+        if !self.keys.unlocked {
+            self.keys_grow = None;
+            self.keys_grown = false;
+            self.keys_gate_size = match self.keys.gate.as_ref().map_or(0, |gate| gate.fields) {
+                0 => egui::vec2(420.0, 170.0),
+                1 => KEYS_GATE_SIZE,
+                _ => egui::vec2(420.0, 300.0),
+            };
+            return Some(self.keys_gate_size);
+        }
+        if self.keys_grown {
+            return None;
+        }
+        let now = ctx.input(|i| i.time);
+        let start = *self.keys_grow.get_or_insert(now);
+        let t = ((now - start) / KEYS_GROW_SECONDS).clamp(0.0, 1.0) as f32;
+        if t >= 1.0 {
+            self.keys_grown = true; // This frame is the full size; the next one is resizable from it.
+        } else {
+            ctx.request_repaint();
+        }
+        let from = self.keys_gate_size;
+        Some(from + (KEYS_SIZE - from) * (1.0 - (1.0 - t).powi(3)))
+    }
+
+    /// Add from Cloud (python/keys.py's "add_from_cloud"): the account's Cloud Keys by name and type, never
+    /// their values, in a window over Secret Keys. Add copies the key, with its type, to the open tab.
+    fn cloud_keys_window(&mut self, ctx: &egui::Context) {
+        let palette = Palette::from_context(ctx);
+        let where_ = self
+            .keys
+            .scopes
+            .iter()
+            .find(|scope| scope.id == self.keys.scope)
+            .map_or_else(|| self.keys.scope.clone(), |scope| scope.label.clone());
+        let keys = self.keys.cloud_keys.clone();
+        let (mut open, mut cancel) = (true, false);
+        let mut chosen = None;
+        picker_window(ctx, CLOUD_KEYS_DIALOG, egui::vec2(440.0, 400.0), 240.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Pick a Cloud Key to add to {where_}. It is copied with its type, and builds use \
+                             it from {where_}."
+                        ))
+                        .color(palette.muted),
+                    )
+                    .wrap(),
+                );
+                if keys.len() > 6 {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.keys_cloud_find)
+                            .hint_text("Find a key")
+                            .margin(egui::vec2(6.0, 6.0))
+                            .desired_width(f32::INFINITY),
+                    );
+                }
+                let find = self.keys_cloud_find.trim().to_lowercase();
+                let shown: Vec<&CloudKey> =
+                    keys.iter().filter(|key| find.is_empty() || key.name.to_lowercase().contains(&find)).collect();
+                let enabled = !self.keys_waiting;
+                egui::Frame::new()
+                    .fill(palette.surface)
+                    .stroke(Stroke::new(2.0_f32, palette.border))
+                    .inner_margin(8)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::vertical()
+                            .id_salt("cloud-key-rows")
+                            .max_height((ui.available_height() - 52.0).max(90.0))
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                if keys.is_empty() {
+                                    ui.label(
+                                        RichText::new("Your Cloud Keys have no keys yet. Add them on the Cloud Keys tab.")
+                                            .color(palette.muted),
+                                    );
+                                } else if shown.is_empty() {
+                                    ui.label(RichText::new("No Cloud Key has that name.").color(palette.muted));
+                                }
+                                for key in shown {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&key.name).font(bold(13.0)));
+                                        ui.label(RichText::new(&key.label).monospace().size(12.0).color(palette.muted));
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            let add = ui.add_enabled_ui(enabled, |ui| {
+                                                button(ui, "Add", "", Tone::Primary, egui::vec2(72.0, 30.0))
+                                                    .on_hover_text(format!("Add {} to {where_}", key.name))
+                                                    .clicked()
+                                            });
+                                            if add.inner {
+                                                chosen = Some(key.name.clone());
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                    });
+                action_row(ui, false, 36.0, |ui| {
+                    cancel = button(ui, "Cancel", "", Tone::Secondary, egui::vec2(110.0, 36.0)).clicked();
+                });
+            });
+        if let Some(name) = chosen {
+            self.keys_cloud_picker = false;
+            self.keys_request(json!({"action": "add_from_cloud", "name": name}));
+        } else if cancel || !open {
+            self.keys_cloud_picker = false;
         }
     }
 
@@ -5214,8 +5366,7 @@ impl LiteApp {
         });
         let confirm = self.keys.confirm.clone();
         let (mut replace, mut keep, mut delete) = (false, false, false);
-        let mut from_cloud: Option<String> = None;
-        let cloud_keys = self.keys.cloud_keys.clone();
+        let mut from_cloud = false;
         let cloud_add = self.keys.cloud_add;
         action_row(ui, false, 36.0, |ui| {
             ui.add_enabled_ui(ready, |ui| {
@@ -5230,17 +5381,9 @@ impl LiteApp {
                         .clicked();
                     // Cloud Keys are a wallet: a build uses one once it is added here.
                     if cloud_add {
-                        menu_button(ui, "Add from Cloud", egui::vec2(150.0, 36.0), |ui| {
-                            if cloud_keys.is_empty() {
-                                ui.label("Your Cloud Keys have no keys yet.");
-                            }
-                            for key in &cloud_keys {
-                                if ui.button(format!("{}    {}", key.name, key.label)).clicked() {
-                                    from_cloud = Some(key.name.clone());
-                                    ui.close();
-                                }
-                            }
-                        });
+                        from_cloud = button(ui, "Add from Cloud", "", Tone::Secondary, egui::vec2(150.0, 36.0))
+                            .on_hover_text("Pick a key from your Cloud Keys in its own window")
+                            .clicked();
                     }
                 }
             });
@@ -5266,8 +5409,9 @@ impl LiteApp {
             self.keys_request(store(false, self));
         } else if delete {
             self.keys_request(json!({"action": "remove", "name": self.key_name.trim()}));
-        } else if let Some(name) = from_cloud {
-            self.keys_request(json!({"action": "add_from_cloud", "name": name}));
+        } else if from_cloud {
+            self.keys_cloud_find.clear();
+            self.keys_cloud_picker = true;
         }
     }
 
@@ -6080,6 +6224,17 @@ mod verification {
             "cloud_keys": [{"name": "API_PORT", "label": "int (MicroPython)"}]})));
         assert!(app.keys.cloud_add && app.keys.cloud_keys[0].name == "API_PORT");
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
+        // Add from Cloud opens its own window over Secret Keys; Add sends the key and closes it.
+        app.keys_cloud_picker = true;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.keys_window(ctx);
+            app.cloud_keys_window(ctx);
+        });
+        assert!(ctx.memory(|memory| memory.area_rect(egui::Id::new(CLOUD_KEYS_DIALOG))).is_some(),
+            "Add from Cloud is a window of its own");
+        app.event(keys_fixture(json!({"scope": "local", "cloud_add": true,
+            "cloud_keys": [{"name": "API_PORT", "label": "int (MicroPython)"}]})));
+        assert!(!app.keys_cloud_picker, "Another tab closes the picker opened on Global Keys");
         app.event(keys_fixture(json!({"scope": "global", "confirm": "API_PORT", "confirm_from_cloud": true})));
         assert!(app.keys.confirm_from_cloud);
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
@@ -6087,6 +6242,42 @@ mod verification {
         assert!(!app.keys_open && !app.keys.unlocked && app.key_password.is_empty());
         app.event(keys_fixture(json!({})));
         assert!(!app.keys.unlocked, "A late answer cannot reopen a closed window");
+    }
+
+    #[test]
+    fn secret_keys_ask_in_a_small_window_that_grows_to_the_keys() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.keys_open = true;
+        app.event(keys_fixture(json!({"unlocked": false, "gate": {"mode": "enter",
+            "title": "Enter your Secret Keys password", "text": "", "fields": 1, "button": "Unlock", "skip": false}})));
+        let at = |time: f64| egui::RawInput {
+            time: Some(time),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        let size = |ctx: &egui::Context| {
+            ctx.memory(|memory| memory.area_rect(egui::Id::new(SECRET_KEYS_DIALOG)))
+                .expect("Secret Keys is open")
+                .size()
+        };
+        for time in [0.0, 0.05] {
+            let _ = ctx.run(at(time), |ctx| app.keys_window(ctx));
+        }
+        let locked = size(&ctx);
+        assert!(locked.x < 520.0 && locked.y < 380.0, "The password asks in a small window: {locked:?}");
+        app.event(keys_fixture(json!({})));
+        let _ = ctx.run(at(1.0), |ctx| app.keys_window(ctx));
+        let _ = ctx.run(at(1.12), |ctx| app.keys_window(ctx));
+        let middle = size(&ctx);
+        assert!(middle.x > locked.x && !app.keys_grown, "Unlocking grows the window: {middle:?}");
+        for time in [1.5, 1.6, 1.7] {
+            let _ = ctx.run(at(time), |ctx| app.keys_window(ctx));
+        }
+        let full = size(&ctx);
+        assert!(app.keys_grown && full.x > middle.x && full.y > middle.y, "The keys reach full size: {full:?}");
+        app.close_keys();
+        assert!(app.keys_grow.is_none() && !app.keys_grown && !app.keys_cloud_picker);
     }
 
     fn cloud_fixture(signed_in: bool) -> Event {

@@ -59,6 +59,11 @@ try:
  f['fs_free'] = s[0] * s[3]
 except Exception:
  pass
+try:
+ import vfs
+ f['vfs'] = [type(m[0]).__name__ for m in vfs.mount() if m[1] == '/'][0]
+except Exception:
+ pass
 print(repr(f))"""
 _FILESYSTEM = "import os\ns = os.statvfs('/')\nprint(repr({'fs': s[0] * s[2], 'fs_free': s[0] * s[3]}))"
 # Nothing mounted at /: firmware written over other data leaves a filesystem that _boot.py cannot
@@ -448,11 +453,16 @@ def upload(port: str, chip: str, files: list[Path], *, wait: float = 0, check_bu
                     device = _reopen(device, port)
         # Dependencies are published before boot.py and main.py. Neither
         # entry point is replaced by a partially transferred file.
+        made = set()
         while staged:
             staging, destination = staged[0]
-            folder = destination.rsplit("/", 1)[0]
-            if folder:
-                device.exec(f"import os\ntry:\n os.mkdir({folder!r})\nexcept OSError:\n pass")
+            # Every folder above the file, outermost first: data/css/site.css needs /data, then /data/css.
+            parts = destination.strip("/").split("/")[:-1]
+            folders = ["/" + "/".join(parts[:depth]) for depth in range(1, len(parts) + 1)]
+            folders = [folder for folder in folders if folder not in made]
+            if folders:
+                device.exec(f"import os\nfor d in {folders!r}:\n try:\n  os.mkdir(d)\n except OSError:\n  pass")
+                made.update(folders)
             device.exec(f"import os\nos.rename({staging!r}, {destination!r})")
             staged.pop(0)
             print(f"Uploaded {destination.lstrip('/')}")

@@ -289,6 +289,17 @@ class SecretKeysWindowChecks(unittest.TestCase):
             self.window.password_edit.setText(password)
             self.window.gate_button.click()
             self.settle()
+            self.grown()
+
+    def grown(self):
+        """Unlocking grows the window to the keys' size over a short animation."""
+        for _ in range(300):
+            if self.window._grow is None:
+                self.app.processEvents()  # The entry row lines up with the columns' last sizes.
+                return
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.fail("The window did not finish growing.")
 
     def test_every_opening_asks_for_the_accounts_password(self):
         window, vault = self.window, self.vault
@@ -541,7 +552,32 @@ class SecretKeysWindowChecks(unittest.TestCase):
         window.show_scope("global")
         self.assertFalse(window.cloud_add_button.isHidden())
         self.assertTrue(window.cloud_add_button.isEnabled())
-        window._add_from_cloud("API_PORT")
+        # Add from Cloud opens a window of its own over Secret Keys, not a dropdown.
+        window.cloud_add_button.click()
+        picker = window.cloud_picker
+        self.assertIsNotNone(picker)
+        self.assertTrue(picker.isWindow() and picker.isVisible())
+        self.assertEqual(picker.windowTitle(), "Add from Cloud")
+        self.assertIn("Global Keys", picker.about.text())
+        names = sorted(picker.table.item(row, 0).text() for row in range(picker.table.rowCount()))
+        self.assertEqual(names, ["API_PORT", "API_TOKEN"])
+        shown = " ".join(picker.table.item(row, column).text() for row in range(picker.table.rowCount())
+                         for column in range(2))
+        self.assertNotIn("tok-123", shown, "The picker names keys and types, never their values")
+        window.cloud_add_button.click()  # A second click brings the same window forward.
+        self.assertIs(window.cloud_picker, picker)
+        picker.reject()
+        self.app.processEvents()
+        self.assertIsNone(window.cloud_picker)
+        self.assertEqual(secret_keys.entries("global"), [], "Cancel adds nothing")
+        window.cloud_add_button.click()
+        picker = window.cloud_picker
+        port = next(row for row in range(picker.table.rowCount()) if picker.table.item(row, 0).text() == "API_PORT")
+        picker.table.selectRow(port)
+        self.assertEqual(picker.chosen(), "API_PORT")
+        picker.add_button.click()
+        self.app.processEvents()
+        self.assertIsNone(window.cloud_picker)
         self.assertEqual(secret_keys.reveal("global", "API_PORT"), "443")
         self.assertEqual((window.table.item(0, 0).text(), window.table.item(0, 1).text()),
                          ("int (MicroPython)", "API_PORT"))
@@ -559,6 +595,58 @@ class SecretKeysWindowChecks(unittest.TestCase):
         vault.is_authenticated = False
         window.show_scope("global")
         self.assertTrue(window.cloud_add_button.isHidden(), "Signed out: the button goes")
+
+    def test_the_cloud_picker_finds_keys_and_closes_with_the_window(self):
+        window, vault = self.window, self.vault
+        secret_keys.set_password(vault, "open sesame")
+        for index in range(8):
+            secret_keys.store_cloud(vault, f"KEY_{index}", str(index))
+        secret_keys.store_cloud(vault, "WIFI_SSID", "lab-net")
+        self.open("open sesame")
+        window.show_scope("local")
+        window.cloud_add_button.click()
+        picker = window.cloud_picker
+        self.assertFalse(picker.find_edit.isHidden(), "A long list can be searched")
+        picker.find_edit.setText("wifi")
+        self.assertEqual(picker.chosen(), "WIFI_SSID")
+        picker.find_edit.setText("nothing like it")
+        self.assertEqual(picker.chosen(), "")
+        self.assertFalse(picker.add_button.isEnabled())
+        picker.find_edit.setText("")
+        window.hide()  # Closing Secret Keys locks it, and the picker goes with it.
+        self.app.processEvents()
+        self.assertIsNone(window.cloud_picker)
+        self.assertEqual(secret_keys.entries("local", self.sketch), [])
+
+    def test_the_password_asks_in_a_small_window_that_grows_to_the_keys(self):
+        from main.qt import secret_keys_window as module
+        window, vault = self.window, self.vault
+        secret_keys.set_password(vault, "open sesame")
+        self.open()
+        self.assertIs(window.pages.currentWidget(), window.gate)
+        gate = window.size()
+        self.assertLessEqual((gate.width(), gate.height()), module._GATE_SIZE)
+        window.password_edit.setText("open sesame")
+        window.gate_button.click()
+        self.settle()
+        self.assertIsNotNone(window._grow, "Unlocking animates the resize")
+        self.grown()
+        keys = window.size()
+        self.assertGreater(keys.width(), gate.width())
+        self.assertGreater(keys.height(), gate.height())
+        self.assertGreaterEqual(window.minimumWidth(), min(module._KEYS_MINIMUM[0], keys.width()))
+        window.hide()  # The next opening asks in the small window again.
+        self.assertEqual(window.size(), gate)
+        self.open()
+        self.assertEqual(window.size(), gate)
+        # No password to ask (signed out, none on this computer): the keys open at full size at once.
+        window.hide()
+        vault.is_authenticated = False
+        with mock.patch.object(secret_keys, "cached_password", return_value=""):
+            self.open()
+        self.assertIs(window.pages.currentWidget(), window.keys_page)
+        self.assertIsNone(window._grow)
+        self.assertEqual(window.size(), keys)
 
 
 if __name__ == "__main__":

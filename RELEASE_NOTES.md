@@ -114,7 +114,8 @@ them, see the [README](README.md).
   the signed-in account, so every computer it signs in on can use them; each is
   sealed with AES-GCM. Cloud Keys is a vault that stores keys, like a wallet:
   builds use only Local and Global Keys, and **Add from Cloud** on the Local
-  Keys and Global Keys tabs copies a variable and its key from the vault. The
+  Keys and Global Keys tabs opens a window that lists the vault's variables
+  (with a search for long lists) and copies the one picked, with its key. The
   button shows only while Cloud Keys is signed in and open. Local and Global
   Keys keep working when the account is signed out or cannot be reached, in
   MCU Flasher and MCU Lite alike. Each key is a **Type | Variable | Key** row, the key
@@ -123,7 +124,8 @@ them, see the [README](README.md).
   macros, MicroPython as `secret_keys.py` sent with the program, only the keys
   its sources name. Saving a name that exists asks before replacing it. With an
   account signed in, every opening asks for its Secret Keys password (6 to 18
-  characters, the same on every computer, made on first use); the account's own
+  characters, the same on every computer, made on first use) in a small window
+  that grows to the keys once unlocked; the account's own
   password also opens it, online, and then offers a new one. With no account,
   Local and Global Keys open without a password, and only Cloud Keys shows a
   Sign in button; once the account is in, the sign-in window closes and Cloud
@@ -133,7 +135,9 @@ them, see the [README](README.md).
   **Web Bundle** adds `data/index.html`, `style.css` and `app.js`. On every
   computer, Upload writes an ESP32's firmware and `data/` (its LittleFS) in one
   write; an ESP8266 gets `data/` right after its firmware, and a MicroPython
-  board gets it in `/data`. A Wi-Fi (OTA) upload sends `data/` to LittleFS first,
+  board gets it, subfolders included, in `/data` on its own filesystem
+  (LittleFS on ESP32), each file read back to verify it, with the Build
+  Console's LITTLEFS (data/) section as for Arduino. A Wi-Fi (OTA) upload sends `data/` to LittleFS first,
   then the firmware. Any files in `data/` go to LittleFS, web pages or not, and
   the Build Console calls them `data/`. `data/` is never created unless asked for.
 - **Projects.** Local sketches, new-project templates, temporary Ghost Sketches
