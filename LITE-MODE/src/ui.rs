@@ -850,6 +850,15 @@ fn picker_window(
     preferred: Vec2,
     minimum_height: f32,
 ) -> egui::Window<'static> {
+    fitted_picker_window(ctx, title, preferred, minimum_height).0
+}
+
+fn fitted_picker_window(
+    ctx: &egui::Context,
+    title: &'static str,
+    preferred: Vec2,
+    minimum_height: f32,
+) -> (egui::Window<'static>, Vec2, Vec2) {
     let bounds = ctx.content_rect().shrink(8.0);
     let frame = card(ctx, PAPER).inner_margin(8);
     let style = ctx.style();
@@ -865,7 +874,7 @@ fn picker_window(
             title_height + frame.inner_margin.sum().y + frame.stroke.width,
         );
     let body = (bounds.size() - chrome).max(Vec2::ZERO).floor();
-    egui::Window::new(title)
+    let window = egui::Window::new(title)
         .order(egui::Order::Foreground)
         .collapsible(false)
         .constrain_to(bounds)
@@ -874,7 +883,8 @@ fn picker_window(
         .default_size(preferred.min(body))
         .min_size(egui::vec2(268.0, minimum_height).min(body))
         .max_size(body)
-        .frame(frame)
+        .frame(frame);
+    (window, body, chrome)
 }
 
 fn status_box(ui: &mut egui::Ui, label: &str, value: &str, width: f32) -> egui::Response {
@@ -4970,13 +4980,16 @@ impl LiteApp {
     fn keys_window(&mut self, ctx: &egui::Context) {
         let palette = Palette::from_context(ctx);
         let mut open = true;
-        let mut window = picker_window(ctx, SECRET_KEYS_DIALOG, KEYS_SIZE, 300.0)
+        let (window, body, chrome) = fitted_picker_window(ctx, SECRET_KEYS_DIALOG, KEYS_SIZE, 300.0);
+        let mut window = window
             .open(&mut open)
+            .pivot(Align2::LEFT_TOP)
             .vscroll(true);
         if let Some(size) = self.keys_size(ctx) {
-            // The password's small window, or the keys growing from it: fixed until the keys reach full size.
-            let room = (ctx.content_rect().shrink(8.0).size() - egui::vec2(24.0, 64.0)).max(egui::vec2(268.0, 160.0));
-            window = window.fixed_size(size.min(room));
+            // egui positions the window before laying out this frame's size.
+            let size = size.min(body);
+            let top_left = ctx.content_rect().center() - (size + chrome) / 2.0;
+            window = window.fixed_pos(top_left).fixed_size(size).constrain(false);
         }
         window.show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -6261,18 +6274,32 @@ mod verification {
                 .expect("Secret Keys is open")
                 .size()
         };
+        let render = |app: &mut LiteApp, time| {
+            let output = ctx.run(at(time), |ctx| app.keys_window(ctx));
+            for shape in output.shapes {
+                if let egui::Shape::Vec(shapes) = shape.shape
+                    && let [_, egui::Shape::Rect(frame)] = shapes.as_slice()
+                {
+                    let center = frame.rect.center();
+                    assert!(center.distance(egui::pos2(640.0, 400.0)) <= 2.0,
+                        "The painted window stays centered: {center:?} at {time}");
+                    return true;
+                }
+            }
+            false
+        };
         for time in [0.0, 0.05] {
-            let _ = ctx.run(at(time), |ctx| app.keys_window(ctx));
+            render(&mut app, time);
         }
         let locked = size(&ctx);
         assert!(locked.x < 520.0 && locked.y < 380.0, "The password asks in a small window: {locked:?}");
         app.event(keys_fixture(json!({})));
-        let _ = ctx.run(at(1.0), |ctx| app.keys_window(ctx));
-        let _ = ctx.run(at(1.12), |ctx| app.keys_window(ctx));
+        assert!(render(&mut app, 1.0));
+        assert!(render(&mut app, 1.12));
         let middle = size(&ctx);
         assert!(middle.x > locked.x && !app.keys_grown, "Unlocking grows the window: {middle:?}");
         for time in [1.5, 1.6, 1.7] {
-            let _ = ctx.run(at(time), |ctx| app.keys_window(ctx));
+            assert!(render(&mut app, time));
         }
         let full = size(&ctx);
         assert!(app.keys_grown && full.x > middle.x && full.y > middle.y, "The keys reach full size: {full:?}");

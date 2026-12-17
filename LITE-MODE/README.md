@@ -68,6 +68,8 @@ native executables.
    the open sketch to your Cloud as a new Cloud sketch: when the name is taken,
    **Replace** adds it as that sketch's newest revision and **Save a copy** keeps
    both. Create accounts, and edit, push or pull Cloud sketches, in the main app.
+   **Secret Keys** opens below **Open sketch**. Enter your password if asked.
+   The key list expands from the center of the workspace.
 2. **Board** searches the bundled official PlatformIO catalog by board name,
    ID, vendor, platform, MCU or framework. Multiple words match across these
    fields; exact names/IDs rank first, and misspellings offer labeled closest

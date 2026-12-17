@@ -133,7 +133,7 @@ latest version.
 | Find in project | Ctrl+Shift+F |
 | Go to definition | Ctrl+Click or F12 |
 | Add, rename or delete files | The **+** chip after the last source tab, and the context menu on source tabs |
-| Keep passwords and tokens out of the sketch | The red **SECRET KEY** button beside the tabs: add a key (type, name, value) under **Local Keys**, **Global Keys** or **Cloud Keys** (signed in, enter your Secret Keys password first; Cloud Keys needs the account), then use its name in the sketch (C/C++ macro, MicroPython `secret_keys`) |
+| Keep passwords and tokens out of the sketch | Open **SECRET KEY** beside the source tabs. When asked, enter your password to open the key list in place. Add a key (type, name, value) under **Local Keys**, **Global Keys** or **Cloud Keys** (requires sign-in), then use its name in the sketch (C/C++ macro, MicroPython `secret_keys`). |
 | Add web files for the board | **+** → **Web Bundle** adds `data/`; Upload writes it to the board's LittleFS |
 | Rename the sketch | **Rename sketch…** in a source tab's menu, or **Rename…** on the project window's Recent tab |
 | Watch serial output | The **Serial Monitor** tab; the baud rate follows `Serial.begin()`, and **Logs** shows one `<LOGS#Name>` log at a time |
