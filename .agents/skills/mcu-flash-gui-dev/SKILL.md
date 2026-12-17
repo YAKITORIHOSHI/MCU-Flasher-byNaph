@@ -1968,6 +1968,15 @@ setup, downloader and editor fixtures. Windows Qt ranges and native Ubuntu at
   cannot create an enormous cached card surface. Retain the complete text for
   selection/copying. Verify long-text ticket fixtures in all three palettes
   without creating real tickets.
+- A Cloud sketch carries `src/` (`.ino .c .cc .cpp .cxx .h .hh .hpp .hxx .s .txt`,
+  any depth) and every non-hidden file of `data/` besides its root files. The
+  published rules and the APK allow only flat `name.(ino|cpp|c|h|hpp|py|txt)` names,
+  so folder files are stored flat as `src~h~Name.h.txt` / `data~index.html.txt`
+  (`~` separates path parts; `%`→`%25`, `~`→`%7E` inside a part) and non-UTF-8 bytes
+  as Base64 under `data.b64~…`/`src.b64~…`. `_root_snapshot` builds these, Pull maps
+  them back with `_sketch_path`, and a root file named like `src~…` is refused. No
+  symlinks; limits stay 128 files, 1 MiB each, 4 MiB total. The APK lists such entries
+  as `.txt` files until it learns the mapping. Verify `SketchFolderChecks`.
 - Cloud sketches use `main/core/cloud_sketch_service.py` and the selector's
   `CloudSketchPanel`. All provider/keyring/Auth/RTDB/source operations run through
   a bounded serialized worker. Cloud connectivity is independent of package

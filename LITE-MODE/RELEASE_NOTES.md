@@ -23,7 +23,8 @@ uses the same build tools, boards and libraries. To open and use it, see the
   changes of its own, or another sketch of the same name, opens as it is and is
   never replaced. **Save to Cloud**
   copies the open sketch to your Cloud, asking before it replaces a Cloud sketch
-  of the same name. Accounts are created, and Cloud sketches edited, in the main app.
+  of the same name. Downloading and Save to Cloud both carry the sketch's `src/`
+  sources and `data/` Web Bundle files in their folders. Accounts are created, and Cloud sketches edited, in the main app.
 - **Secret Keys.** The button under Open sketch opens the main app's Local,
   Global and Cloud Keys in Lite's own style: a typed list (Type, Variable, Key)
   with each value hidden until shown, and an entry row whose Save asks before it

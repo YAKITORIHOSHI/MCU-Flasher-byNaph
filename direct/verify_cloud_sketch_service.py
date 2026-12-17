@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import ast
+import base64
 import copy
 import hashlib
 import io
@@ -1547,6 +1548,182 @@ class CloudChecks(unittest.TestCase):
         self.assertEqual(cloud.read_project_link(working)["revision"], 2)
         with patch.object(cloud.sys, "platform", "linux"):
             self.assertEqual(cloud._io_path(deep), deep)
+
+
+class SketchFolderChecks(unittest.TestCase):
+    """A cloud sketch carries its src/ (other .cpp and .h files) and data/ (Web Bundle) folders."""
+
+    setUp = CloudChecks.setUp
+    make_service = CloudChecks.make_service
+    login = CloudChecks.login
+    upload = CloudChecks.upload
+    PNG = b"\x89PNG\r\n\x1a\n\x00\xff binary"
+
+    def add_folders(self, root):
+        files = {
+            "src/h/NeoPixelController.h": b"#pragma once\nvoid start();\n",
+            "src/cpp/NeoPixelController.cpp": b"#include \"../h/NeoPixelController.h\"\nvoid start() {}\n",
+            "src/Extra~notes%1.txt": b"tilde and percent survive\n",
+            "data/index.html": b"<!doctype html><title>Panel</title>\n",
+            "data/app.js": b"const form = document.getElementById('control-form');\n",
+            "data/style.css": "body { content: 'caf\u00e9'; }\n".encode("utf-8"),
+            "data/img/logo.png": self.PNG,
+        }
+        for relative, content in files.items():
+            path = root.joinpath(*relative.split("/"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        (root / "src" / "README.md").write_text("not compiled, stays local\n", encoding="utf-8")
+        (root / "data" / ".hidden.js").write_text("hidden\n", encoding="utf-8")
+        return files
+
+    def tree(self, root):
+        return {path.relative_to(root).as_posix(): path.read_bytes()
+                for folder in ("src", "data") for path in (root / folder).rglob("*") if path.is_file()}
+
+    def test_upload_and_pull_carry_src_and_data_with_their_structure(self):
+        files = self.add_folders(self.local)
+        meta = self.upload()
+        record = self.http.data["users"]["fixture-user"]["cloud_sketches"][meta["id"]]
+        names = {entry["name"] for entry in record["versions"]["r1"]["files"].values()}
+        self.assertEqual(meta["file_count"], 9)
+        self.assertIn("src~h~NeoPixelController.h.txt", names)
+        self.assertIn("data~index.html.txt", names)
+        self.assertIn("data.b64~img~logo.png.txt", names)
+        self.assertIn("src~Extra%7Enotes%251.txt.txt", names)
+        # Pull reproduces each folder file byte for byte in its folder, in a folder of its own.
+        copy_root = self.service.pull_project(meta["id"], self.folder / "second-computer")
+        self.assertEqual(self.tree(copy_root), files)
+        self.assertEqual((copy_root / "Sketch.ino").read_bytes(), b"void setup() {}\nvoid loop() {}\n")
+        self.assertFalse(any(name.startswith(("src~", "data~", "data.b64~", "src.b64~")) for name in os.listdir(copy_root)))
+
+    def test_auto_save_pushes_an_edit_made_only_in_data_or_src(self):
+        from main.core import cloud_autosave
+        self.add_folders(self.local)
+        meta = self.upload()
+        self.service.push_project(self.local, meta["id"], 1)  # Store hashes in the local link.
+        backend = SimpleNamespace(sketch_dir_path=self.local, is_busy=False, active_operation=None,
+                                  _current_op_phase=None, cloud_sketch_service=self.service,
+                                  emit=lambda kind, payload: None)
+        stopped = threading.Event()
+        stopped.set()
+        with patch.object(cloud_autosave, "_cpu_ready", return_value=True), \
+                patch("main.core.config.get_cloud_autosave", return_value=True), \
+                patch("main.core.config.get_cloud_autosave_seconds", return_value=15):
+            saver = cloud_autosave.CloudAutoSave(backend, stopped)
+            self.assertEqual(saver.tick(now=1000.0), "saved")
+            (self.local / "data" / "index.html").write_bytes(b"<!doctype html><title>Edited</title>\n")
+            self.assertEqual(saver.tick(now=1000.0), "pushed")
+            (self.local / "src" / "h" / "NeoPixelController.h").write_bytes(b"#pragma once\n// edited\n")
+            self.assertEqual(saver.tick(now=1020.0), "pushed")
+        copy_root = self.service.pull_project(meta["id"], self.folder / "after-autosave")
+        self.assertEqual((copy_root / "data" / "index.html").read_bytes(), b"<!doctype html><title>Edited</title>\n")
+        self.assertEqual((copy_root / "src" / "h" / "NeoPixelController.h").read_bytes(), b"#pragma once\n// edited\n")
+
+    def test_folder_names_pass_the_published_rules_and_android(self):
+        self.add_folders(self.local)
+        meta = self.upload()
+        rules = json.loads((ROOT / "direct" / "cloud" / "database.rules.json").read_text(encoding="utf-8"))
+        name_rule = (rules["rules"]["users"]["$uid"]["cloud_sketches"]["$sketch"]["versions"]["$revision"]
+                     ["files"]["$file"]["name"][".validate"])
+        self.assertIn("ino|cpp|c|h|hpp|py|txt", name_rule)
+        record = self.http.data["users"]["fixture-user"]["cloud_sketches"][meta["id"]]
+        for key, entry in record["versions"]["r1"]["files"].items():
+            name = entry["name"]
+            self.assertTrue(re.fullmatch(r"[A-Za-z0-9_-]{1,320}", key))
+            self.assertTrue(0 < len(name) <= 240 and not name.startswith("."), name)
+            self.assertFalse(any(c in name for c in '/\\:<>"|?*'), name)  # Rules and Android refuse these.
+            self.assertRegex(name, r"(?i)^.+\.(ino|cpp|c|h|hpp|py|txt)$")
+            self.assertEqual(set(entry), {"name", "content", "sha256"}, "Rules refuse any other field")
+            self.assertEqual(entry["sha256"], hashlib.sha256(entry["content"].encode("utf-8")).hexdigest())
+
+    def test_push_sends_folder_edits_and_pull_removes_deleted_folder_files(self):
+        self.add_folders(self.local)
+        meta = self.upload()
+        other = self.service.pull_project(meta["id"], self.folder / "other")
+        (self.local / "data" / "app.js").write_bytes(b"// edited web file\n")
+        (self.local / "data" / "style.css").unlink()
+        (self.local / "src" / "cpp" / "Added.cpp").write_bytes(b"int added = 1;\n")
+        pushed = self.service.push_project(self.local, meta["id"], 1)
+        self.assertEqual(pushed["revision"], 2)
+        self.service.pull_project(meta["id"], other)
+        self.assertEqual((other / "data" / "app.js").read_bytes(), b"// edited web file\n")
+        self.assertFalse((other / "data" / "style.css").exists())
+        self.assertEqual((other / "src" / "cpp" / "Added.cpp").read_bytes(), b"int added = 1;\n")
+        self.assertEqual(self.tree(other), self.tree(self.local))
+        # Unchanged folders add no revision, and Auto-Save sees the saved copy as saved.
+        self.assertEqual(self.service.push_project(self.local, meta["id"], 2)["revision"], 2)
+        link = cloud.read_project_link(self.local)
+        self.assertEqual(link["sha256"], cloud._source_hashes(cloud._root_snapshot(self.local)))
+        (self.local / "data" / "index.html").write_bytes(b"<p>changed</p>\n")
+        self.assertNotEqual(link["sha256"], cloud._source_hashes(cloud._root_snapshot(self.local)))
+
+    def test_a_sketch_linked_before_folders_pulls_over_matching_hand_copies(self):
+        self.add_folders(self.local)
+        meta = self.upload()
+        other = self.service.pull_project(meta["id"], self.folder / "older-copy")
+        link = json.loads((other / cloud.LINK_NAME).read_text(encoding="utf-8"))
+        link["files"] = [name for name in link["files"] if cloud.folder_entry(name) is None]
+        (other / cloud.LINK_NAME).write_text(json.dumps(link), encoding="utf-8")
+        self.service.pull_project(meta["id"], other)  # Same bytes already there: no conflict.
+        (other / "data" / "app.js").write_bytes(b"// different, never linked\n")
+        link["files"] = [name for name in link["files"] if cloud.folder_entry(name) is None]
+        (other / cloud.LINK_NAME).write_text(json.dumps(link), encoding="utf-8")
+        with self.assertRaisesRegex(cloud.CloudError, "unlinked local file"):
+            self.service.pull_project(meta["id"], other)
+        self.assertEqual((other / "data" / "app.js").read_bytes(), b"// different, never linked\n")
+
+    def test_damaged_folder_entries_change_no_local_file(self):
+        self.add_folders(self.local)
+        meta = self.upload()
+        record = self.http.data["users"]["fixture-user"]["cloud_sketches"][meta["id"]]
+        files = record["versions"]["r1"]["files"]
+        for unsafe in ("data~..~escape.js.txt", "src.b64~x.bin.txt"):
+            key = base64.urlsafe_b64encode(unsafe.encode()).decode().rstrip("=")
+            content = "%%%" if "b64" in unsafe else "x"
+            files[key] = {"name": unsafe, "content": content, "sha256": hashlib.sha256(content.encode()).hexdigest()}
+            with self.assertRaises(cloud.CloudError):
+                self.service.pull_project(meta["id"], self.folder / ("bad-" + str(len(unsafe))))
+            self.assertFalse((self.folder / "escape.js").exists())
+            del files[key]
+
+    def test_root_names_that_mean_folder_files_and_linked_folders_are_refused(self):
+        (self.local / "data~index.html.txt").write_text("looks like a folder file\n", encoding="utf-8")
+        self.login()
+        with self.assertRaisesRegex(cloud.CloudError, "Rename data~index.html.txt"):
+            self.service.upload_project(self.local)
+        (self.local / "data~index.html.txt").unlink()
+        if sys.platform != "win32":
+            outside = self.folder / "outside"
+            outside.mkdir()
+            (outside / "secret.js").write_text("outside\n", encoding="utf-8")
+            (self.local / "data").symlink_to(outside, target_is_directory=True)
+            with self.assertRaisesRegex(cloud.CloudError, "symbolic link"):
+                self.service.upload_project(self.local)
+
+    def test_large_or_many_folder_files_get_a_clear_limit(self):
+        self.login()
+        (self.local / "data").mkdir()
+        (self.local / "data" / "huge.js").write_bytes(b"x" * (cloud.MAX_FILE_BYTES + 1))
+        with self.assertRaisesRegex(cloud.CloudError, "1 MiB"):
+            self.service.upload_project(self.local)
+        (self.local / "data" / "huge.js").unlink()
+        for index in range(cloud.MAX_FILES):
+            (self.local / "data" / f"f{index}.js").write_bytes(b"//\n")
+        with self.assertRaisesRegex(cloud.CloudError, "128 files"):
+            self.service.upload_project(self.local)
+
+    def test_moving_the_cloud_folder_copies_src_and_data_too(self):
+        files = self.add_folders(self.local)
+        meta = self.upload()
+        moved_root = self.folder / "moved-root"
+        self.service = cloud.CloudSketchService(credential_store=self.store, transport=self.http,
+                                                data_dir=self.folder / "user-cloud",
+                                                source_root_provider=lambda: moved_root)
+        self.login()
+        moved = self.service.working_directory(meta["id"])
+        self.assertNotEqual(moved, self.local)
+        self.assertEqual(self.tree(moved), files)
 
 
 if __name__ == "__main__":
