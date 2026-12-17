@@ -623,7 +623,7 @@ class SecretKeysWindowChecks(unittest.TestCase):
         with mock.patch.object(module, "motion_enabled", return_value=True):
             self.check_centered_resize()
 
-    def test_wayland_animates_inside_a_stationary_window(self):
+    def test_wayland_opens_a_compact_native_window_before_unlock(self):
         from main.qt import secret_keys_window as module
         with mock.patch.object(module.QGuiApplication, "platformName", return_value="wayland"):
             self.window = module.SecretKeysWindow(self.backend)
@@ -662,31 +662,46 @@ class SecretKeysWindowChecks(unittest.TestCase):
         page = window.pages.geometry if window._wayland else window.frameGeometry
         size = window.pages.size if window._wayland else window.size
 
-        def check_size(expected):
+        def check_size(actual, expected):
             # Fractional DPI can round a native resize by one logical pixel.
-            difference = size() - expected
+            difference = actual - expected
             self.assertLessEqual(max(abs(difference.width()), abs(difference.height())), 1)
 
         secret_keys.set_password(vault, "open sesame")
-        self.open()
+        window.show()
+        self.assertLessEqual(window.width(), module._GATE_SIZE[0])
+        self.assertLessEqual(window.height(), module._GATE_SIZE[1])
+        self.settle()
         self.assertIs(window.pages.currentWidget(), window.gate)
-        frame = window.frameGeometry()
-        gate = size()
+        gate = window.size()
         center = page().center()
         self.assertLessEqual(gate.width(), module._GATE_SIZE[0])
         self.assertLessEqual(gate.height(), module._GATE_SIZE[1])
+        window.password_edit.setText("wrong password")
+        window.gate_button.click()
+        self.settle()
+        self.assertFalse(window._unlocked)
+        self.assertIsNone(window._grow)
+        check_size(window.size(), gate)
+        opening = window._opening
         window.password_edit.setText("open sesame")
         window.gate_button.click()
+        self.assertEqual(window._opening, opening, "Resizing must preserve the unlocked session")
         grow = window._grow
         self.assertIsNotNone(grow, "Unlocking animates the resize")
         grow.pause()
+        if window._wayland:
+            expanded_frame = window.size()
+            self.assertGreater(expanded_frame.width(), gate.width())
+            self.assertGreater(expanded_frame.height(), gate.height())
+            center = window.rect().center()
         for elapsed in (40, 100, 180):
             grow.setCurrentTime(elapsed)
             self.app.processEvents()
             self.assertLessEqual((page().center() - center).manhattanLength(), 2)
             self.assertGreater(size().width(), gate.width())
             if window._wayland:
-                self.assertEqual(window.frameGeometry(), frame)
+                check_size(window.size(), expanded_frame)
         grow.resume()
         self.grown()
         keys = size()
@@ -697,11 +712,12 @@ class SecretKeysWindowChecks(unittest.TestCase):
         window._lock()  # Signing into a different account can show the gate in place.
         self.assertIsNotNone(window._grow)
         self.grown()
-        check_size(gate)
-        self.assertLessEqual((page().center() - center).manhattanLength(), 2)
+        check_size(window.size(), gate)
+        locked_center = window.rect().center() if window._wayland else center
+        self.assertLessEqual((page().center() - locked_center).manhattanLength(), 2)
         window.hide()  # The next opening asks in the small window again.
         self.open()
-        check_size(gate)
+        check_size(window.size(), gate)
         # No password to ask (signed out, none on this computer): the keys open at full size at once.
         window.hide()
         vault.is_authenticated = False
@@ -709,7 +725,7 @@ class SecretKeysWindowChecks(unittest.TestCase):
             self.open()
         self.assertIs(window.pages.currentWidget(), window.keys_page)
         self.assertIsNone(window._grow)
-        check_size(keys)
+        check_size(window.size(), keys)
 
 
 if __name__ == "__main__":

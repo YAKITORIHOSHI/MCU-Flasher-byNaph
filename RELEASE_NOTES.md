@@ -124,10 +124,10 @@ them, see the [README](README.md).
   macros, MicroPython as `secret_keys.py` sent with the program, only the keys
   its sources name. Saving a name that exists asks before replacing it. With an
   account signed in, every opening asks for its Secret Keys password (6 to 18
-  characters, the same on every computer, made on first use). The password form
-  expands into the key list from the center after unlock. The account's own
-  password also opens it, online, and then offers a new one. With no account,
-  Local and Global Keys open without a password, and only Cloud Keys shows a
+  characters, the same on every computer, made on first use). A compact window
+  asks for the password and expands into the key list after unlock. The account
+  password also opens it online and offers to change the Secret Keys password.
+  With no account, Local and Global Keys open without a password, and only Cloud Keys shows a
   Sign in button; once the account is in, the sign-in window closes and Cloud
   Keys asks for the password before it shows.
 - **Sketch layout and web files.** Opening or creating a sketch keeps its C++

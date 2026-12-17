@@ -247,6 +247,7 @@ class SecretKeysWindow(GlassDialog):
         self._grow = None
         self._wayland = QGuiApplication.platformName().startswith("wayland")
         self._page_progress = 0.0
+        self._remapping = False
         self.cloud_picker = None
         self._relay = _Relay(self)
         self._relay.finished.connect(self._finish)
@@ -395,10 +396,7 @@ class SecretKeysWindow(GlassDialog):
         self.save_button.clicked.connect(self._save)
         actions.addWidget(self.save_button)
         layout.addLayout(actions)
-        if self._wayland:
-            fit_dialog(self, _KEYS_SIZE, _KEYS_MINIMUM)
-        else:
-            fit_dialog(self, _GATE_SIZE, _GATE_MINIMUM)
+        fit_dialog(self, _GATE_SIZE, _GATE_MINIMUM)
         self.scope_buttons["local"].setChecked(True)
 
     def _build_gate(self) -> QWidget:
@@ -453,14 +451,14 @@ class SecretKeysWindow(GlassDialog):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if not event.spontaneous() and not self._unlocked:
+        if not self._remapping and not event.spontaneous() and not self._unlocked:
             self._gate_mode = ""
             self._fit_page(False, animate=False)
             self._open_gate()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
-        if not event.spontaneous():  # Closed, not minimized: the next opening asks again.
+        if not self._remapping and not event.spontaneous():
             self._lock()
 
     def resizeEvent(self, event) -> None:
@@ -489,11 +487,6 @@ class SecretKeysWindow(GlassDialog):
             self._grow.deleteLater()
             self._grow = None
         animate = animate and motion_enabled()
-        if self._wayland:
-            # Wayland owns top-level placement. Grow the page inside a stable native frame.
-            self._animate_resize(self._page_progress, float(unlocked), self._set_page_progress, animate)
-            return
-
         preferred, minimum = (self._keys_size, _KEYS_MINIMUM) if unlocked else (_GATE_SIZE, _GATE_MINIMUM)
         area = work_area(self)
         width, height = preferred_size(area, *preferred)
@@ -501,8 +494,21 @@ class SecretKeysWindow(GlassDialog):
         margins = handle.frameMargins() if handle else QMargins()
         width = min(width, max(1, area.width - margins.left() - margins.right()))
         height = min(height, max(1, area.height - margins.top() - margins.bottom()))
-        center = self.frameGeometry().center()
+        target = QSize(width, height)
         self.setMinimumSize(min(_GATE_MINIMUM[0], width), min(_GATE_MINIMUM[1], height))
+
+        def finish():
+            if self._wayland and not unlocked:
+                self._resize_wayland(target)
+            self.setMinimumSize(min(minimum[0], width), min(minimum[1], height))
+
+        if self._wayland:
+            if unlocked:
+                self._resize_wayland(target)
+            self._animate_resize(self._page_progress, float(unlocked), self._set_page_progress, animate, finish)
+            return
+
+        center = self.frameGeometry().center()
 
         def apply(size):
             frame = QRect(QPoint(), size).marginsAdded(margins)
@@ -510,10 +516,23 @@ class SecretKeysWindow(GlassDialog):
             frame = QRect(*fit_rect(frame.x(), frame.y(), frame.width(), frame.height(), area))
             self.setGeometry(frame.marginsRemoved(margins))
 
-        def finish():
-            self.setMinimumSize(min(minimum[0], width), min(minimum[1], height))
+        self._animate_resize(self.size(), target, apply, animate, finish)
 
-        self._animate_resize(self.size(), QSize(width, height), apply, animate, finish)
+    def _resize_wayland(self, size: QSize) -> None:
+        if self.size() == size:
+            return
+        handle = self.windowHandle()
+        if not self.isVisible() or handle is None or not handle.isExposed():
+            self.resize(size)
+            return
+        # Remap the transient so the compositor places its new size over the workspace.
+        self._remapping = True
+        try:
+            self.hide()
+            self.resize(size)
+            self.show()
+        finally:
+            self._remapping = False
 
     def _set_page_progress(self, progress: float) -> None:
         self._page_progress = progress
