@@ -666,14 +666,14 @@ class SettingsDialog(GlassDialog):
 
         layout.addWidget(reset_box)
 
-        self._arduino_card = QGroupBox("Arduino C++ setup", container)
+        self._arduino_card = QGroupBox("Standard Arduino setup", container)
         arduino_layout = QVBoxLayout(self._arduino_card)
-        arduino_note = QLabel("This installation is set up for MicroPython only. Install the Arduino C++ "
+        arduino_note = QLabel("This installation is set up for MicroPython only. Install the Standard Arduino "
                               "boards, libraries, toolchains and PlatformIO in Bootstrap to build C++ sketches. "
                               "Your sketch is saved and reopens after setup.", self._arduino_card)
         arduino_note.setWordWrap(True)
         arduino_layout.addWidget(arduino_note)
-        install_arduino = QPushButton("Install Arduino C++ tools", self._arduino_card)
+        install_arduino = QPushButton("Install Standard Arduino tools", self._arduino_card)
         install_arduino.clicked.connect(self._install_arduino)
         arduino_layout.addWidget(install_arduino, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self._arduino_card)
@@ -894,12 +894,12 @@ class SettingsDialog(GlassDialog):
     def _install_arduino(self):
         backend = self._backend
         if getattr(backend, "is_busy", False) or getattr(backend, "active_operation", None):
-            QMessageBox.warning(self, "Arduino C++ setup", "Wait for the current operation to finish before running Bootstrap.")
+            QMessageBox.warning(self, "Standard Arduino setup", "Wait for the current operation to finish before running Bootstrap.")
             return
         parent = self.parentWidget()
         warning = getattr(parent, "project_session_warning", lambda: "")()
         if warning and QMessageBox.question(
-                self, "Install Arduino C++ tools in Bootstrap?",
+                self, "Install Standard Arduino tools in Bootstrap?",
                 f"This workspace will reopen after setup.\n\n{warning}",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:

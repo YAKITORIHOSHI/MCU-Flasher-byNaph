@@ -246,7 +246,7 @@ class ManagerChecks(Fixture):
             ({"path": r"D:\Old\Blink\..\x.ino", "project": r"D:\Old\Blink"}, None),
             ({"path": "/etc/passwd", "project": ""}, None), ({"path": "", "project": ""}, None)):
             self.assertEqual(ai_revert.project_path(record, project), expected, record)
-        for target in (project / ".mcu_flasher_build_cache/x.ino", project / "notes.md", project.parent / "x.ino", None):
+        for target in (project / ".mcu_flasher_build_cache/x.ino", project / "notes.pdf", project.parent / "x.ino", None):
             self.assertFalse(self.manager._revert_target_allowed(target) if target is None or project in target.parents else False)
         linked = root / "1-1-26/session1"
         linked.mkdir(parents=True)

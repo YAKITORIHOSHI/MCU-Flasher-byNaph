@@ -378,11 +378,10 @@ private fun GlassDialogPanel(
     }
 }
 
-/** A row of glass tabs; the chosen one is filled. */
+/** A row of glass tabs; the chosen one is a raised pane of clear glass, not a solid color. */
 @Composable
 internal fun GlassTabs(labels: List<String>, selected: Int, select: (Int) -> Unit) {
     val chip = RoundedCornerShape(12.dp)
-    val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().glassSheet(RoundedCornerShape(16.dp)).selectableGroup().padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -390,17 +389,42 @@ internal fun GlassTabs(labels: List<String>, selected: Int, select: (Int) -> Uni
         labels.forEachIndexed { index, label ->
             val chosen = index == selected
             Box(
-                Modifier.weight(1f).heightIn(min = 48.dp).clip(chip)
-                    .background(if (chosen) colors.primary else Color.Transparent)
+                Modifier.weight(1f).heightIn(min = 48.dp)
+                    .then(if (chosen) Modifier.liquidGlass(chip) else Modifier.clip(chip))
                     .selectable(selected = chosen, role = Role.Tab, onClick = { select(index) })
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, style = MaterialTheme.typography.labelLarge, color = if (chosen) colors.onPrimary else colors.onSurface)
+                Text(
+                    label, style = MaterialTheme.typography.labelLarge,
+                    color = if (chosen) Frost else Mist.copy(alpha = 0.82f), maxLines = 1,
+                )
             }
         }
     }
 }
+
+private val liquidFill = Brush.verticalGradient(
+    0f to Frost.copy(alpha = 0.30f),
+    0.45f to IceBlue.copy(alpha = 0.12f),
+    1f to FlasherMint.copy(alpha = 0.16f),
+)
+private val liquidRim = Brush.verticalGradient(
+    0f to Frost.copy(alpha = 0.78f),
+    0.55f to GlassEdge.copy(alpha = 0.24f),
+    1f to FlasherMint.copy(alpha = 0.62f),
+)
+
+/**
+ * A raised pane of clear glass: a bright top edge, a light inner fill and a mint foot, the look of the chosen tab.
+ * Used for chosen tabs in the sketch library and the editor's file tabs.
+ */
+internal fun Modifier.liquidGlass(shape: Shape = RoundedCornerShape(12.dp)): Modifier =
+    shadow(4.dp, shape, clip = false, ambientColor = GlassShadow, spotColor = GlassShadow)
+        .clip(shape)
+        .background(NightBlue.copy(alpha = 0.55f))
+        .background(liquidFill)
+        .border(1.dp, liquidRim, shape)
 
 @Composable
 internal fun GlassNotice(message: String, failed: Boolean = false) {

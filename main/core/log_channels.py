@@ -14,7 +14,7 @@ import re
 TAG = re.compile(r"<LOGS(?:@[0-9]{1,7})?#(?:!([A-Za-z0-9_-]{1,24})!|([A-Za-z0-9_-]{1,24}))>")
 # A chunk's end that may still become a tag waits for the next chunk.
 _PARTIAL = re.compile(r"<(?:L(?:O(?:G(?:S(?:@[0-9]{0,7})?(?:#!?[A-Za-z0-9_-]{0,24}!?)?)?)?)?)?\Z")
-SOURCES = {".ino", ".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".py"}
+SOURCES = {".ino", ".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".s", ".py"}
 LIMIT = 32  # logs one monitor keeps apart
 
 

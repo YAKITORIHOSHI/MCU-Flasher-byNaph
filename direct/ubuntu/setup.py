@@ -196,7 +196,7 @@ def main(argv=None) -> int:
         announce("Runtime check")
         validate_runtime(python, "from direct.ubuntu.preflight import runtime_preflight; runtime_preflight()", env=env)
         # The first start's choice: a MicroPython-only installation downloads no Arduino
-        # tools (Settings → Arduino C++ setup adds them later).
+        # tools (Settings → Standard Arduino setup adds them later).
         from src.modules.setup_purpose import wants_arduino
         arduino = wants_arduino()
         if arduino:
@@ -239,8 +239,8 @@ def main(argv=None) -> int:
             from src.modules.default_board_folders import prepare_default_board_folders
             prepare_default_board_folders(python, env=env)
         else:
-            print("Arduino C++ tools were not downloaded (MicroPython only). "
-                  "Add them later in Settings → Arduino C++ setup.", flush=True)
+            print("Standard Arduino tools were not downloaded (MicroPython only). "
+                  "Add them later in Settings → Standard Arduino setup.", flush=True)
         # Ubuntu, Linux Mint and Fedora all list MCU Flasher in their app menus.
         stage = "Applications registration"
         register_completed_installation(ROOT)

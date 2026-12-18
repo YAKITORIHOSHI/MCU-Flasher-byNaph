@@ -16,7 +16,7 @@ from pathlib import Path
 
 from main.core.file_utils import get_project_root_source_files
 
-C_SOURCES = frozenset({".ino", ".cpp", ".c", ".h", ".hpp"})
+C_SOURCES = frozenset({".ino", ".cpp", ".c", ".h", ".hpp", ".s"})
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_RECORDS = 64
 OTA_TAG = "OTA"

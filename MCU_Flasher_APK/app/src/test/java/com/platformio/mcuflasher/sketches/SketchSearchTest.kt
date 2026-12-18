@@ -36,7 +36,8 @@ class SketchSearchTest {
             assertEquals("led.h", results.first().path)
             assertTrue(results.first().nameMatch)
             assertEquals(0, results.first().lines.single().line)
-            assertFalse(results.single { it.path == "data/readme.md" }.tab)
+            // Web Bundle files under data/ open as editor tabs, as on the desktop.
+            assertTrue(results.single { it.path == "data/readme.md" }.tab)
             assertTrue(store.searchSketches("   ").isEmpty())
         } finally {
             storage.deleteRecursively()

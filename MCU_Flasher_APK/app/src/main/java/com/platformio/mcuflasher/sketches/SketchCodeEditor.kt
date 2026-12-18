@@ -38,15 +38,25 @@ internal fun closingBraceCut(before: CharSequence) =
     if (before.isEmpty() || before.any { it != ' ' && it != '\t' }) 0
     else before.takeLastWhile { it == ' ' }.length.coerceIn(1, CODE_INDENT.length)
 
-/** Sora's editor for Arduino C++ that, like IDEs, moves a `}` typed on a blank line back a level. */
+/** Sora's editor for sketch files that, like IDEs, moves a `}` typed on a blank line back a level. */
 internal class SketchCodeEditor(context: Context) : CodeEditor(context) {
+    private var grammar: String? = "cpp"
+
     init {
         typefaceText = Typeface.MONOSPACE
         setTextSize(14f)
         colorScheme = sketchColors()
-        setEditorLanguage(SketchLanguage())
+        setEditorLanguage(SketchLanguage(grammar))
         getComponent(EditorAutoCompletion::class.java).isEnabled = false
-        contentDescription = "Arduino C++ code editor"
+        contentDescription = "Sketch code editor"
+    }
+
+    /** Colors the tab named [name] by its type: C and C++ sources, HTML, CSS, JavaScript, JSON or Markdown. */
+    fun colorFor(name: String) {
+        val next = CppHighlighting.grammarFor(name)
+        if (next == grammar) return
+        grammar = next
+        setEditorLanguage(SketchLanguage(next))
     }
 
     override fun commitText(text: CharSequence, applyAutoIndent: Boolean, applySymbolCompletion: Boolean) {
@@ -63,9 +73,10 @@ internal class SketchCodeEditor(context: Context) : CodeEditor(context) {
     }
 }
 
-private class SketchLanguage : EmptyLanguage() {
+private class SketchLanguage(private val grammar: String?) : EmptyLanguage() {
     private val analyzer = object : SimpleAnalyzeManager<Unit>() {
-        override fun analyze(text: StringBuilder, delegate: Delegate<Unit>) = Styles(CppHighlighting.spans(text.toString()))
+        override fun analyze(text: StringBuilder, delegate: Delegate<Unit>) =
+            Styles(CppHighlighting.spans(text.toString(), grammar))
     }
 
     // Enter between `{` and `}` moves the brace below an indented line.
@@ -105,11 +116,17 @@ private fun sketchColors() = SchemeDarcula().apply {
         EditorColorScheme.BLOCK_LINE_CURRENT to SlateBlue,
         EditorColorScheme.SCROLL_BAR_THUMB to SlateBlue,
         EditorColorScheme.SCROLL_BAR_THUMB_PRESSED to Mist,
-        EditorColorScheme.KEYWORD to IceBlue,
-        EditorColorScheme.IDENTIFIER_VAR to Color(0xFFC0CCFA),
-        EditorColorScheme.COMMENT to Color(0xFF90A9C8),
-        EditorColorScheme.LITERAL to Color(0xFF99D5EA),
-        EditorColorScheme.FUNCTION_NAME to Color(0xFFB2E4FA),
-        EditorColorScheme.ANNOTATION to Color(0xFFC8C2F2),
+        // Distinct hues on the navy page, so keywords, values, names and comments read apart at a glance.
+        EditorColorScheme.KEYWORD to Color(0xFFC792EA),
+        EditorColorScheme.IDENTIFIER_VAR to Color(0xFFF78C6C),
+        EditorColorScheme.IDENTIFIER_NAME to Color(0xFFFFCB6B),
+        EditorColorScheme.COMMENT to Color(0xFF7F93B5),
+        EditorColorScheme.LITERAL to Color(0xFFC3E88D),
+        EditorColorScheme.FUNCTION_NAME to Color(0xFF82AAFF),
+        EditorColorScheme.ANNOTATION to Color(0xFFFF9CAC),
+        EditorColorScheme.OPERATOR to Color(0xFF89DDFF),
+        EditorColorScheme.HTML_TAG to Color(0xFFF07178),
+        EditorColorScheme.ATTRIBUTE_NAME to Color(0xFFFFCB6B),
+        EditorColorScheme.ATTRIBUTE_VALUE to Color(0xFFC3E88D),
     )) setColor(id, color.toArgb())
 }

@@ -1,4 +1,5 @@
-"""Sketch folder layout: C++ headers in src/h and sources in src/cpp, web files in data/ on request.
+"""Sketch folder layout: headers in src/h and src/hpp, sources in src/cpp and src/c, assembly in src/S,
+web files in data/ on request. A root .c with main() is the main sketch and stays in the root.
 
 The Arduino IDE and PlatformIO both compile a sketch's src folder, so ``LED_WEB.ino`` includes
 ``"src/h/LED_WEB.h"`` and ``src/cpp/LED_WEB.cpp`` includes ``"../h/LED_WEB.h"``. Moving files keeps
@@ -13,18 +14,23 @@ from pathlib import Path
 from main.core.file_utils import ORGANIZED_FOLDERS, get_project_root_source_files
 
 _QUOTED_INCLUDE = re.compile(rb'^([ \t]*#[ \t]*include[ \t]*")([^"\r\n]+)(")', re.MULTILINE)
-_C_SOURCES = (".ino", ".cpp", ".c", ".h", ".hpp")
+_C_SOURCES = (".ino", ".cpp", ".c", ".h", ".hpp", ".s")
 
 
 def organize(sketch_dir) -> list[tuple[Path, Path]]:
-    """Move root .h and .cpp files into src/h and src/cpp; returns the (old, new) moves.
-    A name already taken in its destination stays where it is."""
+    """Move root .h, .hpp, .cpp, .c and .S files into src/h, src/hpp, src/cpp, src/c and src/S; returns
+    the (old, new) moves. A name already taken in its destination stays where it is, and so does a
+    root .c that defines main() or root .S that exports main (the main sketch, also while a duplicate
+    main waits to be deleted)."""
+    from main.core.sketch_project import asm_main_files, c_main_files
     root = Path(sketch_dir)
     moves = {}
-    for path in get_project_root_source_files(root, tuple(ORGANIZED_FOLDERS)):
+    sources = get_project_root_source_files(root, tuple(ORGANIZED_FOLDERS))
+    mains = set(c_main_files(root, sources)) | set(asm_main_files(root, sources))
+    for path in sources:
         folder = ORGANIZED_FOLDERS[path.suffix.lower()]
         target = root / folder / path.name
-        if path.parent == root and not path.is_symlink() and not target.exists():
+        if path.parent == root and path not in mains and not path.is_symlink() and not target.exists():
             moves[path.name] = (path, target)
     if not moves:
         return []

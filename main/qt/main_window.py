@@ -1539,7 +1539,7 @@ class MCUMainWindow(QMainWindow):
         self._restart_through_bootstrap(repair=False, install_esp_idf=True)
 
     def restart_for_arduino(self) -> None:
-        """Save this workspace and reopen it after Bootstrap installs the Arduino C++ tools."""
+        """Save this workspace and reopen it after Bootstrap installs the Standard Arduino tools."""
         self._restart_through_bootstrap(repair=False, install_arduino=True)
 
     def _restart_through_bootstrap(self, previous_mode=None, repair=True, *, install_esp_idf=False,

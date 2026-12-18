@@ -837,7 +837,7 @@ class HousekeepingGoesToNotifications(unittest.TestCase):
     the terminal, workspace closing) goes to Notifications instead.
     """
     MOVED = {
-        "main/web_bridge.py": ("Organized ", "Could not organize .h/.cpp files", "Background services could not start",
+        "main/web_bridge.py": ("Organized ", "Could not organize .h, .hpp, .cpp, .c and .S files", "Background services could not start",
                                "Cached-build check could not start", "Project connection state",
                                "pending AI {noun} first"),
         "main/qt/terminal_panel.py": ("_on_control_failed",),

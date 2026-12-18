@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -126,8 +127,11 @@ internal fun BuildOutputDialog(state: FlashState, stale: Boolean, cancelCompile:
 
 /** A log that follows its newest line until the user scrolls up; only the lines on screen are laid out. */
 @Composable
-internal fun BuildTranscript(output: String, modifier: Modifier, placeholder: String = "") {
-    val lines = remember(output) { output.trimEnd('\n').lines() }
+internal fun BuildTranscript(output: String, modifier: Modifier, placeholder: String = "", styled: Boolean = false) {
+    // Serial output is styled like the desktop monitor: ANSI colors, log levels and links that open in the browser.
+    val lines = remember(output, styled) {
+        if (styled) SerialFormatting.lines(output) else output.trimEnd('\n').lines().map(::AnnotatedString)
+    }
     val scroll = rememberLazyListState()
     var follow by remember { mutableStateOf(true) }
     LaunchedEffect(scroll) {
@@ -136,7 +140,7 @@ internal fun BuildTranscript(output: String, modifier: Modifier, placeholder: St
         }
     }
     LaunchedEffect(output) {
-        if (follow && !scroll.isScrollInProgress) scroll.scrollToItem(lines.lastIndex)
+        if (follow && !scroll.isScrollInProgress && lines.isNotEmpty()) scroll.scrollToItem(lines.lastIndex)
     }
     SelectionContainer(modifier.smokedGlass(RoundedCornerShape(13.dp))) {
         if (output.isEmpty() && placeholder.isNotEmpty()) {
@@ -636,7 +640,7 @@ private fun SerialMonitor(state: FlashState, controller: FlashController, modifi
                 GlassButton("DTR", { controller.pulse(FlashController.ModemSignal.DTR) }, enabled = live, compact = true)
             }
         }
-        BuildTranscript(state.serial, Modifier.weight(1f).fillMaxWidth(), placeholder = "No serial output yet.")
+        BuildTranscript(state.serial, Modifier.weight(1f).fillMaxWidth(), placeholder = "No serial output yet.", styled = true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = command,

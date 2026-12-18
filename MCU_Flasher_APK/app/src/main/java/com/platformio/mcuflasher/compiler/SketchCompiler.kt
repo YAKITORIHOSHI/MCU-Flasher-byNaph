@@ -10,8 +10,16 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
+import com.platformio.mcuflasher.sketches.SketchFile
+import com.platformio.mcuflasher.sketches.SketchLayout
 
-/** A sketch's compiled files by name and text, its primary .ino first; [folder] keeps its saved builds. */
+/** The name a build gives the Secret Keys header it forces into every sketch source, as the desktop does. */
+internal const val SECRET_KEYS_HEADER = "mcu_secret_keys.h"
+
+/**
+ * A sketch's compiled files by path and text, its main .ino or .c first; [folder] keeps its saved builds. A file named
+ * [SECRET_KEYS_HEADER] holds the Secret Keys the sketch uses: it is never written into the sketch, only forced in.
+ */
 internal data class SketchSource(val document: Any, val files: List<Pair<String, String>>, val folder: File? = null) {
     val fileName: String get() = files.first().first
 }
@@ -60,17 +68,43 @@ internal class SketchCompiler(
             // on their own beside the headers, which the sketch folder's include path finds.
             val sketchFolder = File(directory, "sketch")
             if (!sketchFolder.mkdir()) throw IOException("Could not create the build workspace.")
-            val (inoFiles, otherFiles) = source.files.partition { it.first.endsWith(".ino", ignoreCase = true) }
-            otherFiles.forEach { (name, text) -> File(sketchFolder, name).writeText(text) }
-            val sketch = File(directory, source.fileName + ".cpp")
-            sketch.writeText(InoPreprocessor.process(inoFiles))
-            val sketchUnits = listOf(sketch) + otherFiles.map { File(sketchFolder, it.first) }.filter(::isUnit)
+            val secrets = source.files.firstOrNull { it.first == SECRET_KEYS_HEADER }?.second
+            val files = source.files.filter { it.first != SECRET_KEYS_HEADER }
+            val mains = SketchLayout.mainFiles(files.map { SketchFile(it.first, it.second) })
+            if (mains.size > 1) {
+                throw IOException("This sketch has two main files, ${mains.joinToString(" and ")}. Only one main can stay: " +
+                    "delete one of them, then compile again.")
+            }
+            // A PLC sketch is AVR assembly: its global main in the root .S replaces the core's, as Arduino C's main() does.
+            if (SketchLayout.isAsmMain(source.fileName) && !board.isAvr) {
+                throw IOException("PLC sketches run on AVR boards (Uno, Nano, Mega). Select one in Controls.")
+            }
+            val cMain = SketchLayout.isCMain(source.fileName)
+            if (cMain && !board.isAvr) {
+                throw IOException("${source.fileName} is an Arduino C sketch with its own main(), which builds for AVR boards only. " +
+                    "Choose an AVR board, or use a main .ino for ${board.title}.")
+            }
+            // The root .ino files join one unit in tab order; any .ino below src is not part of the sketch's build.
+            val (inoFiles, otherFiles) = files.partition { SketchLayout.isRoot(it.first) && it.first.endsWith(".ino", ignoreCase = true) }
+            otherFiles.forEach { (name, text) ->
+                val file = File(sketchFolder, name)
+                if (!file.canonicalPath.startsWith(sketchFolder.canonicalPath + File.separator)) throw IOException("Invalid sketch file $name.")
+                file.parentFile?.mkdirs()
+                file.writeText(text)
+            }
+            // An Arduino C sketch is plain C: its main() replaces the core's, and no .ino is preprocessed.
+            val sketch = File(directory, source.fileName + ".cpp").takeIf { inoFiles.isNotEmpty() }
+            sketch?.writeText(InoPreprocessor.process(inoFiles))
+            val sketchUnits = listOfNotNull(sketch) +
+                otherFiles.filter { SketchLayout.isCompiled(it.first) }.map { File(sketchFolder, it.first) }.filter(::isUnit)
+            if (sketchUnits.isEmpty()) throw IOException("${source.fileName} has nothing to compile.")
+            val forced = secrets?.let { text -> File(directory, SECRET_KEYS_HEADER).apply { writeText(text) } }
             val includes = listOf(core, variant, sketchFolder)
             val lanes = jobs().coerceAtLeast(1)
             log(if (lanes == 1) "Compiling one file at a time." else "Compiling up to $lanes files at once.")
             status("Resolving libraries…")
             val libraries = librariesFor(
-                File(platform, "libraries"), installedLibraries, includes, source.files.joinToString("\n") { it.second },
+                File(platform, "libraries"), installedLibraries, includes, files.joinToString("\n") { it.second },
             )
             if (libraries.isEmpty()) log("Libraries used: none")
             else libraries.forEach { log("Library: ${it.label}") }
@@ -113,6 +147,8 @@ internal class SketchCompiler(
             val objects = compileUnits(
                 sketchUnits + libraries.flatMap { it.units }, source.fileName,
                 recipe, allIncludes, directory, lanes, status, log,
+                // The Secret Keys header goes into the sketch's own sources only, never a library's.
+                forced = forced?.let { header -> sketchUnits.associateWith { header } }.orEmpty(),
             )
             status("Linking ${source.fileName}…")
             val elf = File(directory, "sketch.elf")
@@ -159,6 +195,7 @@ internal class SketchCompiler(
         status: (String) -> Unit,
         log: (String) -> Unit,
         inCore: Boolean = false,
+        forced: Map<File, File> = emptyMap(),
     ): List<File> = coroutineScope {
         val folder = File(directory, if (inCore) "core-objects" else "sketch-objects").apply { mkdirs() }
         val names = HashSet<String>()
@@ -175,7 +212,7 @@ internal class SketchCompiler(
             async {
                 running.withPermit {
                     val output = mutableListOf<String>()
-                    val exitCode = run(recipe.compile(source, obj, includes, inCore), directory) { output += it }
+                    val exitCode = run(recipe.compile(source, obj, includes, inCore, forced[source]), directory) { output += it }
                     // Each file's messages stay together while others compile; a failure stops the rest.
                     synchronized(printing) {
                         log("Compiling ${source.name}")
@@ -255,8 +292,8 @@ internal class SketchCompiler(
 
         private fun flags(name: String) = "@${checkNotNull(sdk).path}/flags/$name"
 
-        fun compile(source: File, obj: File, includes: List<File>, core: Boolean): List<String> {
-            val assembly = source.extension == "S"
+        fun compile(source: File, obj: File, includes: List<File>, core: Boolean, forced: File? = null): List<String> {
+            val assembly = source.extension == "S" || source.extension == "s"
             val cpp = source.extension in setOf("cc", "cpp", "cxx")
             val languageFlags = if (avr) {
                 when {
@@ -293,7 +330,8 @@ internal class SketchCompiler(
                 ) + if (core) listOf("-DARDUINO_CORE_BUILD") else emptyList()
             }
             return listOf(program(if (cpp) "g++" else "gcc"), "-c") + common + languageFlags + target +
-                includes.map { "-I${it.path}" } + listOf(source.path, "-o", obj.path)
+                includes.map { "-I${it.path}" } + (forced?.takeUnless { assembly }?.let { listOf("-include", it.path) } ?: emptyList()) +
+                listOf(source.path, "-o", obj.path)
         }
 
         fun esp8266LinkerScripts(directory: File): List<List<String>> {
@@ -393,7 +431,7 @@ internal class SketchCompiler(
 
     private fun unitsIn(root: File): List<File> = root.walkTopDown().filter(::isUnit).sortedBy(File::getPath).toList()
 
-    private fun isUnit(file: File) = file.isFile && file.extension in setOf("c", "cc", "cpp", "cxx", "S")
+    private fun isUnit(file: File) = file.isFile && file.extension in setOf("c", "cc", "cpp", "cxx", "S", "s")
 
     private companion object {
         val crossReferenceFlag = Regex("""(?<!\S)-Wl,--cref(?!\S)""")

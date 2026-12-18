@@ -45,7 +45,7 @@ class FakeService:
         self.calls = []
         self.threads = []
         self.rows = [{"id": "fixture", "name": "Sensor sketch", "revision": 3,
-                      "file_count": 2, "updated_at": 1791619200000, "language": "Arduino C++"}]
+                      "file_count": 2, "updated_at": 1791619200000, "language": "Standard Arduino"}]
         self.list_error = False
         self.hold = None
         self._store = object()
@@ -319,7 +319,7 @@ class CloudUIChecks(unittest.TestCase):
         self.service.rows = [arduino, micropython, legacy]
         listing = self.panel()._sketches
         self.assertEqual(listing.count(), 3)
-        for row, (name, tag) in enumerate((("Sensor sketch", "Arduino C++"),
+        for row, (name, tag) in enumerate((("Sensor sketch", "Standard Arduino"),
                                            ("Python sketch", "MicroPython"), ("Legacy sketch", None))):
             with self.subTest(tag=tag):
                 item = listing.item(row)

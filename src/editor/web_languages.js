@@ -1045,4 +1045,45 @@
     javascriptConf, javascriptLanguage);
   register('css', ['.css'], ['CSS', 'css'], ['text/css'], cssConf, cssLanguage);
   register('html', ['.html', '.htm'], ['HTML', 'htm', 'html', 'xhtml'], ['text/html'], htmlConf, htmlLanguage);
+
+  // Markdown notes kept beside a sketch (README.md): headings, emphasis, code, links, quotes and lists,
+  // colored with the token names the sketch palette already themes. Written for MCU Flasher.
+  register('markdown', ['.md', '.markdown'], ['Markdown', 'markdown', 'md'], ['text/markdown'], {
+    comments: {blockComment: ['<!--', '-->']},
+    brackets: [['[', ']'], ['(', ')']],
+    autoClosingPairs: [{open: '[', close: ']'}, {open: '(', close: ')'}, {open: '`', close: '`'}],
+    surroundingPairs: [{open: '*', close: '*'}, {open: '_', close: '_'}, {open: '`', close: '`'},
+                       {open: '[', close: ']'}, {open: '(', close: ')'}],
+  }, {
+    defaultToken: '',
+    tokenizer: {
+      root: [
+        [/^\s*(```|~~~).*$/, {token: 'string', next: '@fence'}],
+        [/^\s{0,3}#{1,6}(\s.*)?$/, 'keyword'],
+        [/^\s{0,3}>.*$/, 'comment'],
+        [/^\s{0,3}(?:[-*_]\s*){3,}$/, 'delimiter'],
+        [/^\s*(?:[-*+]|\d+[.)])(?=\s)/, 'operator'],
+        {include: '@inline'},
+      ],
+      inline: [
+        [/<!--/, {token: 'comment', next: '@htmlComment'}],
+        [/`[^`]+`/, 'string'],
+        [/\*\*[^*]+\*\*/, 'function'],
+        [/__[^_]+__/, 'function'],
+        [/\*[^*\s][^*]*\*/, 'constant'],
+        [/!?\[[^\]]*\]\([^)]*\)/, 'type'],
+        [/<https?:\/\/[^>\s]+>|https?:\/\/[^\s)]+/, 'string.escape'],
+        [/[^`*_!\[<h]+/, ''],
+        [/./, ''],
+      ],
+      fence: [
+        [/^\s*(```|~~~)\s*$/, {token: 'string', next: '@pop'}],
+        [/.*$/, 'string'],
+      ],
+      htmlComment: [
+        [/-->/, {token: 'comment', next: '@pop'}],
+        [/[^-]+|-/, 'comment'],
+      ],
+    },
+  });
 })();

@@ -106,7 +106,9 @@ them, see the [README](README.md).
   files no longer leaves the next tab unclickable for a moment. Source tabs can be
   dragged into a new order, and the + chip sits right after them; Web Bundle
   files sit after a divider, in a fixed order, and do not move. Each tab shows its
-  file type's icon (.ino, C/C++ sources and headers, HTML, CSS, JavaScript, text),
+  file type's icon (.ino, C/C++ sources and headers, assembly, HTML, CSS, JavaScript, text,
+  Markdown). The + chip's **New file** adds .ino, .c, .cpp, .h, .hpp, .S, .txt and
+  Markdown (.md) files; a Markdown note is colored in the editor and never compiled,
   and the mouse wheel over the tabs slides them along their thin scrollbar.
 - **Secret Keys.** Named values, such as Wi-Fi passwords and API tokens, that a
   sketch uses without writing them into its files: **Local Keys** for one sketch,
@@ -130,8 +132,27 @@ them, see the [README](README.md).
   With no account, Local and Global Keys open without a password, and only Cloud Keys shows a
   Sign in button; once the account is in, the sign-in window closes and Cloud
   Keys asks for the password before it shows.
-- **Sketch layout and web files.** Opening or creating a sketch keeps its C++
-  headers in `src/h` and sources in `src/cpp`, with quoted includes updated.
+- **Sketch layout and web files.** Opening or creating a sketch keeps its
+  headers in `src/h`, C++ headers in `src/hpp`, C++ sources in `src/cpp`, C
+  sources in `src/c` and assembly (`.S`) in `src/S`, with quoted includes
+  updated. Markdown notes and the main sketch stay at the root.
+- **Arduino C.** A Standard Arduino sketch's main can be a root `<folder name>.c`
+  that defines `int main(void)` (plain AVR C, such as `avr/io.h` and
+  `util/delay.h`), in place of the `.ino` with `setup()` and `loop()`. **New**
+  asks for `.ino (Arduino C++)` or `.c (Arduino C)` and writes the matching
+  empty or Blink template. A sketch where a root `.ino` and a root `.c`, or two
+  root `.c` files, each define a main opens with a warning, shows both names
+  bold and red on their tabs, and refuses Compile and Upload until one is
+  deleted. The assistants' guidance for a `.c` main says: "Everything remains
+  100% C, with no C++ dependencies."
+- **PLC sketches.** **New** and **Ghost Sketch** offer **PLC (.S)** beside
+  Standard Arduino and MicroPython. A PLC sketch's main is a root
+  `<folder name>.S` in AVR assembly that holds `.global main` and a `main:`
+  label, with an empty program or a Blink (PB5) template; helper `.S` files
+  move to `src/S`. Compile and Upload build it for AVR boards (Uno, Nano,
+  Mega) and say so when another board is selected. A root `.s` main asks to
+  be renamed to `.S`, and a `.S` main beside a `.ino` or `.c` main is a
+  duplicate like any other. Recent sketches and Cloud sketches tag it PLC.
   **Web Bundle** adds `data/index.html`, `style.css` and `app.js`. On every
   computer, Upload writes an ESP32's firmware and `data/` (its LittleFS) in one
   write; an ESP8266 gets `data/` right after its firmware, and a MicroPython
@@ -142,7 +163,7 @@ them, see the [README](README.md).
   the Build Console calls them `data/`. `data/` is never created unless asked for.
 - **Projects.** Local sketches, new-project templates, temporary Ghost Sketches
   and Cloud sketches with conflict-safe Push and Pull; Recent and Cloud lists tag
-  each sketch Arduino C++ or MicroPython, and a cloud mark sets a Cloud sketch
+  each sketch Standard Arduino or MicroPython, and a cloud mark sets a Cloud sketch
   apart from a local copy of the same name. The Cloud list, its history and Push
   show the date and time of each update instead of a version number, and when
   the code was last edited (sketches saved before this was recorded show it after
@@ -153,8 +174,8 @@ them, see the [README](README.md).
   already saved on this computer with different changes asks first and opens the
   saved copy unless you choose the cloud version; a hidden sketch ID tells whether
   the two still match. Push, Pull and Cloud Auto-Save carry the sketch's `src/`
-  folder (`.cpp`, `.h` and other sources, in their subfolders) and its `data/`
-  Web Bundle files too, and Pull puts them back in the same folders. Cloud sign-in offers Forgot password,
+  folder (`.c`, `.cpp`, `.h`, `.hpp`, `.S` and other sources, in their subfolders), its
+  root Markdown notes and its `data/` Web Bundle files too, and Pull puts them back in the same folders. Cloud sign-in offers Forgot password,
   and the account menu changes the password. Every Cloud password field has an eye
   button that shows or hides what was typed, and a sign-in that fails keeps the
   email and password as typed. When the system keyring is locked or does not
@@ -171,12 +192,12 @@ them, see the [README](README.md).
   its own window. **Rename sketch…** in a source tab's menu, **Rename…** on the
   Recent tab and Rename on the Cloud tab rename a sketch's folder and its main
   `.ino` together (a MicroPython sketch keeps `main.py`), and its cloud copy with
-  them; an open sketch reopens under the new name. A Ghost Sketch asks to be saved on close only when its text
+  them (an Arduino C sketch's main `.c` likewise); an open sketch reopens under the new name. A Ghost Sketch asks to be saved on close only when its text
   changed. Ghost Sketch saves support new and empty network folders,
   preserving the temporary original and refusing occupied destinations.
   Saving with live terminal or Assistant sessions asks first, waits for them to
   stop, and opens new sessions in the saved folder after the editor confirms it.
-- **MicroPython.** Ghost Sketch and New offer Arduino C++ or MicroPython.
+- **MicroPython.** Ghost Sketch and New offer Standard Arduino or MicroPython.
   MicroPython sketches need ESP-IDF (about 6 GB), which downloads once, only
   when you choose MicroPython on the first start or ask for it later, inside
   the Bootstrap window, and stays in the app folder; later
@@ -243,7 +264,7 @@ them, see the [README](README.md).
   cross as little as possible. Choose another ground socket for any component,
   hover to trace a wire, and save a PNG to MCU Flasher Snapshots in Pictures. Documented board layouts
   include the 38-pin ESP32-DevKitC V4 and the 32-pin ESP32-C6-DevKitC-1.
-  Arduino C++ and MicroPython draw the same board for the same chip (ESP32S3 Dev
+  Standard Arduino and MicroPython draw the same board for the same chip (ESP32S3 Dev
   Module and MicroPython's ESP32_GENERIC_S3, for example), and on ESP32-S3 boards
   a NeoPixel on IO48 is the board's own
   SMD RGB LED, drawn lit on the board with no separate part or wires.
@@ -271,7 +292,7 @@ them, see the [README](README.md).
   paint each redraw whole, so animations such as Claude Code's stay smooth. On
   Linux,
   Hermes and the tools it brings (about 3 GB) stay inside the app's `.ai-agents`
-  folder. Each assistant gets Arduino C++ or MicroPython guidance for the sketch's
+  folder. Each assistant gets Standard Arduino or MicroPython guidance for the sketch's
   entry point, selected target, build results, Serial Monitor and its log names,
   Wi-Fi uploads and monitoring, web pages for HTML Preview and the wiring
   comments Schematic draws. The Windows agent list shows installer progress.
@@ -415,7 +436,7 @@ them, see the [README](README.md).
   stopped (exit 18). Reloading…" over and over; the app now keeps a copy of
   that engine on the PC's own disk, in `%LOCALAPPDATA%\MCU-Flasher\webengine`,
   and runs it from there with its security sandbox still on.
-  Arduino C++ sketches compile again when MCU Flasher runs from a mapped
+  Standard Arduino sketches compile again when MCU Flasher runs from a mapped
   network drive on Windows. The build stopped at "Arduino.h: No such file or
   directory" because the board tools were reached by the share's `\\server`
   name, which the compiler cannot open; builds now use the drive letter.
@@ -437,7 +458,7 @@ them, see the [README](README.md).
   Program Files. It used to disappear with the sketch path when the window was
   narrow.
   An installation set up for MicroPython only now asks before it opens or
-  creates an Arduino C++ sketch: "Download Arduino C++ tools" saves your work,
+  creates an Standard Arduino sketch: "Download Standard Arduino tools" saves your work,
   installs the boards, toolchains and PlatformIO in Bootstrap, then
   reopens MCU Flasher. Before, the sketch opened with no boards to pick from.
   On Ubuntu, Linux Mint and Fedora, the Bootstrap window now keeps up with setup
@@ -469,7 +490,7 @@ them, see the [README](README.md).
   An application update shows its stage, percentage and elapsed time on the
   status line, with no progress bar.
   The first start asks, in a floating panel before anything downloads, whether
-  MCU Flasher is for Arduino C++, MicroPython or both, on Windows and Linux and
+  MCU Flasher is for Standard Arduino, MicroPython or both, on Windows and Linux and
   in Lite mode. Only the chosen part downloads; Settings adds the other one
   later. Windows also starts from a mapped network drive or a \\server\share
   folder.
@@ -530,7 +551,7 @@ them, see the [README](README.md).
   windows. Choosing a board configures its platform and framework automatically.
   Sample code opens beside its list, and Lite reopens as it was left. The setup
   window Lite opens wears Lite's own paper look. Lite shows that it is loading
-  until its controls respond, tags the open sketch Arduino C++ or MicroPython,
+  until its controls respond, tags the open sketch Standard Arduino or MicroPython,
   and offers MicroPython samples, from digital and analog read and write to
   classes, Wi-Fi and a web server. Lite builds a sketch's `src/h`, `src/cpp`
   and `data/` folders with it, and uses the main app's Secret Keys: Local Keys
@@ -553,6 +574,15 @@ them, see the [README](README.md).
   each sketch keeps its compiled firmware until it changes, and Clean removes
   it. The screen stays on while the app works. Cloud sketches are shared with
   the desktop app, and the AI assistant uses NVIDIA NIM with your own key.
+  New sketches are Standard Arduino (Arduino C++ `.ino` or Arduino C `.c`) or
+  PLC (`.S`, AVR boards), and use the desktop's `src/` and `data/` layout;
+  Markdown and `.S` files can be added from the file tabs, and two main files
+  in one sketch are shown in bold red and not compiled. The editor colors
+  `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.S`, `.html`, `.css` and `.js` files.
+  The Serial monitor shows ANSI colors and tinted log levels, opens web
+  addresses and IP addresses in the default browser, and sends again after
+  the automatic switch from an upload. Compiles, Wi-Fi uploads and AI replies
+  keep running in the background and notify when they finish or fail.
 
 ## What the downloads contain
 

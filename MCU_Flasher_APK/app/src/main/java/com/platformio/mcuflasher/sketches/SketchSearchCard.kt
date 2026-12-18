@@ -100,7 +100,7 @@ internal fun SketchFileSearchCard(
 ) {
     FileSearchCard(
         title = "Search this sketch",
-        intro = "Searches every file of ${document.name.fileName}: each tab, unsaved changes included, and any other " +
+        intro = "Searches every file of ${document.mainName}: each tab, unsaved changes included, and any other " +
             "file kept with the sketch. Every word you type must appear on the line or in the file's name.",
         failure = "Could not read this sketch's files.",
         showSketch = false,

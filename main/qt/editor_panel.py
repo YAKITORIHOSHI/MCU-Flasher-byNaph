@@ -231,6 +231,13 @@ class EditorBridgeAPI(QObject):
             return self._backend.get_project_files()
         return []
 
+    @Slot(result="QVariant")
+    def duplicate_main_files(self) -> list:
+        """Root files that each claim to be the main sketch; the editor shows their tabs bold red."""
+        if self._backend and hasattr(self._backend, "duplicate_main_files"):
+            return self._backend.duplicate_main_files()
+        return []
+
     @Slot(str, str, str, str, result=bool)
     def request_editor_storage(self, renderer: str, request: str, operation: str, path: str = "") -> bool:
         """Keep cold directory/source IO off Qt, with one active and one pending read."""
@@ -547,7 +554,7 @@ class EditorBridgeAPI(QObject):
         path = Path(file_path).resolve()
         if path.parent != Path(self._backend.sketch_dir_path).resolve():
             return
-        if path.suffix.lower() in {".ino", ".cpp", ".c", ".h", ".hpp", ".py", ".txt"}:
+        if path.suffix.lower() in {".ino", ".cpp", ".c", ".h", ".hpp", ".s", ".py", ".txt", ".md"}:
             key = str(path)
             previous = self._buffer_snapshots.get(key)
             self._buffer_snapshots[key] = content

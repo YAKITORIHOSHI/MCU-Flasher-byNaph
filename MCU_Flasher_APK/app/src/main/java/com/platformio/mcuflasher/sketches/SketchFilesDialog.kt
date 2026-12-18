@@ -28,7 +28,9 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.platformio.mcuflasher.R
@@ -87,7 +89,10 @@ internal fun SketchFilesDialog(
         Column(Modifier.fillMaxWidth().smokedGlass(RoundedCornerShape(14.dp))) {
             document.files.forEachIndexed { index, file ->
                 if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                FileRow(file, primary = index == 0, enabled, { renaming = file.name }, { deleting = file.name })
+                FileRow(
+                    file, primary = index == 0, duplicate = document.duplicateMain && file.name in document.mains, enabled,
+                    { renaming = file.name }, { deleting = file.name },
+                )
             }
         }
         if (locked) {
@@ -136,7 +141,8 @@ internal fun SketchFilesDialog(
     }
     renaming?.let { from ->
         val file = document.files.firstOrNull { it.name == from }
-        val primary = from == document.name.fileName
+        val primary = from == document.mainName
+        val extension = from.substringAfterLast('.')
         if (file == null) {
             renaming = null
             return@let
@@ -145,11 +151,12 @@ internal fun SketchFilesDialog(
             title = if (primary) "Rename sketch" else "Rename $from",
             label = if (primary) "Sketch name" else "File name",
             confirm = "Rename",
-            initial = if (primary) document.name.stem else from,
-            hint = if (primary) "The main .ino names the sketch, so its folder takes the new name too. The sketch is saved first."
-            else "Keep its extension, or change it to another Arduino C++ type.",
+            initial = if (primary) document.name.stem else from.substringAfterLast('/'),
+            hint = if (primary) "The main .$extension names the sketch, so its folder takes the new name too. The sketch is saved first."
+            else "Keep its extension, or change it to another C, C++ or note type.",
             check = { input ->
-                val name = if (primary) SketchName.parse(input).fileName else sketchFileName(input, from.substringAfterLast('.'))
+                val name = if (primary) "${SketchName.parse(input).stem}.$extension"
+                else sketchFileName(input, extension).let { if ('/' in it) it else from.substringBeforeLast('/', "").let { folder -> if (folder.isEmpty()) it else "$folder/$it" } }
                 require(document.files.none { it !== file && it.name.equals(name, ignoreCase = true) }) { "$name already exists." }
             },
             onConfirm = { model.renameFile(document, file, it) },
@@ -200,7 +207,9 @@ internal fun SketchFilesDialog(
 }
 
 @Composable
-private fun FileRow(file: SketchFileDocument, primary: Boolean, enabled: Boolean, rename: () -> Unit, delete: () -> Unit) {
+private fun FileRow(
+    file: SketchFileDocument, primary: Boolean, duplicate: Boolean, enabled: Boolean, rename: () -> Unit, delete: () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 12.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -209,15 +218,20 @@ private fun FileRow(file: SketchFileDocument, primary: Boolean, enabled: Boolean
             Text(
                 file.name, Modifier.basicMarquee(), style = MaterialTheme.typography.bodyMedium,
                 fontFamily = FontFamily.Monospace, maxLines = 1,
+                fontWeight = if (duplicate) FontWeight.Bold else null,
+                color = if (duplicate) MaterialTheme.colorScheme.error else Color.Unspecified,
             )
-            val notes = listOfNotNull("Main sketch file".takeIf { primary }, "Unsaved changes".takeIf { file.dirty })
+            val notes = listOfNotNull(
+                "Duplicate main: delete this one or the other".takeIf { duplicate },
+                "Main sketch file".takeIf { primary && !duplicate }, "Unsaved changes".takeIf { file.dirty },
+            )
             if (notes.isNotEmpty()) Text(notes.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = Mist)
         }
         IconButton(onClick = rename, enabled = enabled) {
             Icon(painterResource(R.drawable.ic_sketch_rename), "Rename ${file.name}", Modifier.size(20.dp))
         }
-        // The main .ino names the sketch, so it stays.
-        if (!primary) {
+        // The main file names the sketch, so it stays, unless a duplicate main makes the user choose one.
+        if (!primary || duplicate) {
             IconButton(onClick = delete, enabled = enabled) {
                 Icon(
                     painterResource(R.drawable.ic_sketch_delete), "Delete ${file.name}", Modifier.size(20.dp),

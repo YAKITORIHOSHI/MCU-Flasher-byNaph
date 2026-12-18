@@ -1,18 +1,28 @@
 # MCU Flasher for Android
 
-MCU Flasher for Android edits Arduino C++ sketches, compiles them on the phone, uploads them over USB or Wi-Fi (ArduinoOTA), and shows serial output.
+MCU Flasher for Android edits Arduino sketches (C++, C and AVR assembly), compiles them on the phone, uploads them over USB or Wi-Fi (ArduinoOTA), and shows serial output.
 
 ## Sketch workspace
 
 Sign in or create an account with email and password. The Firebase project for `app/google-services.json` needs the Email/Password provider enabled in [Firebase Authentication](https://firebase.google.com/docs/auth/android/password-auth#before_you_begin).
 
-**Recent** shows the most recently opened sketches. **Sketches** lists every saved sketch for the signed-in account on this device. Tap **+**, enter a name, and create the sketch. For example, `Blink LED` creates `Blink_LED/Blink_LED.ino` with `void setup()` and `void loop()`. Use **Save** to keep edits and the curved arrows to undo or redo them.
+**Recent** shows the most recently opened sketches, and **Clear** empties that list without deleting any sketch. **Sketches** lists every saved sketch for the signed-in account on this device. Swipe a sketch from right to left for **Clean** (yellow, deletes its saved builds) and **Delete** (red). A cloud mark shows which sketches came from Cloud.
 
-**Cloud** lists the Arduino sketches (those with an `.ino`) from the same Firebase account as desktop MCU Flasher; tap one to open its local copy. In the editor, **Files & Cloud** adds, renames and deletes the sketch's files and pushes or pulls it: Push adds the next Cloud revision and is refused when the Cloud copy changed since the last pull.
+Tap **+**, enter a name and choose the sketch type:
+
+- **Standard Arduino, Arduino C++ (.ino):** `Blink LED` creates `Blink_LED/Blink_LED.ino` with `void setup()` and `void loop()`.
+- **Standard Arduino, Arduino C (.c):** creates `Blink_LED/Blink_LED.c` with `#include <avr/io.h>` and `int main(void)`. The AI assistant keeps such sketches 100% C, with no C++ dependencies.
+- **PLC (.S):** creates `Blink_LED/Blink_LED.S`, AVR assembly with `.global main`. PLC sketches build for AVR boards (Uno, Nano, Mega).
+
+New Sketch can also add extra files at once, such as headers, C++ files or a Web Bundle. MicroPython sketches stay on the desktop. Use **Save** to keep edits and the curved arrows to undo or redo them.
+
+A sketch uses the desktop's layout: the main file and notes (`.txt`, `.md`) in its folder, helper files in `src/h`, `src/hpp`, `src/cpp`, `src/c` and `src/S`, and the Web Bundle in `data/`. Opening an older sketch moves its helper files into `src/` and updates its `#include` lines. A sketch with both a main `.ino` and a `.c` that has its own `main()` will not compile: both tab names turn bold red until you delete one.
+
+**Cloud** lists the Standard Arduino and PLC sketches from the same Firebase account as desktop MCU Flasher; tap one to open its local copy. In the editor, **Files & Cloud** adds, renames and deletes the sketch's files and pushes or pulls it: Push adds the next Cloud revision and is refused when the Cloud copy changed since the last pull. **+** on the file tabs adds `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.S`, `.md` or `.txt` files.
 
 The editor indents like an IDE. **Enter** keeps the line's indent and adds a level after `{`, and a `}` typed on a blank line moves back a level. **Tab** inserts four spaces, or indents every selected line.
 
-The editor is [Sora Editor](https://github.com/Rosemoe/sora-editor), with line numbers, pinch zoom and undo history. [Prism4j's C++ grammar](https://github.com/noties/Prism4j) colors code locally while the sketch stays plain UTF-8 on disk.
+The editor is [Sora Editor](https://github.com/Rosemoe/sora-editor), with line numbers, pinch zoom and undo history. [Prism4j](https://github.com/noties/Prism4j) colors `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.S`, `.html`, `.css`, `.js`, `.json` and `.md` files locally while the sketch stays plain UTF-8 on disk.
 
 ## Start and updates
 
@@ -30,9 +40,9 @@ When the release carries a newer APK, Bootstrap downloads it, verifies its SHA-2
    - **Arduino Uno**, **UNO Mini**, and **Nano with the new bootloader** use 115200 baud with the Arduino bootloader.
    - **Nano with the old bootloader**, **Duemilanove (ATmega328P)**, and **Pro / Pro Mini (ATmega328P, 5 V at 16 MHz or 3.3 V at 8 MHz)** use 57600 baud. For Pro / Pro Mini, use a USB-serial adapter matching the board's voltage with DTR connected for reset.
    - **Wi-Fi (OTA):** ESP32 and ESP8266 boards running ArduinoOTA on the phone's Wi-Fi network appear under **Wi-Fi (OTA)**; **Search** asks again, and an IP address can be typed in when the network hides them. Upload sends the application with the sketch's OTA password, or asks for it, and warns first when the sketch does not start ArduinoOTA. Android 17 and later ask once for local network access.
-5. The Upload panel shows the compile and upload log and how the board restarts. Its **Serial monitor** button, or **Sketch actions → Serial monitor**, opens the monitor once a board is attached by USB or found on Wi-Fi. Match the monitor baud to the sketch's `Serial.begin()`. **Send** writes a line with the chosen ending (CRLF by default). Over Wi-Fi the monitor reads the sketch's command server on TCP port 5000.
+5. The Upload panel shows the compile and upload log and how the board restarts. Its **Serial monitor** button, or **Sketch actions → Serial monitor**, opens the monitor once a board is attached by USB or found on Wi-Fi. Match the monitor baud to the sketch's `Serial.begin()`. **Send** writes a line with the chosen ending (CRLF by default), also in the monitor that opens by itself after an upload. Over Wi-Fi the monitor reads the sketch's command server on TCP port 5000. The monitor shows ANSI colors and tints log levels as the desktop does, and web addresses, IP addresses and `.local` names open in the default browser. **Sketch actions → Secret Keys** sits beside Serial monitor.
 
-The screen stays on while the app prepares boards, compiles, uploads or changes libraries.
+The screen stays on while the app prepares boards, compiles, uploads or changes libraries. When you switch to another app, compiles, library installs, Wi-Fi uploads and AI replies keep running, and a notification says when each one finishes or fails. In the editor, the AI icon pulses while the assistant works with its panel closed.
 
 The APK declares USB host support as required. Android also checks for that feature at runtime, and the app lists a board only when the phone enumerates it in host mode. A cable that only charges the device cannot carry this session.
 

@@ -39,7 +39,9 @@ support for a combination only after its physical milestones pass.
 - The upload dialog (`sketches/SketchUploadDialog.kt`) shows the board, the USB and Wi-Fi device lists,
   the restart status and this sketch's compile and upload log (`BuildTranscript` of `buildOutput`);
   controls scroll in at most the upper half. Expanded `GlassDialog`s draw edge to edge (`decorFitsSystemWindows = false`) with `safeDrawingPadding()`, so the keyboard never shakes the monitor. After a verified write the upload view stays for 3 s
-  ("Serial monitor in N s…"), then the Serial monitor opens; `FlashController.upload()` clears
+  ("Serial monitor in N s…"), then the Serial monitor opens. `FlashController.monitorAfterUpload` ends the
+  upload's USB session and reopens a plain monitor session on the same device, so **Send** reaches the board,
+  and a USB line sent while no session reads the board restarts the monitor first. `FlashController.upload()` clears
   `verified`/`writtenBytes`/`uploadBytes` first, so a stopped compile never counts as a write. The Wi-Fi
   card has **Refresh** and, beside it, a compact **Manual** that opens "Add IP manually" (a card with its own IPv4 error). The monitor has
   **Clear** and, on USB, **RST**/**DTR** (`FlashController.pulse`, any MONITORING session, the post-upload
@@ -49,7 +51,19 @@ support for a combination only after its physical milestones pass.
   free (`FlashController.setMonitorOpen`), so the restart status needs no visible log. `BootWatch` counts
   ROM boot banners: three within 30 s are a boot loop, named brownout, crash or missing firmware from the
   log text; one panic or abort is `RestartStatus.CRASHED`. The sketch menu's **Serial monitor** works only
-  while a board is attached by USB or listed on Wi-Fi (`FlashState.attached`).
+  while a board is attached by USB or listed on Wi-Fi (`FlashState.attached`); **Secret Keys** sits beside it.
+- The monitor log keeps ESC (both serial filters pass `\u001B`) and `SerialFormatting.lines`
+  (`sketches/SerialFormatting.kt`, tested in `SerialFormattingTest`) draws it as the desktop does: ANSI SGR
+  colors carried across lines, `ESC[2J`/`ESC[3J`/`ESC c` clear the log, OSC sequences dropped, sent lines
+  (`> `) magenta, `[RST]`/`[DTR]` teal, and log levels tinted with the desktop's colors (`SerialInks`).
+  http(s) and `www.` addresses, IPv4 addresses (with port and path) and `.local` names are
+  `LinkAnnotation.Url` links that open in the default browser.
+- Background work (`BackgroundWork.kt`, registered by `FlasherApplication`): while a compile, a library
+  install, a Wi-Fi upload or an AI reply runs, `WorkService` (a `dataSync` foreground service, started only
+  while the app is visible) keeps the process alive with a "running" notification. When the app is in the
+  background, a finished or failed compile, upload or AI reply posts a notification (`work_results`
+  channel); a stopped AI reply posts none. USB uploads keep `FlashService`. In the editor, the AI icon
+  pulses while the assistant works with its sheet closed.
 - Wi-Fi (`OtaNetwork.kt`, ported from the desktop's `main/core/ota_network.py`): mDNS `_arduino._tcp`
   discovery with a unicast-response question, typed IPv4 addresses, and espota uploads (UDP invitation to
   3232 or 8266, MD5 or PBKDF2-SHA256 passwords, the board connects back over TCP for 1024-byte chunks).
@@ -99,23 +113,45 @@ support for a combination only after its physical milestones pass.
   ESP32 chip's SDK (or the chip's first build does); ESP32-C2 has no prebuilt SDK for Arduino-ESP32 4.0.0, so it stops
   with a message (`fixtures`' `c2-sdk` lib-builder attempt failed on IDF patches). None is
   physically qualified yet. A board in the desktop catalog says nothing about Android.
-- Sketches have several root files (`.ino .cpp .c .h .hpp`, `.py`/`.txt` notes), as on the desktop:
-  one tab each, the primary `<folder>.ino` first. `SketchDocument.files` holds one
-  `SketchFileDocument` per tab; switching tabs swaps the Sora `Content` in the one editor. Save
-  writes every changed file or none (`SketchStore.save`). The compiler joins the `.ino` files in tab
-  order and builds each `.c`/`.cpp` beside the headers.
+- Sketches follow the desktop's layout (`sketches/SketchLayout.kt`): the main file in the root, either
+  `<folder>.ino` (Arduino C++), `<folder>.c` with `int main(void)` (Arduino C) or `<folder>.S` with
+  `.global main` (PLC), beside notes (`.txt`, `.md`); helpers in `src/h`, `src/hpp`, `src/cpp`, `src/c` and
+  `src/S`; the Web Bundle in `data/`. `SketchStore.open` moves root helpers into their `src/` folder and
+  rewrites quoted includes, as the desktop's organize does, and an unedited Cloud copy stays unedited.
+  One tab each, the main file first. `SketchDocument.files` holds one `SketchFileDocument` per tab;
+  switching tabs swaps the Sora `Content` in the one editor. Save writes every changed file or none
+  (`SketchStore.save`). The compiler joins the `.ino` files in tab order and builds each `.c`/`.cpp`/`.S`
+  beside the headers. A sketch with both an `.ino` main and a `.c` main (`SketchDocument.duplicateMain`)
+  does not compile: both tab names show bold red until one is deleted. PLC sketches build only for AVR
+  boards (Uno, Nano, Mega).
+- **New Sketch** offers Standard Arduino with Arduino C++ (`.ino`, setup/loop) or Arduino C (`.c`, avr/io.h
+  and main), and PLC (`.S`), with the desktop's templates (`SketchKind`), plus optional extra files.
+  MicroPython stays on the desktop. For a `.c` main the AI assistant keeps everything 100% C, with no C++
+  dependencies (`assets/assistant/skills/5-arduino-c.md`); `6-plc-assembly.md` covers PLC sketches.
+- **Secret Keys** (`SecretKeysDialog.kt`, `SecretKeyStore`) keeps the desktop's sketch and global keys,
+  sealed with the Android Keystore.
+- Cloud stores each file under the desktop's flat names: root files as they are, `src/h/x.h` as
+  `src~h~x.h.txt`, `data/x` as `data~x.txt` (`data.b64~` for binary files), a root `.md` as
+  `note~README.md.txt`; `%` and `~` in names escape to `%25` and `%7E`. `CloudSketchClient` maps them back
+  to real paths on Pull.
 - A Cloud sketch has one local copy, linked by `.cloud` (id, revision, file hashes) in its folder:
   opening it again reuses that copy, an unedited copy takes a newer revision in place, and copies older
   versions made (`Name_2`, `Name_3`) with identical files collapse into it.
 - **Files & Cloud** (`sketches/SketchFilesDialog.kt`, editor menu and Files button) replaces Save to
-  Cloud: add, rename and delete files (`sketchFileName`: .ino .cpp .c .h .hpp .txt; renaming the primary
-  .ino renames the sketch and its folder, keeping the AI chat), then **Push**/**Pull**. Push follows the
+  Cloud: add, rename and delete files (`sketchFileName`: .ino .c .cpp .h .hpp .S .txt .md and `data/`
+  files; renaming the main file renames the sketch and its folder, keeping the AI chat), then
+  **Push**/**Pull**. Push follows the
   desktop's `push_project`: ETag-guarded PUT (`If-Match`), refused when the Cloud revision moved ("Pull it
   before pushing again"), nothing written when the files match, at most 20 revisions and 16 MiB, older
   ones pruned. A deleted Cloud sketch (`CloudSketchDeleted`) unlinks the copy; the next Push makes a new one.
   Confirmations and file names open as nested cards.
-- The Cloud list shows only sketches with an `.ino` (`CloudSketchClient.list`); MicroPython ones stay
-  hidden, yet a new sketch's name and the 100-sketch limit count them.
+- The Cloud list shows Standard Arduino sketches (a root `.ino` or `.c`) and PLC sketches (a root `.S`)
+  (`CloudSketchClient.list`); MicroPython ones stay hidden, yet a new sketch's name and the 100-sketch
+  limit count them.
+- The library: the refresh icon itself turns while Cloud loads, **Recent** has **Clear** (the list only),
+  a right-to-left swipe on a **Sketches** row shows **Clean** (yellow, deletes `.build`) and **Delete**
+  (red), and a cloud mark labels sketches linked to Cloud. The library and editor tabs are liquid glass
+  (`GlassTabs`, `Modifier.liquidGlass`).
 - Layout: the editor's controls are 40 dp (`LocalMinimumInteractiveComponentSize`, `GlassButton(compact)`,
   `GlassIconButton(size)`), a long sketch name slides (`basicMarquee`), and `GlassSpinner` (Glass.kt) is the
   only progress mark. The library header (title, Recent/Sketch/Cloud tabs) stays put while the list
@@ -125,8 +161,9 @@ support for a combination only after its physical milestones pass.
   cursor and undo history across rotation and mirrors into `source` for Compose. Enter keeps the
   indent and adds a level after `{`, `{|}` splits around an indented line, a `}` typed on a blank
   line moves back a level, and Tab (`indentOrCommitTab`) inserts four spaces or indents lines.
-  `CppHighlighting.spans` turns Prism4j's C++ tokens into Sora spans.
-- Arduino C++ only. MicroPython (interpreter firmware or `.py` sketches) is out of scope for the
+  `CppHighlighting.spans` turns Prism4j tokens into Sora spans; `grammarFor` picks C++ for
+  `.ino .c .cpp .h .hpp .S`, markup for `.html`, CSS, JavaScript, JSON and Markdown, and none for `.txt`.
+- Arduino C++, Arduino C and AVR assembly only. MicroPython (interpreter firmware or `.py` sketches) is out of scope for the
   APK; Export for Android stays disabled for MicroPython sketches (`android_export_available`).
 
 ## Project today

@@ -90,6 +90,7 @@ import com.platformio.mcuflasher.ui.GlassMenuOption
 import com.platformio.mcuflasher.ui.GlassSpinner
 import com.platformio.mcuflasher.ui.glassFieldColors
 import com.platformio.mcuflasher.ui.glassSheet
+import com.platformio.mcuflasher.ui.liquidGlass
 import com.platformio.mcuflasher.ui.smokedGlass
 import com.platformio.mcuflasher.ui.theme.FlasherMint
 import kotlinx.coroutines.Dispatchers
@@ -517,32 +518,45 @@ private fun Composer(text: String, onText: (String) -> Unit, busy: Boolean, canS
                 }
             },
         )
-        val enabled = busy || canSend
-        Box(
-            Modifier.size(38.dp).clip(CircleShape)
-                .background(
-                    when {
-                        busy -> MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-                        canSend -> FlasherMint
-                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-                    },
-                )
-                .clickable(enabled = enabled, role = Role.Button, onClickLabel = if (busy) "Stop the reply" else "Send") {
-                    if (busy) stop() else send()
-                }
-                .semantics { contentDescription = if (busy) "Stop" else "Send" },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (busy) {
-                Box(Modifier.size(12.dp).background(Color.White, RoundedCornerShape(2.dp)))
-            } else {
-                Icon(
-                    painterResource(R.drawable.ic_glass_send), contentDescription = null,
-                    tint = if (canSend) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
+        SendStopButton(busy = busy, canSend = canSend, send = send, stop = stop)
+    }
+}
+
+/**
+ * The composer's round glass button, drawn like the app's chosen tabs: the desktop's paper plane while
+ * a message can go, its stop octagon while a reply streams. The rim takes mint for a send, red for a stop.
+ */
+@Composable
+private fun SendStopButton(busy: Boolean, canSend: Boolean, send: () -> Unit, stop: () -> Unit) {
+    val enabled = busy || canSend
+    val accent = when {
+        busy -> MaterialTheme.colorScheme.error
+        canSend -> FlasherMint
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Box(
+        Modifier.size(40.dp)
+            .then(
+                if (enabled) {
+                    Modifier.liquidGlass(CircleShape)
+                        .border(1.dp, accent.copy(alpha = 0.7f), CircleShape)
+                        .background(accent.copy(alpha = 0.12f), CircleShape)
+                } else {
+                    Modifier.smokedGlass(CircleShape).border(1.dp, accent.copy(alpha = 0.22f), CircleShape)
+                },
+            )
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = if (busy) "Stop the reply" else "Send") {
+                if (busy) stop() else send()
             }
-        }
+            .semantics { contentDescription = if (busy) "Stop" else "Send" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(if (busy) R.drawable.ic_glass_stop else R.drawable.ic_glass_send), contentDescription = null,
+            tint = if (enabled) accent else accent.copy(alpha = 0.55f),
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -714,7 +728,8 @@ private fun Thoughts(text: String, thinking: Boolean) {
                 if (thinking) "Thinking" else "Thought process",
                 style = MaterialTheme.typography.labelMedium,
                 color = if (thinking) FlasherMint.copy(alpha = pulse) else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f, fill = false)
+                // The label takes the row, so the arrow sits at the end.
+                modifier = Modifier.weight(1f)
                     .semantics { if (thinking) contentDescription = "The model is thinking" },
             )
             Icon(

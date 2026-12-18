@@ -1240,7 +1240,7 @@ class SketchSkillChecks(Fixture):
         hub = place.data / "skills/mcu-flasher"
         found = {path.parent.name: path.read_text(encoding="utf-8") for path in hub.glob("*/SKILL.md")}
         self.assertEqual(set(found), set(self.NAMES))
-        self.assertIn("### Arduino C++", found["sketch-workflow"])
+        self.assertIn("### Standard Arduino", found["sketch-workflow"])
         self.assertIn("### MicroPython", found["sketch-workflow"])
         self.generate(sketch, {"opencode", "hermes"})
         self.assertEqual(found, {path.parent.name: path.read_text(encoding="utf-8") for path in hub.glob("*/SKILL.md")})

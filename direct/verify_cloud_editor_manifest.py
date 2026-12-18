@@ -27,7 +27,7 @@ def isolated_backend_class():
                     and node.name == "MCUWebBackendAPI")
     from main.core.sketch_project import ARDUINO, ARDUINO_SOURCES, MICROPYTHON, MICROPYTHON_SOURCES
     names = {"is_micropython", "project_source_extensions", "_is_main_file",
-             "get_project_files", "get_cloud_project_files"}
+             "get_project_files", "get_cloud_project_files", "duplicate_main_files"}
     methods = [node for node in original.body if isinstance(node, ast.FunctionDef) and node.name in names]
     assert len(methods) == len(names)
     selected = ast.ClassDef(name="IsolatedBackend", bases=[], keywords=[],

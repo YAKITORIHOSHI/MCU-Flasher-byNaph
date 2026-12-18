@@ -53,6 +53,10 @@ internal object SketchAssistant {
         files: List<Pair<String, String>>,
         skills: List<String>,
         summary: String? = null,
+        /** The main sketch is a .c file with its own main(): Arduino C, kept to plain C. */
+        cSketch: Boolean = false,
+        /** The main sketch is a .S file: a PLC sketch in AVR assembly. */
+        plcSketch: Boolean = false,
     ): String = buildString {
         appendLine("You are the coding assistant in MCU Flasher for Android, an Arduino sketch editor that compiles")
         appendLine("sketches on the phone and uploads them over USB.")
@@ -70,8 +74,25 @@ internal object SketchAssistant {
         appendLine("Each SEARCH must match the file exactly once; an empty REPLACE deletes the lines.")
         appendLine("To create a new tab, or to rewrite most of a file, give the whole file in a block whose first line")
         appendLine("gives the language and the file name, like ```cpp file=$sketch. New tabs may be .ino, .h, .hpp,")
-        appendLine(".cpp, .c or .txt. Never send a placeholder such as \"rest unchanged\". Other code examples go in")
-        appendLine("blocks without file=. Explain each change in a sentence or two.")
+        appendLine(".cpp, .c, .S, .md or .txt, and Web Bundle files in data/. Never send a placeholder such as")
+        appendLine("\"rest unchanged\". Other code examples go in blocks without file=. Explain each change in a sentence or two.")
+        appendLine("The sketch keeps its main file and notes (.txt, .md) in its root, headers in src/h and src/hpp,")
+        appendLine("sources in src/cpp, src/c and src/S, and its Web Bundle in data/. Name files by that path, such as")
+        appendLine("file=src/h/Led.h, and include them by relative path, such as #include \"src/h/Led.h\" from the main file.")
+        if (cSketch) {
+            appendLine()
+            appendLine("This sketch's main file is Arduino C: a .c file with its own int main(void) and while (1) loop,")
+            appendLine("built with avr-gcc as PlatformIO does. Everything remains 100% C, with no C++ dependencies:")
+            appendLine("no classes, no Arduino.h, String, Serial or other Arduino C++ library; use avr-libc headers such")
+            appendLine("as <avr/io.h> and <util/delay.h>, and write registers directly. New source files are .c and .h.")
+        }
+        if (plcSketch) {
+            appendLine()
+            appendLine("This sketch is a PLC sketch: its main file is a .S in AVR assembly, built with avr-gcc for AVR boards")
+            appendLine("(Uno, Nano, Mega). Write AVR assembly only, in GNU as syntax with #include <avr/io.h> and")
+            appendLine("_SFR_IO_ADDR() for I/O registers, keep one .global main with its main: label, and add no C or C++")
+            appendLine("sources. Helper routines go in .S files in src/S.")
+        }
         appendLine("The chat shows your replies as Markdown (headings, bold, lists, tables, quotes, inline code and")
         appendLine("fenced code), so format answers with it; the skills below say more.")
         appendLine()

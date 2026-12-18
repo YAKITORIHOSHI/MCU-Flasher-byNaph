@@ -1067,7 +1067,7 @@ class BootstrapDialog(GlassDialog):
         self.status_lbl.setToolTip(done_text)
 
     def show_purpose_offer(self, reply):
-        """A floating panel, shown before anything downloads: Arduino C++, MicroPython or both.
+        """A floating panel, shown before anything downloads: Standard Arduino, MicroPython or both.
 
         ``reply`` receives "arduino", "micropython" or "both"; closing the window answers nothing.
         """
@@ -1101,7 +1101,7 @@ class BootstrapDialog(GlassDialog):
         buttons = QHBoxLayout()
         buttons.setSpacing(10)
         self._purpose_buttons = {}
-        for purpose, text in ((setup_purpose.ARDUINO, "Arduino C++"),
+        for purpose, text in ((setup_purpose.ARDUINO, "Standard Arduino"),
                               (setup_purpose.MICROPYTHON, "MicroPython"),
                               (setup_purpose.BOTH, "Both")):
             button = self._button_type(text, panel)

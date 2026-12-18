@@ -27,9 +27,9 @@ class SketchStoreTest {
         store.importCloud("abc", 1, revision1)
         store.addFiles(cris, listOf("notes.txt" to "Wire the LED to pin 2.\n"))
         // The editor's unsaved text is searched, not the saved file.
-        val tabs = listOf(SketchFile("CRIS.ino", "// LED blink\n$main"), SketchFile("pins.h", "#define LED 2\n"))
+        val tabs = listOf(SketchFile("CRIS.ino", "// LED blink\n$main"), SketchFile("src/h/pins.h", "#define LED 2\n"))
         val results = store.searchSketch(cris, "LED", tabs)
-        assertEquals(setOf("CRIS.ino", "pins.h", "notes.txt"), results.map { it.path }.toSet())
+        assertEquals(setOf("CRIS.ino", "src/h/pins.h", "notes.txt"), results.map { it.path }.toSet())
         assertTrue(results.first { it.path == "CRIS.ino" }.tab)
         assertTrue(results.isNotEmpty() && results.all { it.sketch == cris })
     }
@@ -37,8 +37,10 @@ class SketchStoreTest {
     @Test
     fun openingTheSameCloudSketchAgainReusesItsCopy() {
         store.importCloud("abc", 1, revision1)
+        // A root header moves to src/h, as on the desktop, and the copy still counts as unedited.
         assertEquals(CloudCopy(cris, 1, edited = false), store.cloudCopy("abc"))
-        assertEquals(listOf("CRIS.ino", "pins.h"), store.open(cris).files.map { it.name })
+        assertEquals(listOf("CRIS.ino", "src/h/pins.h"), store.open(cris).files.map { it.name })
+        assertEquals(CloudCopy(cris, 1, edited = false), store.cloudCopy("abc"))
         assertEquals(listOf("CRIS"), stems())
     }
 
@@ -47,7 +49,7 @@ class SketchStoreTest {
         store.importCloud("abc", 1, revision1)
         val revision2 = listOf(SketchFile("CRIS.ino", "$main// 2\n"), SketchFile("drive.cpp", "int speed;\n"))
         val opened = store.importCloud("abc", 2, revision2, replacing = cris)
-        assertEquals(revision2, opened.files)
+        assertEquals(listOf(revision2[0], SketchFile("src/cpp/drive.cpp", "int speed;\n")), opened.files)
         assertEquals(CloudCopy(cris, 2, edited = false), store.cloudCopy("abc"))
         assertEquals(listOf("CRIS"), stems())
     }
@@ -55,14 +57,14 @@ class SketchStoreTest {
     @Test
     fun saveWritesEveryChangedFileOrNone() {
         store.importCloud("abc", 1, revision1)
-        store.save(cris, listOf(SketchFileSave("pins.h", "#define LED 2\n", "#define LED 4\n")))
+        store.save(cris, listOf(SketchFileSave("src/h/pins.h", "#define LED 2\n", "#define LED 4\n")))
         assertEquals("#define LED 4\n", store.open(cris).files[1].source)
         assertTrue(store.cloudCopy("abc")!!.edited)
         // pins.h no longer holds what this save expects, so CRIS.ino is not written either.
         assertThrows(SketchSaveConflict::class.java) {
             store.save(cris, listOf(
                 SketchFileSave("CRIS.ino", main, "changed\n"),
-                SketchFileSave("pins.h", "#define LED 2\n", "#define LED 5\n"),
+                SketchFileSave("src/h/pins.h", "#define LED 2\n", "#define LED 5\n"),
             ))
         }
         assertEquals(main, store.open(cris).files[0].source)
@@ -87,21 +89,21 @@ class SketchStoreTest {
     fun filesAreAddedRenamedAndDeletedAndTheMainFileRenamesTheSketch() {
         store.importCloud("abc", 1, revision1)
         store.addFile(cris, sketchFileName("motor"))
-        assertEquals(listOf("CRIS.ino", "motor.ino", "pins.h"), store.open(cris).files.map { it.name })
-        assertThrows(IllegalArgumentException::class.java) { store.addFile(cris, "PINS.h") }
+        assertEquals(listOf("CRIS.ino", "motor.ino", "src/h/pins.h"), store.open(cris).files.map { it.name })
+        assertThrows(IllegalArgumentException::class.java) { store.addFile(cris, "src/h/PINS.h") }
         assertThrows(IllegalArgumentException::class.java) { sketchFileName("main.py") }
-        assertEquals(cris, store.renameFile(cris, "pins.h", "board.hpp"))
+        assertEquals(cris, store.renameFile(cris, "src/h/pins.h", "src/hpp/board.hpp"))
         store.deleteFile(cris, "motor.ino")
         assertThrows(IllegalArgumentException::class.java) { store.deleteFile(cris, "CRIS.ino") }
         val renamed = store.renameFile(cris, "CRIS.ino", "Rover.ino")
         assertEquals(SketchName.parse("Rover"), renamed)
-        assertEquals(listOf("Rover.ino", "board.hpp"), store.open(renamed).files.map { it.name })
+        assertEquals(listOf("Rover.ino", "src/hpp/board.hpp"), store.open(renamed).files.map { it.name })
         assertEquals(listOf("Rover"), stems())
         // The Cloud link moves with the folder; the renamed files differ from the linked revision.
         assertEquals(CloudLinkState("abc", 1, edited = true), store.cloudLink(renamed, store.open(renamed).files))
         // A path is never a file name.
         assertThrows(java.io.IOException::class.java) { store.addFile(renamed, "../escape.h") }
-        assertThrows(java.io.IOException::class.java) { store.deleteFile(renamed, "../Rover/board.hpp") }
+        assertThrows(java.io.IOException::class.java) { store.deleteFile(renamed, "../Rover/src/hpp/board.hpp") }
         // Once its Cloud sketch is deleted, the copy is unlinked and the next Push creates a new one.
         store.unlinkCloud(renamed)
         assertEquals(null, store.cloudLink(renamed, store.open(renamed).files))
@@ -111,20 +113,20 @@ class SketchStoreTest {
     @Test
     fun aHeaderAndItsSourceAreAddedWithTheirTextOrNotAtAll() {
         store.importCloud("abc", 1, revision1)
-        store.addFiles(cris, listOf("motor.h" to "#pragma once\n", "motor.cpp" to "#include \"motor.h\"\n"))
+        store.addFiles(cris, listOf("src/h/motor.h" to "#pragma once\n", "src/cpp/motor.cpp" to "#include \"../h/motor.h\"\n"))
         val files = store.open(cris).files.associate { it.name to it.source }
-        assertEquals("#pragma once\n", files["motor.h"])
-        assertEquals("#include \"motor.h\"\n", files["motor.cpp"])
+        assertEquals("#pragma once\n", files["src/h/motor.h"])
+        assertEquals("#include \"../h/motor.h\"\n", files["src/cpp/motor.cpp"])
         // One name already taken: neither file is written.
         assertThrows(IllegalArgumentException::class.java) {
-            store.addFiles(cris, listOf("drive.h" to "", "PINS.h" to ""))
+            store.addFiles(cris, listOf("src/h/drive.h" to "", "src/h/PINS.h" to ""))
         }
         // One name is a path: the file written before it is taken back.
         assertThrows(java.io.IOException::class.java) {
             store.addFiles(cris, listOf("drive.cpp" to "int speed;\n", "../escape.h" to ""))
         }
         assertEquals(
-            listOf("CRIS.ino", "motor.cpp", "motor.h", "pins.h"),
+            listOf("CRIS.ino", "src/cpp/motor.cpp", "src/h/motor.h", "src/h/pins.h"),
             store.open(cris).files.map { it.name },
         )
     }
@@ -133,7 +135,7 @@ class SketchStoreTest {
     fun anotherSketchWithTheNameKeepsItsFolder() {
         store.create(cris)
         val opened = store.importCloud("abc", 1, revision1)
-        assertEquals(listOf("CRIS_2.ino", "pins.h"), opened.files.map { it.name })
+        assertEquals(listOf("CRIS_2.ino", "src/h/pins.h"), opened.files.map { it.name })
         assertEquals(SketchName.parse("CRIS_2"), store.cloudCopy("abc")?.name)
         assertEquals(NEW_SKETCH_SOURCE, store.open(cris).files.single().source)
     }

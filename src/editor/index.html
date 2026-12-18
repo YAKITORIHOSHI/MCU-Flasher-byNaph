@@ -594,6 +594,10 @@
     #tab-bar .tab:is([data-file-path$=".txt" i]) { --file-icon: url('../assets/icons/sketch_files/dark/txt.svg'); }
     body.theme-light #tab-bar .tab:is([data-file-path$=".txt" i]) { --file-icon: url('../assets/icons/sketch_files/light/txt.svg'); }
     .tab.active .dirty-dot { box-shadow: 0 0 0 1.5px var(--chip-ink); }
+    /* Two root files each claim to be the main sketch: both names stay bold red until one is deleted. */
+    #tab-bar .tab.main-conflict > span:first-child,
+    #tab-bar .tab.main-conflict.active > span:first-child { color: #ff3b30; font-weight: 700; -webkit-text-stroke: 0; }
+    body.theme-light #tab-bar .tab.main-conflict > span:first-child { color: #d70015; }
 
     /* New file: a round chip right after the sketch's own tabs (before the Web Bundle divider),
        the same glass as an unselected tab. */
@@ -1773,6 +1777,8 @@
                               if (prop === 'save_file' && !res?.success) {
                                 window._editorSaveFailures = (window._editorSaveFailures || 0) + 1;
                               }
+                              // A save can add or remove a main(): refresh the duplicate-main marks.
+                              if (prop === 'save_file') setTimeout(() => window.markMainConflicts?.(), 0);
                               resolve(res);
                             }
                           }, reject);
@@ -1787,6 +1793,9 @@
                           }
                           if ((prop === 'save_file' || prop === 'save_all_files') && !res?.success) {
                             window._editorSaveFailures = (window._editorSaveFailures || 0) + 1;
+                          }
+                          if (prop === 'save_file' || prop === 'save_all_files') {
+                            setTimeout(() => window.markMainConflicts?.(), 0);
                           }
                           resolve(res);
                         });
@@ -2476,6 +2485,7 @@
             });
             dedupeProjectTabs();
             arrangeProjectTabs();
+            markMainConflicts();
             return fileList;
           })
           .catch((error) => {
@@ -2488,6 +2498,26 @@
       }
 
       window.syncTabPaths = syncTabPaths;
+
+      // A .ino with setup()/loop() beside a .c with main() (or two .c mains): mark each main tab.
+      let mainConflictRequest = 0;
+      function markMainConflicts() {
+        const api = window.pywebview && window.pywebview.api;
+        if (!api || !api.duplicate_main_files) return;
+        const request = ++mainConflictRequest;
+        Promise.resolve(api.duplicate_main_files()).then((names) => {
+          if (request !== mainConflictRequest) return;
+          const conflict = new Set(Array.isArray(names) ? names : []);
+          document.querySelectorAll('#tab-bar .tab:not([data-preview])').forEach((tab) => {
+            const label = tab.querySelector('span:first-child')?.textContent;
+            const marked = conflict.has(label);
+            tab.classList.toggle('main-conflict', marked);
+            if (marked) tab.title = 'Two main sketches: delete all but one to compile and upload.';
+            else if (tab.title.startsWith('Two main sketches')) tab.removeAttribute('title');
+          });
+        }).catch(() => {});
+      }
+      window.markMainConflicts = markMainConflicts;
       if (window.pywebview && window.pywebview.api) {
         setTimeout(syncTabPaths, 0);
       } else {
@@ -2933,7 +2963,7 @@
       }
 
       const sourceLanguages = new Map(Object.entries({
-        ino:'cpp', cpp:'cpp', h:'cpp', hpp:'cpp', c:'c', py:'python', txt:'plaintext',
+        ino:'cpp', cpp:'cpp', h:'cpp', hpp:'cpp', c:'c', s:'cpp', py:'python', txt:'plaintext',
         html:'html', css:'css',
         md:'markdown', json:'json', js:'javascript', ini:'ini'
       }));

@@ -948,7 +948,7 @@ class PrimaryToolbar(QToolBar):
         box.setIconPixmap(icon("brand", glass_inks(Theme.active_theme)["system"], size=48).pixmap(QSize(48, 48)))
         box.setTextFormat(Qt.TextFormat.RichText)
         box.setText("<p style='font-size:16px'><b>MCU Flasher</b></p>"
-                    "<p>Compile, upload and monitor microcontroller sketches in Arduino C++ and "
+                    "<p>Compile, upload and monitor microcontroller sketches in Standard Arduino and "
                     "MicroPython, over USB or Wi-Fi.</p>")
         box.setInformativeText(
             "<p><b>Developer</b><br>Naphtali Williams F. Go</p>"

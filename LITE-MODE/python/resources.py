@@ -12,7 +12,7 @@ from pathlib import Path
 import threading
 import zipfile
 
-SOURCE_TYPES = {".ino", ".pde", ".c", ".cpp", ".h", ".hpp", ".txt"}
+SOURCE_TYPES = {".ino", ".pde", ".c", ".cpp", ".h", ".hpp", ".s", ".txt", ".md"}
 MAX_SOURCE = 512 * 1024
 
 

@@ -389,7 +389,7 @@ class SketchChecks(unittest.TestCase):
         from main.qt.project_dialog import ProjectDialog, _ProjectPrompt
         from main.qt.glass import GlassDialog
 
-        for answer, language in (("Arduino C++", "arduino"), ("MicroPython", "micropython"), ("Cancel", None)):
+        for answer, language in (("Standard Arduino", "arduino"), ("MicroPython", "micropython"), ("Cancel", None)):
             parent = GlassDialog()
             self.addCleanup(parent.deleteLater)
             parent._style_project_prompt = lambda prompt: None

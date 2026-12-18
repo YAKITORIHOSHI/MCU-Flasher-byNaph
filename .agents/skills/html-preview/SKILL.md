@@ -21,7 +21,7 @@ opens them in the editor. Then write the page in them.
   page's requests, such as the routes that read sensors or switch GPIO pins.
 - Keep every file the page uses directly in `data/` (more pages too, such as `settings.html`) and link them with
   relative URLs. Upload writes `data/` to the board after the firmware: an ESP32's or ESP8266's LittleFS for
-  Arduino C++, the board's `/data` folder for MicroPython.
+  Standard Arduino, the board's `/data` folder for MicroPython.
 
 ## Make a page that works in Preview and on the board
 
@@ -36,12 +36,12 @@ opens them in the editor. Then write the page in them.
 - Keep the bundle small (tens of KiB) and usable on a phone.
 
 These skills are shared by multiple projects. Read the current sketch's root `AGENTS.md` and
-`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Arduino C++ or MicroPython section below.
+`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Standard Arduino or MicroPython section below.
 If the language is unclear, use the opened root entry point or ask. The language is independent of the board.
 
-### Arduino C++
+### Standard Arduino
 
-### Arduino C++: serve data/ and control the hardware
+### Standard Arduino: serve data/ and control the hardware
 
 The sketch serves the Web Bundle from LittleFS and adds one route for each thing the page reads or controls:
 

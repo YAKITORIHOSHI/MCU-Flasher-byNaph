@@ -2201,12 +2201,12 @@ impl LiteApp {
             .set_title("Select a sketch file")
             .add_filter(
                 "Project Files & Sketches",
-                &["ino", "py", "cpp", "c", "h", "hpp", "txt"],
+                &["ino", "py", "cpp", "c", "h", "hpp", "S", "s", "txt", "md"],
             )
-            .add_filter("Arduino Sketches", &["ino"])
+            .add_filter("Standard Arduino Sketches", &["ino", "c"])
             .add_filter("MicroPython Sources", &["py"])
-            .add_filter("C/C++ Source & Headers", &["cpp", "h", "hpp"])
-            .add_filter("Text Files", &["txt"])
+            .add_filter("C/C++ & Assembly Sources and Headers", &["cpp", "c", "h", "hpp", "S", "s"])
+            .add_filter("Text & Markdown Files", &["txt", "md"])
             .add_filter("All Files", &["*"])
             .set_parent(frame);
         let (tx, rx) = mpsc::channel();
@@ -2326,6 +2326,19 @@ impl LiteApp {
         self.board_candidate = self.board.clone();
         self.board_focus_search = true;
         self.board_dialog = true;
+    }
+
+    /// A PLC sketch: a Standard Arduino sketch whose root main is a .S (AVR assembly), with no root .ino.
+    fn plc_project(&self) -> bool {
+        let root = self.files.iter().filter(|name| !name.contains('/'));
+        let mut assembly = false;
+        for name in root {
+            if name.to_ascii_lowercase().ends_with(".ino") {
+                return false;
+            }
+            assembly |= name.ends_with(".S");
+        }
+        assembly
     }
 
     fn reset_board_search(&mut self) {
@@ -3613,8 +3626,10 @@ impl LiteApp {
                 if !self.source.is_empty() {
                     if self.micropython_project {
                         tag(ui, "MicroPython", YELLOW);
+                    } else if self.plc_project() {
+                        tag(ui, "PLC", GREEN);
                     } else {
-                        tag(ui, "C++", GREEN);
+                        tag(ui, "Standard Arduino", GREEN);
                     }
                     ui.add_space(2.0);
                 }
@@ -5441,7 +5456,7 @@ impl LiteApp {
                 ui.label(heading("MCU Lite").size(18.0));
                 ui.label(
                     "The light edition of MCU Flasher: compile, upload and monitor sketches in \
-                     Arduino C++ and MicroPython, over USB or Wi-Fi.",
+                     Standard Arduino and MicroPython, over USB or Wi-Fi.",
                 );
                 ui.add_space(4.0);
                 ui.label(heading("Developer"));
@@ -6309,7 +6324,7 @@ mod verification {
 
     fn cloud_fixture(signed_in: bool) -> Event {
         let rover = json!({"id": "s1", "name": "Rover", "revision": 3,
-                           "detail": "Updated Dec 10, 2026 10:00 · 2 files", "language": "Arduino C++"});
+                           "detail": "Updated Dec 10, 2026 10:00 · 2 files", "language": "Standard Arduino"});
         Event {
             event: "cloud".into(),
             data: if signed_in {

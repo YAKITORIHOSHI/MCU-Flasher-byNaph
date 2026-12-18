@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from main.qt.glass import GlassDialog
 from main.qt.theme import shortcut_tip
 
-SKETCH_EXTENSIONS = frozenset({".ino", ".h", ".hpp", ".cpp", ".c", ".py", ".txt"})
+SKETCH_EXTENSIONS = frozenset({".ino", ".h", ".hpp", ".cpp", ".c", ".s", ".py", ".txt", ".md"})
 MAX_FILES = 512
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_BYTES = 16 * 1024 * 1024

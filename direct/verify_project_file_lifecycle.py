@@ -188,7 +188,7 @@ class WorkspaceFileActionChecks(unittest.TestCase):
         dialog = NewFileDialog(backend)
         self.addCleanup(dialog.deleteLater)
         self.assertEqual([dialog.extension_combo.itemText(i) for i in range(dialog.extension_combo.count())],
-                         [".h", ".cpp", ".ino", ".hpp", ".c", ".txt"])
+                         [".h", ".cpp", ".ino", ".hpp", ".c", ".S", ".txt", ".md"])
         dialog.name_edit.setText("a/b")
         dialog._create()
         backend.add_project_file.assert_not_called()

@@ -230,7 +230,7 @@ class BootstrapWindow:
         return None
 
     def ask_purpose(self):
-        """The first start's question (Arduino C++, MicroPython or both); None without an answer.
+        """The first start's question (Standard Arduino, MicroPython or both); None without an answer.
 
         An older window, adopted after an update, ignores the event and is not waited on."""
         if self._reply is None:

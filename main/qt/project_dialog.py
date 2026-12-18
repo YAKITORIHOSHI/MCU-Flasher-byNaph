@@ -49,11 +49,13 @@ PROJECT_SELECTOR_HEIGHT = 0.8
 from main.core.project_scaffold import create_project_scaffold, sanitized_project_name
 
 PROJECT_PREVIEW_MAX_FILES = 256
-_LANGUAGE_LABELS = {ARDUINO: "Arduino C++", MICROPYTHON: "MicroPython"}
+_LANGUAGE_LABELS = {ARDUINO: "Standard Arduino", MICROPYTHON: "MicroPython"}
+# PLC is a sketch type, not a language: a Standard Arduino sketch whose main is a .S (AVR assembly).
+PLC = "plc"
 
 
 def arduino_ready() -> bool:
-    """Whether this installation was set up for Arduino C++ (not MicroPython only).
+    """Whether this installation was set up for Standard Arduino (not MicroPython only).
 
     A setup that cannot be read never blocks a sketch: Bootstrap repairs what is missing."""
     try:
@@ -107,6 +109,8 @@ def _scan_recent_languages(paths: list[str]) -> dict[str, tuple[list[str], bool]
                 tags = []
             else:
                 tags = [_LANGUAGE_LABELS[language]] if language in _LANGUAGE_LABELS else []
+                if result.get("main_extension") == ".S":
+                    tags = ["PLC"]
                 if language != MICROPYTHON:
                     tags += ota_tags(folder)
             if tags or cloud:
@@ -790,9 +794,21 @@ class ProjectDialog(GlassDialog):
         parent_row.addWidget(self._btn_browse_parent)
         form.addRow("Location", parent_row)
         self._language_combo = QComboBox(self._form_box)
-        self._language_combo.addItem("Arduino C++", ARDUINO)
+        self._language_combo.addItem("Standard Arduino", ARDUINO)
+        self._language_combo.addItem("PLC (.S)", PLC)
         self._language_combo.addItem("MicroPython", MICROPYTHON)
         form.addRow("Sketch language", self._language_combo)
+        # Standard Arduino asks for its main file every time: nothing is preselected.
+        self._main_combo = QComboBox(self._form_box)
+        self._main_combo.setAccessibleName("Main sketch file")
+        self._main_combo.addItem(".ino (Arduino C++)", ".ino")
+        self._main_combo.addItem(".c (Arduino C)", ".c")
+        self._main_combo.setPlaceholderText("Choose .ino or .c")
+        self._main_combo.setCurrentIndex(-1)
+        self._main_combo.setToolTip(".ino starts from setup() and loop(); .c starts from main() in plain C, "
+                                    "with no C++ (AVR boards such as the Arduino Uno).")
+        self._main_combo.currentIndexChanged.connect(self._update_new_preview)
+        form.addRow("Main sketch", self._main_combo)
         self._template_combo = QComboBox(self._form_box)
         self._template_combo.setMinimumWidth(0)
         self._template_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -824,43 +840,44 @@ class ProjectDialog(GlassDialog):
         self._style_project_prompt(prompt)
         prompt.setWindowTitle("Ghost Sketch")
         prompt.setText("Choose a language for this Ghost Sketch.")
-        arduino = prompt.addButton("Arduino C++", QMessageBox.ButtonRole.ActionRole)
+        arduino = prompt.addButton("Standard Arduino", QMessageBox.ButtonRole.ActionRole)
+        plc = prompt.addButton("PLC (.S)", QMessageBox.ButtonRole.ActionRole)
         micropython = prompt.addButton("MicroPython", QMessageBox.ButtonRole.ActionRole)
         cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
         prompt.setDefaultButton(cancel)
         prompt.setEscapeButton(cancel)
         prompt.exec()
-        language = {arduino: ARDUINO, micropython: MICROPYTHON}.get(prompt.clickedButton())
+        language = {arduino: ARDUINO, plc: PLC, micropython: MICROPYTHON}.get(prompt.clickedButton())
         prompt.deleteLater()
         return language
 
     def offer_arduino_setup(self, status: QLabel | None = None, *, ghost=False) -> None:
-        """Ask before an Arduino C++ sketch opens on an installation set up for MicroPython only."""
+        """Ask before a Standard Arduino sketch opens on an installation set up for MicroPython only."""
         from main.core.runtime_recovery import start_workspace_restart
 
         status = status if status is not None else self._current_status_label()
         workspace = self.parentWidget()
         restart = getattr(workspace, "restart_for_arduino", None)
-        action = "creating an Arduino C++ Ghost Sketch" if ghost else "opening an Arduino C++ sketch"
-        message = ("Bootstrap will download the Arduino C++ boards, libraries, toolchains and PlatformIO. "
-                   "Select your Arduino C++ sketch again after setup.")
+        action = "creating a Standard Arduino Ghost Sketch" if ghost else "opening a Standard Arduino sketch"
+        message = ("Bootstrap will download the Standard Arduino boards, libraries, toolchains and PlatformIO. "
+                   "Select your Standard Arduino sketch again after setup.")
         if callable(restart):
             current = getattr(workspace, "_ghost_sketch", None)
             untouched = current is not None and current.temporary and current.unchanged()
-            message = (("Bootstrap will download the Arduino C++ tools, then reopen MCU Flasher. The unchanged "
+            message = (("Bootstrap will download the Standard Arduino tools, then reopen MCU Flasher. The unchanged "
                         "Ghost Sketch closes without saving. " if untouched else
-                        "Bootstrap will download the Arduino C++ tools and reopen your current sketch. ")
-                       + "Open Project to select your Arduino C++ sketch again after setup.")
+                        "Bootstrap will download the Standard Arduino tools and reopen your current sketch. ")
+                       + "Open Project to select your Standard Arduino sketch again after setup.")
             warning = workspace.project_session_warning()
             if warning:
                 message += f"\n\n{warning}"
         prompt = _ProjectPrompt(self)
         self._style_project_prompt(prompt)
         prompt.setTextFormat(Qt.TextFormat.PlainText)
-        prompt.setWindowTitle("Arduino C++ tools required")
-        prompt.setText(f"Install the Arduino C++ tools before {action}.")
+        prompt.setWindowTitle("Standard Arduino tools required")
+        prompt.setText(f"Install the Standard Arduino tools before {action}.")
         prompt.setInformativeText(message)
-        download = prompt.addButton("Download Arduino C++ tools", QMessageBox.ButtonRole.AcceptRole)
+        download = prompt.addButton("Download Standard Arduino tools", QMessageBox.ButtonRole.AcceptRole)
         cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
         prompt.setDefaultButton(cancel)
         prompt.setEscapeButton(cancel)
@@ -953,17 +970,19 @@ class ProjectDialog(GlassDialog):
             if not idf_ready():
                 self.offer_esp_idf_setup(status, ghost=True)
                 return
-        elif language == ARDUINO and not arduino_ready():
+        elif language in (ARDUINO, PLC) and not arduino_ready():
             self.offer_arduino_setup(status, ghost=True)
             return
         result = {}
         def create(in_new_window):
             if self._backend:
-                options = {"language": language} if language == MICROPYTHON else {}
+                options = ({"language": language} if language == MICROPYTHON else
+                           {"main_extension": ".S"} if language == PLC else {})
                 reply = self._backend.create_ghost_project(open_in_new_window=in_new_window, **options)
             else:
                 from main.core.ghost_sketch import create_ghost_project_path
-                path = create_ghost_project_path(language)
+                path = (create_ghost_project_path(ARDUINO, main_extension=".S") if language == PLC
+                        else create_ghost_project_path(language))
                 reply = {"success": True, "path": str(path)}
             result.update(reply)
             return reply
@@ -1128,12 +1147,33 @@ class ProjectDialog(GlassDialog):
         parent = self._new_parent_edit.text().strip() or str(Path.home() / "Documents")
         target = Path(parent) / name
         python = self._language_combo.currentData() == MICROPYTHON
-        for widget in (self._template_combo, self._cb_include_h, self._cb_include_cpp):
-            self._new_form.setRowVisible(widget, not python)
+        plc = self._language_combo.currentData() == PLC
+        for widget in (self._main_combo, self._template_combo, self._cb_include_h, self._cb_include_cpp):
+            self._new_form.setRowVisible(widget, not python and not (plc and widget is not self._template_combo))
         if python:
             self._new_preview_lbl.setText(f"{target}\nCreates main.py and a private .venv.")
             return
-        files = [f"{name}.ino"]
+        if plc:
+            for index, label in enumerate(("Empty program (main and loop)", "Blink (PB5 on AVR)")):
+                self._template_combo.setItemText(index, label)
+            self._new_preview_lbl.setText(f"Target: {target}\nFiles to create: {name}.S "
+                                          "(AVR assembly for Uno, Nano and Mega)")
+            return
+        main = self._main_combo.currentData()
+        c_main = main == ".c"
+        labels = ((("Empty sketch (main and while loop)", "standard"), ("Blink (PB5 on AVR)", "blink")) if c_main
+                  else (("Empty sketch (setup and loop)", "standard"), ("Blink (LED_BUILTIN)", "blink")))
+        for index, (label, _value) in enumerate(labels):
+            self._template_combo.setItemText(index, label)
+        # Arduino C stays 100% C: no .cpp beside a .c main.
+        self._cb_include_cpp.setEnabled(not c_main)
+        if c_main:
+            self._cb_include_cpp.setChecked(False)
+        self._cb_include_cpp.setToolTip("Arduino C sketches stay 100% C, with no C++ files." if c_main else "")
+        if main is None:
+            self._new_preview_lbl.setText(f"Target: {target}\nChoose the main sketch: .ino (Arduino C++) or .c (Arduino C).")
+            return
+        files = [f"{name}{main}"]
         if self._cb_include_h.isChecked():
             files.append(f"{name}.h")
         if self._cb_include_cpp.isChecked():
@@ -1267,6 +1307,8 @@ class ProjectDialog(GlassDialog):
         if validation.get("python_import"):
             self._offer_python_import(validation["python_import"], status)
             return
+        if validation.get("duplicate_main") and not self._confirm_duplicate_main(validation, status):
+            return
         rename_to = validation.get("rename_to", "")
         opened = folder
         if not validation.get("success"):
@@ -1288,6 +1330,29 @@ class ProjectDialog(GlassDialog):
 
         self._dispatch_project_action(str(folder), rename_to or folder.name, open_selected,
                                       lambda: self._accept_selected_project(opened), status)
+
+    def _confirm_duplicate_main(self, validation: dict, status: QLabel) -> bool:
+        """Two root files each claim the main sketch: open them side by side so the user keeps one."""
+        names = validation["duplicate_main"]
+        prompt = _ProjectPrompt(self)
+        self._style_project_prompt(prompt)
+        prompt.setTextFormat(Qt.TextFormat.PlainText)
+        prompt.setWindowTitle("Two main sketches")
+        prompt.setText(validation.get("warning") or "This sketch has more than one main sketch.")
+        prompt.setInformativeText("Open the sketch to compare " + " and ".join(names)
+                                  + ". Their tabs show in bold red until you delete all but one.")
+        open_button = prompt.addButton("Open to compare", QMessageBox.ButtonRole.AcceptRole)
+        cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
+        prompt.setDefaultButton(open_button)
+        prompt.setEscapeButton(cancel)
+        prompt.exec()
+        chosen = prompt.clickedButton() is open_button
+        prompt.deleteLater()
+        if not chosen:
+            self._set_label_tone(status, "error")
+            status.set_icon("error")
+            status.setText(validation.get("warning", ""))
+        return chosen
 
     def _offer_python_import(self, plan, status: QLabel) -> None:
         if plan.micropython:
@@ -1376,6 +1441,15 @@ class ProjectDialog(GlassDialog):
         target = Path(parent).resolve() / clean_name
         tmpl = self._template_combo.currentData() or "standard"
         language = self._language_combo.currentData()
+        main_extension = self._main_combo.currentData()
+        if language == PLC:
+            language, main_extension = ARDUINO, ".S"
+        if language == ARDUINO and main_extension not in (".ino", ".c", ".S"):
+            self._set_label_tone(self._new_status, "error")
+            self._new_status.set_icon("error")
+            self._new_status.setText("Choose the main sketch: .ino (Arduino C++) or .c (Arduino C).")
+            self._main_combo.setFocus(Qt.FocusReason.OtherFocusReason)
+            return
         if language == MICROPYTHON:
             from src.modules.micropython_tools import idf_ready
             if not idf_ready():
@@ -1393,6 +1467,11 @@ class ProjectDialog(GlassDialog):
             }
             if language == MICROPYTHON:
                 options["language"] = language
+            elif main_extension in (".c", ".S"):
+                options["main_extension"] = main_extension
+                options["include_cpp"] = False
+                if main_extension == ".S":
+                    options["include_h"] = False
             if self._backend:
                 return self._backend.create_project(
                     parent_dir=parent, name=name,

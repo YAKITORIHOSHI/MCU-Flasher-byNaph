@@ -1,4 +1,4 @@
-"""The first start's question: Arduino C++, MicroPython or both, before any download."""
+"""The first start's question: Standard Arduino, MicroPython or both, before any download."""
 from __future__ import annotations
 
 import ast
@@ -86,7 +86,7 @@ class PurposeChecks(unittest.TestCase):
                 self.assertFalse(setup_purpose.needs_question(core, []))
 
     def test_terminal_question_accepts_numbers_and_names(self):
-        for text, purpose in (("1", "arduino"), ("Arduino C++", "arduino"), ("2\n", "micropython"),
+        for text, purpose in (("1", "arduino"), ("Standard Arduino", "arduino"), ("2\n", "micropython"),
                               ("m", "micropython"), ("3", "both"), ("Both", "both")):
             self.assertEqual(setup_purpose.parse_terminal_answer(text), purpose)
         self.assertIsNone(setup_purpose.parse_terminal_answer("rust"))

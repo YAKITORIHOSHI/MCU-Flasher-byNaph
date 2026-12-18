@@ -250,11 +250,28 @@ divider (owner's ask); the bar's MutationObserver calls it first, because the bu
 drags before the chip.
 Verify with `verify_project_file_lifecycle.py`.
 
-**Layout and web files.** `sketch_layout.organize` moves root `.h`/`.cpp` into `src/h`/`src/cpp` and rewrites
-quoted includes; `web_bundle` creates `data/` only from the + menu. After an ESP8266 upload
+**Layout and web files.** `sketch_layout.organize` moves root `.h`/`.hpp`/`.cpp`/`.c`/`.S` into
+`src/h`/`src/hpp`/`src/cpp`/`src/c`/`src/S` (`file_utils.ORGANIZED_FOLDERS`; suffixes compare lower-case, so
+`.S` is `.s`) and rewrites quoted includes, leaving a root `.c` that defines main and root `.md` notes in
+place; `web_bundle` creates `data/` only from the + menu. After an ESP8266 upload
 `_upload_web_bundle` runs `-t uploadfs`; MicroPython stages `data/` to `/data`.
-`file_utils.get_project_root_source_files` lists `src/h`, `src/cpp` and `data/`. Verify with
-`verify_sketch_layout.py`. `src/modules/library_dependencies.py` reads `depends=`/`dependencies`;
+`file_utils.get_project_root_source_files` lists `SOURCE_FOLDERS` and `data/`. Verify with
+`verify_sketch_layout.py`.
+
+**Arduino C mains.** `sketch_project.defines_c_main` finds a top-level `int main(void|)` `{` with comments and
+strings stripped; `main_sketch_files` lists every root claim (the `.ino` with setup and loop, each root `.c`
+main). `inspect_sketch_root` opens `<folder>.c` as the main, offers the folder rename for one misnamed `.c`
+main and opens two claims with `duplicate_main` and a warning. `web_bridge.duplicate_main_files` feeds the
+editor's bold red `main-conflict` tabs (`markMainConflicts`), `_block_if_duplicate_main` refuses Compile and
+Upload, and either main stays deletable. Lite's `_refuse_duplicate_main` refuses to open such a sketch.
+`project_scaffold` writes `INO_MAIN_TEMPLATE` or `C_MAIN_TEMPLATE`/`C_BLINK_TEMPLATE` from the New tab's
+Main sketch choice (no default; `.c` never gets a `.cpp`). Cloud sketches carry root `.md` notes as
+`note~NAME.md.txt`. PLC is a Standard Arduino sketch (`project_language` stays `arduino`) whose main is a
+root `<folder>.S`: `defines_asm_main` needs `.global`/`.globl main` and a `main:` label outside comments,
+`MAIN_EXTENSIONS` keeps the uppercase `.S`, `S_MAIN_TEMPLATE`/`S_BLINK_TEMPLATE` come from the dialog's
+`PLC (.S)` language (UI-only `project_dialog.PLC`) and the Ghost prompt's PLC button (`GhostSketch.S`).
+`_block_if_main_needs_avr` refuses a `.c` or `.S` main on a non-AVR board; tags and cloud rows read PLC.
+Verify with `verify_c_main.py`. `src/modules/library_dependencies.py` reads `depends=`/`dependencies`;
 `_generate_platformio_ini` pins what a collection holds and `_prepare_library_dependencies` downloads a
 missing one before Compile and Upload (`verify_library_dependencies.py`).
 
@@ -283,7 +300,7 @@ still wait for `ready`), the header has no "by Naph", and `port_mark` sits besid
 monitor's port box shows only the port. After a Rust change rebuild `UBUNTU`, `UBUNTU_ARM64` (cargo-zigbuild,
 glibc 2.39) and `WINDOWS.exe` (zigbuild, `RC_x86_64_pc_windows_gnu` = the sysroot's windres), then run
 `cargo test`, `tools/verify_layout.py` (39 previews, `about` included) and `direct/verify_lite_launch.py`.
-Lite's worker snapshots and stages `src/h`, `src/cpp` and `data/` (`_layout_folders`, `_first_root_file`)
+Lite's worker snapshots and stages the `src/` folders and `data/` (`_layout_folders`, `_first_root_file`)
 and copies a sketch's sealed Local Keys (`_stage_sealed_keys`). In Lite `APP_ROOT` is the engine snapshot,
 so `isolation.child_setup` points `secret_keys._home` at the main app's `src/.user-data/<os>/data/secret-keys`
 (computer key and Global/Cloud Keys). `tools/verify.py` covers both; another sketch opens with no board there too.
@@ -3206,11 +3223,11 @@ with Arduino or ESP-IDF tools already present is recorded silently and never ask
 chosen part is prepared: the Arduino-CLI/PlatformIO/default-board block runs under
 `arduino_wanted`, ESP-IDF under `micropython_wanted`, and `startup_ready`/`preflight` accept a
 MicroPython-only installation without Arduino boards. Settings adds the other part through
-`--install-arduino` (Arduino C++ setup) or `--install-esp-idf`. Verify `verify_setup_purpose.py`.
-The project selector mirrors the ESP-IDF prompt for Arduino C++: `project_dialog.arduino_ready()`
+`--install-arduino` (Standard Arduino setup) or `--install-esp-idf`. Verify `verify_setup_purpose.py`.
+The project selector mirrors the ESP-IDF prompt for Standard Arduino: `project_dialog.arduino_ready()`
 (`wants_arduino()`, True when unreadable) gates the Arduino Ghost Sketch, a new Arduino project and
 an existing Arduino sketch (or a folder only a rename makes one) in `_open_validated_project`;
-`offer_arduino_setup()` ("Arduino C++ tools required") calls the workspace's `restart_for_arduino`
+`offer_arduino_setup()` ("Standard Arduino tools required") calls the workspace's `restart_for_arduino`
 or `start_workspace_restart(root, mode="--install-arduino")`. Verify `verify_ghost_ui.py`, whose
 selector setUp patches `arduino_ready` so no check reads this PC's setup.
 
@@ -3232,7 +3249,7 @@ runs from one, and the driver store cannot make its working folder there (setupa
 - Missing bundled USB drivers (installers/CH34x, CP210x universal) are installed on every start with one UAC prompt. A declined prompt is asked again on the next start; only an install that ran and still left Windows without the driver stops after `_DRIVER_FAILED_STARTS` starts (`PromptLedger.failures`). `--repair` stays accepted internally (it clears the ledger).
 
 ### Build Console vs Notifications
-- The Build Console holds only what Compile, Upload, Clean, Reset and other actions print. Housekeeping (sketch files organized into src/h and src/cpp, project-state saves, background services, cached-build check start, terminal control failures, temporary sketch cleanup, editor recovery, workspace-close refusals, package coordination) is emitted as a `notification`. Guarded by verify_build_console `HousekeepingGoesToNotifications`.
+- The Build Console holds only what Compile, Upload, Clean, Reset and other actions print. Housekeeping (sketch files organized into their src/ folders, project-state saves, background services, cached-build check start, terminal control failures, temporary sketch cleanup, editor recovery, workspace-close refusals, package coordination) is emitted as a `notification`. Guarded by verify_build_console `HousekeepingGoesToNotifications`.
 
 ### Libraries are named, never located
 - Every log line and notification names a library by its name and version ("Adafruit NeoPixel 1.16.0"), never its folder or a `symlink://`/`file://` path, on every OS. `src/modules/library_names.py` (`library_label`, `hide_library_paths`) does it; `MCUWebBackendAPI.emit` applies it to every `console:log` text and notification message, and bootstrap's PlatformIO output does the same. Guarded by verify_build_console `LibrariesAreNamedNotLocated`.

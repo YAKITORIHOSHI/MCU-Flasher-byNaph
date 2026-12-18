@@ -22,7 +22,7 @@ from main.core.constants import AI_PROJECT_STORAGE_DIR, PROJECT_BUILD_CACHE_DIR
 from main.core.file_utils import WEB_EXTENSIONS, organized_source_files
 from main.core.sketch_project import (
     ARDUINO, ARDUINO_SOURCES, MICROPYTHON, MICROPYTHON_SOURCES, MICROPYTHON_STARTER,
-    arduino_main_file, micropython_entry_problem,
+    arduino_main_file, defines_asm_main, defines_c_main, micropython_entry_problem,
 )
 
 _MARKER = ".ghost-sketch.json"
@@ -39,6 +39,12 @@ _WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]
 
 _STARTER_FILE = "GhostSketch.ino"
 _STARTER_SOURCE = "void setup() {\n\n}\n\nvoid loop() {\n\n}\n"
+_PLC_STARTER_FILE = "GhostSketch.S"
+
+
+def _plc_starter_source() -> str:
+    from main.core.project_scaffold import S_MAIN_TEMPLATE
+    return S_MAIN_TEMPLATE
 
 
 def ghost_sketch_title(*, micropython: bool = False) -> str:
@@ -53,6 +59,8 @@ def ghost_project_unchanged(project_path: str | Path | None) -> bool:
         project = Path(project_path)
         python = ghost_project_language(project) == MICROPYTHON
         starter, content = ("main.py", MICROPYTHON_STARTER) if python else (_STARTER_FILE, _STARTER_SOURCE)
+        if not python and (project / _PLC_STARTER_FILE).is_file():
+            starter, content = _PLC_STARTER_FILE, _plc_starter_source()
         sources = list(ghost_source_files(project).values())
         if len(sources) != 1 or sources[0].name != starter or not sources[0].is_file():
             return False
@@ -65,10 +73,14 @@ def _ghost_store_root() -> Path:
     return app_cache_dir() / "ghost-sketches"
 
 
-def create_ghost_project_path(language: str = ARDUINO) -> Path:
-    """Create an independent local project without asking for a save location."""
+def create_ghost_project_path(language: str = ARDUINO, main_extension: str = ".ino") -> Path:
+    """Create an independent local project without asking for a save location.
+
+    ``main_extension`` ".S" makes a PLC Ghost Sketch: a Standard Arduino sketch whose main is AVR assembly."""
     if language not in (ARDUINO, MICROPYTHON):
-        raise ValueError("Choose Arduino C++ or MicroPython.")
+        raise ValueError("Choose Standard Arduino, PLC or MicroPython.")
+    if main_extension not in (".ino", ".S"):
+        raise ValueError("A Ghost Sketch starts from a .ino or a .S main.")
     store = _ghost_store_root().resolve()
     store.mkdir(parents=True, exist_ok=True)
     session = Path(tempfile.mkdtemp(prefix="ghost-", dir=store))
@@ -78,6 +90,8 @@ def create_ghost_project_path(language: str = ARDUINO) -> Path:
         if language == MICROPYTHON:
             (project / "main.py").write_text(MICROPYTHON_STARTER, encoding="utf-8", newline="")
             ensure_project_venv(project)
+        elif main_extension == ".S":
+            (project / _PLC_STARTER_FILE).write_text(_plc_starter_source(), encoding="utf-8", newline="")
         else:
             (project / _STARTER_FILE).write_text(_STARTER_SOURCE, encoding="utf-8", newline="")
         (session / _MARKER).write_bytes(_PYTHON_MARKER if language == MICROPYTHON else _MARKER_BYTES)
@@ -287,16 +301,26 @@ def plan_ghost_save(project_path: str | Path, parent: str | Path,
             raise ValueError(problem)
     else:
         main = arduino_main_file(sources)
+        # Arduino C and PLC: a root .c that defines main() or a root .S that exports main.
+        others_main = [source for source, content in sources.items()
+                       if (Path(source).suffix == ".c" and defines_c_main(content))
+                       or (Path(source).suffix == ".S" and defines_asm_main(content))]
+        if main is None and len(others_main) == 1:
+            main = others_main[0]
+        elif main is not None and others_main or len(others_main) > 1:
+            raise ValueError("Keep one main sketch before saving: delete all but one of "
+                             + ", ".join(([main] if main else []) + others_main) + ".")
         if main is None:
             raise ValueError("Put one definition each of setup() and loop() in the main .ino before saving.")
+    suffix = Path(main).suffix if main else ".ino"
     others = {source.casefold() for source in sources if source != main}
     for number in range(_MAX_NUMBERED_FOLDERS + 1):
         candidate = name if number == 0 else f"{name} ({number})"
         if os.path.lexists(folder / candidate):
             continue
-        if main and f"{candidate}.ino".casefold() in others:
+        if main and f"{candidate}{suffix}".casefold() in others:
             continue
-        renames = {main: f"{candidate}.ino"} if main and main != f"{candidate}.ino" else {}
+        renames = {main: f"{candidate}{suffix}"} if main and main != f"{candidate}{suffix}" else {}
         return folder / candidate, renames
     raise FileExistsError(f"Too many sketches named '{name}' already exist in this folder.")
 

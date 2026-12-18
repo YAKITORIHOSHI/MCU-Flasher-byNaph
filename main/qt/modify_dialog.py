@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from main.qt.glass import GlassDialog
 from main.qt.icons import ActionButton as QPushButton, tab_icon
 
-ALLOWED_EXTENSIONS = [".h", ".cpp", ".ino", ".hpp", ".c", ".txt"]
+ALLOWED_EXTENSIONS = [".h", ".cpp", ".ino", ".hpp", ".c", ".S", ".txt", ".md"]
 
 
 from main.qt.icons import IconLabel as QLabel

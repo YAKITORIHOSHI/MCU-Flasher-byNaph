@@ -1422,7 +1422,7 @@ class BootstrapGUI:
             self._native_window.pump()
 
     def ask_purpose(self, core) -> str:
-        """First start only: ask Arduino C++, MicroPython or both before anything downloads.
+        """First start only: ask Standard Arduino, MicroPython or both before anything downloads.
 
         Every other start, and a start that cannot show the question, keeps the recorded
         purpose (an existing installation is recorded from what it has)."""
@@ -1465,7 +1465,7 @@ class BootstrapGUI:
 
         The text view exists only until a missing or damaged Qt is repaired, so
         ESP-IDF setup never runs there: it asks for the window first and, without
-        one, leaves MicroPython unavailable while Arduino C++ continues.
+        one, leaves MicroPython unavailable while Standard Arduino continues.
         """
         from src.modules.bootstrap_micropython import (DESCRIPTION, complete_offer, firmware_description,
                                                        firmware_pending, offer_pending)
@@ -10614,7 +10614,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
         micropython_wanted = setup_purpose_chosen in (setup_purpose.MICROPYTHON, setup_purpose.BOTH)
         if not arduino_wanted:
             gui.root.after(0, lambda: gui.log_dim(
-                "Arduino C++ tools are not downloaded. Add them later in Settings → Arduino C++ setup."))
+                "Standard Arduino tools are not downloaded. Add them later in Settings → Standard Arduino setup."))
 
         if arduino_wanted:
             # Original source declarations may need Arduino's own compiler. Checked before the

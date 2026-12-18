@@ -72,6 +72,8 @@ class ActionChecks(unittest.TestCase):
         b._start_serial_monitor = Mock()
         b._remote_workspace_root = lambda _: None
         b._block_if_pending_ai_edits = lambda _: False
+        b._block_if_duplicate_main = lambda _: False
+        b._block_if_main_needs_avr = lambda _: False
         b._compile_requested_worker = Mock()
         b._upload_requested_worker = Mock()
         # Loss polling itself has real-child coverage in verify_connection_loss;

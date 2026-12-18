@@ -11,7 +11,7 @@ import tokenize
 
 
 MAX_SOURCE_BYTES = 512 * 1024
-CPP_EXTENSIONS = {".ino", ".h", ".hpp", ".c", ".cc", ".cpp", ".cxx"}
+CPP_EXTENSIONS = {".ino", ".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".s"}
 SOURCE_EXTENSIONS = CPP_EXTENSIONS | {".py", ".txt"}
 # A Web Bundle's pages and the stylesheets and scripts they link: data/index.html, style.css and app.js.
 WEB_PAGE_EXTENSIONS = {".html", ".css", ".js"}

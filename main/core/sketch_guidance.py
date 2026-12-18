@@ -23,8 +23,8 @@ missing, say it is unavailable. If `hardware.board_selected` is false or `hardwa
 say no board is selected. If `hardware.mcu_connected` is false or `hardware.port` is null, say no MCU is
 connected. Never infer a target from `platformio.ini`, installed packages, a filename or an older reply."""
 
-_PROTECTED = f"""Keep edits at the sketch root, with C++ helpers in its `src/h` and `src/cpp` and a Web Bundle's files
-in `data/`. Use project-relative paths. Leave parent and sibling projects alone.
+_PROTECTED = f"""Keep edits at the sketch root, with helpers in its `src/h`, `src/hpp`, `src/cpp`, `src/c` and `src/S`
+and a Web Bundle's files in `data/`. Use project-relative paths. Leave parent and sibling projects alone.
 Keep `{PROJECT_BUILD_CACHE_DIR}/`, `.pio/`, `.venv/`, `.venv-previous-*/`, `.vscode/`, `.clangd/`, `.opencode/`,
 `.claude/` and `.agents/` under application or tool ownership. Use only the documented read-only state,
 monitor logs, notifications and recovery files when the task needs them."""
@@ -37,11 +37,24 @@ which AI is working and ask them to repeat the task when it has finished. You ma
 as `codex exec` started by Claude: they inherit your `{SLOT_VARIABLE}` and count as you. Tell a subagent in its
 prompt that it works for you, and pass it the variable if its tool does not pass your environment on."""
 
-_ARDUINO_FILES = """- The main sketch is `<folder name>.ino` with one top-level `setup()` and one `loop()`. In a temporary
-  Ghost Sketch, keep the existing `.ino` entry point. MCU Flasher aligns its name with the folder on Save.
-- Keep helper headers in `src/h` and their sources in `src/cpp` (MCU Flasher moves root ones there when the
-  sketch opens): the `.ino` includes `"src/h/NAME.h"`, and `src/cpp/NAME.cpp` includes `"../h/NAME.h"`. Preserve
-  the main entry point and keep Arduino libraries compatible with the selected board and framework.
+_ARDUINO_FILES = """- The main sketch is `<folder name>.ino` with one top-level `setup()` and one `loop()`, or, for an
+  Arduino C sketch, `<folder name>.c` with one top-level `int main(void)`, or, for a PLC sketch,
+  `<folder name>.S` that exports `main`. A sketch keeps exactly one main: when two root files (`.ino`, `.c` or
+  `.S`) each define one, MCU Flasher shows both names bold red and
+  refuses Compile and Upload until the user deletes one. In a temporary Ghost Sketch, keep the existing `.ino` entry
+  point. MCU Flasher aligns the main's name with the folder on Save.
+- Arduino C (the main is a `.c`): Everything remains 100% C, with no C++ dependencies. Use C headers such as
+  `<avr/io.h>` and `<util/delay.h>`, never Arduino's C++ API (`Serial`, `String`, classes) or a `.cpp` or `.hpp`
+  helper. A `.c` main replaces Arduino's own `main()`, so it suits AVR boards such as the Uno and Nano.
+- PLC (the main is `<folder name>.S`): AVR assembly in GNU `as` syntax, preprocessed, so
+  `#include <avr/io.h>` and `_SFR_IO_ADDR(PORTB)` work. Keep exactly one `.global main` with its `main:` label,
+  write no C or C++ source, and keep helper `.S` files in `src/S`. It runs on AVR boards (Uno, Nano, Mega);
+  MCU Flasher refuses Compile and Upload on other boards.
+- Keep helpers in their `src/` folders (MCU Flasher moves root ones there when the sketch opens): headers in
+  `src/h`, C++ headers in `src/hpp`, C++ sources in `src/cpp`, C sources in `src/c` and assembly (`.S`) in `src/S`.
+  The `.ino` includes `"src/h/NAME.h"`, and `src/cpp/NAME.cpp` or `src/c/NAME.c` includes `"../h/NAME.h"`.
+  Preserve the main entry point and keep Arduino libraries compatible with the selected board and framework.
+- Root `.md` files are notes: they are never compiled or uploaded.
 - Never write Wi-Fi passwords, API keys or tokens into a file. Use a Secret Key by its name, which the build
   defines as a string macro: `WiFi.begin(WIFI_SSID, WIFI_PASSWORD);`. Ask the user to add a missing key under
   **SECRET KEY**."""
@@ -92,12 +105,12 @@ Use `{_HISTORY}/M-D-YY/sessionN/editN.txt` only when asked to recover or compare
 requested copy and leave the backup intact. Never read `{_HISTORY}/.state`. The user can revert from **AI Changes**."""
 
 _CHOOSE_LANGUAGE = f"""These skills are shared by multiple projects. Read the current sketch's root `AGENTS.md` and
-`project_language` in `{_STATE}` when available. Use the matching Arduino C++ or MicroPython section below.
+`project_language` in `{_STATE}` when available. Use the matching Standard Arduino or MicroPython section below.
 If the language is unclear, use the opened root entry point or ask. The language is independent of the board."""
 
 
 def project_instructions(*, micropython: bool) -> str:
-    language = "MicroPython" if micropython else "Arduino C++"
+    language = "MicroPython" if micropython else "Standard Arduino"
     files = _MICROPYTHON_FILES if micropython else _ARDUINO_FILES
     workflow = _MICROPYTHON_RUN if micropython else _ARDUINO_RUN
     return f"""# MCU Flasher Project Instructions
@@ -105,7 +118,7 @@ def project_instructions(*, micropython: bool) -> str:
 ## {language} sketch
 
 {files}
-- Edit root text notes when the user asks for them.
+- Edit root text and Markdown notes when the user asks for them.
 
 ## Board and connection
 
@@ -140,7 +153,7 @@ the sketch's Web Bundle, `data/`), and
 
 def _language_sections(micropython: bool | None, arduino: str, python: str) -> str:
     if micropython is None:
-        return f"{_CHOOSE_LANGUAGE}\n\n### Arduino C++\n\n{arduino}\n\n### MicroPython\n\n{python}"
+        return f"{_CHOOSE_LANGUAGE}\n\n### Standard Arduino\n\n{arduino}\n\n### MicroPython\n\n{python}"
     return python if micropython else arduino
 
 
@@ -253,7 +266,7 @@ opens them in the editor. Then write the page in them.
   page's requests, such as the routes that read sensors or switch GPIO pins.
 - Keep every file the page uses directly in `data/` (more pages too, such as `settings.html`) and link them with
   relative URLs. Upload writes `data/` to the board after the firmware: an ESP32's or ESP8266's LittleFS for
-  Arduino C++, the board's `/data` folder for MicroPython.
+  Standard Arduino, the board's `/data` folder for MicroPython.
 
 ## Make a page that works in Preview and on the board
 
@@ -421,7 +434,7 @@ _MICROPYTHON_TARGET = """- For sketch upload, select the MicroPython board and t
 - Choose device APIs for the chip and MicroPython port. Preserve the REPL and the console UART for upload
   and troubleshooting when adding a peripheral UART."""
 
-_ARDUINO_HTML = """### Arduino C++: serve data/ and control the hardware
+_ARDUINO_HTML = """### Standard Arduino: serve data/ and control the hardware
 
 The sketch serves the Web Bundle from LittleFS and adds one route for each thing the page reads or controls:
 
@@ -525,7 +538,7 @@ OLED_SDA = 16    # <start-%OLED%INOUT%ID#screen%PIN#SDA%-end>
 OLED_SCL = 17    # <start-%OLED%OUTPUT%ID#screen%PIN#SCL%-end>
 ```"""
 
-_ARDUINO_SERIAL = f"""- Use `Serial.begin(rate)` and `Serial.print()` or `Serial.println()` in Arduino C++. After a successful
+_ARDUINO_SERIAL = f"""- Use `Serial.begin(rate)` and `Serial.print()` or `Serial.println()` in Standard Arduino. After a successful
   upload, MCU Flasher follows the sketch's detected baud. Keep the rate explicit. The monitor supports
   {', '.join(map(str, ARDUINO_IDE_BAUD_RATES))}.
 - On AVR, use `F("message")` for fixed diagnostic text when SRAM is limited.

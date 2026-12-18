@@ -1,4 +1,4 @@
-"""What this installation is for: Arduino C++, MicroPython or both.
+"""What this installation is for: Standard Arduino, MicroPython or both.
 
 The first start asks before anything is downloaded (boards, libraries, toolchains,
 PlatformIO or ESP-IDF), so a MicroPython user never waits for Arduino's toolchains
@@ -18,12 +18,12 @@ KEY = "setup_purpose"
 ARDUINO, MICROPYTHON, BOTH = "arduino", "micropython", "both"
 PURPOSES = (ARDUINO, MICROPYTHON, BOTH)
 # Without an answer (no window and no terminal to ask in) setup does what it always did:
-# Arduino C++ now, MicroPython when asked for.
+# Standard Arduino now, MicroPython when asked for.
 DEFAULT = ARDUINO
-LABELS = {ARDUINO: "Arduino C++", MICROPYTHON: "MicroPython", BOTH: "Arduino C++ and MicroPython"}
+LABELS = {ARDUINO: "Standard Arduino", MICROPYTHON: "MicroPython", BOTH: "Standard Arduino and MicroPython"}
 QUESTION = "What will you use MCU Flasher for?"
 EXPLANATION = ("Only what you choose is downloaded now. You can add the other one later "
-               "in Settings.")
+               "in Settings. Standard Arduino also builds PLC (.S) sketches.")
 INSTALL_ARDUINO_FLAG = "--install-arduino"
 INSTALL_MICROPYTHON_FLAG = "--install-esp-idf"
 
@@ -129,6 +129,7 @@ def apply_requests(arguments) -> str:
 def parse_terminal_answer(text: str) -> str | None:
     value = (text or "").strip().casefold()
     return {"1": ARDUINO, "a": ARDUINO, "arduino": ARDUINO, "c++": ARDUINO, "arduino c++": ARDUINO,
+            "s": ARDUINO, "standard": ARDUINO, "standard arduino": ARDUINO,
             "2": MICROPYTHON, "m": MICROPYTHON, "micropython": MICROPYTHON,
             "3": BOTH, "b": BOTH, "both": BOTH}.get(value)
 
@@ -144,7 +145,7 @@ def ask_in_terminal(stream_in=None, stream_out=None) -> str:
         interactive = False
     if not interactive:
         return DEFAULT
-    print(f"\n{QUESTION}\n  1) Arduino C++\n  2) MicroPython\n  3) Both\n{EXPLANATION}",
+    print(f"\n{QUESTION}\n  1) Standard Arduino\n  2) MicroPython\n  3) Both\n{EXPLANATION}",
           file=stream_out, flush=True)
     for _attempt in range(3):
         try:
