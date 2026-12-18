@@ -8,12 +8,12 @@ description: "Write and troubleshoot sketch output in MCU Flasher Serial Monitor
 ## Port, rate and program output
 
 These skills are shared by multiple projects. Read the current sketch's root `AGENTS.md` and
-`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Arduino C++ or MicroPython section below.
+`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Standard Arduino or MicroPython section below.
 If the language is unclear, use the opened root entry point or ask. The language is independent of the board.
 
-### Arduino C++
+### Standard Arduino
 
-- Use `Serial.begin(rate)` and `Serial.print()` or `Serial.println()` in Arduino C++. After a successful
+- Use `Serial.begin(rate)` and `Serial.print()` or `Serial.println()` in Standard Arduino. After a successful
   upload, MCU Flasher follows the sketch's detected baud. Keep the rate explicit. The monitor supports
   300, 600, 750, 1200, 2400, 4800, 9600, 19200, 31250, 38400, 57600, 74880, 115200, 230400, 250000, 460800, 500000, 921600, 1000000, 2000000.
 - On AVR, use `F("message")` for fixed diagnostic text when SRAM is limited.

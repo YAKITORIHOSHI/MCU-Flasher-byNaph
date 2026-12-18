@@ -10,11 +10,13 @@ uses the same build tools, boards and libraries. To open and use it, see the
 ## What it does
 
 - **Sketches.** Offers a system file chooser that shows sketch files (.ino,
-  .py, C/C++, .txt or all files) and recent sketches on startup, with the last
+  .py, C/C++, assembly (.S), .txt, Markdown or all files) and recent sketches on startup, with the last
   sketch ready to reopen. Lite validates a folder or source path before opening
   the sketch. Each sketch has its own workspace window. Lite refreshes the open sketch as you save
-  changes in your editor. A tag above the sketch shows whether it is Arduino C++
-  or MicroPython.
+  changes in your editor. A tag above the sketch shows whether it is Standard Arduino,
+  PLC (a root `.S` main and no `.ino`) or MicroPython. A sketch where two root files
+  (`.ino`, `.c` or `.S`) each define a main does not open; Lite names them so you can
+  delete all but one.
 - **Cloud sketches.** The Open sketch dialog's Cloud tab signs in to your MCU
   Flasher Cloud account, or stays signed in when the main app or Lite kept the
   session, and lists your Cloud sketches. Choosing one downloads it into the main

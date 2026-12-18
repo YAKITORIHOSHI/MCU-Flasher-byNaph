@@ -517,7 +517,7 @@ def restore_default_boards(arguments, env, window, python=None):
 
 
 def choose_setup_purpose(arguments, window):
-    """First start only: Arduino C++, MicroPython or both, before setup downloads anything.
+    """First start only: Standard Arduino, MicroPython or both, before setup downloads anything.
 
     An installation that already has either part is recorded from what it has and never asked."""
     from src.modules import setup_purpose
@@ -662,7 +662,7 @@ def main(argv=None) -> int:
     parser.add_argument("--repair", action="store_true", help="Repair native runtime dependencies before opening")
     parser.add_argument("--install-esp-idf", action="store_true", help="Install ESP-IDF in Bootstrap before opening")
     parser.add_argument("--install-arduino", action="store_true",
-                        help="Install the Arduino C++ tools in Bootstrap before opening")
+                        help="Install the Standard Arduino tools in Bootstrap before opening")
     parser.add_argument("--check", action="store_true", help="Diagnose dependencies without installing or launching")
     parser.add_argument("--install-shortcut", action="store_true", help="Create a shortcut and Applications menu entry")
     parser.add_argument("--project", help="Open this sketch folder")

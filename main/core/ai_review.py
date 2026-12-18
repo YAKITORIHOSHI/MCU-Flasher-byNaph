@@ -1284,7 +1284,7 @@ class AIReviewManager:
 
     # ── Reverting one edit ───────────────────────────────────────────────
 
-    _REVERT_SUFFIXES = frozenset((".ino", ".cpp", ".c", ".h", ".hpp", ".py", ".txt"))
+    _REVERT_SUFFIXES = frozenset((".ino", ".cpp", ".c", ".h", ".hpp", ".s", ".py", ".txt", ".md"))
 
     def _history_root(self) -> Optional[Path]:
         store = self._ai_backup_store
@@ -1494,7 +1494,7 @@ class AIEditWatcher(QObject):
     ai_edit_detected = Signal(str, str, str, bool, bool)  # (path, before, after, before_exists, after_exists)
     _scan_finished = Signal(object)
 
-    SKETCH_EXTS = {".ino", ".cpp", ".c", ".h", ".hpp", ".py", ".txt"}
+    SKETCH_EXTS = {".ino", ".cpp", ".c", ".h", ".hpp", ".s", ".py", ".txt", ".md"}
 
     def __init__(
         self,

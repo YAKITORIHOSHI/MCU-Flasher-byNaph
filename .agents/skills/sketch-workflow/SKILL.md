@@ -21,16 +21,29 @@ prompt that it works for you, and pass it the variable if its tool does not pass
 ## Source files and verification
 
 These skills are shared by multiple projects. Read the current sketch's root `AGENTS.md` and
-`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Arduino C++ or MicroPython section below.
+`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Standard Arduino or MicroPython section below.
 If the language is unclear, use the opened root entry point or ask. The language is independent of the board.
 
-### Arduino C++
+### Standard Arduino
 
-- The main sketch is `<folder name>.ino` with one top-level `setup()` and one `loop()`. In a temporary
-  Ghost Sketch, keep the existing `.ino` entry point. MCU Flasher aligns its name with the folder on Save.
-- Keep helper headers in `src/h` and their sources in `src/cpp` (MCU Flasher moves root ones there when the
-  sketch opens): the `.ino` includes `"src/h/NAME.h"`, and `src/cpp/NAME.cpp` includes `"../h/NAME.h"`. Preserve
-  the main entry point and keep Arduino libraries compatible with the selected board and framework.
+- The main sketch is `<folder name>.ino` with one top-level `setup()` and one `loop()`, or, for an
+  Arduino C sketch, `<folder name>.c` with one top-level `int main(void)`, or, for a PLC sketch,
+  `<folder name>.S` that exports `main`. A sketch keeps exactly one main: when two root files (`.ino`, `.c` or
+  `.S`) each define one, MCU Flasher shows both names bold red and
+  refuses Compile and Upload until the user deletes one. In a temporary Ghost Sketch, keep the existing `.ino` entry
+  point. MCU Flasher aligns the main's name with the folder on Save.
+- Arduino C (the main is a `.c`): Everything remains 100% C, with no C++ dependencies. Use C headers such as
+  `<avr/io.h>` and `<util/delay.h>`, never Arduino's C++ API (`Serial`, `String`, classes) or a `.cpp` or `.hpp`
+  helper. A `.c` main replaces Arduino's own `main()`, so it suits AVR boards such as the Uno and Nano.
+- PLC (the main is `<folder name>.S`): AVR assembly in GNU `as` syntax, preprocessed, so
+  `#include <avr/io.h>` and `_SFR_IO_ADDR(PORTB)` work. Keep exactly one `.global main` with its `main:` label,
+  write no C or C++ source, and keep helper `.S` files in `src/S`. It runs on AVR boards (Uno, Nano, Mega);
+  MCU Flasher refuses Compile and Upload on other boards.
+- Keep helpers in their `src/` folders (MCU Flasher moves root ones there when the sketch opens): headers in
+  `src/h`, C++ headers in `src/hpp`, C++ sources in `src/cpp`, C sources in `src/c` and assembly (`.S`) in `src/S`.
+  The `.ino` includes `"src/h/NAME.h"`, and `src/cpp/NAME.cpp` or `src/c/NAME.c` includes `"../h/NAME.h"`.
+  Preserve the main entry point and keep Arduino libraries compatible with the selected board and framework.
+- Root `.md` files are notes: they are never compiled or uploaded.
 - Never write Wi-Fi passwords, API keys or tokens into a file. Use a Secret Key by its name, which the build
   defines as a string macro: `WiFi.begin(WIFI_SSID, WIFI_PASSWORD);`. Ask the user to add a missing key under
   **SECRET KEY**.
@@ -81,8 +94,8 @@ For the board's behavior after an upload, its prints, errors and tracebacks, rea
 Use `.mcu_flasher_build_cache/.mcu_ai_edits/M-D-YY/sessionN/editN.txt` only when asked to recover or compare an AI edit. Read the
 requested copy and leave the backup intact. Never read `.mcu_flasher_build_cache/.mcu_ai_edits/.state`. The user can revert from **AI Changes**.
 
-Keep edits at the sketch root, with C++ helpers in its `src/h` and `src/cpp` and a Web Bundle's files
-in `data/`. Use project-relative paths. Leave parent and sibling projects alone.
+Keep edits at the sketch root, with helpers in its `src/h`, `src/hpp`, `src/cpp`, `src/c` and `src/S`
+and a Web Bundle's files in `data/`. Use project-relative paths. Leave parent and sibling projects alone.
 Keep `.mcu_flasher_build_cache/`, `.pio/`, `.venv/`, `.venv-previous-*/`, `.vscode/`, `.clangd/`, `.opencode/`,
 `.claude/` and `.agents/` under application or tool ownership. Use only the documented read-only state,
 monitor logs, notifications and recovery files when the task needs them.

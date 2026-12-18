@@ -1,7 +1,41 @@
 package com.platformio.mcuflasher.sketches
 
 import android.text.format.DateUtils
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.IntOffset
+import com.platformio.mcuflasher.ui.theme.DeepNavy
+import com.platformio.mcuflasher.ui.theme.FlasherMint
+import com.platformio.mcuflasher.ui.theme.Frost
+import com.platformio.mcuflasher.ui.theme.Mist
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -231,6 +265,7 @@ private fun SketchLibraryScreen(
     var adding by rememberSaveable { mutableStateOf(false) }
     var tickets by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<SketchName?>(null) }
     val entries = remember(session.entries, section) {
         when (section) {
             SketchSection.RECENT -> session.entries.filter { it.openedAt > 0 }.sortedByDescending { it.openedAt }
@@ -259,10 +294,31 @@ private fun SketchLibraryScreen(
         },
         refresh = model::refresh,
         refreshCloud = model::refreshCloud,
+        clearRecent = model::clearRecent,
+        clean = model::cleanSketch,
+        delete = { deleting = it },
         signOut = model::signOut,
         openTickets = { tickets = true },
         openSearch = { searching = true },
     )
+    deleting?.let { name ->
+        GlassDialog(
+            title = "Delete ${name.stem}?",
+            onDismiss = { deleting = null },
+            actions = {
+                TextButton(onClick = { deleting = null }) { Text("Keep it") }
+                GlassButton("Delete", {
+                    deleting = null
+                    model.deleteSketch(name)
+                }, enabled = !session.busy, primary = true)
+            },
+        ) {
+            Text(
+                "This removes the sketch, its files, saved builds and Local Secret Keys from this phone. " +
+                    "A copy in Cloud sketches stays there.",
+            )
+        }
+    }
     if (tickets) DeveloperTicketsScreen(session.uid, session.email) { tickets = false }
     if (searching) SketchSearchCard(session.store, model::openAt) { searching = false }
     if (adding) {
@@ -286,6 +342,9 @@ private fun SketchLibrary(
     add: () -> Unit,
     refresh: () -> Unit,
     refreshCloud: () -> Unit,
+    clearRecent: () -> Unit,
+    clean: (SketchName) -> Unit,
+    delete: (SketchName) -> Unit,
     signOut: () -> Unit,
     openTickets: () -> Unit,
     openSearch: () -> Unit,
@@ -308,12 +367,17 @@ private fun SketchLibrary(
                         "Sketch library", style = MaterialTheme.typography.headlineSmall,
                         modifier = Modifier.weight(1f).semantics { heading() },
                     )
-                    // A list on screen keeps its place: refreshing it shows this spinner, not one over the rows.
-                    if (busy && listed) GlassSpinner(Modifier.padding(horizontal = 8.dp), description = "Refreshing")
-                    if (isCloud) {
-                        GlassIconButton(R.drawable.ic_glass_refresh, "Refresh Cloud sketches", refreshCloud,
-                            enabled = !busy, size = 40.dp)
+                    // Recent's Clear empties the list only: every sketch stays in Sketches.
+                    if (section == SketchSection.RECENT) {
+                        GlassButton("Clear", clearRecent, Modifier.padding(end = 8.dp), enabled = !busy && entries.isNotEmpty(), compact = true)
                     }
+                    // A list on screen keeps its place: the refresh icon itself turns while the library works.
+                    RefreshButton(
+                        if (isCloud) "Refresh Cloud sketches" else "Refresh sketches",
+                        busy = busy && (listed || isCloud),
+                        enabled = !busy,
+                        onClick = if (isCloud) refreshCloud else refresh,
+                    )
                 }
                 LibraryTabs(section, selectSection)
                 SearchEntryCard(enabled = !busy, onClick = openSearch)
@@ -330,13 +394,14 @@ private fun SketchLibrary(
                         GlassNotice(error, failed = true)
                         if (!isCloud) TextButton(onClick = refresh, enabled = !busy) { Text("Refresh sketches") }
                     }
+                    session.notice?.takeIf { error == null && !isCloud }?.let { notice -> item { GlassNotice(notice) } }
                     if (isCloud) {
                         val cloud = session.cloudEntries
                         if (cloud?.isEmpty() == true && error == null) item { EmptySketchList(section) }
                         items(cloud.orEmpty(), key = { it.id }) { entry ->
                             val detail = if (entry.fileCount == 1) "Updated ${entry.updated}"
                             else "Updated ${entry.updated} · ${entry.fileCount} files"
-                            SketchRow(entry.name, detail, !busy) { openCloud(entry) }
+                            SketchRow(entry.name, detail, !busy, kind = entry.kind) { openCloud(entry) }
                         }
                     } else {
                         if (entries.isEmpty() && !busy && error == null) item { EmptySketchList(section) }
@@ -346,8 +411,20 @@ private fun SketchLibrary(
                             val relativeTime = DateUtils.getRelativeTimeSpanString(
                                 time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
                             )
-                            SketchRow(entry.name.fileName, "${if (recent) "Opened" else "Saved"} $relativeTime", !busy) {
-                                open(entry.name)
+                            val detail = "${if (recent) "Opened" else "Saved"} $relativeTime"
+                            val kind = SketchLayout.kindLabel(entry.main)
+                            if (recent) {
+                                SketchRow(entry.main, detail, !busy, cloud = entry.cloud, kind = kind) { open(entry.name) }
+                            } else {
+                                // Sketches rows slide left, as in Gmail, to show Clean and Delete.
+                                SwipeActionsRow(
+                                    name = entry.name.stem,
+                                    enabled = !busy,
+                                    clean = { clean(entry.name) },
+                                    delete = { delete(entry.name) },
+                                ) { tap ->
+                                    SketchRow(entry.main, detail, !busy, cloud = entry.cloud, kind = kind) { tap { open(entry.name) } }
+                                }
                             }
                         }
                     }
@@ -470,8 +547,117 @@ private fun EmptySketchList(section: SketchSection) {
     }
 }
 
+/** The library's refresh button: its own icon turns while the list loads, in place of a spinner beside it. */
 @Composable
-private fun SketchRow(title: String, detail: String, enabled: Boolean, open: () -> Unit) {
+private fun RefreshButton(description: String, busy: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val turn = remember { Animatable(0f) }
+    LaunchedEffect(busy) {
+        if (busy) {
+            while (true) turn.animateTo(turn.value + 360f, tween(900, easing = LinearEasing))
+        } else {
+            // Finish the turn it is in, so the arrow comes to rest upright instead of jumping back.
+            val rest = (360f - turn.value % 360f) % 360f
+            if (rest > 0f) turn.animateTo(turn.value + rest, tween((rest / 360f * 900f).toInt().coerceAtLeast(1), easing = LinearEasing))
+            turn.snapTo(0f)
+        }
+    }
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 40.dp) {
+        IconButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.size(40.dp).glassSheet(CircleShape)
+                .semantics { if (busy) stateDescription = "Refreshing" },
+        ) {
+            Icon(
+                painterResource(R.drawable.ic_glass_refresh), contentDescription = description,
+                modifier = Modifier.size(18.dp).rotate(turn.value),
+                tint = if (busy) FlasherMint else LocalContentColor.current,
+            )
+        }
+    }
+}
+
+/**
+ * A Sketches row that slides left to show Clean (yellow) and Delete (red), as Gmail's rows do. A tap on a slid
+ * row closes it; TalkBack offers both actions on the row itself.
+ */
+@Composable
+private fun SwipeActionsRow(
+    name: String,
+    enabled: Boolean,
+    clean: () -> Unit,
+    delete: () -> Unit,
+    content: @Composable (tap: (() -> Unit) -> Unit) -> Unit,
+) {
+    val reveal = with(LocalDensity.current) { 132.dp.toPx() }
+    var offset by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    fun settle(target: Float) {
+        scope.launch { animate(offset, target, animationSpec = tween(180)) { value, _ -> offset = value } }
+    }
+    val shown = (-offset / reveal).coerceIn(0f, 1f)
+    Box(
+        Modifier.fillMaxWidth().semantics {
+            customActions = listOf(
+                CustomAccessibilityAction("Clean $name") { clean(); true },
+                CustomAccessibilityAction("Delete $name") { delete(); true },
+            )
+        },
+    ) {
+        if (shown > 0f) {
+            Row(
+                Modifier.matchParentSize().alpha(shown).padding(end = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SwipeAction(R.drawable.ic_glass_clean, "Clean", CleanYellow, DeepNavy, enabled) {
+                    settle(0f)
+                    clean()
+                }
+                SwipeAction(R.drawable.ic_sketch_delete, "Delete", DeleteRed, Frost, enabled) {
+                    settle(0f)
+                    delete()
+                }
+            }
+        }
+        Box(
+            Modifier.offset { IntOffset(offset.roundToInt(), 0) }.draggable(
+                state = rememberDraggableState { delta -> offset = (offset + delta).coerceIn(-reveal, 0f) },
+                orientation = Orientation.Horizontal,
+                enabled = enabled,
+                onDragStopped = { velocity ->
+                    settle(if (offset < -reveal / 2 || velocity < -900f) -reveal else 0f)
+                },
+            ),
+        ) {
+            content { action -> if (offset < 0f) settle(0f) else action() }
+        }
+    }
+}
+
+@Composable
+private fun SwipeAction(icon: Int, label: String, fill: Color, ink: Color, enabled: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.size(width = 60.dp, height = 56.dp).clip(RoundedCornerShape(14.dp))
+            .background(fill.copy(alpha = if (enabled) 0.92f else 0.45f))
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = ink, modifier = Modifier.size(20.dp))
+        Text(label, color = ink, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun SketchRow(
+    title: String,
+    detail: String,
+    enabled: Boolean,
+    cloud: Boolean = false,
+    kind: String? = null,
+    open: () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().glassSheet(RoundedCornerShape(16.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = open)
@@ -486,15 +672,25 @@ private fun SketchRow(title: String, detail: String, enabled: Boolean, open: () 
             )
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                // Only a sketch that came from Cloud sketches is marked; a local one needs nothing.
+                if (cloud) {
+                    Icon(
+                        painterResource(R.drawable.ic_glass_cloud), contentDescription = "From Cloud",
+                        tint = FlasherMint, modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
             Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                detail,
+                if (kind != null) "$kind · $detail" else detail,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -511,12 +707,21 @@ private fun NewSketchDialog(model: SketchViewModel, session: SketchSession, dism
     var input by rememberSaveable { mutableStateOf("") }
     var inputError by rememberSaveable { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
+    var plc by rememberSaveable { mutableStateOf(false) }
+    var cMain by rememberSaveable { mutableStateOf(false) }
+    var chosen by rememberSaveable { mutableStateOf(setOf<String>()) }
+    val kind = when {
+        plc -> SketchKind.PLC
+        cMain -> SketchKind.C
+        else -> SketchKind.INO
+    }
+    val extras = NewSketchExtra.entries.filter { it.name in chosen && kind in it.kinds }
     val candidate = remember(input) { runCatching { SketchName.parse(input) } }
     val error = inputError ?: session.error
     val create = {
         if (!session.busy) {
             candidate.fold(
-                onSuccess = model::create,
+                onSuccess = { name -> model.create(name, kind, extras.flatMap { it.files(name.stem) }) },
                 onFailure = { inputError = it.message },
             )
         }
@@ -537,7 +742,9 @@ private fun NewSketchDialog(model: SketchViewModel, session: SketchSession, dism
                 model.clearSketchError()
             },
             label = { Text("Sketch name") },
-            supportingText = { Text(error ?: candidate.getOrNull()?.fileName ?: "Saved with the .ino extension") },
+            supportingText = {
+                Text(error ?: candidate.getOrNull()?.mainFor(kind) ?: "Saved with the .${kind.extension} extension")
+            },
             isError = error != null,
             singleLine = true,
             enabled = !session.busy,
@@ -548,8 +755,76 @@ private fun NewSketchDialog(model: SketchViewModel, session: SketchSession, dism
             modifier = Modifier.fillMaxWidth().focusRequester(focus),
         )
         LaunchedEffect(Unit) { focus.requestFocus() }
+        Text("Type", color = Mist, style = MaterialTheme.typography.labelMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            KindChip("Standard Arduino", !plc, enabled = !session.busy) { plc = false }
+            KindChip("PLC", plc, enabled = !session.busy) { plc = true }
+        }
+        if (!plc) {
+            Text("Main file", color = Mist, style = MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                KindChip(".ino (Arduino C++)", !cMain, enabled = !session.busy) { cMain = false }
+                KindChip(".c (Arduino C)", cMain, enabled = !session.busy) { cMain = true }
+            }
+        }
+        Text(
+            when (kind) {
+                SketchKind.INO -> "setup() and loop(), for every board."
+                SketchKind.C -> "Plain C with its own main(), for AVR boards (Uno, Nano, Mega). Everything stays C."
+                SketchKind.PLC -> "AVR assembly with a global main, for AVR boards (Uno, Nano, Mega)."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text("Add with it", color = Mist, style = MaterialTheme.typography.labelMedium)
+        NewSketchExtra.entries.filter { kind in it.kinds }.forEach { extra ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).toggleable(
+                    value = extra.name in chosen, enabled = !session.busy, role = Role.Checkbox,
+                    onValueChange = { on -> chosen = if (on) chosen + extra.name else chosen - extra.name },
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = extra.name in chosen, onCheckedChange = null, enabled = !session.busy)
+                Column(Modifier.padding(start = 8.dp)) {
+                    Text(extra.label, style = MaterialTheme.typography.bodyMedium)
+                    Text(extra.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        Text(
+            "MicroPython sketches (main.py) are made and run in MCU Flasher on the desktop.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
+/** What New sketch can make beside the main file, and for which kinds of sketch it fits. */
+private enum class NewSketchExtra(val label: String, val note: String, val kinds: Set<SketchKind>) {
+    WEB("Web Bundle", "data/index.html, style.css and app.js, served from LittleFS", setOf(SketchKind.INO)),
+    CPP("C++ module", "src/hpp/Module.hpp and src/cpp/Module.cpp", setOf(SketchKind.INO)),
+    C("C module", "src/h/module.h and src/c/module.c", setOf(SketchKind.INO, SketchKind.C)),
+    ASM("Assembly helper", "src/S/helpers.S", setOf(SketchKind.C, SketchKind.PLC)),
+    NOTES("Notes", "README.md beside the main file", SketchKind.entries.toSet());
+
+    fun files(sketch: String): List<Pair<String, String>> = when (this) {
+        WEB -> SketchLayout.webBundle(sketch)
+        CPP -> listOf(
+            "src/hpp/Module.hpp" to "#pragma once\n\n#include <Arduino.h>\n\nvoid moduleBegin();\n",
+            "src/cpp/Module.cpp" to "#include \"../hpp/Module.hpp\"\n\nvoid moduleBegin() {\n\n}\n",
+        )
+        C -> listOf(
+            "src/h/module.h" to "#pragma once\n\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n" +
+                "void module_init(void);\n\n#ifdef __cplusplus\n}\n#endif\n",
+            "src/c/module.c" to "#include \"../h/module.h\"\n\nvoid module_init(void) {\n\n}\n",
+        )
+        ASM -> listOf("src/S/helpers.S" to "#include <avr/io.h>\n\n")
+        NOTES -> listOf("README.md" to "# $sketch\n\n")
+    }
+}
+
+private val CleanYellow = Color(0xFFFFD25A)
+private val DeleteRed = Color(0xFFFF5F6D)
 private const val LOGO_TAPS = 5
 private const val LOGO_TAP_WINDOW_MS = 800L

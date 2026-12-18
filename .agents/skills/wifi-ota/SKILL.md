@@ -17,10 +17,10 @@ in, and keep the same password in every later sketch, because MCU Flasher saves 
 first upload and asks again only when the board refuses it.
 
 These skills are shared by multiple projects. Read the current sketch's root `AGENTS.md` and
-`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Arduino C++ or MicroPython section below.
+`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Standard Arduino or MicroPython section below.
 If the language is unclear, use the opened root entry point or ask. The language is independent of the board.
 
-### Arduino C++
+### Standard Arduino
 
 **What the board needs, uploaded once over USB**
 

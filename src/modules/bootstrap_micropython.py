@@ -110,7 +110,7 @@ def complete_offer(choice, *, view, cancelled=None) -> bool:
     except Exception as error:  # pylint: disable=broad-except
         view.end_progress()
         view.result(f"ESP-IDF setup failed: {error}", "warn")
-        view.result("Arduino C++ sketches are unaffected. Retry from Settings → MicroPython setup; "
+        view.result("Standard Arduino sketches are unaffected. Retry from Settings → MicroPython setup; "
                     f"the full output is in {micropython_tools.tool_store() / 'setup.log'}.", "warn")
         return False
     view.end_progress()

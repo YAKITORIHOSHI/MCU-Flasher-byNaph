@@ -5,7 +5,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,7 +30,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -42,6 +40,8 @@ import com.platformio.mcuflasher.ui.GlassDialog
 import com.platformio.mcuflasher.ui.GlassNotice
 import com.platformio.mcuflasher.ui.glassFieldColors
 import com.platformio.mcuflasher.ui.glassSheet
+import com.platformio.mcuflasher.ui.liquidGlass
+import com.platformio.mcuflasher.ui.theme.Frost
 import com.platformio.mcuflasher.ui.theme.Mist
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -62,6 +62,8 @@ private enum class NewFileKind(val label: String, val extensions: List<String>, 
     PAIR(".h + .cpp", listOf("h", "cpp"), "A header and its matching source, ready for a class or module."),
     C(".c source", listOf("c"), "Plain C code."),
     HPP(".hpp header", listOf("hpp"), "A C++-only header."),
+    ASM(".S assembly", listOf("S"), "AVR assembly, such as a PLC sketch's helpers. It is kept in src/S."),
+    MARKDOWN(".md note", listOf("md"), "Markdown notes kept beside the main file, such as a README. It is never compiled."),
     NOTE(".txt note", listOf("txt"), "Notes kept with the sketch. It is never compiled."),
 }
 
@@ -75,6 +77,8 @@ private fun starterText(name: String, headers: Set<String>): String {
             if (own != null) "#include \"$own\"\n\n" else "#include <Arduino.h>\n\n"
         }
         "c" -> "#include <stdint.h>\n\n"
+        "s" -> "#include <avr/io.h>\n\n"
+        "md" -> "# $stem\n\n"
         else -> ""
     }
 }
@@ -82,7 +86,7 @@ private fun starterText(name: String, headers: Set<String>): String {
 private fun isHeader(name: String) = name.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("h", "hpp")
 
 /**
- * Adds files to the open sketch: a type picker for .ino, .h, .cpp, .c, .hpp and .txt files (or a header with
+ * Adds files to the open sketch: a type picker for .ino, .h, .cpp, .c, .hpp, .S, .md and .txt files (or a header with
  * its source), optional starter text, and an import of text files already on the phone.
  */
 @Composable
@@ -174,7 +178,7 @@ internal fun AddSketchFileDialog(
         ) {
             Checkbox(checked = starter, onCheckedChange = null)
             Text(
-                "Start with a template (#pragma once for headers, an #include for sources)",
+                "Start with a template (#pragma once for headers, an #include for sources, a title for notes)",
                 Modifier.padding(start = 8.dp),
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -184,7 +188,7 @@ internal fun AddSketchFileDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                "Already have the file? Import .ino, .h, .hpp, .cpp, .c or .txt files from this phone. " +
+                "Already have the file? Import .ino, .h, .hpp, .cpp, .c, .S, .md or .txt files from this phone. " +
                     "Each is copied into the sketch with its own name.",
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -200,20 +204,20 @@ internal fun AddSketchFileDialog(
     }
 }
 
+/** One choice of a few: the chosen one is liquid glass, as the tabs are. */
 @Composable
-private fun KindChip(label: String, selected: Boolean, select: () -> Unit) {
+internal fun KindChip(label: String, selected: Boolean, enabled: Boolean = true, select: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
-    val colors = MaterialTheme.colorScheme
     Box(
         Modifier.heightIn(min = 40.dp)
-            .then(if (selected) Modifier.background(colors.primary, shape) else Modifier.glassSheet(shape))
-            .selectable(selected = selected, role = Role.RadioButton, onClick = select)
+            .then(if (selected) Modifier.liquidGlass(shape) else Modifier.glassSheet(shape))
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = select)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = if (selected) colors.onPrimary else Color.Unspecified,
+            color = (if (selected) Frost else Mist).copy(alpha = if (enabled) 1f else 0.45f),
             style = MaterialTheme.typography.labelLarge,
             fontFamily = FontFamily.Monospace,
         )
@@ -230,7 +234,7 @@ private fun readImports(context: Context, uris: List<Uri>, existing: List<String
         val name = displayName(context, uri) ?: "A file"
         try {
             val checked = sketchFileName(name)
-            require(name.contains('.')) { "$name has no file type. Use .ino, .cpp, .c, .h, .hpp or .txt." }
+            require(name.contains('.')) { "$name has no file type. Use .ino, .cpp, .c, .h, .hpp, .S, .md or .txt." }
             require(taken.none { it.equals(checked, ignoreCase = true) }) { "$checked already exists in this sketch." }
             require(taken.size < MAX_SKETCH_FILES) { "A sketch holds up to $MAX_SKETCH_FILES files." }
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readAtMost(MAX_SKETCH_FILE_BYTES + 1) }

@@ -42,16 +42,19 @@ MAX_RESPONSE_BYTES = 24 * 1024 * 1024
 MAX_HISTORY_BYTES = 16 * 1024 * 1024
 MAX_REVISIONS = 20
 MAX_SKETCHES = 100
-SOURCE_SUFFIXES = frozenset({".ino", ".cpp", ".c", ".h", ".hpp", ".py", ".txt"})
+SOURCE_SUFFIXES = frozenset({".ino", ".cpp", ".c", ".h", ".hpp", ".s", ".py", ".txt"})
 LINK_NAME = ".mcu_cloud_link.json"
 # A sketch's src/ folder (its other .cpp and .h files) and data/ folder (its Web Bundle for LittleFS)
 # travel with it. The published database rules take only flat names that end in a sketch suffix, so
 # each such file is kept under one flat name: src/h/Name.h as "src~h~Name.h.txt", data/index.html as
 # "data~index.html.txt". A file whose bytes are not UTF-8 text is kept as Base64, marked by ".b64" after
 # its folder: "data.b64~logo.png.txt". In a part of the path, "%" is written "%25" and "~" "%7E".
+# A Markdown note in the sketch folder itself travels the same way: README.md as "note~README.md.txt".
 SKETCH_FOLDERS = ("src", "data")
 FOLDER_SEPARATOR = "~"
-_FOLDER_TOKENS = {"src": ("src", False), "data": ("data", False), "src.b64": ("src", True), "data.b64": ("data", True)}
+NOTE_SUFFIX = ".md"
+_FOLDER_TOKENS = {"src": ("src", False), "data": ("data", False), "src.b64": ("src", True), "data.b64": ("data", True),
+                  "note": ("", False), "note.b64": ("", True)}
 # Every file in data/ goes to the board; src/ carries what the Arduino IDE and PlatformIO compile there.
 SRC_FOLDER_SUFFIXES = frozenset({".ino", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".s", ".txt"})
 MAX_FOLDER_DEPTH = 8
@@ -165,6 +168,10 @@ def folder_entry(name: str) -> tuple[str, bool] | None:
     folder, binary = _FOLDER_TOKENS[token]
     parts = [re.sub("%(25|7[Ee])", lambda match: "%" if match.group(1) == "25" else "~", part)
              for part in rest.split(FOLDER_SEPARATOR)]
+    if not folder:  # A root Markdown note.
+        if len(parts) != 1 or not _path_part(parts[0]) or Path(parts[0]).suffix.lower() != NOTE_SUFFIX:
+            raise CloudError(f"The cloud sketch file {name} is not a valid Markdown note name.")
+        return parts[0], binary
     if len(parts) > MAX_FOLDER_DEPTH or not all(_path_part(part) for part in parts):
         raise CloudError(f"The cloud sketch file {name} has an invalid {folder} folder path.")
     return "/".join((folder, *parts)), binary
@@ -173,6 +180,8 @@ def folder_entry(name: str) -> tuple[str, bool] | None:
 def _folder_name(relative: str, binary: bool) -> str:
     """The flat cloud name of ``relative`` (``src/...`` or ``data/...``); ``binary``: kept as Base64."""
     folder, *parts = relative.split("/")
+    if not parts:  # A root Markdown note: README.md is "note~README.md.txt".
+        folder, parts = "note", [folder]
     name = (folder + (".b64" if binary else "") + FOLDER_SEPARATOR
             + FOLDER_SEPARATOR.join(part.replace("%", "%25").replace("~", "%7E") for part in parts) + ".txt")
     try:
@@ -205,11 +214,19 @@ def _folder_content(relative: str, raw: bytes) -> tuple[str, str]:
 
 
 def _folder_files(folder: Path) -> list[tuple[str, Path]]:
-    """(path in the sketch, file) for each src/ and data/ file a cloud sketch carries.
+    """(path in the sketch, file) for each src/ and data/ file a cloud sketch carries, and each root .md
+    note (its path is just its name).
 
     Hidden files and folders stay out, as in the sketch folder itself; a link is refused, never followed.
     """
     found: list[tuple[str, Path]] = []
+    for item in sorted(folder.iterdir(), key=lambda path: path.name):
+        if item.name.startswith(".") or item.suffix.lower() != NOTE_SUFFIX:
+            continue
+        if _redirected_directory(item) or item.is_symlink():
+            raise CloudError(f"{item.name} is a symbolic link. Cloud sketches keep real files only.")
+        if item.is_file():
+            found.append((item.name, item))
     for top_name in SKETCH_FOLDERS:
         top = folder / top_name
         if not os.path.lexists(top):
@@ -381,8 +398,8 @@ def _root_snapshot(root: Path | str) -> dict[str, dict[str, str]]:
             if total > MAX_SOURCE_BYTES:
                 raise CloudError("Cloud sketches allow up to 4 MiB of source and notes.")
             if folder_entry(name) is not None:
-                raise CloudError(f"Rename {name}: names that start with src~ or data~ stand for files "
-                                 "in the src and data folders of a cloud sketch.")
+                raise CloudError(f"Rename {name}: names that start with src~, data~ or note~ stand for files "
+                                 "in the src and data folders and Markdown notes of a cloud sketch.")
             text = raw.decode("utf-8")
             key = base64.urlsafe_b64encode(name.encode("utf-8")).decode("ascii").rstrip("=")
             result[key] = {"name": name, "content": text, "sha256": hashlib.sha256(raw).hexdigest()}
@@ -461,6 +478,10 @@ def new_sketch_tag(files: dict) -> str:
     main = next((entry["name"] for entry in entries if Path(entry["name"]).suffix.lower() in {".ino", ".cpp", ".c"}
                  and re.search(r"\bsetup\s*\(", entry.get("content") or "")
                  and re.search(r"\bloop\s*\(", entry.get("content") or "")), None)
+    # Arduino C: the root .c that defines main().
+    main = main or next((entry["name"] for entry in entries if Path(entry["name"]).suffix.lower() == ".c"
+                         and FOLDER_SEPARATOR not in entry["name"]
+                         and re.search(r"\bint\s+main\s*\(", entry.get("content") or "")), None)
     main = (main or next((name for name in names if name.lower().endswith(".ino")), None)
             or ("main.py" if "main.py" in names else (names[0] if names else "sketch")))
     return (time.strftime("$%m%d%y\\%H%M!") + Path(main).stem.lower() + "#"
@@ -1113,8 +1134,12 @@ class CloudSketchService:
                     names.append(base64.b64decode(padded, altchars=b"-_", validate=True).decode("utf-8"))
                 except ValueError:
                     continue
-        language = ("MicroPython" if "main.py" in names and not any(name.lower().endswith(".ino") for name in names)
-                    else "Arduino C++")
+        roots = [name[:-4] if name.endswith(".txt") and Path(name[:-4]).suffix else name
+                 for name in names if FOLDER_SEPARATOR not in name]
+        inos = any(name.lower().endswith(".ino") for name in roots)
+        language = ("MicroPython" if "main.py" in roots and not inos
+                    else "PLC" if not inos and any(name.endswith(".S") for name in roots)
+                    else "Standard Arduino")
         return dict(meta, language=language)
 
     def list_sketches(self, *, languages=True) -> list[dict]:

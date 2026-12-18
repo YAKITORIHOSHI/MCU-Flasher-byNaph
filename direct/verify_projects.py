@@ -386,7 +386,7 @@ class ProjectChecks(unittest.TestCase):
             dialog._open_path_edit.setText(str(no_source_project))
             self.wait_for_existing_preview(dialog)
             self.assertFalse(dialog._existing_preview_lbl.isHidden())
-            self.assertIn("Arduino .ino", dialog._existing_preview_lbl.text())
+            self.assertIn("Standard Arduino sketch (a root .ino", dialog._existing_preview_lbl.text())
             if RENDER_DIR:
                 APP.processEvents()
                 self.assertLess(dialog._existing_files_list.height(), 60)
@@ -714,7 +714,7 @@ class ProjectChecks(unittest.TestCase):
                 dialog._open_existing()
             choose_window.assert_not_called()
             dirty_prompt.assert_not_called()
-            self.assertIn("Arduino .ino", dialog._existing_status.text())
+            self.assertIn("Standard Arduino sketch (a root .ino", dialog._existing_status.text())
             self.assertIsNone(dialog.selected_project)
         finally:
             dialog.close()
@@ -837,6 +837,7 @@ class ProjectChecks(unittest.TestCase):
                 try:
                     dialog._new_parent_edit.setText(str(self.folder))
                     dialog._new_name_edit.setText(target.name)
+                    dialog._main_combo.setCurrentIndex(dialog._main_combo.findData(".ino"))
                     dialog._cb_include_h.setChecked(True)
                     dialog._cb_include_cpp.setChecked(True)
                     self.assertIn(f'Sketch sources include "{target.name}.h".',
@@ -900,7 +901,7 @@ class ProjectChecks(unittest.TestCase):
             while not running.data(_RECENT_LANGUAGE_ROLE) and time.monotonic() < deadline:
                 APP.processEvents()
                 time.sleep(0.01)
-            self.assertEqual(running.data(_RECENT_LANGUAGE_ROLE), ["Arduino C++", "OTA"],
+            self.assertEqual(running.data(_RECENT_LANGUAGE_ROLE), ["Standard Arduino", "OTA"],
                              "Open windows (saved or Ghost) carry the language and OTA tags")
             dialog._tabs.setCurrentIndex(3)
             for theme in ("default", "light", "solarized_dark"):
@@ -1069,9 +1070,9 @@ class ProjectChecks(unittest.TestCase):
                 APP.processEvents()
                 time.sleep(0.01)
             self.assertEqual([recent.item(row).data(_RECENT_LANGUAGE_ROLE) for row in range(2)],
-                             [["Arduino C++"], ["MicroPython"]])
+                             [["Standard Arduino"], ["MicroPython"]])
             self.assertEqual([recent.item(row).data(SKETCH_CLOUD_ROLE) for row in range(2)], [True, None])
-            self.assertIn("(Cloud sketch, Arduino C++)", recent.item(0).data(Qt.ItemDataRole.AccessibleTextRole))
+            self.assertIn("(Cloud sketch, Standard Arduino)", recent.item(0).data(Qt.ItemDataRole.AccessibleTextRole))
             dialog.show()
             self.assertFalse(recent.viewport().grab().isNull())  # paints the cloud mark beside the name
             self.assertEqual(recent.item(1).data(Qt.ItemDataRole.UserRole), str(python))
@@ -1235,6 +1236,12 @@ class ProjectChecks(unittest.TestCase):
         dialog._new_parent_edit.setText(str(self.folder))
         dialog._new_name_edit.setText("new_project")
         try:
+            # Standard Arduino waits for the main sketch choice before it creates anything.
+            with patch.object(dialog, "_choose_project_window", return_value=True):
+                dialog._create_project()
+            api.create_project.assert_not_called()
+            self.assertIn("Choose the main sketch", dialog._new_status.text())
+            dialog._main_combo.setCurrentIndex(dialog._main_combo.findData(".ino"))
             with patch.object(dialog, "_choose_project_window", return_value=True):
                 dialog._create_project()
             api.create_project.assert_called_once()
@@ -1285,6 +1292,7 @@ class ProjectChecks(unittest.TestCase):
         config.set_active_sketch_dir(str(self.folder / "sketch"))
         dialog = ProjectDialog(api, initial_dir=str(self.folder / "sketch"), open_in_new_window=True)
         dialog._new_name_edit.setText("SensorLogger")
+        dialog._main_combo.setCurrentIndex(dialog._main_combo.findData(".ino"))
         dialog._cb_include_h.setChecked(True)
         dialog._cb_include_cpp.setChecked(True)
         dialog._template_combo.setCurrentIndex(2)

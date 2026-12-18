@@ -23,10 +23,10 @@ connected. Never infer a target from `platformio.ini`, installed packages, a fil
 ## Use the selected target
 
 These skills are shared by multiple projects. Read the current sketch's root `AGENTS.md` and
-`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Arduino C++ or MicroPython section below.
+`project_language` in `.mcu_flasher_build_cache/project_state.json` when available. Use the matching Standard Arduino or MicroPython section below.
 If the language is unclear, use the opened root entry point or ask. The language is independent of the board.
 
-### Arduino C++
+### Standard Arduino
 
 - Match the selected exact target and its declared `hardware.framework`. Check that each Arduino
   library supports the selected architecture and the API used in the source.

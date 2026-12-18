@@ -79,6 +79,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class FlasherApplication : Application() {
     internal val controller by lazy { FlashController(this) }
+    internal val work by lazy { BackgroundWork(this) }
+
+    override fun onCreate() {
+        super.onCreate()
+        registerActivityLifecycleCallbacks(work)
+    }
 }
 
 class FlashViewModel(application: Application) : AndroidViewModel(application) {
@@ -763,10 +769,26 @@ internal class FlashController(private val app: FlasherApplication) {
         }
     }
 
+    /**
+     * The Serial monitor takes the board over from the upload card. The upload's own USB session ends and a plain
+     * monitor session reopens on the same device, as choosing the device again does, so Send reaches the board: the
+     * session that wrote the firmware kept reading but its writes could go nowhere until the device was chosen again.
+     */
+    fun monitorAfterUpload() {
+        val current = work ?: return
+        if (current.operation == Operation.UPLOAD && state.value.phase == FlashPhase.MONITORING) closeMonitor(current)
+    }
+
     /** Sends [text] and the chosen line ending to the board, over USB or the Wi-Fi link. */
     fun sendSerial(text: String) {
         val current = state.value
         if (!current.canSend) return
+        // A USB line goes only to a session that is reading the board; otherwise the monitor starts again first.
+        if (current.wifiSelected == null && work?.let { it.started && !it.stopping.get() } != true) {
+            restartMonitor()
+            state.update { it.copy(message = "The serial monitor is reconnecting. Send again in a moment.", failed = false) }
+            return
+        }
         val bytes = (text + current.lineEnding.chars).toByteArray()
         if (current.wifiSelected != null) {
             val link = wifiLink ?: return
@@ -942,7 +964,7 @@ internal class FlashController(private val app: FlasherApplication) {
                         decoder.decode(pending, chars, false)
                         pending.compact()
                         chars.flip()
-                        batch.append(chars.filter { !it.isISOControl() || it in "\r\n\t" })
+                        batch.append(chars.filter { !it.isISOControl() || it in "\r\n\t\u001B" })
                         chars.clear()
                     }
                     val now = System.nanoTime()
@@ -1184,7 +1206,7 @@ internal class FlashController(private val app: FlasherApplication) {
                 decoder.decode(pending, chars, false)
                 pending.compact()
                 chars.flip()
-                batch.append(chars.filter { !it.isISOControl() || it in "\r\n\t" })
+                batch.append(chars.filter { !it.isISOControl() || it in "\r\n\t\u001B" })
                 chars.clear()
             }
             val now = System.nanoTime()

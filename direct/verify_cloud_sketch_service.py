@@ -279,7 +279,7 @@ class CloudChecks(unittest.TestCase):
 
         rows = self.service.list_sketches()
         self.assertEqual({row["id"]: row["language"] for row in rows},
-                         {arduino["id"]: "Arduino C++", micropython["id"]: "MicroPython"})
+                         {arduino["id"]: "Standard Arduino", micropython["id"]: "MicroPython"})
         base = f"/users/{self.http.uid}/cloud_sketches"
         expected = [("GET", base, ["true"])]
         for meta in (arduino, micropython):
@@ -304,7 +304,7 @@ class CloudChecks(unittest.TestCase):
         with patch.object(self.service, "_transport", unavailable):
             rows = {row["id"]: row for row in self.service.list_sketches()}
         self.assertNotIn("language", rows[micropython["id"]])
-        self.assertEqual(rows[arduino["id"]]["language"], "Arduino C++")
+        self.assertEqual(rows[arduino["id"]]["language"], "Standard Arduino")
 
     def test_duplicate_upload_requires_choice_and_numbers_available_names(self):
         self.login()

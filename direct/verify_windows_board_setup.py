@@ -32,7 +32,7 @@ def preparation_code():
     worker = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                   and node.name == "_run_setup_in_thread")
     statements = next(node.body for node in worker.body if isinstance(node, ast.Try))
-    # Board preparation runs only for Arduino C++ (the first start's purpose question).
+    # Board preparation runs only for Standard Arduino (the first start's purpose question).
     arduino = next((node.body for node in statements if isinstance(node, ast.If)
                     and ast.unparse(node.test) == "arduino_wanted"), None)
     if arduino is not None:

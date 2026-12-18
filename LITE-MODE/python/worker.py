@@ -25,8 +25,8 @@ from resources import Inventory, main_download_directory
 
 LITE = Path(__file__).resolve().parents[1]
 ORIGINAL = LITE.parent
-SOURCE_EXTENSIONS = {".ino", ".h", ".hpp", ".cpp", ".c"}
-BUILD_SOURCE_EXTENSIONS = {".ino", ".cpp", ".c"}
+SOURCE_EXTENSIONS = {".ino", ".h", ".hpp", ".cpp", ".c", ".s"}
+BUILD_SOURCE_EXTENSIONS = {".ino", ".cpp", ".c", ".s"}
 PYTHON_SOURCE_EXTENSIONS = {".py", ".txt"}
 ARDUINO_ENTRY_REQUIRED = "Choose a folder containing a non-empty root .ino, .cpp or .c file"
 MICROPYTHON_UPDATE_REQUIRED = "Close the other Lite windows and reopen Lite to update MicroPython support"
@@ -339,7 +339,19 @@ def read_project_selection(source):
     inventory, contents = read_project_sources(source, require_sketch=False)
     if not _has_arduino_source(contents):
         raise ValueError(hint or f"{ARDUINO_ENTRY_REQUIRED}, or a MicroPython sketch with a root main.py")
+    _refuse_duplicate_main(source)
     return "arduino", inventory, contents
+
+
+def _refuse_duplicate_main(source):
+    """Like the main app, build nothing while a root .ino and a root .c (or two .c files) each claim the main."""
+    try:
+        from main.core.sketch_project import duplicate_main_message, main_sketch_files
+    except ImportError:  # An older engine snapshot knows only .ino mains.
+        return
+    mains = main_sketch_files(source)
+    if len(mains) > 1:
+        raise ValueError(duplicate_main_message(mains))
 
 
 def stage_project_sources(source, state, contents):

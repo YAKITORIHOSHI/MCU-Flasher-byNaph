@@ -42,17 +42,27 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -67,6 +77,8 @@ import com.platformio.mcuflasher.ui.GlassIconButton
 import com.platformio.mcuflasher.ui.GlassMenu
 import com.platformio.mcuflasher.ui.GlassNotice
 import com.platformio.mcuflasher.ui.glassSheet
+import com.platformio.mcuflasher.ui.liquidGlass
+import com.platformio.mcuflasher.ui.theme.Frost
 import com.platformio.mcuflasher.ui.smokedGlass
 import com.platformio.mcuflasher.ui.theme.BlueInk
 import com.platformio.mcuflasher.ui.theme.FlasherMint
@@ -91,12 +103,16 @@ internal fun SketchEditorScreen(
     var showFiles by rememberSaveable { mutableStateOf(false) }
     var showBoards by rememberSaveable { mutableStateOf(false) }
     var showAssistant by rememberSaveable { mutableStateOf(false) }
+    var showSecrets by rememberSaveable { mutableStateOf(false) }
     val flash by controller.ui.collectAsStateWithLifecycle()
+    // Builds read the sketch's Local Keys and this phone's Global Keys, so they are read once the sketch opens.
+    LaunchedEffect(document) { model.loadSecrets(document) }
     val buildMatches = flash.compiled?.matches(document.identity, document.buildFiles(), flash.board) == true
     val context = LocalContext.current
     var caret by remember(document) { mutableStateOf(document.file.content.cursor.run { leftLine to leftColumn }) }
     val editor = remember(document) {
         SketchCodeEditor(context).apply {
+            colorFor(document.file.name)
             setText(document.file.content, true, null)
             subscribeAlways(SelectionChangeEvent::class.java) { caret = it.left.line to it.left.column }
         }
@@ -107,6 +123,7 @@ internal fun SketchEditorScreen(
     val shown = document.file
     LaunchedEffect(editor, shown) {
         if (editor.text !== shown.content) {
+            editor.colorFor(shown.name)
             editor.setText(shown.content, true, null)
             caret = shown.content.cursor.run { leftLine to leftColumn }
         }
@@ -170,6 +187,10 @@ internal fun SketchEditorScreen(
                 showMonitor = true
             }
         },
+        openSecrets = {
+            editor.hideSoftInput()
+            showSecrets = true
+        },
         clean = {
             if (!session.busy) controller.clean(document.buildSource()) { session.notice = it }
         },
@@ -177,6 +198,7 @@ internal fun SketchEditorScreen(
             editor.hideSoftInput()
             showBuild = true
         },
+        aiWorking = model.assistantBusy && !showAssistant,
         showAssistant = {
             editor.hideSoftInput()
             showAssistant = true
@@ -221,6 +243,8 @@ internal fun SketchEditorScreen(
                 showBoards = true
             },
             openMonitor = {
+                // The upload's session hands the board to a fresh monitor session, so Send works at once.
+                controller.monitorAfterUpload()
                 showUpload = false
                 showMonitor = true
             },
@@ -235,6 +259,11 @@ internal fun SketchEditorScreen(
             enableNotifications = enableNotifications,
             onDismiss = { showMonitor = false },
         )
+    }
+    if (showSecrets) {
+        val secretsScope = rememberCoroutineScope()
+        val secrets = remember(document) { model.secretKeys(document, secretsScope) }
+        secrets?.let { SecretKeysDialog(it, document.name.stem, onDismiss = { showSecrets = false }) }
     }
     if (showLibraries) ArduinoLibraryDialog(controller, flash, onDismiss = { showLibraries = false })
     if (showSearch) {
@@ -276,7 +305,7 @@ internal fun SketchEditorScreen(
                 )
             },
         ) {
-            Text("${document.name.fileName} has unsaved changes.")
+            Text("${document.mainName} has unsaved changes.")
             session.error?.let { GlassNotice(it, failed = true) }
         }
     }
@@ -298,9 +327,11 @@ private fun SketchEditorLayout(
     compile: () -> Unit,
     upload: () -> Unit,
     openMonitor: () -> Unit,
+    openSecrets: () -> Unit,
     clean: () -> Unit,
     showOutput: () -> Unit,
     showAssistant: () -> Unit,
+    aiWorking: Boolean,
     addLibrary: () -> Unit,
     searchFiles: () -> Unit,
     showFiles: () -> Unit,
@@ -329,7 +360,7 @@ private fun SketchEditorLayout(
                     Column(Modifier.weight(1f).padding(horizontal = 2.dp, vertical = 2.dp)) {
                         // A name too long for the header slides by, so all of it can be read.
                         Text(
-                            document.name.fileName,
+                            document.mainName,
                             Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_500, repeatDelayMillis = 2_000),
                             style = MaterialTheme.typography.titleMedium,
                             fontFamily = FontFamily.Monospace,
@@ -355,7 +386,17 @@ private fun SketchEditorLayout(
                             R.drawable.ic_glass_console, "Build Console", showOutput,
                             enabled = flash.buildDocument === document.identity, size = 40.dp,
                         )
-                        GlassIconButton(R.drawable.ic_glass_ai, "AI assistant", showAssistant, size = 40.dp)
+                        // While the assistant works with its window closed, its button blinks.
+                        val aiAlpha = if (aiWorking) {
+                            rememberInfiniteTransition(label = "ai working")
+                                .animateFloat(1f, 0.3f, infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "ai blink").value
+                        } else 1f
+                        Box(Modifier.alpha(aiAlpha)) {
+                            GlassIconButton(
+                                R.drawable.ic_glass_ai, if (aiWorking) "AI assistant, working" else "AI assistant",
+                                showAssistant, size = 40.dp,
+                            )
+                        }
                         SketchActionsMenu(
                             flash = flash,
                             enabled = !saving,
@@ -364,6 +405,7 @@ private fun SketchEditorLayout(
                             compile = compile,
                             upload = upload,
                             openMonitor = openMonitor,
+                            openSecrets = openSecrets,
                             clean = clean,
                             addLibrary = addLibrary,
                             searchFiles = searchFiles,
@@ -488,6 +530,7 @@ private fun SketchActionsMenu(
     compile: () -> Unit,
     upload: () -> Unit,
     openMonitor: () -> Unit,
+    openSecrets: () -> Unit,
     clean: () -> Unit,
     addLibrary: () -> Unit,
     searchFiles: () -> Unit,
@@ -551,6 +594,15 @@ private fun SketchActionsMenu(
                 onClick = {
                     expanded = false
                     openMonitor()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Secret Keys") },
+                enabled = enabled,
+                leadingIcon = { Icon(painterResource(R.drawable.ic_glass_setup), contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    openSecrets()
                 },
             )
             DropdownMenuItem(
@@ -639,12 +691,16 @@ private fun SketchFileTabs(document: SketchDocument, select: (Int) -> Unit) {
             .padding(horizontal = 4.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        // Two main files stop every build: both names stay bold red until one of them is deleted.
+        val clashing = if (document.duplicateMain) document.mains.toSet() else emptySet()
         document.files.forEachIndexed { index, file ->
             val selected = index == document.selected
+            val clash = file.name in clashing
             Box(
-                Modifier.heightIn(min = 36.dp).clip(chip)
-                    .background(if (selected) colors.primary else Color.Transparent)
+                Modifier.heightIn(min = 36.dp)
+                    .then(if (selected) Modifier.liquidGlass(chip) else Modifier.clip(chip))
                     .selectable(selected = selected, role = Role.Tab, onClick = { select(index) })
+                    .semantics { if (clash) stateDescription = "One of two main files: delete one" }
                     .padding(horizontal = 11.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -652,7 +708,12 @@ private fun SketchFileTabs(document: SketchDocument, select: (Int) -> Unit) {
                     if (file.dirty) "${file.name} •" else file.name,
                     style = MaterialTheme.typography.labelLarge,
                     fontFamily = FontFamily.Monospace,
-                    color = if (selected) colors.onPrimary else colors.onSurface,
+                    fontWeight = if (clash) FontWeight.Bold else null,
+                    color = when {
+                        clash -> colors.error
+                        selected -> Frost
+                        else -> colors.onSurface.copy(alpha = 0.82f)
+                    },
                     maxLines = 1,
                 )
             }
@@ -669,9 +730,18 @@ private fun EditorStatus(fileName: String, line: Int, column: Int) {
     ) {
         val language = when (fileName.substringAfterLast('.').lowercase()) {
             "txt" -> "Text"
+            "md" -> "Markdown"
             "py" -> "Python note"
-            "h", "hpp" -> "C++ header"
-            else -> "Arduino C++"
+            "ino" -> "Arduino C++"
+            "c" -> "C"
+            "h" -> "C/C++ header"
+            "hpp" -> "C++ header"
+            "s" -> "AVR assembly"
+            "html", "htm" -> "HTML"
+            "css" -> "CSS"
+            "js" -> "JavaScript"
+            "json" -> "JSON"
+            else -> "C++"
         }
         Text(language, color = FlasherMint, style = MaterialTheme.typography.labelSmall)
         Text(

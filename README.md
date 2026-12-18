@@ -77,16 +77,16 @@ latest version.
 
 1. Open the `LAUNCHER` folder and run the entry for your system (table above).
    On the very first start, before anything downloads, a panel asks what MCU
-   Flasher is for: **Arduino C++**, **MicroPython** or **Both**. Only that part
-   downloads. Add the other one later with **Settings → Arduino C++ setup →
-   Install Arduino C++ tools** or **Settings → MicroPython setup → Install
+   Flasher is for: **Standard Arduino**, **MicroPython** or **Both**. Only that part
+   downloads. Add the other one later with **Settings → Standard Arduino setup →
+   Install Standard Arduino tools** or **Settings → MicroPython setup → Install
    ESP-IDF**. Lite mode asks the same question. An installation that already
    has its tools is never asked. On a MicroPython-only installation, opening,
-   creating or starting a Ghost Sketch in Arduino C++ first asks to download
-   the Arduino C++ tools in Bootstrap, the same way a MicroPython sketch asks
+   creating or starting a Ghost Sketch in Standard Arduino first asks to download
+   the Standard Arduino tools in Bootstrap, the same way a MicroPython sketch asks
    for ESP-IDF.
 2. **Bootstrap** prepares a private Python runtime, the required packages and,
-   for Arduino C++, the board list and the default boards' tools (Arduino Uno,
+   for Standard Arduino, the board list and the default boards' tools (Arduino Uno,
    NodeMCU, ESP32 Dev Module), plus the CP210x and CH34x USB drivers on Windows, in its own setup
    window. Linux may ask for your password to install system packages. Windows
    asks once for Administrator permission when it needs to install the bundled
@@ -149,9 +149,19 @@ latest version.
 | Show hidden toolbars | **View → Show All Toolbars** |
 | Credits and disclaimer | Click the **MCU Flasher** title once |
 
-An Arduino project needs a root `<folder name>.ino` that defines both
-`setup()` and `loop()`. If the project has one clear main `.ino` under a
-different name, the project selector offers to rename its folder before opening it.
+A Standard Arduino project needs one main sketch at its root: `<folder name>.ino`
+that defines both `setup()` and `loop()`, or, for Arduino C, `<folder name>.c` that
+defines `int main(void)`. **New** asks which one to create. A PLC sketch is the same
+kind of project with an AVR assembly main, `<folder name>.S` (uppercase `.S`) that
+holds `.global main` and a `main:` label; **New** and **Ghost Sketch** offer it as
+**PLC (.S)**, and it builds for AVR boards (Uno, Nano, Mega) only. If the project has one
+clear main under a different name, the project selector offers to rename its folder
+before opening it. A project with two mains (any two of a `.ino`, a `.c` and a `.S`)
+opens with both names bold and red on their tabs, and Compile and Upload
+wait until you delete one. Opening a sketch moves root helpers into `src/h`
+(`.h`), `src/hpp` (`.hpp`), `src/cpp` (`.cpp`), `src/c` (`.c`) and `src/S`
+(`.S`); Markdown notes (`.md`, added with the + chip) stay at the root and are
+never compiled.
 
 ### MicroPython
 
@@ -174,7 +184,7 @@ to start the imported file.
   ESP32 / WROOM (`ESP32_GENERIC`), ESP32-S2, ESP32-S3, ESP32-C2, ESP32-C3,
   ESP32-C5, ESP32-C6, ESP32-H2 and ESP32-P4 (`ESP32_GENERIC_S2` and so on), and
   ESP8266 (`ESP8266_GENERIC`). Arduino boards, libraries and Resources belong
-  to Arduino C++ sketches.
+  to Standard Arduino sketches.
 - **Compile** checks saved Python files with `mpy-cross` for the selected board.
   The Build Console shows file diagnostics and timings. Device-specific modules
   and peripherals still depend on the firmware running on the board.
@@ -225,7 +235,7 @@ too long. Each Windows board gets its own temporary CMake project, and qstr
 generation reads its compiler flags from files. Bootstrap and automatic firmware
 preparation during Upload use the same build path. Setup prepares private Git
 if it is missing.
-A setup failure leaves Arduino C++ workspaces available. The SDK folder for
+A setup failure leaves Standard Arduino workspaces available. The SDK folder for
 your host and ESP-IDF version contains the latest `setup.log`.
 [MicroPython ESP32 build instructions](https://github.com/micropython/micropython/blob/v1.29.0/ports/esp32/README.md)
 
@@ -249,7 +259,7 @@ links in Serial Monitor fill in the View address.
 
 **Schematic** (Beta) opens when a board is selected in **Controls** and the sketch
 has a wiring comment. Its guide shows comment examples and supported component
-types for Arduino C++ and MicroPython. For ESP32 and ESP32-S3 Dev Modules, choose the pin count beside **Ground
+types for Standard Arduino and MicroPython. For ESP32 and ESP32-S3 Dev Modules, choose the pin count beside **Ground
 sockets**. The 38- and 44-pin layouts use documented DevKitC headers. The 32-
 and 36-pin layouts show logical GPIO directly on the board, with illustrative pad positions. **Save diagram**
 writes the full PNG to **MCU Flasher Snapshots** in your Pictures folder. Hover

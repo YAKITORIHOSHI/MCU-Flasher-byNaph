@@ -38,8 +38,12 @@ internal open class CloudSketchFailure(message: String) : IOException(message)
 /** The Cloud sketch a local copy is linked to was deleted, from this or another device. */
 internal class CloudSketchDeleted : CloudSketchFailure("This Cloud sketch was deleted.")
 
+private const val ARDUINO = "Standard Arduino"
+
 internal data class CloudSketchEntry(
     val id: String, val name: String, val revision: Int, val updatedAt: Long, val fileCount: Int,
+    /** The sketch's type as the desktop tags it: "PLC" when its main is a root .S, else "Standard Arduino". */
+    val kind: String = "Standard Arduino",
 ) {
     /** When the Cloud copy was last updated, in the phone's date and time format. */
     val updated: String
@@ -74,23 +78,38 @@ internal class CloudSketchClient(private val uid: String, private val transport:
     private suspend fun entries(arduinoOnly: Boolean): List<CloudSketchEntry> = withTimeoutOrNull(40_000) {
         coroutineScope {
             val worker = Dispatchers.IO.limitedParallelism(4)
-            ids().map { id -> async(worker) { metadata(id)?.takeIf { !arduinoOnly || arduino(it) } } }.awaitAll()
+            ids().map { id ->
+                async(worker) {
+                    metadata(id)?.let { entry -> if (arduinoOnly) kindOf(entry)?.let { entry.copy(kind = it) } else entry }
+                }
+            }.awaitAll()
                 .filterNotNull().sortedByDescending(CloudSketchEntry::updatedAt)
         }
     } ?: throw CloudSketchFailure("Cloud took too long to load. Refresh to try again.")
 
     /**
-     * Android works with Arduino C++ only: a sketch whose current revision has no .ino, such as a MicroPython
-     * sketch's main.py, stays on the desktop and is not listed. The names are read shallow, without the sources.
+     * Android works with Arduino sketches only: Standard Arduino (a root .ino or .c) and PLC (a root .S). A sketch whose
+     * current revision has none, such as a MicroPython sketch's main.py, stays on the desktop and is not listed. The
+     * names are read shallow, without the sources.
      */
-    private fun arduino(entry: CloudSketchEntry): Boolean {
+    private fun kindOf(entry: CloudSketchEntry): String? {
         val keys = try {
             transport.get("cloud_sketches/${entry.id}/versions/r${entry.revision}/files", shallow = true)
         } catch (_: CloudSketchFailure) {
-            return true // As on the desktop: a row whose names cannot be read is listed, and opening it explains.
+            return ARDUINO // As on the desktop: a row whose names cannot be read is listed, and opening it explains.
         }
-        if (!keys.isJsonObject) return true
-        return keys.asJsonObject.keySet().any { key -> fileNameOf(key)?.endsWith(".ino", ignoreCase = true) == true }
+        if (!keys.isJsonObject) return ARDUINO
+        // The desktop's own test: root names, an older `Name.ino.txt` read as `Name.ino`.
+        val roots = keys.asJsonObject.keySet().mapNotNull(::fileNameOf).filter { '~' !in it }.map {
+            if (it.endsWith(".txt") && it.removeSuffix(".txt").contains('.')) it.removeSuffix(".txt") else it
+        }
+        val inos = roots.any { it.endsWith(".ino", ignoreCase = true) }
+        val plc = roots.any { it.endsWith(".S") }
+        return when {
+            !inos && plc -> "PLC"
+            inos || roots.any { it.endsWith(".c", ignoreCase = true) } -> ARDUINO
+            else -> null
+        }
     }
 
     /** The newest revision of Cloud sketch [id]. */
@@ -99,7 +118,11 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         return metadata(id) ?: throw CloudSketchDeleted()
     }
 
-    /** The revision's files, verified, with the primary .ino first and the rest by name. */
+    /**
+     * The revision's files, verified, with the main .ino or .c first and the rest by path. Names like `src~h~Led.h.txt`
+     * and `data~index.html.txt` are the desktop's flat Cloud names for files in the src and data folders, so they
+     * come back to those folders here; `.b64` ones hold a binary Web Bundle file as Base64.
+     */
     fun download(expected: CloudSketchEntry): List<SketchFile> {
         if (!cloudId.matches(expected.id)) invalid()
         val latest = metadata(expected.id)
@@ -118,25 +141,37 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         val files = entries.map { (key, raw) ->
             val entry = raw.objectValue()
             val name = entry.string("name")
-            if (!validFileName(name) || key != fileKey(name) || !seen.add(name.lowercase(Locale.ROOT))) invalid()
+            val folder = SketchLayout.pathOfCloudName(name)
+            if ((folder == null && !validFileName(name)) || key != fileKey(name)) invalid()
+            val path = folder?.first ?: name
+            if (!seen.add(path.lowercase(Locale.ROOT))) invalid()
             val source = entry.string("content")
             val bytes = source.encodeToByteArray()
             total += bytes.size
             if (bytes.size > MAX_SKETCH_FILE_BYTES || total > MAX_SKETCH_BYTES || entry.string("sha256") != sha256(bytes)) {
                 throw CloudSketchFailure("Cloud source verification failed.")
             }
-            SketchFile(name, source)
+            if (folder?.second == true && runCatching { Base64.Default.decode(source) }.isFailure) {
+                throw CloudSketchFailure("The Cloud copy of $path is damaged.")
+            }
+            SketchFile(path, source, binary = folder?.second == true)
         }
-        val sketches = files.filter { it.name.endsWith(".ino", ignoreCase = true) && it.source.isNotBlank() }
+        val inos = files.filter { SketchLayout.isRoot(it.name) && it.name.endsWith(".ino", ignoreCase = true) && it.source.isNotBlank() }
             .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        val cMains = files.filter { SketchLayout.isCMain(it.name) && SketchLayout.hasCMain(it.source) }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        val asmMains = files.filter { SketchLayout.isAsmMain(it.name) && SketchLayout.hasAsmMain(it.source) }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        val sketches = inos + cMains + asmMains
         if (sketches.isEmpty()) {
-            throw CloudSketchFailure("Android opens Arduino sketches with an .ino file. Open this one on the desktop.")
+            throw CloudSketchFailure("Android opens Arduino sketches with a main .ino, .c or .S file. Open this one on the desktop.")
         }
-        val primary = sketches.firstOrNull { it.name.substringBeforeLast('.').equals(latest.name.trim(), ignoreCase = true) }
+        val title = latest.name.trim()
+        val primary = sketches.firstOrNull { it.name.substringBeforeLast('.').equals(title, ignoreCase = true) }
             ?: sketches.singleOrNull()
-            ?: sketches.firstOrNull { mainSketch.containsMatchIn(it.source) }
+            ?: inos.firstOrNull { mainSketch.containsMatchIn(it.source) }
             ?: sketches.first()
-        return listOf(primary) + (files - primary).sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        return listOf(primary) + (files - primary).sortedWith(SketchStore.pathOrder)
     }
 
     /** The files of a revision, as the desktop writes them: name, content and SHA-256, keyed by the name's Base64. */
@@ -144,15 +179,17 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         val sizes = files.map { it.source.encodeToByteArray() }
         if (files.isEmpty() || files.size > MAX_SKETCH_FILES || files.first().source.isBlank() ||
             sizes.any { it.size > MAX_SKETCH_FILE_BYTES } || sizes.sumOf { it.size } > MAX_SKETCH_BYTES) {
-            throw CloudSketchFailure("A Cloud sketch holds a nonempty .ino and up to 128 files of 1 MiB, 4 MiB in all.")
+            throw CloudSketchFailure("A Cloud sketch holds a nonempty main file and up to 128 files of 1 MiB, 4 MiB in all.")
         }
-        if (files.any { !validFileName(it.name) } || files.map { it.name.lowercase(Locale.ROOT) }.toSet().size != files.size) {
+        if (files.any { !SketchLayout.isSketchPath(it.name) || (SketchLayout.isRoot(it.name) && SketchLayout.extension(it.name) != "md" && !validFileName(it.name)) } ||
+            files.map { it.name.lowercase(Locale.ROOT) }.toSet().size != files.size) {
             throw CloudSketchFailure("A file name in this sketch cannot be saved to Cloud.")
         }
         return JsonObject().apply {
             files.zip(sizes).forEach { (file, bytes) ->
-                add(fileKey(file.name), JsonObject().apply {
-                    addProperty("name", file.name)
+                val name = SketchLayout.cloudName(file.name, file.binary)
+                add(fileKey(name), JsonObject().apply {
+                    addProperty("name", name)
                     addProperty("content", file.source)
                     addProperty("sha256", sha256(bytes))
                 })
@@ -260,9 +297,12 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         return CloudSketchEntry(id, name, revision.toInt(), meta.number("updated_at"), fileCount.toInt())
     }
 
-    /** The desktop's rule: a safe root file name of up to 240 bytes with a sketch file type. */
-    private fun validFileName(name: String) = name.encodeToByteArray().size in 3..240 && isSketchFileName(name) &&
-        name.none { it.code < 32 || it in "/\\:<>\"|?*" } && !name.endsWith('.') && !name.endsWith(' ')
+    /**
+     * The desktop's rule for a root file's own Cloud name: a safe name of up to 240 bytes with a sketch file type. A
+     * root .md is never stored by its own name: Cloud holds it as `note~Name.md.txt`.
+     */
+    private fun validFileName(name: String) = name.encodeToByteArray().size in 3..240 && SketchLayout.isRoot(name) &&
+        SketchLayout.isSketchPath(name) && SketchLayout.extension(name) != "md"
 
     private fun normalizedName(value: String) = value.trim().uppercase(Locale.ROOT).lowercase(Locale.ROOT)
     private fun fileKey(name: String) = Base64.UrlSafe.encode(name.encodeToByteArray()).trimEnd('=')

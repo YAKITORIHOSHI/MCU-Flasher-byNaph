@@ -1393,7 +1393,62 @@ class MCUWebBackendAPI:
             return False
         if self.is_micropython:
             return path.name == "main.py"
-        return path.suffix.lower() == ".ino" and path.stem == path.parent.name
+        if path.stem != path.parent.name:
+            return False
+        if path.suffix.lower() == ".ino":
+            return True
+        # Arduino C: the root <folder>.c that defines main(); PLC: the root <folder>.S that exports main.
+        from main.core.sketch_project import defines_asm_main, defines_c_main, read_entry
+        if path.suffix == ".c":
+            check = defines_c_main
+        elif path.suffix == ".S":
+            check = defines_asm_main
+        else:
+            return False
+        try:
+            return check(read_entry(path))
+        except (OSError, ValueError):
+            return False
+
+    def duplicate_main_files(self) -> list[str]:
+        """Names of the root files that each claim to be the main sketch, when there is more than one."""
+        if self.is_micropython or not self.sketch_dir_path or not Path(self.sketch_dir_path).is_dir():
+            return []
+        from main.core.sketch_project import main_sketch_files
+        try:
+            names = main_sketch_files(Path(self.sketch_dir_path))
+        except OSError:
+            return []
+        return names if len(names) > 1 else []
+
+    def _block_if_duplicate_main(self, action_name: str) -> bool:
+        """Compile and Upload never guess which of two main sketches to build."""
+        names = self.duplicate_main_files()
+        if not names:
+            return False
+        from main.core.sketch_project import duplicate_main_message
+        message = duplicate_main_message(names)
+        self.emit("console:log", {"text": f"{action_name} stopped: {message}", "tag": "error", "newline": True})
+        self.emit("notification", {"title": "Two main sketches", "message": message, "type": "warning"})
+        return True
+
+    def _block_if_main_needs_avr(self, action_name: str) -> bool:
+        """A .c main (Arduino C) or a .S main (PLC) replaces Arduino's own main(), which only AVR boards allow."""
+        if not self.current_board or not self.sketch_dir_path:
+            return False
+        from main.core.sketch_project import main_kind, main_sketch_files
+        mains = main_sketch_files(Path(self.sketch_dir_path))
+        kind = main_kind(mains[0]) if len(mains) == 1 else "ino"
+        if kind == "ino":
+            return False
+        platform = str(self._resolve_board_info().get("platform") or "").lower()
+        if "avr" in platform:
+            return False
+        sketch = "PLC sketches (a .S main)" if kind == "plc" else "Arduino C sketches (a .c main)"
+        message = f"{sketch} run on AVR boards (Uno, Nano, Mega). Select one in Controls."
+        self.emit("console:log", {"text": f"{action_name} stopped: {message}", "tag": "error", "newline": True})
+        self.emit("notification", {"title": f"{action_name} needs an AVR board", "message": message, "type": "warning"})
+        return True
 
     def get_project_files(self) -> list[dict[str, Any]]:
         """Return all editable files in the current sketch folder."""
@@ -1405,6 +1460,7 @@ class MCUWebBackendAPI:
                      if self.is_micropython else
                      get_sketch_files_fast(self.sketch_dir_path, {*ARDUINO_SOURCES, *WEB_EXTENSIONS}))
             paths.sort(key=lambda p: (not self._is_main_file(p), p.suffix.lower() != ".ino", p.name.lower()))
+            conflict = set(self.duplicate_main_files())
             res = []
             for p in paths:
                 res.append({
@@ -1413,6 +1469,8 @@ class MCUWebBackendAPI:
                     "extension": p.suffix.lower(),
                     "is_main": self._is_main_file(p),
                     "is_modified": self.modified_files.get(str(p), False),
+                    # Shown bold red until the user deletes all but one main sketch.
+                    "main_conflict": p.parent == self.sketch_dir_path and p.name in conflict,
                 })
             return res
         except Exception:
@@ -2675,8 +2733,11 @@ class MCUWebBackendAPI:
         content = ""
         if ext in (".h", ".hpp"):
             content = "#pragma once\n"
+        elif ext == ".md":
+            content = f"# {target.stem}\n"
         elif self._is_main_file(target) and ext == ".ino":
-            content = "void setup() {\n\n}\n\nvoid loop() {\n\n}\n"
+            from main.core.project_scaffold import INO_MAIN_TEMPLATE
+            content = INO_MAIN_TEMPLATE
 
         try:
             watcher = getattr(self, "ai_watcher", None)
@@ -2788,7 +2849,7 @@ class MCUWebBackendAPI:
             return {"success": False, "error": f"File '{filename}' not found."}
         if self._file_has_unsaved_changes(target):
             return {"success": False, "error": f"Save or discard unsaved changes in '{target.name}' before deleting it."}
-        if self._is_main_file(target):
+        if self._is_main_file(target) and target.name not in self.duplicate_main_files():
             return {"success": False, "error": "The project needs its main sketch file."}
         all_sources = get_sketch_files_fast(self.sketch_dir_path, self.project_source_extensions)
         if len(all_sources) <= 1:
@@ -2922,7 +2983,7 @@ class MCUWebBackendAPI:
         return destination
 
     def rename_sketch_project(self, folder_path: str, name: str) -> dict[str, Any]:
-        """Rename a sketch where it lies: its folder and, for Arduino C++, its main ``.ino`` (the file
+        """Rename a sketch where it lies: its folder and, for Standard Arduino, its main ``.ino`` (the file
         with ``setup()`` and ``loop()``); a MicroPython sketch keeps ``main.py``. Recent projects follow
         it. This window's own project reopens under the new name; the caller ended its sessions and saved
         it first. A sketch open in another window is refused."""
@@ -2947,9 +3008,12 @@ class MCUWebBackendAPI:
             return {"success": False, "error": "Save the sketch before renaming it."}
         if name == folder.name:
             return {"success": True, "path": str(folder), "renamed": False}
+        if validation.get("duplicate_main"):
+            return {"success": False, "error": validation.get("warning") or "Keep one main sketch before renaming."}
         destination = folder.with_name(name)
         source = Path(validation["source"])
-        main = folder / f"{name}.ino" if validation.get("language") != MICROPYTHON else None
+        main_suffix = {".c": ".c", ".s": ".S"}.get(source.suffix.lower(), ".ino")
+        main = folder / f"{name}{main_suffix}" if validation.get("language") != MICROPYTHON else None
         try:  # The open file, kept open under the new folder (a file in a subfolder too).
             relative = str(Path(self.active_file_path).resolve().relative_to(folder)) if current and self.active_file_path else ""
         except (OSError, ValueError):
@@ -3088,19 +3152,20 @@ class MCUWebBackendAPI:
         except Exception:
             pass
         if language != MICROPYTHON and not ghost:
-            # C++ sketches keep headers in src/h and sources in src/cpp; quoted includes follow them.
+            # Standard Arduino sketches keep headers in src/h and src/hpp, sources in src/cpp and src/c,
+            # assembly in src/S; quoted includes follow them.
             try:
                 from main.core.sketch_layout import organize
                 moved = organize(p)
             except OSError as error:
                 moved = []
                 self.emit("notification", {"title": "Sketch files not organized", "type": "warning",
-                                           "message": f"Could not organize .h/.cpp files into src/: {error}"})
+                                           "message": f"Could not organize .h, .hpp, .cpp, .c and .S files into src/: {error}"})
             if moved:
                 # Housekeeping, not build output: the Build Console keeps only what an action printed.
                 self.emit("notification", {"title": "Sketch files organized", "type": "info",
                                            "message": "Organized " + ", ".join(old.name for old, _new in moved)
-                                           + " into src/h and src/cpp; includes were updated."})
+                                           + " into their src/ folders; includes were updated."})
 
         # Update config
         if not ghost:
@@ -3124,6 +3189,12 @@ class MCUWebBackendAPI:
         }
         if ghost:
             payload["is_ghost"] = True
+        conflict = self.duplicate_main_files()
+        if conflict:
+            from main.core.sketch_project import duplicate_main_message
+            payload["main_conflict"] = conflict
+            self.emit("notification", {"title": "Two main sketches", "type": "warning",
+                                       "message": duplicate_main_message(conflict)})
         self.emit("project:updated", payload)
 
         # Auto-detect sketch baud rate from Serial.begin(...) in background
@@ -3283,7 +3354,7 @@ class MCUWebBackendAPI:
             parent = self._window if isinstance(self._window, QWidget) else None
             selected, _ = QFileDialog.getOpenFileName(
                 parent, "Open sketch source", str(self.sketch_dir_path),
-                "Arduino & C/C++ Files (*.ino *.cpp *.c *.h *.hpp);;All files (*)",
+                "Arduino, C/C++ & Assembly Files (*.ino *.cpp *.c *.h *.hpp *.S *.s *.md);;All files (*)",
             )
             if selected and Path(selected).is_file() and not is_application_codebase_dir(Path(selected).parent):
                 return selected
@@ -3294,7 +3365,7 @@ class MCUWebBackendAPI:
                 res = self._window.create_file_dialog(
                     webview.OPEN_DIALOG,
                     directory=str(self.sketch_dir_path),
-                    file_types=('Arduino & C/C++ Files (*.ino;*.cpp;*.c;*.h;*.hpp)', 'All files (*.*)')
+                    file_types=('Arduino, C/C++ & Assembly Files (*.ino;*.cpp;*.c;*.h;*.hpp;*.S;*.md)', 'All files (*.*)')
                 )
                 if res and len(res) > 0:
                     selected = str(res[0])
@@ -3310,7 +3381,7 @@ class MCUWebBackendAPI:
                 "[System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null; "
                 "$f = New-Object System.Windows.Forms.OpenFileDialog; "
                 f"$f.InitialDirectory = '{str(self.sketch_dir_path)}'; "
-                "$f.Filter = 'Arduino & C/C++ (*.ino;*.cpp;*.c;*.h;*.hpp)|*.ino;*.cpp;*.c;*.h;*.hpp|All files (*.*)|*.*'; "
+                "$f.Filter = 'Arduino, C/C++ & Assembly (*.ino;*.cpp;*.c;*.h;*.hpp;*.S;*.md)|*.ino;*.cpp;*.c;*.h;*.hpp;*.S;*.md|All files (*.*)|*.*'; "
                 "if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.FileName }"
             ]
             result = subprocess.run(
@@ -3336,7 +3407,8 @@ class MCUWebBackendAPI:
         except Exception:
             return str(Path.home())
 
-    def create_ghost_project(self, open_in_new_window: bool = False, *, language: str = ARDUINO) -> dict[str, Any]:
+    def create_ghost_project(self, open_in_new_window: bool = False, *, language: str = ARDUINO,
+                             main_extension: str = ".ino") -> dict[str, Any]:
         """Open a fresh local sketch that does not yet have a permanent location."""
         if (self.is_busy or getattr(self, "active_operation", None) is not None
                 or getattr(self, "_current_op_phase", None) is not None):
@@ -3347,7 +3419,8 @@ class MCUWebBackendAPI:
                 return {"success": False, "error": "Install ESP-IDF before creating a MicroPython Ghost Sketch."}
         path = None
         try:
-            path = create_ghost_project_path(language)
+            path = (create_ghost_project_path(language, main_extension=main_extension) if main_extension != ".ino"
+                    else create_ghost_project_path(language))
             result = (self.open_project_window(str(path)) if open_in_new_window
                       else self.open_project(str(path)))
             if not result.get("success"):
@@ -3533,6 +3606,7 @@ class MCUWebBackendAPI:
         open_in_new_window: bool = False,
         *,
         language: str = ARDUINO,
+        main_extension: str = ".ino",
     ) -> dict[str, Any]:
         """Create a new sketch folder with full scaffold (matching old ProjectSelectorDialog)."""
         if (self.is_busy or getattr(self, "active_operation", None) is not None
@@ -3556,7 +3630,7 @@ class MCUWebBackendAPI:
         try:
             target_dir = create_project_scaffold(
                 parent_dir, name, include_h=include_h, include_cpp=include_cpp,
-                template_type=template_type, language=language,
+                template_type=template_type, language=language, main_extension=main_extension,
             )
             ensure_hidden_read_first_md(target_dir)
             return (self.open_project_window(str(target_dir)) if open_in_new_window
@@ -4812,6 +4886,8 @@ class MCUWebBackendAPI:
 
         if self._block_if_pending_ai_edits("Compile"):
             return
+        if self._block_if_duplicate_main("Compile") or self._block_if_main_needs_avr("Compile"):
+            return
 
         cfg = load_gui_config()
         if getattr(self, "clear_console_on_action", cfg.get("clear_console_on_action", True)):
@@ -5393,7 +5469,7 @@ class MCUWebBackendAPI:
             sketch_files = {
                 path.relative_to(sketch_dir).as_posix(): path
                 for path in get_project_root_source_files(
-                    sketch_dir, (".ino", ".cpp", ".c", ".h", ".hpp")
+                    sketch_dir, (".ino", ".cpp", ".c", ".h", ".hpp", ".s")
                 )
             }
             if not sketch_files and not sketch_dir.is_dir():
@@ -8237,6 +8313,12 @@ class MCUWebBackendAPI:
         if not self.sketch_dir_path:
             return False, ""
 
+        from main.core.sketch_project import asm_main_files, c_main_files
+        root_files = sorted(path for path in self.sketch_dir_path.iterdir() if path.suffix.lower() in (".c", ".s"))
+        c_mains = c_main_files(self.sketch_dir_path, root_files) + asm_main_files(self.sketch_dir_path, root_files)
+        if c_mains:
+            # Arduino C and PLC: main replaces setup() and loop().
+            return len(c_mains) == 1, "main in " + ", ".join(path.name for path in c_mains)
         ino_files = sorted(list(self.sketch_dir_path.glob("*.ino")))
         if not ino_files:
             return True, ""
@@ -8443,6 +8525,8 @@ class MCUWebBackendAPI:
             return
 
         if self._block_if_pending_ai_edits("Upload"):
+            return
+        if self._block_if_duplicate_main("Upload") or self._block_if_main_needs_avr("Upload"):
             return
 
         cfg = load_gui_config()

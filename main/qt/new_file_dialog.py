@@ -15,14 +15,16 @@ from PySide6.QtWidgets import (QComboBox, QDialogButtonBox, QHBoxLayout, QLabel,
 from main.qt.glass import GlassDialog
 from main.qt.responsive import fit_dialog
 
-ALLOWED_EXTENSIONS = (".h", ".cpp", ".ino", ".hpp", ".c", ".txt")
+# .S is assembly with preprocessing; .md is a Markdown note that never builds.
+ALLOWED_EXTENSIONS = (".h", ".cpp", ".ino", ".hpp", ".c", ".S", ".txt", ".md")
+MICROPYTHON_EXTENSIONS = (".py", ".txt", ".md")
 _INVALID_NAME_CHARACTERS = set('<>:"/\\|?*')
 
 
 def split_requested_name(raw: str, extension: str, extensions=ALLOWED_EXTENSIONS) -> str:
     """The typed name keeps an extension it already has; otherwise the chosen one is added."""
     name = raw.strip()
-    if name.lower().endswith(extensions):
+    if name.lower().endswith(tuple(extension.lower() for extension in extensions)):
         return name
     return name + extension
 
@@ -44,7 +46,7 @@ class NewFileDialog(GlassDialog):
     def __init__(self, backend, parent=None, *, default_extension: str = ".h"):
         super().__init__(parent)
         self._backend = backend
-        self._extensions = (".py", ".txt") if getattr(backend, "is_micropython", False) is True else ALLOWED_EXTENSIONS
+        self._extensions = MICROPYTHON_EXTENSIONS if getattr(backend, "is_micropython", False) is True else ALLOWED_EXTENSIONS
         self.created_path = ""
         self.setObjectName("new-file-dialog")
         self.setWindowTitle("New file")
@@ -93,7 +95,7 @@ class NewFileDialog(GlassDialog):
         # A typed extension and the selector never disagree about what will be created.
         typed = text.strip().lower()
         for extension in self._extensions:
-            if typed.endswith(extension):
+            if typed.endswith(extension.lower()):
                 self.extension_combo.setCurrentText(extension)
                 self.extension_combo.setEnabled(False)
                 return

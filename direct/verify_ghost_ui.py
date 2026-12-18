@@ -499,7 +499,7 @@ class GhostProjectSelectorChecks(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch('main.core.config.get_theme_mode', return_value='default'))
         self.stack.enter_context(patch('main.core.config.get_open_projects', return_value=[]))
-        # Never read this PC's own setup: each test says whether Arduino C++ is set up.
+        # Never read this PC's own setup: each test says whether Standard Arduino is set up.
         self.stack.enter_context(patch('main.qt.project_dialog.arduino_ready', return_value=True))
         self.stack.enter_context(patch('main.qt.cloud_sketch_panel.CloudSketchService', return_value=InertLayoutCloudService()))
         self.stack.enter_context(patch('main.qt.project_dialog.ProjectDialog._choose_ghost_language',
@@ -592,7 +592,7 @@ class GhostProjectSelectorChecks(unittest.TestCase):
     def test_arduino_without_its_tools_offers_bootstrap_and_creates_no_ghost(self):
         from main.qt.project_dialog import _ProjectPrompt
 
-        for answer in ('Cancel', 'Download Arduino C++ tools'):
+        for answer in ('Cancel', 'Download Standard Arduino tools'):
             with self.subTest(answer=answer):
                 dialog = self.dialog(startup=True)
                 choice = []
@@ -611,10 +611,10 @@ class GhostProjectSelectorChecks(unittest.TestCase):
                               return_value=SimpleNamespace(poll=lambda: None)) as restart, \
                         patch('main.core.ghost_sketch.create_ghost_project_path') as create:
                     dialog._btn_ghost_sketch.click()
-                self.assertEqual(choice, [('Arduino C++ tools required', 'Cancel')])
+                self.assertEqual(choice, [('Standard Arduino tools required', 'Cancel')])
                 self.assertIsNone(dialog.selected_project)
                 create.assert_not_called()
-                if answer == 'Download Arduino C++ tools':
+                if answer == 'Download Standard Arduino tools':
                     restart.assert_called_once_with(ROOT, mode='--install-arduino')
                 else:
                     restart.assert_not_called()
@@ -670,7 +670,7 @@ class GhostProjectSelectorChecks(unittest.TestCase):
 
         def click():
             prompt = APP.activeModalWidget()
-            button = next((b for b in prompt.buttons() if b.text() == 'Download Arduino C++ tools'), None)
+            button = next((b for b in prompt.buttons() if b.text() == 'Download Standard Arduino tools'), None)
             (button.click if button else prompt.reject)()
 
         QTimer.singleShot(0, click)

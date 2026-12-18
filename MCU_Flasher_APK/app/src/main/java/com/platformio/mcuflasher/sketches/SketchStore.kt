@@ -5,46 +5,59 @@ import com.google.gson.JsonParser
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.UUID
 
-internal const val NEW_SKETCH_SOURCE = "void setup() {\n$CODE_INDENT\n}\n\nvoid loop() {\n$CODE_INDENT\n}\n"
-
-// The desktop's Cloud limits: 128 root files of up to 1 MiB each, 4 MiB in all.
+// The desktop's Cloud limits: 128 files (src and data included) of up to 1 MiB each, 4 MiB in all.
 internal const val MAX_SKETCH_FILES = 128
 internal const val MAX_SKETCH_FILE_BYTES = 1024 * 1024
 internal const val MAX_SKETCH_BYTES = 4 * 1024 * 1024
-private val sketchFileTypes = setOf("ino", "cpp", "c", "h", "hpp", "py", "txt")
-// Android writes Arduino C++ only: a .py note that came with a desktop sketch is kept, never made here.
-private val newFileTypes = setOf("ino", "cpp", "c", "h", "hpp", "txt")
+// Android writes C and C++ sources, notes and Web Bundle files: a .py note that came with a desktop sketch is kept, never made here.
+private val newFileTypes = setOf("ino", "cpp", "c", "h", "hpp", "s", "txt", "md")
 private const val CLOUD_LINK = ".cloud"
 
-/** A root file a sketch keeps, as on the desktop: sources, plus .py and .txt notes. */
-internal fun isSketchFileName(name: String) =
-    !name.startsWith('.') && name.substringAfterLast('.', "").lowercase(Locale.ROOT) in sketchFileTypes
+/** A file a sketch keeps, at its path below the sketch folder: see [SketchLayout.isSketchPath]. */
+internal fun isSketchFileName(name: String) = SketchLayout.isSketchPath(name)
 
 /**
  * A file name typed for a new or renamed tab, with [extension] added when none was typed: the desktop's and Cloud's
- * rule (a root file of up to 240 bytes, no path or reserved characters) and an Arduino C++ or text file type.
+ * rule (up to 240 bytes, no reserved characters) and a C, C++, note or assembly type. A name typed with a folder,
+ * such as `data/page.html`, keeps it; any other file goes where the sketch layout puts its type.
  */
 internal fun sketchFileName(input: String, extension: String = "ino"): String {
-    val trimmed = input.trim()
-    val name = if ('.' in trimmed) trimmed else "$trimmed.$extension"
+    val trimmed = input.trim().trim('/')
     require(trimmed.isNotEmpty()) { "Enter a file name." }
-    require(!name.startsWith('.') && !name.endsWith('.') && name.none { it.code < 32 || it in "/\\:<>\"|?*" } &&
-        name.encodeToByteArray().size in 3..240) { "Use a name without / \\ : < > \" | ? * of up to 240 bytes." }
-    require(name.substringAfterLast('.').lowercase(Locale.ROOT) in newFileTypes) {
-        "Use .ino, .cpp, .c, .h, .hpp or .txt."
+    val leaf = trimmed.substringAfterLast('/')
+    val name = if ('.' in leaf) trimmed else "$trimmed.$extension"
+    if ('/' in name) {
+        require(SketchLayout.isSketchPath(name)) {
+            "Use a path in src/ or data/ without \\ : < > \" | ? * of up to 240 bytes."
+        }
+        return name
     }
+    require(SketchLayout.validPart(name) && name.encodeToByteArray().size in 3..240) {
+        "Use a name without / \\ : < > \" | ? * of up to 240 bytes."
+    }
+    require(SketchLayout.extension(name) in newFileTypes) { "Use .ino, .c, .cpp, .h, .hpp, .S, .md or .txt." }
     return name
 }
 
+/** Where a new file named [name] goes in the sketch: helpers in their src folder, notes and .ino tabs in the root. */
+internal fun sketchFilePath(name: String): String =
+    if ('/' in name) name else SketchLayout.folderFor(name)?.let { "$it/$name" } ?: name
+
 @JvmInline
 internal value class SketchName private constructor(val stem: String) {
+    /** The main file's name when the sketch is Arduino C++. */
     val fileName: String get() = "$stem.ino"
 
+    /** The main file's name when the sketch is Arduino C. */
+    val cFileName: String get() = "$stem.c"
+
+    /** The main file's name for [kind]: `.ino`, `.c`, or a PLC sketch's `.S`. */
+    fun mainFor(kind: SketchKind): String = "$stem.${kind.extension}"
+
     companion object {
-        private val extension = Regex("(?:\\.ino)+$", RegexOption.IGNORE_CASE)
+        private val extension = Regex("(?:\\.(?:ino|c|S))+$", RegexOption.IGNORE_CASE)
         private val whitespace = Regex("\\s+")
         private val portableName = Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,58}")
         private val reservedName = Regex("CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", RegexOption.IGNORE_CASE)
@@ -61,12 +74,30 @@ internal value class SketchName private constructor(val stem: String) {
     }
 }
 
-internal data class SketchEntry(val name: SketchName, val savedAt: Long, val openedAt: Long)
+/** A saved sketch: [main] is its main file's name, [cloud] when it holds a Cloud sketch. */
+internal data class SketchEntry(
+    val name: SketchName,
+    val savedAt: Long,
+    val openedAt: Long,
+    val main: String = name.fileName,
+    val cloud: Boolean = false,
+)
 
-internal data class SketchFile(val name: String, val source: String)
+/**
+ * One file of a sketch at its path below the sketch folder, such as `src/h/Led.h`. A file that is not UTF-8 text
+ * (an image in the Web Bundle) is [binary]: its [source] then holds the bytes as Base64 and it is never a tab.
+ */
+internal data class SketchFile(val name: String, val source: String, val binary: Boolean = false)
 
-/** A sketch's root files: its primary .ino first, then the others by name. */
-internal data class StoredSketch(val entry: SketchEntry, val files: List<SketchFile>)
+/**
+ * A sketch's files: its main .ino or .c first, then the other root files, `src` and `data` by path. [moved] lists the
+ * root helper files this open put into their `src` folder, old path to new.
+ */
+internal data class StoredSketch(
+    val entry: SketchEntry,
+    val files: List<SketchFile>,
+    val moved: Map<String, String> = emptyMap(),
+)
 
 /** One file's save: the text it had when opened and the text to write. */
 internal data class SketchFileSave(val name: String, val expectedSource: String, val source: String)
@@ -79,17 +110,28 @@ internal data class CloudLinkState(val id: String, val revision: Int, val edited
 
 internal class SketchSaveConflict : IOException("This sketch changed on disk. Reopen it before saving.")
 
-/** Each Arduino sketch has a directory with the same name as its primary .ino file. */
+/** Each Arduino sketch has a directory with the same name as its main .ino or .c file. */
 internal class SketchStore(storage: File, accountId: String) {
     private val accountDirectory = File(File(storage, "sketches"), accountDirectoryName(accountId))
 
     fun list(): List<SketchEntry> = synchronized(fileLock) {
-        sketches().map { (name, folder) -> entry(name, File(folder, name.fileName)) }
+        sketches().map { (name, folder) -> entry(name, folder) }
     }
 
-    fun create(name: SketchName): StoredSketch = synchronized(fileLock) {
-        createLocal(name, listOf(SketchFile(name.fileName, NEW_SKETCH_SOURCE)), null)
-    }
+    /** A new sketch: its main file of [kind] (`.ino`, `.c` or `.S`) with its template, and any [extras] by path. */
+    fun create(
+        name: SketchName,
+        kind: SketchKind = SketchKind.INO,
+        extras: List<Pair<String, String>> = emptyList(),
+    ): StoredSketch =
+        synchronized(fileLock) {
+            val main = SketchFile(name.mainFor(kind), kind.template)
+            val others = extras.map { (path, text) -> SketchFile(path, text) }
+            require(others.all { SketchLayout.isSketchPath(it.name) && !it.name.equals(main.name, ignoreCase = true) }) {
+                "These files cannot be added to the sketch."
+            }
+            createLocal(name, listOf(main) + others.sortedWith(pathOrder), null)
+        }
 
     /** The local copy of Cloud sketch [id], if one was opened or saved here before. */
     fun cloudCopy(id: String): CloudCopy? = synchronized(fileLock) {
@@ -101,7 +143,7 @@ internal class SketchStore(storage: File, accountId: String) {
 
     /**
      * Keeps Cloud sketch [id] at [revision] in one local copy: over [replacing], its unedited copy, or in a
-     * new sketch named after its primary file. Copies older versions made of the same files, unlinked and
+     * new sketch named after its main file. Copies older versions made of the same files, unlinked and
      * named `Name` or `Name_2`, become that copy instead, and the identical extras go.
      */
     fun importCloud(id: String, revision: Int, files: List<SketchFile>, replacing: SketchName? = null): StoredSketch =
@@ -109,7 +151,7 @@ internal class SketchStore(storage: File, accountId: String) {
             val primary = files.first()
             val others = files.drop(1)
             val link = CloudLink(id, revision, emptyMap())
-            if (replacing != null && others.none { it.name.equals(replacing.fileName, ignoreCase = true) }) {
+            if (replacing != null && others.none { it.name.equals(mainName(replacing, primary), ignoreCase = true) }) {
                 return@synchronized replaceLocal(replacing, localFiles(replacing, primary, others), link)
             }
             val stem = primary.name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_.-]"), "_")
@@ -128,7 +170,7 @@ internal class SketchStore(storage: File, accountId: String) {
             val occupied = directories().map { it.name }.toSortedSet(String.CASE_INSENSITIVE_ORDER)
             var name = preferred
             var index = 2
-            while (name.stem in occupied || others.any { it.name.equals(name.fileName, ignoreCase = true) }) {
+            while (name.stem in occupied || others.any { it.name.equals(mainName(name, primary), ignoreCase = true) }) {
                 val suffix = "_${index++}"
                 name = SketchName.parse(preferred.stem.take(59 - suffix.length) + suffix)
             }
@@ -138,7 +180,7 @@ internal class SketchStore(storage: File, accountId: String) {
     /** Records that [name] now holds Cloud sketch [id] at [revision], with these [files]. */
     fun linkCloud(name: SketchName, id: String, revision: Int, files: List<SketchFile>) = synchronized(fileLock) {
         val folder = File(accountDirectory, name.stem)
-        if (File(folder, name.fileName).isFile) writeLink(folder, CloudLink(id, revision, hashes(files)))
+        if (mainFile(folder, name) != null) writeLink(folder, CloudLink(id, revision, hashes(files)))
     }
 
     /** The Cloud sketch [name] is linked to, comparing [files] (the editor's text) with the linked revision. */
@@ -152,30 +194,31 @@ internal class SketchStore(storage: File, accountId: String) {
         if (link.exists() && !link.delete()) throw IOException("Could not unlink the sketch from Cloud.")
     }
 
-    /** Adds an empty [fileName] beside [name]'s other files. */
-    fun addFile(name: SketchName, fileName: String, content: String = "") = addFiles(name, listOf(fileName to content))
+    /** Adds an empty file at [path] beside [name]'s other files. */
+    fun addFile(name: SketchName, path: String, content: String = "") = addFiles(name, listOf(path to content))
 
-    /** Adds new files with their text, such as a header with its source, or files imported from the phone. */
+    /** Adds new files by path with their text, such as a header with its source, or files imported from the phone. */
     fun addFiles(name: SketchName, added: List<Pair<String, String>>) = synchronized(fileLock) {
         val folder = File(accountDirectory, name.stem)
         val files = readFiles(name)
         require(files.size + added.size <= MAX_SKETCH_FILES) { "A sketch holds up to $MAX_SKETCH_FILES files." }
         val sizes = added.map { (_, content) -> content.encodeToByteArray().size.toLong() }
         require(sizes.all { it <= MAX_SKETCH_FILE_BYTES } &&
-            files.sumOf { it.source.encodeToByteArray().size.toLong() } + sizes.sum() <= MAX_SKETCH_BYTES) {
+            files.sumOf { SketchLayout.bytesOf(it).size.toLong() } + sizes.sum() <= MAX_SKETCH_BYTES) {
             "A sketch holds files of up to 1 MiB each, 4 MiB in all."
         }
-        added.forEachIndexed { index, (fileName, _) ->
-            require(files.none { it.name.equals(fileName, ignoreCase = true) } &&
-                added.withIndex().none { (other, entry) -> other != index && entry.first.equals(fileName, ignoreCase = true) }) {
-                "$fileName already exists in this sketch."
+        added.forEachIndexed { index, (path, _) ->
+            require(files.none { it.name.equals(path, ignoreCase = true) } &&
+                added.withIndex().none { (other, entry) -> other != index && entry.first.equals(path, ignoreCase = true) }) {
+                "$path already exists in this sketch."
             }
         }
         val written = mutableListOf<File>()
         try {
-            added.forEach { (fileName, content) ->
-                val file = sketchChild(folder, fileName)
-                if (!file.createNewFile()) throw IOException("Could not add $fileName.")
+            added.forEach { (path, content) ->
+                val file = sketchChild(folder, path)
+                file.parentFile?.mkdirs()
+                if (!file.createNewFile()) throw IOException("Could not add $path.")
                 written.add(file)
                 if (content.isNotEmpty()) file.writeText(content)
             }
@@ -187,15 +230,18 @@ internal class SketchStore(storage: File, accountId: String) {
     }
 
     /**
-     * Renames one of [name]'s files. The primary .ino names the sketch, so renaming it renames the sketch's folder
-     * too; the sketch's name afterwards is returned.
+     * Renames one of [name]'s files, [to] being its new path. The main file names the sketch, so renaming it renames
+     * the sketch's folder too; the sketch's name afterwards is returned.
      */
     fun renameFile(name: SketchName, from: String, to: String): SketchName = synchronized(fileLock) {
-        if (from == name.fileName) {
-            require(to.endsWith(".ino", ignoreCase = true)) { "The main sketch file keeps the .ino extension." }
+        val folder = File(accountDirectory, name.stem)
+        val main = mainFile(folder, name)?.name
+        if (from == main) {
+            require(to.substringAfterLast('.').equals(from.substringAfterLast('.'), ignoreCase = true)) {
+                "The main sketch file keeps its .${from.substringAfterLast('.')} extension."
+            }
             return@synchronized renameSketch(name, SketchName.parse(to))
         }
-        val folder = File(accountDirectory, name.stem)
         val source = sketchChild(folder, from)
         val target = sketchChild(folder, to)
         if (!source.isFile) throw IOException("This file is unavailable.")
@@ -203,37 +249,82 @@ internal class SketchStore(storage: File, accountId: String) {
         require(readFiles(name).none { it.name.equals(to, ignoreCase = true) && !it.name.equals(from, ignoreCase = true) }) {
             "$to already exists in this sketch."
         }
+        target.parentFile?.mkdirs()
         if (!source.renameTo(target)) throw IOException("Could not rename $from.")
         name
     }
 
-    /** Deletes one of [name]'s files; the primary .ino stays, since it names the sketch. */
-    fun deleteFile(name: SketchName, fileName: String) = synchronized(fileLock) {
-        require(fileName != name.fileName) { "The main sketch file names the sketch and stays." }
-        val file = sketchChild(File(accountDirectory, name.stem), fileName)
-        if (!file.isFile || !file.delete()) throw IOException("Could not delete $fileName.")
+    /**
+     * Deletes one of [name]'s files. The main file names the sketch and stays, except while the sketch has a
+     * duplicate main: then either main can go, and the one left becomes the main file. Returns the sketch's
+     * main file name afterwards.
+     */
+    fun deleteFile(name: SketchName, path: String): String = synchronized(fileLock) {
+        val folder = File(accountDirectory, name.stem)
+        val files = readFiles(name)
+        val mains = SketchLayout.mainFiles(files)
+        val main = files.first().name
+        require(path != main || mains.size > 1) { "The main sketch file names the sketch and stays." }
+        val file = sketchChild(folder, path)
+        if (!file.isFile || !file.delete()) throw IOException("Could not delete $path.")
+        if (path != main) return@synchronized main
+        // The other main takes the sketch's name, so the sketch still opens.
+        val kept = mains.first { it != path }
+        val renamed = "${name.stem}.${kept.substringAfterLast('.')}"
+        if (kept != renamed && !File(folder, kept).renameTo(File(folder, renamed))) {
+            throw IOException("Could not rename $kept to $renamed.")
+        }
+        renamed
     }
 
-    /** One of [folder]'s own sketch files by name: never a path into another folder. */
-    private fun sketchChild(folder: File, fileName: String): File {
-        val file = File(folder, fileName)
-        if (!isSketchFileName(fileName) || file.parentFile != folder) throw IOException("This file name cannot be used.")
+    /** Removes [name] from the Recent list; the sketch itself stays. */
+    fun forgetOpened(name: SketchName) = synchronized(fileLock) {
+        File(File(accountDirectory, name.stem), ".opened").delete()
+    }
+
+    /** Empties the Recent list; every sketch stays in Sketches. */
+    fun clearRecent() = synchronized(fileLock) {
+        sketches().forEach { (_, folder) -> File(folder, ".opened").delete() }
+    }
+
+    /** Clean: removes [name]'s saved builds (compiled firmware); its files, keys and Cloud link stay. */
+    fun cleanBuilds(name: SketchName) = synchronized(fileLock) {
+        val folder = File(accountDirectory, name.stem)
+        if (mainFile(folder, name) == null) throw IOException("This sketch is unavailable.")
+        val build = buildFolder(name)
+        if (build.exists() && !build.deleteRecursively()) throw IOException("Could not clean the sketch.")
+    }
+
+    /** Deletes [name] and everything in its folder from this device; its Cloud copy, if any, stays. */
+    fun deleteSketch(name: SketchName) = synchronized(fileLock) {
+        val folder = File(accountDirectory, name.stem)
+        if (mainFile(folder, name) == null) throw IOException("This sketch is unavailable.")
+        val retired = File(accountDirectory, ".old-${UUID.randomUUID()}")
+        if (!folder.renameTo(retired)) throw IOException("Could not delete the sketch.")
+        retired.deleteRecursively()
+    }
+
+    /** One of [folder]'s own sketch files by path: never a path out of the sketch. */
+    private fun sketchChild(folder: File, path: String): File {
+        val file = File(folder, path)
+        if (!SketchLayout.isSketchPath(path) || !file.canonicalPath.startsWith(folder.canonicalPath + File.separator)) {
+            throw IOException("This file name cannot be used.")
+        }
         return file
     }
 
-    /** Renames the sketch: its folder and its primary .ino, which share the name. */
+    /** Renames the sketch: its folder and its main file, which share the name. */
     fun renameSketch(name: SketchName, to: SketchName): SketchName = synchronized(fileLock) {
         if (to.stem == name.stem) return@synchronized name
         val folder = File(accountDirectory, name.stem)
-        val primary = File(folder, name.fileName)
-        if (!primary.isFile) throw IOException("This sketch is unavailable.")
+        val primary = mainFile(folder, name) ?: throw IOException("This sketch is unavailable.")
         require(directories().none { it.name.equals(to.stem, ignoreCase = true) && it.name != name.stem }) {
             "A sketch with that name already exists."
         }
-        require(folder.listFiles().orEmpty().none { it.name.equals(to.fileName, ignoreCase = true) && it != primary }) {
-            "${to.fileName} already exists in this sketch."
+        val renamed = File(folder, "${to.stem}.${primary.extension}")
+        require(folder.listFiles().orEmpty().none { it.name.equals(renamed.name, ignoreCase = true) && it != primary }) {
+            "${renamed.name} already exists in this sketch."
         }
-        val renamed = File(folder, to.fileName)
         if (!primary.renameTo(renamed)) throw IOException("Could not rename the sketch.")
         if (!folder.renameTo(File(accountDirectory, to.stem))) {
             renamed.renameTo(primary)
@@ -248,15 +339,11 @@ internal class SketchStore(storage: File, accountId: String) {
      */
     fun searchSketches(query: String): List<SketchSearchResult> = synchronized(fileLock) {
         val files = sketches().flatMap { (name, folder) ->
-            folder.walkTopDown()
-                .onEnter { it == folder || !it.name.startsWith(".") }
-                .filter { it.isFile && !it.name.startsWith(".") }
-                .map { file ->
-                    // Only a root sketch file is a tab in the editor; anything else is found but opens the sketch only.
-                    val tab = file.parentFile == folder && isSketchFileName(file.name)
-                    SearchableFile(name, file.relativeTo(folder).invariantSeparatorsPath, tab) { readSearchable(file) }
-                }
-                .toList()
+            visibleFiles(folder).map { file ->
+                val path = file.relativeTo(folder).invariantSeparatorsPath
+                // A sketch's text files are tabs in the editor; anything else is found but opens the sketch only.
+                SearchableFile(name, path, SketchLayout.isSketchPath(path)) { readSearchable(file) }
+            }
         }
         searchFiles(query, files)
     }
@@ -268,32 +355,46 @@ internal class SketchStore(storage: File, accountId: String) {
     fun searchSketch(name: SketchName, query: String, tabs: List<SketchFile>): List<SketchSearchResult> = synchronized(fileLock) {
         val folder = File(accountDirectory, name.stem)
         val tabNames = tabs.map { it.name }.toSet()
-        val others = if (!folder.isDirectory) emptyList() else folder.walkTopDown()
-            .onEnter { it == folder || !it.name.startsWith(".") }
-            .filter { it.isFile && !it.name.startsWith(".") }
+        val others = if (!folder.isDirectory) emptyList() else visibleFiles(folder)
             .map { it.relativeTo(folder).invariantSeparatorsPath to it }
             .filter { (path, _) -> path !in tabNames }
             .map { (path, file) -> SearchableFile(name, path, false) { readSearchable(file) } }
-            .toList()
         val open = tabs.map { tab -> SearchableFile(name, tab.name, true) { tab.source } }
         searchFiles(query, open + others)
     }
 
+    /**
+     * Opens [name]. Root helper files move into their `src` folder first, as on the desktop, and every quoted include
+     * of them follows; [StoredSketch.moved] says which moved.
+     */
     fun open(name: SketchName): StoredSketch = synchronized(fileLock) {
-        val files = readFiles(name)
-        val file = sketchFile(name)
-        recordOpen(file)
-        StoredSketch(entry(name, file), files)
+        val folder = File(accountDirectory, name.stem)
+        var files = readFiles(name)
+        val moves = SketchLayout.organizePlan(files, files.first().name)
+        if (moves.isNotEmpty()) {
+            val organized = SketchLayout.organize(files, moves)
+            // Moving files into their folders is no edit: an unedited Cloud copy stays unedited.
+            val link = readLink(folder)?.takeIf { it.hashes == hashes(files) }
+            files.zip(organized).forEach { (before, after) ->
+                if (before == after) return@forEach
+                val target = sketchChild(folder, after.name)
+                target.parentFile?.mkdirs()
+                writeAtomically(target, SketchLayout.bytesOf(after))
+                if (before.name != after.name) File(folder, before.name).delete()
+            }
+            files = organized.sortedWith(compareBy<SketchFile> { it.name != organized.first().name }.then(pathOrder))
+            link?.let { writeLink(folder, it.copy(hashes = hashes(files))) }
+        }
+        recordOpen(folder)
+        StoredSketch(entry(name, folder), files, moves)
     }
 
     /** Saves every changed file, or none if any of them changed on disk since it was read. */
     fun save(name: SketchName, saves: List<SketchFileSave>): SketchEntry = synchronized(fileLock) {
         val folder = File(accountDirectory, name.stem)
         val changed = saves.mapNotNull { save ->
-            val file = File(folder, save.name)
-            if (!isSketchFileName(save.name) || file.parentFile != folder || !file.isFile) {
-                throw IOException("This sketch is unavailable.")
-            }
+            val file = runCatching { sketchChild(folder, save.name) }.getOrNull()
+            if (file == null || !file.isFile) throw IOException("This sketch is unavailable.")
             val currentBytes = file.readBytes()
             val updatedBytes = save.source.encodeToByteArray()
             when {
@@ -302,23 +403,32 @@ internal class SketchStore(storage: File, accountId: String) {
                 else -> file to updatedBytes
             }
         }
-        changed.forEach { (file, bytes) ->
-            val stage = File.createTempFile(".save-", ".tmp", folder)
-            try {
-                stage.outputStream().use { output ->
-                    output.write(bytes)
-                    output.fd.sync()
-                }
-                if (!stage.renameTo(file)) throw IOException("Could not save the sketch.")
-            } finally {
-                stage.delete()
-            }
-        }
-        entry(name, sketchFile(name))
+        changed.forEach { (file, bytes) -> writeAtomically(file, bytes) }
+        entry(name, folder)
     }
 
+    private fun writeAtomically(file: File, bytes: ByteArray) {
+        val stage = File.createTempFile(".save-", ".tmp", file.parentFile)
+        try {
+            stage.outputStream().use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            if (!stage.renameTo(file)) throw IOException("Could not save the sketch.")
+        } finally {
+            stage.delete()
+        }
+    }
+
+    private fun mainName(name: SketchName, primary: SketchFile) =
+        when {
+            SketchLayout.isAsmMain(primary.name) -> name.mainFor(SketchKind.PLC)
+            SketchLayout.extension(primary.name) == "c" -> name.cFileName
+            else -> name.fileName
+        }
+
     private fun localFiles(name: SketchName, primary: SketchFile, others: List<SketchFile>) =
-        listOf(SketchFile(name.fileName, primary.source)) + others
+        listOf(primary.copy(name = mainName(name, primary))) + others
 
     private fun createLocal(name: SketchName, files: List<SketchFile>, link: CloudLink?): StoredSketch {
         if (!accountDirectory.isDirectory && !accountDirectory.mkdirs()) {
@@ -336,9 +446,7 @@ internal class SketchStore(storage: File, accountId: String) {
         } finally {
             stage.deleteRecursively()
         }
-        val file = sketchFile(name)
-        recordOpen(file)
-        return StoredSketch(entry(name, file), files)
+        return open(name)
     }
 
     /** Swaps an unedited Cloud copy's folder for the newer revision's files. */
@@ -352,13 +460,15 @@ internal class SketchStore(storage: File, accountId: String) {
                 retired.renameTo(destination)
                 throw IOException("Could not update the sketch.")
             }
+            // The firmware built from the older revision stays with the sketch, as before.
+            File(retired, ".build").takeIf { it.isDirectory }?.renameTo(File(destination, ".build"))
+            // Local Secret Keys are this phone's, never in Cloud, so they stay with the sketch too.
+            File(retired, SECRET_KEYS_FILE).takeIf { it.isFile }?.renameTo(File(destination, SECRET_KEYS_FILE))
         } finally {
             stage.deleteRecursively()
             retired.deleteRecursively()
         }
-        val file = sketchFile(name)
-        recordOpen(file)
-        return StoredSketch(entry(name, file), files)
+        return open(name)
     }
 
     private fun stageFiles(files: List<SketchFile>, link: CloudLink?): File {
@@ -366,55 +476,84 @@ internal class SketchStore(storage: File, accountId: String) {
         if (!stage.mkdir()) throw IOException("Could not prepare the sketch.")
         try {
             files.forEach { file ->
-                File(stage, file.name).outputStream().use { output ->
-                    output.write(file.source.encodeToByteArray())
+                if (!SketchLayout.isSketchPath(file.name)) throw IOException("${file.name} cannot be part of a sketch.")
+                val target = File(stage, file.name)
+                target.parentFile?.mkdirs()
+                target.outputStream().use { output ->
+                    output.write(SketchLayout.bytesOf(file))
                     output.fd.sync()
                 }
             }
             link?.let { writeLink(stage, it.copy(hashes = hashes(files))) }
-        } catch (failure: IOException) {
+        } catch (failure: Exception) {
             stage.deleteRecursively()
             throw failure
         }
         return stage
     }
 
-    /** The primary file, then the folder's other sketch files by name. */
+    /** A sketch folder's files below it, hidden files and folders left out. */
+    private fun visibleFiles(folder: File): List<File> = folder.walkTopDown()
+        .onEnter { it == folder || !it.name.startsWith(".") }
+        .filter { it.isFile && !it.name.startsWith(".") }
+        .toList()
+
+    /** The main file, then the root's other files, then `src` and `data`, each by path. */
     private fun readFiles(name: SketchName): List<SketchFile> {
         val folder = File(accountDirectory, name.stem)
-        val primary = File(folder, name.fileName)
-        if (!primary.isFile) throw IOException("This sketch is unavailable.")
-        val files = listOf(primary) + folder.listFiles().orEmpty()
-            .filter { it.isFile && it.name != primary.name && isSketchFileName(it.name) }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, File::getName))
-        require(files.size <= MAX_SKETCH_FILES && files.all { it.length() <= MAX_SKETCH_FILE_BYTES } &&
-            files.sumOf(File::length) <= MAX_SKETCH_BYTES) {
+        val primary = mainFile(folder, name) ?: throw IOException("This sketch is unavailable.")
+        val others = visibleFiles(folder)
+            .map { it to it.relativeTo(folder).invariantSeparatorsPath }
+            .filter { (file, path) -> file != primary && SketchLayout.isSketchPath(path) && path.count { it == '/' } < SketchLayout.MAX_DEPTH }
+        val all = listOf(primary to primary.name) + others
+        require(all.size <= MAX_SKETCH_FILES && all.all { (file, _) -> file.length() <= MAX_SKETCH_FILE_BYTES } &&
+            all.sumOf { (file, _) -> file.length() } <= MAX_SKETCH_BYTES) {
             "This sketch is larger than Android opens: 128 files of up to 1 MiB each, 4 MiB in all."
         }
-        return files.map { SketchFile(it.name, it.readText()) }
+        val main = SketchLayout.fileOf(primary.name, primary.readBytes())
+        return listOf(main) + others.map { (file, path) -> SketchLayout.fileOf(path, file.readBytes()) }.sortedWith(pathOrder)
     }
+
+    /** The sketch's main file: `<Name>.ino`, else `<Name>.c`. */
+    private fun mainFile(folder: File, name: SketchName): File? =
+        SketchKind.entries.firstNotNullOfOrNull { kind -> File(folder, name.mainFor(kind)).takeIf(File::isFile) }
 
     private fun sketches(): List<Pair<SketchName, File>> = directories().mapNotNull { folder ->
         val name = runCatching { SketchName.parse(folder.name) }.getOrNull() ?: return@mapNotNull null
-        if (name.stem == folder.name && File(folder, name.fileName).isFile) name to folder else null
+        if (name.stem == folder.name && mainFile(folder, name) != null) name to folder else null
     }
 
     private fun directories(): List<File> {
         if (!accountDirectory.exists()) return emptyList()
-        return accountDirectory.listFiles()?.filter(File::isDirectory)
+        return accountDirectory.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }
             ?: throw IOException("Could not read saved sketches.")
     }
-
-    private fun sketchFile(name: SketchName): File = File(File(accountDirectory, name.stem), name.fileName)
 
     /** Where [name]'s compiled firmware is kept; hidden, so it is never one of the sketch's files. */
     fun buildFolder(name: SketchName): File = File(File(accountDirectory, name.stem), ".build")
 
-    private fun entry(name: SketchName, file: File): SketchEntry =
-        SketchEntry(name, file.lastModified(), File(file.parentFile, ".opened").lastModified())
+    /**
+     * [name]'s Local Secret Keys, in the desktop's file format. Hidden, so it is never a tab, a build file or part of
+     * the sketch in Cloud, and it moves with the sketch when the sketch is renamed.
+     */
+    fun localSecretsFile(name: SketchName): File = File(File(accountDirectory, name.stem), SECRET_KEYS_FILE)
 
-    private fun recordOpen(file: File) {
-        val marker = File(file.parentFile, ".opened")
+    /** This account's Global Secret Keys on this phone: every sketch's builds can read them. */
+    fun globalSecretsFile(): File = File(accountDirectory, ".secret-keys-global.json")
+
+    /** This phone's copy of the account's Secret Keys password check, so the window still opens offline. */
+    fun secretsCheckFile(): File = File(accountDirectory, ".secret-keys-check")
+
+    /** Where [name]'s Local Secret Keys are kept, sealed; hidden, so never a sketch file or in Cloud. */
+    fun secretsFile(name: SketchName): File = File(File(accountDirectory, name.stem), ".secret-keys")
+
+    private fun entry(name: SketchName, folder: File): SketchEntry {
+        val main = mainFile(folder, name) ?: File(folder, name.fileName)
+        return SketchEntry(name, main.lastModified(), File(folder, ".opened").lastModified(), main.name, readLink(folder) != null)
+    }
+
+    private fun recordOpen(folder: File) {
+        val marker = File(folder, ".opened")
         // A recent-list update should never prevent reading a complete sketch.
         try {
             if (!marker.createNewFile()) marker.setLastModified(System.currentTimeMillis())
@@ -457,6 +596,16 @@ internal class SketchStore(storage: File, accountId: String) {
 
     companion object {
         private val fileLock = Any()
+        private const val SECRET_KEYS_FILE = ".secret-keys.json"
+
+        /** Root files first, then `src`, then `data`; by path within each, ignoring case. */
+        internal val pathOrder: Comparator<SketchFile> = compareBy<SketchFile> {
+            when {
+                SketchLayout.isRoot(it.name) -> 0
+                it.name.startsWith("src/") -> 1
+                else -> 2
+            }
+        }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
 
         private fun sha256(text: String): String = MessageDigest.getInstance("SHA-256")
             .digest(text.encodeToByteArray())

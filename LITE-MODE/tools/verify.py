@@ -46,7 +46,7 @@ def verify_cloud(check, worker, base):
 
         def list_sketches(self):
             return [{"id": "s1", "name": "Rover", "revision": 2, "updated_at": 1765360800000, "file_count": 1,
-                     "language": "Arduino C++"}]
+                     "language": "Standard Arduino"}]
 
         def working_directory(self, sketch_id, name):
             working.mkdir(parents=True, exist_ok=True)

@@ -14,6 +14,7 @@ import com.google.android.gms.tasks.Tasks
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
@@ -34,14 +35,18 @@ import com.platformio.mcuflasher.assistant.ChatMessage
 import com.platformio.mcuflasher.assistant.NimClient
 import com.platformio.mcuflasher.assistant.SketchAssistant
 import com.platformio.mcuflasher.assistant.Thinking
+import com.platformio.mcuflasher.compiler.SECRET_KEYS_HEADER
 import com.platformio.mcuflasher.compiler.SketchSource
 import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.text.ContentListener
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -59,7 +64,10 @@ internal class SketchFileDocument(name: String, initial: String) {
         private set
     /** Sora's text with its cursor and undo history; it outlives each editor view. */
     val content = Content(initial).apply {
-        if (initial == NEW_SKETCH_SOURCE) cursor.set(1, CODE_INDENT.length)
+        // A new main file opens with the cursor where its code goes.
+        if (initial == NEW_SKETCH_SOURCE) cursor.set(1, 0)
+        if (initial == NEW_C_SKETCH_SOURCE) cursor.set(3, CODE_INDENT.length)
+        if (initial == NEW_PLC_SKETCH_SOURCE) cursor.set(4, 0)
         addContentListener(object : ContentListener {
             override fun beforeReplace(content: Content) = Unit
 
@@ -92,30 +100,54 @@ internal class SketchFileDocument(name: String, initial: String) {
         content.replace(0, 0, last, content.getColumnCount(last), text)
     }
 
-    /** Notes (.txt, .py) are not built, so editing one keeps the compiled firmware current. */
-    val compiled: Boolean get() = name.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("ino", "cpp", "c", "h", "hpp")
+    /** Notes (.txt, .md, .py) and the Web Bundle are not built, so editing one keeps the compiled firmware current. */
+    val compiled: Boolean get() = SketchLayout.isCompiled(name)
 }
 
 internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
     val identity = Any()
     val name = stored.entry.name
-    /** The primary .ino first, then the other files by name: one tab each. */
-    val files = stored.files.map { SketchFileDocument(it.name, it.source) }.toMutableStateList()
+    /** The main .ino or .c first, then the other files by path: one tab each for every text file. */
+    val files = stored.files.filterNot { it.binary }.map { SketchFileDocument(it.name, it.source) }.toMutableStateList()
+    /** Binary Web Bundle files (images, fonts): kept with the sketch and in Cloud, never a tab. */
+    var assets = stored.files.filter { it.binary }
+    /** The main file's name, such as `Blink.ino` or `Blink.c`. */
+    val mainName: String get() = files.first().name
+    /**
+     * The root files that hold a main sketch, read from the editor's text. Two or more is a duplicate main: Compile
+     * and Upload refuse until the user deletes one, and their tabs show in bold red.
+     */
+    val mains: List<String> get() = SketchLayout.mainFiles(files.map { SketchFile(it.name, it.source) })
+    val duplicateMain: Boolean get() = mains.size > 1
+    /** The main sketch is Arduino C: plain C with its own main(), and the AI keeps to C. */
+    val cSketch: Boolean get() = SketchLayout.isCMain(mainName)
+    /** The main sketch is PLC: AVR assembly in a root .S with its own global main. */
+    val plcSketch: Boolean get() = SketchLayout.isAsmMain(mainName)
+    /**
+     * This sketch's Local Keys, then this phone's Global Keys: the sketch's own key wins. A build gets the keys its
+     * sources name, never the values themselves in the sketch's files.
+     */
+    var secrets by mutableStateOf<List<Map<String, SecretValue>>>(emptyList())
     var selected by mutableIntStateOf(0)
     val file: SketchFileDocument get() = files[selected]
     val dirty: Boolean get() = files.any { it.dirty }
 
     /** What a build reads: each compiled file's name and current text, the primary .ino first. */
-    fun buildFiles(): List<Pair<String, String>> = files.filter { it.compiled }.map { it.name to it.source }
+    fun buildFiles(): List<Pair<String, String>> {
+        val sources = files.filter { it.compiled }.map { it.name to it.source }
+        val used = SketchSecrets.header(secrets, sources) ?: return sources
+        return sources + (SECRET_KEYS_HEADER to used)
+    }
 
     fun buildSource() = SketchSource(identity, buildFiles(), buildFolder)
 
-    fun currentFiles(): List<SketchFile> = files.map { SketchFile(it.name, it.source) }
+    fun currentFiles(): List<SketchFile> = files.map { SketchFile(it.name, it.source) } + assets
 
-    /** Puts [file] where the store lists it: after the primary .ino, by name. */
+    /** Puts [file] where the store lists it: after the main file, root files, then `src`, then `data`, by path. */
     fun place(file: SketchFileDocument) {
         files.remove(file)
-        val index = (1 until files.size).firstOrNull { String.CASE_INSENSITIVE_ORDER.compare(files[it].name, file.name) > 0 }
+        val key = SketchFile(file.name, "")
+        val index = (1 until files.size).firstOrNull { SketchStore.pathOrder.compare(SketchFile(files[it].name, ""), key) > 0 }
         files.add(index ?: files.size, file)
         selected = files.indexOf(file)
     }
@@ -144,6 +176,8 @@ internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
 }
 
 internal class SketchSession(val uid: String, val email: String, val store: SketchStore) {
+    /** Local and Global Secret Keys, sealed with this phone's keystore key. */
+    val secretKeys by lazy { SecretKeyStore(store.globalSecretsFile(), KeystoreSealer()) }
     var entries by mutableStateOf(emptyList<SketchEntry>())
     var cloudEntries by mutableStateOf<List<CloudSketchEntry>?>(null)
     var cloudError by mutableStateOf<String?>(null)
@@ -236,7 +270,26 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
 
     fun refresh() = work("Could not read saved sketches.", { it.list() }) { entries = it }
 
-    fun create(name: SketchName) = work("Could not create the sketch.", { it.create(name) }) { opened ->
+    /** Empties the Recent list; every sketch stays in Sketches. */
+    fun clearRecent() = work("Could not clear Recent.", { it.clearRecent(); it.list() }) {
+        entries = it
+        notice = "Recent is clear. Your sketches are still in Sketches."
+    }
+
+    /** Clean: removes [name]'s saved builds, so its next Upload compiles it again. */
+    fun cleanSketch(name: SketchName) = work("Could not clean the sketch.", { it.cleanBuilds(name) }) {
+        notice = "Cleaned ${name.stem}: its saved builds are gone, and its files stay."
+    }
+
+    /** Deletes [name] from this phone; a Cloud copy stays in Cloud. */
+    fun deleteSketch(name: SketchName) = work("Could not delete the sketch.", { it.deleteSketch(name); it.list() }) {
+        entries = it
+        notice = "Deleted ${name.stem} from this phone."
+    }
+
+    /** A new sketch with a main .ino, or a main .c when [c], and any [extras] (paths with their text). */
+    fun create(name: SketchName, kind: SketchKind = SketchKind.INO, extras: List<Pair<String, String>> = emptyList()) =
+        work("Could not create the sketch.", { it.create(name, kind, extras) }) { opened ->
         updateEntry(opened.entry)
         document = SketchDocument(opened, store.buildFolder(opened.entry.name))
         notice = null
@@ -245,7 +298,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
     fun open(name: SketchName) = work("Could not open the sketch.", { it.open(name) }) { opened ->
         updateEntry(opened.entry)
         document = SketchDocument(opened, store.buildFolder(opened.entry.name))
-        notice = null
+        notice = movedNotice(opened)
     }
 
     /** Opens [name] at a search result: its tab [fileName] selected, the cursor on [line] when one is given. */
@@ -259,7 +312,8 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
                 opening.files[index].jumpTo = line
             }
             document = opening
-            notice = if (fileName != null && index < 0) "$fileName is not a tab in the editor, so the sketch opened at its main file." else null
+            notice = if (fileName != null && index < 0) "$fileName is not a tab in the editor, so the sketch opened at its main file."
+            else movedNotice(opened)
         }
 
     fun refreshCloud() {
@@ -285,8 +339,15 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         }, { cloudError = it }) { (opened, list, kept) ->
             entries = list
             document = SketchDocument(opened, store.buildFolder(opened.entry.name))
-            notice = kept
+            notice = kept ?: movedNotice(opened)
         }
+    }
+
+    /** What opening moved into the src folders, as the desktop's layout keeps the root for the main file and notes. */
+    private fun movedNotice(opened: StoredSketch): String? {
+        if (opened.moved.isEmpty()) return null
+        val list = opened.moved.entries.joinToString(", ") { (from, to) -> "$from to ${to.substringBeforeLast('/')}" }
+        return "Moved $list. Quoted includes of them now point at the new place."
     }
 
     /** Opens the Files & Cloud card: reads whether the sketch is linked to a Cloud sketch. */
@@ -314,7 +375,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
     fun addFiles(document: SketchDocument, added: List<Pair<String, String>>) {
         if (added.isEmpty()) return
         fileWork(document, if (added.size == 1) "Could not add the file." else "Could not add the files.", { store ->
-            val checked = added.map { (name, content) -> sketchFileName(name) to content }
+            val checked = added.map { (name, content) -> sketchFilePath(sketchFileName(name)) to content }
             store.addFiles(document.name, checked)
             checked
         }) { checked ->
@@ -335,13 +396,13 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
      */
     fun renameFile(document: SketchDocument, file: SketchFileDocument, input: String) {
         val from = file.name
-        if (from == document.name.fileName) {
+        if (from == document.mainName) {
             val saves = pendingSaves(document)
             val uid = session?.uid ?: return
             fileWork(document, "Could not rename the sketch.", { store ->
                 val to = SketchName.parse(input)
                 if (saves.isNotEmpty()) store.save(document.name, saves.map { it.second })
-                val renamed = store.renameFile(document.name, from, to.fileName)
+                val renamed = store.renameFile(document.name, from, "${to.stem}.${from.substringAfterLast('.')}")
                 // The sketch's AI conversations follow it to its new name.
                 try { assistantHistory.rename(uid, document.name.stem, renamed.stem) } catch (_: IOException) {}
                 // So do its AI edits.
@@ -359,7 +420,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
             return
         }
         fileWork(document, "Could not rename the file.", { store ->
-            sketchFileName(input, from.substringAfterLast('.', "h")).also { store.renameFile(document.name, from, it) }
+            renamedPath(from, sketchFileName(input, from.substringAfterLast('.', "h"))).also { store.renameFile(document.name, from, it) }
         }) { name ->
             file.name = name
             document.place(file)
@@ -367,15 +428,46 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    /** Deletes one of the open sketch's files, unsaved changes included; the primary .ino stays. */
+    /**
+     * A renamed file's new path: a name typed with its folder keeps it; a helper in its own src folder moves to the
+     * folder of its new type; any other file stays in its folder.
+     */
+    private fun renamedPath(from: String, name: String): String {
+        if ('/' in name) return name
+        val folder = from.substringBeforeLast('/', "")
+        return when {
+            folder.isEmpty() -> name
+            folder == SketchLayout.folderFor(from) -> sketchFilePath(name)
+            else -> "$folder/$name"
+        }
+    }
+
+    /**
+     * Deletes one of the open sketch's files, unsaved changes included. The main file stays, except while the sketch
+     * has a duplicate main: then deleting either main leaves the other as the sketch's main file.
+     */
     fun deleteFile(document: SketchDocument, file: SketchFileDocument) =
-        fileWork(document, "Could not delete the file.", { store -> store.deleteFile(document.name, file.name) }) {
+        fileWork(document, "Could not delete the file.", { store -> store.deleteFile(document.name, file.name) }) { main ->
             val index = document.files.indexOf(file)
-            if (index > 0) {
-                if (document.selected >= index) document.selected -= 1
+            if (index >= 0 && (index > 0 || document.files.size > 1)) {
+                if (document.selected >= index && document.selected > 0) document.selected -= 1
                 document.files.removeAt(index)
             }
-            filesStatus = CardStatus("Deleted ${file.name}.", failed = false)
+            val kept = document.files.firstOrNull { it.name == main }
+                ?: document.mains.firstOrNull()?.let { name -> document.files.firstOrNull { it.name == name } }
+            if (kept != null && document.files.first() !== kept) {
+                val selected = document.file
+                document.files.remove(kept)
+                kept.name = main
+                document.files.add(0, kept)
+                document.selected = document.files.indexOf(selected).coerceAtLeast(0)
+            } else if (kept != null) {
+                kept.name = main
+            }
+            filesStatus = CardStatus(
+                if (index == 0) "Deleted ${file.name}. $main is the main sketch file now." else "Deleted ${file.name}.",
+                failed = false,
+            )
         }
 
     /**
@@ -513,6 +605,79 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
             SketchSession(it.uid, it.email.orEmpty(), SketchStore(privateStorage, it.uid))
         }
         if (session != null) refresh()
+    }
+
+    /** Reads [document]'s Local Keys and this phone's Global Keys again, for its next build. */
+    fun loadSecrets(document: SketchDocument) {
+        val active = session ?: return
+        viewModelScope.launch {
+            val stores = withContext(Dispatchers.IO) {
+                try {
+                    listOf(
+                        active.secretKeys.values(SecretKeyStore.Scope.LOCAL, active.store.localSecretsFile(document.name)),
+                        active.secretKeys.values(SecretKeyStore.Scope.GLOBAL, null),
+                    )
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            document.secrets = stores
+        }
+    }
+
+    /** The Secret Keys window for [document], or for Global and Cloud Keys alone when no sketch is open. */
+    fun secretKeys(document: SketchDocument?, scope: CoroutineScope): SecretKeysController? {
+        val active = session ?: return null
+        return SecretKeysController(
+            scope = scope,
+            store = active.secretKeys,
+            localFile = document?.let { active.store.localSecretsFile(it.name) },
+            checkFile = active.store.secretsCheckFile(),
+            vault = { SecretVault(FirebaseVaultTransport(active.uid, cloudToken(active))) },
+            reauthenticate = { password -> reauthenticate(active, password) },
+            changed = { document?.let(::loadSecrets) },
+        )
+    }
+
+    /** A fresh sign-in token for [active]'s Cloud: Cloud sketches and the Secret Keys vault both use it. */
+    private fun cloudToken(active: SketchSession): String {
+        val user = auth.currentUser?.takeIf { it.uid == active.uid }
+            ?: throw CloudSketchFailure("Sign in to access Cloud sketches.")
+        if (FirebaseApp.getInstance().options.databaseUrl?.trimEnd('/') != CLOUD_DATABASE) {
+            throw CloudSketchFailure("Cloud sketches are unavailable for this Firebase project.")
+        }
+        val token = try {
+            Tasks.await(user.getIdToken(false), 15, TimeUnit.SECONDS)?.token
+        } catch (_: Exception) {
+            null
+        }
+        if (token == null || auth.currentUser?.uid != user.uid) {
+            throw CloudSketchFailure("Could not verify the Cloud account. Sign in again and retry.")
+        }
+        return token
+    }
+
+    /** Checks the account's own sign-in password before a forgotten Secret Keys password is replaced. */
+    private fun reauthenticate(active: SketchSession, password: String) {
+        val user = auth.currentUser?.takeIf { it.uid == active.uid }
+            ?: throw SecretKeyFailure("Sign in again to replace your Secret Keys password.")
+        val email = user.email ?: throw SecretKeyFailure("This account has no email sign-in to check.")
+        try {
+            Tasks.await(user.reauthenticate(EmailAuthProvider.getCredential(email, password)), 30, TimeUnit.SECONDS)
+        } catch (failure: ExecutionException) {
+            throw SecretKeyFailure(
+                when (failure.cause) {
+                    is FirebaseAuthInvalidCredentialsException -> "That is not your account password."
+                    is FirebaseNetworkException -> "Could not reach Firebase. Check your internet connection."
+                    is FirebaseTooManyRequestsException -> "Too many attempts. Try again later."
+                    else -> "Could not check your account password. Try again."
+                },
+            )
+        } catch (_: TimeoutException) {
+            throw SecretKeyFailure("Could not reach Firebase. Check your internet connection.")
+        }
     }
 
     private fun <T> cloudWork(
@@ -667,11 +832,13 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         document.assistant += ChatMessage("user", question.trim())
         assistantBusy = true
         assistantFailed = false
+        val work = getApplication<com.platformio.mcuflasher.FlasherApplication>().work
+        work.aiStarted(document.name.stem)
         assistantJob = viewModelScope.launch {
             val client = NimClient(key)
             fun system() = SketchAssistant.systemPrompt(
-                document.name.fileName, board, document.file.name, document.files.map { it.name to it.source }, skills,
-                SketchAssistant.summary(document.assistant),
+                document.mainName, board, document.file.name, document.files.map { it.name to it.source }, skills,
+                SketchAssistant.summary(document.assistant), document.cSketch, document.plcSketch,
             )
             var reply = -1
             val text = StringBuilder()
@@ -727,6 +894,8 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
                     }
                 }
                 assistantBusy = false
+                // In another app, the user hears how the reply ended.
+                work.aiFinished(document.name.stem, assistantFailed, assistantStatus, SketchAssistant.changesFiles(text.toString()))
                 saveConversation(document)
             }
         }

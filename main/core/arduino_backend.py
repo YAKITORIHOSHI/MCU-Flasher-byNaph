@@ -62,7 +62,7 @@ def _stream(api, command, environment, cwd, *, upload=False, upload_log=None):
 
 def _stage_sources(api, staging):
     from main.core.file_utils import get_project_root_source_files
-    sources = sorted(get_project_root_source_files(api.sketch_dir_path, (".ino", ".cpp", ".c", ".h", ".hpp")), key=lambda p: p.name)
+    sources = sorted(get_project_root_source_files(api.sketch_dir_path, (".ino", ".cpp", ".c", ".h", ".hpp", ".s")), key=lambda p: p.name)
     if not sources:
         raise RuntimeError("The sketch has no root source files")
     inos = [path for path in sources if path.suffix.lower() == ".ino"]
@@ -74,7 +74,7 @@ def _stage_sources(api, staging):
     staged_bytes = {}
     staged_sources = {}
     for path in sources:
-        # src/h and src/cpp keep their place: Arduino CLI compiles the sketch's src folder.
+        # src/h, src/cpp, src/c, src/S... keep their place: Arduino CLI compiles the sketch's src folder.
         relative = path.relative_to(api.sketch_dir_path).as_posix()
         destination = staging / (f"{staging.name}.ino" if path == primary else relative)
         if relative in expected:
@@ -90,11 +90,12 @@ def _stage_sources(api, staging):
     if primary is None:
         name = staging.name + ".ino"
         expected.add(name)
+        # A Standard Arduino sketch in C: the root .c's main() replaces the core's, so this stays empty.
         (staging / name).write_text("// Root C/C++ source files provide the sketch entry points.\n", encoding="utf-8")
         staged_bytes[name] = sha256_file(staging / name)
     # The folder contains only our previously staged root sources.
     for path in staging.iterdir():
-        if path.is_file() and path.suffix.lower() in (".ino", ".cpp", ".c", ".h", ".hpp") and path.name not in expected:
+        if path.is_file() and path.suffix.lower() in (".ino", ".cpp", ".c", ".h", ".hpp", ".s") and path.name not in expected:
             path.unlink()
     from main.core.file_utils import SOURCE_FOLDERS
     for folder in SOURCE_FOLDERS:

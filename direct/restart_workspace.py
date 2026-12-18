@@ -54,7 +54,7 @@ if __name__ == "__main__":
     modes.add_argument("--reopen", action="store_true", help="Relaunch normally instead of repairing")
     modes.add_argument("--install-esp-idf", action="store_true", help="Install ESP-IDF in Bootstrap before reopening")
     modes.add_argument("--install-arduino", action="store_true",
-                       help="Install the Arduino C++ tools in Bootstrap before reopening")
+                       help="Install the Standard Arduino tools in Bootstrap before reopening")
     arguments = parser.parse_args()
     raise SystemExit(restart(arguments.parent, arguments.project, arguments.reopen,
                              install_esp_idf=arguments.install_esp_idf,

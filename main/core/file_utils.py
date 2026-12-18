@@ -458,13 +458,15 @@ def _write_in_place(target, encoded, check) -> None:
     retry_transient_file_operation(write, attempts=6, delay=0.08)
 
 
-# C++ sketches keep headers in src/h and sources in src/cpp: the Arduino IDE and PlatformIO both
-# compile a sketch's src folder, and the main sketch includes "src/h/NAME.h".
-ORGANIZED_FOLDERS = {".h": "src/h", ".cpp": "src/cpp"}
-# Every C/C++ file in these folders belongs to the sketch, also one added by hand straight into src.
+# Standard Arduino sketches keep each kind of source in its own src folder: the Arduino IDE and
+# PlatformIO both compile a sketch's src folder, and the main sketch includes "src/h/NAME.h".
+# .s stands for .S too (every extension check lowers the suffix); a root .c with main() stays in the
+# root as the main sketch (sketch_layout.organize).
+ORGANIZED_FOLDERS = {".h": "src/h", ".hpp": "src/hpp", ".cpp": "src/cpp", ".c": "src/c", ".s": "src/S"}
+# Every C/C++/assembly file in these folders belongs to the sketch, also one added by hand straight into src.
 # shortcut: src's deeper folders (a library copied into src) stay unlisted; list them if sketches need it.
-SOURCE_FOLDERS = ("src", "src/h", "src/cpp")
-C_SOURCE_EXTENSIONS = (".h", ".hpp", ".c", ".cpp")
+SOURCE_FOLDERS = ("src", "src/h", "src/hpp", "src/cpp", "src/c", "src/S")
+C_SOURCE_EXTENSIONS = (".h", ".hpp", ".c", ".cpp", ".s")
 # A Web Bundle's files, served from the board's LittleFS: edited in the app, never moved there.
 WEB_FOLDER = "data"
 WEB_EXTENSIONS = (".html", ".css", ".js", ".json", ".txt")
@@ -481,7 +483,8 @@ def _folder_files(folder: Path, extensions) -> list[Path]:
 
 
 def organized_source_files(sketch_dir, extensions=tuple(ORGANIZED_FOLDERS)) -> list[Path]:
-    """C/C++ files in src, src/h and src/cpp and web files in data/, one directory read each."""
+    """C/C++ and assembly files in src and its src/h, src/hpp, src/cpp, src/c and src/S, and web files
+    in data/, one directory read each."""
     root = Path(sketch_dir)
     files = []
     code = tuple(extension for extension in C_SOURCE_EXTENSIONS if extension in extensions)
@@ -494,7 +497,7 @@ def organized_source_files(sketch_dir, extensions=tuple(ORGANIZED_FOLDERS)) -> l
 
 
 def organized_destination(sketch_dir, name: str) -> Path:
-    """Where a C++ sketch keeps a file of this name: src/h, src/cpp or the sketch folder."""
+    """Where a Standard Arduino sketch keeps a file of this name: its src folder for the kind, or the sketch folder."""
     folder = ORGANIZED_FOLDERS.get(Path(name).suffix.lower())
     return Path(sketch_dir) / folder / name if folder else Path(sketch_dir) / name
 
@@ -1956,7 +1959,7 @@ def get_sketch_files_fast(sketch_dir, supported_extensions=None, *, strict=False
     }
 
     results = []
-    default_sketch_exts = {".ino", ".cpp", ".c", ".h", ".hpp", ".txt"}
+    default_sketch_exts = {".ino", ".cpp", ".c", ".h", ".hpp", ".s", ".txt"}
     supp_set = {ext.lower() for ext in supported_extensions} if supported_extensions is not None else default_sketch_exts
 
     def _walk(current_dir):
@@ -2004,7 +2007,7 @@ def get_project_root_source_files(sketch_dir, supported_extensions=None) -> list
         return []
     extensions = {
         str(ext).lower() if str(ext).startswith(".") else f".{str(ext).lower()}"
-        for ext in (supported_extensions or (".ino", ".cpp", ".c", ".h", ".hpp", ".txt"))
+        for ext in (supported_extensions or (".ino", ".cpp", ".c", ".h", ".hpp", ".s", ".txt"))
     }
     attempts = 2 if is_unc_or_network_path(root) else 1
     for attempt in range(attempts):
@@ -2309,7 +2312,7 @@ def align_sketch_filename_case(folder_path: Path | str) -> list[tuple[Path, Path
                     continue
 
                 ext = f.suffix.lower()
-                if ext not in (".ino", ".h", ".hpp", ".cpp", ".c"):
+                if ext not in (".ino", ".h", ".hpp", ".cpp", ".c", ".s"):
                     continue
 
                 stem = f.stem
