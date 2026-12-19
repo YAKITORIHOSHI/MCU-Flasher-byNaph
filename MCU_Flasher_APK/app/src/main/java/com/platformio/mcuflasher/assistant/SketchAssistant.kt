@@ -30,7 +30,17 @@ internal object SketchAssistant {
     /** Characters of sketch text sent with each question; longer files are named but left out. */
     const val SKETCH_TEXT_LIMIT = 120_000
     /** The conversation is summarised once what it sends reaches this many tokens. */
-    const val COMPACT_AT_TOKENS = 256_000
+    const val COMPACT_AT_TOKENS = 400_000
+    /** How many times a reply that ran out of output tokens is continued before the user has to ask. */
+    const val MAX_CONTINUATIONS = 4
+    /** Sent after a reply that ran out of output tokens, so the model goes on where it stopped. */
+    const val CONTINUE_PROMPT = "Your last reply was cut off because it reached the output limit. Continue exactly " +
+        "where it stopped: start with the very next character, repeat nothing, and if you were inside a code or edit " +
+        "block, keep writing that block and close it."
+    /** Added to the question when the model ran out of room while still thinking, before it answered at all. */
+    const val ANSWER_NOW_NOTE = "(Your previous attempt ran out of room while thinking. Think briefly, then answer.)"
+    /** Most libraries one reply may install. */
+    const val MAX_LIBRARIES = 5
     /** The newest messages a compaction keeps word for word. */
     const val KEEP_AFTER_COMPACTION = 4
     /** Role of the message a compaction leaves in the chat; it carries the summary of everything before it. */
@@ -41,6 +51,9 @@ internal object SketchAssistant {
     private val editLanguage = Regex("""^\s*edit\b""", RegexOption.IGNORE_CASE)
     private val thinking = Regex("""(?s)<think>.*?(?:</think>|$)""")
     private val thoughts = Regex("""(?s)<think>(.*?)(?:</think>|$)""")
+    private val libraryBlock = Regex("""```library[ \t]*\n(.*?)\n```""", RegexOption.DOT_MATCHES_ALL)
+    /** The user's own words ask for a library, so a reply's library block may install it. */
+    private val libraryAsk = Regex("""\b(?:install\w*|download\w*|librar(?:y|ies))\b""", RegexOption.IGNORE_CASE)
     private val change = Regex(
         """<{5,9} ?SEARCH[^\n]*\n(.*?)\n?={5,9}[^\n]*\n(.*?)\n?>{5,9} ?REPLACE""",
         RegexOption.DOT_MATCHES_ALL,
@@ -93,6 +106,11 @@ internal object SketchAssistant {
             appendLine("_SFR_IO_ADDR() for I/O registers, keep one .global main with its main: label, and add no C or C++")
             appendLine("sources. Helper routines go in .S files in src/S.")
         }
+        appendLine("When the user asks you to install or download an Arduino library, and only then, add a block whose")
+        appendLine("first line is ```library and that lists each library's exact Arduino Library Manager name, one per")
+        appendLine("line, such as ArduinoJson, or with a version, such as ArduinoJson@7.2.0. A header name such as")
+        appendLine("Adafruit_NeoPixel.h works too. The app installs them with their dependencies once your reply ends")
+        appendLine("and tells the user what happened. Never add that block when the user did not ask for a library.")
         appendLine("The chat shows your replies as Markdown (headings, bold, lists, tables, quotes, inline code and")
         appendLine("fenced code), so format answers with it; the skills below say more.")
         appendLine()
@@ -193,6 +211,23 @@ internal object SketchAssistant {
 
     fun changes(block: String): List<TextChange> =
         change.findAll(block.replace("\r\n", "\n")).map { TextChange(it.groupValues[1], it.groupValues[2]) }.toList()
+
+    /**
+     * The Arduino libraries [reply] asks the app to install, by Library Manager name, when [question] (the user's own
+     * words) asks for a library; empty otherwise, so a reply alone never installs anything.
+     */
+    fun libraryRequests(reply: String, question: String): List<String> {
+        if (!libraryAsk.containsMatchIn(question)) return emptyList()
+        return libraryBlock.findAll(visible(reply)).flatMap { it.groupValues[1].lineSequence() }
+            .map { it.trim().removePrefix("-").trim() }
+            .filter { it.isNotEmpty() && it.length <= 80 && it.none(Char::isISOControl) && !it.startsWith('@') }
+            .distinctBy { it.substringBefore('@').trim().lowercase() }
+            .take(MAX_LIBRARIES)
+            .toList()
+    }
+
+    /** The file of a code or edit block that [reply] opened and never closed, so its change cannot apply. */
+    fun unfinishedFile(reply: String): String? = parts(reply).lastOrNull { it.code && !it.complete && it.file != null }?.file
 
     /** Whether the reply changes any file. */
     fun changesFiles(reply: String): Boolean = fileEdits(reply).isNotEmpty() || patches(reply).isNotEmpty()

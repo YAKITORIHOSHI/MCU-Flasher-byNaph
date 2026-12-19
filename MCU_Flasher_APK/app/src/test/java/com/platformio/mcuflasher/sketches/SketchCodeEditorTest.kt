@@ -2,7 +2,11 @@ package com.platformio.mcuflasher.sketches
 
 import io.github.rosemoe.sora.lang.styling.TextStyle
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme.ATTRIBUTE_NAME
+import io.github.rosemoe.sora.widget.schemes.EditorColorScheme.ANNOTATION
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme.COMMENT
+import io.github.rosemoe.sora.widget.schemes.EditorColorScheme.FUNCTION_NAME
+import io.github.rosemoe.sora.widget.schemes.EditorColorScheme.IDENTIFIER_NAME
+import io.github.rosemoe.sora.widget.schemes.EditorColorScheme.LITERAL
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme.HTML_TAG
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme.IDENTIFIER_VAR
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme.KEYWORD
@@ -42,9 +46,14 @@ class SketchCodeEditorTest {
     }
 
     @Test fun eachSketchFileTypeHasItsGrammar() {
-        for (name in listOf("Blink.ino", "main.c", "src/cpp/Motor.cpp", "src/h/Pins.h", "src/hpp/Motor.hpp", "src/S/delay.S")) {
-            assertEquals(name, "cpp", CppHighlighting.grammarFor(name))
+        for (name in listOf("Blink.ino", "src/cpp/Motor.cpp", "src/h/Pins.h", "src/hpp/Motor.hpp")) {
+            assertEquals(name, SketchGrammar.SKETCH_CPP, CppHighlighting.grammarFor(name))
         }
+        assertEquals(SketchGrammar.SKETCH_C, CppHighlighting.grammarFor("Blink.c"))
+        assertEquals(SketchGrammar.SKETCH_C, CppHighlighting.grammarFor("src/c/util.c"))
+        assertEquals(SketchGrammar.AVR_ASM, CppHighlighting.grammarFor("Blink.S"))
+        assertEquals(SketchGrammar.AVR_ASM, CppHighlighting.grammarFor("src/S/delay.s"))
+        assertEquals("python", CppHighlighting.grammarFor("main.py"))
         assertEquals("markup", CppHighlighting.grammarFor("data/index.html"))
         assertEquals("css", CppHighlighting.grammarFor("data/style.css"))
         assertEquals("javascript", CppHighlighting.grammarFor("data/app.js"))
@@ -59,5 +68,66 @@ class SketchCodeEditorTest {
         assertEquals(true, ATTRIBUTE_NAME in styles("body { color: red; }", "css"))
         assertEquals(true, KEYWORD in styles("const x = 1;", "javascript"))
         assertEquals(setOf(TEXT_NORMAL), styles("plain words", "none"))
+        assertEquals(true, KEYWORD in styles("{\"on\": true}", "json"))
+    }
+
+    private fun colors(source: String, grammar: String): List<Pair<String, Int>> {
+        val spans = CppHighlighting.spans(source, grammar).read()
+        val lines = source.split('\n')
+        return lines.indices.flatMap { index ->
+            val line = spans.getSpansOnLine(index)
+            line.mapIndexed { i, span ->
+                val end = line.getOrNull(i + 1)?.column ?: lines[index].length
+                lines[index].substring(span.column, end) to TextStyle.getForegroundColorId(span.style)
+            }
+        }.filter { it.first.isNotBlank() }
+    }
+
+    @Test fun assemblyIsColored() {
+        val found = colors(
+            "#include <avr/io.h>\n; blink\n.global main\nmain:\n    sbi _SFR_IO_ADDR(DDRB), PB5\nloop:\n    ldi r16, 0x20 ; mask\n    rjmp loop\n",
+            SketchGrammar.AVR_ASM,
+        )
+        assertEquals(true, "#include" in found.filter { it.second == ANNOTATION }.joinToString { it.first })
+        assertEquals(true, "; blink" to COMMENT in found)
+        assertEquals(true, found.any { it.first.trim() == ".global" && it.second == ANNOTATION })
+        assertEquals(true, "main:" to FUNCTION_NAME in found)
+        assertEquals(true, "loop:" to FUNCTION_NAME in found)
+        assertEquals(true, found.any { it.first.trim() == "sbi" && it.second == KEYWORD })
+        assertEquals(true, found.any { it.first.trim() == "ldi" && it.second == KEYWORD })
+        assertEquals(true, found.any { it.first.trim() == "rjmp" && it.second == KEYWORD })
+        assertEquals(true, "_SFR_IO_ADDR" to FUNCTION_NAME in found)
+        assertEquals(true, "DDRB" to IDENTIFIER_VAR in found)
+        assertEquals(true, "PB5" to IDENTIFIER_VAR in found)
+        assertEquals(true, "r16" to HTML_TAG in found)
+        assertEquals(true, "0x20" to IDENTIFIER_VAR in found)
+        assertEquals(true, "; mask" to COMMENT in found)
+    }
+
+    @Test fun cSketchesColorRegistersAndTypes() {
+        val found = colors(
+            "#include <avr/io.h>\nint main(void) {\n    uint8_t n = 0;\n    DDRB |= (1 << PB5);\n    _delay_ms(1000);\n}\n",
+            SketchGrammar.SKETCH_C,
+        )
+        assertEquals(true, "int" to KEYWORD in found)
+        assertEquals(true, "main" to FUNCTION_NAME in found)
+        assertEquals(true, "uint8_t" to IDENTIFIER_NAME in found)
+        assertEquals(true, "DDRB" to IDENTIFIER_VAR in found)
+        assertEquals(true, "PB5" to IDENTIFIER_VAR in found)
+        assertEquals(true, "_delay_ms" to FUNCTION_NAME in found)
+        assertEquals(true, "1000" to IDENTIFIER_VAR in found)
+        val ino = colors("void setup() {\n    pinMode(LED_BUILTIN, OUTPUT);\n    Serial.begin(115200);\n    String s = \"hi\";\n}\n", SketchGrammar.SKETCH_CPP)
+        assertEquals(true, "LED_BUILTIN" to IDENTIFIER_VAR in ino)
+        assertEquals(true, "Serial" to IDENTIFIER_NAME in ino)
+        assertEquals(true, "String" to IDENTIFIER_NAME in ino)
+        assertEquals(true, "\"hi\"" to LITERAL in ino)
+    }
+
+    @Test fun pythonIsColored() {
+        val found = colors("import machine\n# blink\ndef tick(pin):\n    print(\"on\")\n", "python")
+        assertEquals(true, "import" to KEYWORD in found)
+        assertEquals(true, "# blink" to COMMENT in found)
+        assertEquals(true, "tick" to FUNCTION_NAME in found)
+        assertEquals(true, "\"on\"" to LITERAL in found)
     }
 }

@@ -29,6 +29,9 @@ name, such as `Blink.ino` or `motor.h`) and whose body holds one or more SEARCH/
 - Copy each SEARCH exactly from the file as it is now, with a line or two of context, so it matches once.
 - Pairs in one block are applied in order; an empty REPLACE deletes the lines.
 - To create a new tab or rewrite most of a file, give the whole file in a block like ```cpp file=NAME
-  (new tabs may be .ino, .h, .hpp, .cpp, .c or .txt), never with "rest unchanged" placeholders.
+  (new tabs may be .ino, .h, .hpp, .cpp, .c, .S, .md or .txt, and .html, .css or .js in `data/`), never with
+  "rest unchanged" placeholders.
+- A long reply is fine: when it reaches the output limit the app asks you to continue, and your next words are
+  joined to it. Then go on from the very next character, inside the same block if you were in one.
 - After the blocks, say in a sentence what you changed and why. If an edit could not match, the app tells the
   user; read the file again in the next message and send a corrected block.

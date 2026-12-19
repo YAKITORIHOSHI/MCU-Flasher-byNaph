@@ -510,6 +510,16 @@ class EditorBridgeAPI(QObject):
             return self._backend.get_project_dir()
         return ""
 
+    @Slot(str, result=bool)
+    def open_external_link(self, url: str) -> bool:
+        """A link clicked in a Markdown preview opens in the default browser, never inside the editor."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        link = QUrl(str(url or "").strip())
+        if not link.isValid() or link.scheme().lower() not in ("http", "https", "mailto"):
+            return False
+        return bool(QDesktopServices.openUrl(link))
+
     @Slot()
     def open_project_search(self) -> None:
         """Route the editor shortcut to its window-owned native Find All."""

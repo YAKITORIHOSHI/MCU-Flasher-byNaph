@@ -707,14 +707,9 @@ private fun NewSketchDialog(model: SketchViewModel, session: SketchSession, dism
     var input by rememberSaveable { mutableStateOf("") }
     var inputError by rememberSaveable { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
-    var plc by rememberSaveable { mutableStateOf(false) }
-    var cMain by rememberSaveable { mutableStateOf(false) }
+    var kindName by rememberSaveable { mutableStateOf(SketchKind.INO.name) }
     var chosen by rememberSaveable { mutableStateOf(setOf<String>()) }
-    val kind = when {
-        plc -> SketchKind.PLC
-        cMain -> SketchKind.C
-        else -> SketchKind.INO
-    }
+    val kind = SketchKind.valueOf(kindName)
     val extras = NewSketchExtra.entries.filter { it.name in chosen && kind in it.kinds }
     val candidate = remember(input) { runCatching { SketchName.parse(input) } }
     val error = inputError ?: session.error
@@ -755,17 +750,13 @@ private fun NewSketchDialog(model: SketchViewModel, session: SketchSession, dism
             modifier = Modifier.fillMaxWidth().focusRequester(focus),
         )
         LaunchedEffect(Unit) { focus.requestFocus() }
-        Text("Type", color = Mist, style = MaterialTheme.typography.labelMedium)
+        Text("Language", color = Mist, style = MaterialTheme.typography.labelMedium)
+        // The same four choices as the desktop's Ghost Sketch; MicroPython sketches run on the desktop only.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            KindChip("Standard Arduino", !plc, enabled = !session.busy) { plc = false }
-            KindChip("PLC", plc, enabled = !session.busy) { plc = true }
-        }
-        if (!plc) {
-            Text("Main file", color = Mist, style = MaterialTheme.typography.labelMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                KindChip(".ino (Arduino C++)", !cMain, enabled = !session.busy) { cMain = false }
-                KindChip(".c (Arduino C)", cMain, enabled = !session.busy) { cMain = true }
-            }
+            KindChip("Arduino C", kind == SketchKind.C, enabled = !session.busy) { kindName = SketchKind.C.name }
+            KindChip("Arduino C++", kind == SketchKind.INO, enabled = !session.busy) { kindName = SketchKind.INO.name }
+            KindChip("PLC", kind == SketchKind.PLC, enabled = !session.busy) { kindName = SketchKind.PLC.name }
+            KindChip("MicroPython", false, enabled = false) {}
         }
         Text(
             when (kind) {
@@ -793,7 +784,7 @@ private fun NewSketchDialog(model: SketchViewModel, session: SketchSession, dism
             }
         }
         Text(
-            "MicroPython sketches (main.py) are made and run in MCU Flasher on the desktop.",
+            "MicroPython sketches (main.py) are made and run in MCU Flasher on the desktop, so that choice is off here.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

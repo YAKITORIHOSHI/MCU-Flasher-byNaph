@@ -198,7 +198,7 @@ user instructions. Clean, Compile and Upload run in MCU Flasher, never in your t
 - `wifi-ota` when the board uploads or reports over Wi-Fi: ArduinoOTA and the Serial Monitor server on port 5000,
   or MicroPython's WebREPL on port 8266; commands from **Send**, and separate logs."""
 
-    buttons = f"""# MCU Flasher's buttons: Clean, Compile, Upload and Web Bundle
+    buttons = f"""# MCU Flasher's buttons: Clean, Compile, Upload, Web Bundle and libraries
 
 {_BUTTONS}
 
@@ -215,6 +215,13 @@ outcome:
 - `mcu-flasher web-bundle` adds the sketch's **Web Bundle** as the tab bar's **+** chip does: `data/index.html`,
   `data/style.css` and `data/app.js` from MCU Flasher's template, opened in the editor, while files that already
   exist stay as they are. Run it before writing a web page the board serves (`html-preview`); it needs no board.
+- `mcu-flasher library "NAME"` installs an Arduino library from the Arduino library index, as the Library
+  Manager's **Download** does, into MCU Flasher's libraries, where every Compile finds it. NAME is the library's
+  name (`mcu-flasher library "Adafruit NeoPixel"`) or one of its headers (`Adafruit_NeoPixel.h`); add `@VERSION`
+  for a release other than the latest (`mcu-flasher library "Servo@1.2.1"`). Run it only when the user asks for a
+  library or agrees to one: name the library and ask first. When the name fits several libraries, it prints the
+  close names: ask the user which one. Never install a library with arduino-cli or PlatformIO, or download one
+  into the sketch yourself. MicroPython sketches have no Arduino libraries.
 - `mcu-flasher wait` waits for the press that is still running and prints its outcome.
 
 Exit status: 0 succeeded; 1 failed or the user stopped it; 2 MCU Flasher did not press the button and the
@@ -407,7 +414,7 @@ update it, read its status or logs, or send it commands. A board on its USB cabl
 {_language_sections(micropython, _ARDUINO_WIFI, _MICROPYTHON_WIFI)}"""
     return {
         "sketch-workflow": _skill("sketch-workflow", "Edit a root MCU Flasher sketch and use its live target, build logs and AI Changes history; start here for any firmware task or a failed Compile or Upload.", workflow),
-        "mcu-flasher-buttons": _skill("mcu-flasher-buttons", "Press MCU Flasher's Clean, Compile and Upload buttons with the mcu-flasher command, so the user watches the build or upload in the Build Console, and add the sketch's Web Bundle (data/ web page files); use it whenever the sketch needs a compile, an upload, a clean or a new web page, instead of running PlatformIO, arduino-cli, esptool, mpy-cross or mpremote yourself.", buttons),
+        "mcu-flasher-buttons": _skill("mcu-flasher-buttons", "Press MCU Flasher's Clean, Compile and Upload buttons with the mcu-flasher command, so the user watches the build or upload in the Build Console, add the sketch's Web Bundle (data/ web page files) and install an Arduino library the user asks for; use it whenever the sketch needs a compile, an upload, a clean, a new web page or a library, instead of running PlatformIO, arduino-cli, esptool, mpy-cross or mpremote yourself.", buttons),
         "mcu-sketch-target": _skill("mcu-sketch-target", "Resolve the selected MCU, framework and serial transport before choosing GPIO, libraries or wiring for this sketch.", target),
         "serial-monitor-output": _skill("serial-monitor-output", "Write and troubleshoot sketch output in MCU Flasher Serial Monitor, including baud, line endings, ANSI colors and <LOGS#Name> log names.", serial),
         "wifi-ota": _skill("wifi-ota", "Upload to an ESP32 or ESP8266 over Wi-Fi (ArduinoOTA, or WebREPL for MicroPython), always with an upload password, read its logs and send it commands from Serial Monitor over Wi-Fi, and split its output into <LOGS#Name> logs; use when a board runs away from the computer, such as on its own power supply.", wifi),
@@ -424,6 +431,9 @@ _ARDUINO_TARGET = """- Match the selected exact target and its declared `hardwar
   goes over Wi-Fi (ArduinoOTA) and Serial Monitor talks to the sketch's server on TCP port 5000. Keep
   `ArduinoOTA.begin()`, a frequent `ArduinoOTA.handle()`, the Wi-Fi network, its password and any OTA password in
   every sketch, or the board needs its USB cable for the next upload. Reset uses the USB port. See `wifi-ota`.
+- A library the sketch needs that is not installed: name it and ask the user, then install it with
+  `mcu-flasher library "NAME"` (`mcu-flasher-buttons`), never with arduino-cli, PlatformIO or by copying it into
+  the sketch.
 - One copy of each library builds: the board core's own (ArduinoOTA, WiFi, Servo...) before a downloaded one.
   The Build Console names duplicate copies, libraries the user turned off in **Resources > Installed** (builds
   leave them out), and headers only another core ships, such as `SoftwareSerial.h` on ESP32, with what to use."""

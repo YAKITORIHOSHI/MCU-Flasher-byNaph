@@ -389,7 +389,9 @@ class SketchChecks(unittest.TestCase):
         from main.qt.project_dialog import ProjectDialog, _ProjectPrompt
         from main.qt.glass import GlassDialog
 
-        for answer, language in (("Standard Arduino", "arduino"), ("MicroPython", "micropython"), ("Cancel", None)):
+        # Four sketch types and no Cancel (December 19): closing the prompt chooses none.
+        for answer, language in (("Arduino C", "arduino_c"), ("Arduino C++", "arduino"), ("PLC", "plc"),
+                                 ("MicroPython", "micropython"), ("Cancel", None)):
             parent = GlassDialog()
             self.addCleanup(parent.deleteLater)
             parent._style_project_prompt = lambda prompt: None

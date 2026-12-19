@@ -32,12 +32,19 @@ def isolated_backend_class():
     assert len(methods) == len(names)
     selected = ast.ClassDef(name="IsolatedBackend", bases=[], keywords=[],
                             body=methods, decorator_list=[])
+    # The sketch tab rules the methods apply: which file types take a tab, and AGENTS.md never does.
+    tab_rules = [node for node in tree.body
+                 if (isinstance(node, ast.FunctionDef) and node.name == "is_sketch_tab_file")
+                 or (isinstance(node, ast.Assign) and any(getattr(target, "id", "") in
+                     ("TAB_EXTENSIONS", "MICROPYTHON_TAB_EXTENSIONS") for target in node.targets))]
+    assert len(tab_rules) == 3
     scope = {"Any": Any, "Path": Path, "get_sketch_files_fast": file_utils.get_sketch_files_fast,
              "get_project_root_source_files": file_utils.get_project_root_source_files,
              "is_application_codebase_dir": is_application_codebase_dir,
+             "_is_mcu_generated_instruction_file": file_utils._is_mcu_generated_instruction_file,
              "ARDUINO": ARDUINO, "ARDUINO_SOURCES": ARDUINO_SOURCES,
              "MICROPYTHON": MICROPYTHON, "MICROPYTHON_SOURCES": MICROPYTHON_SOURCES}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[selected], type_ignores=[])),
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[*tab_rules, selected], type_ignores=[])),
                  "isolated-cloud-editor-backend", "exec"), scope)
     return scope["IsolatedBackend"]
 
@@ -125,9 +132,23 @@ class CloudManifestChecks(unittest.TestCase):
             path.write_text("fixture\n", encoding="utf-8")
         manifest = self.backend.get_cloud_project_files()
         self.assertTrue(manifest["success"])
-        self.assertEqual({row["path"] for row in manifest["files"]}, {str(path) for path in made})
+        # Tabs show only the user's listed types: data/config.json stays on disk without a tab.
+        self.assertEqual({row["path"] for row in manifest["files"]},
+                         {str(path) for path in made if path.suffix != ".json"})
         self.assertEqual({row["path"] for row in manifest["files"]},
                          {row["path"] for row in self.backend.get_project_files()})
+
+    def test_agents_md_never_takes_a_tab_and_markdown_shows_only_when_the_user_wrote_it(self):
+        self.create("sketch.ino")
+        self.create("NOTES.md")
+        self.create("src/S/blink.S")
+        (self.project / "AGENTS.md").write_text("Your own AGENTS.md is still hidden\n", encoding="utf-8")
+        (self.project / "READ-FIRST.md").write_text(
+            "x\n---\n*Generated automatically by MCU Flash GUI for this sketch's coding assistants.*\n",
+            encoding="utf-8")
+        names = sorted(row["name"] for row in self.backend.get_project_files())
+        self.assertEqual(names, ["NOTES.md", "blink.S", "sketch.ino"])
+        self.assertEqual(sorted(row["name"] for row in self.backend.get_cloud_project_files()["files"]), names)
 
     def test_manifest_runs_off_owner_thread_and_completion_is_queued(self):
         self.create("sketch.ino")

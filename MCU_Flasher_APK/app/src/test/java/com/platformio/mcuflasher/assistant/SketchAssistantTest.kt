@@ -83,10 +83,10 @@ class SketchAssistantTest {
     }
 
     @Test
-    fun compactionStartsAt256kTokensAndKeepsTheNewestMessages() {
+    fun compactionStartsAt400kTokensAndKeepsTheNewestMessages() {
         val small = (1..10).map { ChatMessage(if (it % 2 == 0) "assistant" else "user", "m$it") }
         assertFalse(SketchAssistant.needsCompaction("system", small))
-        val big = (1..10).map { ChatMessage(if (it % 2 == 0) "assistant" else "user", "x".repeat(110_000)) }
+        val big = (1..10).map { ChatMessage(if (it % 2 == 0) "assistant" else "user", "x".repeat(170_000)) }
         assertTrue(SketchAssistant.needsCompaction("system", big))
         assertEquals(big.size - SketchAssistant.KEEP_AFTER_COMPACTION, SketchAssistant.compactionCut(big))
         val request = SketchAssistant.compactionRequest(big)
@@ -195,5 +195,32 @@ class SketchAssistantTest {
         val plain = body("nvidia/nemotron-3-ultra-550b-a55b", Thinking.DEFAULT)
         assertFalse(plain.has("chat_template_kwargs") || plain.has("reasoning_effort"))
         assertEquals(4096, plain["max_tokens"].asInt)
+        val roomy = JsonParser.parseString(NimClient.requestBody("meta/llama-3.3-70b-instruct", emptyList(), roomy = true)).asJsonObject
+        assertEquals(NimClient.ROOMY_OUTPUT, roomy["max_tokens"].asInt)
+    }
+
+    @Test
+    fun theEndOfAReplySaysWhyItStopped() {
+        val cut = NimClient.streamPiece("""data: {"choices":[{"delta":{},"finish_reason":"length"}]}""")
+        assertEquals("length", cut?.finish)
+        assertNull(cut?.content)
+        assertEquals("stop", NimClient.streamPiece("""data: {"choices":[{"finish_reason":"stop"}]}""")?.finish)
+        assertNull(NimClient.streamPiece("""data: {"choices":[{"delta":{"content":"x"},"finish_reason":null}]}""")?.finish)
+    }
+
+    @Test
+    fun librariesInstallOnlyWhenTheUserAsked() {
+        val reply = "<think>ok</think>Installing it.\n\n```library\nArduinoJson\n- FastLED@3.7.0\nArduinoJson\n```\n"
+        assertEquals(listOf("ArduinoJson", "FastLED@3.7.0"), SketchAssistant.libraryRequests(reply, "Please install ArduinoJson and FastLED"))
+        assertEquals(listOf("ArduinoJson", "FastLED@3.7.0"), SketchAssistant.libraryRequests(reply, "download the library for the LEDs"))
+        assertTrue(SketchAssistant.libraryRequests(reply, "make the LED blink faster").isEmpty())
+        assertTrue(SketchAssistant.libraryRequests("No block here.", "install ArduinoJson").isEmpty())
+    }
+
+    @Test
+    fun aReplyCutInsideAnEditNamesItsFile() {
+        assertEquals("Blink.ino", SketchAssistant.unfinishedFile("Done.\n```edit file=Blink.ino\n<<<<<<< SEARCH\n  delay(1000);"))
+        assertNull(SketchAssistant.unfinishedFile("```cpp file=Blink.ino\nvoid setup() {}\n```\n"))
+        assertNull(SketchAssistant.unfinishedFile("```cpp\nint x;"))
     }
 }

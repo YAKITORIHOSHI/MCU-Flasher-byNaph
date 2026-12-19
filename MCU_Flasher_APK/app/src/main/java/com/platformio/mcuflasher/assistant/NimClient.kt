@@ -17,8 +17,8 @@ import kotlinx.coroutines.withContext
 /** A chat message; [note] says what applying an assistant reply's edits did. */
 internal data class ChatMessage(val role: String, val content: String, val applied: Boolean = false, val note: String? = null)
 
-/** One streamed event: part of the answer, part of the model's thinking, or both. */
-internal class StreamPiece(val content: String?, val reasoning: String?)
+/** One streamed event: part of the answer, part of the model's thinking, and why the reply ended, when it did. */
+internal class StreamPiece(val content: String?, val reasoning: String?, val finish: String? = null)
 
 /** How long a model reasons before it answers; DEFAULT sends no setting, so the model works as NVIDIA serves it. */
 internal enum class Thinking(val label: String) { DEFAULT("Default"), OFF("Off"), ON("On"), LOW("Low"), MEDIUM("Medium"), HIGH("High") }
@@ -37,11 +37,14 @@ internal class NimClient(private val apiKey: String, private val base: String = 
         }
     }
 
-    /** Streams the reply to [messages]: [onText] gets each piece as NVIDIA sends it. */
+    /**
+     * Streams the reply to [messages]: [onText] gets each piece as NVIDIA sends it. Returns why the reply ended as
+     * NVIDIA says it (`length` when it ran out of output tokens), or null when it did not say.
+     */
     suspend fun chat(
         model: String, messages: List<ChatMessage>, thinking: Thinking, onText: suspend (String) -> Unit,
-    ): Unit = coroutineScope {
-        val connection = open("$base/chat/completions")
+    ): String? = coroutineScope {
+        var connection = open("$base/chat/completions")
         // A blocked socket read ignores cancellation; closing the connection ends it when the user taps Stop.
         val closer = launch(Dispatchers.IO) {
             try {
@@ -52,20 +55,22 @@ internal class NimClient(private val apiKey: String, private val base: String = 
         }
         try {
             withContext(Dispatchers.IO) {
-                connection.requestMethod = "POST"
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.setRequestProperty("Accept", "text/event-stream")
-                connection.outputStream.use { it.write(requestBody(model, messages, thinking).toByteArray()) }
-                checkStatus(connection)
+                // A roomy output limit first, so thinking and long edits fit; a model that refuses it gets the old one.
+                if (!send(connection, requestBody(model, messages, thinking, roomy = true), allowSmaller = true)) {
+                    connection.disconnect()
+                    connection = open("$base/chat/completions")
+                    send(connection, requestBody(model, messages, thinking), allowSmaller = false)
+                }
                 // NIM streams a reasoning model's thinking in reasoning_content; it is kept inside <think> tags,
                 // the form other reasoning models write inline, so the chat can show it apart from the answer.
                 var thinkingOpen = false
+                var finish: String? = null
                 connection.inputStream.bufferedReader().useLines { lines ->
                     for (line in lines) {
                         ensureActive()
                         val piece = streamPiece(line) ?: continue
                         if (piece === END_PIECE) break
+                        piece.finish?.let { finish = it }
                         piece.reasoning?.let {
                             onText(if (thinkingOpen) it else "<think>$it")
                             thinkingOpen = true
@@ -77,10 +82,28 @@ internal class NimClient(private val apiKey: String, private val base: String = 
                     }
                 }
                 if (thinkingOpen) onText("</think>")
+                finish
             }
         } finally {
             closer.cancel()
         }
+    }
+
+    /**
+     * Posts [body] on [connection]. False when [allowSmaller] and NVIDIA refused the request's output limit, so the
+     * caller can ask again with a smaller one; any other refusal throws.
+     */
+    private fun send(connection: HttpURLConnection, body: String, allowSmaller: Boolean): Boolean {
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json")
+        connection.setRequestProperty("Accept", "text/event-stream")
+        connection.outputStream.use { it.write(body.toByteArray()) }
+        val code = connection.responseCode
+        if (code in 200..299) return true
+        val detail = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (allowSmaller && (code == 400 || code == 422) && tokenLimit.containsMatchIn(detail)) return false
+        throw IOException(errorMessage(code, detail))
     }
 
     private fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -113,6 +136,11 @@ internal class NimClient(private val apiKey: String, private val base: String = 
 
         fun defaultModel(models: List<String>): String? = preferred.firstOrNull(models::contains) ?: models.firstOrNull()
 
+        private val tokenLimit = Regex("token", RegexOption.IGNORE_CASE)
+        /** Output tokens asked for first; a model that refuses so many gets [SMALL_OUTPUT] (or twice that with thinking). */
+        const val ROOMY_OUTPUT = 16_384
+        private const val SMALL_OUTPUT = 4096
+
         private val alwaysThinking = Regex("deepseek-r1|thinking|qwq", RegexOption.IGNORE_CASE)
         private val deepseekSwitch = Regex("deepseek-v3\\.[1-9]|deepseek-v4", RegexOption.IGNORE_CASE)
 
@@ -138,7 +166,9 @@ internal class NimClient(private val apiKey: String, private val base: String = 
                 .distinct()
                 .sorted()
 
-        fun requestBody(model: String, messages: List<ChatMessage>, thinking: Thinking = Thinking.DEFAULT): String = JsonObject().apply {
+        fun requestBody(
+            model: String, messages: List<ChatMessage>, thinking: Thinking = Thinking.DEFAULT, roomy: Boolean = false,
+        ): String = JsonObject().apply {
             addProperty("model", model)
             add("messages", JsonArray().apply {
                 messages.forEach { message ->
@@ -161,9 +191,16 @@ internal class NimClient(private val apiKey: String, private val base: String = 
             }
             addProperty("temperature", 0.2)
             addProperty("top_p", 0.7)
-            // shortcut: 4096 tokens cut off a whole-file reply past about 12 KB of code (it then cannot apply); raise it per model once NIM's output limits are known.
-            // Reasoning spends tokens before the answer, so a chosen thinking level gets twice as many.
-            addProperty("max_tokens", if (thinking == Thinking.DEFAULT || thinking == Thinking.OFF) 4096 else 8192)
+            // A reply that still runs out is continued by the app (finish_reason "length"). Reasoning spends tokens
+            // before the answer, so with the smaller limit a chosen thinking level gets twice as many.
+            addProperty(
+                "max_tokens",
+                when {
+                    roomy -> ROOMY_OUTPUT
+                    thinking == Thinking.DEFAULT || thinking == Thinking.OFF -> SMALL_OUTPUT
+                    else -> SMALL_OUTPUT * 2
+                },
+            )
             addProperty("stream", true)
         }.toString()
 
@@ -176,12 +213,14 @@ internal class NimClient(private val apiKey: String, private val base: String = 
             if (data == "[DONE]") return END_PIECE
             val choice = runCatching { JsonParser.parseString(data).asJsonObject["choices"]?.asJsonArray?.firstOrNull() }
                 .getOrNull()?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
-            val delta = choice["delta"]?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
-            fun field(name: String) = delta[name]?.takeUnless { it.isJsonNull }?.takeIf { it.isJsonPrimitive }?.asString
+            val delta = choice["delta"]?.takeIf { it.isJsonObject }?.asJsonObject
+            fun field(name: String) = delta?.get(name)?.takeUnless { it.isJsonNull }?.takeIf { it.isJsonPrimitive }?.asString
                 ?.takeIf(String::isNotEmpty)
             val reasoning = field("reasoning_content") ?: field("reasoning")
             val content = field("content")
-            return if (reasoning == null && content == null) null else StreamPiece(content, reasoning)
+            val finish = choice["finish_reason"]?.takeUnless { it.isJsonNull }?.takeIf { it.isJsonPrimitive }?.asString
+                ?.takeIf(String::isNotEmpty)
+            return if (reasoning == null && content == null && finish == null) null else StreamPiece(content, reasoning, finish)
         }
 
         /** The text one server-sent event line adds, [STREAM_END] at the end, or null for other lines. */

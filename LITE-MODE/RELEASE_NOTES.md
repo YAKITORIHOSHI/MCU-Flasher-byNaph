@@ -32,8 +32,9 @@ uses the same build tools, boards and libraries. To open and use it, see the
   with each value hidden until shown, and an entry row whose Save asks before it
   replaces a taken name and then puts the cursor back in Variable. With an
   account signed in, or a Secret Keys password on this computer, every opening
-  asks for that password first. The key list expands from the center of the
-  workspace after unlock. Cloud Keys signs in through Open sketch's Cloud tab.
+  asks for that password first, and **Keep my password** remembers it on this
+  computer. The key list expands from the center of the workspace after unlock;
+  if the keys cannot open, the window says so and offers **Try again**. Cloud Keys signs in through Open sketch's Cloud tab.
   **Add from Cloud** on Local and Global Keys opens its own window listing the vault's
   variables to copy one.
 - **Boards.** Searches the official PlatformIO board catalog by name, ID, vendor,

@@ -96,7 +96,8 @@ them, see the [README](README.md).
   auto-save, Ctrl+Click / F12 into sketch and library headers and project-wide
   search. Code is checked by compiling: the Build Console shows each error with
   its file and line. HTML, CSS and JavaScript are colored as fully as C++ and
-  Python, in every theme. Save and Auto-Save support writable SMB/network
+  Python, in every theme, and so are AVR assembly (`.S`), JSON and INI files;
+  AVR registers and macros such as `PORTB` color as constants in C and C++. Save and Auto-Save support writable SMB/network
   folders whose permissions are managed by the share. With Auto-Save on, edits
   save themselves and Save and Save All are hidden; a Ghost Sketch keeps Save,
   which chooses its folder. The **+** chip sits after the last source tab and
@@ -107,9 +108,14 @@ them, see the [README](README.md).
   dragged into a new order, and the + chip sits right after them; Web Bundle
   files sit after a divider, in a fixed order, and do not move. Each tab shows its
   file type's icon (.ino, C/C++ sources and headers, assembly, HTML, CSS, JavaScript, text,
-  Markdown). The + chip's **New file** adds .ino, .c, .cpp, .h, .hpp, .S, .txt and
-  Markdown (.md) files; a Markdown note is colored in the editor and never compiled,
-  and the mouse wheel over the tabs slides them along their thin scrollbar.
+  Markdown). Tabs show only sketch files: .ino, .h, .cpp, .c, .S, .html, .css,
+  .hpp, .js, .txt and your own .md notes (.py too in a MicroPython sketch); the
+  `AGENTS.md` MCU Flasher writes for assistants never takes a tab. A Markdown
+  tab's **Preview** shows the note formatted, as on GitHub, and **Edit** returns
+  to its text; notes are never compiled. The + chip's **New file** window shows
+  each file type as a tile (.ino, .c, .cpp, .S, .h, .hpp, .md, .txt) and where the
+  new file goes, and the mouse wheel over the tabs slides them along their thin
+  scrollbar.
 - **Secret Keys.** Named values, such as Wi-Fi passwords and API tokens, that a
   sketch uses without writing them into its files: **Local Keys** for one sketch,
   **Global Keys** for every sketch on this computer, or **Cloud Keys** kept in
@@ -139,14 +145,15 @@ them, see the [README](README.md).
 - **Arduino C.** A Standard Arduino sketch's main can be a root `<folder name>.c`
   that defines `int main(void)` (plain AVR C, such as `avr/io.h` and
   `util/delay.h`), in place of the `.ino` with `setup()` and `loop()`. **New**
-  asks for `.ino (Arduino C++)` or `.c (Arduino C)` and writes the matching
-  empty or Blink template. A sketch where a root `.ino` and a root `.c`, or two
+  and **Ghost Sketch** offer it as **Arduino C** beside **Arduino C++** (`.ino`)
+  and write the matching empty or Blink template. A sketch where a root `.ino` and a root `.c`, or two
   root `.c` files, each define a main opens with a warning, shows both names
   bold and red on their tabs, and refuses Compile and Upload until one is
   deleted. The assistants' guidance for a `.c` main says: "Everything remains
   100% C, with no C++ dependencies."
-- **PLC sketches.** **New** and **Ghost Sketch** offer **PLC (.S)** beside
-  Standard Arduino and MicroPython. A PLC sketch's main is a root
+- **PLC sketches.** **New** and **Ghost Sketch** offer four sketch types:
+  Arduino C, Arduino C++, PLC and MicroPython (Ghost Sketch asks with four
+  buttons). A PLC sketch's main is a root
   `<folder name>.S` in AVR assembly that holds `.global main` and a `main:`
   label, with an empty program or a Blink (PB5) template; helper `.S` files
   move to `src/S`. Compile and Upload build it for AVR boards (Uno, Nano,
@@ -310,7 +317,10 @@ them, see the [README](README.md).
   the Build Console and Serial Monitor show, and it presses **Clean**,
   **Compile** and **Upload** with the `mcu-flasher` command instead of building
   in its terminal: the action runs in MCU Flasher, where you watch it, the Build
-  Console says the AI pressed it, and the assistant reads the outcome.
+  Console says the AI pressed it, and the assistant reads the outcome. When you
+  ask the assistant for a library, it installs it with `mcu-flasher library`
+  from the Arduino library index, where every Compile finds it, and a
+  notification says what was installed.
   One AI works on a
   sketch at a time: an assistant given a task while another works on the sketch,
   in the Assistant or a terminal, says so and waits; the subagents an assistant
@@ -574,11 +584,15 @@ them, see the [README](README.md).
   each sketch keeps its compiled firmware until it changes, and Clean removes
   it. The screen stays on while the app works. Cloud sketches are shared with
   the desktop app, and the AI assistant uses NVIDIA NIM with your own key.
-  New sketches are Standard Arduino (Arduino C++ `.ino` or Arduino C `.c`) or
-  PLC (`.S`, AVR boards), and use the desktop's `src/` and `data/` layout;
-  Markdown and `.S` files can be added from the file tabs, and two main files
-  in one sketch are shown in bold red and not compiled. The editor colors
-  `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.S`, `.html`, `.css` and `.js` files.
+  New Sketch offers Arduino C (`.c`), Arduino C++ (`.ino`) and PLC (`.S`, AVR
+  boards); MicroPython stays on the desktop. Sketches use the desktop's `src/`
+  and `data/` layout; Markdown and `.S` files can be added from the file tabs,
+  and two main files in one sketch are shown in bold red and not compiled. Tabs
+  show sketch files with a file-type mark (never `AGENTS.md`), a Markdown tab has
+  Preview and Edit, and the editor colors C, C++ (with AVR registers), AVR
+  assembly, HTML, CSS, JavaScript and Markdown. The AI chat can be scrolled while
+  a reply streams, long replies continue by themselves, and asking for a library
+  installs it from the Arduino Library Manager.
   The Serial monitor shows ANSI colors and tinted log levels, opens web
   addresses and IP addresses in the default browser, and sends again after
   the automatic switch from an upload. Compiles, Wi-Fi uploads and AI replies

@@ -254,7 +254,26 @@ from main.core.file_utils import (
     get_project_root_source_files, robust_rmtree,
     is_unc_or_network_path, _unc_share_root, classify_platformio_failure,
     retry_transient_file_operation, write_source_text, project_source_path, is_network_storage,
+    _is_mcu_generated_instruction_file,
 )
+
+# The sketch tabs show only these file types (".s" is .S, compared in lower case); MicroPython adds .py.
+TAB_EXTENSIONS = frozenset({".ino", ".h", ".cpp", ".c", ".s", ".html", ".css", ".hpp", ".js", ".txt", ".md"})
+MICROPYTHON_TAB_EXTENSIONS = TAB_EXTENSIONS | {".py"}
+
+
+def is_sketch_tab_file(path: Path) -> bool:
+    """Whether a sketch file gets an editor tab. AGENTS.md is always hidden, and a Markdown file shows only
+    when the user wrote it: the app's generated instruction files never take a tab."""
+    suffix = path.suffix.lower()
+    if suffix not in MICROPYTHON_TAB_EXTENSIONS:
+        return False
+    if suffix == ".md":
+        if path.name.lower() == "agents.md" or _is_mcu_generated_instruction_file(path):
+            return False
+    return True
+
+
 from main.core.toolchain import (
     find_pio_executable, _refresh_platformio_core_environment,
     get_optimal_compiler_jobs, _max_cpu_jobs,
@@ -1459,6 +1478,7 @@ class MCUWebBackendAPI:
             paths = (get_project_root_source_files(self.sketch_dir_path, {*MICROPYTHON_SOURCES, *WEB_EXTENSIONS})
                      if self.is_micropython else
                      get_sketch_files_fast(self.sketch_dir_path, {*ARDUINO_SOURCES, *WEB_EXTENSIONS}))
+            paths = [p for p in paths if is_sketch_tab_file(p)]
             paths.sort(key=lambda p: (not self._is_main_file(p), p.suffix.lower() != ".ino", p.name.lower()))
             conflict = set(self.duplicate_main_files())
             res = []
@@ -1486,6 +1506,7 @@ class MCUWebBackendAPI:
             # Bundle's data/ files too, like get_project_files does.
             paths = get_sketch_files_fast(self.sketch_dir_path,
                 supported_extensions={*self.project_source_extensions, *WEB_EXTENSIONS}, strict=True)
+            paths = [p for p in paths if is_sketch_tab_file(p)]
             paths.sort(key=lambda p: (not self._is_main_file(p), p.suffix.lower() != ".ino", p.name.lower()))
             return {"success": True, "files": [{"name": p.name, "path": str(p)} for p in paths]}
         except Exception:

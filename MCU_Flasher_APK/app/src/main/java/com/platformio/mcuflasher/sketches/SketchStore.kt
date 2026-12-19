@@ -504,7 +504,10 @@ internal class SketchStore(storage: File, accountId: String) {
         val primary = mainFile(folder, name) ?: throw IOException("This sketch is unavailable.")
         val others = visibleFiles(folder)
             .map { it to it.relativeTo(folder).invariantSeparatorsPath }
-            .filter { (file, path) -> file != primary && SketchLayout.isSketchPath(path) && path.count { it == '/' } < SketchLayout.MAX_DEPTH }
+            .filter { (file, path) ->
+                file != primary && path.count { it == '/' } < SketchLayout.MAX_DEPTH &&
+                    (SketchLayout.isSketchPath(path) || SketchLayout.flatNamePath(path) != null)
+            }
         val all = listOf(primary to primary.name) + others
         require(all.size <= MAX_SKETCH_FILES && all.all { (file, _) -> file.length() <= MAX_SKETCH_FILE_BYTES } &&
             all.sumOf { (file, _) -> file.length() } <= MAX_SKETCH_BYTES) {

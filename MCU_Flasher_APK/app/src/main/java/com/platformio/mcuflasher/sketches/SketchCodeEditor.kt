@@ -40,7 +40,7 @@ internal fun closingBraceCut(before: CharSequence) =
 
 /** Sora's editor for sketch files that, like IDEs, moves a `}` typed on a blank line back a level. */
 internal class SketchCodeEditor(context: Context) : CodeEditor(context) {
-    private var grammar: String? = "cpp"
+    private var grammar: String? = SketchGrammar.SKETCH_CPP
 
     init {
         typefaceText = Typeface.MONOSPACE
@@ -51,7 +51,7 @@ internal class SketchCodeEditor(context: Context) : CodeEditor(context) {
         contentDescription = "Sketch code editor"
     }
 
-    /** Colors the tab named [name] by its type: C and C++ sources, HTML, CSS, JavaScript, JSON or Markdown. */
+    /** Colors the tab named [name] by its type: C, C++ or AVR assembly, Python, HTML, CSS, JavaScript, JSON or Markdown. */
     fun colorFor(name: String) {
         val next = CppHighlighting.grammarFor(name)
         if (next == grammar) return

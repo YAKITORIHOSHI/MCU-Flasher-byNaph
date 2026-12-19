@@ -837,7 +837,7 @@ class ProjectChecks(unittest.TestCase):
                 try:
                     dialog._new_parent_edit.setText(str(self.folder))
                     dialog._new_name_edit.setText(target.name)
-                    dialog._main_combo.setCurrentIndex(dialog._main_combo.findData(".ino"))
+                    dialog._language_combo.setCurrentIndex(dialog._language_combo.findData("arduino"))
                     dialog._cb_include_h.setChecked(True)
                     dialog._cb_include_cpp.setChecked(True)
                     self.assertIn(f'Sketch sources include "{target.name}.h".',
@@ -1225,6 +1225,40 @@ class ProjectChecks(unittest.TestCase):
             dialog.deleteLater()
             APP.processEvents()
 
+    def test_new_and_ghost_sketch_offer_the_same_four_sketch_types(self):
+        from main.qt import project_dialog
+        api = self.backend()
+        api.get_recent_projects = Mock(return_value=[])
+        dialog = ProjectDialog(api)
+        try:
+            combo = dialog._language_combo
+            self.assertEqual([combo.itemText(index) for index in range(combo.count())],
+                             ["Arduino C", "Arduino C++", "PLC", "MicroPython"])
+            self.assertEqual(combo.currentIndex(), -1)  # The user chooses; nothing is preselected.
+            self.assertFalse(hasattr(dialog, "_main_combo"))
+            combo.setCurrentIndex(combo.findData(project_dialog.ARDUINO_C))
+            self.assertIn("MySketch.c", dialog._new_preview_lbl.text())
+            self.assertFalse(dialog._cb_include_cpp.isEnabled())
+            seen = {}
+
+            def answer(prompt):
+                seen["buttons"] = [button.text() for button in prompt.buttons()]
+                seen["escape"] = prompt.escapeButton()
+                prompt.closable and prompt.close()  # The title bar's close button answers no sketch type.
+                return 0
+            with patch.object(project_dialog._ProjectPrompt, "exec", answer):
+                self.assertIsNone(dialog._choose_ghost_language())
+            self.assertEqual(sorted(seen["buttons"]), sorted(["Arduino C", "Arduino C++", "PLC", "MicroPython"]))
+            self.assertNotIn("Cancel", " ".join(seen["buttons"]))
+
+            def pick(prompt):
+                next(button for button in prompt.buttons() if button.text() == "Arduino C").click()
+                return 0
+            with patch.object(project_dialog._ProjectPrompt, "exec", pick):
+                self.assertEqual(dialog._choose_ghost_language(), project_dialog.ARDUINO_C)
+        finally:
+            dialog.close()
+
     def test_new_project_honors_selected_window(self):
         api = self.backend()
         api.is_busy, api.active_operation = False, None
@@ -1236,12 +1270,12 @@ class ProjectChecks(unittest.TestCase):
         dialog._new_parent_edit.setText(str(self.folder))
         dialog._new_name_edit.setText("new_project")
         try:
-            # Standard Arduino waits for the main sketch choice before it creates anything.
+            # New Sketch waits for a sketch type (Arduino C, Arduino C++, PLC or MicroPython) before it creates anything.
             with patch.object(dialog, "_choose_project_window", return_value=True):
                 dialog._create_project()
             api.create_project.assert_not_called()
-            self.assertIn("Choose the main sketch", dialog._new_status.text())
-            dialog._main_combo.setCurrentIndex(dialog._main_combo.findData(".ino"))
+            self.assertIn("Choose a sketch type", dialog._new_status.text())
+            dialog._language_combo.setCurrentIndex(dialog._language_combo.findData("arduino"))
             with patch.object(dialog, "_choose_project_window", return_value=True):
                 dialog._create_project()
             api.create_project.assert_called_once()
@@ -1292,7 +1326,7 @@ class ProjectChecks(unittest.TestCase):
         config.set_active_sketch_dir(str(self.folder / "sketch"))
         dialog = ProjectDialog(api, initial_dir=str(self.folder / "sketch"), open_in_new_window=True)
         dialog._new_name_edit.setText("SensorLogger")
-        dialog._main_combo.setCurrentIndex(dialog._main_combo.findData(".ino"))
+        dialog._language_combo.setCurrentIndex(dialog._language_combo.findData("arduino"))
         dialog._cb_include_h.setChecked(True)
         dialog._cb_include_cpp.setChecked(True)
         dialog._template_combo.setCurrentIndex(2)

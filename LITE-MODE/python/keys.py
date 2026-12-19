@@ -79,7 +79,21 @@ class LiteKeys:
             try:
                 view = getattr(self, "_" + request["action"])(request)
             except Exception as error:  # A store or account problem shows in the window.
-                view = self.view(str(error) or "Secret Keys could not finish. Try again.", True)
+                message = str(error) or "Secret Keys could not finish. Try again."
+                if not self.unlocked and self.gate == "checking":
+                    self.gate = "retry"  # Opening failed: offer Try again, never a spinner that waits forever.
+                try:
+                    view = self.view(message, True)
+                    if self.gate == "retry" and "gate" in view and not self.cloud_problem:
+                        view["gate"]["title"] = "Secret Keys could not open"
+                except Exception:
+                    # The window itself could not be read: answer anyway, so it never waits on a spinner,
+                    # and keep the problem in the window rather than the Build monitor.
+                    view = {"unlocked": False, "scope": self.scope, "status": message, "problem": True,
+                            "scopes": [{"id": scope, "label": label} for scope, label in SCOPES],
+                            "gate": {"mode": "retry", "title": "Secret Keys could not open", "text": message,
+                                     "fields": 0, "button": "Try again", "skip": False}}
+                    self.unlocked, self.gate = False, "retry"
             self.output.send("secret_keys", view)
 
     # Opening -------------------------------------------------------------------------------------
@@ -281,11 +295,11 @@ class LiteKeys:
             try:
                 cloud_keys = [{"name": name, "label": keys.type_label(type_)}
                               for name, type_, _value in keys.entries("cloud")]
-            except keys.SecretKeyError:
+            except (keys.SecretKeyError, OSError):
                 cloud_keys = []
         try:
             rows = self._rows()
-        except keys.SecretKeyError as error:
+        except (keys.SecretKeyError, OSError) as error:
             rows, status, problem = [], status or str(error), True
             view.update(status=status, problem=True)
         view.update(hint=hint, usage=USAGE, signed_in=signed_in,

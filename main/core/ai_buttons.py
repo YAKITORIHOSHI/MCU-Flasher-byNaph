@@ -18,7 +18,8 @@ CACHE = ".mcu_flasher_build_cache"  # main.core.constants.PROJECT_BUILD_CACHE_DI
 FOLDER = "ai_buttons"
 REQUEST = "request.json"
 STATE = "state.json"
-BUTTONS = {"clean": "Clean", "compile": "Compile", "upload": "Upload", "web-bundle": "Web Bundle"}
+BUTTONS = {"clean": "Clean", "compile": "Compile", "upload": "Upload", "web-bundle": "Web Bundle",
+           "library": "Install library"}
 SKETCH_VARIABLE = "MCU_FLASHER_SKETCH"  # Set for the app's terminals: the sketch they opened in.
 PICKUP_SECONDS = 15.0  # MCU Flasher looks for a request twice a second.
 EXPIRY_SECONDS = 30.0  # MCU Flasher never presses an older request: its command has given up.
@@ -26,10 +27,14 @@ ANSWER_SECONDS = 60.0  # From pickup to press: Compile and Upload save the edito
 SILENCE_SECONDS = 60.0  # MCU Flasher renews a running press every 10 s.
 SHOWN_LINES = 120
 USAGE = """usage: mcu-flasher clean | compile | upload | web-bundle | wait
+       mcu-flasher library NAME[@VERSION]
 
 Presses that button in MCU Flasher for the sketch it has open, so the user watches it in the Build Console,
 then prints the outcome with the Build Console's last lines. `wait` waits for the press still running.
 `web-bundle` adds the sketch's Web Bundle (data/index.html, style.css and app.js), as the + chip does.
+`library` installs an Arduino library from the Arduino library index, as the Library Manager's Download does,
+where every Compile finds it: its latest release, or the one after an @. Use it only when the user asks
+for a library. NAME is the library's name (e.g. "Adafruit NeoPixel") or one of its headers.
 Exit status: 0 succeeded, 1 failed, 2 not pressed (the reason is printed), 3 MCU Flasher did not answer."""
 
 
@@ -100,6 +105,9 @@ def _outcome(record: dict) -> int:
         for line in shown:
             _say(line)
         _say("-----")
+    if record.get("button") == "library":
+        _say("The library is installed." if record.get("ok") is True else "The library was not installed.")
+        return 0 if record.get("ok") is True else 1
     if record.get("ok") is True:
         _say(f"{name} succeeded.")
         return 0
@@ -128,7 +136,7 @@ def wait(folder: Path, ident: str | None) -> int:
         time.sleep(0.5)
 
 
-def press(folder: Path, button: str) -> int:
+def press(folder: Path, button: str, library: str = "") -> int:
     name = BUTTONS[button]
     request = folder / REQUEST
     try:
@@ -141,7 +149,10 @@ def press(folder: Path, button: str) -> int:
         _say("mcu-flasher: another button press is waiting for MCU Flasher. Try again in a moment.")
         return 2
     ident = uuid.uuid4().hex
-    if not write_json(request, {"id": ident, "button": button, "created": time.time()}):
+    entry = {"id": ident, "button": button, "created": time.time()}
+    if library:
+        entry["library"] = library
+    if not write_json(request, entry):
         _say("mcu-flasher: cannot write the request into the sketch's build cache.")
         return 3
     deadline, extended, picked = time.monotonic() + PICKUP_SECONDS, False, None
@@ -149,11 +160,14 @@ def press(folder: Path, button: str) -> int:
         state = read_json(folder / STATE) or {}
         refused = state.get("refused") or {}
         if refused.get("id") == ident:
-            _say(f"MCU Flasher did not press {name}: {refused.get('reason') or 'it is not ready.'}")
+            verb = "install the library" if button == "library" else f"press {name}"
+            _say(f"MCU Flasher did not {verb}: {refused.get('reason') or 'it is not ready.'}")
             return 2
         pressed = state.get("pressed") or {}
         if pressed.get("id") == ident:
-            if pressed.get("state") != "done":  # Web Bundle is done as it is pressed.
+            if pressed.get("state") != "done" and button == "library":
+                _say(f"MCU Flasher is installing {library}; waiting for it to finish.")
+            elif pressed.get("state") != "done":  # Web Bundle is done as it is pressed.
                 _say(f"MCU Flasher pressed {name}. The user is watching it in the Build Console; waiting for it to finish.")
             return wait(folder, ident)
         if state.get("picked") == ident and picked is None:
@@ -173,7 +187,9 @@ def press(folder: Path, button: str) -> int:
 
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) != 1 or args[0] not in (*BUTTONS, "wait"):
+    library = " ".join(args[1:]).strip() if args[:1] == ["library"] else ""
+    if (args[:1] == ["library"] and not library) or (args[:1] != ["library"] and (
+            len(args) != 1 or args[0] not in (*BUTTONS, "wait"))):
         _say(USAGE)
         return 0 if args in (["-h"], ["--help"], ["help"]) else 2
     sketch = sketch_folder(Path.cwd(), os.environ)
@@ -182,7 +198,7 @@ def main(argv=None) -> int:
         return 3
     folder = sketch / CACHE / FOLDER
     try:
-        return wait(folder, None) if args[0] == "wait" else press(folder, args[0])
+        return wait(folder, None) if args[0] == "wait" else press(folder, args[0], library)
     except KeyboardInterrupt:
         return 130  # The press itself goes on in MCU Flasher: `mcu-flasher wait` follows it again.
 

@@ -1,4 +1,5 @@
-"""Clean, Compile, Upload and Web Bundle pressed by the sketch's AI with `mcu-flasher` (main/core/ai_buttons.py).
+"""Clean, Compile, Upload and Web Bundle pressed by the sketch's AI with `mcu-flasher` (main/core/ai_buttons.py),
+and `mcu-flasher library NAME`, which installs a library the user asked the AI for (main/core/library_install.py).
 
 Twice a second a worker looks for the command's request in the open sketch's build cache. MCU Flasher
 presses the button as a click would, so the user watches the action in the Build Console, then answers
@@ -26,16 +27,19 @@ def _take(folder: Path) -> dict | None:
 
 class AIButtons(QObject):
     _found = Signal(object, object)  # The folder looked in and its request, from the worker.
+    _installed = Signal(object, object)  # A library install's record and result, from its worker.
 
     def __init__(self, backend, toolbar, monitor_logs, sig_bus, parent: QObject | None = None):
         super().__init__(parent)
         self._backend, self._toolbar, self._logs, self._bus = backend, toolbar, monitor_logs, sig_bus
         self._io = ThreadPoolExecutor(1, thread_name_prefix="MCU_AIButtons")
+        self._library_io = ThreadPoolExecutor(1, thread_name_prefix="MCU_AILibrary")  # Downloads take a while.
         self._looking = False
         self._records: dict[Path, dict] = {}  # Per folder: the latest picked id, press and refusal.
         self._running: dict | None = None
         self._quiet = 0
         self._found.connect(self._on_request)
+        self._installed.connect(self._on_installed)
         sig_bus.operation_phase.connect(self._on_phase)
         self._timer = QTimer(self)
         self._timer.setInterval(500)
@@ -61,7 +65,8 @@ class AIButtons(QObject):
                 running["alive"] = time.time()
                 self._note(running["folder"], pressed=self._public(running))
             # Every action ends with an idle phase; this only covers one that never arrives.
-            self._quiet = 0 if self._toolbar._is_busy() else self._quiet + 1
+            # A library install runs beside the toolbar and answers from its own worker.
+            self._quiet = 0 if running["button"] == "library" or self._toolbar._is_busy() else self._quiet + 1
             if self._quiet > 10:
                 self._finish(False)
         folder = self._folder()
@@ -101,6 +106,8 @@ class AIButtons(QObject):
             return self._refuse(folder, ident, button, "MCU Flasher opened another sketch meanwhile.")
         if button == "web-bundle":
             return self._web_bundle(folder, ident)
+        if button == "library":
+            return self._library(folder, ident, str(request.get("library") or "").strip())
         self._toolbar.press(button, lambda reason: self._answer(folder, ident, button, reason))
 
     def _web_bundle(self, folder: Path, ident: str) -> None:
@@ -113,6 +120,45 @@ class AIButtons(QObject):
         now = time.time()
         self._note(folder, pressed={"id": ident, "button": "web-bundle", "state": "done", "ok": True, "note": note,
                                     "started": now, "alive": now, "finished": now})
+
+    def _library(self, folder: Path, ident: str, name: str) -> None:
+        """Install the library the user asked the AI for, as the Library Manager's Download does."""
+        if not name:
+            return self._refuse(folder, ident, "library", 'Name the library: mcu-flasher library "Adafruit NeoPixel"')
+        if self._backend.is_busy or self._backend.active_operation or self._toolbar._is_busy():
+            return self._refuse(folder, ident, "library", "MCU Flasher is busy with another action. "
+                                                          "Try again when it finishes.")
+        now = time.time()
+        running = {"id": ident, "button": "library", "library": name, "state": "running", "started": now,
+                   "alive": now, "folder": folder}
+        self._running = running
+        self._backend.emit("notification", {"title": "The AI is installing a library",
+                                            "message": f"The AI asked MCU Flasher to install {name}.", "type": "info"})
+        self._note(folder, pressed=self._public(running))
+
+        def done(future):
+            try:
+                result = future.result()
+            except Exception as error:  # The install answers in its result; this covers the unexpected.
+                result = {"success": False, "message": f"{name} could not be installed: {error}"}
+            try:
+                self._installed.emit(running, result)
+            except RuntimeError:
+                pass  # The window closed meanwhile.
+
+        from main.core.library_install import install_library
+        self._library_io.submit(install_library, name).add_done_callback(done)
+
+    @Slot(object, object)
+    def _on_installed(self, running: dict, result: dict) -> None:
+        if self._running is not running:
+            return
+        self._running = None
+        ok, note = result.get("success") is True, str(result.get("message") or "")
+        running.update(state="done", ok=ok, note=note, output="", finished=time.time())
+        self._note(running["folder"], pressed=self._public(running))
+        self._backend.emit("notification", {"title": "Library installed" if ok else "Library not installed",
+                                            "message": note, "type": "success" if ok else "error"})
 
     def _refuse(self, folder: Path, ident: str, button: str, reason: str) -> None:
         self._note(folder, refused={"id": ident, "button": button, "reason": reason})
@@ -137,7 +183,8 @@ class AIButtons(QObject):
     @Slot(dict)
     def _on_phase(self, payload: dict) -> None:
         backend, running = self._backend, self._running
-        if running is None or payload.get("is_busy") or backend.is_busy or backend.active_operation:
+        if running is None or running["button"] == "library" or payload.get("is_busy") or backend.is_busy \
+                or backend.active_operation:
             return  # Still working, or an earlier action's idle arriving late.
         if payload.get("op") not in (None, "", running["button"]):
             return  # Another action's outcome (each button's operation is named after it).
