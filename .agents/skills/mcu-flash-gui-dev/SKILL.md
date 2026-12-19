@@ -275,6 +275,36 @@ Verify with `verify_c_main.py`. `src/modules/library_dependencies.py` reads `dep
 `_generate_platformio_ini` pins what a collection holds and `_prepare_library_dependencies` downloads a
 missing one before Compile and Upload (`verify_library_dependencies.py`).
 
+**Sketch types, tabs and file windows (December 19).** New Sketch's **Sketch type** combo and the Ghost
+prompt offer the same four types, `project_dialog.SKETCH_TYPES`: Arduino C (`ARDUINO_C`, a `.c` main),
+Arduino C++ (`.ino`), PLC (`.S`) and MicroPython (`main.py`); `SKETCH_MAINS` maps each to its language and
+main. The combo has no default; the Ghost prompt has four buttons and no Cancel (`_ProjectPrompt.closable`:
+X and Esc close it). `ghost_sketch` starts Arduino C from `GhostSketch.c` (`C_MAIN_TEMPLATE`). Editor tabs
+come from `web_bridge.is_sketch_tab_file`: `TAB_EXTENSIONS` (.ino .h .cpp .c .S .html .css .hpp .js .txt and
+user `.md`; MicroPython adds `.py`), never `AGENTS.md` or an app-generated instruction file
+(`_is_mcu_generated_instruction_file`), and no `.json`. A `.md` tab gets **Preview**/**Edit**
+(`src/editor/markdown_preview.js`): an escape-first renderer (headings, lists, tasks, tables, code, quotes),
+https images only, links opened by `EditorBridgeAPI.open_external_link` (http, https, mailto). Monaco colors
+`.S`/`.s`/`.asm` with the `asm` grammar (AVR instructions, branches, registers, directives, labels), `.json`
+and `.ini`/`.cfg` in `web_languages.js`; plain upper-case identifiers color as constants in C and C++ (AVR
+registers such as `PORTB`). `NewFileDialog` is a grid of checkable file-type tiles (`extension_buttons`,
+`selected_extension()`) with the destination shown under the name. Verify with `verify_projects.py`,
+`verify_c_main.py`, `verify_editor_features.py`, `verify_cloud_editor_manifest.py` and
+`verify_project_file_lifecycle.py`.
+
+**AI-installed libraries (December 19).** `mcu-flasher library "NAME[@VERSION]"` writes a `library` request
+(`main/core/ai_buttons.py`); `AIButtons._library` refuses while an action runs, then runs
+`main/core/library_install.install_library` on its own worker: `find_library` takes an exact name, a header
+or one close name (else it lists suggestions), and the Library Manager engine (`arduino_lib_req`) downloads,
+verifies and unpacks the release into `_get_download_dir()/Libs`, refusing while a build holds the store. The
+answer is `pressed` with `note` and no Build Console output; notifications tell the user. The skills
+(`mcu-flasher-buttons`, `mcu-sketch-target`) allow it only when the user asks. Verify with
+`verify_build_console.py` (LibraryInstallChecks, AIButtonChecks).
+
+**Lite Secret Keys password.** Lite's worker adds `secret_keys._home()` to `protect_original`'s writable
+folders, so **Keep my password** can create `computer.key`. `keys._serve` answers any failure with the
+window's Try again gate, never a hung spinner or a traceback in the Build monitor (`LITE-MODE/tools/verify.py`).
+
 **OpenCode and the Windows runtime.** `opencode_setup.ensure_opencode_cli` installs `opencode-ai@latest`
 with npm under `tools/opencode-npm` (certificate `npm_prefix`), with the pinned archive as fallback.
 OpenCode 1.x refuses a database without a `session` table (2.x writes `session_v2`), so

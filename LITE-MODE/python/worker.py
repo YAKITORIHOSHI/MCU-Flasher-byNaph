@@ -309,6 +309,16 @@ def _shared_micropython_store():
     return ORIGINAL / "src" / ("micropython" if sys.platform == "win32" else ".micropython")
 
 
+def _secret_keys_home():
+    """The main app's Secret Keys folder (isolation points the engine at it): the Secret Keys window writes
+    there, e.g. this computer's key on first use, Global Keys and the Cloud Keys cache."""
+    try:
+        from main.core import secret_keys
+        return Path(secret_keys._home())
+    except Exception:  # An older engine has no Secret Keys.
+        return None
+
+
 def _micropython_tools():
     # A concurrent older window may still own the previous engine snapshot.
     try:
@@ -486,7 +496,7 @@ class Worker:
         # The settings lock is shared with the main app for port claims.
         self.protected = protect_original(ORIGINAL, writable=tuple(
             path for path in (self.main_core, self.package_events, _shared_micropython_store(),
-                              ORIGINAL / "src" / "gui_config.json.lock") if path is not None))
+                              ORIGINAL / "src" / "gui_config.json.lock", _secret_keys_home()) if path is not None))
         if main_download is not None:
             self.protected.append(Path(main_download).resolve())
         # The Open sketch dialog's Cloud tab: Cloud sketches download into the main app's Cloud folder.

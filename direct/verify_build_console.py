@@ -654,6 +654,84 @@ class MonitorLogChecks(unittest.TestCase):
 
 
 
+class LibraryInstallChecks(unittest.TestCase):
+    """main/core/library_install.py: the library a name means, downloaded, checked and unpacked into Libs."""
+
+    def setUp(self):
+        import hashlib
+        import io
+        import tempfile
+        import zipfile
+        scratch = ROOT / "temp" / "audit"
+        scratch.mkdir(parents=True, exist_ok=True)
+        holder = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(holder.cleanup)
+        self.root = Path(holder.name)
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("Adafruit_NeoPixel-1.12.3/library.properties", "name=Adafruit NeoPixel\nversion=1.12.3\n")
+            archive.writestr("Adafruit_NeoPixel-1.12.3/Adafruit_NeoPixel.h", "#pragma once\n")
+        self.archive = buffer.getvalue()
+        release = {"url": "https://downloads.arduino.cc/libraries/Adafruit_NeoPixel-1.12.3.zip",
+                   "archiveFileName": "Adafruit_NeoPixel-1.12.3.zip", "size": len(self.archive),
+                   "checksum": "SHA-256:" + hashlib.sha256(self.archive).hexdigest()}
+        self.catalog = {
+            "Adafruit NeoPixel": {"name": "Adafruit NeoPixel", "includes": ["Adafruit_NeoPixel.h"],
+                                  "versions": [{"version": "1.12.3", **release},
+                                               {"version": "1.12.2", **release, "url": ""}]},
+            "Adafruit NeoMatrix": {"name": "Adafruit NeoMatrix", "includes": ["Adafruit_NeoMatrix.h"], "versions": []},
+            "Servo": {"name": "Servo", "includes": ["Servo.h"], "versions": []},
+        }
+
+    def download(self, url, partial, metadata, cancel, progress):
+        Path(partial).write_bytes(self.archive)
+
+    def test_a_name_or_a_header_finds_one_library_and_close_names_are_offered(self):
+        from main.core.library_install import find_library
+        self.assertEqual(find_library("adafruit neopixel", self.catalog)[0]["name"], "Adafruit NeoPixel")
+        self.assertEqual(find_library("Adafruit_NeoPixel.h", self.catalog)[0]["name"], "Adafruit NeoPixel")
+        self.assertEqual(find_library("NeoPixel", self.catalog)[0]["name"], "Adafruit NeoPixel", "One close name")
+        item, offered = find_library("Adafruit Neo", self.catalog)
+        self.assertIsNone(item, "Two libraries fit: nothing is guessed")
+        self.assertEqual(offered, ["Adafruit NeoPixel", "Adafruit NeoMatrix"])
+
+    def test_the_library_lands_in_libs_where_compile_finds_it(self):
+        from main.core import library_install
+        from src.modules import arduino_lib_req, package_jobs
+        with patch.object(arduino_lib_req, "_download_package_archive", self.download), \
+                patch.object(package_jobs, "builds_running", return_value=False):
+            result = library_install.install_library("Adafruit_NeoPixel.h", download_dir=str(self.root),
+                                                     catalog=self.catalog)
+            self.assertTrue(result["success"], result)
+            folder = self.root / "Libs" / "Adafruit_NeoPixel-1.12.3"
+            self.assertEqual(Path(result["folder"]), folder)
+            self.assertTrue(any(folder.rglob("Adafruit_NeoPixel.h")))
+            self.assertEqual(sorted(path.name for path in (self.root / "Libs").iterdir()), [folder.name],
+                             "No partial download or staging folder is left behind")
+            again = library_install.install_library("Adafruit NeoPixel", download_dir=str(self.root), catalog=self.catalog)
+            self.assertTrue(again["success"] and again["already"], again)
+            missing = library_install.install_library("Adafruit NeoPixel@1.12.2", download_dir=str(self.root),
+                                                      catalog=self.catalog)
+            self.assertFalse(missing["success"])
+            self.assertIn("Releases: 1.12.3, 1.12.2.", missing["message"])
+            self.assertIn("Did you mean", library_install.install_library(
+                "Adafruit Neo", download_dir=str(self.root), catalog=self.catalog)["message"])
+        self.archive = b"<html>Not found</html>"
+        with patch.object(arduino_lib_req, "_download_package_archive", self.download), \
+                patch.object(package_jobs, "builds_running", return_value=False):
+            broken = dict(self.catalog)
+            broken["Servo"] = {"name": "Servo", "includes": [], "versions": [
+                {"version": "1.2.2", "url": "https://downloads.arduino.cc/libraries/Servo-1.2.2.zip",
+                 "archiveFileName": "Servo-1.2.2.zip", "size": 0, "checksum": ""}]}
+            result = library_install.install_library("Servo", download_dir=str(self.root), catalog=broken)
+            self.assertFalse(result["success"], "An error page is never unpacked as a library")
+            self.assertFalse((self.root / "Libs" / "Servo-1.2.2").exists())
+        with patch.object(package_jobs, "builds_running", return_value=True):
+            result = library_install.install_library("Servo", download_dir=str(self.root), catalog=self.catalog)
+            self.assertFalse(result["success"])
+            self.assertIn("compiling or uploading", result["message"])
+
+
 class AIButtonChecks(unittest.TestCase):
     """`mcu-flasher` in an assistant's terminal presses Clean, Compile and Upload in MCU Flasher."""
 
@@ -689,6 +767,7 @@ class AIButtonChecks(unittest.TestCase):
         self.bus = Bus()
         self.buttons = AIButtons(self.backend, toolbar, logs, self.bus)
         self.addCleanup(self.buttons._io.shutdown)
+        self.addCleanup(self.buttons._library_io.shutdown)
         self.addCleanup(self.buttons._timer.stop)
 
     def command(self, *args):
@@ -791,6 +870,42 @@ class AIButtonChecks(unittest.TestCase):
         code, output = self.outcome(self.command("web-bundle"))
         self.assertEqual(code, 2, output)
         self.assertIn("MCU Flasher did not press Web Bundle: Modifying project files is not allowed", output)
+
+    def test_the_ai_installs_the_library_the_user_asked_for(self):
+        """`mcu-flasher library NAME` (December 19): the AI gets a library on the user's request."""
+        from main.core import library_install
+        asked = []
+
+        def install(request):
+            asked.append(request)
+            return ({"success": True, "folder": "/libs/Adafruit_NeoPixel-1.12.3",
+                     "message": "Installed Adafruit NeoPixel 1.12.3 in /libs/Adafruit_NeoPixel-1.12.3."}
+                    if len(asked) == 1 else
+                    {"success": False, "message": "No library is named exactly 'Neo'. Did you mean: Adafruit NeoPixel?"})
+        with patch.object(library_install, "install_library", install):
+            code, output = self.outcome(self.command("library", "Adafruit", "NeoPixel"))
+            self.assertEqual(code, 0, output)
+            self.assertEqual(asked, ["Adafruit NeoPixel"], "The words after library name it")
+            self.assertIn("Installed Adafruit NeoPixel 1.12.3", output)
+            self.assertTrue(output.rstrip().endswith("The library is installed."), output)
+            self.assertNotIn("Build Console", output, "Nothing runs there")
+            self.assertEqual(self.presses, [], "No toolbar button is involved")
+            self.assertEqual([note["title"] for note in self.notes],
+                             ["The AI is installing a library", "Library installed"])
+            self.assertFalse(any("library" in str(line).lower() for line in self.lines), "Not in the Build Console")
+            code, output = self.outcome(self.command("library", "Neo"))
+            self.assertEqual(code, 1, output)
+            self.assertIn("Did you mean: Adafruit NeoPixel?", output)
+            self.assertTrue(output.rstrip().endswith("The library was not installed."), output)
+            self.backend.is_busy = True
+            code, output = self.outcome(self.command("library", "Servo"))
+            self.assertEqual(code, 2, output)
+            self.assertIn("MCU Flasher did not install the library: MCU Flasher is busy", output)
+            self.assertEqual(len(asked), 2, "Never installed while an action runs")
+        self.backend.is_busy = False
+        code, output = self.outcome(self.command("library"))
+        self.assertEqual(code, 2, "A library needs its name")
+        self.assertIn("mcu-flasher library NAME[@VERSION]", output)
 
     def test_without_mcu_flasher_the_request_is_withdrawn(self):
         import contextlib

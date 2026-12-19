@@ -8,21 +8,24 @@ Sign in or create an account with email and password. The Firebase project for `
 
 **Recent** shows the most recently opened sketches, and **Clear** empties that list without deleting any sketch. **Sketches** lists every saved sketch for the signed-in account on this device. Swipe a sketch from right to left for **Clean** (yellow, deletes its saved builds) and **Delete** (red). A cloud mark shows which sketches came from Cloud.
 
-Tap **+**, enter a name and choose the sketch type:
+Tap **+**, enter a name and choose the language:
 
-- **Standard Arduino, Arduino C++ (.ino):** `Blink LED` creates `Blink_LED/Blink_LED.ino` with `void setup()` and `void loop()`.
-- **Standard Arduino, Arduino C (.c):** creates `Blink_LED/Blink_LED.c` with `#include <avr/io.h>` and `int main(void)`. The AI assistant keeps such sketches 100% C, with no C++ dependencies.
+- **Arduino C (.c):** creates `Blink_LED/Blink_LED.c` with `#include <avr/io.h>` and `int main(void)`. The AI assistant keeps such sketches 100% C, with no C++ dependencies.
+- **Arduino C++ (.ino):** `Blink LED` creates `Blink_LED/Blink_LED.ino` with `void setup()` and `void loop()`.
 - **PLC (.S):** creates `Blink_LED/Blink_LED.S`, AVR assembly with `.global main`. PLC sketches build for AVR boards (Uno, Nano, Mega).
+- **MicroPython:** shown but off; MicroPython sketches are made and run on the desktop.
 
-New Sketch can also add extra files at once, such as headers, C++ files or a Web Bundle. MicroPython sketches stay on the desktop. Use **Save** to keep edits and the curved arrows to undo or redo them.
+New Sketch can also add extra files at once, such as headers, C++ files or a Web Bundle. Use **Save** to keep edits and the curved arrows to undo or redo them.
 
 A sketch uses the desktop's layout: the main file and notes (`.txt`, `.md`) in its folder, helper files in `src/h`, `src/hpp`, `src/cpp`, `src/c` and `src/S`, and the Web Bundle in `data/`. Opening an older sketch moves its helper files into `src/` and updates its `#include` lines. A sketch with both a main `.ino` and a `.c` that has its own `main()` will not compile: both tab names turn bold red until you delete one.
+
+The editor shows `.ino`, `.h`, `.hpp`, `.c`, `.cpp`, `.S`, `.html`, `.css`, `.js`, `.txt` and `.md` files as tabs, each with a small file-type mark. Other files, such as `.json` in `data/` and the `AGENTS.md` that MCU Flasher writes for AI agents, stay with the sketch and in Cloud but are not tabs. A `.md` tab has **Preview** to show its rendered Markdown and **Edit** to go back to the text.
 
 **Cloud** lists the Standard Arduino and PLC sketches from the same Firebase account as desktop MCU Flasher; tap one to open its local copy. In the editor, **Files & Cloud** adds, renames and deletes the sketch's files and pushes or pulls it: Push adds the next Cloud revision and is refused when the Cloud copy changed since the last pull. **+** on the file tabs adds `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.S`, `.md` or `.txt` files.
 
 The editor indents like an IDE. **Enter** keeps the line's indent and adds a level after `{`, and a `}` typed on a blank line moves back a level. **Tab** inserts four spaces, or indents every selected line.
 
-The editor is [Sora Editor](https://github.com/Rosemoe/sora-editor), with line numbers, pinch zoom and undo history. [Prism4j](https://github.com/noties/Prism4j) colors `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.S`, `.html`, `.css`, `.js`, `.json` and `.md` files locally while the sketch stays plain UTF-8 on disk.
+The editor is [Sora Editor](https://github.com/Rosemoe/sora-editor), with line numbers, pinch zoom and undo history. [Prism4j](https://github.com/noties/Prism4j) colors every tab locally while the sketch stays plain UTF-8 on disk: C and C++ with AVR registers, constants and Arduino types, `.S` AVR assembly (instructions, registers, labels and directives), HTML, CSS, JavaScript and Markdown. `.txt` stays plain.
 
 ## Start and updates
 
@@ -43,6 +46,8 @@ When the release carries a newer APK, Bootstrap downloads it, verifies its SHA-2
 5. The Upload panel shows the compile and upload log and how the board restarts. Its **Serial monitor** button, or **Sketch actions → Serial monitor**, opens the monitor once a board is attached by USB or found on Wi-Fi. Match the monitor baud to the sketch's `Serial.begin()`. **Send** writes a line with the chosen ending (CRLF by default), also in the monitor that opens by itself after an upload. Over Wi-Fi the monitor reads the sketch's command server on TCP port 5000. The monitor shows ANSI colors and tints log levels as the desktop does, and web addresses, IP addresses and `.local` names open in the default browser. **Sketch actions → Secret Keys** sits beside Serial monitor.
 
 The screen stays on while the app prepares boards, compiles, uploads or changes libraries. When you switch to another app, compiles, library installs, Wi-Fi uploads and AI replies keep running, and a notification says when each one finishes or fails. In the editor, the AI icon pulses while the assistant works with its panel closed.
+
+In the AI assistant you can scroll up and read while a reply or its thinking streams in; the chat follows the newest line again once you scroll back to the end. A reply that reaches the model's output limit continues by itself, and the conversation is summarised once it reaches 400k tokens. Ask the assistant to install or download a library and it installs it, with its dependencies, from the Arduino Library Manager. Name it as the Library Manager does, with an optional `@version`, or by one of its headers; a name that isn't exact gets close suggestions.
 
 The APK declares USB host support as required. Android also checks for that feature at runtime, and the app lists a board only when the phone enumerates it in host mode. A cable that only charges the device cannot carry this session.
 

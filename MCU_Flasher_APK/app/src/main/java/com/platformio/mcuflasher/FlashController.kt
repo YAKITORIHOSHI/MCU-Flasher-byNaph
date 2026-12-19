@@ -30,6 +30,7 @@ import com.hoho.android.usbserial.driver.ProlificSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
+import com.platformio.mcuflasher.compiler.searchArduinoLibraries
 import com.platformio.mcuflasher.compiler.ANY_ARCHITECTURE
 import com.platformio.mcuflasher.compiler.ArduinoLibraries
 import com.platformio.mcuflasher.compiler.BoardPackage
@@ -487,6 +488,47 @@ internal class FlashController(private val app: FlasherApplication) {
             arduinoLibraries.install(loaded, release, status) to
                 if (previous == null) "Installed ${release.name}." else "Updated ${release.name} to ${release.version}."
         }
+    }
+
+    /**
+     * Installs the Arduino libraries the AI assistant named after the user asked for them, by exact Library Manager
+     * name, one after another, each with its dependencies. Returns one line on what happened.
+     */
+    suspend fun installLibrariesFor(names: List<String>): String {
+        if (names.isEmpty()) return ""
+        loadLibraries()
+        libraryLoad?.join()
+        val loaded = catalog
+            ?: return libraryState.value.message.ifBlank { "Could not load the Arduino library index." }
+        val results = mutableListOf<String>()
+        for (request in names) {
+            // NAME or NAME@VERSION, where NAME may also be one of the library's headers, as on the desktop.
+            val name = request.substringBefore('@').trim()
+            val version = request.substringAfter('@', "").trim().ifEmpty { null }
+            val release = loaded.release(name, version)
+            if (release == null) {
+                val suggestions = searchArduinoLibraries(loaded.latest, name).take(3).map(LibraryRelease::name)
+                results += when {
+                    version != null && loaded.release(name) != null -> "$name has no version $version in the Arduino Library Manager."
+                    suggestions.isNotEmpty() -> "No library is named $name exactly. Did you mean ${suggestions.joinToString(" or ")}?"
+                    else -> "The Arduino Library Manager has no library named $name."
+                }
+                continue
+            }
+            if (libraryState.value.installed[release.key]?.version == release.version) {
+                results += "${release.name} ${release.version} is already installed."
+                continue
+            }
+            if (!state.value.canChangeLibraries) {
+                results += "Libraries can't change while a board is compiling or uploading; install ${release.name} later."
+                break
+            }
+            installLibrary(release)
+            state.first { it.phase != FlashPhase.INSTALLING_LIBRARY }
+            val after = libraryState.value
+            results += if (after.failed) after.message.ifBlank { "Could not install ${release.name}." } else after.message
+        }
+        return results.joinToString(" ")
     }
 
     fun removeLibrary(key: String) {

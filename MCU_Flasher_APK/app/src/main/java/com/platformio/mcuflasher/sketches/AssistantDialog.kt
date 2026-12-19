@@ -44,8 +44,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -351,8 +355,19 @@ private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDo
     var restoring by rememberSaveable { mutableStateOf<Int?>(null) }
     val messages = document.assistant
     val list = rememberLazyListState()
+    // The list follows a reply as it grows only while the user stays at its newest line. Scrolling up to read stops
+    // that, and the text then stays where it is while more arrives; scrolling back to the end follows again.
+    var follow by remember { mutableStateOf(true) }
+    LaunchedEffect(list) {
+        snapshotFlow { list.isScrollInProgress }.collect { moving ->
+            if (!moving) follow = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < FOLLOW_SLACK_PX
+        }
+    }
     // The list runs bottom-up, so item 0 is the newest message; a new one scrolls into view.
-    LaunchedEffect(messages.size) { list.scrollToItem(0) }
+    LaunchedEffect(messages.size) {
+        follow = true
+        list.scrollToItem(0)
+    }
     PickerRow(
         R.drawable.ic_glass_ai, "NVIDIA model", model.assistantModel ?: "Choose a model",
         enabled = !model.assistantBusy, onClick = chooseModel,
@@ -388,7 +403,17 @@ private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDo
             // Only the newest row reads the streaming text, so a reply coming in redraws that row alone.
             val live = if (index == messages.lastIndex && stored.role == "assistant") document.streamingReply else null
             val message = if (live != null) stored.copy(content = live) else stored
-            when (message.role) {
+            // The bottom-up list keeps the newest message's bottom edge in place, so a growing reply pushed the text
+            // being read upward. While the user reads above the end, each new line moves the view down with it.
+            var height by remember { mutableIntStateOf(-1) }
+            val growth = if (index == messages.lastIndex) Modifier.onSizeChanged { size ->
+                val grew = size.height - height
+                if (height >= 0 && grew > 0 && !follow && list.firstVisibleItemIndex == 0) {
+                    list.requestScrollToItem(0, list.firstVisibleItemScrollOffset + grew)
+                }
+                height = size.height
+            } else Modifier
+            Box(growth) { when (message.role) {
                 "user" -> UserMessage(
                     message.content,
                     restore = if (model.assistantBusy) null else ({ restoring = index }),
@@ -400,7 +425,7 @@ private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDo
                     busy = model.assistantBusy,
                     apply = { model.applyAssistantEdits(document, index) },
                 )
-            }
+            } }
         }
     }
     restoring?.let { index ->
@@ -462,7 +487,7 @@ private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDo
     )
 }
 
-/** How much of the 256k-token budget the conversation fills; it is summarised when full. */
+/** How much of the 400k-token budget the conversation fills; it is summarised when full. */
 @Composable
 private fun ContextMeter(document: SketchDocument) {
     val messages = document.assistant.toList()
@@ -739,9 +764,24 @@ private fun Thoughts(text: String, thinking: Boolean) {
             )
         }
         if (shown && text.isNotBlank()) {
+            // While the model thinks, the box follows its newest line until the user scrolls up to read; scrolling
+            // back to the end follows again.
+            val scroll = rememberScrollState()
+            var follow by remember { mutableStateOf(true) }
+            LaunchedEffect(scroll) {
+                snapshotFlow { scroll.isScrollInProgress }.collect { moving ->
+                    if (!moving) follow = scroll.value >= scroll.maxValue - FOLLOW_SLACK_PX
+                }
+            }
+            LaunchedEffect(text, thinking) {
+                if (thinking && follow) {
+                    withFrameNanos { }
+                    scroll.scrollTo(scroll.maxValue)
+                }
+            }
             Text(
                 text,
-                Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState(), reverseScrolling = thinking),
+                Modifier.heightIn(max = 260.dp).verticalScroll(scroll),
                 style = MaterialTheme.typography.bodySmall,
                 fontStyle = FontStyle.Italic,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -766,9 +806,9 @@ private fun ProseBlocks(text: String) {
     }
 }
 
-/** A reply's prose as Markdown: headings, lists, tables, quotes, links and code. */
+/** A reply's prose as Markdown: headings, lists, tables, quotes, links and code. The editor's .md preview uses it too. */
 @Composable
-private fun ChatMarkdown(text: String) {
+internal fun ChatMarkdown(text: String) {
     val type = MaterialTheme.typography
     val mono = type.bodySmall.copy(fontFamily = FontFamily.Monospace)
     // Markdown(text) drops to an empty "loading" state on every new piece of a streamed reply, so the bubble
@@ -914,6 +954,9 @@ internal fun proseBlocks(text: String): List<String> {
     if (current.isNotEmpty() || blocks.isEmpty()) blocks += current.toString()
     return blocks
 }
+
+/** How close to the newest line, in pixels, still counts as reading it, so the chat keeps following. */
+private const val FOLLOW_SLACK_PX = 48
 
 /** Prose shorter than this is one block. */
 private const val PROSE_SPLIT_CHARS = 1500

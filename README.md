@@ -151,17 +151,20 @@ latest version.
 
 A Standard Arduino project needs one main sketch at its root: `<folder name>.ino`
 that defines both `setup()` and `loop()`, or, for Arduino C, `<folder name>.c` that
-defines `int main(void)`. **New** asks which one to create. A PLC sketch is the same
+defines `int main(void)`. **New** and **Ghost Sketch** offer four sketch types:
+**Arduino C**, **Arduino C++**, **PLC** and **MicroPython**. A PLC sketch is the same
 kind of project with an AVR assembly main, `<folder name>.S` (uppercase `.S`) that
-holds `.global main` and a `main:` label; **New** and **Ghost Sketch** offer it as
-**PLC (.S)**, and it builds for AVR boards (Uno, Nano, Mega) only. If the project has one
+holds `.global main` and a `main:` label, and it builds for AVR boards (Uno, Nano, Mega) only. If the project has one
 clear main under a different name, the project selector offers to rename its folder
 before opening it. A project with two mains (any two of a `.ino`, a `.c` and a `.S`)
 opens with both names bold and red on their tabs, and Compile and Upload
 wait until you delete one. Opening a sketch moves root helpers into `src/h`
 (`.h`), `src/hpp` (`.hpp`), `src/cpp` (`.cpp`), `src/c` (`.c`) and `src/S`
 (`.S`); Markdown notes (`.md`, added with the + chip) stay at the root and are
-never compiled.
+never compiled. A note's tab has **Preview** to read it formatted and **Edit** to go
+back to its text. The tabs show only sketch files (`.ino`, `.h`, `.cpp`, `.c`, `.S`,
+`.html`, `.css`, `.hpp`, `.js`, `.txt` and your `.md` notes); the `AGENTS.md` that
+MCU Flasher writes for assistants stays out of them.
 
 ### MicroPython
 
@@ -241,7 +244,10 @@ your host and ESP-IDF version contains the latest `setup.log`.
 
 The Assistant gets guidance for the opened sketch’s language, entry point,
 board selection, build logs, and Serial Monitor. It reads live hardware choices
-from the workspace or its read-only project state.
+from the workspace or its read-only project state. It presses Clean, Compile and
+Upload with the `mcu-flasher` command, so you watch them in the Build Console, and
+when you ask it for a library it installs it with `mcu-flasher library "NAME"`
+from the Arduino library index.
 
 The window cannot be closed while firmware is being written, erased or
 recovered, so a board is never left half-flashed. A serial port selected in one

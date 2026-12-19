@@ -181,6 +181,20 @@ class PlcMain(_Sketch):
                 ghost.plan_ghost_save(project, self.parent, "Saved")
             self.assertIn("Keep one main sketch", str(raised.exception))
 
+    def test_arduino_c_ghost_sketch_starts_from_a_c_main_and_saves_with_it(self):
+        from unittest import mock
+        import main.core.ghost_sketch as ghost
+        from main.core.project_scaffold import C_MAIN_TEMPLATE
+        with mock.patch.object(ghost, "_ghost_store_root", return_value=self.parent / "ghosts"):
+            project = ghost.create_ghost_project_path(main_extension=".c")
+            self.assertEqual((project / "GhostSketch.c").read_text(encoding="utf-8"), C_MAIN_TEMPLATE)
+            self.assertFalse((project / "GhostSketch.ino").exists())
+            self.assertTrue(ghost.ghost_project_unchanged(project))
+            destination, renames = ghost.plan_ghost_save(project, self.parent, "Saved")
+            self.assertEqual(renames, {"GhostSketch.c": "Saved.c"})
+            (project / "GhostSketch.c").write_text(C_MAIN_TEMPLATE + "\n", encoding="utf-8")
+            self.assertFalse(ghost.ghost_project_unchanged(project))
+
 
 if __name__ == "__main__":
     unittest.main()

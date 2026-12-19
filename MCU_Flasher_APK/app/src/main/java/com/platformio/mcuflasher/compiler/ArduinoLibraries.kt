@@ -82,6 +82,20 @@ internal class LibraryCatalog(val architecture: String, releases: List<LibraryRe
     }
     val latest = byName.values.map { it.first() }.sortedBy(LibraryRelease::key)
 
+    /**
+     * The release of the library named [name], newest unless [version] names one. A header name (`Adafruit_NeoPixel.h`)
+     * or a name written with `_` or `-` for spaces finds the library too.
+     */
+    fun release(name: String, version: String? = null): LibraryRelease? {
+        fun pick(versions: List<LibraryRelease>) = if (version == null) versions.first() else versions.firstOrNull { it.version == version }
+        val key = name.trim().lowercase(Locale.ROOT)
+        byName[key]?.let { return pick(it) }
+        val loose = squash(key.removeSuffix(".h").removeSuffix(".hpp"))
+        return byName.entries.firstOrNull { squash(it.key) == loose }?.value?.let(::pick)
+    }
+
+    private fun squash(name: String) = name.filter(Char::isLetterOrDigit)
+
     fun installPlan(release: LibraryRelease, installed: Map<String, String>): List<LibraryRelease> {
         val chosen = linkedMapOf(release.key to release)
         var remainingChecks = 512

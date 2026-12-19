@@ -65,6 +65,18 @@ internal object SketchLayout {
 
     fun isNote(path: String) = isRoot(path) && extension(path) in setOf("txt", "md", "py")
 
+    /** The types the editor shows as tabs; other files, .cc, .cxx, .hh and .hxx included, stay in the sketch and still build. */
+    private val tabTypes = setOf("ino", "h", "hpp", "c", "cpp", "s", "html", "css", "js", "txt", "md")
+    /** Notes MCU Flasher writes for AI agents itself: kept with the sketch, never a tab. */
+    private val appNotes = setOf("agents.md")
+
+    /** Whether [path] is a tab in the editor: a listed type, and not one of the app's own notes. */
+    fun isTab(path: String) = extension(path) in tabTypes && !(isRoot(path) && path.lowercase(Locale.ROOT) in appNotes)
+
+    /** A root file an older app saved under its flat Cloud name, such as `src~cpp~Motor.cpp`: its real path. */
+    fun flatNamePath(name: String): String? =
+        if (isRoot(name)) pathOfCloudName(name)?.takeIf { !it.second }?.first?.takeIf { it != name } else null
+
     /** A top-level `int main(void) {` (comments and strings ignored), so the .c file is a main sketch. */
     fun hasCMain(source: String): Boolean = defines(source, cMain)
 
@@ -128,8 +140,10 @@ internal object SketchLayout {
         val moves = linkedMapOf<String, String>()
         for (file in files) {
             if (!isRoot(file.name) || file.name == main || file.name in mains || file.binary) continue
-            val folder = sourceFolders[extension(file.name)] ?: continue
-            val target = "$folder/${file.name}"
+            // An older app saved some files under their flat Cloud name, such as src~cpp~Motor.cpp: back they go.
+            val target = flatNamePath(file.name)
+                ?: sourceFolders[extension(file.name)]?.let { "$it/${file.name}" }
+                ?: continue
             if (target.lowercase(Locale.ROOT) in taken) continue
             taken.add(target.lowercase(Locale.ROOT))
             moves[file.name] = target
@@ -196,7 +210,8 @@ internal object SketchLayout {
 
     /** The file a Cloud name stands for: its path, and whether its content is Base64 (a binary Web Bundle file). */
     fun pathOfCloudName(name: String): Pair<String, Boolean>? {
-        if (SEPARATOR !in name || !name.endsWith(".txt")) return null
+        if (SEPARATOR !in name) return null
+        // Older apps stored some files without the ".txt" the desktop adds, such as src~cpp~Motor.cpp: both read.
         val parts = name.removeSuffix(".txt").split(SEPARATOR)
         val token = parts[0]
         if (token !in folderTokens || parts.size < 2 || parts.size > MAX_DEPTH) return null

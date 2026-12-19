@@ -52,6 +52,13 @@ PROJECT_PREVIEW_MAX_FILES = 256
 _LANGUAGE_LABELS = {ARDUINO: "Standard Arduino", MICROPYTHON: "MicroPython"}
 # PLC is a sketch type, not a language: a Standard Arduino sketch whose main is a .S (AVR assembly).
 PLC = "plc"
+# Arduino C is a Standard Arduino sketch whose main is a .c with main(); ARDUINO alone means Arduino C++ (.ino).
+ARDUINO_C = "arduino_c"
+# New Sketch and Ghost Sketch offer the same four sketch types, in this order.
+SKETCH_TYPES = (("Arduino C", ARDUINO_C), ("Arduino C++", ARDUINO), ("PLC", PLC), ("MicroPython", MICROPYTHON))
+# Each sketch type's language and main sketch file.
+SKETCH_MAINS = {ARDUINO_C: (ARDUINO, ".c"), ARDUINO: (ARDUINO, ".ino"), PLC: (ARDUINO, ".S"),
+                MICROPYTHON: (MICROPYTHON, "main.py")}
 
 
 def arduino_ready() -> bool:
@@ -166,11 +173,28 @@ class _ProjectTabBar(WorkspaceTabBar):
 class _ProjectPrompt(QMessageBox):
     """Native message-box semantics over the same cached static glass."""
 
+    # A prompt of choices with no Cancel button still closes from its title bar or with Esc,
+    # answering no button (QMessageBox alone would ignore both).
+    closable = False
+
     def __init__(self, parent=None):
         super().__init__(parent)
 
     def paintEvent(self, event):
         paint_scene(self, veiled=True)
+
+    def closeEvent(self, event):
+        if self.closable and self.clickedButton() is None:
+            event.accept()
+            self.done(0)
+            return
+        super().closeEvent(event)
+
+    def keyPressEvent(self, event):
+        if self.closable and event.key() == Qt.Key.Key_Escape:
+            self.done(0)
+            return
+        super().keyPressEvent(event)
 
 
 def confirm_arduino_folder_rename(parent, folder: Path, validation: dict, style=None) -> bool:
@@ -793,22 +817,16 @@ class ProjectDialog(GlassDialog):
         self._btn_browse_parent = self._action("Browse…", "secondary", self._browse_parent, self._form_box)
         parent_row.addWidget(self._btn_browse_parent)
         form.addRow("Location", parent_row)
+        # Four sketch types, the same as Ghost Sketch offers. Nothing is preselected: the user chooses one.
         self._language_combo = QComboBox(self._form_box)
-        self._language_combo.addItem("Standard Arduino", ARDUINO)
-        self._language_combo.addItem("PLC (.S)", PLC)
-        self._language_combo.addItem("MicroPython", MICROPYTHON)
-        form.addRow("Sketch language", self._language_combo)
-        # Standard Arduino asks for its main file every time: nothing is preselected.
-        self._main_combo = QComboBox(self._form_box)
-        self._main_combo.setAccessibleName("Main sketch file")
-        self._main_combo.addItem(".ino (Arduino C++)", ".ino")
-        self._main_combo.addItem(".c (Arduino C)", ".c")
-        self._main_combo.setPlaceholderText("Choose .ino or .c")
-        self._main_combo.setCurrentIndex(-1)
-        self._main_combo.setToolTip(".ino starts from setup() and loop(); .c starts from main() in plain C, "
-                                    "with no C++ (AVR boards such as the Arduino Uno).")
-        self._main_combo.currentIndexChanged.connect(self._update_new_preview)
-        form.addRow("Main sketch", self._main_combo)
+        self._language_combo.setAccessibleName("Sketch type")
+        for label, data in SKETCH_TYPES:
+            self._language_combo.addItem(label, data)
+        self._language_combo.setPlaceholderText("Choose a sketch type")
+        self._language_combo.setCurrentIndex(-1)
+        self._language_combo.setToolTip("Arduino C: a .c main() in plain C, with no C++. Arduino C++: a .ino with "
+                                        "setup() and loop(). PLC: AVR assembly (.S). MicroPython: main.py.")
+        form.addRow("Sketch type", self._language_combo)
         self._template_combo = QComboBox(self._form_box)
         self._template_combo.setMinimumWidth(0)
         self._template_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -839,15 +857,14 @@ class ProjectDialog(GlassDialog):
         prompt = _ProjectPrompt(self)
         self._style_project_prompt(prompt)
         prompt.setWindowTitle("Ghost Sketch")
-        prompt.setText("Choose a language for this Ghost Sketch.")
-        arduino = prompt.addButton("Standard Arduino", QMessageBox.ButtonRole.ActionRole)
-        plc = prompt.addButton("PLC (.S)", QMessageBox.ButtonRole.ActionRole)
-        micropython = prompt.addButton("MicroPython", QMessageBox.ButtonRole.ActionRole)
-        cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
-        prompt.setDefaultButton(cancel)
-        prompt.setEscapeButton(cancel)
+        prompt.setText("Choose a sketch type for this Ghost Sketch.")
+        # Four sketch types and no Cancel: the title bar's close button or Esc leaves without one.
+        buttons = {prompt.addButton(label, QMessageBox.ButtonRole.ActionRole): data for label, data in SKETCH_TYPES}
+        for button in buttons:
+            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 36)
+        prompt.closable = True
         prompt.exec()
-        language = {arduino: ARDUINO, plc: PLC, micropython: MICROPYTHON}.get(prompt.clickedButton())
+        language = buttons.get(prompt.clickedButton())
         prompt.deleteLater()
         return language
 
@@ -970,18 +987,20 @@ class ProjectDialog(GlassDialog):
             if not idf_ready():
                 self.offer_esp_idf_setup(status, ghost=True)
                 return
-        elif language in (ARDUINO, PLC) and not arduino_ready():
+        elif language in (ARDUINO, ARDUINO_C, PLC) and not arduino_ready():
             self.offer_arduino_setup(status, ghost=True)
             return
+        # Arduino C and PLC are Standard Arduino Ghost Sketches whose main is a .c or a .S.
+        main_extension = {ARDUINO_C: ".c", PLC: ".S"}.get(language)
         result = {}
         def create(in_new_window):
             if self._backend:
                 options = ({"language": language} if language == MICROPYTHON else
-                           {"main_extension": ".S"} if language == PLC else {})
+                           {"main_extension": main_extension} if main_extension else {})
                 reply = self._backend.create_ghost_project(open_in_new_window=in_new_window, **options)
             else:
                 from main.core.ghost_sketch import create_ghost_project_path
-                path = (create_ghost_project_path(ARDUINO, main_extension=".S") if language == PLC
+                path = (create_ghost_project_path(ARDUINO, main_extension=main_extension) if main_extension
                         else create_ghost_project_path(language))
                 reply = {"success": True, "path": str(path)}
             result.update(reply)
@@ -1146,9 +1165,10 @@ class ProjectDialog(GlassDialog):
         name = sanitized_project_name(self._new_name_edit.text(), fallback="MySketch")
         parent = self._new_parent_edit.text().strip() or str(Path.home() / "Documents")
         target = Path(parent) / name
-        python = self._language_combo.currentData() == MICROPYTHON
-        plc = self._language_combo.currentData() == PLC
-        for widget in (self._main_combo, self._template_combo, self._cb_include_h, self._cb_include_cpp):
+        choice = self._language_combo.currentData()
+        python = choice == MICROPYTHON
+        plc = choice == PLC
+        for widget in (self._template_combo, self._cb_include_h, self._cb_include_cpp):
             self._new_form.setRowVisible(widget, not python and not (plc and widget is not self._template_combo))
         if python:
             self._new_preview_lbl.setText(f"{target}\nCreates main.py and a private .venv.")
@@ -1159,7 +1179,7 @@ class ProjectDialog(GlassDialog):
             self._new_preview_lbl.setText(f"Target: {target}\nFiles to create: {name}.S "
                                           "(AVR assembly for Uno, Nano and Mega)")
             return
-        main = self._main_combo.currentData()
+        main = SKETCH_MAINS[choice][1] if choice in SKETCH_MAINS else None
         c_main = main == ".c"
         labels = ((("Empty sketch (main and while loop)", "standard"), ("Blink (PB5 on AVR)", "blink")) if c_main
                   else (("Empty sketch (setup and loop)", "standard"), ("Blink (LED_BUILTIN)", "blink")))
@@ -1171,7 +1191,8 @@ class ProjectDialog(GlassDialog):
             self._cb_include_cpp.setChecked(False)
         self._cb_include_cpp.setToolTip("Arduino C sketches stay 100% C, with no C++ files." if c_main else "")
         if main is None:
-            self._new_preview_lbl.setText(f"Target: {target}\nChoose the main sketch: .ino (Arduino C++) or .c (Arduino C).")
+            self._new_preview_lbl.setText(f"Target: {target}\nChoose a sketch type: Arduino C, Arduino C++, "
+                                          "PLC or MicroPython.")
             return
         files = [f"{name}{main}"]
         if self._cb_include_h.isChecked():
@@ -1440,16 +1461,14 @@ class ProjectDialog(GlassDialog):
         clean_name = sanitized_project_name(name)
         target = Path(parent).resolve() / clean_name
         tmpl = self._template_combo.currentData() or "standard"
-        language = self._language_combo.currentData()
-        main_extension = self._main_combo.currentData()
-        if language == PLC:
-            language, main_extension = ARDUINO, ".S"
-        if language == ARDUINO and main_extension not in (".ino", ".c", ".S"):
+        choice = self._language_combo.currentData()
+        if choice not in SKETCH_MAINS:
             self._set_label_tone(self._new_status, "error")
             self._new_status.set_icon("error")
-            self._new_status.setText("Choose the main sketch: .ino (Arduino C++) or .c (Arduino C).")
-            self._main_combo.setFocus(Qt.FocusReason.OtherFocusReason)
+            self._new_status.setText("Choose a sketch type: Arduino C, Arduino C++, PLC or MicroPython.")
+            self._language_combo.setFocus(Qt.FocusReason.OtherFocusReason)
             return
+        language, main_extension = SKETCH_MAINS[choice]
         if language == MICROPYTHON:
             from src.modules.micropython_tools import idf_ready
             if not idf_ready():

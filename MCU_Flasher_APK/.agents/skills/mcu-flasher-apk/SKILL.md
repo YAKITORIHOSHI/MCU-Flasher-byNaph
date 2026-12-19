@@ -103,8 +103,19 @@ support for a combination only after its physical milestones pass.
   title's (i) opens the disclaimer, adapted from the desktop list's, as its own card over the assistant. Under the model, **Thinking level**
   (`NimClient.thinkingLevels`, kept per model): gpt-oss `reasoning_effort`; Nemotron 3, Qwen3 (not
   coder/instruct) and GLM `chat_template_kwargs.enable_thinking` (Nemotron 3 Ultra adds
-  `medium_effort`); DeepSeek V3.1+ `thinking`. Default sends nothing; a chosen level raises
-  `max_tokens` to 8192.
+  `medium_effort`); DeepSeek V3.1+ `thinking`. Default sends nothing. Each request asks for
+  `max_tokens` 16384 (`NimClient.ROOMY_OUTPUT`); a model that refuses that (400/422 naming tokens) is asked
+  again with 4096, or 8192 with a chosen level. `NimClient.chat` returns `finish_reason`; on `length`
+  `askAssistant` continues the reply up to `SketchAssistant.MAX_CONTINUATIONS` times (`CONTINUE_PROMPT`, or
+  `ANSWER_NOW_NOTE` when it ran out while thinking), so a long thought or half-written edit never waits for
+  the user to send "Continue"; a reply still cut inside a block names the file in the status. The chat
+  compacts at 400k tokens (`COMPACT_AT_TOKENS`). The chat list and the thinking box follow the newest line
+  only while the user is at the end (`follow`); scrolled up, the bottom-up list shifts by each growth of the
+  newest row (`requestScrollToItem`) so the text being read stays put. When the user's question asks to
+  install, download or for a library, a reply's ```` ```library ```` block (`NAME[@VERSION]`, NAME a Library
+  Manager name or one of its headers, `LibraryCatalog.release`) is installed through
+  `FlashController.installLibrariesFor`, refused while a build runs, with close names suggested
+  (`searchArduinoLibraries`); the result is the reply's note.
 - No firmware package import: the user had the USB flasher's package flow removed (2026-12-06).
   Desktop Export for Android still writes the format below; its reader survives only in the unit
   tests (`app/src/test/.../FirmwareArchive.kt`).
@@ -121,12 +132,16 @@ support for a combination only after its physical milestones pass.
   One tab each, the main file first. `SketchDocument.files` holds one `SketchFileDocument` per tab;
   switching tabs swaps the Sora `Content` in the one editor. Save writes every changed file or none
   (`SketchStore.save`). The compiler joins the `.ino` files in tab order and builds each `.c`/`.cpp`/`.S`
-  beside the headers. A sketch with both an `.ino` main and a `.c` main (`SketchDocument.duplicateMain`)
+  beside the headers. Tabs are only `SketchLayout.isTab` types (.ino .h .hpp .c .cpp .S .html .css .js .txt
+  .md, root `AGENTS.md` excluded); other files ride in `SketchDocument.assets` and are saved and pushed
+  untouched, and compiled ones among them (.cc .cxx .hh .hxx) still go into `buildFiles`. Each tab carries a `FileTypeBadge`; a `.md` tab has Preview/Edit over the editor
+  (`ChatMarkdown`). Root files an older app saved under flat Cloud names (`src~cpp~X.cpp`, no `.txt`) are read
+  and moved to their path on open (`SketchLayout.flatNamePath`). A sketch with both an `.ino` main and a `.c` main (`SketchDocument.duplicateMain`)
   does not compile: both tab names show bold red until one is deleted. PLC sketches build only for AVR
   boards (Uno, Nano, Mega).
-- **New Sketch** offers Standard Arduino with Arduino C++ (`.ino`, setup/loop) or Arduino C (`.c`, avr/io.h
-  and main), and PLC (`.S`), with the desktop's templates (`SketchKind`), plus optional extra files.
-  MicroPython stays on the desktop. For a `.c` main the AI assistant keeps everything 100% C, with no C++
+- **New Sketch** offers four languages like the desktop's Ghost Sketch: Arduino C (`.c`, avr/io.h and main),
+  Arduino C++ (`.ino`, setup/loop), PLC (`.S`) and MicroPython (shown, disabled: desktop only), with the
+  desktop's templates (`SketchKind`), plus optional extra files. For a `.c` main the AI assistant keeps everything 100% C, with no C++
   dependencies (`assets/assistant/skills/5-arduino-c.md`); `6-plc-assembly.md` covers PLC sketches.
 - **Secret Keys** (`SecretKeysDialog.kt`, `SecretKeyStore`) keeps the desktop's sketch and global keys,
   sealed with the Android Keystore.
@@ -161,8 +176,11 @@ support for a combination only after its physical milestones pass.
   cursor and undo history across rotation and mirrors into `source` for Compose. Enter keeps the
   indent and adds a level after `{`, `{|}` splits around an indented line, a `}` typed on a blank
   line moves back a level, and Tab (`indentOrCommitTab`) inserts four spaces or indents lines.
-  `CppHighlighting.spans` turns Prism4j tokens into Sora spans; `grammarFor` picks C++ for
-  `.ino .c .cpp .h .hpp .S`, markup for `.html`, CSS, JavaScript, JSON and Markdown, and none for `.txt`.
+  `CppHighlighting.spans` turns Prism4j tokens into Sora spans; `grammarFor` picks `sketch-cpp` for
+  `.ino .cpp .h .hpp`, `sketch-c` for `.c`, `avrasm` for `.S` (all built in `SketchGrammar`'s locator: C/C++
+  add `sketch-type` and `sketch-constant` tokens for C/Arduino types and ALL_CAPS registers; `avrasm` colors
+  comments, `#` directives, `.` directives, labels, mnemonics, registers and numbers), Python for `.py`,
+  markup for `.html`, CSS, JavaScript, JSON and Markdown, and none for `.txt`.
 - Arduino C++, Arduino C and AVR assembly only. MicroPython (interpreter firmware or `.py` sketches) is out of scope for the
   APK; Export for Android stays disabled for MicroPython sketches (`android_export_available`).
 

@@ -107,10 +107,14 @@ internal class SketchFileDocument(name: String, initial: String) {
 internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
     val identity = Any()
     val name = stored.entry.name
-    /** The main .ino or .c first, then the other files by path: one tab each for every text file. */
-    val files = stored.files.filterNot { it.binary }.map { SketchFileDocument(it.name, it.source) }.toMutableStateList()
-    /** Binary Web Bundle files (images, fonts): kept with the sketch and in Cloud, never a tab. */
-    var assets = stored.files.filter { it.binary }
+    /** The main .ino, .c or .S first, then the other files by path: one tab each for every type the editor shows. */
+    val files = stored.files.filter { !it.binary && SketchLayout.isTab(it.name) }
+        .map { SketchFileDocument(it.name, it.source) }.toMutableStateList()
+    /**
+     * Files kept with the sketch and in Cloud but never a tab: binary Web Bundle files (images, fonts), other types
+     * such as .json, and the notes MCU Flasher writes for AI agents itself, such as AGENTS.md.
+     */
+    var assets = stored.files.filter { it.binary || !SketchLayout.isTab(it.name) }
     /** The main file's name, such as `Blink.ino` or `Blink.c`. */
     val mainName: String get() = files.first().name
     /**
@@ -134,7 +138,9 @@ internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
 
     /** What a build reads: each compiled file's name and current text, the primary .ino first. */
     fun buildFiles(): List<Pair<String, String>> {
-        val sources = files.filter { it.compiled }.map { it.name to it.source }
+        // Compiled files that are not tabs (.cc, .cxx, .hh, .hxx) still build.
+        val sources = files.filter { it.compiled }.map { it.name to it.source } +
+            assets.filter { !it.binary && SketchLayout.isCompiled(it.name) }.map { it.name to it.source }
         val used = SketchSecrets.header(secrets, sources) ?: return sources
         return sources + (SECRET_KEYS_HEADER to used)
     }
@@ -851,16 +857,33 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
                 // The model streams a few characters at a time; redrawing the chat for each piece kept the bubble
                 // resizing dozens of times a second. The chat now takes the text at most every STREAM_FRAME_MS.
                 var shownAt = 0L
-                client.chat(model, messages, thinking) { piece ->
+                suspend fun show(piece: String) {
                     text.append(piece)
                     val now = System.nanoTime() / 1_000_000
-                    if (now - shownAt < STREAM_FRAME_MS) return@chat
+                    if (now - shownAt < STREAM_FRAME_MS) return
                     shownAt = now
                     val shown = text.toString()
                     withContext(Dispatchers.Main) {
                         document.streamingReply = shown
                         assistantStatus = if (SketchAssistant.stillThinking(shown)) "$model is thinking…" else null
                     }
+                }
+                var finish = client.chat(model, messages, thinking) { show(it) }
+                // A reply that runs out of output tokens goes on by itself, so a long thought or a half-written edit
+                // never waits for the user to send "Continue".
+                var continued = 0
+                while (finish == "length" && continued < SketchAssistant.MAX_CONTINUATIONS) {
+                    continued++
+                    val partial = SketchAssistant.visible(text.toString())
+                    val request = if (partial.isBlank()) {
+                        messages.dropLast(1) + messages.last().let {
+                            it.copy(content = it.content + "\n\n" + SketchAssistant.ANSWER_NOW_NOTE)
+                        }
+                    } else {
+                        messages + ChatMessage("assistant", partial) + ChatMessage("user", SketchAssistant.CONTINUE_PROMPT)
+                    }
+                    assistantStatus = "$model is continuing its reply…"
+                    finish = client.chat(model, request, thinking) { show(it) }
                 }
                 val answer = text.toString()
                 document.assistant[reply] = ChatMessage("assistant", answer)
@@ -872,6 +895,21 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
                 } else if (SketchAssistant.changesFiles(answer)) {
                     // The user asked for edits in the editor, so a finished reply applies them; each tab's Undo reverts.
                     applyAssistantEdits(document, reply)
+                }
+                // Libraries install only when the user's own question asked for one.
+                val libraries = SketchAssistant.libraryRequests(answer, question)
+                if (libraries.isNotEmpty()) {
+                    assistantStatus = "Installing ${libraries.joinToString()}…"
+                    val result = getApplication<com.platformio.mcuflasher.FlasherApplication>().controller
+                        .installLibrariesFor(libraries)
+                    document.assistant.getOrNull(reply)?.let { message ->
+                        document.assistant[reply] = message.copy(note = listOfNotNull(message.note, result).joinToString(" "))
+                    }
+                    assistantStatus = result
+                }
+                SketchAssistant.unfinishedFile(answer)?.let { file ->
+                    assistantFailed = true
+                    assistantStatus = "The reply stopped before its change to $file was complete. Send Continue to finish it."
                 }
             } catch (cancelled: CancellationException) {
                 assistantStatus = "Stopped."

@@ -569,6 +569,43 @@ def main():
                                 env=dict(os.environ, MCU_LITE_STATE=str(state)), capture_output=True, text=True, timeout=30)
         check(result.returncode == 0 and result.stdout.strip() == "refused" and (state / "settings.json").is_file(),
               "the read-only guard lets Lite write its state inside the app folder and nothing else there")
+        # The Secret Keys window writes the main app's keys folder: this computer's key on first use included.
+        keys_home = app / "src/.user-data/linux/data/secret-keys"
+        keys_home.parent.mkdir(parents=True)  # The main app's data folder exists; its keys folder may not yet.
+        probe = ("import os, sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; "
+                 "from isolation import protect_original; protect_original(sys.argv[2], writable=(sys.argv[3],)); "
+                 "Path(sys.argv[3]).mkdir(parents=True, exist_ok=True); "
+                 "os.close(os.open(Path(sys.argv[3], 'computer.key'), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))")
+        result = subprocess.run([sys.executable, "-B", "-c", probe, str(ROOT / "python"), str(app), str(keys_home)],
+                                env=dict(os.environ, MCU_LITE_STATE=str(state)), capture_output=True, text=True, timeout=30)
+        worker_source = (ROOT / "python/worker.py").read_text(encoding="utf-8")
+        check(result.returncode == 0 and (keys_home / "computer.key").is_file()
+              and "_secret_keys_home()) if path is not None" in worker_source,
+              "Secret Keys may create this computer's key in the main app's keys folder")
+        # A Secret Keys problem answers in the window, never as a traceback in the Build monitor or a spinner.
+        import keys as lite_keys
+        sent = []
+
+        class Output:
+            def send(self, kind, view):
+                sent.append((kind, view))
+
+        class Broken:
+            MIN_PASSWORD, MAX_PASSWORD = 6, 18
+
+            def __getattr__(self, name):
+                raise PermissionError("Lite keeps original files read-only: computer.key")
+
+        window = lite_keys.LiteKeys(Output(), type("Cloud", (), {"account": lambda self: None})(), lambda: None)
+        with patch.object(lite_keys, "_keys", lambda: Broken()):
+            window.request({"action": "open"})
+            for _ in range(100):
+                if sent:
+                    break
+                time.sleep(0.05)
+        check(sent and sent[0][0] == "secret_keys" and sent[0][1]["problem"]
+              and "read-only" in sent[0][1]["status"] and sent[0][1]["gate"]["button"] == "Try again",
+              "a Secret Keys failure answers in the window with Try again, never as a hang or a traceback")
         # The Cloud tab's thread alone may write the shared download folder, and only while it downloads.
         downloads = Path(folder) / "downloads"
         downloads.mkdir()

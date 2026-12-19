@@ -8,8 +8,16 @@ import io.noties.prism4j.Prism4j
 
 // Sora color slots for Prism4j token types; sketchColors() in SketchCodeEditor.kt gives each its color.
 private val tokenStyles = mapOf(
-    // C, C++, Arduino and .S
+    // C, C++, Arduino, AVR assembly (.S) and Python
     "keyword" to TextStyle.makeStyle(EditorColorScheme.KEYWORD, 0, true, false, false),
+    "sketch-type" to TextStyle.makeStyle(EditorColorScheme.IDENTIFIER_NAME),
+    "sketch-constant" to TextStyle.makeStyle(EditorColorScheme.IDENTIFIER_VAR),
+    "register" to TextStyle.makeStyle(EditorColorScheme.HTML_TAG),
+    "label" to TextStyle.makeStyle(EditorColorScheme.FUNCTION_NAME, 0, true, false, false),
+    "builtin" to TextStyle.makeStyle(EditorColorScheme.FUNCTION_NAME),
+    "decorator" to TextStyle.makeStyle(EditorColorScheme.ANNOTATION),
+    "raw-string" to TextStyle.makeStyle(EditorColorScheme.LITERAL),
+    "triple-quoted-string" to TextStyle.makeStyle(EditorColorScheme.LITERAL),
     "boolean" to TextStyle.makeStyle(EditorColorScheme.KEYWORD),
     "null" to TextStyle.makeStyle(EditorColorScheme.KEYWORD),
     "constant" to TextStyle.makeStyle(EditorColorScheme.IDENTIFIER_VAR),
@@ -49,13 +57,16 @@ private val tokenStyles = mapOf(
     "hr" to TextStyle.makeStyle(EditorColorScheme.COMMENT),
 )
 
-/** Colors sketch files by type: C and C++ sources, the web bundle in data/, JSON and Markdown notes. */
+/** Colors sketch files by type: C, C++ and AVR assembly sources, Python, the web bundle in data/, JSON and Markdown. */
 internal object CppHighlighting {
     private val tokenizer by lazy { SketchGrammar.tokenizer() }
 
     /** The Prism4j grammar for a file named [name], or null for files shown as plain text, such as .txt. */
     fun grammarFor(name: String): String? = when (name.substringAfterLast('.', "").lowercase()) {
-        "ino", "c", "cpp", "cc", "cxx", "h", "hpp", "hh", "s" -> "cpp"
+        "ino", "cpp", "cc", "cxx", "h", "hpp", "hh", "hxx" -> SketchGrammar.SKETCH_CPP
+        "c" -> SketchGrammar.SKETCH_C
+        "s" -> SketchGrammar.AVR_ASM
+        "py" -> "python"
         "html", "htm", "svg", "xml" -> "markup"
         "css" -> "css"
         "js", "mjs" -> "javascript"
@@ -66,7 +77,7 @@ internal object CppHighlighting {
 
     /** Sora spans for [source] in [language]: each run of text takes its innermost Prism4j token's color. */
     @Synchronized
-    fun spans(source: String, language: String? = "cpp"): Spans {
+    fun spans(source: String, language: String? = SketchGrammar.SKETCH_CPP): Spans {
         val spans = MappedSpans.Builder()
         var line = 0
         var column = 0

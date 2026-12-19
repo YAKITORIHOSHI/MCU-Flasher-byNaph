@@ -2,6 +2,9 @@ package com.platformio.mcuflasher.sketches
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.unit.sp
+import com.platformio.mcuflasher.ui.theme.DeepNavy
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -449,10 +452,27 @@ private fun SketchEditorLayout(
                         SketchFileTabs(document, selectFile)
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
-                    AndroidView(
-                        factory = { editor },
-                        modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 3.dp),
-                    )
+                    // A Markdown tab can show its rendered text, as GitHub does; the editor stays beneath it.
+                    var preview by rememberSaveable(document) { mutableStateOf(false) }
+                    val markdown = SketchLayout.extension(document.file.name) == "md"
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        AndroidView(
+                            factory = { editor },
+                            modifier = Modifier.fillMaxSize().padding(vertical = 3.dp),
+                        )
+                        if (markdown && preview) {
+                            Column(
+                                Modifier.matchParentSize().background(DeepNavy).verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) { ChatMarkdown(document.file.source) }
+                        }
+                        if (markdown) {
+                            GlassButton(
+                                if (preview) "Edit" else "Preview", { preview = !preview }, compact = true,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                            )
+                        }
+                    }
                     if (!headerOnly) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         EditorStatus(document.file.name, caret.first + 1, caret.second + 1)
@@ -704,20 +724,52 @@ private fun SketchFileTabs(document: SketchDocument, select: (Int) -> Unit) {
                     .padding(horizontal = 11.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    if (file.dirty) "${file.name} •" else file.name,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = if (clash) FontWeight.Bold else null,
-                    color = when {
-                        clash -> colors.error
-                        selected -> Frost
-                        else -> colors.onSurface.copy(alpha = 0.82f)
-                    },
-                    maxLines = 1,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FileTypeBadge(file.name)
+                    Text(
+                        if (file.dirty) "${file.name} •" else file.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = if (clash) FontWeight.Bold else null,
+                        color = when {
+                            clash -> colors.error
+                            selected -> Frost
+                            else -> colors.onSurface.copy(alpha = 0.82f)
+                        },
+                        maxLines = 1,
+                    )
+                }
             }
         }
+    }
+}
+
+/** A file type's short mark and color, as code editors tag their tabs. */
+private fun fileType(name: String): Pair<String, Color> = when (SketchLayout.extension(name)) {
+    "ino" -> "INO" to Color(0xFF00979D)
+    "c" -> "C" to Color(0xFF5C9BD6)
+    "cpp", "cc", "cxx" -> "C++" to Color(0xFFF34B7D)
+    "h", "hh" -> "H" to Color(0xFFA074C4)
+    "hpp", "hxx" -> "H++" to Color(0xFFA074C4)
+    "s" -> "ASM" to Color(0xFFE8B83A)
+    "html", "htm" -> "<>" to Color(0xFFE44D26)
+    "css" -> "CSS" to Color(0xFF42A5F5)
+    "js" -> "JS" to Color(0xFFF7DF1E)
+    "md" -> "MD" to Color(0xFF80D9CE)
+    else -> "TXT" to Color(0xFFADC0D3)
+}
+
+/** The file-type mark on a tab, such as INO, C++ or ASM. */
+@Composable
+private fun FileTypeBadge(name: String) {
+    val (mark, color) = fileType(name)
+    val shape = RoundedCornerShape(4.dp)
+    Box(
+        Modifier.heightIn(min = 16.dp).widthIn(min = 22.dp).background(color.copy(alpha = 0.16f), shape)
+            .border(1.dp, color.copy(alpha = 0.7f), shape).padding(horizontal = 3.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(mark, color = color, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1)
     }
 }
 
@@ -733,7 +785,7 @@ private fun EditorStatus(fileName: String, line: Int, column: Int) {
             "md" -> "Markdown"
             "py" -> "Python note"
             "ino" -> "Arduino C++"
-            "c" -> "C"
+            "c" -> "Arduino C"
             "h" -> "C/C++ header"
             "hpp" -> "C++ header"
             "s" -> "AVR assembly"

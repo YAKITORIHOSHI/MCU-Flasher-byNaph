@@ -194,6 +194,125 @@ class EditorFeatures(unittest.TestCase):
         inks = [colors[word] for word in ('if', 'import', 'print', 'blink', '"x"')]
         self.assertEqual(len(set(inks)), len(inks), colors)
 
+    def test_every_sketch_file_type_gets_its_own_language_and_colors(self):
+        result = self.state(r"""
+          const model = monaco.editor.createModel('', 'plaintext');
+          const languages = {};
+          for (const ext of ['ino','cpp','h','hpp','c','S','s','py','md','html','css','js','json','ini','txt']) {
+            configureProjectModelLanguage(model, 'x.' + ext);
+            languages[ext] = model.getLanguageId();
+          }
+          model.dispose();
+          const words = (text, lang) => {
+            const lines = monaco.editor.tokenize(text, lang), rows = text.split('\n'), named = {};
+            lines.forEach((tokens, row) => tokens.forEach((token, index) => {
+              const end = index + 1 < tokens.length ? tokens[index + 1].offset : rows[row].length;
+              const word = rows[row].slice(token.offset, end).trim();
+              if (word && !(word in named)) named[word] = token.type;
+            }));
+            return named;
+          };
+          return {languages,
+            asm: words('main:\n.global main\n    ldi r24, 0x20 ; mask\n    rjmp main\n    out _SFR_IO_ADDR(PORTB), r24\n', 'asm'),
+            c: words('int main(void) {\n    DDRB |= (1 << PB5);\n    while (1) { _delay_ms(1000); }\n}\n', 'c'),
+            json: words('{"speed": 115200, "on": true}', 'json'),
+            ini: words('[env:uno]\nboard = uno ; Arduino Uno\n', 'ini')};
+        """)
+        self.assertEqual(result['languages'], {
+            'ino': 'cpp', 'cpp': 'cpp', 'h': 'cpp', 'hpp': 'cpp', 'c': 'c', 'S': 'asm', 's': 'asm', 'py': 'python',
+            'md': 'markdown', 'html': 'html', 'css': 'css', 'js': 'javascript', 'json': 'json', 'ini': 'ini',
+            'txt': 'plaintext'})
+        asm = result['asm']
+        self.assertEqual({word: asm.get(word) for word in ('.global', 'main', 'ldi', 'r24', '0x20', '; mask',
+                                                           'rjmp', '_SFR_IO_ADDR', 'PORTB')},
+                         {'.global': 'keyword.directive.asm', 'main': 'function.asm', 'ldi': 'keyword.asm',
+                          'r24': 'constant.asm', '0x20': 'number.hex.asm', '; mask': 'comment.asm',
+                          'rjmp': 'keyword.control.asm', '_SFR_IO_ADDR': 'function.asm', 'PORTB': 'constant.asm'})
+        self.assertEqual({word: result['c'].get(word) for word in ('int', 'main', 'DDRB', 'PB5', 'while', '_delay_ms')},
+                         {'int': 'keyword.int.c', 'main': 'function.c', 'DDRB': 'constant.c', 'PB5': 'constant.c',
+                          'while': 'keyword.while.c', '_delay_ms': 'function.c'})
+        self.assertEqual(result['json'].get('"speed"'), 'type.json')
+        self.assertEqual(result['json'].get('true'), 'constant.json')
+        self.assertEqual(result['ini'].get('[env:uno]'), 'type.ini')
+        self.assertEqual(result['ini'].get('; Arduino Uno'), 'comment.ini')
+        # Instructions, branches, registers, labels, directives and comments each take their own ink.
+        self.js(r"""
+          fixture.inks = null;
+          monaco.editor.colorize('main: ldi r24 rjmp .global ;c', 'asm', {}).then(markup => {
+            const box = document.createElement('div');
+            box.className = 'monaco-editor';
+            box.innerHTML = markup;
+            document.body.appendChild(box);
+            const ink = {};
+            box.querySelectorAll('span span').forEach(span => { ink[span.textContent.trim()] = getComputedStyle(span).color; });
+            box.remove();
+            fixture.inks = ink;
+          }); true
+        """)
+        embedded.wait_for(lambda: self.js('fixture.inks !== null'), 'Assembly was not colorized')
+        colors = self.state('return fixture.inks;')
+        inks = [colors[word] for word in ('main', 'ldi', 'r24', 'rjmp', '.global', ';c')]
+        self.assertEqual(len(set(inks)), len(inks), colors)
+
+    def test_markdown_notes_toggle_to_a_github_style_view_that_runs_no_markup(self):
+        rendered = self.state(r"""
+          return renderMarkdownPreview([
+            '# Wiring', '', 'Connect **VCC** to `5V`, see [docs](https://example.com/a?b=1&c=2).',
+            '', '- [x] solder', '- [ ] test', '  1. nested', '', '| Pin | Use |', '|:---|---:|', '| 13 | LED |',
+            '', '> careful', '', '```c', 'int x = 1 < 2;', '```', '', '<script>alert(1)</script>',
+            '[bad](javascript:alert(1)) <img src=x onerror=alert(1)>'].join('\n'));
+        """)
+        self.assertIn('<h1>Wiring</h1>', rendered)
+        self.assertIn('<strong>VCC</strong>', rendered)
+        self.assertIn('<code>5V</code>', rendered)
+        self.assertIn('data-href="https://example.com/a?b=1&amp;c=2"', rendered)
+        self.assertIn('<input type="checkbox" disabled checked> solder', rendered)
+        self.assertIn('<ol><li>nested</li></ol>', rendered)
+        self.assertIn('<th>Pin</th><th style="text-align:right">Use</th>', rendered)
+        self.assertIn('<blockquote>', rendered)
+        self.assertIn('int x = 1 &lt; 2;', rendered)
+        self.assertNotIn('<script', rendered)
+        self.assertNotIn('<img src=x', rendered)
+        self.assertNotIn('javascript:', rendered.replace('[bad](javascript', ''))
+        self.assertNotIn('href="javascript', rendered)
+        # A .md tab shows the Preview toggle; other tabs never do. The view follows the file's text.
+        self.js(r"""
+          fixture.notes = fixture.root + '/NOTES.md';
+          fixture.files[fixture.notes] = '# Notes\n\nHello';
+          fixture.loaded = false;
+          safeLoadProject().then(value => fixture.loaded = value); true
+        """)
+        embedded.wait_for(lambda: self.js('fixture.loaded === true && __mcuProjectFileStore.list().length === 2'),
+                          'The Markdown note did not load')
+        states = self.state(r"""
+          const toggle = document.getElementById('md-preview-toggle');
+          const pane = document.getElementById('md-preview');
+          const store = __mcuProjectFileStore;
+          const notes = store.list().find(file => /\.md$/.test(file.name));
+          const source = store.list().find(file => !/\.md$/.test(file.name));
+          store.activate(source); refreshMarkdownPreview();
+          const onSource = toggle.hidden;
+          store.activate(notes); refreshMarkdownPreview();
+          const onNotes = toggle.hidden;
+          toggle.click();
+          const shown = {hidden: pane.hidden, html: pane.innerHTML, label: toggle.textContent};
+          store.activate(source); refreshMarkdownPreview();
+          const afterSwitch = {toggle: toggle.hidden, pane: pane.hidden};
+          store.activate(notes); refreshMarkdownPreview();
+          const remembered = pane.hidden;
+          toggle.click();
+          return {onSource, onNotes, shown, afterSwitch, remembered, editing: pane.hidden, label: toggle.textContent};
+        """)
+        self.assertTrue(states['onSource'])
+        self.assertFalse(states['onNotes'])
+        self.assertFalse(states['shown']['hidden'])
+        self.assertIn('<h1', states['shown']['html'])
+        self.assertEqual(states['shown']['label'], 'Edit')
+        self.assertEqual(states['afterSwitch'], {'toggle': True, 'pane': True})
+        self.assertFalse(states['remembered'])
+        self.assertTrue(states['editing'])
+        self.assertEqual(states['label'], 'Preview')
+
     def preview(self):
         path = str(Path(self.temporary.name) / 'library/motor.h')
         content = 'void stepRun();\nvoid stepRun(int value);\n'

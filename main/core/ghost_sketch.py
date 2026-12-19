@@ -40,11 +40,17 @@ _WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]
 _STARTER_FILE = "GhostSketch.ino"
 _STARTER_SOURCE = "void setup() {\n\n}\n\nvoid loop() {\n\n}\n"
 _PLC_STARTER_FILE = "GhostSketch.S"
+_C_STARTER_FILE = "GhostSketch.c"
 
 
 def _plc_starter_source() -> str:
     from main.core.project_scaffold import S_MAIN_TEMPLATE
     return S_MAIN_TEMPLATE
+
+
+def _c_starter_source() -> str:
+    from main.core.project_scaffold import C_MAIN_TEMPLATE
+    return C_MAIN_TEMPLATE
 
 
 def ghost_sketch_title(*, micropython: bool = False) -> str:
@@ -61,6 +67,8 @@ def ghost_project_unchanged(project_path: str | Path | None) -> bool:
         starter, content = ("main.py", MICROPYTHON_STARTER) if python else (_STARTER_FILE, _STARTER_SOURCE)
         if not python and (project / _PLC_STARTER_FILE).is_file():
             starter, content = _PLC_STARTER_FILE, _plc_starter_source()
+        elif not python and (project / _C_STARTER_FILE).is_file():
+            starter, content = _C_STARTER_FILE, _c_starter_source()
         sources = list(ghost_source_files(project).values())
         if len(sources) != 1 or sources[0].name != starter or not sources[0].is_file():
             return False
@@ -76,11 +84,12 @@ def _ghost_store_root() -> Path:
 def create_ghost_project_path(language: str = ARDUINO, main_extension: str = ".ino") -> Path:
     """Create an independent local project without asking for a save location.
 
-    ``main_extension`` ".S" makes a PLC Ghost Sketch: a Standard Arduino sketch whose main is AVR assembly."""
+    ``main_extension`` ".c" makes an Arduino C Ghost Sketch (a .c with main(), in plain C) and ".S" a PLC
+    Ghost Sketch: Standard Arduino sketches whose main is C or AVR assembly."""
     if language not in (ARDUINO, MICROPYTHON):
-        raise ValueError("Choose Standard Arduino, PLC or MicroPython.")
-    if main_extension not in (".ino", ".S"):
-        raise ValueError("A Ghost Sketch starts from a .ino or a .S main.")
+        raise ValueError("Choose Arduino C, Arduino C++, PLC or MicroPython.")
+    if main_extension not in (".ino", ".c", ".S"):
+        raise ValueError("A Ghost Sketch starts from a .ino, a .c or a .S main.")
     store = _ghost_store_root().resolve()
     store.mkdir(parents=True, exist_ok=True)
     session = Path(tempfile.mkdtemp(prefix="ghost-", dir=store))
@@ -92,6 +101,8 @@ def create_ghost_project_path(language: str = ARDUINO, main_extension: str = ".i
             ensure_project_venv(project)
         elif main_extension == ".S":
             (project / _PLC_STARTER_FILE).write_text(_plc_starter_source(), encoding="utf-8", newline="")
+        elif main_extension == ".c":
+            (project / _C_STARTER_FILE).write_text(_c_starter_source(), encoding="utf-8", newline="")
         else:
             (project / _STARTER_FILE).write_text(_STARTER_SOURCE, encoding="utf-8", newline="")
         (session / _MARKER).write_bytes(_PYTHON_MARKER if language == MICROPYTHON else _MARKER_BYTES)

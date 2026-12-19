@@ -1086,4 +1086,101 @@
       ],
     },
   });
+
+  // AVR assembly for PLC sketches (.S, run through GCC's preprocessor first): instructions, branches,
+  // registers, assembler directives, labels, preprocessor lines, numbers and comments, colored with the
+  // token names the sketch palette already themes. Written for MCU Flasher.
+  const bothCases = names => names.flatMap(name => [name, name.toUpperCase()]);
+  const avrBranches = bothCases(['rjmp', 'ijmp', 'eijmp', 'jmp', 'rcall', 'icall', 'eicall', 'call', 'ret',
+    'reti', 'cpse', 'sbrc', 'sbrs', 'sbic', 'sbis', 'brbs', 'brbc', 'breq', 'brne', 'brcs', 'brcc', 'brsh',
+    'brlo', 'brmi', 'brpl', 'brge', 'brlt', 'brhs', 'brhc', 'brts', 'brtc', 'brvs', 'brvc', 'brie', 'brid']);
+  const avrInstructions = bothCases(['add', 'adc', 'adiw', 'sub', 'subi', 'sbc', 'sbci', 'sbiw', 'and', 'andi',
+    'or', 'ori', 'eor', 'com', 'neg', 'sbr', 'cbr', 'inc', 'dec', 'tst', 'clr', 'ser', 'mul', 'muls', 'mulsu',
+    'fmul', 'fmuls', 'fmulsu', 'cp', 'cpc', 'cpi', 'mov', 'movw', 'ldi', 'lds', 'ld', 'ldd', 'sts', 'st', 'std',
+    'lpm', 'elpm', 'spm', 'in', 'out', 'push', 'pop', 'lsl', 'lsr', 'rol', 'ror', 'asr', 'swap', 'bset', 'bclr',
+    'sbi', 'cbi', 'bst', 'bld', 'sec', 'clc', 'sen', 'cln', 'sez', 'clz', 'sei', 'cli', 'ses', 'cls', 'sev',
+    'clv', 'set', 'clt', 'seh', 'clh', 'nop', 'sleep', 'wdr', 'break', 'des', 'xch', 'las', 'lac', 'lat']);
+  register('asm', ['.S', '.s', '.asm'], ['Assembly', 'asm', 'AVR assembly'], ['text/x-asm'], {
+    comments: {lineComment: ';', blockComment: ['/*', '*/']},
+    brackets: [['(', ')'], ['[', ']']],
+    autoClosingPairs: [{open: '(', close: ')'}, {open: '[', close: ']'}, {open: '"', close: '"'}],
+    surroundingPairs: [{open: '(', close: ')'}, {open: '[', close: ']'}, {open: '"', close: '"'}],
+  }, {
+    defaultToken: '',
+    branches: avrBranches,
+    instructions: avrInstructions,
+    tokenizer: {
+      root: [
+        [/(^\s*#\s*include)(\s*)(<[^>]*>|"[^"]*")/, ['keyword.directive.include', '', 'string']],
+        [/^\s*#\s*[a-zA-Z_]+/, 'keyword.directive'],
+        [/(^\s*)([a-zA-Z_.$][\w.$]*|\d+)(:)/, ['', 'function', 'delimiter']],
+        [/\.[a-zA-Z_]\w*/, 'keyword.directive'],
+        [/;.*$/, 'comment'],
+        [/\/\/.*$/, 'comment'],
+        [/\/\*/, {token: 'comment', next: '@blockComment'}],
+        [/[rR](?:[12]?\d|3[01])\b/, 'constant'],
+        [/[XYZ][LH]?\b/, 'constant'],
+        [/\d+[bf]\b/, 'function'],
+        [/0[xX][0-9a-fA-F]+|\$[0-9a-fA-F]+\b/, 'number.hex'],
+        [/0[bB][01]+/, 'number.binary'],
+        [/\d+/, 'number'],
+        [/[a-zA-Z_$][\w$]*(?=\s*\()/, 'function'],
+        [/[a-zA-Z_$][\w$]*/, {cases: {
+          '@branches': 'keyword.control', '@instructions': 'keyword',
+          '[A-Z_][A-Z0-9_]+': 'constant', '@default': 'identifier'
+        }}],
+        [/"(?:[^"\\]|\\.)*"/, 'string'],
+        [/'(?:[^'\\]|\\.)'/, 'string'],
+        [/[+\-*\/%&|^~<>!=]+/, 'operator'],
+        [/[(),\[\]]/, 'delimiter'],
+        [/\s+/, ''],
+      ],
+      blockComment: [
+        [/\*\//, {token: 'comment', next: '@pop'}],
+        [/[^*]+|\*/, 'comment'],
+      ],
+    },
+  });
+
+  // JSON in a sketch's data/ folder: keys, strings, numbers and literals. Written for MCU Flasher.
+  register('json', ['.json'], ['JSON', 'json'], ['application/json'], {
+    brackets: [['{', '}'], ['[', ']']],
+    autoClosingPairs: [{open: '{', close: '}'}, {open: '[', close: ']'}, {open: '"', close: '"'}],
+  }, {
+    defaultToken: '',
+    tokenizer: {
+      root: [
+        [/"(?:[^"\\]|\\.)*"(?=\s*:)/, 'type'],
+        [/"(?:[^"\\]|\\.)*"/, 'string'],
+        [/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/, 'number'],
+        [/(?:true|false|null)\b/, 'constant'],
+        [/[{}\[\]]/, 'delimiter.bracket'],
+        [/[,:]/, 'delimiter'],
+        [/\s+/, ''],
+      ],
+    },
+  });
+
+  // INI files such as platformio.ini: sections, keys, values, ${...} references and comments.
+  // Written for MCU Flasher.
+  register('ini', ['.ini', '.cfg'], ['INI', 'ini'], ['text/x-ini'], {
+    comments: {lineComment: ';'},
+    brackets: [['[', ']']],
+  }, {
+    defaultToken: '',
+    tokenizer: {
+      root: [
+        [/^\s*[;#].*$/, 'comment'],
+        [/^\s*\[[^\]]*\]/, 'type'],
+        [/(^\s*)([^=;#\s][^=;#]*?)(\s*)(=)/, ['', 'function', '', 'delimiter']],
+        [/\s[;#].*$/, 'comment'],
+        [/\$\{[^}]*\}/, 'keyword.directive'],
+        [/"(?:[^"\\]|\\.)*"|'[^']*'/, 'string'],
+        [/(?:true|false|yes|no|on|off)\b/, 'constant'],
+        [/\d+(?:\.\d+)?\b/, 'number'],
+        [/[^\s;#"'$]+/, 'string'],
+        [/\s+|./, ''],
+      ],
+    },
+  });
 })();
