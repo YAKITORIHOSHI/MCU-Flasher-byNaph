@@ -28,7 +28,7 @@ class ActionChecks(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(dir=audit)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        methods = {"_start_reset_worker", "hard_reset", "soft_reset", "clean_cache", "run_action",
+        methods = {"_start_reset_worker", "hard_reset", "soft_reset", "clean_cache", "_project_cache_root", "run_action",
                    "_new_upload_progress_state", "_fast_upload_retry_allowed",
                    "compile_sketch", "upload_sketch", "_release_requested_operation",
                    "_start_resolved_upload", "set_timestamp_enabled",

@@ -918,8 +918,11 @@ def main():
             check(bool(progress_key) and progress_key == output.events[-1][1].get("progress_key"), "legacy progress updates carry a stable operation-owned row key")
             worker.api.emit("console:log", {"text": "Verified", "progress_key": "fixture:verify", "newline": True})
             check(output.events[-1][1]["progress_key"] == "fixture:verify", "uploader progress identities reach the Rust monitor unchanged")
-            # Run the real Clean worker against disposable caches only.
-            cache = staged / ".mcu_flasher_build_cache"
+            # Run the real Clean worker against disposable caches only. Lite builds in the
+            # original sketch's own cache, the one the main app uses, so Clean empties that one.
+            cache = source / ".mcu_flasher_build_cache"
+            check(worker.api._effective_cache_root(staged) == cache,
+                  "Lite builds in the original sketch's cache, shared with the main app")
             (cache / "boards/dummy").mkdir(parents=True)
             (cache / "boards/dummy/object.o").write_bytes(b"fixture")
             protected = cache / ".mcu_ai_edits"
@@ -931,7 +934,8 @@ def main():
                 time.sleep(.01)
                 app.processEvents()
             check(not worker.busy(), "real Clean completes and releases operation ownership")
-            check(not (cache / "boards").exists(), "real Clean removes only private build workspaces")
+            check(not (cache / "boards").exists(), "real Clean removes only the sketch's build workspaces")
+            check(not (staged / ".mcu_flasher_build_cache" / "boards").exists(), "the private copy gets no build cache")
             check((protected / "retained.txt").read_text() == "retained history fixture", "Clean preserves private AI recovery history")
             check(sketch.read_bytes() == (staged / sketch.name).read_bytes(), "Clean preserves original and staged source files")
             check(not (ORIGINAL / "src" / "lite-settings.json").exists(), "Lite does not create settings in the original source tree")

@@ -752,6 +752,22 @@ fn button(ui: &mut egui::Ui, label: &str, image: &str, tone: Tone, size: Vec2) -
     response
 }
 
+/// One Flavour option row as the worker sends it: (id, label, supported).
+fn flavour_options(menu: &Value) -> Vec<(String, String, bool)> {
+    menu["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|option| {
+            (
+                option["id"].as_str().unwrap_or("").to_owned(),
+                option["label"].as_str().unwrap_or("").to_owned(),
+                option["supported"].as_bool().unwrap_or(true),
+            )
+        })
+        .collect()
+}
+
 /// A secondary button that opens a menu below itself.
 fn menu_button(ui: &mut egui::Ui, label: &str, size: Vec2, contents: impl FnOnce(&mut egui::Ui)) {
     let response = button(ui, label, "", Tone::Secondary, size);
@@ -1432,6 +1448,10 @@ pub struct LiteApp {
     /// The Logs list's guide is open.
     logs_guide: bool,
     about_open: bool,
+    /// Flavour: the selected board's Arduino IDE options for the open sketch, as the worker
+    /// last described them, and whether a fresh description is on its way.
+    flavour: Value,
+    flavour_waiting: bool,
     /// Secret Keys: the window, the worker's view of it, and its entry row and password fields.
     keys_open: bool,
     keys: KeysView,
@@ -1711,6 +1731,8 @@ impl LiteApp {
             question_password: String::new(),
             logs_guide: false,
             about_open: false,
+            flavour: Value::Null,
+            flavour_waiting: false,
             keys_open: false,
             keys: KeysView::default(),
             keys_waiting: false,
@@ -1986,7 +2008,7 @@ impl LiteApp {
     fn send(&mut self, mut request: Value) {
         let tracked = !matches!(
             request["cmd"].as_str(),
-            Some("status" | "ports" | "boards" | "history")
+            Some("status" | "ports" | "boards" | "history" | "flavour")
         );
         if self.bridge.is_none() && !tracked {
             return;
@@ -2372,6 +2394,10 @@ impl LiteApp {
                 self.state_path = text("state_path");
                 self.send(json!({"cmd": "boards", "query": ""}));
                 self.send(json!({"cmd": "history"}));
+            }
+            "flavour" => {
+                self.flavour = data.clone();
+                self.flavour_waiting = false;
             }
             "history" => {
                 self.recent_projects =
@@ -4809,6 +4835,8 @@ impl LiteApp {
                             );
                         }
                     });
+                    ui.add_space(if compact { 6.0 } else { 14.0 });
+                    self.flavour_menu(ui, compact);
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if button(
                             ui,
@@ -4946,6 +4974,113 @@ impl LiteApp {
         self.key_value.clear();
         self.key_editing.clear();
         self.key_type = self.keys.default_type.clone();
+    }
+
+    /// Flavour, in the header: Arduino IDE's Tools options for the selected board, kept with the
+    /// open sketch in its build cache, the same file the main app reads. Defaults change nothing.
+    fn flavour_menu(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let palette = Palette::from_context(ui.ctx());
+        let size = egui::vec2(if compact { 92.0 } else { 112.0 }, 38.0);
+        let response = button(ui, "Flavour", "", Tone::Secondary, size)
+            .on_hover_text("This sketch's board options, as in Arduino IDE's Tools menu");
+        if response.clicked() {
+            // Read when it opens: the board, the sketch and their options may have changed.
+            self.flavour_waiting = true;
+            self.send(json!({"cmd": "flavour"}));
+        }
+        let state = self.flavour.clone();
+        let waiting = self.flavour_waiting || state.is_null();
+        let mut choice: Option<Value> = None;
+        let mut restore = false;
+        egui::Popup::menu(&response)
+            .width(330.0)
+            .show(|ui| {
+                ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
+                if waiting {
+                    ui.label(RichText::new("Reading the board's options…").color(palette.muted));
+                    return;
+                }
+                let board = state["board"].as_str().unwrap_or("");
+                ui.label(
+                    RichText::new(if board.is_empty() { "No board selected" } else { board })
+                        .font(bold(14.0)),
+                );
+                if !state["available"].as_bool().unwrap_or(false) {
+                    ui.label(
+                        RichText::new(state["reason"].as_str().unwrap_or(""))
+                            .size(12.0)
+                            .color(palette.muted),
+                    );
+                    return;
+                }
+                ui.separator();
+                let locked = state["locked"].as_bool().unwrap_or(false);
+                for menu in state["menus"].as_array().into_iter().flatten() {
+                    let id = menu["id"].as_str().unwrap_or("").to_owned();
+                    let title = menu["title"].as_str().unwrap_or("").to_owned();
+                    let selected = menu["selected"].as_str().unwrap_or("").to_owned();
+                    let default = menu["default"].as_str().unwrap_or("").to_owned();
+                    let options = flavour_options(menu);
+                    let current = options
+                        .iter()
+                        .find(|(option, _, _)| *option == selected)
+                        .map(|(_, label, _)| label.clone())
+                        .unwrap_or_else(|| selected.clone());
+                    let mut caption = RichText::new(format!("{title}: \"{current}\"")).size(13.0);
+                    if selected != default {
+                        caption = caption.font(bold(13.0));
+                    }
+                    ui.add_enabled_ui(!locked, |ui| {
+                        ui.menu_button(caption, |ui| {
+                            for (option, label, supported) in &options {
+                                let text = if *option == default {
+                                    format!("{label}  (default)")
+                                } else {
+                                    label.clone()
+                                };
+                                let row = ui
+                                    .add_enabled(
+                                        *supported,
+                                        egui::RadioButton::new(*option == selected, text),
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Arduino IDE only: MCU Flasher's PlatformIO build has no equivalent.",
+                                    );
+                                if row.clicked() {
+                                    choice = Some(json!({"cmd": "flavour_set", "menu": id,
+                                        "option": option, "title": title, "label": label}));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                }
+                ui.separator();
+                let changed = state["changed"].as_u64().unwrap_or(0) > 0;
+                if ui
+                    .add_enabled(changed && !locked, egui::Button::new("Restore to default"))
+                    .on_hover_text("Put every option of this board back to its default for this sketch")
+                    .clicked()
+                {
+                    restore = true;
+                    ui.close();
+                }
+                if locked {
+                    ui.label(
+                        RichText::new("Locked while compiling or uploading")
+                            .size(12.0)
+                            .color(palette.muted),
+                    );
+                }
+            });
+        if let Some(request) = choice {
+            self.flavour_waiting = true;
+            self.send(request);
+        }
+        if restore {
+            self.flavour_waiting = true;
+            self.send(json!({"cmd": "flavour_restore"}));
+        }
     }
 
     /// Sends one Secret Keys request; the worker answers each with one "secret_keys" event.
@@ -6567,6 +6702,42 @@ mod verification {
                 );
                 app.micropython_project = false;
             }
+        }
+    }
+
+    #[test]
+    fn flavour_keeps_the_workers_description_and_lists_each_menu() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.ready = true;
+        app.flavour_waiting = true;
+        app.event(Event {
+            event: "flavour".into(),
+            data: json!({"available": true, "board": "ESP32S3 Dev Module", "changed": 1,
+                "locked": false, "menus": [{"id": "CPUFreq", "title": "CPU Frequency",
+                "default": "240", "selected": "80", "options": [
+                    {"id": "240", "label": "240MHz (WiFi)", "supported": true},
+                    {"id": "80", "label": "80MHz (WiFi)", "supported": true},
+                    {"id": "10", "label": "10MHz", "supported": false}]}]}),
+        });
+        assert!(!app.flavour_waiting);
+        assert_eq!(app.flavour["board"], "ESP32S3 Dev Module");
+        let menus = app.flavour["menus"].as_array().expect("menus");
+        let options = flavour_options(&menus[0]);
+        assert_eq!(options.len(), 3);
+        assert!(
+            !options[2].2,
+            "An option PlatformIO cannot build stays listed but not offered"
+        );
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 640.0));
+        for _ in 0..2 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| app.update_ui(ctx, None),
+            );
         }
     }
 

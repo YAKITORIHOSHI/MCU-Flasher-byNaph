@@ -107,10 +107,13 @@ internal fun SketchEditorScreen(
     var showBoards by rememberSaveable { mutableStateOf(false) }
     var showAssistant by rememberSaveable { mutableStateOf(false) }
     var showSecrets by rememberSaveable { mutableStateOf(false) }
+    var showFlavour by rememberSaveable { mutableStateOf(false) }
     val flash by controller.ui.collectAsStateWithLifecycle()
     // Builds read the sketch's Local Keys and this phone's Global Keys, so they are read once the sketch opens.
     LaunchedEffect(document) { model.loadSecrets(document) }
-    val buildMatches = flash.compiled?.matches(document.identity, document.buildFiles(), flash.board) == true
+    // The sketch's Flavour is part of its build: a changed option makes the last compile stale.
+    val flavour = remember(document, flash.board, flash.flavourEdits) { controller.flavourChoices(document.buildSource(), flash.board) }
+    val buildMatches = flash.compiled?.matches(document.identity, document.buildFiles(), flash.board, flavour) == true
     val context = LocalContext.current
     var caret by remember(document) { mutableStateOf(document.file.content.cursor.run { leftLine to leftColumn }) }
     val editor = remember(document) {
@@ -194,6 +197,10 @@ internal fun SketchEditorScreen(
             editor.hideSoftInput()
             showSecrets = true
         },
+        openFlavour = {
+            editor.hideSoftInput()
+            showFlavour = true
+        },
         clean = {
             if (!session.busy) controller.clean(document.buildSource()) { session.notice = it }
         },
@@ -268,6 +275,13 @@ internal fun SketchEditorScreen(
         val secrets = remember(document) { model.secretKeys(document, secretsScope) }
         secrets?.let { SecretKeysDialog(it, document.name.stem, onDismiss = { showSecrets = false }) }
     }
+    if (showFlavour) {
+        FlavourDialog(
+            controller, remember(document) { document.buildSource() },
+            locked = flash.phase == FlashPhase.COMPILING || flash.uploadRunning,
+            onDismiss = { showFlavour = false },
+        )
+    }
     if (showLibraries) ArduinoLibraryDialog(controller, flash, onDismiss = { showLibraries = false })
     if (showSearch) {
         SketchFileSearchCard(session.store, document, notice = { session.notice = it }) { showSearch = false }
@@ -331,6 +345,7 @@ private fun SketchEditorLayout(
     upload: () -> Unit,
     openMonitor: () -> Unit,
     openSecrets: () -> Unit,
+    openFlavour: () -> Unit,
     clean: () -> Unit,
     showOutput: () -> Unit,
     showAssistant: () -> Unit,
@@ -409,6 +424,7 @@ private fun SketchEditorLayout(
                             upload = upload,
                             openMonitor = openMonitor,
                             openSecrets = openSecrets,
+                            openFlavour = openFlavour,
                             clean = clean,
                             addLibrary = addLibrary,
                             searchFiles = searchFiles,
@@ -551,6 +567,7 @@ private fun SketchActionsMenu(
     upload: () -> Unit,
     openMonitor: () -> Unit,
     openSecrets: () -> Unit,
+    openFlavour: () -> Unit,
     clean: () -> Unit,
     addLibrary: () -> Unit,
     searchFiles: () -> Unit,
@@ -623,6 +640,16 @@ private fun SketchActionsMenu(
                 onClick = {
                     expanded = false
                     openSecrets()
+                },
+            )
+            DropdownMenuItem(
+                // The board's Arduino IDE options for this sketch, as on the desktop's Flavour menu.
+                text = { Text("Flavour") },
+                enabled = enabled && flash.board != null,
+                leadingIcon = { Icon(painterResource(R.drawable.ic_glass_devices), contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    openFlavour()
                 },
             )
             DropdownMenuItem(

@@ -63,6 +63,9 @@ internal class Esp32Platform(private val context: Context) {
         return EspPlatform(core, sdk)
     }
 
+    /** Where [board]'s Arduino core is, or will be once prepared; its boards.txt lists the board's Flavour options. */
+    fun coreFolder(board: SketchBoard): File = if (board.isEsp8266) File(esp8266Root, "core") else File(esp32Root, "core-all")
+
     /** Every package Bootstrap prepares: the Arduino-ESP32 core, each chip's SDK, then the ESP8266 core. */
     fun packages(): List<BoardPackage> {
         val core = File(esp32Root, "core-all")

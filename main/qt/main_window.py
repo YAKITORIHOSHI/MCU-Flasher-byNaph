@@ -623,10 +623,11 @@ class MCUMainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, controls_toolbar)
         self._controls_toolbar = controls_toolbar
 
-        # Toolbar visibility can also be changed from Qt's native toolbar
-        # context menu. Keep a persistent recovery route when every toolbar is
-        # hidden, because that native menu otherwise has no visible anchor.
-        self._setup_view_menu()
+        # The board selector, Upload and the other actions are always shown:
+        # neither toolbar can be hidden, moved or torn off.
+        self._pin_toolbars()
+        # Flavour: the selected board's Arduino IDE options for this sketch.
+        self._setup_flavour_menu()
 
         # ── Central widget ────────────────────────────────────────────────────
         central = PaneContainer()
@@ -963,34 +964,112 @@ class MCUMainWindow(QMainWindow):
         if preserve_focus and focused.isVisible() and focused.isEnabled():
             focused.setFocus(Qt.FocusReason.OtherFocusReason)
 
-    def _setup_view_menu(self) -> None:
-        """Keep toolbar visibility controls available when the bars are hidden."""
+    def _pin_toolbars(self) -> None:
+        """Keep both top toolbars on screen: no hide toggle, no move, no floating copy."""
+        for toolbar in (self._primary_toolbar, self._controls_toolbar):
+            toolbar.setMovable(False)
+            toolbar.setFloatable(False)
+            toggle = toolbar.toggleViewAction()
+            toggle.setEnabled(False)
+            toggle.setVisible(False)
+            toolbar.setVisible(True)
+
+    def createPopupMenu(self):
+        """Qt's toolbar menu would offer to hide a toolbar; the toolbars always stay."""
+        return None
+
+    def _setup_flavour_menu(self) -> None:
+        """Flavour, Arduino IDE's Tools options for the selected board, kept with this sketch."""
         menu_bar = self.menuBar()
         menu_bar.setNativeMenuBar(False)
         menu_bar.setObjectName("workspace-menu-bar")
 
         from main.qt.combo_popup import GlassMenu
-        self._view_menu = GlassMenu("&View", menu_bar)
-        menu_bar.addMenu(self._view_menu)
-        self._toolbar_menu = self._view_menu.addMenu("&Toolbars")
-        toolbars = (self._primary_toolbar, self._controls_toolbar)
-        self._toolbar_visibility_actions = tuple(
-            toolbar.toggleViewAction() for toolbar in toolbars
-        )
-        for action in self._toolbar_visibility_actions:
-            self._toolbar_menu.addAction(action)
+        self._flavour_menu = GlassMenu("&Flavour", menu_bar)
+        self._flavour_menu.setObjectName("flavour-menu")
+        self._flavour_menu.setToolTipsVisible(True)
+        menu_bar.addMenu(self._flavour_menu)
+        # Built when it opens: the board, the sketch and their options are read then.
+        self._flavour_menu.aboutToShow.connect(self._populate_flavour_menu)
 
-        self._view_menu.addSeparator()
-        self._restore_toolbars_action = self._view_menu.addAction("Show All Toolbars")
-        self._restore_toolbars_action.setStatusTip(
-            "Show the Primary Actions and Controls toolbars"
-        )
-        self._restore_toolbars_action.triggered.connect(self._restore_toolbars)
+    def _populate_flavour_menu(self) -> None:
+        from PySide6.QtGui import QActionGroup, QFont
+        menu = self._flavour_menu
+        menu.clear()
+        try:
+            state = self._backend.flavour_state() if self._backend else {}
+        except Exception as error:
+            state = {"available": False, "reason": f"This board's options could not be read: {error}", "menus": []}
+        header = menu.addAction(state.get("board") or "No board selected")
+        bold = QFont(header.font())
+        bold.setBold(True)
+        header.setFont(bold)
+        header.setEnabled(False)
+        if not state.get("available"):
+            note = menu.addAction(state.get("reason") or "Select a board in Controls to see its options.")
+            note.setEnabled(False)
+            return
+        menu.addSeparator()
+        locked = bool(state.get("locked"))
+        for row in state["menus"]:
+            labels = {option["id"]: option["label"] for option in row["options"]}
+            current = labels.get(row["selected"], row["selected"])
+            submenu = menu.addMenu(f'{row["title"]}: "{current}"')
+            submenu.setToolTipsVisible(True)
+            changed = row["selected"] != row["default"]
+            if changed:
+                submenu.menuAction().setFont(bold)
+                submenu.menuAction().setToolTip(f'Changed for this sketch. Default: {labels.get(row["default"], "")}')
+            group = QActionGroup(submenu)
+            group.setExclusive(True)
+            for option in row["options"]:
+                default = option["id"] == row["default"]
+                action = submenu.addAction(option["label"] + ("  (default)" if default else ""))
+                action.setCheckable(True)
+                action.setChecked(option["id"] == row["selected"])
+                action.setActionGroup(group)
+                action.setEnabled(option["supported"] and not locked)
+                if not option["supported"]:
+                    action.setToolTip("Arduino IDE only: MCU Flasher's PlatformIO build has no equivalent.")
+                action.triggered.connect(
+                    lambda _checked=False, menu_id=row["id"], option_id=option["id"], title=row["title"],
+                    label=option["label"]: self._choose_flavour(menu_id, option_id, title, label))
+        menu.addSeparator()
+        restore = menu.addAction("Restore to default")
+        restore.setStatusTip("Put every option of this board back to its default for this sketch")
+        restore.setEnabled(bool(state.get("changed")) and not locked)
+        restore.triggered.connect(self._restore_flavour)
+        if locked:
+            note = menu.addAction("Locked while compiling or uploading")
+            note.setEnabled(False)
 
-    def _restore_toolbars(self) -> None:
-        """Show both top toolbars from the persistent View menu."""
-        self._primary_toolbar.setVisible(True)
-        self._controls_toolbar.setVisible(True)
+    def _choose_flavour(self, menu_id: str, option_id: str, title: str, label: str) -> None:
+        if not self._backend:
+            return
+        from main.core.board_flavour import UPLOAD_SPEED_MENU
+        if menu_id == UPLOAD_SPEED_MENU:
+            # The same speed as Controls, through Controls, so it asks about an uncommon speed.
+            self._controls_bar.upload_speed_combo.setCurrentText(option_id)
+            return
+        try:
+            self._backend.set_flavour(menu_id, option_id)
+        except Exception as error:
+            self._set_status_text(str(error), "warning")
+            return
+        self._set_status_text(f"{title}: {label}. Kept with this sketch; the next Compile uses it.", "success")
+
+    def _restore_flavour(self) -> None:
+        if not self._backend:
+            return
+        try:
+            self._backend.restore_flavour()
+        except Exception as error:
+            self._set_status_text(str(error), "warning")
+            return
+        board = self._backend.current_board or ""
+        if board:
+            self._controls_bar._update_hardware_defaults_for_board(board, update_monitor=False)
+        self._set_status_text("Board options are back to their defaults for this sketch.", "success")
 
     def _build_status_bar(self) -> None:
         sb = QStatusBar()

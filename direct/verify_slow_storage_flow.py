@@ -110,7 +110,7 @@ class StorageFlowChecks(unittest.TestCase):
                    and node.name == "MCUWebBackendAPI")
         names = {"_queue_hardware_state_write", "_sync_project_hardware_state",
                  "_extract_port_device", "_hash_sources", "_stage_root_source_file",
-                 "save_file", "_get_jobs", "_detect_sketch_baud_rate"}
+                 "save_file", "_get_jobs", "_detect_sketch_baud_rate", "_build_identity", "_target_identity"}
         cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
         ram = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "_SketchRAMCache")
         self.ns = dict(Path=Path, os=os, sys=sys, time=time, json=json, hashlib=hashlib,

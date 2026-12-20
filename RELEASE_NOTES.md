@@ -18,6 +18,18 @@ them, see the [README](README.md).
 
 ## What it does
 
+- **Flavour: board options per sketch.** The **Flavour** menu in the title bar
+  (it replaces View) lists the selected board's options as Arduino IDE's Tools
+  menu has them, such as CPU Frequency, Core Debug Level, Flash Size, Partition
+  Scheme, PSRAM, USB CDC On Boot, Erase All Flash and Upload Speed, in the same
+  order. A sketch starts at the board's defaults, so a board used as it is builds
+  as before. A choice is kept with the sketch in its build cache, applies to that
+  sketch only and rebuilds it; changed options show in bold, and **Restore to
+  default** puts them all back. An option PlatformIO cannot build, such as a
+  custom partition table, is listed but greyed out. MCU Lite has the same Flavour
+  menu and reads the same choices, and uses a build the main window made for the
+  sketch instead of compiling it again. The toolbars (board selector, Compile,
+  Upload) can no longer be hidden.
 - **Build and flash.** Compiles and uploads with PlatformIO for AVR, ESP32,
   ESP8266 and other installed targets. Unchanged sketches reuse their last
   build, and every upload writes the complete firmware image set (on ESP32:
@@ -597,6 +609,10 @@ them, see the [README](README.md).
   addresses and IP addresses in the default browser, and sends again after
   the automatic switch from an upload. Compiles, Wi-Fi uploads and AI replies
   keep running in the background and notify when they finish or fail.
+  **Flavour** in the editor's menu lists the board's Arduino IDE options for the
+  open sketch (CPU Frequency, Core Debug Level, Flash Size, Partition Scheme,
+  PSRAM, USB options, Upload Speed and others), kept with the sketch, starting at
+  the board's defaults, with **Restore to default**.
 
 ## What the downloads contain
 

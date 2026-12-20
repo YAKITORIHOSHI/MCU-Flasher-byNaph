@@ -18,7 +18,7 @@ import time
 
 from cloud import LiteCloud
 from keys import LiteKeys
-from isolation import adopt_legacy_state, child_setup, environment, protect_original, state_directory
+from isolation import adopt_legacy_state, child_setup, environment, protect_original, share_sketch_cache, state_directory
 from preparation import main_core_directory
 from search import BoardSearch, rank_libraries
 from resources import Inventory, main_download_directory
@@ -578,6 +578,34 @@ class Worker:
                     return False
                 return super()._resolve_requested_target(action, hand_over=hand_over)
 
+            def _shared_sketch(self, project_dir=None):
+                """The original sketch for Lite's private copy of it, else None."""
+                staged = self.sketch_dir_path
+                target = Path(project_dir or staged or ".")
+                if owner.source is None or staged is None:
+                    return None
+                try:
+                    return owner.source if target.resolve() == Path(staged).resolve() else None
+                except OSError:
+                    return None
+
+            def _effective_cache_root(self, project_dir=None):
+                # Builds use the original sketch's cache, as in the main app: one build serves both.
+                original = self._shared_sketch(project_dir)
+                return super()._effective_cache_root(original or project_dir)
+
+            def _project_cache_root(self, project_dir=None):
+                original = self._shared_sketch(project_dir)
+                return super()._project_cache_root(original or project_dir)
+
+            def _flavour_project_dir(self):
+                return owner.source  # The sketch's own Flavour, shared with the main app.
+
+            def _web_bundle_dir(self, platform=None):
+                # The original data/ folder, the one the main app names, keeps platformio.ini identical.
+                folder = super()._web_bundle_dir(platform)
+                return (owner.source / "data") if folder is not None and owner.source is not None else folder
+
             def _library_search_directories(self, platformio_core):
                 return list(dict.fromkeys(path for path, origin in owner.inventory.library_roots()
                                           if "framework" not in origin and path.is_dir()))
@@ -801,6 +829,40 @@ class Worker:
             "Wait for the current worker to finish" if self.busy() else
             "No cancellable operation is running"}
 
+    def flavour(self):
+        """The Flavour menu: the selected board's Arduino IDE options, kept with the sketch."""
+        if not hasattr(self.api, "flavour_state"):
+            state = {"available": False, "reason": "Flavour needs the current MCU Flasher app.", "menus": []}
+        elif self.source is None:
+            state = {"available": False, "reason": "Open a sketch to set its board options.", "menus": [],
+                     "board": self.api.current_board}
+        else:
+            try:
+                state = self.api.flavour_state()
+            except Exception as exc:
+                state = {"available": False, "reason": f"This board's options could not be read: {exc}",
+                         "menus": [], "board": self.api.current_board}
+        state["locked"] = bool(state.get("locked")) or self.busy()
+        self.output.send("flavour", state)
+
+    def change_flavour(self, request):
+        try:
+            if self.busy():
+                raise ValueError("Board options cannot change while compiling or uploading.")
+            if self.source is None:
+                raise ValueError("Open a sketch first")
+            if request.get("cmd") == "flavour_restore":
+                self.api.restore_flavour()
+                self.log("Board options are back to their defaults for this sketch.", "success")
+            else:
+                menu, option = str(request.get("menu", "")), str(request.get("option", ""))
+                self.api.set_flavour(menu, option)
+                self.log(f"{request.get('title') or menu}: {request.get('label') or option}. Kept with this sketch; "
+                         "the next Compile uses it.", "success")
+        finally:
+            self.flavour()
+            self.status()
+
     def status(self):
         target = self.api._resolve_board_info() or {}
         fixed_speed = fixed_upload_speed(target)
@@ -873,6 +935,8 @@ class Worker:
             raise
         if source not in self.protected:
             self.protected.append(source)
+        from main.core.constants import PROJECT_BUILD_CACHE_DIR
+        share_sketch_cache(source / PROJECT_BUILD_CACHE_DIR)
         switching = self.source is not None and self.source != source
         self.source = source
         self._source_inventory = inventory
@@ -1468,6 +1532,12 @@ class Worker:
             return True
         if cmd == "secret_keys":
             self.keys.request(request)  # Also on its own thread; a build reads the keys as they are saved.
+            return True
+        if cmd == "flavour":
+            self.flavour()
+            return True
+        if cmd in {"flavour_set", "flavour_restore"}:
+            self.change_flavour(request)
             return True
         if self.busy():
             raise RuntimeError("Wait for the current operation to finish")
