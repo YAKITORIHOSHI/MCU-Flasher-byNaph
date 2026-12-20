@@ -1619,10 +1619,123 @@ class MCUWebBackendAPI:
         return self.is_compile_or_upload_active()
 
     def set_upload_speed(self, speed: str | int) -> None:
-        """Set the ESP upload speed: one of ESP_UPLOAD_SPEEDS, or nothing changes."""
+        """Set the ESP upload speed: one of ESP_UPLOAD_SPEEDS, or nothing changes.
+
+        It is the sketch's Flavour Upload Speed too, kept with the sketch for this board."""
         if self.is_upload_phase_active():
             return
         self.upload_speed = esp_upload_speed(speed, self.upload_speed)
+        try:
+            from main.core.board_flavour import remember_upload_speed
+            if getattr(self, "current_board", "") and not self.is_micropython:
+                remember_upload_speed(self._flavour_project_dir(), self._resolve_board_info(self.current_board),
+                                      self.upload_speed)
+        except Exception:
+            pass  # The speed still applies to this window; only its memory with the sketch failed.
+
+    # ── Flavour: the selected board's Arduino IDE options, kept with each sketch ──
+    def _flavour_project_dir(self):
+        """The sketch folder whose build cache keeps its Flavour (Lite answers with the original)."""
+        return getattr(self, "sketch_dir_path", None)
+
+    def _flavour_core(self) -> Path:
+        return Path(_get_safe_platformio_core_dir(SCRIPT_DIR))
+
+    def _flavour_settings(self, info: dict | None = None, compatibility: dict | None = None) -> dict:
+        """The sketch's Flavour for a build or an upload; defaults change nothing."""
+        from main.core.board_flavour import FlavourError, build_settings
+        info = info if info is not None else self._resolve_board_info(self.current_board)
+        project = self._flavour_project_dir()
+        if not project or not info or self.is_micropython:
+            return {"options": {}, "erase_all": False, "notes": [], "fqbn_options": ""}
+        try:
+            return build_settings(project, info, self._flavour_core(), compatibility)
+        except (OSError, FlavourError) as error:
+            raise ValueError(f"The sketch's Flavour settings could not be applied: {error}") from None
+
+    @staticmethod
+    def _write_flavour_header(cache_root, macros: dict) -> str:
+        """Write the Flavour's forced header beside platformio.ini; the flag that includes it, or "".
+
+        Its name carries its content hash, so a changed value changes the command line
+        and never reuses an object compiled with the old one."""
+        from main.core.board_flavour import header_text
+        root = Path(cache_root)
+        text = header_text(macros) if macros else ""
+        name = f"mcu_flavour_{hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]}.h" if text else ""
+        for old in root.glob("mcu_flavour_*.h"):
+            if old.name != name:
+                old.unlink(missing_ok=True)
+        if not text:
+            return ""
+        path = root / name
+        if not path.is_file() or path.read_text(encoding="utf-8", errors="replace") != text:
+            write_generated_text(path, text)
+        return f"-include {name}"
+
+    def _apply_flavour_upload_speed(self) -> None:
+        """An ESP board uploads at the speed this sketch keeps for it, else the default."""
+        try:
+            board = getattr(self, "current_board", "")
+            if not board or self.is_micropython or self.is_upload_phase_active():
+                return
+            from main.core.board_flavour import _is_esp_serial, stored_upload_speed
+            info = self._resolve_board_info(board)
+            if info and _is_esp_serial(info):
+                self.upload_speed = stored_upload_speed(self._flavour_project_dir(), info)
+        except Exception:
+            pass
+
+    def flavour_state(self) -> dict:
+        """The Flavour menu for the open sketch and the selected board."""
+        from main.core.board_flavour import UPLOAD_SPEED_MENU, describe
+        if self.is_micropython:
+            return {"available": False, "reason": "MicroPython sketches have no board options.", "menus": [],
+                    "board": getattr(self, "current_board", "")}
+        board = getattr(self, "current_board", "") or ""
+        info = self._resolve_board_info(board) if board else {}
+        state = describe(self._flavour_project_dir(), info, self._flavour_core(), board_name=board)
+        for menu in state.get("menus", []):
+            if menu["id"] == UPLOAD_SPEED_MENU:
+                menu["selected"] = str(esp_upload_speed(getattr(self, "upload_speed", ""), DEFAULT_UPLOAD_SPEED))
+        state["changed"] = sum(menu["selected"] != menu["default"] for menu in state.get("menus", []))
+        state["locked"] = bool(self.is_compile_or_upload_active())
+        return state
+
+    def _flavour_changed(self) -> None:
+        """A changed option makes the saved build stale, here and in Lite."""
+        try:
+            from main.core.compiled_cache import invalidate_receipt
+            invalidate_receipt(self._board_workspace_dir())
+        except Exception:
+            pass
+        self.update_skip_compile_availability()
+
+    def set_flavour(self, menu_id: str, option_id: str) -> dict:
+        """Keep one of the board's options for this sketch."""
+        from main.core.board_flavour import UPLOAD_SPEED_MENU, choose
+        if self.is_compile_or_upload_active():
+            raise ValueError("Board options cannot change while compiling or uploading.")
+        board = getattr(self, "current_board", "") or ""
+        info = self._resolve_board_info(board) if board else {}
+        if menu_id == UPLOAD_SPEED_MENU:
+            self.set_upload_speed(option_id)
+        else:
+            choose(self._flavour_project_dir(), info, self._flavour_core(), menu_id, option_id, board_name=board)
+            self._flavour_changed()
+        return self.flavour_state()
+
+    def restore_flavour(self) -> dict:
+        """Put every option of this board back to its default for this sketch."""
+        from main.core.board_flavour import restore_defaults
+        if self.is_compile_or_upload_active():
+            raise ValueError("Board options cannot change while compiling or uploading.")
+        board = getattr(self, "current_board", "") or ""
+        info = self._resolve_board_info(board) if board else {}
+        restore_defaults(self._flavour_project_dir(), info, self._flavour_core(), board_name=board)
+        self.upload_speed = str(DEFAULT_UPLOAD_SPEED)
+        self._flavour_changed()
+        return self.flavour_state()
 
     def set_skip_compile(self, skip: bool) -> None:
         """Set whether upload should reuse cached build without compiling."""
@@ -1667,6 +1780,24 @@ class MCUWebBackendAPI:
         core_store = os.environ.get("PLATFORMIO_CORE_DIR")
         base = Path(core_store).resolve() if core_store else SCRIPT_DIR.resolve()
         return base / "remote_workspaces" / f"{proj_name}_{proj_hash}"
+
+    def _project_cache_root(self, project_dir: Optional[Path] = None) -> Path:
+        """The sketch's own hidden build cache folder, without creating it."""
+        return get_project_build_cache_root(project_dir or self.sketch_dir_path, create=False)
+
+    def _claim_workspace(self, action: str):
+        """One Compile or Upload of a sketch at a time, across MCU Flasher and Lite windows."""
+        from main.core.compiled_cache import claim_operation
+        try:
+            return claim_operation(self._effective_cache_root(self.sketch_dir_path))
+        except BlockingIOError:
+            message = (f"{action} did not start: this sketch is compiling or uploading in another "
+                       "MCU Flasher or Lite window. Try again when it finishes.")
+        except OSError as error:
+            message = f"{action} did not start: the sketch's build folder could not be locked ({error})."
+        self.emit("console:log", {"text": message, "tag": "warning", "newline": True})
+        self.emit("notification", {"title": f"{action} waits", "message": message, "type": "warning"})
+        return None
 
     def _effective_cache_root(self, project_dir: Optional[Path] = None) -> Path:
         """Return the effective build cache root for this sketch.
@@ -3160,6 +3291,7 @@ class MCUWebBackendAPI:
             self._release_hardware_for_new_sketch()
         else:
             self._match_board_to_language()
+        self._apply_flavour_upload_speed()
         self._cloud_project_link = None
         self.refresh_cloud_project_link()
         ghost = is_ghost_project(p)
@@ -4021,6 +4153,7 @@ class MCUWebBackendAPI:
         elif board_name and not self._resolve_board_info(board_name):
             return False  # MicroPython sketches use only the MicroPython boards.
         self.current_board = board_name
+        self._apply_flavour_upload_speed()
         if board_name and not micropython and is_network_port(getattr(self, "current_port", "")):
             remember_port_board(self.current_port, board_name)  # Its port row names this board; the IP stays.
             self.request_port_scan()
@@ -5019,6 +5152,17 @@ class MCUWebBackendAPI:
             self._release_requested_operation()
 
     def _compile_requested_entry(self):
+        """Hold the sketch's build folder for the whole Compile."""
+        claim = self._claim_workspace("Compile")
+        if claim is None:
+            self._release_requested_operation()
+            return False
+        try:
+            return self._compile_requested_entry_claimed()
+        finally:
+            claim.close()
+
+    def _compile_requested_entry_claimed(self):
         """Prepare a board's tools on its first compile, then build under the package lease."""
         try:
             if not self._prepare_target_tools("Compile"):
@@ -5033,6 +5177,17 @@ class MCUWebBackendAPI:
         return self._compile_requested_worker()
 
     def _upload_requested_entry(self, cfg):
+        """Hold the sketch's build folder for the whole Upload, its compile included."""
+        claim = self._claim_workspace("Upload")
+        if claim is None:
+            self._release_requested_operation()
+            return
+        try:
+            self._upload_requested_entry_claimed(cfg)
+        finally:
+            claim.close()
+
+    def _upload_requested_entry_claimed(self, cfg):
         try:
             if not self._prepare_target_tools("Upload"):
                 self._release_requested_operation()
@@ -6599,13 +6754,9 @@ class MCUWebBackendAPI:
         """Calculate MD5 digest of all sketch sources for build cache hit detection."""
         hasher = hashlib.md5()
         hasher.update(sys.platform.encode("utf-8"))
-        # Firmware built with another framework/target must never be reused.
-        info = self._resolve_board_info(board_name)
-        identity_keys = ("platform", "board", "framework", "flash_mb", "has_psram", "memory_type", "flash_mode", "backend", "arduino_fqbn", "arduino_cli")
-        hasher.update(json.dumps({key: info.get(key, "") for key in identity_keys}, sort_keys=True).encode("utf-8"))
-        manifest = str(info.get("pio_manifest") or "")
-        if manifest and Path(manifest).is_file():
-            hasher.update(Path(manifest).read_bytes())
+        # Firmware built with another framework/target (its manifest bytes included) is never reused.
+        _name, info = self._build_identity(board_name)
+        hasher.update(json.dumps(self._target_identity(info), sort_keys=True, default=str).encode("utf-8"))
         try:
             files = ({path.name: path for path in get_sketch_files_fast(self.sketch_dir_path)}
                      if source_files is None else source_files)
@@ -8412,6 +8563,14 @@ class MCUWebBackendAPI:
         platformio_core = Path(_get_safe_platformio_core_dir(SCRIPT_DIR))
         from main.core.platformio_board_compat import board_compatibility_options
         compatibility = board_compatibility_options(binfo, platformio_core)
+        # Flavour: the sketch's own choices among the board's Arduino IDE options.
+        flavour = self._flavour_settings(binfo, compatibility)
+        for note in flavour["notes"]:
+            self.emit("console:log", {"text": f"  {note}", "tag": "info", "newline": True})
+        compatibility = {**compatibility, **flavour["options"]}
+        forced = self._write_flavour_header(cache_root, flavour["header"])
+        if forced:
+            compatibility["build_flags"] = f"{compatibility.get('build_flags', '')} {forced}".strip()
         compatibility_options = "".join(f"{key} = {value}\n" for key, value in compatibility.items())
         extra_dirs = [path.as_posix() for path in self._library_search_directories(platformio_core)]
         lib_extra = f"lib_extra_dirs = {', '.join(extra_dirs)}\n" if extra_dirs else ""
@@ -8485,6 +8644,11 @@ class MCUWebBackendAPI:
             for line in text.replace("\r\n", "\n").strip().splitlines():
                 stripped = line.strip()
                 if stripped.startswith("upload_speed") or stripped.startswith("monitor_speed"):
+                    continue
+                # Lite and the main window search different library folders for the same sketch.
+                # Every library the build uses is pinned in lib_deps, so a different search list
+                # alone must not rewrite the file: PlatformIO cleans the build when it changes.
+                if stripped.startswith("lib_extra_dirs"):
                     continue
                 lines.append(line.rstrip())
             return "\n".join(lines)
@@ -8711,6 +8875,10 @@ class MCUWebBackendAPI:
             monitor_restart = self._monitor_restarts_upload(port, info)
             if monitor_restart:
                 env["MCU_FLASHER_ESPTOOL_AFTER"] = "no-reset"
+            if self._flavour_settings(info)["erase_all"]:
+                env["MCU_FLASHER_ESPTOOL_ERASE_ALL"] = "1"
+                self.emit("console:log", {"text": "  Flavour: erasing all flash before the sketch is written.",
+                                          "tag": "warning", "newline": True})
             from main.core.upload_log import UploadLog
             upload_log = UploadLog(
                 self, info, getattr(self, "current_board", "") or "", port,
@@ -8862,21 +9030,52 @@ class MCUWebBackendAPI:
             return min(int(configured_jobs), safe_jobs)
         return safe_jobs
 
-    def _board_cache_key(self, board_name: str | None = None) -> str:
+    def _build_identity(self, board_name: str | None = None) -> tuple[str, dict]:
+        """The board row whose build this is: its name and resolved definition."""
         name = board_name or self.current_board or "unknown_board"
-        binfo = self._resolve_board_info(name)
-        # Catalog rows also carry match scores, source folders and manifest
-        # spellings that change on any refresh. Those must not select another
-        # workspace: that rebuilt every sketch and reset firmware from nothing.
-        identity = {
-            "display_name": name,
+        return name, self._resolve_board_info(name)
+
+    @staticmethod
+    def _target_identity(binfo: dict, *, with_manifest: bool = True) -> dict:
+        """What a build of this target depends on, the same for every row that names it.
+
+        PlatformIO builds from the exact definition's manifest (its bytes, not the
+        row's name or catalog details), and the sketch's Flavour reaches the build
+        through platformio.ini. The main window and Lite name rows differently, so
+        a row's display name never selects a workspace or invalidates a build."""
+        manifest = str(binfo.get("pio_manifest") or "")
+        digest = ""
+        if with_manifest and manifest and binfo.get("backend") != "arduino-cli":
+            try:
+                digest = hashlib.sha256(Path(manifest).read_bytes()).hexdigest()
+            except OSError:
+                digest = "unreadable"
+        return {
             "platform": str(binfo.get("platform", "")),
             "board": str(binfo.get("board", "")),
             "framework": str(binfo.get("framework", "")),
+            # What the definition says about the chip and its memory: a changed board, never a renamed row.
             "definition": {key: binfo.get(key) for key in (
-                "mcu", "flash_mb", "has_psram", "memory_type", "flash_mode",
-                "backend", "arduino_fqbn", "arduino_cli")},
+                "mcu", "flash_mb", "has_psram", "memory_type", "flash_mode")},
+            "backend": str(binfo.get("backend") or ""),
+            "arduino_fqbn": str(binfo.get("arduino_fqbn") or "") if binfo.get("backend") == "arduino-cli" else "",
+            "arduino_cli": binfo.get("arduino_cli") if binfo.get("backend") == "arduino-cli" else None,
+            "manifest_sha256": digest,
         }
+
+    def _board_cache_key(self, board_name: str | None = None) -> str:
+        name, binfo = self._build_identity(board_name)
+        # Catalog rows also carry match scores, source folders and manifest
+        # spellings that change on any refresh. Those must not select another
+        # workspace: that rebuilt every sketch and reset firmware from nothing.
+        # A platform update keeps the folder; the receipt's source hash still sees the new manifest.
+        identity = self._target_identity(binfo, with_manifest=False)
+        identity.pop("manifest_sha256", None)
+        if (not identity["platform"] and not identity["board"] and not identity["arduino_fqbn"]) or \
+                identity["backend"] == "arduino-cli":
+            # No definition yet, or an Arduino CLI alias: selectable aliases keep their own folders
+            # even when their FQBN and toolchain are identical, so the row tells them apart.
+            identity["display_name"] = name
         encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8", errors="replace")
         digest = hashlib.sha256(encoded).hexdigest()[:10]
         readable = "_".join(
@@ -9985,6 +10184,8 @@ class MCUWebBackendAPI:
                 launch_env["ESPTOOL_CONNECT_ATTEMPTS"] = str(_MAX_CONNECT_RETRIES)
                 if self._monitor_restarts_upload(port, binfo):
                     launch_env["MCU_FLASHER_ESPTOOL_AFTER"] = "no-reset"
+                if self._flavour_settings(binfo)["erase_all"]:
+                    launch_env["MCU_FLASHER_ESPTOOL_ERASE_ALL"] = "1"
 
             if is_avr and not (Path(core_dir) / "packages/tool-avrdude/package.json").is_file():
                 from src.modules.offline_runtime import bootstrap_instruction
@@ -11442,7 +11643,7 @@ class MCUWebBackendAPI:
                     _clean_micropython(sketch_name)
                     clean_success = True
                     return
-                cache_root = get_project_build_cache_root(sketch, create=False)
+                cache_root = self._project_cache_root(sketch)
                 targets = [
                     (cache_root / "boards", "exact-board build workspaces"),
                     (cache_root / ".pio", "legacy build workspace"),

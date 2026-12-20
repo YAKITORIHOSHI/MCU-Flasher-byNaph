@@ -146,7 +146,7 @@ latest version.
 | Boards, libraries and examples | **Resources** |
 | Leave a library out of builds | **Resources → Installed**, select it, clear **Use in builds** |
 | Recover a stuck board | **Settings** → **Soft Reset** or **Hard Reset** for the selected board |
-| Show hidden toolbars | **View → Show All Toolbars** |
+| Change a board's options for one sketch (CPU speed, flash size, partitions, PSRAM) | **Flavour** in the title bar; **Flavour → Restore to default** undoes them |
 | Credits and disclaimer | Click the **MCU Flasher** title once |
 
 A Standard Arduino project needs one main sketch at its root: `<folder name>.ino`

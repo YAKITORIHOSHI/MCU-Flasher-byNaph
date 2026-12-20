@@ -16,6 +16,8 @@ internal object SavedBuild {
     /** Everything a build reads: the board, the tool versions, the installed libraries and each compiled file. */
     fun fingerprint(
         board: SketchBoard, tools: String, libraries: Collection<InstalledLibrary>, files: List<Pair<String, String>>,
+        /** The sketch's Flavour choices; none keeps the fingerprints saved before Flavour existed. */
+        flavour: Map<String, String> = emptyMap(),
     ): String {
         val digest = MessageDigest.getInstance("SHA-256")
         fun add(text: String) {
@@ -28,6 +30,10 @@ internal object SavedBuild {
         add(tools)
         libraries.sortedBy { it.checksum }.forEach { add(it.name); add(it.version); add(it.checksum) }
         files.forEach { (name, text) -> add(name); add(text) }
+        if (flavour.isNotEmpty()) {
+            add("flavour")
+            flavour.toSortedMap().forEach { (menu, option) -> add(menu); add(option) }
+        }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 

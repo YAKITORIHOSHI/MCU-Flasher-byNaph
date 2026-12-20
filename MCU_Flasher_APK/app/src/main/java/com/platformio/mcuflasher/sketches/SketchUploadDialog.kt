@@ -325,7 +325,8 @@ private fun UploadContent(
                 when {
                     wifi != null -> "Wi-Fi upload (ArduinoOTA) to ${wifi.address}"
                     state.selected?.espUsb == true -> "Native USB upload"
-                    else -> "${board.uploadBaud} baud upload"
+                    // The firmware's own speed: a sketch's Flavour may change the board's.
+                    else -> "${state.compiled?.takeIf { it.board == board }?.tuning?.uploadBaud ?: board.uploadBaud} baud upload"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -2,6 +2,7 @@ package com.platformio.mcuflasher.sketches
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.platformio.mcuflasher.compiler.SketchFlavour
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -464,6 +465,8 @@ internal class SketchStore(storage: File, accountId: String) {
             File(retired, ".build").takeIf { it.isDirectory }?.renameTo(File(destination, ".build"))
             // Local Secret Keys are this phone's, never in Cloud, so they stay with the sketch too.
             File(retired, SECRET_KEYS_FILE).takeIf { it.isFile }?.renameTo(File(destination, SECRET_KEYS_FILE))
+            // The sketch's board options stay on this phone, as its saved builds do.
+            File(retired, SketchFlavour.FILE).takeIf { it.isFile }?.renameTo(File(destination, SketchFlavour.FILE))
         } finally {
             stage.deleteRecursively()
             retired.deleteRecursively()

@@ -130,7 +130,10 @@ class OnehorseChecks(unittest.TestCase):
                               _scan_includes_for_libs=lambda: [], emit=lambda *args: None,
                               _report_library_plan=lambda *args: None,
                               # A sketch with no Secret Keys and no data/ folder.
-                              _secret_key_values=lambda: {}, _web_bundle_dir=lambda *args: None)
+                              _secret_key_values=lambda: {}, _web_bundle_dir=lambda *args: None,
+                              # A sketch at its board's defaults: Flavour adds nothing.
+                              _flavour_settings=lambda *args: {"options": {}, "header": {}, "erase_all": False, "notes": [], "fqbn_options": {}},
+                              _write_flavour_header=lambda *args: "")
         target = self.root / "generated"
         target.mkdir()
         with mock.patch.dict(os.environ, {"HOME": str(self.root / "home")}), mock.patch.object(os.path, "expanduser", lambda value: str(self.root / "home") if value == "~" else value):
@@ -286,7 +289,8 @@ finally:
                             _resolve_board_info=lambda *args:dict(info),_library_search_directories=lambda core:[],
                             _scan_includes_for_libs=lambda:[],emit=lambda *args:None,
                             _report_library_plan=lambda *args:None,
-                            _secret_key_values=lambda:{},_web_bundle_dir=lambda *args:None)
+                            _secret_key_values=lambda:{},_web_bundle_dir=lambda *args:None,
+                            _flavour_settings=lambda *args: {"options": {}, "header": {}, "erase_all": False, "notes": [], "fqbn_options": {}},_write_flavour_header=lambda *args:"")
         workspace=self.root/"project with spaces";workspace.mkdir()
         with mock.patch.object(os.path,"expanduser",lambda value:str(self.root/"home") if value=="~" else value):
             namespace["_generate_platformio_ini"](api,workspace)

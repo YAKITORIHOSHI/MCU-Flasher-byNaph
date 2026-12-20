@@ -37,6 +37,9 @@ import com.platformio.mcuflasher.compiler.BoardPackage
 import com.platformio.mcuflasher.compiler.CompiledSketch
 import com.platformio.mcuflasher.compiler.Esp32Platform
 import com.platformio.mcuflasher.compiler.EspPlatform
+import com.platformio.mcuflasher.compiler.FlavourFailure
+import com.platformio.mcuflasher.compiler.FlavourMenus
+import com.platformio.mcuflasher.compiler.SketchFlavour
 import com.platformio.mcuflasher.compiler.InstalledLibrary
 import com.platformio.mcuflasher.compiler.LibraryCatalog
 import com.platformio.mcuflasher.compiler.LibraryDetails
@@ -153,6 +156,8 @@ internal data class FlashState(
     val lineEnding: LineEnding = LineEnding.CRLF,
     /** Upload was pressed: the monitor is closing or the sketch is compiling before the write. */
     val uploadQueued: Boolean = false,
+    /** Counts Flavour changes, so screens read a sketch's choices again. */
+    val flavourEdits: Int = 0,
 ) {
     val busy get() = phase != FlashPhase.READY
     val canStartOperation get() = board != null && !busy && !permissionPending
@@ -609,7 +614,8 @@ internal class FlashController(private val app: FlasherApplication) {
         val current = state.value
         val board = current.board ?: return false
         if (!current.canStartOperation || work != null || compileJob != null) return false
-        if (current.compiled?.matches(source.document, source.files, board) == true) {
+        val flavour = flavourChoices(source, board)
+        if (current.compiled?.matches(source.document, source.files, board, flavour) == true) {
             appendBuildLog("Reused the compiled firmware for ${board.title}. The sketch and installed libraries are unchanged.")
             buildStatus("Reused the compiled firmware.")
             return true
@@ -642,12 +648,14 @@ internal class FlashController(private val app: FlasherApplication) {
                 var saved = false
                 val build = withContext(worker) {
                     val folder = source.folder
-                    val fingerprint = folder?.let { savedFingerprint(board, source.files) }
-                    if (folder != null && fingerprint != null) {
+                    val fingerprint = folder?.let { savedFingerprint(board, source.files, flavour) }
+                    // A saved build with a Flavour needs its upload settings, read from the installed board package.
+                    val savedTuning = runCatching { SketchFlavour.tuning(board, platformFolder(board), flavour).first }.getOrNull()
+                    if (folder != null && fingerprint != null && savedTuning != null) {
                         SavedBuild.read(folder, board, fingerprint)?.let { images ->
                             saved = true
                             buildLine("Reused the saved firmware of ${source.fileName} for ${board.title}. Clean the sketch to compile it again.")
-                            return@withContext CompiledSketch(source, board, images)
+                            return@withContext CompiledSketch(source, board, images, savedTuning)
                         }
                     }
                     buildLine("Compiling ${source.fileName} for ${board.title} (${board.fqbn}).")
@@ -659,9 +667,11 @@ internal class FlashController(private val app: FlasherApplication) {
                     }, checkCancelled = operation::ensureActive)
                     val platform = if (board.isAvr) EspPlatform(File(toolchain.root, "avr-core"), null)
                     else esp32.prepare(board, ::buildStatus)
+                    val (tuning, notes) = SketchFlavour.tuning(board, platform.core, flavour)
+                    notes.forEach(::buildLine)
                     compiler.build(
                         source, board, platform.core, platform.sdk, toolchain.version, ::buildStatus, ::buildLine,
-                        arduinoLibraries.sources(board.architecture),
+                        arduinoLibraries.sources(board.architecture), tuning,
                     ).also { build ->
                         if (folder != null && fingerprint != null) {
                             try {
@@ -702,9 +712,45 @@ internal class FlashController(private val app: FlasherApplication) {
     }
 
     /** What a saved build depends on: the board, this install of the app and its tools, the libraries and the files. */
-    private fun savedFingerprint(board: SketchBoard, files: List<Pair<String, String>>): String {
+    private fun savedFingerprint(board: SketchBoard, files: List<Pair<String, String>>, flavour: Map<String, String>): String {
         val installedAt = app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime
-        return SavedBuild.fingerprint(board, "${toolchain.version}|$installedAt", arduinoLibraries.installed().values, files)
+        return SavedBuild.fingerprint(board, "${toolchain.version}|$installedAt", arduinoLibraries.installed().values, files, flavour)
+    }
+
+    /** Where [board]'s Arduino core is; its boards.txt lists the Flavour options. */
+    private fun platformFolder(board: SketchBoard): File =
+        if (board.isAvr) File(toolchain.root, "avr-core") else esp32.coreFolder(board)
+
+    /** The Flavour choices [source]'s sketch keeps for [board]. */
+    fun flavourChoices(source: SketchSource, board: SketchBoard? = state.value.board): Map<String, String> =
+        board?.let { SketchFlavour.read(source.sketchFolder, it) }.orEmpty()
+
+    /** The selected board's menus for [source]'s sketch. Reads files: call it off the main thread. */
+    fun flavour(source: SketchSource): FlavourMenus? {
+        val board = state.value.board ?: return null
+        return SketchFlavour.describe(board, platformFolder(board), flavourChoices(source, board))
+    }
+
+    /** Picks [option] in [menu] for [source]'s sketch. Reads and writes files: call it off the main thread. */
+    fun setFlavour(source: SketchSource, menu: String, option: String): FlavourMenus? = changeFlavour(source) { sketch, board ->
+        SketchFlavour.choose(sketch, board, platformFolder(board), menu, option)
+    }
+
+    /** Restore to default: [source]'s sketch builds the selected board as the app defines it. */
+    fun restoreFlavour(source: SketchSource): FlavourMenus? = changeFlavour(source) { sketch, board ->
+        SketchFlavour.restore(sketch, board, platformFolder(board))
+    }
+
+    private fun changeFlavour(source: SketchSource, change: (File, SketchBoard) -> FlavourMenus): FlavourMenus? {
+        val current = state.value
+        val board = current.board ?: return null
+        val sketch = source.sketchFolder ?: throw FlavourFailure("Save the sketch first: its Flavour is kept with it.")
+        if (current.phase == FlashPhase.COMPILING || current.uploadRunning) {
+            throw FlavourFailure("Wait for the compile or upload to finish, then change the Flavour.")
+        }
+        val menus = change(sketch, board)
+        state.update { it.copy(flavourEdits = it.flavourEdits + 1) }
+        return menus
     }
 
     /** Deletes [source]'s saved firmware, so its next Compile or Upload compiles it again. */
@@ -765,7 +811,9 @@ internal class FlashController(private val app: FlasherApplication) {
                 }
                 compileJob?.join()
                 val current = state.value
-                val build = current.compiled?.takeIf { it.matches(source.document, source.files, current.board) }
+                val build = current.compiled?.takeIf {
+                    it.matches(source.document, source.files, current.board, flavourChoices(source, current.board))
+                }
                 when {
                     build == null -> state.update { it.copy(message = it.buildMessage, failed = it.buildFailed) }
                     wifi != null -> uploadOverWifi(wifi, build)
@@ -1069,7 +1117,7 @@ internal class FlashController(private val app: FlasherApplication) {
             state.update { it.copy(phase = FlashPhase.MONITORING) }
             return request
         }
-        val transport = if (bridge.espUsb) bridge.label else "${bridge.label} at ${board.uploadBaud} baud"
+        val transport = if (bridge.espUsb) bridge.label else "${bridge.label} at ${build.tuning.uploadBaud} baud"
         appendBuildLog("Uploading ${build.source.fileName} to ${board.title} over $transport.")
         state.update { it.copy(
             phase = FlashPhase.CONNECTING, message = "Connecting to ${board.title}…", failed = false, verified = false,
@@ -1129,7 +1177,9 @@ internal class FlashController(private val app: FlasherApplication) {
                     build.images.forEachIndexed { index, image -> offsets[index + 1] = offsets[index] + image.bytes.size }
                     val total = offsets.last()
                     var lastProgress = startedAt - BUILD_OUTPUT_INTERVAL_NS
-                    val uploadBaud = if (request.bridge.espUsb) CONNECT_BAUD else request.board.uploadBaud
+                    // The sketch's Flavour may set its own upload speed and application size.
+                    val tuning = build.tuning
+                    val uploadBaud = if (request.bridge.espUsb) CONNECT_BAUD else tuning.uploadBaud
                     val beforeWrite = {
                         checkConnection(request)
                         if (!authorized(request.bridge)) throw IOException("USB access was lost before writing.")
@@ -1155,14 +1205,14 @@ internal class FlashController(private val app: FlasherApplication) {
                         state.update { it.copy(verified = true, interrupted = false, writtenBytes = total, message = "Upload verified.") }
                     }
                     if (request.board.isAvr) {
-                        port.setParameters(request.board.uploadBaud, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+                        port.setParameters(tuning.uploadBaud, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
                         AvrSerialTransport(port) { checkConnection(request) }.upload(
-                            build.images.single().bytes, request.board.applicationLimit, beforeWrite, progress, finish,
-                            request.board.uploadBaud,
+                            build.images.single().bytes, tuning.applicationLimit, beforeWrite, progress, finish,
+                            tuning.uploadBaud,
                         )
                         // The bootloader starts the sketch itself after the write.
                         state.update { it.copy(restart = RestartStatus.READY) }
-                        monitor(request, port, request.board.uploadBaud)
+                        monitor(request, port, tuning.uploadBaud)
                     } else {
                         port.setParameters(CONNECT_BAUD, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
                         val transport = EspSerialTransport(port, request.bridge.espUsb, { checkConnection(request) }, beforeWrite) {
@@ -1172,7 +1222,7 @@ internal class FlashController(private val app: FlasherApplication) {
                                 appendBuildLog("Verified ${build.images[index].bytes.size} bytes at 0x${build.images[index].offset.toString(16)}.")
                             }
                         }
-                        transport.run(build.images, request.board, uploadBaud)
+                        transport.run(build.images, request.board, uploadBaud, tuning.flashBytes)
                         finish()
                         // Listen at the monitor's rate before the restart, so the sketch's first lines are kept.
                         val baud = state.value.monitorBaud

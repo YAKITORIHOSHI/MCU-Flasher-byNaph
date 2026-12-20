@@ -53,11 +53,12 @@ internal class EspSerialTransport(
         port.read(buffer, timeout)
     }
 
-    fun run(images: List<BoardImage>, board: SketchBoard, uploadBaud: Int) {
+    /** [flashBytes] is the flash size the firmware was built for: the sketch's Flavour may change the board's. */
+    fun run(images: List<BoardImage>, board: SketchBoard, uploadBaud: Int, flashBytes: Int = checkNotNull(board.esp).flashBytes) {
         val data = images.map { it.bytes }.toTypedArray()
         val offsets = images.map { it.offset }.toIntArray()
         val profile = checkNotNull(board.esp)
-        runNative(data, offsets, uploadBaud, profile.chip.loaderId, profile.flashBytes)?.let { throw IOException(it) }
+        runNative(data, offsets, uploadBaud, profile.chip.loaderId, flashBytes)?.let { throw IOException(it) }
     }
 
     private external fun runNative(

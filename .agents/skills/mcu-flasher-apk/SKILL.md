@@ -337,3 +337,10 @@ For each advertised combination record: APK digest and signing certificate, sour
 Android version and ABI, phone model, board revision and chip, bridge VID/PID, cable and power
 setup, package digest, per-image verification result, observed boot marker and the
 interrupted-flash recovery result.
+
+## Flavour (board options per sketch)
+
+- `compiler/SketchFlavour.kt` parses the installed core's `boards.txt` (`Esp32Platform.coreFolder`, or the toolchain's `avr-core`) for the selected board. Each menu's default is the option named in the board's fqbn (Nano `cpu=atmega328`) or the one that matches `SketchBoard`'s own values (ESP32 Upload Speed 460800, not Arduino's first 921600).
+- Choices live in the sketch folder's `.flavour` (`<BOARD>.<menu>=<option>` lines), kept across a Cloud update by `SketchStore.replaceLocal`. `SketchFlavour.tuning()` gives a `BoardTuning`: CPU Hz, upload baud, application limit, a tuned `EspBoardProfile` (partitions, flash size, boot and flash mode, PSRAM type or memory type) and `-D` macros that `Recipe` applies with `BoardTuning.applyTo`. Anything else (erase, flash frequencies, lwIP, MCU changes, custom partitions) is listed as not on Android and refused.
+- `CompiledSketch.tuning` carries the choices: `matches()` and `SavedBuild.fingerprint` include them, and uploads use its baud, limit and flash size. The editor menu's **Flavour** opens `sketches/FlavourDialog.kt` with **Restore to default**.
+- Tests: `SketchFlavourTest`; `HostBoardBuildTest.aSketchsFlavourReachesTheEsp32S3Build` builds an ESP32-S3 sketch with a Flavour when `MCU_FLASHER_HOST_FIXTURES` is set.

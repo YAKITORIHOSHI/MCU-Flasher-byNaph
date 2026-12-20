@@ -458,3 +458,56 @@ def invalidate_receipt(workspace: Path) -> None:
     _workspace(root)
     _file_info(receipt)
     receipt.unlink()
+
+
+_OPERATION_LOCK = ".mcu-operation.lock"
+
+
+class _OperationClaim:
+    """An exclusive lock on one sketch's build cache, released by close()."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def close(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            stream.close()
+
+
+def claim_operation(cache_root: Path) -> _OperationClaim:
+    """Lock a sketch's build cache for one Compile or Upload; BlockingIOError if another holds it.
+
+    The main window and Lite build a sketch in the same folder, so neither may
+    start while the other is writing it. The OS drops the lock if a process dies.
+    """
+    root = Path(cache_root)
+    root.mkdir(parents=True, exist_ok=True)
+    stream = open(root / _OPERATION_LOCK, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            stream.seek(0)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as error:
+                raise BlockingIOError(str(error)) from None
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        stream.close()
+        raise
+    return _OperationClaim(stream)

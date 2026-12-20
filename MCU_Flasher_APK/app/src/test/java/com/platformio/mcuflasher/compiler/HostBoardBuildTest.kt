@@ -60,6 +60,46 @@ class HostBoardBuildTest {
         assertTrue(failures.joinToString("\n\n"), failures.isEmpty())
     }
 
+    @Test
+    fun aSketchsFlavourReachesTheEsp32S3Build(): Unit = runBlocking {
+        val root = fixtures
+        assumeTrue(root?.isDirectory == true)
+        checkNotNull(root)
+        val toolchain = File(root, "espressif/toolchain")
+        val platforms = File(root, "espressif/platforms")
+        val platform = File(platforms, "esp32-core-4.0.0")
+        val board = SketchBoard.ESP32S3
+        val folder = Files.createTempDirectory("flavour-sketch").toFile()
+        val cache = Files.createTempDirectory("host-build").toFile()
+        val commands = mutableListOf<List<String>>()
+        try {
+            listOf("CPUFreq" to "80", "PSRAM" to "opi", "PartitionScheme" to "huge_app", "DebugLevel" to "verbose",
+                "LoopCore" to "0", "FlashSize" to "8M").forEach { (menu, option) ->
+                SketchFlavour.choose(folder, board, platform, menu, option)
+            }
+            val (tuning, notes) = SketchFlavour.tuning(board, platform, SketchFlavour.read(folder, board))
+            assertTrue(notes.joinToString(), notes.size == 6 && notes.none { "can't" in it })
+            val compiler = SketchCompiler(cache, toolchain, { args, directory, onLine ->
+                synchronized(commands) { commands += args }
+                withContext(Dispatchers.IO) { host(args, directory, toolchain, onLine) }
+            }, { Runtime.getRuntime().availableProcessors() })
+            val build = compiler.build(SketchSource(Any(), sketch), board, platform, File(platforms, "esp32s3-libs"), "host",
+                {}, {}, tuning = tuning)
+            val sketchCompile = commands.first { args -> args.any { it.endsWith("report.cpp") } }
+            listOf("-DF_CPU=80000000L", "-DCORE_DEBUG_LEVEL=5", "-DARDUINO_RUNNING_CORE=0", "-DBOARD_HAS_PSRAM",
+                "-DARDUINO_PARTITION_huge_app").forEach { assertTrue("$it in $sketchCompile", it in sketchCompile) }
+            assertTrue(sketchCompile.none { it == "-DCORE_DEBUG_LEVEL=0" })
+            assertTrue(commands.last().any { it.contains("/qio_opi") })
+            // The 8 MB huge_app table: the 3 MB application starts at 0x10000.
+            assertTrue(build.images.single { it.offset == 0x8000 }.bytes.isNotEmpty())
+            assertTrue(build.tuning.applicationLimit == 3_145_728 && build.tuning.flashBytes == 8 * 1024 * 1024)
+            println("ESP32-S3 with a Flavour: " + build.images.joinToString { "0x${it.offset.toString(16)} ${it.bytes.size} B" })
+        } finally {
+            cache.deleteRecursively()
+            folder.deleteRecursively()
+        }
+    }
+
     /** Toolchain.run's environment without Android's process launcher. */
     private fun host(args: List<String>, directory: File, toolchain: File, onLine: (String) -> Unit): Int {
         val builder = ProcessBuilder(args).directory(directory).redirectErrorStream(true)

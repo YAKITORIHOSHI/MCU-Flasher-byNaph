@@ -44,6 +44,11 @@ uses the same build tools, boards and libraries. To open and use it, see the
   using the main app's catalog, without a separate framework dropdown.
   A MicroPython sketch lists MicroPython's own boards instead, each with its
   firmware ID, such as ESP32 / WROOM with ESP32_GENERIC.
+- **Flavour.** The **Flavour** button in the header lists the selected board's
+  Arduino IDE options for the open sketch, with **Restore to default**. Choices are
+  the main app's: a CPU Frequency picked in the main window is already picked in
+  Lite for the same sketch. Lite builds in the sketch's own build cache, so a
+  build the main window made is uploaded without compiling again.
 - **Compile, Upload and Clean.** Runs the main app's build and upload actions.
   Missing tools are prepared automatically before the first build. After tool
   preparation, Lite reads the latest saved source bytes. Upload reuses firmware

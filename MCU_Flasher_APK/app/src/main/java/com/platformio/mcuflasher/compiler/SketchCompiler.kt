@@ -22,11 +22,19 @@ internal const val SECRET_KEYS_HEADER = "mcu_secret_keys.h"
  */
 internal data class SketchSource(val document: Any, val files: List<Pair<String, String>>, val folder: File? = null) {
     val fileName: String get() = files.first().first
+    /** The sketch's own folder, beside its saved builds: it keeps the sketch's Flavour. */
+    val sketchFolder: File? get() = folder?.parentFile
 }
 
-internal class CompiledSketch(val source: SketchSource, val board: SketchBoard, val images: List<BoardImage>) {
-    fun matches(document: Any, files: List<Pair<String, String>>, board: SketchBoard?): Boolean =
-        source.document === document && source.files == files && this.board == board
+internal class CompiledSketch(
+    val source: SketchSource,
+    val board: SketchBoard,
+    val images: List<BoardImage>,
+    /** The sketch's Flavour this firmware was built with: its upload speed, flash size and the like. */
+    val tuning: BoardTuning = BoardTuning.of(board),
+) {
+    fun matches(document: Any, files: List<Pair<String, String>>, board: SketchBoard?, flavour: Map<String, String> = emptyMap()): Boolean =
+        source.document === document && source.files == files && this.board == board && tuning.choices == flavour
 }
 
 internal class BoardImage(val offset: Int, val bytes: ByteArray)
@@ -50,6 +58,8 @@ internal class SketchCompiler(
         status: (String) -> Unit,
         log: (String) -> Unit,
         installedLibraries: List<LibrarySource> = emptyList(),
+        /** The sketch's Flavour; the board as the app defines it when none is chosen. */
+        tuning: BoardTuning = BoardTuning.of(board),
     ): CompiledSketch {
         val directory = File(cache, "sketch-${UUID.randomUUID()}")
         if ((!cache.isDirectory && !cache.mkdirs()) || !directory.mkdir()) {
@@ -64,6 +74,14 @@ internal class SketchCompiler(
             val core = File(platform, "cores/$coreName")
             val variant = File(platform, "variants/${board.variant}")
             if (!core.isDirectory || !variant.isDirectory) throw IOException("The selected board package is incomplete.")
+            val tuned = tuning.esp
+            if (tuned != null && !board.isEsp8266 && sdk != null) {
+                if (!File(sdk, "bin/bootloader_${tuned.bootMode}_${tuned.bootFrequency}.elf").isFile ||
+                    !File(sdk, tuned.memoryType).isDirectory) {
+                    throw IOException("This sketch's Flavour (Flash Mode or PSRAM) is not in the ${board.title} SDK. " +
+                        "Choose another in Flavour, or Restore to default.")
+                }
+            }
             // Arduino's layout: the .ino files join one unit in tab order; .c and .cpp files build
             // on their own beside the headers, which the sketch folder's include path finds.
             val sketchFolder = File(directory, "sketch")
@@ -108,7 +126,7 @@ internal class SketchCompiler(
             )
             if (libraries.isEmpty()) log("Libraries used: none")
             else libraries.forEach { log("Library: ${it.label}") }
-            val recipe = Recipe(board, sdk, platform)
+            val recipe = Recipe(board, sdk, platform, tuning)
             val coreVersion = when {
                 board.isAvr -> toolVersion
                 board.isEsp8266 -> "$toolVersion-esp8266-${Esp32Platform.ESP8266_VERSION}"
@@ -169,17 +187,18 @@ internal class SketchCompiler(
                 }
                 board.isEsp8266 -> {
                     val boot = ElfFile(File(platform, "bootloaders/eboot/eboot.elf").readBytes())
-                    listOf(BoardImage(0, Esp8266Image.assemble(boot, ElfFile(elf.readBytes()), checkNotNull(board.esp))))
+                    listOf(BoardImage(0, Esp8266Image.assemble(boot, ElfFile(elf.readBytes()), checkNotNull(tuning.esp))))
                 }
-                else -> espImages(elf, platform, checkNotNull(sdk), checkNotNull(board.esp))
+                else -> espImages(elf, platform, checkNotNull(sdk), checkNotNull(tuning.esp))
             }
             val applicationBytes = images.last().bytes.size
-            if (applicationBytes !in 1..board.applicationLimit) {
-                throw IOException("Application uses $applicationBytes bytes. ${board.title} allows ${board.applicationLimit}.")
+            val limit = tuning.applicationLimit
+            if (applicationBytes !in 1..limit) {
+                throw IOException("Application uses $applicationBytes bytes. ${board.title} allows $limit with this sketch's Flavour.")
             }
-            log("Application uses $applicationBytes of ${board.applicationLimit} flash bytes.")
+            log("Application uses $applicationBytes of $limit flash bytes.")
             images.forEach { log("Image at 0x${it.offset.toString(16)}: ${it.bytes.size} bytes.") }
-            return CompiledSketch(source, board, images)
+            return CompiledSketch(source, board, images, tuning)
         } finally {
             directory.deleteRecursively()
         }
@@ -247,14 +266,16 @@ internal class SketchCompiler(
         )
     }
 
-    private inner class Recipe(private val board: SketchBoard, private val sdk: File?, platform: File) {
+    private inner class Recipe(
+        private val board: SketchBoard, private val sdk: File?, platform: File, private val tuning: BoardTuning,
+    ) {
         private val avr = board.isAvr
         private val lx106 = board.isEsp8266
-        private val profile = board.esp
+        private val profile = tuning.esp
         private val sdk8266 = File(platform, "tools/sdk")
         private val libc8266 = File(sdk8266, "libc/xtensa-lx106-elf")
         private val common = listOf("-no-canonical-prefixes", "-DARDUINO=10607", "-DARDUINO_${board.buildBoard}",
-            "-DF_CPU=${board.cpuHz}L")
+            "-DF_CPU=${tuning.cpuHz}L")
         private val avrFlags = listOf("-mmcu=atmega328p", "-DARDUINO_ARCH_AVR")
         private val dynamicConfig = if (profile?.chip?.isXtensa == true && !lx106) {
             listOf("-mdynconfig=xtensa_${profile.chip.mcu}.so")
@@ -329,7 +350,8 @@ internal class SketchCompiler(
                     "-I${sdk.path}/${checkNotNull(profile).memoryType}/include", "-I${sdk.path}",
                 ) + if (core) listOf("-DARDUINO_CORE_BUILD") else emptyList()
             }
-            return listOf(program(if (cpp) "g++" else "gcc"), "-c") + common + languageFlags + target +
+            // The sketch's Flavour replaces the board's defines it names (CPU speed, debug level, USB) and adds its own.
+            return listOf(program(if (cpp) "g++" else "gcc"), "-c") + tuning.applyTo(common + languageFlags + target) +
                 includes.map { "-I${it.path}" } + (forced?.takeUnless { assembly }?.let { listOf("-include", it.path) } ?: emptyList()) +
                 listOf(source.path, "-o", obj.path)
         }

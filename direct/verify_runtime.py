@@ -835,22 +835,37 @@ def qt_smoke(app, render_dir=None):
         window._primary_toolbar.update_sketch_label(str(backend.sketch_dir_path))
         window.resize(1920, 900)
         window.show()
-        toolbar_actions = window._toolbar_visibility_actions
-        assert window._view_menu.title().replace("&", "") == "View"
-        assert len(toolbar_actions) == 2
-        assert all(action.isChecked() for action in toolbar_actions)
-        for action in toolbar_actions:
-            action.trigger()
-            assert not action.isChecked()
-        assert not window._primary_toolbar.isVisible()
-        assert not window._controls_toolbar.isVisible()
-        if render_dir:
-            app.processEvents()
-            assert window.grab().save(str(render_dir / "toolbar-hidden.png"))
-        window._restore_toolbars_action.trigger()
-        assert window._primary_toolbar.isVisible()
-        assert window._controls_toolbar.isVisible()
-        assert all(action.isChecked() for action in toolbar_actions)
+        # Flavour replaced View, and the toolbars cannot be hidden from any menu.
+        assert [action.text().replace("&", "") for action in window.menuBar().actions()] == ["Flavour"]
+        assert window.createPopupMenu() is None
+        for toolbar in (window._primary_toolbar, window._controls_toolbar):
+            assert toolbar.isVisible() and not toolbar.isMovable() and not toolbar.isFloatable()
+            assert not toolbar.toggleViewAction().isVisible() and not toolbar.toggleViewAction().isEnabled()
+        backend.flavour_state = Mock(return_value={"available": False, "board": "",
+                                                   "reason": "Select a board in Controls to see its options.",
+                                                   "menus": []})
+        window._flavour_menu.aboutToShow.emit()
+        assert [action.text() for action in window._flavour_menu.actions()] == [
+            "No board selected", "Select a board in Controls to see its options."]
+        backend.flavour_state = Mock(return_value={"available": True, "board": "Demo target", "changed": 1, "locked": False,
+            "menus": [{"id": "CPUFreq", "title": "CPU Frequency", "default": "240", "selected": "80",
+                       "options": [{"id": "240", "label": "240MHz", "supported": True},
+                                   {"id": "80", "label": "80MHz", "supported": True},
+                                   {"id": "10", "label": "10MHz", "supported": False}]}]})
+        backend.set_flavour = Mock(return_value={})
+        backend.restore_flavour = Mock(return_value={})
+        window._flavour_menu.aboutToShow.emit()
+        texts = [action.text() for action in window._flavour_menu.actions()]
+        assert texts[0] == "Demo target" and 'CPU Frequency: "80MHz"' in texts and "Restore to default" in texts
+        submenu = next(action.menu() for action in window._flavour_menu.actions() if action.menu())
+        options = submenu.actions()
+        assert [option.isChecked() for option in options] == [False, True, False]
+        assert options[0].text() == "240MHz  (default)" and not options[2].isEnabled()
+        options[0].trigger()
+        backend.set_flavour.assert_called_once_with("CPUFreq", "240")
+        next(action for action in window._flavour_menu.actions() if action.text() == "Restore to default").trigger()
+        backend.restore_flavour.assert_called_once_with()
+        del backend.flavour_state, backend.set_flavour, backend.restore_flavour
         assert not window._primary_toolbar.btn_upload.isEnabled()
         assert not window._primary_toolbar.btn_compile.isEnabled()
         backend.current_board = "Demo target"

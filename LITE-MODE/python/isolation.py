@@ -189,6 +189,16 @@ def child_setup():
 
 # Folders one thread may write in spite of the guard below: Lite's Cloud downloads into the main app's Cloud folder.
 _GRANTS = threading.local()
+# Open sketches' build caches: Lite builds in the same folder as the main app and keeps the
+# sketch's Flavour there, so a build or a choice made in either serves both. Sources stay read-only.
+_SHARED_CACHES: list = []
+
+
+def share_sketch_cache(path):
+    """Let Lite write one sketch's hidden build cache folder, and nothing else of the sketch."""
+    resolved = Path(path).resolve()
+    if resolved not in _SHARED_CACHES:
+        _SHARED_CACHES.append(resolved)
 
 
 @contextlib.contextmanager
@@ -226,7 +236,7 @@ def protect_original(original, *, writable=()):
             except OSError as exc:
                 raise PermissionError("Cannot verify the directory of a relative mutation") from exc
         target = target.resolve()
-        if any(target.is_relative_to(root) for root in (*allowed, *getattr(_GRANTS, "paths", ()))):
+        if any(target.is_relative_to(root) for root in (*allowed, *_SHARED_CACHES, *getattr(_GRANTS, "paths", ()))):
             return
         if (target.is_relative_to(original) and not target.is_relative_to(lite)
                 or any(target.is_relative_to(root) for root in roots[1:])):

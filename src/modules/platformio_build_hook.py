@@ -132,6 +132,24 @@ def _apply_after_reset():
             return
 
 
+_ERASE_ALL = "MCU_FLASHER_ESPTOOL_ERASE_ALL"
+
+
+def _apply_erase_all():
+    """Flavour's Erase All Flash Before Sketch Upload: esptool's own --erase-all on write-flash."""
+    if os.environ.get(_ERASE_ALL) != "1" or "upload" not in COMMAND_LINE_TARGETS:
+        return
+    flags = list(env.get("UPLOADERFLAGS", []) or [])  # noqa: F821
+    if "--erase-all" in [str(flag) for flag in flags]:
+        return
+    for index, flag in enumerate(flags):
+        if str(flag) in ("write-flash", "write_flash"):
+            flags.insert(index + 1, "--erase-all")
+            env.Replace(UPLOADERFLAGS=flags)  # noqa: F821
+            return
+    raise RuntimeError("Erase All Flash needs esptool's write-flash; this board's uploader has none.")
+
+
 def _record_navigation_context():
     includes = [env.Dir(env.subst(str(path))).get_abspath() for path in env.get("CPPPATH", [])]  # noqa: F821
     for builder in env.GetLibBuilders():  # noqa: F821
@@ -200,6 +218,7 @@ if env.get("MCU_FLASHER_HOOK_PRE_DONE"):  # noqa: F821
     # An upload that cannot honour the requested restart ownership must not run
     # with a different one, so this step is not silenced.
     _apply_after_reset()
+    _apply_erase_all()
 else:
     env["MCU_FLASHER_HOOK_PRE_DONE"] = True  # noqa: F821
     try:

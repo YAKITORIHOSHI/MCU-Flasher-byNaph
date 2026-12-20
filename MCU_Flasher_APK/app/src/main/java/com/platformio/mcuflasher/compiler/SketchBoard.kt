@@ -36,9 +36,13 @@ internal data class EspBoardProfile(
     val bootMode: String = "qio",
     val flashMode: Int = 2,
     val partitions: String = "default",
+    /** The PSRAM interface, qspi or opi, as Arduino's build.psram_type; a sketch's Flavour may change it. */
+    val psram: String = "qspi",
+    /** Arduino's build.memory_type when a Flavour choice names it outright. */
+    val memory: String? = null,
 ) {
     val flashBytes get() = flashMiB * 1024 * 1024
-    val memoryType get() = "${bootMode}_qspi"
+    val memoryType get() = memory ?: "${bootMode}_$psram"
 
     // ESP8266 uses a different size encoding from ESP32.
     val imageSizeFrequency get() = (if (chip == EspChip.ESP8266) 0x40 else flashMiB.countTrailingZeroBits() shl 4) or frequencyCode

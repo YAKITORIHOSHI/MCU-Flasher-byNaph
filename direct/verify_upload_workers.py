@@ -122,6 +122,7 @@ class UploadWorkerChecks(unittest.TestCase):
         b._esptool_target = lambda *_: ("esp32", "0x1000")
         b._is_native_usb_port = lambda _: False
         b._effective_cache_root = lambda _: self.root / "fixture-cache"
+        b._flavour_settings = lambda *_: {"erase_all": False}  # A sketch at its board's defaults.
         b._print_chip_info_box = Mock()
         b._append_fast_upload_metadata = Mock()
         b._new_upload_progress_state = lambda *_: {"stages": [{"key": "Firmware"}]}

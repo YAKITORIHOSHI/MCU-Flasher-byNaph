@@ -1,5 +1,22 @@
 # Lite verification
 
+## Flavour (main app round of 2026-12-20)
+
+- 71 Rust tests pass, including `flavour_keeps_the_workers_description_and_lists_each_menu`.
+- `tools/verify.py` (202 checks) now checks that Lite builds in the original sketch's
+  `.mcu_flasher_build_cache`, the one the main app uses, and that Clean empties it while
+  the private copy gets no cache. The other tools (shared store, history and search,
+  resources, preparation, Developer Access: 153 checks) pass.
+- Main's `direct/verify_flavour.py` builds a sketch in the main backend, then in a
+  Lite-style private copy: nothing recompiles and `platformio.ini` is not rewritten.
+- `tools/verify_layout.py` renders all previews with the Flavour button in the header.
+- All three launchers are rebuilt with zig 0.14.1 (`UBUNTU` and `UBUNTU_ARM64` need
+  nothing newer than GLIBC_2.39; `WINDOWS.exe` is a GUI-subsystem UCRT build with its
+  icon resource). `direct/verify_lite_launch.py` (10 tests) passes; `UBUNTU --preview`
+  opens and stays up on Mint 22.
+- Clippy reports two errors in the link code (`links.rs:167`, `ui.rs:4642`) that came
+  before this round, and `cargo fmt --check` lists older files; neither was changed here.
+
 ## About, port status and USB access (main app round of 2026-12-15)
 
 - 62 Rust tests pass, including `one_click_on_the_logo_opens_about_even_while_starting`
