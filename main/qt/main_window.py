@@ -1066,10 +1066,14 @@ class MCUMainWindow(QMainWindow):
         except Exception as error:
             self._set_status_text(str(error), "warning")
             return
-        board = self._backend.current_board or ""
+        self._show_restored_flavour()
+        self._set_status_text("Board options are back to their defaults for this sketch.", "success")
+
+    def _show_restored_flavour(self) -> None:
+        """Controls follow a restored Flavour (its upload speed is the board's default again)."""
+        board = self._backend.current_board or "" if self._backend else ""
         if board:
             self._controls_bar._update_hardware_defaults_for_board(board, update_monitor=False)
-        self._set_status_text("Board options are back to their defaults for this sketch.", "success")
 
     def _build_status_bar(self) -> None:
         sb = QStatusBar()
@@ -1183,7 +1187,10 @@ class MCUMainWindow(QMainWindow):
         self._monitor_logs.connect_signals(sig_bus)
         # ...and press Clean, Compile and Upload with `mcu-flasher`, so the user watches what it builds.
         from main.qt.ai_buttons import AIButtons
-        self._ai_buttons = AIButtons(self._backend, self._primary_toolbar, self._monitor_logs, sig_bus, self)
+        self._ai_buttons = AIButtons(
+            self._backend, self._primary_toolbar, self._monitor_logs, sig_bus, self,
+            upload_speed=lambda speed: self._controls_bar.upload_speed_combo.setCurrentText(speed),
+            flavour_restored=self._show_restored_flavour)  # ...and set the Flavour as its menu does.
         self._notif_panel.connect_signals(sig_bus, connect_theme=False)
         self._compat_panel.connect_signals(sig_bus, connect_theme=False)
         self._terminal_panel.connect_signals(sig_bus, connect_theme=False)

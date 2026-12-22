@@ -148,14 +148,14 @@
       --hover-param: #98c379;
       --hover-link: #00d2ff;
       /* AI diff highlight colors — matched to Theme.GREEN / Theme.RED / Theme.BLUE */
-      --diff-add-rgb: 92, 204, 110;
-      --diff-add-solid: #5ccc6e;
-      --diff-add-text: #aff5b4;
-      --diff-remove-rgb: 240, 80, 80;
-      --diff-remove-solid: #f05050;
+      --diff-add-rgb: 126, 231, 135;
+      --diff-add-solid: #7ee787;
+      --diff-add-text: #d2f8d6;
+      --diff-remove-rgb: 255, 123, 114;
+      --diff-remove-solid: #ff7b72;
       --diff-remove-text: #ffdcd7;
-      --diff-modify-rgb: 97, 175, 239;
-      --diff-modify-solid: #61afef;
+      --diff-modify-rgb: 121, 192, 255;
+      --diff-modify-solid: #79c0ff;
       --diff-modify-text: #dbeeff;
     }
 
@@ -263,15 +263,15 @@
       --hover-param: #2aa198;
       --hover-link: #268bd2;
       /* AI diff highlight colors — matched to solarized Theme.GREEN / Theme.RED / Theme.BLUE */
-      --diff-add-rgb: 133, 153, 0;
-      --diff-add-solid: #859900;
-      --diff-add-text: #b8c22e;
-      --diff-remove-rgb: 220, 50, 47;
-      --diff-remove-solid: #dc322f;
-      --diff-remove-text: #f4756e;
-      --diff-modify-rgb: 38, 139, 210;
-      --diff-modify-solid: #268bd2;
-      --diff-modify-text: #7ec8f4;
+      --diff-add-rgb: 126, 231, 135;
+      --diff-add-solid: #7ee787;
+      --diff-add-text: #d2f8d6;
+      --diff-remove-rgb: 255, 123, 114;
+      --diff-remove-solid: #ff7b72;
+      --diff-remove-text: #ffdcd7;
+      --diff-modify-rgb: 121, 192, 255;
+      --diff-modify-solid: #79c0ff;
+      --diff-modify-text: #dbeeff;
     }
 
     :root {
@@ -1119,87 +1119,67 @@
       animation: lineFlashTarget 1.2s ease-out forwards;
     }
 
-    /* Static AI diff colors: current additions/replacements green, originals red. */
+    /* AI review colors, kept light so the code's own syntax colors stay readable: added lines green,
+       changed lines blue, and removed lines red, shown where they were (view zones under
+       .ai-edit-removed-zone) with the original text. */
     .monaco-editor .ai-edit-added-line,
     .ai-edit-added-line {
-      background-color: rgba(var(--diff-add-rgb), 0.38) !important;
-      border-left: 5px solid var(--diff-add-solid) !important;
-      box-shadow: inset 0 0 12px rgba(var(--diff-add-rgb), 0.44) !important;
-      animation: none !important;
-    }
-
-    .monaco-editor .ai-edit-removed-line,
-    .ai-edit-removed-line {
-      background-color: rgba(var(--diff-remove-rgb), 0.38) !important;
-      border-left: 5px solid var(--diff-remove-solid) !important;
-      box-shadow: inset 0 0 12px rgba(var(--diff-remove-rgb), 0.44) !important;
+      background-color: rgba(var(--diff-add-rgb), 0.16) !important;
+      border-left: 3px solid var(--diff-add-solid) !important;
       animation: none !important;
     }
 
     .monaco-editor .ai-edit-modified-line,
     .ai-edit-modified-line {
-      background-color: rgba(var(--diff-add-rgb), 0.38) !important;
-      border-left: 5px solid var(--diff-add-solid) !important;
-      box-shadow: inset 0 0 12px rgba(var(--diff-add-rgb), 0.44) !important;
+      background-color: rgba(var(--diff-modify-rgb), 0.16) !important;
+      border-left: 3px solid var(--diff-modify-solid) !important;
       animation: none !important;
     }
 
-    .monaco-editor .ai-edit-added-inline,
-    .ai-edit-added-inline {
-      background-color: rgba(var(--diff-add-rgb), 0.40) !important;
-      color: var(--diff-add-text) !important;
-      border-radius: 3px !important;
+    .monaco-editor .ai-edit-removed-line,
+    .ai-edit-removed-line {
+      background-color: rgba(var(--diff-remove-rgb), 0.16) !important;
+      border-left: 3px solid var(--diff-remove-solid) !important;
+      animation: none !important;
     }
 
-    .monaco-editor .ai-edit-removed-inline,
-    .ai-edit-removed-inline {
-      background-color: rgba(var(--diff-remove-rgb), 0.40) !important;
-      color: var(--diff-remove-text) !important;
-      border-radius: 3px !important;
-    }
-
-    .monaco-editor .ai-edit-modified-inline,
-    .ai-edit-modified-inline {
-      background-color: rgba(var(--diff-add-rgb), 0.40) !important;
-      color: var(--diff-add-text) !important;
-      border-radius: 3px !important;
-    }
-
-    .ai-edit-added-gutter::before {
-      content: '+';
-      color: var(--diff-add-solid);
-      font-weight: bold;
-      font-size: 14px;
-      margin-left: 3px;
-    }
-
-    .ai-edit-removed-gutter::before {
-      content: '-';
-      color: var(--diff-remove-solid);
-      font-weight: bold;
-      font-size: 14px;
-      margin-left: 3px;
-    }
-
+    .ai-edit-added-gutter::before,
+    .ai-edit-modified-gutter::before,
+    .ai-edit-removed-gutter::before,
     .monaco-editor .ai-edit-removed-anchor-gutter::before {
-      content: '−';
+      font-weight: bold;
+      font-size: 14px;
+      margin-left: 3px;
+    }
+    .ai-edit-added-gutter::before { content: '+'; color: var(--diff-add-solid); }
+    .ai-edit-modified-gutter::before { content: '~'; color: var(--diff-modify-solid); }
+    .ai-edit-removed-gutter::before,
+    .monaco-editor .ai-edit-removed-anchor-gutter::before { content: '\2212'; color: var(--diff-remove-solid); }
+
+    /* The removed original lines: a read-only red block between the lines around them, its text in the
+       code's own columns and its \2212 markers in the gutter. */
+    .monaco-editor .ai-edit-removed-zone {
+      box-sizing: border-box;
+      background-color: rgba(var(--diff-remove-rgb), 0.16);
+      box-shadow: inset 3px 0 0 var(--diff-remove-solid);
+      color: var(--diff-remove-text);
+      white-space: pre;
+      overflow: hidden;
+      pointer-events: none;
+      user-select: none;
+    }
+    .monaco-editor .ai-edit-removed-zone-line {
+      text-decoration: line-through;
+      text-decoration-color: rgba(var(--diff-remove-rgb), 0.55);
+    }
+    .monaco-editor .ai-edit-removed-zone-more { font-style: italic; opacity: 0.8; }
+    .monaco-editor .ai-edit-removed-zone-margin {
+      box-sizing: border-box;
+      padding-left: 21px;
       color: var(--diff-remove-solid);
       font-weight: bold;
-      font-size: 14px;
-      margin-left: 3px;
-    }
-
-    .monaco-editor .ai-edit-removed-anchor-line {
-      border-bottom: 2px solid var(--diff-remove-solid);
-      box-sizing: border-box;
-    }
-
-    .ai-edit-modified-gutter::before {
-      content: '~';
-      color: var(--diff-add-solid);
-      font-weight: bold;
-      font-size: 14px;
-      margin-left: 3px;
+      pointer-events: none;
+      user-select: none;
     }
 
     /* Round close mark, library previews and the declaration list. */
@@ -3121,6 +3101,12 @@
     (function () {
       const bundledReloadActiveFile = window.reloadActiveFile;
       const decorationsByModel = new Map();
+      // Removed lines' view zones per model (see renderRemovedZones).
+      const removedZonesByModel = new Map();
+      const ZONE_LINES = 40, ZONE_LINE_CHARS = 400, ZONE_TOTAL_LINES = 1200;
+      let shownZoneIds = [];
+      let zoneListenersReady = false;
+      let zoneRedraw = 0;
       let currentReview = null;
       let currentReviewModel = null;
       let renderGeneration = 0;
@@ -3203,6 +3189,7 @@
         if (ids.length) model.deltaDecorations(ids, []);
         decorationsByModel.delete(key);
         decorationSpecsByModel.delete(key);
+        if (removedZonesByModel.has(key)) setRemovedZones(model, null);
       }
 
       window.clearAiDiffHighlights = function () {
@@ -3808,9 +3795,8 @@
       }
 
       function diffOverviewColor(kind) {
-        // Replacements show the current AFTER text in green; their original
-        // text is represented separately by a red deletion marker/hover.
-        const token = kind === 'removed' ? 'remove' : 'add';
+        // Added lines green, changed lines blue, removed lines red.
+        const token = kind === 'removed' ? 'remove' : kind === 'modified' ? 'modify' : 'add';
         return getComputedStyle(document.body).getPropertyValue(`--diff-${token}-solid`).trim();
       }
 
@@ -3861,6 +3847,107 @@
           isTrusted:false, supportHtml:false};
       }
 
+      // Removed original lines are drawn in red where they were, as Monaco view zones. Zones belong to
+      // the editor, not the model, so each model keeps its own list (anchored to its removed-marker
+      // decoration) and the editor redraws the shown model's zones when it switches models or text moves.
+      // (Their state is declared beside decorationsByModel, above.)
+      function originalLines(source, start, end) {
+        // The lines start..end (1-based) of the original, at most ZONE_LINES, each cut at ZONE_LINE_CHARS.
+        if (typeof source !== 'string') return null;
+        let offset = 0, line = 1;
+        while (line < start) {
+          const next = source.indexOf('\n', offset);
+          if (next < 0) return null;
+          offset = next + 1;
+          line++;
+        }
+        const lines = [];
+        while (line <= end && lines.length < ZONE_LINES && offset <= source.length) {
+          let next = source.indexOf('\n', offset);
+          if (next < 0) next = source.length;
+          const text = source.slice(offset, Math.min(next, offset + ZONE_LINE_CHARS)).replace(/\r$/, '');
+          lines.push(next - offset > ZONE_LINE_CHARS ? text + ' \u2026' : text);
+          offset = next + 1;
+          line++;
+        }
+        return lines;
+      }
+
+      function removedZoneMargin(zone, fontInfo) {
+        const node = document.createElement('div');
+        node.className = 'ai-edit-removed-zone-margin';
+        if (fontInfo) node.style.lineHeight = fontInfo.lineHeight + 'px';
+        node.textContent = '\u2212\n'.repeat(zone.lines.length + (zone.more ? 1 : 0)).trimEnd();
+        node.style.whiteSpace = 'pre';
+        return node;
+      }
+
+      function removedZoneNode(zone, fontInfo) {
+        const node = document.createElement('div');
+        node.className = 'ai-edit-removed-zone';
+        if (fontInfo) {
+          node.style.fontFamily = fontInfo.fontFamily;
+          node.style.fontSize = fontInfo.fontSize + 'px';
+          node.style.lineHeight = fontInfo.lineHeight + 'px';
+          node.style.letterSpacing = (fontInfo.letterSpacing || 0) + 'px';
+        }
+        for (const text of zone.lines) {
+          const row = document.createElement('div');
+          row.className = 'ai-edit-removed-zone-line';
+          row.textContent = text.length ? text : '\u00a0';
+          node.appendChild(row);
+        }
+        if (zone.more) {
+          const row = document.createElement('div');
+          row.className = 'ai-edit-removed-zone-more';
+          row.textContent = `${zone.more} more removed line${zone.more === 1 ? '' : 's'}`;
+          node.appendChild(row);
+        }
+        node.title = 'Removed by the AI. Accept removes these lines; Reject keeps them.';
+        return node;
+      }
+
+      function renderRemovedZones() {
+        const editor = window.editorInstance;
+        if (!editor || typeof editor.changeViewZones !== 'function' || typeof monaco === 'undefined') return;
+        if (!zoneListenersReady) {
+          zoneListenersReady = true;
+          editor.onDidChangeModel(() => renderRemovedZones());
+          editor.onDidChangeModelContent(() => {
+            const model = editor.getModel();
+            if (!model || !removedZonesByModel.has(model.uri.toString()) || zoneRedraw) return;
+            zoneRedraw = requestAnimationFrame(() => { zoneRedraw = 0; renderRemovedZones(); });
+          });
+        }
+        const model = editor.getModel();
+        const key = model ? model.uri.toString() : '';
+        const zones = removedZonesByModel.get(key) || [];
+        const ids = decorationsByModel.get(key) || [];
+        const fontInfo = monaco.editor.EditorOption ? editor.getOption(monaco.editor.EditorOption.fontInfo) : null;
+        editor.changeViewZones(accessor => {
+          for (const id of shownZoneIds) accessor.removeZone(id);
+          shownZoneIds = [];
+          for (const zone of zones) {
+            const range = ids[zone.index] ? model.getDecorationRange(ids[zone.index]) : null;
+            if (!range) continue;
+            shownZoneIds.push(accessor.addZone({
+              afterLineNumber: zone.atEnd ? model.getLineCount() : range.startLineNumber - 1,
+              heightInLines: zone.lines.length + (zone.more ? 1 : 0),
+              domNode: removedZoneNode(zone, fontInfo),
+              marginDomNode: removedZoneMargin(zone, fontInfo),
+              suppressMouseDown: true,
+            }));
+          }
+        });
+      }
+
+      function setRemovedZones(model, zones) {
+        const key = model.uri.toString();
+        if (zones && zones.length) removedZonesByModel.set(key, zones);
+        else removedZonesByModel.delete(key);
+        if (window.editorInstance && window.editorInstance.getModel() === model) renderRemovedZones();
+      }
+
       window.refreshAiDiffTheme = function () {
         if (typeof monaco === 'undefined') return;
         for (const model of monaco.editor.getModels()) {
@@ -3869,14 +3956,14 @@
           if (!specs) continue;
           const ids = decorationsByModel.get(key) || [];
           replaceDecorations(model, specs.map((spec, index) => {
-            const range = model.getDecorationRange(ids[index]);
-            if (!range) return null;
+            const range = model.getDecorationRange(ids[index]) || spec.range;
             const kind = /ai-edit-(added|removed|modified)/.exec(spec.options.className || '')?.[1];
             if (!kind || !spec.options.overviewRuler) return { ...spec, range };
             return { ...spec, range, options: { ...spec.options,
               overviewRuler: { ...spec.options.overviewRuler, color: diffOverviewColor(kind) } } };
-          }).filter(Boolean));
+          }));
         }
+        renderRemovedZones();
       };
 
       window.applyStructuredAiDiff = function (diff, model, snapshot) {
@@ -3888,6 +3975,11 @@
           source:typeof snapshot?.beforeContent === 'string' ? snapshot.beforeContent.slice(0, 262144) : null,
           sourceTruncated:typeof snapshot?.beforeContent === 'string' && snapshot.beforeContent.length > 262144};
         const changes = Array.isArray(diff.changes) ? diff.changes : [];
+        const zones = [];
+        const before = hoverBudget.source;
+        const beforeLines = typeof before === 'string' && !hoverBudget.sourceTruncated
+          ? before.split('\n').length - (before.endsWith('\n') ? 1 : 0) : null;
+        let zoneLines = 0;
         for (const change of changes) {
           let start = Math.min(lineCount, Math.max(1, Number(change.startLine) || 1));
           let end = Math.min(lineCount, Math.max(start, Number(change.endLine) || start));
@@ -3899,40 +3991,47 @@
           }
           const color = diffOverviewColor(kind);
           const anchor = kind === 'removed' && change.anchorOnly && snapshot?.afterExists !== false;
-          const gutter = anchor ? 'ai-edit-removed-anchor-gutter' : `ai-edit-${kind}-gutter`;
-          const hover = kind === 'removed' || kind === 'modified'
-            ? originalTextHover(change, kind === 'modified', hoverBudget) : null;
+          const gutter = anchor ? '' : `ai-edit-${kind}-gutter`;
+          const hover = kind === 'modified' ? originalTextHover(change, true, hoverBudget) : null;
+          if (anchor) {
+            // The original lines, in red, between the lines around them.
+            const first = Number(change.beforeStartLine), last = Number(change.beforeEndLine);
+            const count = Number.isSafeInteger(first) && Number.isSafeInteger(last) && last >= first
+              ? last - first + 1 : Math.max(1, Number(change.removedCount) || 1);
+            const room = Math.max(0, ZONE_TOTAL_LINES - zoneLines);
+            let lines = room && Number.isSafeInteger(first) && first >= 1
+              ? originalLines(before, first, Math.min(last, first + room - 1)) : null;
+            const fromSource = Boolean(lines && lines.length);
+            if (!fromSource) lines = [`${count} line${count === 1 ? '' : 's'} removed here`];
+            zoneLines += lines.length;
+            zones.push({index: decorations.length, lines, more: fromSource ? Math.max(0, count - lines.length) : 0,
+                        atEnd: beforeLines !== null && last === beforeLines});
+          }
           decorations.push({
             range: new monaco.Range(start, 1, end, model.getLineMaxColumn(end)),
             options: {
               isWholeLine: true,
               className: anchor ? 'ai-edit-removed-anchor-line' : `ai-edit-${kind}-line`,
-              ...(anchor ? {} : { inlineClassName: `ai-edit-${kind}-inline` }),
-              linesDecorationsClassName: gutter,
-              glyphMarginClassName: gutter,
-              ...(anchor ? { glyphMarginHoverMessage: hover, hoverMessage: hover } : {}),
+              ...(gutter ? { linesDecorationsClassName: gutter, glyphMarginClassName: gutter } : {}),
+              // A changed line keeps its original text in the hover.
+              ...(hover ? { glyphMarginHoverMessage: hover } : {}),
+              ...(anchor ? { stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges } : {}),
               overviewRuler: {
                 color,
                 position: monaco.editor.OverviewRulerLane.Full
               }
             }
           });
-          if (kind === 'modified') {
+          if (kind === 'modified' && hover) {
+            // Hovering the changed text itself shows what it replaced.
             decorations.push({
-              range: new monaco.Range(start, 1, start, 1),
-              options: {
-                isWholeLine:true,
-                className:'ai-edit-removed-anchor-line',
-                linesDecorationsClassName:'ai-edit-removed-anchor-gutter',
-                glyphMarginClassName:'ai-edit-removed-anchor-gutter',
-                glyphMarginHoverMessage:hover,
-                hoverMessage:hover,
-                overviewRuler:{color:diffOverviewColor('removed'),position:monaco.editor.OverviewRulerLane.Full}
-              }
+              range: new monaco.Range(start, 1, start, model.getLineMaxColumn(start)),
+              options: { hoverMessage: hover }
             });
           }
         }
         replaceDecorations(model, decorations);
+        setRemovedZones(model, zones);
         showReviewBanner(snapshot || currentReview);
         revealFirstChange(model, diff.firstLine);
       };

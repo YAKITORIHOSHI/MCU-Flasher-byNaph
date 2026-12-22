@@ -299,7 +299,41 @@ or one close name (else it lists suggestions), and the Library Manager engine (`
 verifies and unpacks the release into `_get_download_dir()/Libs`, refusing while a build holds the store. The
 answer is `pressed` with `note` and no Build Console output; notifications tell the user. The skills
 (`mcu-flasher-buttons`, `mcu-sketch-target`) allow it only when the user asks. Verify with
-`verify_build_console.py` (LibraryInstallChecks, AIButtonChecks).
+`verify_build_console.py` (LibraryInstallChecks, AIButtonChecks). Since December 21 a header that several
+libraries ship picks the one whose name spells it (`Adafruit_NeoPixel.h` -> Adafruit NeoPixel).
+
+**December 21 batch.**
+- AI Flavour: `mcu-flasher flavour [MENU=OPTION ...|default]` writes a `flavour` request; `AIButtons._flavour`
+  (main/qt/ai_buttons.py) validates every pair first with `flavour_pick` (ID or name, any case, `default`), then
+  calls the backend's `set_flavour`/`restore_flavour` as the Flavour menu does; Upload Speed and a restore go
+  through the window's hooks (`upload_speed`, `flavour_restored`) so Controls follow. The answer's note is
+  `flavour_text(state)`; a change raises a notification. Refused while compiling/uploading and for MicroPython.
+  Lite has no AI; it reads the same flavour.json. Verify `verify_build_console.py` (AIButtonChecks).
+- AI review colors (src/editor/index.html): light tints (.16) of `--diff-add/modify/remove-*`; modified lines
+  blue, no red underline (the original text is the glyph hover and a hover-only decoration). A pure removal is a
+  red Monaco view zone with the original lines (`removedZonesByModel`, `renderRemovedZones`, marginDomNode
+  markers), anchored by index to its `ai-edit-removed-anchor-line` decoration, redrawn on model change and
+  content change, cleared with the decorations. Verify `verify_ai_diff_colors.py`, `verify_editor_review_ui.py`.
+- Clear Serial Monitor on Action also clears when an upload's write begins (`MCUWebBackendAPI.emit` sees
+  `operation:phase` flash/upload -> `_clear_serial_for_upload`), and once more as the open monitor closes
+  (`_serial_clear_on_close`): old firmware output from the compile no longer survives. Lite inherits it.
+- MicroPython firmware: `_prepare_boards` fetches ready-made firmware (release archives, ESP8266 image) 4 at a
+  time (`_fetch_released_boards`), then builds what is left with `prebuilt=False`. Verify `verify_micropython.py`.
+- Cloud: root notes that are the app's instruction files (`AGENTS.md`, or signed by the generator) never upload,
+  are dropped from an older cloud snapshot, and a pull never overwrites or deletes them
+  (`_app_instruction_note`). Verify `verify_cloud_sketch_service.py`.
+- Updates and Git: `app_update.git_ready`/`git_check_timeout`; Windows Bootstrap gets MinGit when the API check
+  is unavailable and checks again, and has a "Checking Git for Windows" step; Linux launch checks through Git.
+  Verify `verify_app_update.py` (BootstrapGitChecks).
+- AGENTS.md is the AI's alone: `file_utils.is_app_instruction_note` (APP_INSTRUCTION_NOTES or a generated
+  note) keeps it out of tabs, Find all (`project_search`), the Project selector's file list, Secret Keys'
+  sources, the delete-file count and AI review (`AIEditWatcher`). Verify `verify_project_search.py`.
+- Hard Reset's boot bar: the waiting row is tag `orange` (warning rows never replace in either console), so
+  the Connected row takes its place. Verify `verify_build_console.py` and Lite's
+  `hard_reset_leaves_only_the_connected_boot_row`.
+- Busy locks: Main's toolbar disables Resources in `on_operation_phase` (Project and Cloud already were);
+  Lite's `action_running()` locks Open sketch, Recent sketches, the picker window and Cloud Keys' Sign in.
+- Clear Serial Monitor on Action starts checked (config default and every fallback; Lite preferences).
 
 **Lite Secret Keys password.** Lite's worker adds `secret_keys._home()` to `protect_original`'s writable
 folders, so **Keep my password** can create `computer.key`. `keys._serve` answers any failure with the

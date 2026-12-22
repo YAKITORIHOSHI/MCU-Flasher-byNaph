@@ -42,6 +42,7 @@ from main.core.file_utils import (
     WEB_EXTENSIONS,
     WEB_FOLDER,
     retry_transient_file_operation,
+    APP_INSTRUCTION_NOTES,
 )
 from main.core import ai_revert
 from main.core.ghost_sketch import has_ghost_recovery_history, is_ghost_project
@@ -1595,6 +1596,8 @@ class AIEditWatcher(QObject):
             return False
         if path.name.startswith("."):
             return False
+        if path.name.lower() in APP_INSTRUCTION_NOTES and path.parent.resolve(strict=False) == self.project_dir:
+            return False  # The app's AGENTS.md is never an AI edit to review.
         return path.suffix.lower() in self.SKETCH_EXTS
 
     def _rebuild_baseline(self) -> None:
@@ -1726,6 +1729,8 @@ class AIEditWatcher(QObject):
                     if (path.name.startswith(".") or path.suffix.lower() not in extensions
                             or not entry.is_file(follow_symlinks=False)):
                         continue
+                    if folder == project and path.name.lower() in APP_INSTRUCTION_NOTES:
+                        continue  # The app's AGENTS.md is never an AI edit to review.
                     key = (AIReviewManager._path_key(path) if entry.is_symlink()
                            else os.path.normcase(os.path.abspath(entry.path)))
                     try:

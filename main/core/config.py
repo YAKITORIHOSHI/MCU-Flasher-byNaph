@@ -43,7 +43,7 @@ del _os
 _INSTANCE_PREFERENCE_DEFAULTS = {
     "timestamp_enabled": False,
     "clear_console_on_action": True,
-    "clear_serial_on_action": False,
+    "clear_serial_on_action": True,
     "build_autoscroll": True,
     "serial_on_success": True,
     "serial_autoscroll": True,

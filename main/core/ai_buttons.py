@@ -1,4 +1,5 @@
-"""`mcu-flasher`: the sketch's AI presses MCU Flasher's Clean, Compile and Upload buttons, and the + chip's Web Bundle.
+"""`mcu-flasher`: the sketch's AI presses MCU Flasher's Clean, Compile and Upload buttons, and the + chip's Web Bundle,
+installs a library and reads or sets the sketch's Flavour (the board's Arduino IDE options).
 
 The command runs in an assistant's terminal (src/agent-bin puts it on PATH there). It leaves a request in
 the open sketch's build cache; MCU Flasher (main/qt/ai_buttons.py) presses the button as a click would,
@@ -19,7 +20,7 @@ FOLDER = "ai_buttons"
 REQUEST = "request.json"
 STATE = "state.json"
 BUTTONS = {"clean": "Clean", "compile": "Compile", "upload": "Upload", "web-bundle": "Web Bundle",
-           "library": "Install library"}
+           "library": "Install library", "flavour": "Flavour"}
 SKETCH_VARIABLE = "MCU_FLASHER_SKETCH"  # Set for the app's terminals: the sketch they opened in.
 PICKUP_SECONDS = 15.0  # MCU Flasher looks for a request twice a second.
 EXPIRY_SECONDS = 30.0  # MCU Flasher never presses an older request: its command has given up.
@@ -28,6 +29,7 @@ SILENCE_SECONDS = 60.0  # MCU Flasher renews a running press every 10 s.
 SHOWN_LINES = 120
 USAGE = """usage: mcu-flasher clean | compile | upload | web-bundle | wait
        mcu-flasher library NAME[@VERSION]
+       mcu-flasher flavour [MENU=OPTION ...] | flavour default
 
 Presses that button in MCU Flasher for the sketch it has open, so the user watches it in the Build Console,
 then prints the outcome with the Build Console's last lines. `wait` waits for the press still running.
@@ -35,6 +37,9 @@ then prints the outcome with the Build Console's last lines. `wait` waits for th
 `library` installs an Arduino library from the Arduino library index, as the Library Manager's Download does,
 where every Compile finds it: its latest release, or the one after an @. Use it only when the user asks
 for a library. NAME is the library's name (e.g. "Adafruit NeoPixel") or one of its headers.
+`flavour` lists the sketch's Flavour, the selected board's Arduino IDE options (Tools menu), with each option's
+ID; `flavour MENU=OPTION ...` keeps those options with this sketch for the next Compile (MENU and OPTION by ID or
+by their names; OPTION `default` puts that menu back), and `flavour default` puts every option back.
 Exit status: 0 succeeded, 1 failed, 2 not pressed (the reason is printed), 3 MCU Flasher did not answer."""
 
 
@@ -108,6 +113,8 @@ def _outcome(record: dict) -> int:
     if record.get("button") == "library":
         _say("The library is installed." if record.get("ok") is True else "The library was not installed.")
         return 0 if record.get("ok") is True else 1
+    if record.get("button") == "flavour":
+        return 0 if record.get("ok") is True else 1
     if record.get("ok") is True:
         _say(f"{name} succeeded.")
         return 0
@@ -136,7 +143,23 @@ def wait(folder: Path, ident: str | None) -> int:
         time.sleep(0.5)
 
 
-def press(folder: Path, button: str, library: str = "") -> int:
+def flavour_request(words: list[str]) -> dict | None:
+    """``flavour``'s words as a request: {} lists, {"restore": True} restores, {"set": [[MENU, OPTION], ...]}
+    sets. None when a word is not MENU=OPTION."""
+    if not words:
+        return {}
+    if [word.casefold() for word in words] in (["default"], ["defaults"]):
+        return {"restore": True}
+    pairs = []
+    for word in words:
+        menu, sign, option = word.partition("=")
+        if not sign or not menu.strip() or not option.strip():
+            return None
+        pairs.append([menu.strip(), option.strip()])
+    return {"set": pairs}
+
+
+def press(folder: Path, button: str, library: str = "", flavour: dict | None = None) -> int:
     name = BUTTONS[button]
     request = folder / REQUEST
     try:
@@ -152,6 +175,8 @@ def press(folder: Path, button: str, library: str = "") -> int:
     entry = {"id": ident, "button": button, "created": time.time()}
     if library:
         entry["library"] = library
+    if flavour is not None:
+        entry["flavour"] = flavour
     if not write_json(request, entry):
         _say("mcu-flasher: cannot write the request into the sketch's build cache.")
         return 3
@@ -160,7 +185,8 @@ def press(folder: Path, button: str, library: str = "") -> int:
         state = read_json(folder / STATE) or {}
         refused = state.get("refused") or {}
         if refused.get("id") == ident:
-            verb = "install the library" if button == "library" else f"press {name}"
+            verb = ("install the library" if button == "library" else "change the Flavour" if button == "flavour"
+                    else f"press {name}")
             _say(f"MCU Flasher did not {verb}: {refused.get('reason') or 'it is not ready.'}")
             return 2
         pressed = state.get("pressed") or {}
@@ -188,7 +214,12 @@ def press(folder: Path, button: str, library: str = "") -> int:
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     library = " ".join(args[1:]).strip() if args[:1] == ["library"] else ""
-    if (args[:1] == ["library"] and not library) or (args[:1] != ["library"] and (
+    flavour = flavour_request(args[1:]) if args[:1] == ["flavour"] else None
+    if args[:1] == ["flavour"]:
+        if flavour is None:
+            _say(USAGE)
+            return 2
+    elif (args[:1] == ["library"] and not library) or (args[:1] != ["library"] and (
             len(args) != 1 or args[0] not in (*BUTTONS, "wait"))):
         _say(USAGE)
         return 0 if args in (["-h"], ["--help"], ["help"]) else 2
@@ -198,7 +229,7 @@ def main(argv=None) -> int:
         return 3
     folder = sketch / CACHE / FOLDER
     try:
-        return wait(folder, None) if args[0] == "wait" else press(folder, args[0], library)
+        return wait(folder, None) if args[0] == "wait" else press(folder, args[0], library, flavour)
     except KeyboardInterrupt:
         return 130  # The press itself goes on in MCU Flasher: `mcu-flasher wait` follows it again.
 

@@ -55,7 +55,9 @@ def available_application_update(arguments: list[str]):
         config = application_update_config()
         if not app_update.automatic_updates_enabled(config):
             return None
-        checked = app_update.check_for_update(ROOT, config=config, timeout=app_update.STARTUP_CHECK_TIMEOUT_SECONDS)
+        # With Git (a Bootstrap system tool), a GitHub API that does not answer is checked through Git.
+        checked = app_update.check_for_update(ROOT, config=config, timeout=app_update.STARTUP_CHECK_TIMEOUT_SECONDS,
+                                              git_timeout=app_update.git_check_timeout())
         if checked.status == "unavailable":
             print(f"MCU Flasher could not check GitHub for updates: {checked.detail}", file=sys.stderr, flush=True)
         return checked.candidate if checked.status == "available" else None

@@ -1132,6 +1132,24 @@ class _GitProgress:
             pass  # A display failure must not stop or fail the update itself.
 
 
+def git_ready() -> bool:
+    """Whether an update can check and clone through Git here: Git on PATH, or Windows' private MinGit."""
+    if shutil.which("git"):
+        return True
+    if sys.platform != "win32":
+        return False
+    try:
+        from src.modules.micropython_tools import _git_path, tool_store
+        return bool(_git_path(tool_store()))
+    except Exception:
+        return False
+
+
+def git_check_timeout() -> float:
+    """The Git source check's budget when the GitHub API does not answer: none without Git."""
+    return GIT_FALLBACK_TIMEOUT_SECONDS if git_ready() else 0
+
+
 def _provide_windows_git(report: Callable[[str], None],
                          progress: Callable[[TransferProgress], None] | None = None,
                          cancelled: Callable[[], bool] | None = None) -> bool:

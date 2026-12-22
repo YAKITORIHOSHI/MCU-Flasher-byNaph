@@ -140,6 +140,21 @@ class CloudSketchClientTest {
     }
 
     @Test
+    fun theAppsAgentNotesNeverGoToCloud() {
+        val database = database(3, mapOf("Robot.ino" to loop))
+        val client = CloudSketchClient("u1", database)
+        val notes = listOf(SketchFile("AGENTS.md", "# For AI agents\n"), SketchFile("OPENCODE.md", "notes\n"))
+        // Only the notes differ from revision 3: nothing is written.
+        assertEquals(3, client.push("s1", 3, listOf(SketchFile("Robot.ino", loop)) + notes).revision)
+        assertEquals(0, database.writes)
+        val pushed = client.push("s1", 3, listOf(SketchFile("Robot.ino", "$loop// 4\n"), SketchFile("README.md", "# Robot\n")) + notes)
+        assertEquals(2, pushed.fileCount)
+        val names = database.record["versions"].asJsonObject["r4"].asJsonObject["files"].asJsonObject.entrySet()
+            .map { it.value.asJsonObject["name"].asString }.toSet()
+        assertEquals(setOf("Robot.ino", "note~README.md.txt"), names)
+    }
+
+    @Test
     fun pushOfUnchangedFilesWritesNothingAndAStaleOneIsRefused() {
         val database = database(3, mapOf("Robot.ino" to loop))
         val client = CloudSketchClient("u1", database)

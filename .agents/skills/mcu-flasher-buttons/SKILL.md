@@ -1,9 +1,9 @@
 ---
 name: mcu-flasher-buttons
-description: "Press MCU Flasher's Clean, Compile and Upload buttons with the mcu-flasher command, so the user watches the build or upload in the Build Console, add the sketch's Web Bundle (data/ web page files) and install an Arduino library the user asks for; use it whenever the sketch needs a compile, an upload, a clean, a new web page or a library, instead of running PlatformIO, arduino-cli, esptool, mpy-cross or mpremote yourself."
+description: "Press MCU Flasher's Clean, Compile and Upload buttons with the mcu-flasher command, so the user watches the build or upload in the Build Console, add the sketch's Web Bundle (data/ web page files), install an Arduino library the user asks for, and read or change the sketch's Flavour (the board's Arduino IDE options such as PSRAM or Partition Scheme); use it whenever the sketch needs a compile, an upload, a clean, a new web page, a library or a board option, instead of running PlatformIO, arduino-cli, esptool, mpy-cross or mpremote yourself or editing platformio.ini."
 ---
 
-# MCU Flasher's buttons: Clean, Compile, Upload, Web Bundle and libraries
+# MCU Flasher's buttons: Clean, Compile, Upload, Web Bundle, libraries and Flavour
 
 Press MCU Flasher's **Clean**, **Compile** and **Upload** buttons with the `mcu-flasher` command
 (`mcu-flasher-buttons`): the user watches the action in **Build Console** while it runs, and the command prints
@@ -31,6 +31,16 @@ outcome:
   library or agrees to one: name the library and ask first. When the name fits several libraries, it prints the
   close names: ask the user which one. Never install a library with arduino-cli or PlatformIO, or download one
   into the sketch yourself. MicroPython sketches have no Arduino libraries.
+- `mcu-flasher flavour` prints the sketch's **Flavour**: the selected board's Arduino IDE options (the Tools
+  menu: PSRAM, Partition Scheme, CPU Frequency, USB CDC On Boot, Core Debug Level, Upload Speed...), each with its
+  ID, its current option, its default and every option's ID. MCU Flasher keeps them with the sketch, Lite uses the
+  same, and the next Compile builds with them. `mcu-flasher flavour MENU=OPTION ...` sets options, by ID or by the
+  names it printed (`mcu-flasher flavour PSRAM=opi PartitionScheme=huge_app`; `MENU=default` puts one back), and
+  `mcu-flasher flavour default` puts every option back. Read it before choosing a fix that depends on the board's
+  options (PSRAM not found, the sketch too big for its partition, no Serial output over native USB). Change an
+  option when the user asks for it, or when their request needs it: say which option and why, then Compile. The
+  user sees each change and can undo it with **Flavour > Restore to default**. Options cannot change while a
+  Compile or Upload runs, and MicroPython sketches have none.
 - `mcu-flasher wait` waits for the press that is still running and prints its outcome.
 
 Exit status: 0 succeeded; 1 failed or the user stopped it; 2 MCU Flasher did not press the button and the

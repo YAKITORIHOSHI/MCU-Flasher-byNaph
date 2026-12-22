@@ -1051,7 +1051,7 @@ class SerialPanel(QWidget):
         self.cb_autoscroll.stateChanged.connect(self._on_autoscroll_changed)
 
         # Clear on Action checkbox
-        init_clear_serial = bool(cfg.get("clear_serial_on_action", False))
+        init_clear_serial = bool(cfg.get("clear_serial_on_action", True))
         self.cb_auto_clear = QCheckBox("Clear on Action")
         self.cb_auto_clear.setChecked(init_clear_serial)
         self.cb_auto_clear.setToolTip("Clear serial monitor before each compile/upload/reset action")

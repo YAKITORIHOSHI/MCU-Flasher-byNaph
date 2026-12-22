@@ -39,6 +39,9 @@ If the language is unclear, use the opened root entry point or ask. The language
 - A library the sketch needs that is not installed: name it and ask the user, then install it with
   `mcu-flasher library "NAME"` (`mcu-flasher-buttons`), never with arduino-cli, PlatformIO or by copying it into
   the sketch.
+- The board's Arduino IDE options (PSRAM, Partition Scheme, CPU and flash frequency, USB CDC On Boot, Core Debug
+  Level...) are the sketch's **Flavour**: read them with `mcu-flasher flavour` and change them with
+  `mcu-flasher flavour MENU=OPTION` (`mcu-flasher-buttons`), never in `platformio.ini` or with build flags.
 - One copy of each library builds: the board core's own (ArduinoOTA, WiFi, Servo...) before a downloaded one.
   The Build Console names duplicate copies, libraries the user turned off in **Resources > Installed** (builds
   leave them out), and headers only another core ships, such as `SoftwareSerial.h` on ESP32, with what to use.

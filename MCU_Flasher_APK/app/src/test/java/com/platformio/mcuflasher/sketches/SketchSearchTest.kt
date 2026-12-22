@@ -29,9 +29,13 @@ class SketchSearchTest {
             File(folder, "readme.md").writeText("The LED blinks.\n")
             File(File(folder.parentFile, ".build"), "out.txt").apply { parentFile!!.mkdirs() }.writeText("LED\n")
             File(folder, "image.bin").writeBytes(byteArrayOf(76, 69, 68, 0, 1))
+            // The app's own agent notes are for the AI only: no search finds them.
+            File(folder.parentFile, "AGENTS.md").writeText("LED notes for AI agents\n")
 
             val results = store.searchSketches("led")
             assertEquals(setOf("led.h", "notes.txt", "data/readme.md"), results.map { it.path }.toSet())
+            assertTrue(store.searchSketch(blink, "agents", emptyList()).isEmpty())
+            assertTrue(store.searchSketch(blink, "led", emptyList()).none { it.path == "AGENTS.md" })
             // A name match comes first; its matching line is listed too.
             assertEquals("led.h", results.first().path)
             assertTrue(results.first().nameMatch)

@@ -326,6 +326,32 @@ class BuildConsoleChecks(unittest.TestCase):
         self.assertIn("    ^~~~~", displayed)
         self.assertTrue(displayed.endswith("Writing [firmware.bin] 100%"))
 
+    def test_hard_reset_leaves_only_the_connected_boot_row(self):
+        from types import SimpleNamespace
+        from main.web_bridge import MCUWebBackendAPI
+        console = self.widget()
+        sent = []
+        bridge = SimpleNamespace(emit=lambda name, payload: sent.append(payload))
+        for step in range(1, 8):
+            MCUWebBackendAPI._emit_boot_connection_progress(bridge, step)
+            console.append_log(sent[-1])
+            flush(console)
+        self.assertEqual(console.toPlainText().count("Boot connection"), 1)
+        self.assertIn("Hold BOOT", console.toPlainText())
+        MCUWebBackendAPI._emit_boot_connection_progress(bridge, 7, connected=True)
+        console.append_log(sent[-1])
+        flush(console)
+        full = "▰" * 30
+        self.assertEqual(console.toPlainText(), f"  Boot connection [ {full} ] | Connected — release BOOT")
+        # The same rows in one batch, before the console draws them, end the same way.
+        console.clear()
+        for payload in sent:
+            console.append_log(payload)
+        flush(console)
+        self.assertEqual(console.toPlainText(), f"  Boot connection [ {full} ] | Connected — release BOOT")
+        # Every row but the failure is a live row, which both consoles replace in place.
+        self.assertTrue(all(payload["tag"] not in ("warning", "error") for payload in sent))
+
     def test_keyed_upload_rows_finish_across_output_and_diagnostics(self):
         console = self.widget()
         console.append_log({"text": "Hold BOOT now", "tag": "info", "progress_key": "1:upload-boot-hint", "timestamp": "[01:02:03]"})
@@ -816,6 +842,84 @@ class AIButtonChecks(unittest.TestCase):
         self.assertFalse((self.folder / ai_buttons.REQUEST).exists())
         code, output = self.outcome(self.command("wait"))
         self.assertEqual(code, 0, "wait repeats the last outcome")
+
+    def test_the_ai_reads_and_sets_the_flavour_as_the_menu_does(self):
+        import copy
+        default = {"available": True, "reason": "", "board": "ESP32S3 Dev Module", "changed": 0, "menus": [
+            {"id": "PSRAM", "title": "PSRAM", "default": "disabled", "selected": "disabled", "options": [
+                {"id": "disabled", "label": "Disabled", "supported": True},
+                {"id": "enabled", "label": "QSPI PSRAM", "supported": True},
+                {"id": "opi", "label": "OPI PSRAM", "supported": True}]},
+            {"id": "UploadSpeed", "title": "Upload Speed", "default": "460800", "selected": "460800", "options": [
+                {"id": "460800", "label": "460800", "supported": True},
+                {"id": "921600", "label": "921600", "supported": True}]},
+            {"id": "ZigbeeMode", "title": "Zigbee Mode", "default": "default", "selected": "default", "options": [
+                {"id": "default", "label": "Disabled", "supported": True},
+                {"id": "custom", "label": "Custom", "supported": False}]}]}
+        state, calls, speeds, restored = copy.deepcopy(default), [], [], []
+
+        def flavour_state():
+            current = copy.deepcopy(state)
+            current["changed"] = sum(menu["selected"] != menu["default"] for menu in current["menus"])
+            return current
+
+        def pick(menu_id, option_id):
+            calls.append((menu_id, option_id))
+            next(menu for menu in state["menus"] if menu["id"] == menu_id)["selected"] = option_id
+
+        def speed(value):
+            speeds.append(value)
+            state["menus"][1]["selected"] = value
+
+        self.backend.flavour_state = flavour_state
+        self.backend.set_flavour = pick
+        self.backend.restore_flavour = lambda: (calls.append("restore"), state.update(copy.deepcopy(default)))
+        self.backend.is_compile_or_upload_active = lambda: self.backend.is_busy
+        self.buttons._upload_speed, self.buttons._flavour_restored = speed, lambda: restored.append(True)
+
+        code, output = self.outcome(self.command("flavour"))
+        self.assertEqual(code, 0, output)
+        self.assertIn("Flavour of ESP32S3 Dev Module for this sketch (0 changed from the defaults):", output)
+        self.assertIn("- PSRAM \u00b7 PSRAM: disabled (Disabled)", output)
+        self.assertIn("options: disabled (Disabled), enabled (QSPI PSRAM), opi (OPI PSRAM)", output)
+        self.assertIn("custom (Custom) [not in this build]", output)
+        self.assertEqual((calls, self.notes), ([], []), "Reading changes nothing")
+
+        # By ID or by the names it printed, any case; the upload speed goes through Controls.
+        code, output = self.outcome(self.command("flavour", "psram=OPI PSRAM", "Upload Speed=921600"))
+        self.assertEqual(code, 0, output)
+        self.assertEqual((calls, speeds), ([("PSRAM", "opi")], ["921600"]))
+        self.assertIn("Changed PSRAM: OPI PSRAM; Upload Speed: 921600. The next Compile uses it.", output)
+        self.assertIn("- PSRAM \u00b7 PSRAM: opi (OPI PSRAM), default disabled", output)
+        self.assertEqual([note["title"] for note in self.notes], ["The AI changed the Flavour"])
+
+        # An unknown option, or one this build cannot make, changes nothing and lists the choices.
+        for request in ("PSRAM=octal", "ZigbeeMode=custom", "Nonsense=1"):
+            code, output = self.outcome(self.command("flavour", request, "UploadSpeed=460800"))
+            self.assertEqual(code, 2, output)
+            self.assertIn("MCU Flasher did not change the Flavour:", output)
+        self.assertEqual((calls, speeds), ([("PSRAM", "opi")], ["921600"]))
+        code, output = self.outcome(self.command("flavour", "PSRAM"))
+        self.assertEqual(code, 2, output)
+        self.assertIn("usage:", output)
+
+        self.backend.is_busy = True
+        code, output = self.outcome(self.command("flavour", "PSRAM=default"))
+        self.assertEqual(code, 2, output)
+        self.assertIn("cannot change while MCU Flasher compiles or uploads", output)
+        self.backend.is_busy = False
+        code, output = self.outcome(self.command("flavour", "PSRAM=default"))
+        self.assertEqual((code, calls[-1]), (0, ("PSRAM", "disabled")), output)
+
+        code, output = self.outcome(self.command("flavour", "default"))
+        self.assertEqual(code, 0, output)
+        self.assertEqual((calls[-1], restored), ("restore", [True]))
+        self.assertIn("(0 changed from the defaults)", output)
+
+        state["available"], state["reason"] = False, "MicroPython sketches have no board options."
+        code, output = self.outcome(self.command("flavour"))
+        self.assertEqual(code, 2, output)
+        self.assertIn("MicroPython sketches have no board options.", output)
 
     def test_refusals_reach_the_ai_and_stale_requests_never_press(self):
         import time

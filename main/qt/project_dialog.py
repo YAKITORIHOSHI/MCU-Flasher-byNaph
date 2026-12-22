@@ -37,7 +37,7 @@ from src.modules.ui_palette import setup_text_palette
 
 from main.core.cloud_sketch_service import read_project_link
 from main.core.constants import is_application_codebase_dir
-from main.core.file_utils import get_project_root_source_files
+from main.core.file_utils import get_project_root_source_files, is_app_instruction_note
 from main.core.ghost_sketch import ghost_sketch_title
 from main.core.python_project_import import inspect_python_import, is_shared_folder
 from main.core.sketch_project import ARDUINO, MICROPYTHON, PROJECT_SOURCES, inspect_sketch_root
@@ -225,7 +225,7 @@ def _get_project_files_fast(folder_path: Path | str) -> list[str]:
         for item in p.iterdir():
             if item.is_file():
                 ext = item.suffix.lower()
-                if ext in PROJECT_SOURCES:
+                if ext in PROJECT_SOURCES and not is_app_instruction_note(item):
                     prio = 0 if ext == ".ino" or item.name == "main.py" else 1
                     found.append((prio, item.name))
         found.sort(key=lambda x: (x[0], x[1].lower()))

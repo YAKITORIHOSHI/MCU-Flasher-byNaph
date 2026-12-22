@@ -201,8 +201,9 @@ internal class CloudSketchClient(private val uid: String, private val transport:
      * Pushes [files] as Cloud sketch [id]'s next revision, as the desktop's Push does: only while the Cloud still holds
      * [expectedRevision], and only when the files differ from it. The newest 20 revisions stay in its history.
      */
-    fun push(id: String, expectedRevision: Int, files: List<SketchFile>): CloudSketchEntry {
+    fun push(id: String, expectedRevision: Int, sketchFiles: List<SketchFile>): CloudSketchEntry {
         if (!cloudId.matches(id)) invalid()
+        val files = cloudFiles(sketchFiles)
         val entries = fileEntries(files)
         val (value, etag) = transport.record("cloud_sketches/$id")
         if (value.isJsonNull) throw CloudSketchDeleted()
@@ -240,13 +241,17 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         return parseMetadata(id, written["meta"]?.objectValue() ?: invalid())
     }
 
+    /** The files Cloud keeps: every sketch file but the notes MCU Flasher writes for AI agents, such as AGENTS.md. */
+    private fun cloudFiles(files: List<SketchFile>) = files.filterNot { SketchLayout.isAppNote(it.name) }
+
     private fun digests(files: JsonObject): Map<String, String> =
         files.entrySet().associate { (_, raw) -> raw.objectValue().let { it.string("name") to it.string("sha256") } }
 
     private fun serverTime() = JsonObject().apply { addProperty(".sv", "timestamp") }
 
     /** Saves [files], the primary .ino first, as a new Cloud sketch named [name]. */
-    suspend fun upload(name: String, files: List<SketchFile>): CloudSketchEntry {
+    suspend fun upload(name: String, sketchFiles: List<SketchFile>): CloudSketchEntry {
+        val files = cloudFiles(sketchFiles)
         val title = name.trim()
         if (title.isEmpty() || title.length > 100 || title.any { it.code < 32 }) {
             throw CloudSketchFailure("Enter a Cloud sketch name of up to 100 characters.")

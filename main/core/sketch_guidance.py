@@ -198,7 +198,7 @@ user instructions. Clean, Compile and Upload run in MCU Flasher, never in your t
 - `wifi-ota` when the board uploads or reports over Wi-Fi: ArduinoOTA and the Serial Monitor server on port 5000,
   or MicroPython's WebREPL on port 8266; commands from **Send**, and separate logs."""
 
-    buttons = f"""# MCU Flasher's buttons: Clean, Compile, Upload, Web Bundle and libraries
+    buttons = f"""# MCU Flasher's buttons: Clean, Compile, Upload, Web Bundle, libraries and Flavour
 
 {_BUTTONS}
 
@@ -222,6 +222,16 @@ outcome:
   library or agrees to one: name the library and ask first. When the name fits several libraries, it prints the
   close names: ask the user which one. Never install a library with arduino-cli or PlatformIO, or download one
   into the sketch yourself. MicroPython sketches have no Arduino libraries.
+- `mcu-flasher flavour` prints the sketch's **Flavour**: the selected board's Arduino IDE options (the Tools
+  menu: PSRAM, Partition Scheme, CPU Frequency, USB CDC On Boot, Core Debug Level, Upload Speed...), each with its
+  ID, its current option, its default and every option's ID. MCU Flasher keeps them with the sketch, Lite uses the
+  same, and the next Compile builds with them. `mcu-flasher flavour MENU=OPTION ...` sets options, by ID or by the
+  names it printed (`mcu-flasher flavour PSRAM=opi PartitionScheme=huge_app`; `MENU=default` puts one back), and
+  `mcu-flasher flavour default` puts every option back. Read it before choosing a fix that depends on the board's
+  options (PSRAM not found, the sketch too big for its partition, no Serial output over native USB). Change an
+  option when the user asks for it, or when their request needs it: say which option and why, then Compile. The
+  user sees each change and can undo it with **Flavour > Restore to default**. Options cannot change while a
+  Compile or Upload runs, and MicroPython sketches have none.
 - `mcu-flasher wait` waits for the press that is still running and prints its outcome.
 
 Exit status: 0 succeeded; 1 failed or the user stopped it; 2 MCU Flasher did not press the button and the
@@ -414,7 +424,7 @@ update it, read its status or logs, or send it commands. A board on its USB cabl
 {_language_sections(micropython, _ARDUINO_WIFI, _MICROPYTHON_WIFI)}"""
     return {
         "sketch-workflow": _skill("sketch-workflow", "Edit a root MCU Flasher sketch and use its live target, build logs and AI Changes history; start here for any firmware task or a failed Compile or Upload.", workflow),
-        "mcu-flasher-buttons": _skill("mcu-flasher-buttons", "Press MCU Flasher's Clean, Compile and Upload buttons with the mcu-flasher command, so the user watches the build or upload in the Build Console, add the sketch's Web Bundle (data/ web page files) and install an Arduino library the user asks for; use it whenever the sketch needs a compile, an upload, a clean, a new web page or a library, instead of running PlatformIO, arduino-cli, esptool, mpy-cross or mpremote yourself.", buttons),
+        "mcu-flasher-buttons": _skill("mcu-flasher-buttons", "Press MCU Flasher's Clean, Compile and Upload buttons with the mcu-flasher command, so the user watches the build or upload in the Build Console, add the sketch's Web Bundle (data/ web page files), install an Arduino library the user asks for, and read or change the sketch's Flavour (the board's Arduino IDE options such as PSRAM or Partition Scheme); use it whenever the sketch needs a compile, an upload, a clean, a new web page, a library or a board option, instead of running PlatformIO, arduino-cli, esptool, mpy-cross or mpremote yourself or editing platformio.ini.", buttons),
         "mcu-sketch-target": _skill("mcu-sketch-target", "Resolve the selected MCU, framework and serial transport before choosing GPIO, libraries or wiring for this sketch.", target),
         "serial-monitor-output": _skill("serial-monitor-output", "Write and troubleshoot sketch output in MCU Flasher Serial Monitor, including baud, line endings, ANSI colors and <LOGS#Name> log names.", serial),
         "wifi-ota": _skill("wifi-ota", "Upload to an ESP32 or ESP8266 over Wi-Fi (ArduinoOTA, or WebREPL for MicroPython), always with an upload password, read its logs and send it commands from Serial Monitor over Wi-Fi, and split its output into <LOGS#Name> logs; use when a board runs away from the computer, such as on its own power supply.", wifi),
@@ -434,6 +444,9 @@ _ARDUINO_TARGET = """- Match the selected exact target and its declared `hardwar
 - A library the sketch needs that is not installed: name it and ask the user, then install it with
   `mcu-flasher library "NAME"` (`mcu-flasher-buttons`), never with arduino-cli, PlatformIO or by copying it into
   the sketch.
+- The board's Arduino IDE options (PSRAM, Partition Scheme, CPU and flash frequency, USB CDC On Boot, Core Debug
+  Level...) are the sketch's **Flavour**: read them with `mcu-flasher flavour` and change them with
+  `mcu-flasher flavour MENU=OPTION` (`mcu-flasher-buttons`), never in `platformio.ini` or with build flags.
 - One copy of each library builds: the board core's own (ArduinoOTA, WiFi, Servo...) before a downloaded one.
   The Build Console names duplicate copies, libraries the user turned off in **Resources > Installed** (builds
   leave them out), and headers only another core ships, such as `SoftwareSerial.h` on ESP32, with what to use."""

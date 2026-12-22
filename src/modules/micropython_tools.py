@@ -1723,13 +1723,118 @@ def prepare_firmware(*, report, cancelled, progress=None, firmware=None):
                 raise
 
 
+# Released firmware archives (about 2 MB each) fetched at once. The network sets their pace, so one at a
+# time only waited; four keeps GitHub and a slow link comfortable.
+_FETCH_WORKERS = 4
+
+
+def _released_firmware(board: Board) -> bool:
+    """Whether ``board``'s firmware comes ready-made: MicroPython's ESP8266 image or a released archive."""
+    return board.chip == "esp8266" or _firmware_asset(board.id) is not None
+
+
 def _prepare_boards(root: Path, boards, env: dict, report, cancelled, progress, firmware=None) -> list[str]:
-    """Prepare firmware, reporting the IDs that did not build."""
+    """Prepare firmware, reporting the IDs that did not build.
+
+    Ready-made firmware downloads side by side first; a board without one, or whose archive could not be
+    used, builds here afterwards (in turn, or two at a time on Windows, where each has its own project).
+    """
     progress.begin("firmware")
-    if sys.platform == "win32" and boards:
-        failed = _prepare_windows_boards(root, boards, env, report, cancelled, progress, firmware)
-        progress.finish()
-        return failed
+    boards = list(boards)
+    failed, build = _fetch_released_boards(root, [board for board in boards if _released_firmware(board)],
+                                           report, cancelled, progress, firmware)
+    build = sorted(build + [board for board in boards if not _released_firmware(board)], key=boards.index)
+    if build:
+        progress.board_queue((), 0.0)  # The builds show their own line.
+        if sys.platform == "win32":
+            failed += _prepare_windows_boards(root, build, env, report, cancelled, progress, firmware)
+        else:
+            failed += _build_boards_in_turn(root, build, env, report, cancelled, progress, firmware)
+    progress.fraction(1.0)
+    progress.finish()
+    return [board.id for board in boards if board.id in failed]
+
+
+def _fetch_released_boards(root: Path, boards, report, cancelled, progress, firmware) -> tuple[list[str], list]:
+    """Download and unpack ``boards``' ready-made firmware side by side.
+
+    Returns the IDs that failed and the boards left to a local build (their archive could not be used).
+    Each board's output lines carry its ID, as the Windows builds' do.
+    """
+    if not boards:
+        return [], []
+    from src.modules.https_trust import ensure_https_trust
+    ensure_https_trust()  # Once, before the workers' first downloads.
+    lock = threading.Lock()
+    stop = threading.Event()
+    states = ["Waiting"] * len(boards)
+    finished = [0]
+
+    def stopped():
+        return stop.is_set() or bool(cancelled and cancelled())
+
+    def publish(*, force=False):
+        progress.board_queue(list(zip((board.id for board in boards), states)), finished[0] / len(boards),
+                             force=force)
+
+    def fetch_one(index, board):
+        if stopped():
+            raise InterruptedError("MicroPython firmware preparation cancelled.")
+
+        def say(line):
+            with lock:
+                report(f"[{board.id}] {line}")
+
+        with lock:
+            states[index] = "Downloading…"
+            publish(force=True)
+        local = False
+        if board.chip == "esp8266":
+            try:
+                _download(_ESP8266_RELEASE, root / "dist", report=say, cancelled=stopped)
+                ok = True
+            except InterruptedError:
+                raise
+            except Exception as error:
+                if stopped():
+                    raise InterruptedError("MicroPython firmware preparation cancelled.") from error
+                say(f"MicroPython firmware for {board.id} could not be downloaded: {error}")
+                ok = False
+        else:
+            ok = _install_prebuilt_firmware(root, board.id, report=say, cancelled=stopped)
+            local = not ok
+        if stopped():
+            raise InterruptedError("MicroPython firmware preparation cancelled.")
+        mark = root / "builds" / board.id / _FAILED_MARK
+        with lock:
+            if ok:
+                mark.unlink(missing_ok=True)
+            elif not local:
+                _write_record(mark, _firmware_failure_receipt())
+            states[index] = "Ready" if ok else "Builds next" if local else "Download failed"
+            finished[0] += 1
+            publish(force=True)
+            if firmware is not None and not local:
+                firmware(board, index, len(boards), ok)
+        return ok, local
+
+    publish(force=True)
+    with ThreadPoolExecutor(max_workers=min(_FETCH_WORKERS, len(boards)),
+                            thread_name_prefix="mcu-micropython-download") as pool:
+        futures = [pool.submit(fetch_one, index, board) for index, board in enumerate(boards)]
+        try:
+            outcomes = [future.result() for future in futures]
+        except BaseException:
+            stop.set()
+            for future in futures:
+                future.cancel()
+            raise
+    failed = [board.id for board, (ok, local) in zip(boards, outcomes) if not ok and not local]
+    return failed, [board for board, (_ok, local) in zip(boards, outcomes) if local]
+
+
+def _build_boards_in_turn(root: Path, boards, env: dict, report, cancelled, progress, firmware) -> list[str]:
+    """Build each board's firmware here, one after another (they share MicroPython's ESP32 project)."""
     failed = []
     for index, board in enumerate(boards):
         if firmware is not None:
@@ -1739,7 +1844,7 @@ def _prepare_boards(root: Path, boards, env: dict, report, cancelled, progress, 
         _remove_tree(root / "builds" / board.id / "submodules")
         mark = root / "builds" / board.id / _FAILED_MARK
         try:
-            _build_firmware(root, board.id, env, report=report, cancelled=cancelled)
+            _build_firmware(root, board.id, env, report=report, cancelled=cancelled, prebuilt=False)
             mark.unlink(missing_ok=True)
         except InterruptedError:
             raise
@@ -1750,8 +1855,6 @@ def _prepare_boards(root: Path, boards, env: dict, report, cancelled, progress, 
             _write_record(mark, _firmware_failure_receipt())
         if firmware is not None:
             firmware(board, index, len(boards), board.id not in failed)
-    progress.fraction(1.0)
-    progress.finish()
     return failed
 
 
@@ -1811,7 +1914,8 @@ def _prepare_windows_boards(root, boards, env, report, cancelled, progress, firm
         ok = False
         try:
             _remove_tree(mark.parent / "submodules")
-            _build_firmware(root, board.id, env, report=record, cancelled=stopped, source=source, jobs=jobs)
+            _build_firmware(root, board.id, env, report=record, cancelled=stopped, source=source, jobs=jobs,
+                            prebuilt=False)
             if stopped():
                 raise InterruptedError("MicroPython firmware preparation cancelled.")
             mark.unlink(missing_ok=True)
@@ -2051,19 +2155,20 @@ def _install_prebuilt_firmware(root: Path, board: str, *, report, cancelled) -> 
     return True
 
 
-def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled, source=None, jobs=None):
+def _build_firmware(root: Path, board: str, env: dict, *, report, cancelled, source=None, jobs=None, prebuilt=True):
     """Build ``board`` with ESP-IDF's exported ``env``; return its idf.py command and build folder.
 
     ESP8266 has no ESP-IDF build: its command is the SDK's Python (for esptool)
     and its "build" is MicroPython's official firmware image. An ESP32-family board
-    with a released firmware archive takes that instead of compiling.
+    with a released firmware archive takes that instead of compiling, unless ``prebuilt`` is False
+    (Bootstrap already tried it).
     """
     chip = next(entry.chip for entry in FIRMWARE_TARGETS if entry.id == board)
     if chip == "esp8266":
         report(f"Using MicroPython {MICROPYTHON_VERSION}'s official {board} firmware from micropython.org.")
         image = _download(_ESP8266_RELEASE, root / "dist", report=report, cancelled=cancelled)
         return [venv_python(root / "python")], image
-    if _install_prebuilt_firmware(root, board, report=report, cancelled=cancelled):
+    if prebuilt and _install_prebuilt_firmware(root, board, report=report, cancelled=cancelled):
         build = root / "builds" / board / "firmware"
         return _idf_command(root, board, build), build
     if source is None:

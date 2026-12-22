@@ -1,5 +1,12 @@
 # Lite verification
 
+## Boot bar, action locks and Serial clear default (main app round of 2026-12-21)
+
+- 73 Rust tests pass, including `hard_reset_leaves_only_the_connected_boot_row` and
+  `an_action_locks_the_project_selector_and_cloud`. Clear Serial Monitor on Action
+  now starts checked in `Preferences::default()`.
+- All three launchers are rebuilt with zig 0.14.1 as in the Flavour round.
+
 ## Flavour (main app round of 2026-12-20)
 
 - 71 Rust tests pass, including `flavour_keeps_the_workers_description_and_lists_each_menu`.

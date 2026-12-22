@@ -1157,6 +1157,11 @@ class PrimaryToolbar(QToolBar):
         self.btn_cloud.setEnabled(not is_busy)
 
         if is_busy:
+            # Resources changes the boards and libraries the running action uses; the idle
+            # branch's gating below opens it again.
+            self.btn_download.setEnabled(False)
+            self.btn_download.setCursor(Qt.CursorShape.ArrowCursor)
+            self.btn_download.setToolTip("Resources is unavailable while an action is running")
             self.btn_compile.setEnabled(False)
             self.btn_compile.setCursor(Qt.CursorShape.ArrowCursor)
             self.btn_upload.setEnabled(False)

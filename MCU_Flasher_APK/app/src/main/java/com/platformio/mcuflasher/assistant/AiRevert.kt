@@ -19,7 +19,7 @@ internal data class RevertPlan(val mode: RevertMode, val editIds: List<String>, 
 /** One edit's text taken back out of a file: the new text, how many changes went and how many had to stay. */
 internal data class Undone(val text: String, val undone: Int, val blocked: Int)
 
-/** A line of an edit's diff for the preview: removed, added, or a gap between changes. */
+/** A line of an edit's diff for the preview: removed ('-'), changed ('~'), added ('+'), or a gap between changes. */
 internal data class DiffRow(val kind: Char, val text: String)
 
 /** A ported, line-based version of the desktop's ai_revert: undo one edit, or go back to before it. */
@@ -127,7 +127,9 @@ internal object AiRevert {
             if (op.equal) continue
             if (rows.isNotEmpty()) rows += DiffRow('⋯', "")
             for (k in op.i1 until op.i2) rows += DiffRow('-', a[k].trimEnd('\n', '\r'))
-            for (k in op.j1 until op.j2) rows += DiffRow('+', b[k].trimEnd('\n', '\r'))
+            // Lines that take the place of removed ones are changed ('~'); any beyond them are added ('+').
+            val replaced = op.i2 - op.i1
+            for (k in op.j1 until op.j2) rows += DiffRow(if (k - op.j1 < replaced) '~' else '+', b[k].trimEnd('\n', '\r'))
             if (rows.size >= limit) return rows.take(limit) + DiffRow('⋯', "More changes not shown.")
         }
         return rows

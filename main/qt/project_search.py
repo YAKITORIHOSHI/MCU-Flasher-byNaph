@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 from main.qt.glass import GlassDialog
 from main.qt.theme import shortcut_tip
+from main.core.file_utils import is_app_instruction_note
 
 SKETCH_EXTENSIONS = frozenset({".ino", ".h", ".hpp", ".cpp", ".c", ".s", ".py", ".txt", ".md"})
 MAX_FILES = 512
@@ -61,7 +62,8 @@ def search_project(project: Path, query: str, *, case_sensitive: bool = False,
             path = Path(raw_path)
             # Do not let a buffer alias or symlink escape the sketch root.
             if (path.parent.resolve() == root and not path.is_symlink()
-                    and not path.name.startswith(".") and path.suffix.lower() in SKETCH_EXTENSIONS):
+                    and not path.name.startswith(".") and path.suffix.lower() in SKETCH_EXTENSIONS
+                    and not is_app_instruction_note(path)):
                 overlays[os.path.normcase(str(path.absolute()))] = str(text)
         paths = {}
         with os.scandir(root) as entries:
@@ -74,6 +76,9 @@ def search_project(project: Path, query: str, *, case_sensitive: bool = False,
                 name = entry.name
                 if (name.startswith(".") or Path(name).suffix.lower() not in SKETCH_EXTENSIONS
                         or not entry.is_file(follow_symlinks=False)):
+                    continue
+                # AGENTS.md is the AI's instructions, never a sketch file the person searches.
+                if is_app_instruction_note(entry.path):
                     continue
                 paths[os.path.normcase(os.path.abspath(entry.path))] = Path(entry.path)
                 if len(paths) >= MAX_FILES:

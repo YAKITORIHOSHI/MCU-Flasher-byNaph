@@ -56,8 +56,26 @@ public final class SketchGrammar {
                     }
                     return grammar;
                 }
-                default:
-                    return bundled.grammar(prism4j, language);
+                default: {
+                    final Prism4j.Grammar grammar = bundled.grammar(prism4j, language);
+                    if ("css".equals(language) && grammar != null && cssExtended.add(grammar)) extendCss(grammar);
+                    return grammar;
+                }
+            }
+        }
+
+        private final Set<Prism4j.Grammar> cssExtended =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Prism4j.Grammar, Boolean>());
+
+        /** Numbers with their units and #hex colors, which VS Code colors in CSS values (style.css and <style>). */
+        private static void extendCss(Prism4j.Grammar css) {
+            try {
+                GrammarUtils.insertBeforeToken(css, "punctuation",
+                    token("hexcode", pattern(compile("#[\\da-f]{3,8}\\b", CASE_INSENSITIVE))),
+                    token("number", pattern(compile("(?<![\\w-])-?(?:\\d+\\.?\\d*|\\.\\d+)(?:%|[a-z]+\\b)?", CASE_INSENSITIVE)))
+                );
+            } catch (RuntimeException ignored) {
+                // Plain values stay one color.
             }
         }
 
@@ -81,6 +99,23 @@ public final class SketchGrammar {
                     : "\\b(?:[a-z_]\\w*_t|byte|word|boolean|String|Serial[1-3]?|Wire|SPI|WiFi|WiFiClient|WiFiServer|WebServer|ArduinoOTA|EEPROM|Preferences|SPIFFS|LittleFS|ESP|IPAddress)\\b"))),
                 token("sketch-constant", pattern(compile("\\b[A-Z_][A-Z0-9_]*[A-Z][A-Z0-9_]*\\b")))
             );
+            // In `#define LED_PIN 13` only `#define` takes the directive color, as in Arduino IDE; names and values
+            // take their own.
+            try {
+                final Prism4j.Token macro = GrammarUtils.findToken(grammar, "macro");
+                final Prism4j.Grammar inside = macro == null ? null : macro.patterns().get(0).inside();
+                if (inside != null) {
+                    inside.tokens().add(token("comment", pattern(compile("//.*|/\\*[\\s\\S]*?\\*/"), false, true)));
+                    inside.tokens().add(token("sketch-constant", pattern(compile("\\b[A-Z_][A-Z0-9_]*[A-Z][A-Z0-9_]*\\b"))));
+                    inside.tokens().add(token("number", pattern(compile("(?:\\b0x[\\da-f]+|\\b0b[01]+|(?:\\b\\d+\\.?\\d*|\\B\\.\\d+)(?:e[+-]?\\d+)?)[ful]*", CASE_INSENSITIVE))));
+                    inside.tokens().add(token("function", pattern(compile("\\b[a-z_]\\w*(?=\\()", CASE_INSENSITIVE))));
+                    inside.tokens().add(token("macro-name", pattern(compile("\\b[a-z_]\\w*\\b", CASE_INSENSITIVE))));
+                    inside.tokens().add(token("operator", pattern(compile("[-+*/%&|^~!<>=?:]+"))));
+                    inside.tokens().add(token("punctuation", pattern(compile("[(){}\\[\\],;]"))));
+                }
+            } catch (RuntimeException ignored) {
+                // The whole line keeps the directive color.
+            }
             return grammar;
         }
 

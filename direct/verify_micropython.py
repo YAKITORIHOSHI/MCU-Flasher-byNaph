@@ -1257,6 +1257,7 @@ class SketchChecks(unittest.TestCase):
                 patch.object(tools, "_idf_build_tools"), patch.object(tools, "_install_idf_tools"), \
                 patch.object(tools, "_ensure_idf_python_version"), patch.object(tools, "_pip_install"), \
                 patch.object(tools, "_idf_export", return_value={}), \
+                patch.object(tools, "_released_firmware", return_value=False), \
                 patch.object(tools, "_build_firmware", side_effect=build):
             failed = tools._prepare_idf(self.root, Mock(), None, tools.SetupProgress(statuses.append), firmware)
         self.assertEqual(built, list(tools.FIRMWARE_BOARDS))
@@ -1276,10 +1277,74 @@ class SketchChecks(unittest.TestCase):
                 patch.object(tools, "_idf_build_tools"), patch.object(tools, "_install_idf_tools"), \
                 patch.object(tools, "_ensure_idf_python_version"), patch.object(tools, "_pip_install"), \
                 patch.object(tools, "_idf_export", return_value={}), \
+                patch.object(tools, "_released_firmware", return_value=False), \
                 patch.object(tools, "_build_firmware", side_effect=RuntimeError("cmake exited with code 1.")), \
                 self.assertRaisesRegex(RuntimeError, "No MicroPython firmware built"):
             tools._prepare_idf(self.root, Mock(), None)
         self.assertFalse((self.root / "ready.json").exists())
+
+    def test_released_firmware_downloads_side_by_side_and_a_bad_archive_builds_after(self):
+        boards = [board for board in tools.FIRMWARE_TARGETS
+                  if board.id in ("ESP32_GENERIC", "ESP32_GENERIC_S3", "ESP32_GENERIC_C3", "ESP8266_GENERIC")]
+        boards.append(tools.Board("Fixture", "FIXTURE_NO_RELEASE", "esp32c3"))  # No archive: builds here.
+        together = threading.Barrier(4, timeout=10)  # The four ready-made boards are fetched at once.
+        lock, built, statuses, firmware, report = threading.Lock(), [], [], Mock(), Mock()
+
+        def install(_root, board, *, report, cancelled):
+            together.wait()
+            report(f"fetched {board}")
+            return board != "ESP32_GENERIC_C3"  # Its archive is unusable: a local build follows.
+
+        def download(release, folder, *, report, cancelled, progress=None):
+            together.wait()
+            raise OSError("fixture network down")
+
+        def build(_root, board, _env, **options):
+            with lock:
+                built.append((board, options.get("prebuilt")))
+
+        progress = tools.SetupProgress(statuses.append)
+        with patch.object(tools, "_FIRMWARE_ASSETS", self.real_firmware_assets), \
+                patch.object(tools, "_install_prebuilt_firmware", side_effect=install), \
+                patch.object(tools, "_download", side_effect=download), \
+                patch.object(tools, "_build_firmware", side_effect=build), \
+                patch.object(sys, "platform", "linux"):
+            failed = tools._prepare_boards(self.root, boards, {}, report, None, progress, firmware)
+            receipt = tools._firmware_failure_receipt()  # As this platform records it.
+        self.assertEqual(failed, ["ESP8266_GENERIC"])
+        self.assertEqual(built, [("ESP32_GENERIC_C3", False), ("FIXTURE_NO_RELEASE", False)])
+        self.assertEqual(tools._record(self.root / "builds/ESP8266_GENERIC" / tools._FAILED_MARK), receipt)
+        rows = [dict(status.boards) for status in statuses if status.boards]
+        self.assertEqual(rows[0], {board.id: "Waiting" for board in boards[:4]})
+        self.assertEqual(rows[-1], {"ESP32_GENERIC": "Ready", "ESP32_GENERIC_S3": "Ready",
+                                    "ESP32_GENERIC_C3": "Builds next", "ESP8266_GENERIC": "Download failed"})
+        lines = [call.args[0] for call in report.call_args_list]
+        self.assertIn("[ESP32_GENERIC_S3] fetched ESP32_GENERIC_S3", lines)
+        self.assertTrue(any(line.startswith("[ESP8266_GENERIC] MicroPython firmware for ESP8266_GENERIC could not "
+                                            "be downloaded") for line in lines), lines)
+        results = {call.args[0].id: call.args[3] for call in firmware.call_args_list if call.args[3] is not None}
+        self.assertEqual(results, {"ESP32_GENERIC": True, "ESP32_GENERIC_S3": True, "ESP8266_GENERIC": False,
+                                   "ESP32_GENERIC_C3": True, "FIXTURE_NO_RELEASE": True})
+
+    def test_a_cancel_stops_every_firmware_download(self):
+        boards = [board for board in tools.FIRMWARE_TARGETS if board.chip != "esp8266"][:5]
+        cancel = threading.Event()
+
+        def install(_root, board, *, report, cancelled):
+            if board == boards[0].id:
+                cancel.set()
+                raise InterruptedError("MicroPython operation cancelled.")
+            for _ in range(200):
+                if cancelled():
+                    raise InterruptedError("MicroPython operation cancelled.")
+                threading.Event().wait(0.01)
+            return True
+
+        with patch.object(tools, "_FIRMWARE_ASSETS", self.real_firmware_assets), \
+                patch.object(tools, "_install_prebuilt_firmware", side_effect=install), \
+                patch.object(tools, "_build_firmware", side_effect=AssertionError("no build after a cancel")), \
+                self.assertRaises(InterruptedError):
+            tools._prepare_boards(self.root, boards, {}, Mock(), cancel.is_set, tools.SetupProgress())
 
     def built_firmware(self, board, port):
         """A finished build of ``board`` configured from ``port``."""
@@ -1378,8 +1443,9 @@ class SketchChecks(unittest.TestCase):
         maximum = 0
         events = []
 
-        def build(root, board, env, *, report, cancelled, source, jobs):
+        def build(root, board, env, *, report, cancelled, source, jobs, prebuilt):
             nonlocal maximum
+            self.assertFalse(prebuilt)  # Bootstrap's downloads come first.
             with lock:
                 entered.add(board)
                 maximum = max(maximum, len(entered))
@@ -1401,6 +1467,7 @@ class SketchChecks(unittest.TestCase):
                 patch("main.core.build_resources.get_optimal_compiler_jobs", return_value=6), \
                 patch.object(tools, "ensure_micropython_source", return_value=source) as prepare_source, \
                 patch.object(tools, "_windows_gcc_paths", return_value="short"), \
+                patch.object(tools, "_released_firmware", return_value=False), \
                 patch.object(tools, "_build_firmware", side_effect=build):
             failed = tools._prepare_boards(self.root, boards, {}, Mock(), None, progress)
         prepare_source.assert_called_once()
@@ -1424,6 +1491,7 @@ class SketchChecks(unittest.TestCase):
         with patch.object(tools, "tool_store", return_value=self.root), \
                 patch.object(tools, "firmware_pending", return_value=boards), \
                 patch.object(tools, "_firmware_environment", return_value=(self.root, {})), \
+                patch.object(tools, "_released_firmware", return_value=False), \
                 patch.object(tools, "_build_firmware", side_effect=build):
             failed = tools.prepare_firmware(report=report, cancelled=None, progress=statuses.append, firmware=firmware)
         self.assertEqual((built, failed), (["ESP32_GENERIC_S3", "ESP32_GENERIC_C3"], ["ESP32_GENERIC_C3"]))

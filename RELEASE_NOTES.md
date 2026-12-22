@@ -89,6 +89,11 @@ them, see the [README](README.md).
   appears from its first line, and runs of unreadable bytes are summarized.
   With **Serial on Success** checked in the Build Console, a successful upload
   switches to the Serial Monitor; a failed build stays on the Build Console.
+  With **Clear Serial Monitor on Action** checked, an upload clears the Serial
+  Monitor again when it starts writing the board, so what the old firmware
+  printed while the sketch compiled no longer stays above the new firmware's
+  boot log (Main and MCU Lite). The box now starts checked on a new install;
+  a choice already saved stays as it was.
   The monitors' options (**Clear Build Console on Action**, **Serial on
   Success** and the others) sit in one row at each monitor's bottom-left at
   every window size, full screen included, and wrap only when the window is
@@ -101,7 +106,11 @@ them, see the [README](README.md).
   whether Compile and Upload are ready and, when not, why: no board or port, an
   action running, a Resources download or board preparation, or an open Resources
   window: Compile, Upload, Clean and Export wait until it closes. Pressing
-  Resources while its window is open brings it to the front.
+  Resources while its window is open brings it to the front. While an action
+  runs, the Resources, Project and Cloud buttons are locked, and so are MCU
+  Lite's Open sketch, Recent sketches and its Cloud sign-in, until it ends.
+  During Hard Reset, once the board connects, its boot connection bar ends as
+  one line, `Connected — release BOOT`, in place of the `Hold BOOT` line.
   Public web links open in the default browser. MCU links open HTML Preview
   when the current sketch contains HTML.
 - **Editor.** An offline Monaco editor with source tabs, bracket pairing,
@@ -122,7 +131,11 @@ them, see the [README](README.md).
   file type's icon (.ino, C/C++ sources and headers, assembly, HTML, CSS, JavaScript, text,
   Markdown). Tabs show only sketch files: .ino, .h, .cpp, .c, .S, .html, .css,
   .hpp, .js, .txt and your own .md notes (.py too in a MicroPython sketch); the
-  `AGENTS.md` MCU Flasher writes for assistants never takes a tab. A Markdown
+  `AGENTS.md` MCU Flasher writes for assistants never takes a tab, and a Cloud
+  upload leaves it out (each computer writes its own; an older cloud copy that
+  holds one never replaces it). It is for the AI only: **Find all in project**,
+  the Project selector's file list, Secret Keys and AI review never show it
+  either. A Markdown
   tab's **Preview** shows the note formatted, as on GitHub, and **Edit** returns
   to its text; notes are never compiled. The + chip's **New file** window shows
   each file type as a tile (.ino, .c, .cpp, .S, .h, .hpp, .md, .txt) and where the
@@ -318,8 +331,12 @@ them, see the [README](README.md).
   Hermes uses its own Python dependencies and its launcher is checked before the
   download is marked complete. OpenCode uses the installed CLI command.
   Settings sizes the assistant's text live. Its file edits are
-  highlighted for you to accept or reject, with lines added, changed and removed
-  counted in green, blue and red. With several changes in a file, Accept takes
+  highlighted for you to accept or reject in light colors that keep the code's
+  own syntax colors readable: added lines green, changed lines blue, and removed
+  lines shown in red where they were, with their original text, between the
+  lines around them. A changed line no longer has a red underline; its
+  original text is in its hover. The counts use the same green, blue and red.
+  With several changes in a file, Accept takes
   the one shown (1/3, then 2/3, then 3/3) and Reject drops the rest; or they are
   accepted as they arrive with Settings → AI
   Assistant → Auto Mode, also when several arrive at once. In Auto Mode the
@@ -332,7 +349,12 @@ them, see the [README](README.md).
   Console says the AI pressed it, and the assistant reads the outcome. When you
   ask the assistant for a library, it installs it with `mcu-flasher library`
   from the Arduino library index, where every Compile finds it, and a
-  notification says what was installed.
+  notification says what was installed; a header name such as
+  `Adafruit_NeoPixel.h` finds its library even when forks ship the same header.
+  The assistant reads and changes the sketch's **Flavour** with
+  `mcu-flasher flavour` (for example `mcu-flasher flavour PSRAM=opi`), when you
+  ask for it or a fix needs it; a notification says what it changed, and
+  **Flavour > Restore to default** undoes it. MCU Lite uses the same choices.
   One AI works on a
   sketch at a time: an assistant given a task while another works on the sketch,
   in the Assistant or a terminal, says so and waits; the subagents an assistant
@@ -431,7 +453,9 @@ them, see the [README](README.md).
   firmware comes ready-made from the `micropython-v1.29.0-firmware` release, one
   small archive per board checked against its pinned SHA-256, so the setup that
   took about two hours on Windows now spends most of its time downloading ESP-IDF.
-  A board whose download fails is built on the PC as before.
+  A board whose download fails is built on the PC as before. The boards'
+  firmware now downloads four at a time instead of one after another, so this
+  step finishes several times sooner on a normal connection.
   The ESP32-P4's MicroPython firmware builds again, on Windows and Linux. Setup
   left out ESP-IDF's version setting, so the P4's Wi-Fi component chose no
   co-processor and the build stopped at "Unknown Slave Target".
@@ -508,7 +532,11 @@ them, see the [README](README.md).
   downloads the official, checksum-checked Git for Windows (MinGit, about 40 MB)
   once into the app folder, beside the one MicroPython setup uses; Ubuntu,
   Linux Mint and Fedora install Git with Bootstrap's other system tools. Until
-  Git is ready, an update uses GitHub's source archive instead.
+  Git is ready, an update uses GitHub's source archive instead. Windows
+  Bootstrap now gets Git for Windows as one of its own checks, and when
+  GitHub's API does not answer (its hourly limit, for example) it gets Git
+  first and checks the repository through it, so a copy without Git no longer
+  misses an update. Ubuntu, Linux Mint and Fedora check through Git the same way.
   An application update shows its stage, percentage and elapsed time on the
   status line, with no progress bar.
   The first start asks, in a floating panel before anything downloads, whether

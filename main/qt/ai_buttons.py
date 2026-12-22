@@ -1,5 +1,6 @@
 """Clean, Compile, Upload and Web Bundle pressed by the sketch's AI with `mcu-flasher` (main/core/ai_buttons.py),
-and `mcu-flasher library NAME`, which installs a library the user asked the AI for (main/core/library_install.py).
+`mcu-flasher library NAME`, which installs a library the user asked the AI for (main/core/library_install.py), and
+`mcu-flasher flavour`, which reads or sets the sketch's Flavour as the Flavour menu does (main/core/board_flavour.py).
 
 Twice a second a worker looks for the command's request in the open sketch's build cache. MCU Flasher
 presses the button as a click would, so the user watches the action in the Build Console, then answers
@@ -19,6 +20,41 @@ from main.core.constants import PROJECT_BUILD_CACHE_DIR
 OUTPUT_LIMIT = 64 * 1024  # Characters of Build Console text in an answer; the log file holds more.
 
 
+def flavour_pick(state: dict, menu_name: str, option_name: str) -> tuple[dict, dict]:
+    """The menu and option a request names, by ID or by name (any case); OPTION `default` is the menu's default."""
+    fold = lambda text: " ".join(str(text).split()).casefold()
+    menus = state.get("menus") or []
+    menu = next((row for row in menus if fold(row["id"]) == fold(menu_name)), None) or next(
+        (row for row in menus if fold(row["title"]) == fold(menu_name)), None)
+    if menu is None:
+        raise ValueError(f"{state.get('board') or 'This board'} has no option {menu_name!r}. "
+                         f"Its menus: {', '.join(row['id'] for row in menus)}.")
+    if fold(option_name) == "default":
+        option_name = menu["default"]
+    options = [row for row in menu["options"] if row.get("supported", True)]
+    option = next((row for row in options if fold(row["id"]) == fold(option_name)), None) or next(
+        (row for row in options if fold(row["label"]) == fold(option_name)), None)
+    if option is None:
+        raise ValueError(f"{menu['title']} ({menu['id']}) has no option {option_name!r} in this build. Its options: "
+                         + ", ".join(f"{row['id']} ({row['label']})" for row in options) + ".")
+    return menu, option
+
+
+def flavour_text(state: dict) -> str:
+    """The Flavour as the command prints it: each menu's ID, title and current option, then its options."""
+    lines = [f"Flavour of {state.get('board') or 'the selected board'} for this sketch "
+             f"({state.get('changed', 0)} changed from the defaults):"]
+    for menu in state.get("menus") or []:
+        labels = {row["id"]: row["label"] for row in menu["options"]}
+        current = f"{menu['selected']} ({labels.get(menu['selected'], menu['selected'])})"
+        default = "" if menu["selected"] == menu["default"] else f", default {menu['default']}"
+        lines.append(f"- {menu['id']} · {menu['title']}: {current}{default}")
+        lines.append("    options: " + ", ".join(
+            f"{row['id']} ({row['label']})" + ("" if row.get("supported", True) else " [not in this build]")
+            for row in menu["options"]))
+    return "\n".join(lines)
+
+
 def _take(folder: Path) -> dict | None:
     """The waiting request, removed so it is pressed once; the command may have withdrawn it."""
     request = read_json(folder / REQUEST)
@@ -29,9 +65,12 @@ class AIButtons(QObject):
     _found = Signal(object, object)  # The folder looked in and its request, from the worker.
     _installed = Signal(object, object)  # A library install's record and result, from its worker.
 
-    def __init__(self, backend, toolbar, monitor_logs, sig_bus, parent: QObject | None = None):
+    def __init__(self, backend, toolbar, monitor_logs, sig_bus, parent: QObject | None = None, *,
+                 upload_speed=None, flavour_restored=None):
         super().__init__(parent)
         self._backend, self._toolbar, self._logs, self._bus = backend, toolbar, monitor_logs, sig_bus
+        # The window's own ways to change the upload speed and to follow a restore, as its Flavour menu does.
+        self._upload_speed, self._flavour_restored = upload_speed, flavour_restored
         self._io = ThreadPoolExecutor(1, thread_name_prefix="MCU_AIButtons")
         self._library_io = ThreadPoolExecutor(1, thread_name_prefix="MCU_AILibrary")  # Downloads take a while.
         self._looking = False
@@ -108,6 +147,9 @@ class AIButtons(QObject):
             return self._web_bundle(folder, ident)
         if button == "library":
             return self._library(folder, ident, str(request.get("library") or "").strip())
+        if button == "flavour":
+            flavour = request.get("flavour")
+            return self._flavour(folder, ident, flavour if isinstance(flavour, dict) else {})
         self._toolbar.press(button, lambda reason: self._answer(folder, ident, button, reason))
 
     def _web_bundle(self, folder: Path, ident: str) -> None:
@@ -119,6 +161,53 @@ class AIButtons(QObject):
         self._tell("Web Bundle", note)
         now = time.time()
         self._note(folder, pressed={"id": ident, "button": "web-bundle", "state": "done", "ok": True, "note": note,
+                                    "started": now, "alive": now, "finished": now})
+
+    def _flavour(self, folder: Path, ident: str, request: dict) -> None:
+        """List, set or restore the sketch's Flavour as the Flavour menu does; the answer lists it."""
+        backend = self._backend
+        try:
+            state = backend.flavour_state()
+        except Exception as error:
+            return self._refuse(folder, ident, "flavour", f"The board's options could not be read: {error}")
+        if not state.get("available"):
+            return self._refuse(folder, ident, "flavour", str(state.get("reason") or "This board has no options."))
+        restore, pairs = request.get("restore") is True, request.get("set") or []
+        if (restore or pairs) and (backend.is_compile_or_upload_active() or self._toolbar._is_busy()):
+            return self._refuse(folder, ident, "flavour", "Board options cannot change while MCU Flasher compiles "
+                                                          "or uploads. Try again when it finishes.")
+        try:
+            wanted = [flavour_pick(state, menu, option) for menu, option in pairs]
+        except (TypeError, ValueError) as error:
+            return self._refuse(folder, ident, "flavour", str(error))
+        changed = []
+        try:
+            if restore:
+                backend.restore_flavour()
+                if self._flavour_restored is not None:
+                    self._flavour_restored()
+                changed.append("every option back to its default")
+            from main.core.board_flavour import UPLOAD_SPEED_MENU
+            for menu, option in wanted:
+                if menu["selected"] == option["id"]:
+                    continue
+                if menu["id"] == UPLOAD_SPEED_MENU and self._upload_speed is not None:
+                    self._upload_speed(option["id"])  # Through Controls, as the menu does.
+                else:
+                    backend.set_flavour(menu["id"], option["id"])
+                changed.append(f"{menu['title']}: {option['label']}")
+            state = backend.flavour_state()
+        except Exception as error:
+            return self._refuse(folder, ident, "flavour", f"The Flavour did not change: {error}")
+        note = flavour_text(state)
+        if changed:
+            note = "Changed " + "; ".join(changed) + ". The next Compile uses it.\n" + note
+            self._backend.emit("notification", {"title": "The AI changed the Flavour",
+                                                "message": "The AI set " + "; ".join(changed)
+                                                + " for this sketch. Flavour > Restore to default undoes it.",
+                                                "type": "info"})
+        now = time.time()
+        self._note(folder, pressed={"id": ident, "button": "flavour", "state": "done", "ok": True, "note": note,
                                     "started": now, "alive": now, "finished": now})
 
     def _library(self, folder: Path, ident: str, name: str) -> None:

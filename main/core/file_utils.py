@@ -1478,6 +1478,19 @@ def _is_mcu_generated_instruction_file(path) -> bool:
         return False
 
 
+# The AI reads these at the sketch root; the person never sees them in the app.
+APP_INSTRUCTION_NOTES = frozenset({"agents.md"})
+
+
+def is_app_instruction_note(path) -> bool:
+    """AGENTS.md, and any Markdown note the app wrote for the AI, stays out of tabs, Find all,
+    file lists and AI review: it is the AI's working instructions, not part of the sketch."""
+    p = Path(path)
+    if p.suffix.lower() != ".md":
+        return False
+    return p.name.lower() in APP_INSTRUCTION_NOTES or _is_mcu_generated_instruction_file(p)
+
+
 def application_agent_guidance(project_dir) -> str:
     """Add application rules only to this codebase, never to ordinary sketches."""
     if not is_application_codebase_dir(project_dir):

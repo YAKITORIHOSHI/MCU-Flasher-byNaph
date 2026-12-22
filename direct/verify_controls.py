@@ -838,13 +838,20 @@ class ControlChecks(unittest.TestCase):
         self.assertIn("Upload: Select a serial port to upload.", statuses[-1]["lines"])
         # A running build says so at once, before the backend records its phase (seen on Windows: "Ready").
         self.backend.current_port = "COM99"
+        self.assertTrue(toolbar.btn_download.isEnabled())
         toolbar.on_operation_phase({"is_busy": True, "phase": "compile", "op": "upload"})
         self.assertEqual(statuses[-1], {"summary": "Compiling…", "tone": "busy",
                                         "lines": ["Wait for compile to finish."]})
+        # Resources, the Project selector and Cloud stay shut while an action runs.
+        for button in (toolbar.btn_download, toolbar.btn_project, toolbar.btn_cloud):
+            self.assertFalse(button.isEnabled(), button.text())
         toolbar.on_operation_phase({"is_busy": True, "phase": "flash", "op": "upload", "can_stop": False})
         self.assertEqual(statuses[-1]["summary"], "Uploading…")
+        self.assertFalse(toolbar.btn_download.isEnabled())
         toolbar.on_operation_phase({"is_busy": False})
         self.assertEqual(statuses[-1]["summary"], "Ready")
+        for button in (toolbar.btn_download, toolbar.btn_project, toolbar.btn_cloud):
+            self.assertTrue(button.isEnabled(), button.text())
 
     def test_android_export_stays_hidden_until_the_android_app_is_ready(self):
         window = self.own(QMainWindow())

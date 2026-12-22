@@ -116,7 +116,12 @@ class AiEditHistoryTest {
     fun theDiffShowsRemovedAndAddedLines() {
         val rows = AiRevert.diff(old, new)
         assertNotNull(rows.firstOrNull { it.kind == '-' && it.text == "int led = 13;" })
+        // A line that takes a removed line's place is changed; a line beyond those is added.
+        assertNotNull(rows.firstOrNull { it.kind == '~' && it.text == "int led = 2;" })
         assertNotNull(rows.firstOrNull { it.kind == '+' && it.text == "int button = 4;" })
+        assertNotNull(rows.firstOrNull { it.kind == '~' && it.text == "  delay(250);" })
+        assertEquals(listOf('+'), AiRevert.diff("a\n", "a\nb\n").map { it.kind })
+        assertEquals(listOf('-'), AiRevert.diff("a\nb\n", "a\n").map { it.kind })
         assertEquals(1 to 2, AiRevert.counts("a\nb\n", "a\nc\nd\n"))
     }
 }
