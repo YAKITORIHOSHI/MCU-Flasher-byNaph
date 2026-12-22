@@ -169,6 +169,24 @@ class SourceUpdateChecks(unittest.TestCase):
         self.assertNotIn("AGENTS.md", state["managed_files"])
         self.assertNotIn("LAUNCHER/WINDOWS.exe", state["managed_files"])
 
+    def test_a_long_file_name_updates_within_the_windows_path_limit(self):
+        """Every Windows copy once stopped updating here: the backup's temporary name passed 259 characters."""
+        name = "MCU_Flasher_APK/app/src/main/java/com/platformio/mcuflasher/assistant/SketchAssistant.kt"
+        for length in (240, 258, 300):  # The backup file's full path; Windows itself judges the last one.
+            with self.subTest(length=length), tempfile.TemporaryDirectory() as short:
+                self._file(self.install, name, b"installed\n")
+                self._file(self.source, name, b"staged %d\n" % length)
+                inside = len(f"/application-updates/{'k' * 24}/staging/backup-xxxxxxxx/{name}")
+                state = Path(short) / ("s" * (length - inside - len(short) - 1))
+                published, real_replace = [], os.replace
+                with patch.object(app_update.os, "replace",
+                                  lambda first, second: (published.append(str(first)), real_replace(first, second))):
+                    app_update.install_staged_source(self.install, self.source, self._source_names(extra=(name,)),
+                                                     self.candidate, strategy="fixture", state_base=state)
+                self.assertEqual((self.install / name).read_bytes(), b"staged %d\n" % length)
+                longest = max(len(path) for path in published if "backup-" in path)
+                self.assertTrue(length >= 260 or longest < 260, longest)
+
     def test_mid_copy_failure_restores_every_changed_application_file(self):
         original = {relative: (self.install / relative).read_bytes() for relative in app_update.REQUIRED_SOURCE_FILES}
         self._file(self.source, "zz-broken.py", b"new source\n")
