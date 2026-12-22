@@ -880,7 +880,8 @@ def _replace_file(temporary: Path, destination: Path) -> None:
 
 
 def _copy_file_atomically(source: Path, destination: Path, mode: int | None = None) -> None:
-    temporary = destination.parent / f".{destination.name}.mcu-update-{uuid.uuid4().hex}.tmp"
+    # A short name: the file's own plus 49 characters passed Windows' 259-character limit in the backup folder.
+    temporary = destination.parent / f".{uuid.uuid4().hex[:8]}.tmp"
     try:
         with source.open("rb") as reader, temporary.open("xb") as writer:
             shutil.copyfileobj(reader, writer, length=DOWNLOAD_CHUNK_BYTES)
@@ -958,8 +959,9 @@ def install_staged_source(root: Path | str, source_root: Path | str, source_name
     reason = update_skip_reason(root)
     if reason:
         raise ApplicationUpdateError(f"Automatic application update skipped: {reason}.")
+    from src.modules.bootstrap_platformio import extended_windows_path
     install_root = _installation_root(root)
-    staged_root = Path(source_root)
+    staged_root = Path(extended_windows_path(source_root))
     selected, preserved = _paths_from_names(staged_root, source_names)
     report = report or (lambda _message: None)
     state_file = update_state_path(install_root, state_base=state_base)
@@ -971,7 +973,7 @@ def install_staged_source(root: Path | str, source_root: Path | str, source_name
         stage_parent.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(stage_parent).free < MIN_FREE_SPACE_BYTES:
             raise ApplicationUpdateError("There is not enough free disk space to stage the source update.")
-        backup_root = Path(tempfile.mkdtemp(prefix="backup-", dir=stage_parent))
+        backup_root = Path(extended_windows_path(tempfile.mkdtemp(prefix="backup-", dir=stage_parent)))
     except OSError as exc:
         if isinstance(exc, ApplicationUpdateError):
             raise
@@ -1849,6 +1851,7 @@ def _extract_source_archive(archive: Path, destination: Path, *,
                             progress: Callable[[TransferProgress], None] | None = None,
                             ) -> tuple[Path, list[str]]:
     """Extract one GitHub checkout wrapper, rejecting links and path escapes."""
+    from src.modules.bootstrap_platformio import extended_windows_path
     try:
         with zipfile.ZipFile(archive) as bundle:
             infos = bundle.infolist()
@@ -1890,7 +1893,7 @@ def _extract_source_archive(archive: Path, destination: Path, *,
                 files.append((relative, info))
             if wrapper is None:
                 raise ApplicationUpdateError("The GitHub source archive is empty.")
-            source_root = destination / "source"
+            source_root = Path(extended_windows_path(destination / "source"))
             source_root.mkdir()
             unpacking = _counted_progress(progress, "Unpacking the source archive")
             for index, (relative, info) in enumerate(files, 1):
