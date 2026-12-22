@@ -469,7 +469,7 @@ class EditorReviewChecks(unittest.TestCase):
         self.assertEqual(before['banner'], 'flex')
         self.assertFalse(before['close']['disabled'])
         self.assertNotEqual(before['close']['display'], 'none')
-        self.assertEqual(len(before['decorations']), 4, before)
+        self.assertEqual(len(before['decorations']), 3, before)  # Added, changed, and where lines were removed.
         self.js("(() => {const close=document.getElementById('ai-history-close');close.focus();close.click();return true;})()")
         hidden = self.snapshot()
         self.assertEqual(hidden['banner'], 'none')
@@ -1104,41 +1104,42 @@ class EditorReviewChecks(unittest.TestCase):
         self.assertEqual(self.snapshot()['version'],before['version'])
         self.assertEqual(self.snapshot()['calls'],[])
 
-    def test_removed_anchor_and_existing_rulers_follow_each_theme(self):
+    def test_removed_lines_and_existing_rulers_follow_each_theme(self):
         self.review()
         themes = (
-            ('default','#f05050',{'#5ccc6e','#f05050'}),
-            ('light','#cf222e',{'#1a7f37','#cf222e'}),
-            ('solarized','#dc322f',{'#859900','#dc322f'}),
+            ('default','#ff7b72',{'#7ee787','#79c0ff','#ff7b72'}),
+            ('light','#cf222e',{'#1a7f37','#0969da','#cf222e'}),
+            ('solarized','#ff7b72',{'#7ee787','#79c0ff','#ff7b72'}),
         )
         for theme, expected, ruler_colors in themes:
             self.js('window.__reviewFixture.theme=' + json.dumps(theme) + '; window.setEditorTheme(window.__reviewFixture.theme); true')
+            self.async_js('await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); return true;')
             result = self.js(r"""(() => {
               const editor=window.editorInstance,model=editor.getModel();
-              const decorations=model.getAllDecorations().filter(d => String(d.options.glyphMarginClassName||'').startsWith('ai-edit-'));
-              const removed=decorations.find(d => d.options.glyphMarginClassName.includes('removed'));
-              const surface=document.querySelector('.monaco-editor');
-              const gutter=document.createElement('span');gutter.className=removed.options.glyphMarginClassName;
-              surface.appendChild(gutter);
-              const gutterColor=getComputedStyle(gutter,'::before').color;gutter.remove();
-              const line=document.createElement('span');line.className=removed.options.className||'';
-              surface.appendChild(line);const lineStyle=getComputedStyle(line);
+              const decorations=model.getAllDecorations().filter(d => String(d.options.className||'').startsWith('ai-edit-'));
+              const removed=decorations.find(d => d.options.className === 'ai-edit-removed-anchor-line');
+              const zone=document.querySelector('.monaco-editor .ai-edit-removed-zone');
+              const margin=document.querySelector('.monaco-editor .ai-edit-removed-zone-margin');
+              const line=document.createElement('span');line.className=removed.options.className;
+              document.querySelector('.monaco-editor').appendChild(line);const lineStyle=getComputedStyle(line);
               const result={solid:getComputedStyle(document.body).getPropertyValue('--diff-remove-solid').trim(),
-                gutterColor,ruler:removed.options.overviewRuler.color,className:removed.options.className,
-                inline:removed.options.inlineClassName||'',bg:lineStyle.backgroundColor,
-                boundary:lineStyle.borderBottomColor,boundaryWidth:lineStyle.borderBottomWidth,
-                decorationCount:decorations.length,rulers:decorations.map(d => d.options.overviewRuler.color)};
+                ruler:removed.options.overviewRuler.color,gutter:removed.options.glyphMarginClassName||'',
+                bg:lineStyle.backgroundColor,boundaryWidth:lineStyle.borderBottomWidth,
+                zoneText:zone?.textContent,zoneShadow:zone?getComputedStyle(zone).boxShadow:'',
+                marginColor:margin?getComputedStyle(margin).color:'',marginText:margin?.textContent,
+                rulers:decorations.map(d => d.options.overviewRuler.color)};
               line.remove();return result;
             })()""")
             self.assertEqual(result['solid'], expected, result)
             self.assertEqual(result['ruler'].lower(), expected, result)
             rgb = tuple(int(expected[i:i+2], 16) for i in (1,3,5))
-            self.assertEqual(result['gutterColor'], f'rgb({rgb[0]}, {rgb[1]}, {rgb[2]})', result)
-            self.assertEqual(result['boundary'], result['gutterColor'], result)
-            self.assertEqual(result['boundaryWidth'], '2px', result)
+            red = f'rgb({rgb[0]}, {rgb[1]}, {rgb[2]})'
+            # No marker or underline on the surviving line: the red block between the lines shows the removal.
+            self.assertEqual((result['gutter'], result['boundaryWidth']), ('', '0px'), result)
             self.assertIn(result['bg'], ('rgba(0, 0, 0, 0)','transparent'), result)
-            self.assertFalse(result['inline'], result)
-            self.assertEqual(result['decorationCount'], 4, result)
+            self.assertEqual(result['zoneText'], '2 lines removed here', result)
+            self.assertIn(red, result['zoneShadow'], result)
+            self.assertEqual((result['marginColor'], result['marginText']), (red, '\u2212'), result)
             self.assertEqual({color.lower() for color in result['rulers']}, ruler_colors, result)
             if CAPTURES:
                 self.async_js('await new Promise(resolve => setTimeout(resolve,80)); return true;')
@@ -1158,8 +1159,8 @@ class EditorReviewChecks(unittest.TestCase):
         self.assertEqual(whole['content'], whole['before'])
         self.assertEqual(whole['range']['startLineNumber'], 1, whole)
         self.assertEqual(whole['range']['endLineNumber'], 3, whole)
-        self.assertEqual(whole['inline'], 'ai-edit-removed-inline')
-        self.assertEqual(whole['ruler'], '#dc322f')
+        self.assertFalse(whole['inline'])
+        self.assertEqual(whole['ruler'], '#ff7b72')
 
     def test_theme_recolor_keeps_ranges_shifted_by_unsaved_edits(self):
         self.review()
@@ -1176,7 +1177,7 @@ class EditorReviewChecks(unittest.TestCase):
           return {original,shifted,recolored:ranges(),content,after:model.getValue(),
             version,afterVersion:model.getAlternativeVersionId()};
         })()""")
-        self.assertEqual(len(result['original']), 4, result)
+        self.assertEqual(len(result['original']), 2, result)  # The added and the changed line.
         for original, shifted in zip(result['original'], result['shifted']):
             self.assertEqual(shifted['kind'], original['kind'])
             self.assertEqual(shifted['range']['startLineNumber'], original['range']['startLineNumber'] + 2)

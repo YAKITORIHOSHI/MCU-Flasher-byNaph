@@ -115,7 +115,9 @@ support for a combination only after its physical milestones pass.
   install, download or for a library, a reply's ```` ```library ```` block (`NAME[@VERSION]`, NAME a Library
   Manager name or one of its headers, `LibraryCatalog.release`) is installed through
   `FlashController.installLibrariesFor`, refused while a build runs, with close names suggested
-  (`searchArduinoLibraries`); the result is the reply's note.
+  (`searchArduinoLibraries`); the result is the reply's note. An install that can't start says so instead of repeating the last install's message.
+- AI and Flavour: `FlashController.flavourForAssistant` lists the selected board's menus (`- ID (Title): current, default; choices id=label`, supported choices only) for `SketchAssistant.systemPrompt(flavour =)`. When the question is about options (`flavourAsk`), a reply's ```` ```flavour ```` block (`MENU=CHOICE` lines, or `restore`) becomes a `FlavourRequest` that `FlashController.applyFlavourRequest` applies as the Flavour dialog does (restore first, ids or titles/labels, case ignored); the result is the reply's note. Skill: `assets/assistant/skills/7-flavour.md`.
+- AI edit previews (`AiEditsCard.ChangePreview`): `AiRevert.diff` marks removed lines `-` (red), lines that take a removed line's place `~` (blue, shown as `±`) and lines beyond them `+` (green), light colors on a 0.22 tint (`diffInk`).
 - No firmware package import: the user had the USB flasher's package flow removed (2026-12-06).
   Desktop Export for Android still writes the format below; its reader survives only in the unit
   tests (`app/src/test/.../FirmwareArchive.kt`).
@@ -144,7 +146,14 @@ support for a combination only after its physical milestones pass.
   desktop's templates (`SketchKind`), plus optional extra files. For a `.c` main the AI assistant keeps everything 100% C, with no C++
   dependencies (`assets/assistant/skills/5-arduino-c.md`); `6-plc-assembly.md` covers PLC sketches.
 - **Secret Keys** (`SecretKeysDialog.kt`, `SecretKeyStore`) keeps the desktop's sketch and global keys,
-  sealed with the Android Keystore.
+  sealed with the Android Keystore. Local and Global have **Add from Cloud** once Cloud Keys are open, as on the
+  desktop: `CloudKeyPicker` lists Cloud Keys by name and type (never values; a search field past six;
+  MicroPython types disabled), copies the picked one with its type, and asks before replacing a key of the
+  same name.
+- The app's agent notes (`SketchLayout.isAppNote`: root `AGENTS.md`, `OPENCODE.md`) are for AI agents only:
+  never a tab, never found by the library or editor search (`SketchStore.searchableFiles`), and never in Cloud
+  (`CloudSketchClient` leaves them out of a push or upload, the link hashes ignore them, and a pull keeps the
+  phone's copy).
 - Cloud stores each file under the desktop's flat names: root files as they are, `src/h/x.h` as
   `src~h~x.h.txt`, `data/x` as `data~x.txt` (`data.b64~` for binary files), a root `.md` as
   `note~README.md.txt`; `%` and `~` in names escape to `%25` and `%7E`. `CloudSketchClient` maps them back
@@ -180,7 +189,11 @@ support for a combination only after its physical milestones pass.
   `.ino .cpp .h .hpp`, `sketch-c` for `.c`, `avrasm` for `.S` (all built in `SketchGrammar`'s locator: C/C++
   add `sketch-type` and `sketch-constant` tokens for C/Arduino types and ALL_CAPS registers; `avrasm` colors
   comments, `#` directives, `.` directives, labels, mnemonics, registers and numbers), Python for `.py`,
-  markup for `.html`, CSS, JavaScript, JSON and Markdown, and none for `.txt`.
+  markup for `.html`, CSS, JavaScript, JSON and Markdown, and none for `.txt`. Colors are `SyntaxInk` slots
+  (Sora color ids 300+, set by `sketchColors()`): MCU files take the desktop editor's `arduinoDark` palette
+  (Arduino IDE 2: keywords and types teal, control flow and AVR branches pink by keyword text, calls and labels
+  orange, values, constants and registers pale cyan, directives blue); web, JSON, Python and Markdown take VS
+  Code Dark+. The locator adds numbers and #hex colors to CSS and names, values and calls inside `#define`.
 - Arduino C++, Arduino C and AVR assembly only. MicroPython (interpreter firmware or `.py` sketches) is out of scope for the
   APK; Export for Android stays disabled for MicroPython sketches (`android_export_available`).
 

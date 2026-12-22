@@ -40,15 +40,21 @@ COLORS = r"""
   state.removed.anchor=read('.ai-edit-removed-anchor-line');
   state.removed.anchorGutter=read('.ai-edit-removed-anchor-gutter');
   const tokens={};
-  for (const kind of ['add','remove']) {
+  for (const kind of ['add','remove','modify']) {
     const css=getComputedStyle(document.body);
     tokens[kind]={solid:css.getPropertyValue('--diff-'+kind+'-solid').trim(),
       text:css.getPropertyValue('--diff-'+kind+'-text').trim(),
       rgb:css.getPropertyValue('--diff-'+kind+'-rgb').trim()};
   }
-  return {state,tokens,decorations:decorations.map(d=>({range:d.range,className:d.options.className,
+  const zones=Array.from(document.querySelectorAll('.monaco-editor .ai-edit-removed-zone')).map(node=>{
+    const css=getComputedStyle(node),r=node.getBoundingClientRect(),zone=node.closest('.view-zones > div')||node;
+    return {text:Array.from(node.children).map(row=>row.textContent),bg:css.backgroundColor,
+      border:css.boxShadow,margin:node.closest('.monaco-editor').querySelector('.ai-edit-removed-zone-margin')?.textContent||'',top:parseFloat(zone.style.top||'0'),height:r.height};});
+  const lineTop=n=>editor.getTopForLineNumber(n)-editor.getScrollTop();
+  return {state,tokens,zones,lineTops:Array.from({length:model.getLineCount()},(_,i)=>lineTop(i+1)),decorations:decorations.map(d=>({range:d.range,className:d.options.className,
     inline:d.options.inlineClassName||'',gutter:d.options.glyphMarginClassName,
     ruler:d.options.overviewRuler?.color,hover:d.options.glyphMarginHoverMessage||null})),
+    hovers:model.getAllDecorations().map(d=>d.options.hoverMessage?.value).filter(Boolean),
     model:{text:model.getValue(),version:model.getAlternativeVersionId(),undo:model.canUndo(),redo:model.canRedo()},
     tabs:Array.from(document.querySelectorAll('#tab-bar .tab')).map(t=>({path:t._filePath,
       dirty:t.querySelector('.dirty-dot').style.display})),
@@ -85,33 +91,38 @@ class AiDiffColorChecks(fixture.EditorReviewChecks):
         self.async_js("await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));return true;")
         return self.js(COLORS)
 
-    def assert_green(self, actual, tokens):
+    def assert_tint(self, actual, tokens):
+        """A light, static tint of the kind's color: the code keeps its own syntax colors."""
         self.assertIsNotNone(actual['line'], actual)
-        self.assertIsNotNone(actual['inline'], actual)
+        self.assertIsNone(actual['inline'], actual)
         self.assertEqual(actual['line']['animation'], 'none', actual)
         self.assertEqual(actual['line']['border'], rgb(tokens['solid']), actual)
-        self.assertEqual(actual['inline']['fg'], rgb(tokens['text']), actual)
-        self.assertEqual(actual['inline']['bg'], 'rgba(' + tokens['rgb'] + ', 0.4)', actual)
+        self.assertEqual(actual['line']['bg'], 'rgba(' + tokens['rgb'] + ', 0.16)', actual)
+        self.assertEqual(actual['gutter']['marker'], rgb(tokens['solid']), actual)
 
-    def test_replacement_after_is_static_green_with_red_original_marker_in_every_theme(self):
+    assert_green = assert_tint
+
+    def test_replacement_after_is_light_blue_without_a_red_underline_in_every_theme(self):
         self.show_diff('// keep\nint oldValue = 1;\n// tail\n', '// keep\nint newValue = 2;\n// tail\n')
         baseline = self.js(COLORS)
         for theme in ('default','light','solarized'):
             with self.subTest(theme=theme):
                 observed = self.colors(theme)
-                self.assert_green(observed['state']['modified'], observed['tokens']['add'])
-                marker = observed['state']['removed']['anchorGutter']
-                self.assertIsNotNone(marker, observed)
-                self.assertEqual(marker['marker'], rgb(observed['tokens']['remove']['solid']))
+                self.assert_tint(observed['state']['modified'], observed['tokens']['modify'])
+                self.assertIsNone(observed['state']['removed']['anchor'], observed)
+                self.assertIsNone(observed['state']['removed']['anchorGutter'], observed)
+                self.assertEqual(observed['zones'], [], observed)
                 self.assertEqual({d['ruler'].lower() for d in observed['decorations']},
-                                 {observed['tokens']['add']['solid'],observed['tokens']['remove']['solid']})
+                                 {observed['tokens']['modify']['solid']})
+                self.assertTrue(any('int oldValue = 1;' in (d['hover'] or {}).get('value', '')
+                                    for d in observed['decorations']), observed)
                 for key in ('model','tabs','calls'):
                     self.assertEqual(observed[key], baseline[key], key)
                 if CAPTURES:
                     self.assertTrue(self.view.grab().save(str(CAPTURES / f'ai-replacement-{theme}.png')))
 
-    def test_added_rows_are_green_and_pure_deletion_keeps_survivor_untinted(self):
-        before='// keep\n// removed old line\n// tail\n'
+    def test_added_rows_are_green_and_removed_lines_show_in_red_where_they_were(self):
+        before='// keep\n// removed old line\n// second removed\n// tail\n'
         after='// keep\n// tail\n'
         self.show_diff(before,after)
         for theme in ('default','light','solarized'):
@@ -119,11 +130,20 @@ class AiDiffColorChecks(fixture.EditorReviewChecks):
                 observed=self.colors(theme)
                 self.assertIsNone(observed['state']['modified']['line'])
                 self.assertIsNone(observed['state']['removed']['line'])
-                self.assertIsNone(observed['state']['removed']['inline'])
                 anchor=observed['state']['removed']['anchor']
                 self.assertIsNotNone(anchor,observed)
-                self.assertEqual(anchor['boundary'],rgb(observed['tokens']['remove']['solid']))
-                self.assertEqual(anchor['bg'],'rgba(0, 0, 0, 0)')
+                self.assertEqual(anchor['bg'],'rgba(0, 0, 0, 0)')  # The surviving line stays untinted.
+                self.assertEqual(len(observed['zones']),1,observed)
+                zone=observed['zones'][0]
+                self.assertEqual(zone['text'],['// removed old line','// second removed'])
+                self.assertEqual(zone['bg'],'rgba(' + observed['tokens']['remove']['rgb'] + ', 0.16)')
+                self.assertIn(rgb(observed['tokens']['remove']['solid']),zone['border'])
+                self.assertEqual(zone['margin'],'\u2212\n\u2212')  # A marker in the gutter for each line.
+                tops=observed['lineTops']
+                # Between "// keep" and "// tail", two lines tall.
+                line_height=zone['height']/2
+                self.assertGreater(line_height,0)
+                self.assertAlmostEqual(tops[1]-tops[0],3*line_height,delta=2)
         self.show_diff('// keep\n// tail\n','// keep\n// added new line\n// tail\n')
         for theme in ('default','light','solarized'):
             observed=self.colors(theme)
@@ -135,11 +155,8 @@ class AiDiffColorChecks(fixture.EditorReviewChecks):
         for theme in ('default','light','solarized'):
             with self.subTest(theme=theme):
                 observed=self.colors(theme)
-                removed=observed['state']['removed']
-                self.assertIsNotNone(removed['line'],observed)
-                self.assertEqual(removed['line']['border'],rgb(observed['tokens']['remove']['solid']))
-                self.assertEqual(removed['line']['animation'],'none')
-                self.assertEqual(removed['inline']['fg'],rgb(observed['tokens']['remove']['text']))
+                self.assert_tint(observed['state']['removed'],observed['tokens']['remove'])
+                self.assertEqual(observed['zones'],[])
                 self.assertEqual(observed['model']['text'],before)
 
     def test_original_text_hover_is_code_safe_and_bounded_without_model_writes(self):
@@ -148,9 +165,9 @@ class AiDiffColorChecks(fixture.EditorReviewChecks):
         after='// keep\n' + '\n'.join('int replacement' + str(n) + ' = 1;' for n in range(35)) + '\n// tail\n'
         self.show_diff(before,after)
         observed=self.colors('default')
-        red=[d for d in observed['decorations'] if d['className']=='ai-edit-removed-anchor-line']
-        self.assertEqual(len(red),1)
-        hover=red[0]['hover']
+        blue=[d for d in observed['decorations'] if d['className']=='ai-edit-modified-line']
+        self.assertEqual(len(blue),1)
+        hover=blue[0]['hover']
         self.assertIn(original,hover['value'])
         self.assertIn('Preview truncated.',hover['value'])
         self.assertLessEqual(len(hover['value'].encode('utf-8')),4400)
@@ -170,9 +187,8 @@ class AiDiffColorChecks(fixture.EditorReviewChecks):
                        '// keep\nnew one\nnew two\n// tail\n',fallback=True)
         for theme in ('default','light','solarized'):
             observed=self.colors(theme)
-            self.assert_green(observed['state']['modified'],observed['tokens']['add'])
-            marker=observed['state']['removed']['anchorGutter']
-            self.assertEqual(marker['marker'],rgb(observed['tokens']['remove']['solid']))
+            self.assert_tint(observed['state']['modified'],observed['tokens']['modify'])
+            self.assertIsNone(observed['state']['removed']['anchorGutter'])
             self.assertTrue(any('old one' in (d['hover'] or {}).get('value','') for d in observed['decorations']))
 
     def test_exhausted_original_prefix_is_scanned_once_across_failed_preview_hunks(self):
@@ -223,6 +239,63 @@ class AiDiffColorChecks(fixture.EditorReviewChecks):
         self.async_js('await window.__colorModel.redo();return true;')
         self.assertEqual(self.js(state)['model'],baseline['model'])
         self.assertEqual(self.js(COLORS)['calls'],[])
+
+
+    def test_removed_zones_follow_edits_tab_switches_and_clearing(self):
+        before='// keep\nint gone = 1;\n// middle\n// end one\n// end two\n'
+        after='// keep\n// middle\n'
+        self.show_diff(before,after)
+        observed=self.colors('default')
+        self.assertEqual([zone['text'] for zone in observed['zones']],
+                         [['int gone = 1;'],['// end one','// end two']])
+        tops=observed['lineTops']
+        self.assertLess(observed['zones'][0]['top'],tops[1])  # Above "// middle".
+        self.assertGreaterEqual(observed['zones'][1]['top'],tops[1])  # After the last line.
+        # Typing above moves the zone with its line; an unrelated tab shows none; coming back shows them.
+        moved=self.async_js(r"""
+          const model=editorInstance.getModel();
+          model.applyEdits([{range:new monaco.Range(1,1,1,1),text:'// typed\n'}]);
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          const zone=document.querySelector('.monaco-editor .ai-edit-removed-zone').closest('.view-zones > div');
+          const middle=editorInstance.getTopForLineNumber(3)-editorInstance.getScrollTop();
+          const first=parseFloat(zone.style.top);
+          const other=monaco.editor.createModel('// other file\n','cpp');
+          editorInstance.setModel(other);
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+          const elsewhere=document.querySelectorAll('.monaco-editor .ai-edit-removed-zone').length;
+          editorInstance.setModel(model);
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+          const back=document.querySelectorAll('.monaco-editor .ai-edit-removed-zone').length;
+          window.clearAiDiffHighlights();
+          const cleared=document.querySelectorAll('.monaco-editor .ai-edit-removed-zone').length;
+          other.dispose();
+          return {first,middle,elsewhere,back,cleared};
+        """)
+        self.assertLess(moved['first'],moved['middle'])
+        self.assertEqual((moved['elsewhere'],moved['back'],moved['cleared']),(0,2,0),moved)
+
+    def test_one_review_shows_green_added_blue_changed_and_red_removed_together(self):
+        before=('#include <Arduino.h>\n\nvoid setup() {\n  Serial.begin(115200);\n  Serial.printf("Flash: %u MB\\n", size);\n'
+                '  pinMode(2, OUTPUT);\n  debugDump();\n}\n\nvoid loop() {\n  delay(500);\n}\n')
+        after=('#include <Arduino.h>\n#include <inttypes.h>\n\nvoid setup() {\n  Serial.begin(115200);\n'
+               '  Serial.printf("Flash: %" PRIu32 " MB\\n", size);\n  pinMode(2, OUTPUT);\n}\n\nvoid loop() {\n  delay(500);\n}\n')
+        self.show_diff(before,after)
+        for theme in ('default','light','solarized'):
+            with self.subTest(theme=theme):
+                observed=self.colors(theme)
+                self.assert_tint(observed['state']['added'],observed['tokens']['add'])
+                self.assert_tint(observed['state']['modified'],observed['tokens']['modify'])
+                self.assertEqual([zone['text'] for zone in observed['zones']],[['  debugDump();']])
+                if CAPTURES:
+                    self.assertTrue(self.view.grab().save(str(CAPTURES / f'ai-review-mixed-{theme}.png')))
+
+    def test_long_removals_are_bounded_and_say_how_many_more(self):
+        before='// keep\n' + ''.join(f'int removed{n} = {n};\n' for n in range(100)) + '// tail\n'
+        self.show_diff(before,'// keep\n// tail\n')
+        zone=self.colors('default')['zones'][0]
+        self.assertEqual(len(zone['text']),41)
+        self.assertEqual(zone['text'][0],'int removed0 = 0;')
+        self.assertEqual(zone['text'][-1],'60 more removed lines')
 
 
 def load_tests(loader, tests, pattern):

@@ -340,7 +340,7 @@ internal class SketchStore(storage: File, accountId: String) {
      */
     fun searchSketches(query: String): List<SketchSearchResult> = synchronized(fileLock) {
         val files = sketches().flatMap { (name, folder) ->
-            visibleFiles(folder).map { file ->
+            searchableFiles(folder).map { file ->
                 val path = file.relativeTo(folder).invariantSeparatorsPath
                 // A sketch's text files are tabs in the editor; anything else is found but opens the sketch only.
                 SearchableFile(name, path, SketchLayout.isSketchPath(path)) { readSearchable(file) }
@@ -356,7 +356,7 @@ internal class SketchStore(storage: File, accountId: String) {
     fun searchSketch(name: SketchName, query: String, tabs: List<SketchFile>): List<SketchSearchResult> = synchronized(fileLock) {
         val folder = File(accountDirectory, name.stem)
         val tabNames = tabs.map { it.name }.toSet()
-        val others = if (!folder.isDirectory) emptyList() else visibleFiles(folder)
+        val others = if (!folder.isDirectory) emptyList() else searchableFiles(folder)
             .map { it.relativeTo(folder).invariantSeparatorsPath to it }
             .filter { (path, _) -> path !in tabNames }
             .map { (path, file) -> SearchableFile(name, path, false) { readSearchable(file) } }
@@ -467,6 +467,9 @@ internal class SketchStore(storage: File, accountId: String) {
             File(retired, SECRET_KEYS_FILE).takeIf { it.isFile }?.renameTo(File(destination, SECRET_KEYS_FILE))
             // The sketch's board options stay on this phone, as its saved builds do.
             File(retired, SketchFlavour.FILE).takeIf { it.isFile }?.renameTo(File(destination, SketchFlavour.FILE))
+            // The app's agent notes are never in Cloud, so a pull keeps this phone's copy.
+            retired.listFiles()?.filter { it.isFile && SketchLayout.isAppNote(it.name) && !File(destination, it.name).exists() }
+                ?.forEach { it.renameTo(File(destination, it.name)) }
         } finally {
             stage.deleteRecursively()
             retired.deleteRecursively()
@@ -500,6 +503,10 @@ internal class SketchStore(storage: File, accountId: String) {
         .onEnter { it == folder || !it.name.startsWith(".") }
         .filter { it.isFile && !it.name.startsWith(".") }
         .toList()
+
+    /** The files the user can find: [visibleFiles] but the app's own agent notes (AGENTS.md), which only the AI reads. */
+    private fun searchableFiles(folder: File): List<File> =
+        visibleFiles(folder).filterNot { SketchLayout.isAppNote(it.relativeTo(folder).invariantSeparatorsPath) }
 
     /** The main file, then the root's other files, then `src` and `data`, each by path. */
     private fun readFiles(name: SketchName): List<SketchFile> {
@@ -574,7 +581,8 @@ internal class SketchStore(storage: File, accountId: String) {
         val json = JsonParser.parseString(File(folder, CLOUD_LINK).readText()).asJsonObject
         CloudLink(
             json["id"].asString, json["revision"].asInt,
-            json["files"].asJsonObject.entrySet().associate { (name, digest) -> name to digest.asString },
+            json["files"].asJsonObject.entrySet().filterNot { SketchLayout.isAppNote(it.key) }
+                .associate { (name, digest) -> name to digest.asString },
         )
     } catch (_: IOException) {
         null
@@ -598,7 +606,9 @@ internal class SketchStore(storage: File, accountId: String) {
         }
     }
 
-    private fun hashes(files: List<SketchFile>): Map<String, String> = files.associate { it.name to sha256(it.source) }
+    // The app's own agent notes (AGENTS.md) never go to Cloud, so they never make a copy differ from it.
+    private fun hashes(files: List<SketchFile>): Map<String, String> =
+        files.filterNot { SketchLayout.isAppNote(it.name) }.associate { it.name to sha256(it.source) }
 
     companion object {
         private val fileLock = Any()

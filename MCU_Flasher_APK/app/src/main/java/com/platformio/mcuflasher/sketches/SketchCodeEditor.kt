@@ -116,17 +116,5 @@ private fun sketchColors() = SchemeDarcula().apply {
         EditorColorScheme.BLOCK_LINE_CURRENT to SlateBlue,
         EditorColorScheme.SCROLL_BAR_THUMB to SlateBlue,
         EditorColorScheme.SCROLL_BAR_THUMB_PRESSED to Mist,
-        // Distinct hues on the navy page, so keywords, values, names and comments read apart at a glance.
-        EditorColorScheme.KEYWORD to Color(0xFFC792EA),
-        EditorColorScheme.IDENTIFIER_VAR to Color(0xFFF78C6C),
-        EditorColorScheme.IDENTIFIER_NAME to Color(0xFFFFCB6B),
-        EditorColorScheme.COMMENT to Color(0xFF7F93B5),
-        EditorColorScheme.LITERAL to Color(0xFFC3E88D),
-        EditorColorScheme.FUNCTION_NAME to Color(0xFF82AAFF),
-        EditorColorScheme.ANNOTATION to Color(0xFFFF9CAC),
-        EditorColorScheme.OPERATOR to Color(0xFF89DDFF),
-        EditorColorScheme.HTML_TAG to Color(0xFFF07178),
-        EditorColorScheme.ATTRIBUTE_NAME to Color(0xFFFFCB6B),
-        EditorColorScheme.ATTRIBUTE_VALUE to Color(0xFFC3E88D),
-    )) setColor(id, color.toArgb())
+    ) + SyntaxInk.colors) setColor(id, color.toArgb())
 }

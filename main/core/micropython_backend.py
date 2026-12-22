@@ -174,7 +174,7 @@ def start(api, kind: str, *, erase: bool = False) -> None:
     cfg = load_gui_config()
     if getattr(api, "clear_console_on_action", cfg.get("clear_console_on_action", True)):
         api.emit("console:clear", None)
-    if getattr(api, "clear_serial_on_action", cfg.get("clear_serial_on_action", False)):
+    if getattr(api, "clear_serial_on_action", cfg.get("clear_serial_on_action", True)):
         api.clear_serial_output()
 
     op = "upload" if kind in ("upload", "flash") else "compile"

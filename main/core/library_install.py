@@ -40,6 +40,10 @@ def library_catalog(*, fetch: bool = True) -> dict | None:
     return engine._group_libraries(data["libraries"])
 
 
+def _letters(text: str) -> str:
+    return "".join(char for char in text.casefold() if char.isalnum())
+
+
 def find_library(query: str, catalog: dict) -> tuple[dict | None, list[str]]:
     """The one library a name (or a header such as Adafruit_NeoPixel.h) means, else close names to offer."""
     wanted = query.strip().casefold()
@@ -50,6 +54,12 @@ def find_library(query: str, catalog: dict) -> tuple[dict | None, list[str]]:
                  if any(header.casefold() == wanted for header in item.get("includes") or ())]
     if len(by_header) == 1:
         return by_header[0], []
+    # Forks and bundles often ship a popular header too: Adafruit_NeoPixel.h means Adafruit NeoPixel,
+    # the one library whose name spells the header's own name.
+    stem = _letters(wanted.rsplit(".", 1)[0]) if by_header else ""
+    named = [item for item in by_header if stem and _letters(item.get("name", "")) == stem]
+    if len(named) == 1:
+        return named[0], []
     close = sorted((name for name in catalog if wanted in name.casefold()), key=lambda name: (len(name), name))
     if len(close) == 1 and not by_header:
         return catalog[close[0]], []

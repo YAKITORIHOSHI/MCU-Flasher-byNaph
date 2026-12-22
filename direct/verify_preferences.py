@@ -90,6 +90,10 @@ class PreferenceChecks(unittest.TestCase):
             self.assertTrue(config._save_raw_config({"shared": {"cloud_autosave_seconds": stored}}))
             self.assertEqual(config.get_cloud_autosave_seconds(), expected, stored)
 
+    def test_clear_serial_monitor_on_action_starts_checked(self):
+        # A new install clears the Serial Monitor on each action; a saved choice still wins.
+        self.assertTrue(config._INSTANCE_PREFERENCE_DEFAULTS["clear_serial_on_action"])
+
     def test_new_pid_inherits_checkbox_choices_but_not_hardware(self):
         cfg = config.load_gui_config()
         for key, value in {

@@ -254,7 +254,7 @@ from main.core.file_utils import (
     get_project_root_source_files, robust_rmtree,
     is_unc_or_network_path, _unc_share_root, classify_platformio_failure,
     retry_transient_file_operation, write_source_text, project_source_path, is_network_storage,
-    _is_mcu_generated_instruction_file,
+    _is_mcu_generated_instruction_file, is_app_instruction_note,
 )
 
 # The sketch tabs show only these file types (".s" is .S, compared in lower case); MicroPython adds .py.
@@ -268,10 +268,7 @@ def is_sketch_tab_file(path: Path) -> bool:
     suffix = path.suffix.lower()
     if suffix not in MICROPYTHON_TAB_EXTENSIONS:
         return False
-    if suffix == ".md":
-        if path.name.lower() == "agents.md" or _is_mcu_generated_instruction_file(path):
-            return False
-    return True
+    return not is_app_instruction_note(path)
 
 
 from main.core.toolchain import (
@@ -566,7 +563,7 @@ class MCUWebBackendAPI:
         self.skip_compile = False
         self.timestamp_enabled: bool = bool(config.get("timestamp_enabled", False))
         self.clear_console_on_action: bool = bool(config.get("clear_console_on_action", True))
-        self.clear_serial_on_action: bool = bool(config.get("clear_serial_on_action", False))
+        self.clear_serial_on_action: bool = bool(config.get("clear_serial_on_action", True))
         # Summarize runs of unreadable bytes instead of printing every one as \\xNN.
         self.serial_collapse_noise: bool = bool(config.get("serial_collapse_noise", True))
         self.reset_on_baud_change: bool = bool(get_reset_on_baud_change())
@@ -925,6 +922,9 @@ class MCUWebBackendAPI:
         pywebview JS   — only when ``self._window`` is set (Monaco editor
                          iframe uses this channel for editor events).
         """
+        if (event_name == "operation:phase" and isinstance(data, dict) and data.get("phase") == "flash"
+                and data.get("op") == "upload"):
+            self._clear_serial_for_upload()
         if event_name in ("console:log", "notification") and isinstance(data, dict):
             # A library is named by its name and version in every line a person reads, never its folder.
             from src.modules.library_names import hide_library_paths
@@ -3003,7 +3003,8 @@ class MCUWebBackendAPI:
             return {"success": False, "error": f"Save or discard unsaved changes in '{target.name}' before deleting it."}
         if self._is_main_file(target) and target.name not in self.duplicate_main_files():
             return {"success": False, "error": "The project needs its main sketch file."}
-        all_sources = get_sketch_files_fast(self.sketch_dir_path, self.project_source_extensions)
+        all_sources = [path for path in get_sketch_files_fast(self.sketch_dir_path, self.project_source_extensions)
+                       if not is_app_instruction_note(path)]
         if len(all_sources) <= 1:
             return {"success": False, "error": "Cannot delete the only source file in the project."}
         try:
@@ -4841,6 +4842,22 @@ class MCUWebBackendAPI:
             self.emit("serial:clear", None)
         return True
 
+    def _clear_serial_for_upload(self) -> None:
+        """Clear Serial Monitor on Action, for an upload: clear when the write begins, not only when the
+        action starts. The old firmware keeps printing while the sketch compiles, and those lines stayed
+        above the new firmware's boot output. A monitor still open is cleared once more as it closes for
+        the write, so nothing it read meanwhile remains."""
+        try:
+            enabled = getattr(self, "clear_serial_on_action", None)
+            if enabled is None:
+                enabled = load_gui_config().get("clear_serial_on_action", True)
+        except Exception:
+            enabled = False
+        if not enabled:
+            return
+        self._serial_clear_on_close = getattr(self, "_serial_thread", None) is not None
+        self.clear_serial_output()
+
     def _wifi_monitor_condition(self) -> threading.Condition:
         """Guards the count of Wi-Fi monitor links still connecting outside _serial_lock."""
         return self.__dict__.setdefault("_wifi_monitor_opened", threading.Condition())
@@ -4899,6 +4916,9 @@ class MCUWebBackendAPI:
                 old_thread.join(timeout=0.5)
             except Exception:
                 pass
+        if getattr(self, "_serial_clear_on_close", False):
+            self._serial_clear_on_close = False  # An upload's write began just before (see _clear_serial_for_upload).
+            self.clear_serial_output()
 
     def pulse_dtr_reset(self) -> None:
         """Issue a brief, silent reset pulse on the live serial connection.
@@ -4995,6 +5015,7 @@ class MCUWebBackendAPI:
         self._upload_connection_pending = False
         self._operation_connection_loss = ""
         self._operation_serial_guard = None
+        self._serial_clear_on_close = False
 
     def _serial_handoff_pending(self, port: str) -> bool:
         """Cheap GUI/monitor check; never enumerate hardware or read manifests."""
@@ -5046,7 +5067,7 @@ class MCUWebBackendAPI:
         cfg = load_gui_config()
         if getattr(self, "clear_console_on_action", cfg.get("clear_console_on_action", True)):
             self.emit("console:clear", None)
-        if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", False)):
+        if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", True)):
             self.clear_serial_output()
 
         if not self.current_board:
@@ -7085,7 +7106,8 @@ class MCUWebBackendAPI:
         """The Secret Keys this sketch's root sources name (SecretKeyError when one is unreadable)."""
         from main.core.secret_keys import build_values
         skipped = []
-        values = build_values(self.sketch_dir_path, get_sketch_files_fast(self.sketch_dir_path), skipped)
+        sources = [path for path in get_sketch_files_fast(self.sketch_dir_path) if not is_app_instruction_note(path)]
+        values = build_values(self.sketch_dir_path, sources, skipped)
         # The sketch's own variable wins over a Secret Key of the same name: say so once per change, names only.
         notice = (str(self.sketch_dir_path), tuple(skipped))
         if skipped and notice != getattr(self, "_secret_skip_notice", None):
@@ -8717,7 +8739,7 @@ class MCUWebBackendAPI:
         cfg = load_gui_config()
         if getattr(self, "clear_console_on_action", cfg.get("clear_console_on_action", True)):
             self.emit("console:clear", None)
-        if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", False)):
+        if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", True)):
             self.clear_serial_output()
 
         if not self.current_board:
@@ -8778,7 +8800,7 @@ class MCUWebBackendAPI:
         self._active_upload_speed = serial_upload_speed(
             selected_board_info, str(getattr(self, "upload_speed", None) or cfg.get("upload_speed", DEFAULT_UPLOAD_SPEED)))
         self._active_skip_compile = bool(getattr(self, "skip_compile", False))
-        self._active_clear_serial_on_upload = bool(getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", False)))
+        self._active_clear_serial_on_upload = bool(getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", True)))
         self._active_monitor_baud = str(getattr(self, "current_baud", None) or cfg.get("baud_rate", 115200))
         self._active_port_label = str(self.current_port or "")
         self._active_reset_kind = None
@@ -9528,7 +9550,9 @@ class MCUWebBackendAPI:
             bar = "▱" * pos + "▰" * block + "▱" * (width - pos - block)
             dots = "." * ((step % 4) + 1)
             text = f"  Boot connection [ {bar} ] | Hold BOOT{dots}"
-            tag = "warning"
+            # A live row, not a diagnostic: both consoles keep warning rows as they are,
+            # so a warning tag left this row behind when the Connected row arrived.
+            tag = "orange"
         self.emit("console:log", {
             "text": text,
             "tag": tag,
@@ -9851,7 +9875,7 @@ class MCUWebBackendAPI:
             cfg = load_gui_config()
             if getattr(self, "clear_console_on_action", cfg.get("clear_console_on_action", True)):
                 self.emit("console:clear", None)
-            if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", False)):
+            if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", True)):
                 self.clear_serial_output()
             if skip_reason_msg:
                 self.emit("console:log", {
@@ -10692,7 +10716,7 @@ class MCUWebBackendAPI:
             return
 
         cfg = load_gui_config()
-        if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", False)):
+        if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", True)):
             self.clear_serial_output()
 
         if not self.current_port:
@@ -10819,7 +10843,7 @@ class MCUWebBackendAPI:
         cfg = load_gui_config()
         if getattr(self, "clear_console_on_action", cfg.get("clear_console_on_action", True)):
             self.emit("console:clear", None)
-        if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", False)):
+        if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", True)):
             self.clear_serial_output()
 
         if not self.current_board:
@@ -11179,7 +11203,7 @@ class MCUWebBackendAPI:
         cfg = load_gui_config()
         if getattr(self, "clear_console_on_action", cfg.get("clear_console_on_action", True)):
             self.emit("console:clear", None)
-        if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", False)):
+        if getattr(self, "clear_serial_on_action", cfg.get("clear_serial_on_action", True)):
             self.clear_serial_output()
 
         if not self.current_board:

@@ -37,6 +37,7 @@ import com.platformio.mcuflasher.compiler.BoardPackage
 import com.platformio.mcuflasher.compiler.CompiledSketch
 import com.platformio.mcuflasher.compiler.Esp32Platform
 import com.platformio.mcuflasher.compiler.EspPlatform
+import com.platformio.mcuflasher.assistant.FlavourRequest
 import com.platformio.mcuflasher.compiler.FlavourFailure
 import com.platformio.mcuflasher.compiler.FlavourMenus
 import com.platformio.mcuflasher.compiler.SketchFlavour
@@ -529,6 +530,12 @@ internal class FlashController(private val app: FlasherApplication) {
                 break
             }
             installLibrary(release)
+            // An install that could not start (the index was loaded for another board) leaves the phase as it was;
+            // say so rather than report the last install's message as this one's.
+            if (state.value.phase != FlashPhase.INSTALLING_LIBRARY) {
+                results += "Could not start installing ${release.name}. Open Libraries in the sketch's menu and install it there."
+                continue
+            }
             state.first { it.phase != FlashPhase.INSTALLING_LIBRARY }
             val after = libraryState.value
             results += if (after.failed) after.message.ifBlank { "Could not install ${release.name}." } else after.message
@@ -741,6 +748,55 @@ internal class FlashController(private val app: FlasherApplication) {
         SketchFlavour.restore(sketch, board, platformFolder(board))
     }
 
+    /**
+     * The selected board's Flavour menus for [source]'s sketch as the assistant reads them, one menu a line with its
+     * current and default choice and every choice this compiler can build; null when the board has none. Reads files.
+     */
+    fun flavourForAssistant(source: SketchSource): String? {
+        val menus = runCatching { flavour(source) }.getOrNull() ?: return null
+        if (menus.menus.isEmpty()) return null
+        return menus.menus.joinToString("\n") { menu ->
+            val choices = menu.options.filter { it.supported }.joinToString(", ") { "${it.id}=${it.label}" }
+            "- ${menu.id} (${menu.title}): current ${menu.selected}, default ${menu.default}; choices $choices"
+        }
+    }
+
+    /**
+     * Makes the assistant's Flavour [request] for [source]'s sketch, as the Flavour dialog would: Restore to default
+     * first when asked, then each choice by its menu and choice id (or title and label). Says what changed and what
+     * could not. Reads and writes files: call it off the main thread.
+     */
+    fun applyFlavourRequest(source: SketchSource, request: FlavourRequest): String {
+        val notes = mutableListOf<String>()
+        var menus = try {
+            if (request.restore) restoreFlavour(source)?.also { notes += "Every Flavour option is back at its default." }
+            else flavour(source)
+        } catch (failure: FlavourFailure) {
+            return failure.message ?: "Could not change the Flavour."
+        } ?: return "Choose a board first: the Flavour belongs to the selected board."
+        if (request.choices.isNotEmpty() && menus.reason.isNotEmpty()) return (notes + menus.reason).joinToString(" ")
+        for ((wantedMenu, wantedOption) in request.choices) {
+            val menu = menus.menus.firstOrNull { it.id.equals(wantedMenu, ignoreCase = true) || it.title.equals(wantedMenu, ignoreCase = true) }
+            if (menu == null) {
+                notes += "${menus.board.title} has no $wantedMenu option."
+                continue
+            }
+            val option = menu.options.firstOrNull { it.id.equals(wantedOption, ignoreCase = true) || it.label.equals(wantedOption, ignoreCase = true) }
+            if (option == null) {
+                notes += "${menu.title} has no $wantedOption choice."
+                continue
+            }
+            menus = try {
+                setFlavour(source, menu.id, option.id) ?: menus
+            } catch (failure: FlavourFailure) {
+                notes += failure.message ?: "Could not change ${menu.title}."
+                continue
+            }
+            notes += "Flavour: ${menu.title} is now ${option.label}."
+        }
+        return notes.joinToString(" ").ifEmpty { "The Flavour was left as it was." }
+    }
+
     private fun changeFlavour(source: SketchSource, change: (File, SketchBoard) -> FlavourMenus): FlavourMenus? {
         val current = state.value
         val board = current.board ?: return null
@@ -944,9 +1000,10 @@ internal class FlashController(private val app: FlasherApplication) {
         }
         val startedAt = System.nanoTime()
         appendBuildLog("Uploading ${build.source.fileName} to ${target.label} (${target.address}) over Wi-Fi.")
+        // As a USB upload does, the Serial monitor starts empty: it shows only what the new firmware prints.
         state.update { it.copy(
             phase = FlashPhase.CONNECTING, message = "Contacting ${target.label} over Wi-Fi…", failed = false,
-            verified = false, writtenBytes = 0, uploadBytes = firmware.size, restart = RestartStatus.NONE,
+            verified = false, writtenBytes = 0, uploadBytes = firmware.size, restart = RestartStatus.NONE, serial = "",
         ) }
         // The sketch's own password first: the board usually runs an earlier version of it.
         val passwords = ArrayDeque(listOfNotNull(sketch.password))

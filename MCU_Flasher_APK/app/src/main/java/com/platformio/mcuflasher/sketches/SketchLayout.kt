@@ -67,11 +67,14 @@ internal object SketchLayout {
 
     /** The types the editor shows as tabs; other files, .cc, .cxx, .hh and .hxx included, stay in the sketch and still build. */
     private val tabTypes = setOf("ino", "h", "hpp", "c", "cpp", "s", "html", "css", "js", "txt", "md")
-    /** Notes MCU Flasher writes for AI agents itself: kept with the sketch, never a tab. */
-    private val appNotes = setOf("agents.md")
+    /** Notes MCU Flasher writes for AI agents itself: kept with the sketch, never a tab and never in Cloud. */
+    private val appNotes = setOf("agents.md", "opencode.md")
+
+    /** Whether [path] is one of the notes MCU Flasher writes for AI agents, such as the root AGENTS.md. */
+    fun isAppNote(path: String) = isRoot(path) && path.lowercase(Locale.ROOT) in appNotes
 
     /** Whether [path] is a tab in the editor: a listed type, and not one of the app's own notes. */
-    fun isTab(path: String) = extension(path) in tabTypes && !(isRoot(path) && path.lowercase(Locale.ROOT) in appNotes)
+    fun isTab(path: String) = extension(path) in tabTypes && !isAppNote(path)
 
     /** A root file an older app saved under its flat Cloud name, such as `src~cpp~Motor.cpp`: its real path. */
     fun flatNamePath(name: String): String? =

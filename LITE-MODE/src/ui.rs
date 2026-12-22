@@ -1756,7 +1756,7 @@ impl LiteApp {
             log_channel: String::new(),
             autoscroll: true,
             clear_build: true,
-            clear_serial: false,
+            clear_serial: true,
             serial_on_success: true,
             send_text: String::new(),
             line_ending: "both".into(),
@@ -2047,6 +2047,13 @@ impl LiteApp {
 
     fn idle(&self) -> bool {
         self.ready && !self.busy && !self.pending && !self.resource_busy
+    }
+
+    /// An action (compile, upload, clean, flash, a Resources job) is running: the project
+    /// selector, Cloud and Resources stay closed until it ends. Lite's own start is not one,
+    /// so a sketch can still be chosen while it starts.
+    fn action_running(&self) -> bool {
+        self.ready && !self.idle() && !self.starting_up()
     }
 
     /// Lite's own start, before it can open a sketch: Python tools launching, then the
@@ -2629,7 +2636,7 @@ impl LiteApp {
         let mut browse = false;
         let window = picker_window(ctx, PROJECT_DIALOG, DIALOG_SIZE, 300.0)
             .open(&mut open)
-            .enabled(self.folder_picker.is_none())
+            .enabled(self.folder_picker.is_none() && !self.action_running())
             .show(ctx, |ui| {
                 let help = "Open an Arduino sketch or a MicroPython folder with main.py.";
                 if ui.available_height() >= 180.0 {
@@ -3668,19 +3675,25 @@ impl LiteApp {
                 let source_count = format!("{} source files", self.files.len());
                 ui.label(RichText::new(source_count).size(12.0).color(palette.muted));
                 ui.add_space(8.0);
-                if button(
-                    ui,
-                    "Open sketch",
-                    "folder",
-                    Tone::Primary,
-                    egui::vec2(ui.available_width(), 40.0),
-                )
-                .clicked()
-                {
+                let running = self.action_running();
+                let open_sketch = ui
+                    .add_enabled_ui(!running, |ui| {
+                        button(
+                            ui,
+                            "Open sketch",
+                            "folder",
+                            Tone::Primary,
+                            egui::vec2(ui.available_width(), 40.0),
+                        )
+                        .on_disabled_hover_text("Wait for the current operation to finish")
+                        .clicked()
+                    })
+                    .inner;
+                if open_sketch {
                     self.project_dialog = true;
                 }
                 let mut recent = None;
-                ui.add_enabled_ui(!self.recent_projects.is_empty(), |ui| {
+                ui.add_enabled_ui(!running && !self.recent_projects.is_empty(), |ui| {
                     menu_button(
                         ui,
                         "Recent sketches",
@@ -5389,7 +5402,15 @@ impl LiteApp {
         }
         if !self.keys.signed_in {
             // Cloud Keys, signed out: the Open sketch dialog's Cloud tab signs in.
-            if button(ui, "Sign in", "", Tone::Primary, egui::vec2(116.0, 36.0)).clicked() {
+            let running = self.action_running();
+            let sign_in = ui
+                .add_enabled_ui(!running, |ui| {
+                    button(ui, "Sign in", "", Tone::Primary, egui::vec2(116.0, 36.0))
+                        .on_disabled_hover_text("Wait for the current operation to finish")
+                        .clicked()
+                })
+                .inner;
+            if sign_in {
                 self.close_keys();
                 self.project_dialog = true;
                 self.cloud_tab = true;
@@ -7528,6 +7549,46 @@ mod verification {
         );
         log.push("", "info", true);
         assert_eq!(log.lines.back().unwrap().text, "");
+    }
+
+    #[test]
+    fn hard_reset_leaves_only_the_connected_boot_row() {
+        // The worker keys each boot row by its pattern; the waiting row is a live row.
+        let key = Some("1:pattern:boot");
+        let mut log = Log::default();
+        log.push_progress("  Boot connection [ ▱▰▰▱ ] | Hold BOOT.", "orange", true, key);
+        log.push_progress("  Boot connection [ ▱▱▰▰ ] | Hold BOOT..", "orange", true, key);
+        log.push_progress(
+            "  Boot connection [ ▰▰▰▰ ] | Connected — release BOOT",
+            "success",
+            true,
+            key,
+        );
+        assert_eq!(log.lines.len(), 1);
+        assert!(log.lines[0].text.ends_with("Connected — release BOOT"));
+        assert!(log.lines[0].tone == LogTone::Success);
+    }
+
+    #[test]
+    fn an_action_locks_the_project_selector_and_cloud() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.ready = true;
+        app.starting = false;
+        assert!(!app.action_running());
+        for (busy, pending, resource_busy) in [(true, false, false), (false, true, false), (false, false, true)] {
+            app.busy = busy;
+            app.pending = pending;
+            app.resource_busy = resource_busy;
+            assert!(app.action_running());
+        }
+        app.busy = false;
+        app.pending = false;
+        app.resource_busy = false;
+        assert!(!app.action_running());
+        // Lite's own start is no action: a sketch chosen then still opens once it can.
+        app.ready = false;
+        assert!(!app.action_running());
     }
 
     #[test]

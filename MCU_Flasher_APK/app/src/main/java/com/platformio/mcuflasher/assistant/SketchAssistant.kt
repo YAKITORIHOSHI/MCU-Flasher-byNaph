@@ -25,6 +25,9 @@ internal data class ReplyPart(
 /** What applying a reply's changes did: the new text of each file it changed, and what could not be applied. */
 internal data class EditPlan(val updated: Map<String, String>, val created: List<FileEdit>, val problems: List<String>)
 
+/** A reply's ```flavour block: put every option back to its default first, then pick each (menu, choice). */
+internal data class FlavourRequest(val restore: Boolean, val choices: List<Pair<String, String>>)
+
 /** What the assistant is told about the sketch, and how its replies turn into edits. */
 internal object SketchAssistant {
     /** Characters of sketch text sent with each question; longer files are named but left out. */
@@ -54,6 +57,15 @@ internal object SketchAssistant {
     private val libraryBlock = Regex("""```library[ \t]*\n(.*?)\n```""", RegexOption.DOT_MATCHES_ALL)
     /** The user's own words ask for a library, so a reply's library block may install it. */
     private val libraryAsk = Regex("""\b(?:install\w*|download\w*|librar(?:y|ies))\b""", RegexOption.IGNORE_CASE)
+    private val flavourBlock = Regex("""```flavou?r[ \t]*\n(.*?)\n```""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    /** The user's own words ask about the board's options, so a reply's flavour block may change them. */
+    private val flavourAsk = Regex(
+        """\b(?:flavou?rs?|options?|settings?|partitions?|psram|cpu|clock|mhz|frequency|speed|baud|debug|usb|cdc|""" +
+            """flash|cores?|erase|zigbee|restore|defaults?|tools menu)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    /** Most Flavour options one reply may change. */
+    const val MAX_FLAVOUR_CHANGES = 12
     private val change = Regex(
         """<{5,9} ?SEARCH[^\n]*\n(.*?)\n?={5,9}[^\n]*\n(.*?)\n?>{5,9} ?REPLACE""",
         RegexOption.DOT_MATCHES_ALL,
@@ -70,6 +82,8 @@ internal object SketchAssistant {
         cSketch: Boolean = false,
         /** The main sketch is a .S file: a PLC sketch in AVR assembly. */
         plcSketch: Boolean = false,
+        /** The selected board's Flavour menus for this sketch, one per line, or null when the board has none. */
+        flavour: String? = null,
     ): String = buildString {
         appendLine("You are the coding assistant in MCU Flasher for Android, an Arduino sketch editor that compiles")
         appendLine("sketches on the phone and uploads them over USB.")
@@ -111,6 +125,17 @@ internal object SketchAssistant {
         appendLine("line, such as ArduinoJson, or with a version, such as ArduinoJson@7.2.0. A header name such as")
         appendLine("Adafruit_NeoPixel.h works too. The app installs them with their dependencies once your reply ends")
         appendLine("and tells the user what happened. Never add that block when the user did not ask for a library.")
+        if (!flavour.isNullOrBlank()) {
+            appendLine("Flavour is this sketch's copy of the Arduino IDE Tools menu options for the selected board, kept with")
+            appendLine("the sketch and used by every compile and upload. Its menus now (id, title, current choice, default,")
+            appendLine("then each choice as id=label):")
+            appendLine(flavour.trim())
+            appendLine("When the user asks you to change a Flavour option, or to put them back to default, and only then, add")
+            appendLine("a block whose first line is ```flavour and that has one MENU_ID=CHOICE_ID line per option to change,")
+            appendLine("with the ids exactly as listed above, or the single line restore to put every option back to its")
+            appendLine("default first. The app applies it once your reply ends and tells the user what changed; the next")
+            appendLine("compile builds with it. Never add that block when the user did not ask to change an option.")
+        }
         appendLine("The chat shows your replies as Markdown (headings, bold, lists, tables, quotes, inline code and")
         appendLine("fenced code), so format answers with it; the skills below say more.")
         appendLine()
@@ -224,6 +249,28 @@ internal object SketchAssistant {
             .distinctBy { it.substringBefore('@').trim().lowercase() }
             .take(MAX_LIBRARIES)
             .toList()
+    }
+
+    /**
+     * The Flavour changes [reply] asks the app to make, when [question] (the user's own words) is about the board's
+     * options; null otherwise, so a reply alone never changes the Flavour. `restore` first puts every option back.
+     */
+    fun flavourRequest(reply: String, question: String): FlavourRequest? {
+        if (!flavourAsk.containsMatchIn(question)) return null
+        val lines = flavourBlock.findAll(visible(reply)).flatMap { it.groupValues[1].lineSequence() }
+            .map { it.trim().removePrefix("-").trim() }
+            .filter { it.isNotEmpty() && it.length <= 120 && it.none(Char::isISOControl) }
+            .toList()
+        if (lines.isEmpty()) return null
+        val restore = lines.any { it.equals("restore", ignoreCase = true) || it.equals("restore to default", ignoreCase = true) }
+        val choices = lines.mapNotNull { line ->
+            val split = line.indexOfFirst { it == '=' || it == ':' }
+            if (split <= 0) return@mapNotNull null
+            val menu = line.substring(0, split).trim()
+            val option = line.substring(split + 1).trim()
+            if (menu.isEmpty() || option.isEmpty()) null else menu to option
+        }.distinctBy { it.first.lowercase() }.take(MAX_FLAVOUR_CHANGES)
+        return if (!restore && choices.isEmpty()) null else FlavourRequest(restore, choices)
     }
 
     /** The file of a code or edit block that [reply] opened and never closed, so its change cannot apply. */

@@ -223,4 +223,22 @@ class SketchAssistantTest {
         assertNull(SketchAssistant.unfinishedFile("```cpp file=Blink.ino\nvoid setup() {}\n```\n"))
         assertNull(SketchAssistant.unfinishedFile("```cpp\nint x;"))
     }
+
+    @Test
+    fun aFlavourBlockChangesOptionsOnlyWhenTheUserAskedAboutThem() {
+        val reply = "Done.\n```flavour\nCPUFreq=80\n- PartitionScheme: huge_app\ncpufreq=160\n```\n"
+        val request = SketchAssistant.flavourRequest(reply, "Set the CPU to 80 MHz and use a bigger app partition")
+        assertEquals(FlavourRequest(false, listOf("CPUFreq" to "80", "PartitionScheme" to "huge_app")), request)
+        assertNull(SketchAssistant.flavourRequest(reply, "make the LED blink faster"))
+        assertNull(SketchAssistant.flavourRequest("No block here.", "change the Flavour"))
+        assertEquals(
+            FlavourRequest(true, emptyList()),
+            SketchAssistant.flavourRequest("```flavour\nrestore\n```", "put the Flavour back to default"),
+        )
+        val prompt = SketchAssistant.systemPrompt("Blink.ino", "ESP32", "Blink.ino", emptyList(), emptyList(),
+            flavour = "- CPUFreq (CPU Frequency): current 240, default 240; choices 240=240MHz, 80=80MHz")
+        assertTrue(prompt.contains("```flavour"))
+        assertTrue(prompt.contains("CPUFreq (CPU Frequency)"))
+        assertFalse(SketchAssistant.systemPrompt("Blink.ino", "Uno", "Blink.ino", emptyList(), emptyList()).contains("```flavour"))
+    }
 }

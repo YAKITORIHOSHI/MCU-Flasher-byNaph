@@ -1,6 +1,7 @@
 package com.platformio.mcuflasher.sketches
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -168,7 +169,7 @@ internal class SecretKeysController(
     }
 
     /** Adds a Cloud Key to Local or Global Keys, with its type: how a Cloud Key reaches a build. */
-    fun copy(name: String, to: SecretKeyStore.Scope) = work {
+    fun copy(name: String, to: SecretKeyStore.Scope, done: () -> Unit = {}) = work {
         val value = cloud?.get(name) ?: throw SecretKeyFailure("$name is not in your Cloud Keys.")
         if (value.type !in SecretKeys.CPP_TYPES) {
             throw SecretKeyFailure("$name is a ${SecretKeys.typeLabel(value.type)} key, which Arduino sketches can't use.")
@@ -176,7 +177,17 @@ internal class SecretKeysController(
         store.store(to, localFile, name, value.type, value.value)
         readStores()
         changed()
-        notice = "Added $name to ${to.title}."
+        notice = "Added $name from Cloud Keys to ${to.title}."
+        done()
+    }
+
+    /** Whether [to] already holds a key named [name], so adding it from Cloud would replace that one. */
+    fun holds(to: SecretKeyStore.Scope, name: String) =
+        (if (to == SecretKeyStore.Scope.LOCAL) local else global).any { it.name == name }
+
+    fun say(text: String) {
+        error = null
+        notice = text
     }
 
     private suspend fun readStores() = withContext(Dispatchers.IO) {
@@ -214,6 +225,7 @@ internal fun SecretKeysDialog(controller: SecretKeysController, sketch: String?,
     var tab by rememberSaveable { mutableIntStateOf(if (sketch != null) 0 else 1) }
     var editing by remember { mutableStateOf<SecretEntry?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
     val scopeOf = { index: Int -> listOf(SecretKeyStore.Scope.LOCAL, SecretKeyStore.Scope.GLOBAL, null)[index] }
 
     GlassDialog(
@@ -224,7 +236,7 @@ internal fun SecretKeysDialog(controller: SecretKeysController, sketch: String?,
             { GlassSpinner(description = "Working") }
         } else null,
         actions = {
-            if (controller.gate == SecretKeysController.Gate.OPEN && !adding && editing == null) {
+            if (controller.gate == SecretKeysController.Gate.OPEN && !adding && !picking && editing == null) {
                 GlassButton("Add key", { adding = true }, primary = true, compact = true, enabled = !controller.busy &&
                     (tab != 0 || sketch != null) && (tab != 2 || controller.cloud != null))
             }
@@ -242,15 +254,17 @@ internal fun SecretKeysDialog(controller: SecretKeysController, sketch: String?,
                 GlassTabs(listOf("Local", "Global", "Cloud"), tab) {
                     tab = it
                     adding = false
+                    picking = false
                     editing = null
                 }
                 val formScope = scopeOf(tab)
-                if (adding || editing != null) {
-                    KeyForm(editing, enabled = !controller.busy, cancel = { adding = false; editing = null }) { name, type, value ->
-                        controller.save(formScope, name, type, value) { adding = false; editing = null }
-                    }
-                } else {
-                    KeyList(controller, tab, sketch, edit = { editing = it })
+                when {
+                    adding || editing != null ->
+                        KeyForm(editing, enabled = !controller.busy, cancel = { adding = false; editing = null }) { name, type, value ->
+                            controller.save(formScope, name, type, value) { adding = false; editing = null }
+                        }
+                    picking && formScope != null -> CloudKeyPicker(controller, formScope, close = { picking = false })
+                    else -> KeyList(controller, tab, sketch, edit = { editing = it }, pickFromCloud = { picking = true })
                 }
             }
         }
@@ -303,7 +317,13 @@ private fun ResetGate(controller: SecretKeysController) {
 }
 
 @Composable
-private fun KeyList(controller: SecretKeysController, tab: Int, sketch: String?, edit: (SecretEntry) -> Unit) {
+private fun KeyList(
+    controller: SecretKeysController,
+    tab: Int,
+    sketch: String?,
+    edit: (SecretEntry) -> Unit,
+    pickFromCloud: () -> Unit,
+) {
     val scope = listOf(SecretKeyStore.Scope.LOCAL, SecretKeyStore.Scope.GLOBAL, null)[tab]
     val rows: List<SecretEntry>? = when (tab) {
         0 -> if (sketch == null) null else controller.local
@@ -318,6 +338,16 @@ private fun KeyList(controller: SecretKeysController, tab: Int, sketch: String?,
         },
         color = Mist, style = MaterialTheme.typography.bodySmall,
     )
+    // As on the desktop: Local and Global Keys take a Cloud Key, with its type, once the account's Cloud Keys are open.
+    val cloudKeys = controller.cloud
+    if (scope != null && rows != null && cloudKeys != null) {
+        GlassButton(
+            "Add from Cloud", pickFromCloud, compact = true, enabled = !controller.busy && cloudKeys.isNotEmpty(),
+        )
+        if (cloudKeys.isEmpty()) {
+            Text("Your Cloud Keys have no keys yet. Add them on the Cloud tab.", color = Mist, style = MaterialTheme.typography.bodySmall)
+        }
+    }
     when {
         rows == null && tab == 2 -> Text("Cloud Keys wait for Cloud: ${controller.cloudError ?: "sign in to Cloud first."}", color = Mist)
         rows == null -> Unit
@@ -365,6 +395,72 @@ private fun KeyRow(controller: SecretKeysController, entry: SecretEntry, scope: 
                 GlassMenuOption("Delete", false, { menu = false; controller.remove(scope, entry.name) })
             }
         }
+    }
+}
+
+/**
+ * Add from Cloud: the account's Cloud Keys by name and type, never their values. The key picked is copied to [to]
+ * with its type; a key [to] already holds is replaced only once the user says so.
+ */
+@Composable
+private fun CloudKeyPicker(controller: SecretKeysController, to: SecretKeyStore.Scope, close: () -> Unit) {
+    val keys = controller.cloud.orEmpty().entries.sortedBy { it.key }
+    var find by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf<String?>(null) }
+    var replacing by remember { mutableStateOf<String?>(null) }
+    val shown = keys.filter { find.isBlank() || it.key.contains(find.trim(), ignoreCase = true) }
+    val usable = { type: String -> type in SecretKeys.CPP_TYPES }
+    Text("Add from Cloud", color = FlasherMint, fontWeight = FontWeight.SemiBold)
+    Text(
+        "Pick a Cloud Key to add to ${to.title}. It is copied with its type, and builds use it from ${to.title}.",
+        color = Mist, style = MaterialTheme.typography.bodySmall,
+    )
+    val pending = replacing
+    if (pending != null) {
+        Text("${to.title} already has $pending. Replace it with the Cloud Key?", color = Mist)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassButton("Replace", { controller.copy(pending, to, close) }, primary = true, compact = true, enabled = !controller.busy)
+            GlassButton("Keep", {
+                replacing = null
+                controller.say("$pending was kept as it was.")
+                close()
+            }, compact = true, enabled = !controller.busy)
+        }
+        return
+    }
+    if (keys.size > 6) SecretField("Find a key", find, { find = it }, monospace = true)
+    when {
+        keys.isEmpty() -> Text("Your Cloud Keys have no keys yet. Add them on the Cloud tab.", color = Mist)
+        shown.isEmpty() -> Text("No Cloud Key matches.", color = Mist)
+        else -> shown.forEach { (name, value) ->
+            val selected = picked == name
+            val enabled = usable(value.type) && !controller.busy
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(if (selected) FlasherMint.copy(alpha = 0.22f) else DeepNavy.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .clickable(enabled = enabled) { picked = name }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    name, Modifier.weight(1f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
+                    color = if (usable(value.type)) FlasherMint else Mist, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (usable(value.type)) SecretKeys.typeLabel(value.type) else "${SecretKeys.typeLabel(value.type)} · not for Arduino",
+                    color = Mist, style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val name = picked?.takeIf { pick -> shown.any { it.key == pick } }
+        GlassButton("Add key", {
+            if (name != null) {
+                if (controller.holds(to, name)) replacing = name else controller.copy(name, to, close)
+            }
+        }, primary = true, compact = true, enabled = name != null && !controller.busy)
+        GlassButton("Cancel", close, compact = true, enabled = !controller.busy)
     }
 }
 

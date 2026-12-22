@@ -10,7 +10,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -191,16 +194,16 @@ private fun ChangePreview(change: AiFileChange) {
             GlassSpinner(Modifier.padding(4.dp), size = 18.dp, description = "Reading the change")
         } else {
             Column(
-                Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()),
+                Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())
+                    .width(IntrinsicSize.Max),
             ) {
                 for (row in shown) {
-                    when (row.kind) {
-                        '-', '+' -> Text(
-                            "${row.kind} ${row.text}",
-                            Modifier.background(
-                                (if (row.kind == '-') MaterialTheme.colorScheme.error else FlasherMint).copy(alpha = 0.12f),
-                            ),
-                            color = if (row.kind == '-') MaterialTheme.colorScheme.error else FlasherMint,
+                    val ink = diffInk[row.kind]
+                    when {
+                        ink != null -> Text(
+                            "${if (row.kind == '~') '±' else row.kind} ${row.text}",
+                            Modifier.fillMaxWidth().background(ink.first.copy(alpha = 0.22f)).padding(horizontal = 4.dp),
+                            color = ink.second,
                             fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, softWrap = false,
                         )
                         else -> Text(
@@ -266,3 +269,13 @@ private fun RevertCard(model: SketchViewModel, document: SketchDocument, id: Str
 }
 
 private const val DIFF_ROWS = 200
+
+/**
+ * Light highlights on the dark glass, the desktop's AI review colors: removed lines red, changed lines blue, added
+ * lines green. Each kind's tint (shown at 0.22) and its light text color.
+ */
+private val diffInk = mapOf(
+    '-' to (Color(0xFFFF7B72) to Color(0xFFFFDCD7)),
+    '~' to (Color(0xFF79C0FF) to Color(0xFFDBEEFF)),
+    '+' to (Color(0xFF7EE787) to Color(0xFFD2F8D6)),
+)

@@ -92,6 +92,21 @@ class SearchChecks(unittest.TestCase):
         else:
             self.assertFalse(search_project(self.project, "needle", buffers={str(self.project / "escape.cpp"): "needle"})["matches"])
 
+    def test_the_apps_agents_md_and_generated_notes_are_never_searched(self):
+        (self.project / "AGENTS.md").write_text("WiFi.begin(WIFI_SSID, WIFI_PASSWORD);\n", encoding="utf-8")
+        (self.project / "OPENCODE.md").write_text(
+            "<!-- Generated automatically by MCU Flash GUI -->\nWIFI_SSID\n", encoding="utf-8")
+        (self.project / "notes.md").write_text("My WIFI_SSID note\n", encoding="utf-8")
+        self.main.write_text("void setup() { WiFi.begin(WIFI_SSID); }\n", encoding="utf-8")
+        result = search_project(self.project, "WIFI_SSID",
+                                buffers={str(self.project / "AGENTS.md"): "WIFI_SSID\n"})
+        self.assertEqual(sorted(m["name"] for m in result["matches"]), ["MotorSketch.ino", "notes.md"])
+        self.assertEqual(result["files"], 3)  # MotorSketch.ino, MotorSketch.h and the person's own note.
+        from main.qt.project_dialog import _get_project_files_fast
+        self.assertNotIn("AGENTS.md", _get_project_files_fast(self.project))
+        self.assertNotIn("OPENCODE.md", _get_project_files_fast(self.project))
+        self.assertIn("notes.md", _get_project_files_fast(self.project))
+
     def test_limits_cancellation_and_unreadable_sources(self):
         (self.project / "many.cpp").write_text("needle\n" * 20)
         with patch.object(project_search, "MAX_MATCHES", 5):

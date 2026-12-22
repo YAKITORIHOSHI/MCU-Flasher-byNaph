@@ -1153,6 +1153,87 @@ class IncrementalSourceChecks(unittest.TestCase):
         self.assertTrue((cache / ".git").is_dir())
         self.assertEqual(list((cache.parent / "staging").iterdir()), [])
 
+class BootstrapGitChecks(unittest.TestCase):
+    """December 21: Windows Bootstrap missed updates when GitHub's API did not answer, since the check
+    through Git needs Git and a fresh copy has none. Bootstrap now gets Git for Windows, then checks again."""
+
+    def bootstrap(self, platform):
+        from src.modules import bootstrap
+        logged = []
+        stack = __import__("contextlib").ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(bootstrap, "sys", SimpleNamespace(platform=platform, argv=["bootstrap.py"])))
+        stack.enter_context(patch.object(bootstrap, "load_bootstrap_config", return_value={}))
+        stack.enter_context(patch.object(bootstrap, "_record_bootstrap_log",
+                                         side_effect=lambda kind, text: logged.append((kind, text))))
+        stack.enter_context(patch.object(bootstrap, "_BOOTSTRAP_GIT_TRIED", False))
+        stack.enter_context(patch.object(app_update, "automatic_updates_enabled", return_value=True))
+        return bootstrap, logged
+
+    def test_windows_gets_git_when_the_api_does_not_answer_then_checks_through_git(self):
+        bootstrap, logged = self.bootstrap("win32")
+        candidate = app_update.SourceCandidate(commit="b" * 40, branch="main", committed_at="2026-12-21T00:00:00Z")
+        ready = {"git": False}
+        checks = [app_update.UpdateCheck("unavailable", detail="GitHub API rate limit exceeded."),
+                  app_update.UpdateCheck("available", candidate, "checked through Git after the GitHub API was unavailable")]
+        timeouts, notes = [], []
+
+        def check(_root, *, config, timeout, git_timeout):
+            timeouts.append(git_timeout)
+            return checks.pop(0)
+
+        def provide(report, *_args):
+            report("Downloading Git for Windows (40 MB, once)…")
+            ready["git"] = True
+            return True
+
+        with patch.object(app_update, "check_for_update", side_effect=check), \
+                patch.object(app_update, "git_ready", side_effect=lambda: ready["git"]), \
+                patch.object(app_update, "_provide_windows_git", side_effect=provide) as fetch:
+            found = bootstrap._available_application_update(report=notes.append)
+            self.assertTrue(bootstrap._provide_bootstrap_git(notes.append), "Ready now: the setup step skips it")
+        self.assertEqual(found, candidate)
+        self.assertEqual(timeouts, [0, app_update.GIT_FALLBACK_TIMEOUT_SECONDS])
+        fetch.assert_called_once()
+        self.assertIn("Downloading Git for Windows (40 MB, once)…", notes)
+        self.assertIn(("GIT", "Downloading Git for Windows (40 MB, once)…"), logged)
+
+    def test_a_failed_git_download_is_tried_once_per_start_and_linux_needs_none(self):
+        bootstrap, _logged = self.bootstrap("win32")
+        with patch.object(app_update, "git_ready", return_value=False), \
+                patch.object(app_update, "_provide_windows_git", return_value=False) as fetch:
+            self.assertFalse(bootstrap._provide_bootstrap_git(lambda _text: None))
+            self.assertFalse(bootstrap._provide_bootstrap_git(lambda _text: None))
+        fetch.assert_called_once()
+        bootstrap, _logged = self.bootstrap("linux")
+        with patch.object(app_update, "_provide_windows_git", side_effect=AssertionError("downloaded")):
+            self.assertTrue(bootstrap._provide_bootstrap_git(lambda _text: None))
+
+    def test_git_ready_and_its_check_budget(self):
+        with patch.object(app_update, "shutil", SimpleNamespace(which=lambda _name: "/usr/bin/git")):
+            self.assertTrue(app_update.git_ready())
+            self.assertEqual(app_update.git_check_timeout(), app_update.GIT_FALLBACK_TIMEOUT_SECONDS)
+        with patch.object(app_update, "shutil", SimpleNamespace(which=lambda _name: None)), \
+                patch.object(app_update, "sys", SimpleNamespace(platform="linux")):
+            self.assertFalse(app_update.git_ready())
+            self.assertEqual(app_update.git_check_timeout(), 0)
+        from src.modules import micropython_tools
+        with patch.object(app_update, "shutil", SimpleNamespace(which=lambda _name: None)), \
+                patch.object(app_update, "sys", SimpleNamespace(platform="win32")), \
+                patch.object(micropython_tools, "_git_path", return_value="C:/store/mingit/cmd/git.exe"):
+            self.assertTrue(app_update.git_ready())
+
+    def test_linux_launch_checks_through_git_and_bootstrap_installs_git_everywhere(self):
+        launch = (ROOT / "direct/ubuntu/launch.py").read_text(encoding="utf-8")
+        self.assertIn("git_timeout=app_update.git_check_timeout()", launch)
+        from direct.ubuntu import fedora_packages, preflight
+        self.assertIn(("git", "git"), preflight.SYSTEM_TOOLS)  # Ubuntu and Linux Mint
+        self.assertIn(("git", "git-core"), fedora_packages.SYSTEM_TOOLS)  # Fedora
+        source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
+        self.assertLess(source.index('log_section("Checking Git for Windows")'),
+                        source.index("setup_purpose_chosen = gui.ask_purpose(purpose_core)"))
+
+
 class BootstrapSourceUpdateWiringChecks(unittest.TestCase):
     def test_bootstrap_checks_for_updates_before_installation_checks(self):
         source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")

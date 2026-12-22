@@ -9179,21 +9179,34 @@ def _available_application_update(report=None):
             _record_bootstrap_log("UPDATE", message)
             notify(message)
             return None
-        outcome = []
-        git_timeout = app_update.GIT_FALLBACK_TIMEOUT_SECONDS if sys.platform == "win32" else 0
-        # Name resolution can outlast the request timeout.
-        checker = threading.Thread(
-            target=lambda: outcome.append(app_update.check_for_update(
-                SCRIPT_DIR, config=config, timeout=app_update.STARTUP_CHECK_TIMEOUT_SECONDS, git_timeout=git_timeout)),
-            name="MCUApplicationUpdateCheck", daemon=True)
-        checker.start()
-        checker.join(app_update.STARTUP_CHECK_BUDGET_SECONDS + git_timeout)
-        if not outcome:
+        def check():
+            outcome = []
+            git_timeout = app_update.git_check_timeout()
+            # Name resolution can outlast the request timeout.
+            checker = threading.Thread(
+                target=lambda: outcome.append(app_update.check_for_update(
+                    SCRIPT_DIR, config=config, timeout=app_update.STARTUP_CHECK_TIMEOUT_SECONDS,
+                    git_timeout=git_timeout)),
+                name="MCUApplicationUpdateCheck", daemon=True)
+            checker.start()
+            checker.join(app_update.STARTUP_CHECK_BUDGET_SECONDS + git_timeout)
+            return outcome[0] if outcome else None
+
+        checked = check()
+        if (checked is not None and checked.status == "unavailable" and sys.platform == "win32"
+                and not app_update.git_ready()):
+            # GitHub's API did not answer (often its hourly limit) and Windows has no Git to ask the
+            # repository itself: fetch Git for Windows once, then check through Git.
+            message = f"Application update check through GitHub's API unavailable: {checked.detail}"
+            _record_bootstrap_log("UPDATE", message)
+            notify("GitHub's API did not answer, so Bootstrap gets Git to check the repository directly.")
+            if _provide_bootstrap_git(notify):
+                checked = check()
+        if checked is None:
             message = "Application update check exceeded its startup budget; continuing."
             _record_bootstrap_log("UPDATE", message)
             notify(message)
             return None
-        checked = outcome[0]
         if checked.detail and checked.status in ("current", "available"):
             message = f"Application source {checked.detail}."
             _record_bootstrap_log("UPDATE", message)
@@ -9224,6 +9237,33 @@ def _available_application_update(report=None):
         _record_bootstrap_log("UPDATE", message)
         notify(message)
     return None
+
+
+_BOOTSTRAP_GIT_TRIED = False
+
+
+def _provide_bootstrap_git(notify) -> bool:
+    """Windows: download Git for Windows (MinGit) once, so updates check and clone through Git.
+
+    Tried at most once per start; each line reaches the log and ``notify``. Linux installs Git with
+    the system tools (direct/ubuntu/preflight.py), so it needs nothing here."""
+    global _BOOTSTRAP_GIT_TRIED
+    from src.modules import app_update
+    if sys.platform != "win32" or app_update.git_ready():
+        return True
+    if _BOOTSTRAP_GIT_TRIED:
+        return False
+    _BOOTSTRAP_GIT_TRIED = True
+
+    def report(message):
+        _record_bootstrap_log("GIT", message)
+        notify(message)
+
+    try:
+        return app_update._provide_windows_git(report)
+    except Exception as exc:  # An update still installs from GitHub's source archive.
+        report(f"Git for Windows could not be prepared: {exc}")
+        return False
 
 
 def _install_application_update(candidate, gui: BootstrapGUI) -> bool:
@@ -10601,6 +10641,18 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 "Bootstrap will retry after the installation problem is resolved.",
             )
             return
+
+        # ── Git: updates check and download through it ───────────────
+        if sys.platform == "win32":
+            from src.modules import app_update
+            if not app_update.git_ready():
+                gui.root.after(0, lambda: gui.log_section("Checking Git for Windows"))
+                if _provide_bootstrap_git(lambda text: gui.root.after(0, lambda text=text: gui.log_status(text))):
+                    gui.root.after(0, lambda: gui.log_ok("Git for Windows is ready for application updates."))
+                else:
+                    gui.root.after(0, lambda: gui.log_warn(
+                        "Git for Windows is not ready yet; updates use GitHub's source archive, and the next "
+                        "start tries again."))
 
         # ── What this installation is for (first start only) ─────────
         # Asked before any board, library, toolchain, PlatformIO or ESP-IDF download, so

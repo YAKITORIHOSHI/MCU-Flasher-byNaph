@@ -842,9 +842,13 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         work.aiStarted(document.name.stem)
         assistantJob = viewModelScope.launch {
             val client = NimClient(key)
+            val controller = getApplication<com.platformio.mcuflasher.FlasherApplication>().controller
+            // The board's Flavour menus for this sketch, so the assistant can change them when asked.
+            val source = document.buildSource()
+            val flavour = withContext(Dispatchers.IO) { controller.flavourForAssistant(source) }
             fun system() = SketchAssistant.systemPrompt(
                 document.mainName, board, document.file.name, document.files.map { it.name to it.source }, skills,
-                SketchAssistant.summary(document.assistant), document.cSketch, document.plcSketch,
+                SketchAssistant.summary(document.assistant), document.cSketch, document.plcSketch, flavour,
             )
             var reply = -1
             val text = StringBuilder()
@@ -902,6 +906,15 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
                     assistantStatus = "Installing ${libraries.joinToString()}…"
                     val result = getApplication<com.platformio.mcuflasher.FlasherApplication>().controller
                         .installLibrariesFor(libraries)
+                    document.assistant.getOrNull(reply)?.let { message ->
+                        document.assistant[reply] = message.copy(note = listOfNotNull(message.note, result).joinToString(" "))
+                    }
+                    assistantStatus = result
+                }
+                // The Flavour changes only when the user's own question was about the board's options.
+                SketchAssistant.flavourRequest(answer, question)?.let { request ->
+                    assistantStatus = "Changing the Flavour…"
+                    val result = withContext(Dispatchers.IO) { controller.applyFlavourRequest(document.buildSource(), request) }
                     document.assistant.getOrNull(reply)?.let { message ->
                         document.assistant[reply] = message.copy(note = listOfNotNull(message.note, result).joinToString(" "))
                     }
