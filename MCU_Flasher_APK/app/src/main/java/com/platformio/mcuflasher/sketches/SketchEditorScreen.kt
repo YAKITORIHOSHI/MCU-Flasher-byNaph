@@ -244,6 +244,7 @@ internal fun SketchEditorScreen(
             controller = controller,
             notifications = notifications,
             enableNotifications = enableNotifications,
+            python = document.pythonSketch,
             log = if (flash.buildDocument === document.identity) flash.buildOutput else "",
             upload = { controller.upload(document.buildSource()) },
             // The card closes while the board list is open, so its monitor lets go of the board; it opens again after.
@@ -265,6 +266,7 @@ internal fun SketchEditorScreen(
         SerialMonitorDialog(
             state = flash,
             controller = controller,
+            python = document.pythonSketch,
             notifications = notifications,
             enableNotifications = enableNotifications,
             onDismiss = { showMonitor = false },
@@ -322,7 +324,7 @@ internal fun SketchEditorScreen(
                 )
             },
         ) {
-            Text("${document.mainName} has unsaved changes.")
+            Text("${document.title} has unsaved changes.")
             session.error?.let { GlassNotice(it, failed = true) }
         }
     }
@@ -378,7 +380,7 @@ private fun SketchEditorLayout(
                     Column(Modifier.weight(1f).padding(horizontal = 2.dp, vertical = 2.dp)) {
                         // A name too long for the header slides by, so all of it can be read.
                         Text(
-                            document.mainName,
+                            document.title,
                             Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_500, repeatDelayMillis = 2_000),
                             style = MaterialTheme.typography.titleMedium,
                             fontFamily = FontFamily.Monospace,
@@ -417,6 +419,7 @@ private fun SketchEditorLayout(
                         }
                         SketchActionsMenu(
                             flash = flash,
+                            python = document.pythonSketch,
                             enabled = !saving,
                             compact = compact,
                             chooseBoard = chooseBoard,
@@ -560,6 +563,8 @@ private fun SketchBuildActions(
 @Composable
 private fun SketchActionsMenu(
     flash: FlashState,
+    /** Arduino libraries and Flavour are not MicroPython's. */
+    python: Boolean,
     enabled: Boolean,
     compact: Boolean,
     chooseBoard: () -> Unit,
@@ -598,7 +603,7 @@ private fun SketchActionsMenu(
             }
             DropdownMenuItem(
                 text = { Text("Add library") },
-                enabled = enabled && (flash.canChangeLibraries || flash.phase == FlashPhase.INSTALLING_LIBRARY),
+                enabled = enabled && !python && (flash.canChangeLibraries || flash.phase == FlashPhase.INSTALLING_LIBRARY),
                 leadingIcon = { Icon(painterResource(R.drawable.ic_sketch_add), contentDescription = null) },
                 onClick = {
                     expanded = false
@@ -645,7 +650,7 @@ private fun SketchActionsMenu(
             DropdownMenuItem(
                 // The board's Arduino IDE options for this sketch, as on the desktop's Flavour menu.
                 text = { Text("Flavour") },
-                enabled = enabled && flash.board != null,
+                enabled = enabled && !python && flash.board != null,
                 leadingIcon = { Icon(painterResource(R.drawable.ic_glass_devices), contentDescription = null) },
                 onClick = {
                     expanded = false
@@ -728,7 +733,7 @@ private fun TabAction(editor: SketchCodeEditor, enabled: Boolean) {
     ) { Text("Tab") }
 }
 
-/** One tab per sketch file, the primary .ino first; a dot marks unsaved changes. */
+/** One tab per sketch file, the main file first; a dot marks unsaved changes. */
 @Composable
 private fun SketchFileTabs(document: SketchDocument, select: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -783,6 +788,7 @@ private fun fileType(name: String): Pair<String, Color> = when (SketchLayout.ext
     "css" -> "CSS" to Color(0xFF42A5F5)
     "js" -> "JS" to Color(0xFFF7DF1E)
     "md" -> "MD" to Color(0xFF80D9CE)
+    "py" -> "PY" to Color(0xFF4B9CD3)
     else -> "TXT" to Color(0xFFADC0D3)
 }
 
@@ -810,7 +816,7 @@ private fun EditorStatus(fileName: String, line: Int, column: Int) {
         val language = when (fileName.substringAfterLast('.').lowercase()) {
             "txt" -> "Text"
             "md" -> "Markdown"
-            "py" -> "Python note"
+            "py" -> "MicroPython"
             "ino" -> "Arduino C++"
             "c" -> "Arduino C"
             "h" -> "C/C++ header"

@@ -27,8 +27,10 @@ typedef struct {
     jint attempt;
     uint64_t deadline;
     target_chip_t expected_chip;
+    uint16_t min_revision;
+    uint16_t max_revision;
+    uint16_t revision;
     bool wrong_chip;
-    bool unsupported_revision;
 } android_port_t;
 
 static uint64_t monotonic_ms(void) {
@@ -119,13 +121,11 @@ static const esp_stub_t *board_stub(esp_loader_t *loader, target_chip_t chip, vo
         case ESP32C5_CHIP: return &esp_stub_esp32c5;
         case ESP32C6_CHIP: return &esp_stub_esp32c6;
         case ESP32H2_CHIP: return &esp_stub_esp32h2;
-        case ESP32P4_CHIP: {
-            uint16_t revision = 0;
-            // Arduino-ESP32's generic P4 SDK selects the v3.00+ silicon profile.
-            port->unsupported_revision = esp_loader_get_chip_revision(loader, &revision) != ESP_LOADER_SUCCESS ||
-                revision < 300;
-            return port->unsupported_revision ? NULL : &esp_stub_esp32p4;
-        }
+        case ESP32P4_CHIP:
+            // Silicon before v3.00 needs its own stub and firmware.
+            if (esp_loader_get_chip_revision(loader, &port->revision) != ESP_LOADER_SUCCESS ||
+                port->revision < port->min_revision || port->revision > port->max_revision) return NULL;
+            return port->revision < 300 ? &esp_stub_esp32p4rev1 : &esp_stub_esp32p4;
         default: return NULL;
     }
 }
@@ -194,14 +194,20 @@ Java_com_platformio_mcuflasher_EspSerialTransport_runNative(
     jint addresses[IMAGE_COUNT] = {0};
     jint lengths[IMAGE_COUNT] = {0};
     const jint boot = (jint)boot_address(chip);
-    const jint expected[] = {boot, 0x8000, 0xe000, 0x10000};
-    const jint limits[] = {legacy ? MIB : 0x8000 - boot, 0x1000, 0x2000, 0x140000};
-    if ((!legacy && expected_id < 0) || count != (legacy ? 1 : IMAGE_COUNT) ||
+    // Arduino writes a bootloader, partition table, OTA selector and application; MicroPython has no OTA selector.
+    const bool selector = count == IMAGE_COUNT;
+    const jint application = image_flash_bytes - 0x10000;
+    const jint expected[] = {boot, 0x8000, selector ? 0xe000 : 0x10000, 0x10000};
+    const jint limits[] = {legacy ? MIB : 0x8000 - boot, 0x1000, selector ? 0x2000 : application, application};
+    if ((!legacy && expected_id < 0) || (legacy ? count != 1 : count != IMAGE_COUNT && count != IMAGE_COUNT - 1) ||
         (*jni)->GetArrayLength(jni, offsets) != count ||
-        image_flash_bytes != (chip == ESP32C2_CHIP ? 2 * MIB : 4 * MIB) ||
-        (upload_baud != CONNECT_BAUD && (legacy || upload_baud != 460800))) {
+        image_flash_bytes < 2 * MIB || (image_flash_bytes & (image_flash_bytes - 1)) != 0 ||
+        // The loader library can't change an ESP8266's speed.
+        (legacy ? upload_baud != CONNECT_BAUD : upload_baud < CONNECT_BAUD)) {
         return (*jni)->NewStringUTF(jni, "The native loader received an invalid image plan.");
     }
+    uint16_t min_revision = 0;
+    uint16_t max_revision = UINT16_MAX;
     (*jni)->GetIntArrayRegion(jni, offsets, 0, count, addresses);
     if ((*jni)->ExceptionCheck(jni)) return NULL;
     for (int index = 0; index < count; ++index) {
@@ -213,8 +219,8 @@ Java_com_platformio_mcuflasher_EspSerialTransport_runNative(
             lengths[index] > limits[index] || lengths[index] % 4 != 0) {
             return (*jni)->NewStringUTF(jni, "The native loader refused the image ranges.");
         }
-        if (index == 0 || index == 3) {
-            jbyte header[14];
+        if (index == 0 || index == count - 1) {
+            jbyte header[19];
             if (lengths[index] < (jint)sizeof(header)) {
                 return (*jni)->NewStringUTF(jni, "The firmware image header is incomplete.");
             }
@@ -224,17 +230,21 @@ Java_com_platformio_mcuflasher_EspSerialTransport_runNative(
             if ((uint8_t)header[0] != 0xe9 || (!legacy && header_chip != expected_id)) {
                 return (*jni)->NewStringUTF(jni, "The firmware image is for a different chip.");
             }
+            min_revision = (uint16_t)((uint8_t)header[15] | (uint8_t)header[16] << 8);
+            max_revision = (uint16_t)((uint8_t)header[17] | (uint8_t)header[18] << 8);
+            // Arduino-ESP32's generic P4 SDK is built for v3.00+ silicon; the app's images for it name no range.
+            if (chip == ESP32P4_CHIP && max_revision == UINT16_MAX) min_revision = 300;
         }
         (*jni)->DeleteLocalRef(jni, image);
     }
 
     android_port_t port = {.base = {.ops = &ops}, .jni = jni, .transport = transport,
         .transfer = transfer, .read = read, .write = write, .set_baud = change_baud, .reset = reset,
-        .expected_chip = chip};
+        .expected_chip = chip, .min_revision = min_revision, .max_revision = max_revision};
     esp_loader_t loader = {0};
     esp_loader_connect_args_t args = {.sync_timeout = 250, .trials = 6};
     const char *phase = "Connecting to the bootloader failed";
-    char image_phase[64];
+    char image_phase[96];
     const char *failure = NULL;
     esp_loader_error_t result = esp_loader_init_serial(&loader, &port.base);
     if (result == ESP_LOADER_SUCCESS) {
@@ -254,8 +264,12 @@ Java_com_platformio_mcuflasher_EspSerialTransport_runNative(
         failure = "The detected chip differs from the selected board.";
         goto done;
     }
-    if (port.unsupported_revision) {
-        failure = "The ESP32-P4 profile requires silicon revision v3.00 or newer.";
+    if (chip == ESP32P4_CHIP && result == ESP_LOADER_ERROR_UNSUPPORTED_CHIP) {
+        const bool old = port.revision < min_revision;
+        const unsigned limit = old ? min_revision : max_revision;
+        snprintf(image_phase, sizeof(image_phase), "This firmware needs ESP32-P4 silicon v%u.%02u or %s; the board has v%u.%02u.",
+            limit / 100, limit % 100, old ? "newer" : "older", port.revision / 100u, port.revision % 100u);
+        failure = image_phase;
         goto done;
     }
     if (result != ESP_LOADER_SUCCESS) goto done;
@@ -264,8 +278,8 @@ Java_com_platformio_mcuflasher_EspSerialTransport_runNative(
     uint32_t flash_size = 0;
     result = esp_loader_flash_detect_size(&loader, &flash_size);
     if (result != ESP_LOADER_SUCCESS) goto done;
-    if (flash_size < (uint32_t)image_flash_bytes || (chip == ESP32_CHIP && flash_size != (uint32_t)image_flash_bytes)) {
-        failure = "The device flash capacity does not match the selected board's flash layout.";
+    if (flash_size < (uint32_t)image_flash_bytes) {
+        failure = "The board's flash is smaller than this firmware's flash layout.";
         goto done;
     }
     if (upload_baud != CONNECT_BAUD) {

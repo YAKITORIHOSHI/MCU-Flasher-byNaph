@@ -17,6 +17,14 @@ class SketchLayoutTest {
             assertFalse(name, SketchLayout.isTab(name))
         }
         assertTrue(SketchLayout.isTab("data/AGENTS.md"))
+        assertTrue(SketchLayout.isTab("main.py", python = true))
+    }
+
+    @Test
+    fun aMicroPythonSketchKeepsItsFilesWhereTheyAre() {
+        val files = listOf(SketchFile("main.py", "import led\n"), SketchFile("led.py", ""), SketchFile("pins.h", "#define LED 2\n"))
+        assertEquals(emptyMap<String, String>(), SketchLayout.organizePlan(files, "main.py"))
+        assertEquals("MicroPython", SketchLayout.kindLabel("main.py"))
     }
 
     @Test

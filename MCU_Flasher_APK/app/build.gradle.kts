@@ -75,7 +75,14 @@ val prepareToolchain = tasks.register<Exec>("prepareToolchain") {
     workingDir = rootDir
     commandLine("python3", "tools/prepare_toolchain.py")
 }
-tasks.named("preBuild") { dependsOn(prepareToolchain) }
+// MicroPython's syntax checker is built from source with the NDK.
+val prepareMpyCross = tasks.register<Exec>("prepareMpyCross") {
+    val ndk = androidComponents.sdkComponents.ndkDirectory
+    workingDir = rootDir
+    commandLine("python3", "tools/prepare_mpy_cross.py")
+    argumentProviders.add(CommandLineArgumentProvider { listOf(ndk.get().asFile.path) })
+}
+tasks.named("preBuild") { dependsOn(prepareToolchain, prepareMpyCross) }
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))

@@ -14,17 +14,22 @@ internal const val NEW_C_SKETCH_SOURCE =
 /** The PLC template of a new sketch's main .S: AVR assembly with one global main, the desktop's empty template. */
 internal const val NEW_PLC_SKETCH_SOURCE = "#include <avr/io.h>\n\n.global main\nmain:\n\nloop:\n    rjmp loop\n"
 
-/** What a new sketch's main file is: Standard Arduino (.ino Arduino C++ or .c Arduino C), or PLC (.S assembly). */
+/** The MicroPython template of a new sketch's main.py, the same text the desktop writes. */
+internal const val NEW_PYTHON_SKETCH_SOURCE = "import micropython\n\nprint(\"Hello from MicroPython!\")\n"
+
+/** What a new sketch's main file is: Standard Arduino (.ino Arduino C++ or .c Arduino C), PLC (.S) or MicroPython (main.py). */
 internal enum class SketchKind(val extension: String, val label: String, val template: String) {
     INO("ino", "Arduino C++ (.ino)", NEW_SKETCH_SOURCE),
     C("c", "Arduino C (.c)", NEW_C_SKETCH_SOURCE),
     PLC("S", "PLC (.S)", NEW_PLC_SKETCH_SOURCE),
+    PYTHON("py", "MicroPython (main.py)", NEW_PYTHON_SKETCH_SOURCE),
 }
 
 /**
  * The desktop's sketch layout, shared by the phone and Cloud: a main `<Name>.ino` or `<Name>.c` and its notes
  * (.txt, .md) in the root; the other C and C++ files in `src/h`, `src/hpp`, `src/cpp`, `src/c` and `src/S`; the
- * Web Bundle in `data/`. Paths here are relative to the sketch folder and always use `/`.
+ * Web Bundle in `data/`. A MicroPython sketch keeps `main.py` and its modules in the root and its files in `data/`.
+ * Paths here are relative to the sketch folder and always use `/`.
  */
 internal object SketchLayout {
     const val MAX_DEPTH = 8
@@ -73,8 +78,9 @@ internal object SketchLayout {
     /** Whether [path] is one of the notes MCU Flasher writes for AI agents, such as the root AGENTS.md. */
     fun isAppNote(path: String) = isRoot(path) && path.lowercase(Locale.ROOT) in appNotes
 
-    /** Whether [path] is a tab in the editor: a listed type, and not one of the app's own notes. */
-    fun isTab(path: String) = extension(path) in tabTypes && !isAppNote(path)
+    /** Whether [path] is a tab in the editor: a listed type (.py in a MicroPython sketch), and not one of the app's own notes. */
+    fun isTab(path: String, python: Boolean = false) =
+        (extension(path) in tabTypes || python && extension(path) == "py") && !isAppNote(path)
 
     /** A root file an older app saved under its flat Cloud name, such as `src~cpp~Motor.cpp`: its real path. */
     fun flatNamePath(name: String): String? =
@@ -130,14 +136,22 @@ internal object SketchLayout {
     /** A PLC sketch: its main is AVR assembly in a root `.S`, which replaces the core's main(). */
     fun isAsmMain(path: String) = isRoot(path) && path.endsWith(".S")
 
-    /** "PLC" for a .S main, "Standard Arduino" otherwise: the tag a sketch shows. */
-    fun kindLabel(main: String) = if (isAsmMain(main)) "PLC" else "Standard Arduino"
+    /** A MicroPython sketch: its main is always the root `main.py`, which the board runs after each restart. */
+    fun isPythonMain(path: String) = path == "main.py"
+
+    /** The tag a sketch shows: "PLC" for a .S main, "MicroPython" for main.py, "Standard Arduino" otherwise. */
+    fun kindLabel(main: String) = when {
+        isAsmMain(main) -> "PLC"
+        isPythonMain(main) -> "MicroPython"
+        else -> "Standard Arduino"
+    }
 
     /**
      * Where each root helper file moves on open: `.h`, `.hpp`, `.cpp`, `.c` and `.S` go to their `src` folder. The
-     * main file, any other root `.c` with main(), and a file whose place is taken stay where they are.
+     * main file, any other root `.c` with main(), a file whose place is taken and a MicroPython sketch's files stay.
      */
     fun organizePlan(files: List<SketchFile>, main: String): Map<String, String> {
+        if (isPythonMain(main)) return emptyMap()
         val taken = files.map { it.name.lowercase(Locale.ROOT) }.toMutableSet()
         val mains = mainFiles(files).toSet()
         val moves = linkedMapOf<String, String>()

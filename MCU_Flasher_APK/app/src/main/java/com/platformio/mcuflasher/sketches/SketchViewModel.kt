@@ -36,6 +36,7 @@ import com.platformio.mcuflasher.assistant.NimClient
 import com.platformio.mcuflasher.assistant.SketchAssistant
 import com.platformio.mcuflasher.assistant.Thinking
 import com.platformio.mcuflasher.compiler.SECRET_KEYS_HEADER
+import com.platformio.mcuflasher.compiler.SECRET_KEYS_MODULE
 import com.platformio.mcuflasher.compiler.SketchSource
 import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.text.ContentListener
@@ -68,6 +69,7 @@ internal class SketchFileDocument(name: String, initial: String) {
         if (initial == NEW_SKETCH_SOURCE) cursor.set(1, 0)
         if (initial == NEW_C_SKETCH_SOURCE) cursor.set(3, CODE_INDENT.length)
         if (initial == NEW_PLC_SKETCH_SOURCE) cursor.set(4, 0)
+        if (initial == NEW_PYTHON_SKETCH_SOURCE) cursor.set(3, 0)
         addContentListener(object : ContentListener {
             override fun beforeReplace(content: Content) = Unit
 
@@ -107,21 +109,26 @@ internal class SketchFileDocument(name: String, initial: String) {
 internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
     val identity = Any()
     val name = stored.entry.name
-    /** The main .ino, .c or .S first, then the other files by path: one tab each for every type the editor shows. */
-    val files = stored.files.filter { !it.binary && SketchLayout.isTab(it.name) }
+    /** The main sketch is MicroPython: main.py, sent to the board as a file with its modules and data/. */
+    val pythonSketch = SketchLayout.isPythonMain(stored.entry.main)
+    /** The main file first, then the other files by path: one tab each for every type the editor shows. */
+    val files = stored.files.filter { !it.binary && SketchLayout.isTab(it.name, pythonSketch) }
         .map { SketchFileDocument(it.name, it.source) }.toMutableStateList()
     /**
      * Files kept with the sketch and in Cloud but never a tab: binary Web Bundle files (images, fonts), other types
      * such as .json, and the notes MCU Flasher writes for AI agents itself, such as AGENTS.md.
      */
-    var assets = stored.files.filter { it.binary || !SketchLayout.isTab(it.name) }
+    var assets = stored.files.filter { it.binary || !SketchLayout.isTab(it.name, pythonSketch) }
     /** The main file's name, such as `Blink.ino` or `Blink.c`. */
     val mainName: String get() = files.first().name
+    /** What the screens call this sketch: its main file, or its own name when that is every sketch's `main.py`. */
+    val title: String get() = if (pythonSketch) name.stem else mainName
     /**
      * The root files that hold a main sketch, read from the editor's text. Two or more is a duplicate main: Compile
      * and Upload refuse until the user deletes one, and their tabs show in bold red.
      */
-    val mains: List<String> get() = SketchLayout.mainFiles(files.map { SketchFile(it.name, it.source) })
+    val mains: List<String> get() =
+        if (pythonSketch) listOf(mainName) else SketchLayout.mainFiles(files.map { SketchFile(it.name, it.source) })
     val duplicateMain: Boolean get() = mains.size > 1
     /** The main sketch is Arduino C: plain C with its own main(), and the AI keeps to C. */
     val cSketch: Boolean get() = SketchLayout.isCMain(mainName)
@@ -136,8 +143,16 @@ internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
     val file: SketchFileDocument get() = files[selected]
     val dirty: Boolean get() = files.any { it.dirty }
 
-    /** What a build reads: each compiled file's name and current text, the primary .ino first. */
+    /** What a build reads: each compiled file's name and current text, the main file first. */
     fun buildFiles(): List<Pair<String, String>> {
+        if (pythonSketch) {
+            // A MicroPython board gets the files themselves: the root modules and all of data/, binary ones as Base64.
+            val sent = currentFiles().filter { it.name.startsWith("data/") || SketchLayout.isRoot(it.name) && it.name.endsWith(".py") }
+                .map { (if (it.binary) SketchLayout.cloudName(it.name, true) else it.name) to it.source }
+            val keys = SketchSecrets.module(secrets, sent.filter { it.first.endsWith(".py") })
+            // A sketch's own secret_keys.py is never replaced.
+            return if (keys == null || sent.any { it.first == SECRET_KEYS_MODULE }) sent else sent + (SECRET_KEYS_MODULE to keys)
+        }
         // Compiled files that are not tabs (.cc, .cxx, .hh, .hxx) still build.
         val sources = files.filter { it.compiled }.map { it.name to it.source } +
             assets.filter { !it.binary && SketchLayout.isCompiled(it.name) }.map { it.name to it.source }
@@ -221,6 +236,10 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         private set
     var authError by mutableStateOf<String?>(null)
         private set
+    var resettingPassword by mutableStateOf(false)
+        private set
+    var authNotice by mutableStateOf<String?>(null)
+        private set
 
     init {
         updateAccount(auth.currentUser)
@@ -228,8 +247,9 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun authenticate(email: String, password: String, create: Boolean) {
-        if (signingIn || session != null) return
+        if (signingIn || resettingPassword || session != null) return
         val address = email.trim()
+        authNotice = null
         authError = when {
             !Patterns.EMAIL_ADDRESS.matcher(address).matches() -> "Enter a valid email address."
             password.isEmpty() -> "Enter your password."
@@ -264,8 +284,33 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
+    /** Emails a link that sets a new password; the answer never tells whether an account uses the address. */
+    fun resetPassword(email: String) {
+        if (signingIn || resettingPassword || session != null) return
+        val address = email.trim()
+        clearAuthError()
+        if (!Patterns.EMAIL_ADDRESS.matcher(address).matches()) {
+            authError = "Enter your email address, then choose Forgot password."
+            return
+        }
+        resettingPassword = true
+        auth.sendPasswordResetEmail(address).addOnCompleteListener { result ->
+            if (cleared) return@addOnCompleteListener
+            resettingPassword = false
+            when (result.exception) {
+                null, is FirebaseAuthInvalidUserException -> authNotice =
+                    "If an account uses this address, a password reset email is on its way. " +
+                        "Follow its link, then sign in with the new password."
+                is FirebaseNetworkException -> authError = "Could not reach Firebase. Check your internet connection."
+                is FirebaseTooManyRequestsException -> authError = "Too many attempts. Try again later."
+                else -> authError = "Could not send the password reset email. Try again."
+            }
+        }
+    }
+
     fun clearAuthError() {
         authError = null
+        authNotice = null
     }
 
     fun signOut() {
@@ -293,7 +338,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         notice = "Deleted ${name.stem} from this phone."
     }
 
-    /** A new sketch with a main .ino, or a main .c when [c], and any [extras] (paths with their text). */
+    /** A new sketch with a main file of [kind] and any [extras] (paths with their text). */
     fun create(name: SketchName, kind: SketchKind = SketchKind.INO, extras: List<Pair<String, String>> = emptyList()) =
         work("Could not create the sketch.", { it.create(name, kind, extras) }) { opened ->
         updateEntry(opened.entry)
@@ -337,7 +382,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         cloudWork({ cloud, local ->
             val copy = local.cloudCopy(entry.id)
             val opened = if (copy != null && (copy.edited || copy.revision >= entry.revision)) local.open(copy.name)
-            else local.importCloud(entry.id, entry.revision, cloud.download(entry), copy?.name)
+            else local.importCloud(entry.id, entry.revision, cloud.download(entry), copy?.name, entry.name)
             val kept = copy?.takeIf { it.edited && it.revision < entry.revision }?.let {
                 "This copy has changes made on this device, so the Cloud copy updated ${entry.updated} was not applied."
             }
@@ -381,7 +426,9 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
     fun addFiles(document: SketchDocument, added: List<Pair<String, String>>) {
         if (added.isEmpty()) return
         fileWork(document, if (added.size == 1) "Could not add the file." else "Could not add the files.", { store ->
-            val checked = added.map { (name, content) -> sketchFilePath(sketchFileName(name)) to content }
+            val checked = added.map { (name, content) ->
+                sketchFilePath(sketchFileName(name, python = document.pythonSketch)) to content
+            }
             store.addFiles(document.name, checked)
             checked
         }) { checked ->
@@ -397,7 +444,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
     }
 
     /**
-     * Renames one of the open sketch's files. Renaming the primary .ino renames the sketch, as on the desktop: its
+     * Renames one of the open sketch's files. Renaming the main file renames the sketch, as on the desktop: its
      * files are saved first and it opens again under the new name.
      */
     fun renameFile(document: SketchDocument, file: SketchFileDocument, input: String) {
@@ -408,7 +455,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
             fileWork(document, "Could not rename the sketch.", { store ->
                 val to = SketchName.parse(input)
                 if (saves.isNotEmpty()) store.save(document.name, saves.map { it.second })
-                val renamed = store.renameFile(document.name, from, "${to.stem}.${from.substringAfterLast('.')}")
+                val renamed = store.renameSketch(document.name, to)
                 // The sketch's AI conversations follow it to its new name.
                 try { assistantHistory.rename(uid, document.name.stem, renamed.stem) } catch (_: IOException) {}
                 // So do its AI edits.
@@ -426,7 +473,8 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
             return
         }
         fileWork(document, "Could not rename the file.", { store ->
-            renamedPath(from, sketchFileName(input, from.substringAfterLast('.', "h"))).also { store.renameFile(document.name, from, it) }
+            renamedPath(from, sketchFileName(input, from.substringAfterLast('.', "h"), document.pythonSketch))
+                .also { store.renameFile(document.name, from, it) }
         }) { name ->
             file.name = name
             document.place(file)
@@ -606,7 +654,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
 
     private fun updateAccount(user: FirebaseUser?) {
         if (cleared || user?.uid == session?.uid) return
-        authError = null
+        clearAuthError()
         session = user?.let {
             SketchSession(it.uid, it.email.orEmpty(), SketchStore(privateStorage, it.uid))
         }
@@ -848,7 +896,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
             val flavour = withContext(Dispatchers.IO) { controller.flavourForAssistant(source) }
             fun system() = SketchAssistant.systemPrompt(
                 document.mainName, board, document.file.name, document.files.map { it.name to it.source }, skills,
-                SketchAssistant.summary(document.assistant), document.cSketch, document.plcSketch, flavour,
+                SketchAssistant.summary(document.assistant), document.cSketch, document.plcSketch, flavour, document.pythonSketch,
             )
             var reply = -1
             val text = StringBuilder()

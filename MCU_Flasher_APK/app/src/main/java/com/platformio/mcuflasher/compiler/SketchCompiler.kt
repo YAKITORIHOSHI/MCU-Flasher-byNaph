@@ -22,6 +22,8 @@ internal const val SECRET_KEYS_HEADER = "mcu_secret_keys.h"
  */
 internal data class SketchSource(val document: Any, val files: List<Pair<String, String>>, val folder: File? = null) {
     val fileName: String get() = files.first().first
+    /** A MicroPython sketch: its files go to the board as they are, over the REPL. */
+    val python: Boolean get() = SketchLayout.isPythonMain(fileName)
     /** The sketch's own folder, beside its saved builds: it keeps the sketch's Flavour. */
     val sketchFolder: File? get() = folder?.parentFile
 }
@@ -32,6 +34,8 @@ internal class CompiledSketch(
     val images: List<BoardImage>,
     /** The sketch's Flavour this firmware was built with: its upload speed, flash size and the like. */
     val tuning: BoardTuning = BoardTuning.of(board),
+    /** A MicroPython sketch's files by path, in the order the board gets them: it has no [images] of its own. */
+    val program: List<Pair<String, ByteArray>> = emptyList(),
 ) {
     fun matches(document: Any, files: List<Pair<String, String>>, board: SketchBoard?, flavour: Map<String, String> = emptyMap()): Boolean =
         source.document === document && source.files == files && this.board == board && tuning.choices == flavour

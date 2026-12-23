@@ -1,5 +1,8 @@
 package com.platformio.mcuflasher.sketches
 
+import com.platformio.mcuflasher.compiler.SECRET_KEYS_NOTE
+import com.platformio.mcuflasher.compiler.pythonBytes
+import com.platformio.mcuflasher.compiler.pythonText
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -17,7 +20,8 @@ internal data class SecretValue(val type: String, val value: String)
 
 /**
  * Secret Keys, as the desktop keeps them (main/core/secret_keys.py): named values a sketch uses without writing
- * them into its files. A build gets only the keys its sources name, as `#define`s in a forced include.
+ * them into its files. A build gets only the keys its sources name: `#define`s in a forced include for C and C++,
+ * the module `secret_keys` for MicroPython.
  *
  * Local Keys belong to one sketch, Global Keys to every sketch on this phone, and the sketch's own key wins.
  * Cloud Keys are the account's vault, shared with the desktop: no build reads them until one is added to Local
@@ -35,6 +39,9 @@ internal object SecretKeys {
         "unsigned long", "long long", "unsigned long long", "int8_t", "uint8_t", "int16_t", "uint16_t",
         "int32_t", "uint32_t", "int64_t", "uint64_t", "size_t", "float", "double", "IPAddress", "uint8_t[]",
     )
+    val TYPES = CPP_TYPES + listOf(
+        "str", "bytes", "bytearray", "int", "float", "complex", "bool", "list", "tuple", "dict", "set", "frozenset",
+    ).map { "py:$it" }
     private val integers = mapOf(
         "byte" to (false to 8), "unsigned char" to (false to 8), "uint8_t" to (false to 8), "int8_t" to (true to 8),
         "short" to (true to 16), "int16_t" to (true to 16), "unsigned short" to (false to 16),
@@ -49,8 +56,15 @@ internal object SecretKeys {
         "return", "case", "goto", "sizeof", "delete", "new", "throw", "else", "do", "using",
         "namespace", "co_return", "co_yield", "if", "while", "for", "switch",
     )
+    private val pythonNoise = Regex("#[^\\n]*|\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'")
     private val hexByte = Regex("(0[xX])?[0-9A-Fa-f]{1,2}")
-    private val floatText = Regex("[+-]?(?:[0-9][0-9_]*(?:\\.[0-9_]*)?|\\.[0-9][0-9_]*)(?:[eE][+-]?[0-9]+)?")
+    private const val NUMBER = "(?:[0-9][0-9_]*(?:\\.[0-9_]*)?|\\.[0-9][0-9_]*)(?:[eE][+-]?[0-9]+)?"
+    private val floatText = Regex("[+-]?$NUMBER")
+    private val complexText = Regex("[+-]?$NUMBER(?:j|[+-]${NUMBER}j)?", RegexOption.IGNORE_CASE)
+    /** How Python writes each container type; an outer pair of parentheses is optional for a tuple. */
+    private val containers = mapOf(
+        "py:list" to "[1, 2, 3]", "py:tuple" to "(1, 2)", "py:dict" to "{\"ssid\": \"lab\"}", "py:set" to "{1, 2}", "py:frozenset" to "{1, 2}",
+    )
 
     fun typeLabel(type: String) = if (type.startsWith("py:")) type.drop(3) + " (MicroPython)" else type
 
@@ -63,7 +77,7 @@ internal object SecretKeys {
     fun valueProblem(type: String, value: String): String {
         if (value.length > MAX_VALUE) return "A value can hold at most $MAX_VALUE characters."
         return try {
-            literal(type, value)
+            pythonLiteral(type, value)
             ""
         } catch (failure: SecretKeyFailure) {
             failure.message.orEmpty()
@@ -78,7 +92,7 @@ internal object SecretKeys {
         val label = typeLabel(type)
         val text = value.trim()
         when (type) {
-            "const char*", "char[]" -> return cText(value)
+            "const char*", "char[]", "py:str", "py:bytes", "py:bytearray" -> return cText(value)
             "String", "std::string" -> return "$type(${cText(value)})"
             "char" -> {
                 if (value.length != 1 || value[0].code > 127) throw SecretKeyFailure("A char holds one ASCII character, such as A.")
@@ -91,15 +105,16 @@ internal object SecretKeys {
                 }
                 return "'$quoted'"
             }
-            "bool", "boolean" -> return when (text.lowercase()) {
+            "bool", "boolean", "py:bool" -> return when (text.lowercase()) {
                 "true", "1" -> "true"
                 "false", "0" -> "false"
                 else -> throw SecretKeyFailure("A $label is true or false.")
             }
-            "float", "double" -> {
+            "float", "double", "py:float" -> {
                 val number = text.replace("_", "").toDoubleOrNull()?.takeIf { it.isFinite() && floatText.matches(text) }
                     ?: throw SecretKeyFailure("A $label holds a number, such as 3.14.")
-                return "(($type)${number.toString().replace('E', 'e')})"
+                val written = number.toString().replace('E', 'e')
+                return if (type == "py:float") written else "(($type)$written)"
             }
             "IPAddress" -> {
                 val parts = text.split('.')
@@ -108,14 +123,10 @@ internal object SecretKeys {
                 }
                 return "IPAddress(${parts.joinToString(", ") { it.toInt().toString() }})"
             }
-            "uint8_t[]" -> {
-                val tokens = text.split(Regex("[\\s,:;-]+")).filter { it.isNotEmpty() }
-                if (tokens.isEmpty() || !tokens.all { hexByte.matches(it) }) {
-                    throw SecretKeyFailure("A uint8_t[] holds hex bytes, such as DE:AD:BE:EF or 0x01, 0x02.")
-                }
-                return tokens.joinToString(", ", "{", "}") {
-                    "0x%02X".format(it.removePrefix("0x").removePrefix("0X").toInt(16))
-                }
+            "uint8_t[]" -> return hexBytes(text).joinToString(", ", "{", "}") { "0x%02X".format(it) }
+            "py:int" -> {
+                val number = wholeNumber(text)?.takeIf { it >= BigInteger.ONE.shiftLeft(63).negate() && it.bitLength() <= 64 }
+                if (number != null) return number.toString() + integerSuffix(number)
             }
         }
         val range = integers[type]
@@ -126,17 +137,71 @@ internal object SecretKeys {
             val low = if (signed) one.shiftLeft(bits - 1).negate() else BigInteger.ZERO
             val high = if (signed) one.shiftLeft(bits - 1) - one else one.shiftLeft(bits) - one
             if (number < low || number > high) throw SecretKeyFailure("A $label holds $low to $high.")
-            val suffix = when {
-                number >= one.shiftLeft(63) -> "ULL"
-                number >= one.shiftLeft(31).negate() && number < one.shiftLeft(31) -> ""
-                else -> "LL"
-            }
-            return "(($type)$number$suffix)"
+            return "(($type)$number${integerSuffix(number)})"
         }
         if (type.startsWith("py:")) {
             throw SecretKeyFailure("${typeLabel(type)} is a MicroPython type, which C/C++ cannot use. Choose an Arduino C++ type.")
         }
         throw SecretKeyFailure("Secret Keys does not know the type $type.")
+    }
+
+    private fun integerSuffix(number: BigInteger) = when {
+        number.bitLength() == 64 -> "ULL"
+        number.bitLength() < 32 -> ""
+        else -> "LL"
+    }
+
+    private fun hexBytes(text: String): ByteArray {
+        val tokens = text.split(Regex("[\\s,:;-]+")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty() || !tokens.all { hexByte.matches(it) }) {
+            throw SecretKeyFailure("A uint8_t[] holds hex bytes, such as DE:AD:BE:EF or 0x01, 0x02.")
+        }
+        return ByteArray(tokens.size) { tokens[it].removePrefix("0x").removePrefix("0X").toInt(16).toByte() }
+    }
+
+    /** The value as MicroPython writes it, whatever its type. Throws [SecretKeyFailure] when it does not fit the type. */
+    fun pythonLiteral(type: String, value: String): String {
+        if (type !in TYPES) throw SecretKeyFailure("Secret Keys does not know the type $type.")
+        // Every type C can hold has one rule for both languages; only Python's int has no limit.
+        if (type !in containers && type != "py:complex" && type != "py:int") literal(type, value)
+        val label = typeLabel(type)
+        val text = value.trim()
+        return when (type) {
+            "const char*", "char[]", "String", "std::string", "char", "py:str" -> pythonText(value)
+            "py:bytes" -> pythonBytes(value.encodeToByteArray())
+            "py:bytearray" -> "bytearray(${pythonBytes(value.encodeToByteArray())})"
+            "bool", "boolean", "py:bool" -> if (text.lowercase() in listOf("true", "1")) "True" else "False"
+            "float", "double", "py:float" -> literal("py:float", value)
+            "IPAddress" -> pythonText(text.split('.').joinToString(".") { it.toInt().toString() })
+            "uint8_t[]" -> pythonBytes(hexBytes(text))
+            "py:complex" -> {
+                val number = text.replace(" ", "").removeSurrounding("(", ")")
+                if (!complexText.matches(number)) throw SecretKeyFailure("A $label looks like 1+2j.")
+                "($number)"
+            }
+            in containers -> container(type, text)
+            else -> wholeNumber(text)?.toString() ?: throw SecretKeyFailure("A $label holds a whole number, such as 42 or 0x2A.")
+        }
+    }
+
+    // shortcut: looks at the brackets and the words only; mpy-cross finds any other mistake when the sketch is checked.
+    private fun container(type: String, text: String): String {
+        val bare = Regex("(?i)(?<!\\w)[bru]{0,2}(?=[\"'])").replace(text, "").let { pythonNoise.replace(it, "0") }
+        val fits = when (type) {
+            "py:list" -> bare.startsWith('[') && bare.endsWith(']')
+            "py:tuple" -> bare == "()" || ',' in bare
+            "py:dict" -> bare.startsWith('{') && bare.endsWith('}') && (':' in bare || bare.drop(1).dropLast(1).isBlank())
+            else -> bare.startsWith('{') && bare.endsWith('}') && ':' !in bare && bare.drop(1).dropLast(1).isNotBlank()
+        }
+        val names = Regex("(?<![\\w.])[A-Za-z_]\\w*").findAll(bare).map { it.value }
+        if (!fits || names.any { it !in listOf("True", "False", "None") }) {
+            throw SecretKeyFailure("A ${typeLabel(type)} is written as Python writes it, such as ${containers.getValue(type)}.")
+        }
+        return when (type) {
+            "py:tuple" -> "($text)"
+            "py:frozenset" -> "frozenset($text)"
+            else -> text
+        }
     }
 
     /** A whole number as Python's int(text, 0) reads it: decimal, 0x, 0o or 0b, with underscores between digits. */
@@ -192,6 +257,18 @@ internal object SecretKeys {
         return lines.joinToString("\n") + "\n"
     }
 
+    /** The module a MicroPython sketch imports its keys from. */
+    fun pythonModule(values: Map<String, SecretValue>): String {
+        val lines = values.toSortedMap().map { (name, entry) ->
+            try {
+                "$name = ${pythonLiteral(entry.type, entry.value)}"
+            } catch (failure: SecretKeyFailure) {
+                throw SecretKeyFailure("The secret key $name can't be used: ${failure.message}")
+            }
+        }
+        return (listOf(SECRET_KEYS_NOTE) + lines).joinToString("\n") + "\n"
+    }
+
     /**
      * The keys [sources] name, from [stores] in order (Local first, so the sketch's own key wins). A key whose name
      * a source declares itself is left out, so the sketch's own value is the one built in: its name goes to [skipped].
@@ -200,12 +277,13 @@ internal object SecretKeys {
         stores: List<Map<String, SecretValue>>,
         sources: List<String>,
         skipped: MutableList<String>? = null,
+        python: Boolean = false,
     ): Map<String, SecretValue> {
         if (stores.all { it.isEmpty() }) return emptyMap()
         val words = sources.flatMapTo(HashSet()) { text -> word.findAll(text).map { it.value } }
         if (stores.none { store -> store.keys.any { it in words } }) return emptyMap()
         val quiet = sources.map { text ->
-            noise.replace(text) { match ->
+            (if (python) pythonNoise else noise).replace(text) { match ->
                 val found = match.value
                 if (found.startsWith('"') || found.startsWith('\'')) "\"\""
                 else "\n".repeat(found.count { it == '\n' }).ifEmpty { " " }
@@ -216,7 +294,7 @@ internal object SecretKeys {
         for (store in stores) {
             for ((name, value) in store) {
                 if (name !in words || name in values || name in declared) continue
-                if (quiet.any { declares(it, name) }) {
+                if (quiet.any { declares(it, name, python) }) {
                     declared += name
                     continue
                 }
@@ -227,9 +305,10 @@ internal object SecretKeys {
         return values
     }
 
-    /** Whether a C/C++ source declares [name] itself: a variable, constant, #define or function. */
-    internal fun declares(text: String, name: String): Boolean {
+    /** Whether a source declares [name] itself: a variable, constant, #define, function or class. */
+    internal fun declares(text: String, name: String, python: Boolean = false): Boolean {
         val w = Regex.escape(name)
+        if (python) return Regex("(?m)^[ \\t]*(?:$w\\s*(?::[^=\\n]*)?=(?!=)|(?:def|class)\\s+$w\\b)").containsMatchIn(text)
         if (Regex("(?m)^[ \\t]*#[ \\t]*define[ \\t]+$w\\b").containsMatchIn(text)) return true
         val declaration = Regex(
             "(?m)(?:^|[;{}])[ \\t]*" +

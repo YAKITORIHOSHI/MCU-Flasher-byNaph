@@ -66,6 +66,12 @@ class SketchAssistantTest {
         assertFalse(long in prompt)
         assertTrue("# Skill: pins" in prompt)
         assertTrue("Board selected in the app: ESP32 Dev Module" in prompt)
+        assertTrue("```library" in prompt)
+        val python = SketchAssistant.systemPrompt(
+            "main.py", "ESP32 Dev Module", "main.py", listOf("main.py" to "print(1)"), emptyList(), pythonSketch = true,
+        )
+        assertTrue("```python file=main.py" in python && "MicroPython only" in python)
+        assertFalse("```library" in python || "src/h" in python)
     }
 
     @Test

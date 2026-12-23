@@ -1,6 +1,6 @@
 ---
 name: mcu-flasher-apk
-description: "Android app in MCU_Flasher_APK/ (Kotlin, Jetpack Compose) that edits Arduino sketches, compiles them on the phone and uploads them over USB: the sketch editor with its Compile/Upload controls and auto-indent, the on-device compiler, USB serial, ESP32 and AVR uploads on Android, the desktop Export for Android exporter and its package format, APK builds and signing, and the repository rules for the Android project. Use for any work inside MCU_Flasher_APK/ or on the desktop side of Android export."
+description: "Android app in MCU_Flasher_APK/ (Kotlin, Jetpack Compose) that edits Arduino and MicroPython sketches, compiles them on the phone and uploads them over USB: the sketch editor with its Compile/Upload controls and auto-indent, the on-device compiler, USB serial, ESP32 and AVR uploads on Android, the desktop Export for Android exporter and its package format, APK builds and signing, and the repository rules for the Android project. Use for any work inside MCU_Flasher_APK/ or on the desktop side of Android export."
 ---
 
 # MCU Flasher Android companion (APK)
@@ -142,14 +142,16 @@ support for a combination only after its physical milestones pass.
   does not compile: both tab names show bold red until one is deleted. PLC sketches build only for AVR
   boards (Uno, Nano, Mega).
 - **New Sketch** offers four languages like the desktop's Ghost Sketch: Arduino C (`.c`, avr/io.h and main),
-  Arduino C++ (`.ino`, setup/loop), PLC (`.S`) and MicroPython (shown, disabled: desktop only), with the
+  Arduino C++ (`.ino`, setup/loop), PLC (`.S`) and MicroPython (always `main.py`), with the
   desktop's templates (`SketchKind`), plus optional extra files. For a `.c` main the AI assistant keeps everything 100% C, with no C++
-  dependencies (`assets/assistant/skills/5-arduino-c.md`); `6-plc-assembly.md` covers PLC sketches.
+  dependencies (`assets/assistant/skills/5-arduino-c.md`); `6-plc-assembly.md` covers PLC sketches and `8-micropython.md` MicroPython ones.
+- Sign-in's **Forgot password?** (`SketchViewModel.resetPassword`) sends Firebase's reset email and, as on the desktop,
+  gives the same answer whether or not an account uses the address.
 - **Secret Keys** (`SecretKeysDialog.kt`, `SecretKeyStore`) keeps the desktop's sketch and global keys,
   sealed with the Android Keystore. Local and Global have **Add from Cloud** once Cloud Keys are open, as on the
-  desktop: `CloudKeyPicker` lists Cloud Keys by name and type (never values; a search field past six;
-  MicroPython types disabled), copies the picked one with its type, and asks before replacing a key of the
-  same name.
+  desktop: `CloudKeyPicker` lists Cloud Keys by name and type (never values; a search field past six),
+  copies the picked one with its type, and asks before replacing a key of the same name. A key set for both
+  is the sketch's own here; Main and Lite let the user choose Local or Global.
 - The app's agent notes (`SketchLayout.isAppNote`: root `AGENTS.md`, `OPENCODE.md`) are for AI agents only:
   never a tab, never found by the library or editor search (`SketchStore.searchableFiles`), and never in Cloud
   (`CloudSketchClient` leaves them out of a push or upload, the link hashes ignore them, and a pull keeps the
@@ -169,9 +171,9 @@ support for a combination only after its physical milestones pass.
   before pushing again"), nothing written when the files match, at most 20 revisions and 16 MiB, older
   ones pruned. A deleted Cloud sketch (`CloudSketchDeleted`) unlinks the copy; the next Push makes a new one.
   Confirmations and file names open as nested cards.
-- The Cloud list shows Standard Arduino sketches (a root `.ino` or `.c`) and PLC sketches (a root `.S`)
-  (`CloudSketchClient.list`); MicroPython ones stay hidden, yet a new sketch's name and the 100-sketch
-  limit count them.
+- The Cloud list shows sketches Android can open (`CloudSketchClient.entries`): Standard Arduino (a root `.ino`
+  or `.c`), PLC (a root `.S`) and MicroPython (a root `main.py`), tagged by the desktop's rule (`kindOf`). A new
+  sketch's name and the 100-sketch limit count the others too.
 - The library: the refresh icon itself turns while Cloud loads, **Recent** has **Clear** (the list only),
   a right-to-left swipe on a **Sketches** row shows **Clean** (yellow, deletes `.build`) and **Delete**
   (red), and a cloud mark labels sketches linked to Cloud. The library and editor tabs are liquid glass
@@ -194,8 +196,36 @@ support for a combination only after its physical milestones pass.
   (Arduino IDE 2: keywords and types teal, control flow and AVR branches pink by keyword text, calls and labels
   orange, values, constants and registers pale cyan, directives blue); web, JSON, Python and Markdown take VS
   Code Dark+. The locator adds numbers and #hex colors to CSS and names, values and calls inside `#define`.
-- Arduino C++, Arduino C and AVR assembly only. MicroPython (interpreter firmware or `.py` sketches) is out of scope for the
-  APK; Export for Android stays disabled for MicroPython sketches (`android_export_available`).
+- MicroPython sketches (since December 22) are for ESP32 and ESP8266 boards over USB; see **MicroPython** below. Export for
+  Android stays disabled for them (`android_export_available`). WebREPL uploads, custom firmware builds, erasing a
+  board and the Raspberry Pi Pico are not on Android.
+
+## MicroPython
+
+- A sketch is `main.py`, an optional `boot.py` and modules in the root, and `data/` (`SketchLayout.isPythonMain`,
+  `SketchDocument.pythonSketch`). A `.py` file in an Arduino sketch stays a carried file.
+- Compile (`compiler/MicroPythonProgram.kt`) runs `libmpy_cross.so` on each root `.py` for its syntax only and builds the
+  file list in upload order: `data/`, `secret_keys.py`, modules, `boot.py`, `main.py`. `tools/prepare_mpy_cross.py`
+  (Gradle `prepareMpyCross`) builds that checker from `installers/micropython-1.29.0.tar.xz` with the NDK. It has its
+  own stamp: a change to `prepare_toolchain.py` makes every phone unpack the Arduino compilers again.
+- Firmware (`compiler/MicroPythonFirmware.kt`) is the desktop's ready-made set, pinned by size and SHA-256. Its table
+  copies `_FIRMWARE_ASSETS` in `src/modules/micropython_tools.py`: change both together. Bootstrap downloads every
+  board's (about 23 MB). An ESP8266 image goes out with its flash size patched to 4 MB.
+- Upload (`FlashController.uploadProgram`, `MicroPythonRepl.kt`) opens the raw REPL at 115200, writes each file beside its
+  target as `/.mcu-upload-N`, compares a SHA-256 made on the board and renames them all at the end. No answer within
+  about 20 s (`NoRepl`), or the wrong PSRAM build on an ESP32-S3 (`WrongBuild`), writes the firmware once and tries
+  again. A transfer that stalls after the board answered never rewrites the firmware.
+- `stop()` sends Ctrl+C 25 times, 4 ms apart, in each round: a sketch whose bare `except:` catches the first one is
+  stopped by the next while it still handles that one. After the raw REPL's banner it waits for 100 ms of silence,
+  because a board that was still starting answers every earlier round too.
+- MicroPython's own USB on an S2, S3 or P4 (`303A:4001`, `UsbBridge.micropythonUsb`) sends only while DTR is on and cannot
+  be reset into the bootloader by the phone: the user holds BOOT and presses EN, and grants access to the new device.
+- The loader (`cpp/android_port.c`) takes four Arduino images, three MicroPython ones or one for an ESP8266. It reads the
+  flash size from the image header (a power of two from 2 MiB) and checks an ESP32-P4's silicon range.
+- Checked without a phone on 2026-12-22: Espressif's QEMU (classic ESP32) with the real 1.29.0 firmware, the phone's
+  loader and `MicroPythonRepl` wrote the firmware, uploaded over a running sketch and over sketches that catch Ctrl+C.
+  QEMU cannot run the loader's stub or the ESP32-S3's USB. No real board has been tried.
+- Tests: `MicroPythonReplTest` (a fake board that speaks the raw REPL), `MicroPythonProgramTest`, `SecretKeysTest`.
 
 ## Project today
 

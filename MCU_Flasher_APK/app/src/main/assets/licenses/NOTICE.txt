@@ -8,6 +8,10 @@ usb-serial-for-android-MIT.txt and https://github.com/mik3y/usb-serial-for-andro
 Sora Editor 0.24.7 is licensed under LGPL 2.1 or later. See
 sora-editor-LGPL-2.1.txt and https://github.com/Rosemoe/sora-editor.
 
+MicroPython 1.29.0 is licensed under MIT. See micropython-MIT.txt and
+https://github.com/micropython/micropython. The app contains its mpy-cross
+compiler and downloads its firmware for ESP32 and ESP8266 boards.
+
 Prism4j 2.0.0 is licensed under Apache 2.0. The license text is included in
 esp-serial-flasher-Apache-2.0.txt. See https://github.com/noties/Prism4j.
 

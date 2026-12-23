@@ -42,7 +42,7 @@ private const val ARDUINO = "Standard Arduino"
 
 internal data class CloudSketchEntry(
     val id: String, val name: String, val revision: Int, val updatedAt: Long, val fileCount: Int,
-    /** The sketch's type as the desktop tags it: "PLC" when its main is a root .S, else "Standard Arduino". */
+    /** The sketch's type as the desktop tags it: "MicroPython" for a root main.py, "PLC" for a root .S, else "Standard Arduino". */
     val kind: String = "Standard Arduino",
 ) {
     /** When the Cloud copy was last updated, in the phone's date and time format. */
@@ -71,16 +71,16 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         return ids.toList()
     }
 
-    /** The Cloud sketches Android opens: those with an .ino, newest first. */
-    suspend fun list(): List<CloudSketchEntry> = entries(arduinoOnly = true)
+    /** The Cloud sketches Android opens, those with a main file, newest first. */
+    suspend fun list(): List<CloudSketchEntry> = entries(openable = true)
 
-    /** Every Cloud sketch's metadata, or only the Arduino ones ([arduino]), newest first. */
-    private suspend fun entries(arduinoOnly: Boolean): List<CloudSketchEntry> = withTimeoutOrNull(40_000) {
+    /** Every Cloud sketch's metadata, or only those Android opens ([openable]), newest first. */
+    private suspend fun entries(openable: Boolean): List<CloudSketchEntry> = withTimeoutOrNull(40_000) {
         coroutineScope {
             val worker = Dispatchers.IO.limitedParallelism(4)
             ids().map { id ->
                 async(worker) {
-                    metadata(id)?.let { entry -> if (arduinoOnly) kindOf(entry)?.let { entry.copy(kind = it) } else entry }
+                    metadata(id)?.let { entry -> if (openable) kindOf(entry)?.let { entry.copy(kind = it) } else entry }
                 }
             }.awaitAll()
                 .filterNotNull().sortedByDescending(CloudSketchEntry::updatedAt)
@@ -88,9 +88,8 @@ internal class CloudSketchClient(private val uid: String, private val transport:
     } ?: throw CloudSketchFailure("Cloud took too long to load. Refresh to try again.")
 
     /**
-     * Android works with Arduino sketches only: Standard Arduino (a root .ino or .c) and PLC (a root .S). A sketch whose
-     * current revision has none, such as a MicroPython sketch's main.py, stays on the desktop and is not listed. The
-     * names are read shallow, without the sources.
+     * The desktop's rule: Standard Arduino (a root .ino or .c), MicroPython (a root main.py) or PLC (a root .S). A sketch
+     * whose current revision has none of them is not listed. The names are read shallow, without the sources.
      */
     private fun kindOf(entry: CloudSketchEntry): String? {
         val keys = try {
@@ -103,11 +102,11 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         val roots = keys.asJsonObject.keySet().mapNotNull(::fileNameOf).filter { '~' !in it }.map {
             if (it.endsWith(".txt") && it.removeSuffix(".txt").contains('.')) it.removeSuffix(".txt") else it
         }
-        val inos = roots.any { it.endsWith(".ino", ignoreCase = true) }
-        val plc = roots.any { it.endsWith(".S") }
         return when {
-            !inos && plc -> "PLC"
-            inos || roots.any { it.endsWith(".c", ignoreCase = true) } -> ARDUINO
+            roots.any { it.endsWith(".ino", ignoreCase = true) } -> ARDUINO
+            roots.any(SketchLayout::isPythonMain) -> "MicroPython"
+            roots.any { it.endsWith(".S") } -> "PLC"
+            roots.any { it.endsWith(".c", ignoreCase = true) } -> ARDUINO
             else -> null
         }
     }
@@ -119,7 +118,7 @@ internal class CloudSketchClient(private val uid: String, private val transport:
     }
 
     /**
-     * The revision's files, verified, with the main .ino or .c first and the rest by path. Names like `src~h~Led.h.txt`
+     * The revision's files, verified, with the main file first and the rest by path. Names like `src~h~Led.h.txt`
      * and `data~index.html.txt` are the desktop's flat Cloud names for files in the src and data folders, so they
      * come back to those folders here; `.b64` ones hold a binary Web Bundle file as Base64.
      */
@@ -162,9 +161,10 @@ internal class CloudSketchClient(private val uid: String, private val transport:
             .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
         val asmMains = files.filter { SketchLayout.isAsmMain(it.name) && SketchLayout.hasAsmMain(it.source) }
             .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-        val sketches = inos + cMains + asmMains
+        val python = files.filter { inos.isEmpty() && SketchLayout.isPythonMain(it.name) }
+        val sketches = python.ifEmpty { inos + cMains + asmMains }
         if (sketches.isEmpty()) {
-            throw CloudSketchFailure("Android opens Arduino sketches with a main .ino, .c or .S file. Open this one on the desktop.")
+            throw CloudSketchFailure("Android opens sketches with a main .ino, .c, .S or main.py file. Open this one on the desktop.")
         }
         val title = latest.name.trim()
         val primary = sketches.firstOrNull { it.name.substringBeforeLast('.').equals(title, ignoreCase = true) }
@@ -249,7 +249,7 @@ internal class CloudSketchClient(private val uid: String, private val transport:
 
     private fun serverTime() = JsonObject().apply { addProperty(".sv", "timestamp") }
 
-    /** Saves [files], the primary .ino first, as a new Cloud sketch named [name]. */
+    /** Saves [files], the main file first, as a new Cloud sketch named [name]. */
     suspend fun upload(name: String, sketchFiles: List<SketchFile>): CloudSketchEntry {
         val files = cloudFiles(sketchFiles)
         val title = name.trim()
@@ -257,8 +257,8 @@ internal class CloudSketchClient(private val uid: String, private val transport:
             throw CloudSketchFailure("Enter a Cloud sketch name of up to 100 characters.")
         }
         val fileEntries = fileEntries(files)
-        // The name and the 100-sketch limit count every Cloud sketch, MicroPython ones included.
-        val entries = entries(arduinoOnly = false)
+        // The name and the 100-sketch limit count every Cloud sketch, those Android can't open included.
+        val entries = entries(openable = false)
         if (entries.size >= MAX_CLOUD_SKETCHES) throw CloudSketchFailure("This account already has 100 Cloud sketches.")
         if (entries.any { normalizedName(it.name) == normalizedName(title) }) {
             throw CloudSketchFailure("A Cloud sketch with that name already exists. Choose a different name.")

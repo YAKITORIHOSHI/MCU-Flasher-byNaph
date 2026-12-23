@@ -124,7 +124,10 @@ internal fun SketchWorkspace(
 ) {
     val session = model.session
     if (session == null) {
-        LoginScreen(model.signingIn, model.authError, model::authenticate, model::clearAuthError)
+        LoginScreen(
+            model.signingIn, model.resettingPassword, model.authError, model.authNotice,
+            model::authenticate, model::resetPassword, model::clearAuthError,
+        )
         return
     }
     key(session.uid) {
@@ -151,10 +154,14 @@ internal fun SketchWorkspace(
 @Composable
 private fun LoginScreen(
     signingIn: Boolean,
+    resettingPassword: Boolean,
     error: String?,
+    notice: String?,
     authenticate: (String, String, Boolean) -> Unit,
+    resetPassword: (String) -> Unit,
     clearAuthError: () -> Unit,
 ) {
+    val busy = signingIn || resettingPassword
     var email by rememberSaveable { mutableStateOf("") }
     val password = remember { TextFieldState() }
     var create by rememberSaveable { mutableStateOf(false) }
@@ -211,7 +218,7 @@ private fun LoginScreen(
                     },
                     label = { Text("Email") },
                     singleLine = true,
-                    enabled = !signingIn,
+                    enabled = !busy,
                     shape = fieldShape,
                     colors = fieldColors,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
@@ -221,7 +228,7 @@ private fun LoginScreen(
                 OutlinedSecureTextField(
                     state = password,
                     label = { Text("Password") },
-                    enabled = !signingIn,
+                    enabled = !busy,
                     shape = fieldShape,
                     colors = fieldColors,
                     textObfuscationMode = TextObfuscationMode.Hidden,
@@ -229,7 +236,18 @@ private fun LoginScreen(
                     onKeyboardAction = { submit() },
                     modifier = Modifier.fillMaxWidth().focusRequester(passwordFocus),
                 )
+                if (!create) {
+                    TextButton(
+                        onClick = {
+                            focus.clearFocus()
+                            resetPassword(email)
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.align(Alignment.End),
+                    ) { Text(if (resettingPassword) "Sending email…" else "Forgot password?") }
+                }
                 error?.let { GlassNotice(it, failed = true) }
+                notice?.let { GlassNotice(it) }
                 GlassButton(
                     label = when {
                         signingIn && create -> "Creating account…"
@@ -237,7 +255,7 @@ private fun LoginScreen(
                         else -> title
                     },
                     onClick = submit,
-                    enabled = !signingIn,
+                    enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                     primary = true,
                 )
@@ -246,7 +264,7 @@ private fun LoginScreen(
                         create = !create
                         clearAuthError()
                     },
-                    enabled = !signingIn,
+                    enabled = !busy,
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 ) { Text(if (create) "Back to sign in" else "Create an account") }
             }
@@ -413,8 +431,9 @@ private fun SketchLibrary(
                             )
                             val detail = "${if (recent) "Opened" else "Saved"} $relativeTime"
                             val kind = SketchLayout.kindLabel(entry.main)
+                            val title = if (SketchLayout.isPythonMain(entry.main)) entry.name.stem else entry.main
                             if (recent) {
-                                SketchRow(entry.main, detail, !busy, cloud = entry.cloud, kind = kind) { open(entry.name) }
+                                SketchRow(title, detail, !busy, cloud = entry.cloud, kind = kind) { open(entry.name) }
                             } else {
                                 // Sketches rows slide left, as in Gmail, to show Clean and Delete.
                                 SwipeActionsRow(
@@ -423,7 +442,7 @@ private fun SketchLibrary(
                                     clean = { clean(entry.name) },
                                     delete = { delete(entry.name) },
                                 ) { tap ->
-                                    SketchRow(entry.main, detail, !busy, cloud = entry.cloud, kind = kind) { tap { open(entry.name) } }
+                                    SketchRow(title, detail, !busy, cloud = entry.cloud, kind = kind) { tap { open(entry.name) } }
                                 }
                             }
                         }
@@ -751,18 +770,19 @@ private fun NewSketchDialog(model: SketchViewModel, session: SketchSession, dism
         )
         LaunchedEffect(Unit) { focus.requestFocus() }
         Text("Language", color = Mist, style = MaterialTheme.typography.labelMedium)
-        // The same four choices as the desktop's Ghost Sketch; MicroPython sketches run on the desktop only.
+        // The same four choices as the desktop's Ghost Sketch.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             KindChip("Arduino C", kind == SketchKind.C, enabled = !session.busy) { kindName = SketchKind.C.name }
             KindChip("Arduino C++", kind == SketchKind.INO, enabled = !session.busy) { kindName = SketchKind.INO.name }
             KindChip("PLC", kind == SketchKind.PLC, enabled = !session.busy) { kindName = SketchKind.PLC.name }
-            KindChip("MicroPython", false, enabled = false) {}
+            KindChip("MicroPython", kind == SketchKind.PYTHON, enabled = !session.busy) { kindName = SketchKind.PYTHON.name }
         }
         Text(
             when (kind) {
                 SketchKind.INO -> "setup() and loop(), for every board."
                 SketchKind.C -> "Plain C with its own main(), for AVR boards (Uno, Nano, Mega). Everything stays C."
                 SketchKind.PLC -> "AVR assembly with a global main, for AVR boards (Uno, Nano, Mega)."
+                SketchKind.PYTHON -> "Python in main.py, for ESP32 and ESP8266 boards. The first Upload installs MicroPython on the board."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -783,11 +803,6 @@ private fun NewSketchDialog(model: SketchViewModel, session: SketchSession, dism
                 }
             }
         }
-        Text(
-            "MicroPython sketches (main.py) are made and run in MCU Flasher on the desktop, so that choice is off here.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
