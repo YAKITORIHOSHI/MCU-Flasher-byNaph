@@ -416,8 +416,7 @@ class SettingsDialog(GlassDialog):
         scale_row.addWidget(self.assistant_scale_combo)
         scale_row.addStretch()
         av.addLayout(scale_row)
-        scale_note = QLabel("Scales the AI Assistant's text relative to the monitor font size. It applies right away "
-                            "on Linux, and when the assistant next starts on Windows.")
+        scale_note = QLabel("Sizes only the AI Assistant's text; the monitor font size does not change it.")
         scale_note.setProperty("role", "dim")
         scale_note.setWordWrap(True)
         av.addWidget(scale_note)
@@ -449,7 +448,6 @@ class SettingsDialog(GlassDialog):
         ev.addWidget(editor_note)
         self.cb_auto_pairs = QCheckBox("Automatically close brackets and quotes", editor_box)
         self.cb_auto_pairs.setChecked(get_editor_auto_pairs())
-        self.cb_auto_pairs.setToolTip("Pair and wrap brackets and quotes according to the source language.")
         ev.addWidget(self.cb_auto_pairs)
 
         layout.addWidget(editor_box)
@@ -521,11 +519,14 @@ class SettingsDialog(GlassDialog):
         self.cloud_autosave_spin.setValue(get_cloud_autosave_seconds())
         self.cloud_autosave_spin.setEnabled(self.cb_cloud_autosave.isChecked())
         self.cb_cloud_autosave.toggled.connect(self.cloud_autosave_spin.setEnabled)
+        self.cb_cloud_autosave.setEnabled(self.cb_autosave.isChecked())
+        self.cb_autosave.toggled.connect(self.cb_cloud_autosave.setEnabled)
+        self.cb_autosave.toggled.connect(lambda on: on or self.cb_cloud_autosave.setChecked(False))
         cloud_row.addWidget(self.cloud_autosave_spin)
         cloud_row.addStretch()
         av.addLayout(cloud_row)
-        cloud_note = QLabel("Pushes an open cloud sketch's saved changes in the background while the app is idle, "
-                            "at most once per the seconds you enter (5 to 3600).")
+        cloud_note = QLabel("Needs Auto-Save: once it has saved, pushes an open cloud sketch's changes in the "
+                            "background while the app is idle, at most once per the seconds you enter (5 to 3600).")
         cloud_note.setProperty("role", "dim")
         cloud_note.setWordWrap(True)
         av.addWidget(cloud_note)
@@ -538,7 +539,6 @@ class SettingsDialog(GlassDialog):
         sm_v.setSpacing(8)
 
         self.cb_reset_on_baud = QCheckBox("Reset MCU when baud rate changes")
-        self.cb_reset_on_baud.setToolTip("Reset the MCU via DTR/RTS when the serial monitor baud rate changes.")
         self.cb_reset_on_baud.setChecked(get_reset_on_baud_change())
         sm_v.addWidget(self.cb_reset_on_baud)
 

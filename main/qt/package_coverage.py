@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                               QPushButton, QSizePolicy)
 from main.qt.glass import GlassDialog
 from main.qt.responsive import ScreenWatcher, fit_dialog
-from main.qt.theme import get_palette, glass_tokens
+from main.qt.theme import get_palette, glass_tokens, tips_only_when_cut
 
 JOB_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 MAX_REPORT_BYTES = 16 * 1024 * 1024
@@ -148,6 +148,7 @@ class PackageCoverageDialog(GlassDialog):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.model = CoverageModel(self)
         self.table.setModel(self.model)
+        tips_only_when_cut(self.table)
         self.table.selectionModel().currentRowChanged.connect(self._show_reason)
         layout.addWidget(self.table, 1)
         self.reason = QPlainTextEdit(self)

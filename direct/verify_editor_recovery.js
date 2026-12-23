@@ -19,7 +19,7 @@ const cloudReloadEnd = html.indexOf('\n      function dedupeProjectTabs()', load
 assert(cloudReloadEnd > loaderEnd);
 const cloudReload = html.slice(loaderEnd, cloudReloadEnd);
 const mapperStart = html.indexOf('      let fileList = [];');
-const mapperEnd = html.indexOf('      let dragSrcEl = null;', mapperStart);
+const mapperEnd = html.indexOf('      // Files are added from the + chip', mapperStart);
 assert(mapperStart > 0 && mapperEnd > mapperStart);
 const tabMapper = html.slice(mapperStart, mapperEnd);
 const bootstrapStart = html.indexOf('      function initQtWebChannel()');
@@ -82,6 +82,8 @@ function page(native, token, {delay, mapDelay, missing = false, mismatched = fal
   const window = {
     location: {search: '?renderer=' + token},
     projectPathKey: file => String(file || '').replaceAll('\\', '/'),
+    configureProjectModelLanguage() {},
+    __mcuProjectFileStore: {list: () => [...models].map(([file, model]) => ({path: file, name: path.basename(file), model})), tabId: () => '', active: () => active},
     editorInstance: {getModel: () => models.get(active?._filePath || active?.file),
       getRawOptions: () => ({readOnly}), updateOptions: options => {readOnly = options.readOnly;}},
     addEventListener(name, callback) { listeners.set(name, callback); },
@@ -219,6 +221,7 @@ async function main() {
   mapped.context.clearTimeout = timer => mappingTimers.delete(timer);
   mapped.context.document.getElementById = () => ({addEventListener() {}});
   mapped.context.dedupeProjectTabs = () => {};
+  mapped.context.arrangeProjectTabs = () => {};
   mapped.context.MutationObserver = function (callback) {
     mapped.window.__tabMutation = callback;
     this.observe = () => {};

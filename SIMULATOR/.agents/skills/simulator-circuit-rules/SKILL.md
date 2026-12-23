@@ -1,0 +1,129 @@
+---
+name: simulator-circuit-rules
+description: The owner's own decisions about parts, current, power and damage in MCU Simulator, each with their words, the code and the test that holds it. Read before any change to how a circuit behaves, and add new decisions about it here.
+---
+
+# What the owner decided about the circuit
+
+This is the second half of `simulator-user-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
+
+## Power and damage
+
+### Too much voltage breaks the part and the simulation goes on
+
+- **Asked:** 2026-12-22, overvoltage must not stop the simulation. The Uno's IC breaks instead, and "Do it on every component".
+- **Where:** `sim/power.py::BoardPower` keeps an overdriven board running, `sim/engine.py::SimulatorEngine.advance_stress` breaks it after a while, and `sim/engine.py::SimulatorEngine.run_idle` keeps the rest moving.
+- **Guard:** `selftest/test_parts.py::test_damage_isolation`, `selftest/test_parts.py::test_supply_stress` and `selftest/test_gui.py::main`.
+- **Ours:** the time until a part breaks, shorter for a bigger overload.
+
+### Show a warning only while a part burns, and no label on a broken part
+
+- **Asked:** 2026-12-22, "don't put the label on the overloaded/damage components just add warning if the component was burning before it actually breaks".
+- **Where:** `gui/circuit_canvas.py::CircuitScene.refresh_stress` shows the badge, and `gui/damage_art.py::StressMarks` draws the heat and then the scorch marks.
+- **Guard:** `selftest/test_gui.py::main`.
+- **Ours:** the toolbar counts burned out parts, and hovering the badge gives the measured value.
+
+### A broken part stays broken until the simulation is reset
+
+- **Asked:** 2026-12-22, "Damaged components must not be recovered just by lowering down the voltage", "it must need a reset simulation".
+- **Where:** only `sim/engine.py::SimulatorEngine._reset_parts` repairs a part or a board.
+- **Guard:** `selftest/test_parts.py::test_damage_isolation` and `selftest/test_gui.py::main`.
+- **Ours:** Stop also repairs, because it ends the simulation. The Uno's own red button does not.
+
+### Reset brings a broken board back with the code it had
+
+- **Asked:** 2026-12-23, "Components was not working as intended if the MCU broke, reset should fix it but it requires me to re-compile and it should not have done that, keep the code working until changed".
+- **Where:** `gui/main_window.py::MainWindow._reset`. Only `gui/main_window.py::MainWindow._request_run` compiles, and only a sketch that changed.
+- **Guard:** `selftest/test_builds.py::check_play_and_upload` and `selftest/test_gui.py::main`.
+
+### Nothing lights, moves or shows a value until Play
+
+- **Asked:** 2026-12-22, "DON'T START COMPONENTS OR DISPLAY ANYTHING IF THE SIMULATION WAS NOT YET RUNNING. E.g. DC PSU and LED".
+- **Where:** `gui/main_window.py::MainWindow._circuit_on` decides, `sim/engine.py::SimulatorEngine.set_live` switches the circuit, and a part asks `sim/parts/base.py::Part.live`.
+- **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
+- **Ours:** Pause keeps the picture as it is, and the supply's knobs can be set while stopped.
+
+### Boards have a red power light, and TX and RX lights that work
+
+- **Asked:** 2026-12-23, L in "RED", "power color red indicator for ESP32 too". With two LEDs, one "should blink fast with inconsistent time interval". With three, "Red is the power, the Green is the Write/Transfer(TX), and the Blue is the Read/Receive(RX)".
+- **Where:** `gui/canvas_items.py::BOARD_LAMPS` and `sim/light.py::DataLight`.
+- **Guard:** `selftest/test_lamps.py::main`.
+- **Ours:** the Uno's TX and RX stay amber. See `simulator-boards`.
+
+### USB gives the Uno 0.5 A and ESP32 boards 2 A, and overloading it makes parts run badly
+
+- **Asked:** 2026-12-22, "the USB power together with each MCU should only 5v@2A", with the real current of LEDs and servos looked up, and later that day "Use 0.5 A on the Uno". When USB is overloaded, "the servo won't run properly due to lack of power" or the LED is "too dim or fluctuating", and the person is led to an external supply.
+- **Where:** `sim/power.py::usb_amps`, `sim/usb_rail.py::UsbRail`, `sim/parts/sensors.py::_ServoMotor.load_amps` and `sim/usb_rail.py::UsbRail.alert`.
+- **Guard:** `selftest/test_parts.py::test_usb_undervolt` and `selftest/test_wiring.py::check_undervolt`.
+- **Ours:** undervolt damages nothing, an Uno carries one servo's start without a warning, its fuse opens after a lasting overload, boards restart when the voltage gets too low, and the warning stands above the board, in the toolbar and in the board's Inspector.
+
+### One scroll step on the DC supply is exactly 0.1
+
+- **Asked:** 2026-12-22, "Scroll Mouse on DC PSU should only increment/decrement exactly +0.1/-0.1".
+- **Where:** `gui/canvas_items.py::DCSupplyItem.scroll_setting` and `gui/canvas_items.py::DCSupplyItem.SCROLL_STEP`.
+- **Guard:** `selftest/test_wiring.py::check_supply_controls`.
+
+### Each part works the way the real one does
+
+- **Asked:** 2026-12-23, "Make each component work as intended one-by-one."
+- **Where:** `sim/parts/`, one class for each part.
+- **Guard:** `selftest/test_components.py::main`, where a real Uno program drives each of them.
+
+### Current flows as in a real circuit
+
+- **Asked:** 2026-12-23, "how actual a electricity flows from each component. Pull up and down resistor was not working fine."
+- **Where:** `sim/circuit.py::solve` and `sim/pinhub.py::PinHub`.
+- **Guard:** `selftest/test_components.py::test_inputs` and `selftest/test_components.py::test_resistors`.
+
+### A loose input is unsteady, and the app doesn't say so
+
+- **Asked:** 2026-12-23, when an input's wire "were neutral and no charge at all", "The user need to put pull-up or down resistor on that to stabilize something like that and please don't add notice we won't be spoon feeding everyone."
+- **Where:** `sim/pinhub.py::PinHub.loose_volts`. The Pins page shows only the value the pin reads.
+- **Guard:** `selftest/test_components.py::test_inputs`.
+- **Ours:** how fast the reading wanders.
+
+### 5 V wired to ground takes the board down
+
+- **Asked:** 2026-12-23, "it does not even shorted and still continue to work properly", about the Uno's 5V pin wired straight to GND.
+- **Where:** `sim/power.py::BoardPower.short_alert` and `sim/engine.py::SimulatorEngine.refresh_power`.
+- **Guard:** `selftest/test_components.py::test_shorts` and `selftest/test_wiring.py::check_undervolt`.
+- **Ours:** a shorted supply damages nothing and works again without the wire, as a USB port's protection does. An output pin shorted to ground does burn the board.
+
+### The RGB LED mixes any color from PWM
+
+- **Asked:** 2026-12-23, "Give RGB LED a little focus, because some users are working on it using PWM to adjust and balance a color".
+- **Where:** `sim/parts/basic.py::RgbLedPart` and `gui/canvas_items.py::RgbLedItem`.
+- **Guard:** `selftest/test_components.py::test_rgb_mix`.
+- **Ours:** the Inspector shows the mix as three numbers from 0 to 255.
+
+### The pushbutton has four legs
+
+- **Asked:** 2026-12-23, "Push button does not even work properly and only 2 pins when it should have been 4 pins."
+- **Where:** `sim/parts/basic.py::ButtonPart`.
+- **Guard:** `selftest/test_components.py::test_inputs`.
+- **Ours:** a button with only its first side wired still closes to ground, so older projects keep working.
+
+### Logic ICs work gate by gate, on their datasheet pins
+
+- **Asked:** 2026-12-23, "The AND/OR IC does not work properly so please give focus on this IC too."
+- **Where:** `sim/parts/integrated.py::MODELS` and `sim/parts/integrated.py::LogicIC`.
+- **Guard:** `selftest/test_components.py::test_gates`.
+
+### There is an AC supply
+
+- **Asked:** 2026-12-23, "Add AC PSU component."
+- **Where:** `sim/parts/integrated.py::ACSupply` and `gui/canvas_items.py::ACSupplyItem`.
+- **Guard:** `selftest/test_components.py::test_ac`.
+- **Ours:** 0 to 250 V RMS and 1 to 400 Hz, set by the same knobs as the DC supply.
+
+### Every GPIO pin of the ESP32-C3 takes a wire
+
+- **Asked:** 2026-12-23, with Espressif's picture of the board's pins, "MAKE THE C3 WORKING! Some of the GPIO can't connect wire!"
+- **Where:** `sim/esp32.py::ESP_BOARDS`, `gui/esp_session.py` and `esp32-gpio.patch`.
+- **Guard:** `selftest/test_esp32.py::check_every_pin`, which wires every pin and lights the board's RGB LED.
+
+### Charge flow stays as it was left
+
+- **Asked:** 2026-12-23, "Add remember state for Charge Flow checkbox even if restart."
+- **Where:** `gui/main_window.py::MainWindow._set_charge_flow`, kept in `gui/theme.py::saved_settings`.
+- **Guard:** `selftest/test_gui.py::main`.

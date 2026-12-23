@@ -148,8 +148,11 @@ them, see the [README](README.md).
   sealed with AES-GCM. Cloud Keys is a vault that stores keys, like a wallet:
   builds use only Local and Global Keys, and **Add from Cloud** on the Local
   Keys and Global Keys tabs opens a window that lists the vault's variables
-  (with a search for long lists) and copies the one picked, with its key. The
-  button shows only while Cloud Keys is signed in and open. Local and Global
+  (with a search for long lists) and copies the ticked ones, with their types. The
+  button shows only while Cloud Keys is signed in and open. When Local and Global
+  Keys hold the same name, the **Local / Global** choice below the list says which
+  one the open sketch uses; each sketch keeps its own choice, and Clean never
+  changes it. Local and Global
   Keys keep working when the account is signed out or cannot be reached, in
   MCU Flasher and MCU Lite alike. Each key is a **Type | Variable | Key** row, the key
   hidden until its eye shows it; the type list holds every Arduino C++ and
@@ -194,13 +197,17 @@ them, see the [README](README.md).
   then the firmware. Any files in `data/` go to LittleFS, web pages or not, and
   the Build Console calls them `data/`. `data/` is never created unless asked for.
 - **Projects.** Local sketches, new-project templates, temporary Ghost Sketches
-  and Cloud sketches with conflict-safe Push and Pull; Recent and Cloud lists tag
+  and Cloud sketches with conflict-safe Push and Pull. The **Cloud** button in the
+  title bar works on the open sketch: Push changes, Pull latest and Versions for a
+  cloud sketch, **Upload local** for a local one, which then offers to download the
+  cloud copy and work on it. **Project → Cloud** lists every cloud sketch. Recent and Cloud lists tag
   each sketch Standard Arduino or MicroPython, and a cloud mark sets a Cloud sketch
   apart from a local copy of the same name. The Cloud list, its history and Push
   show the date and time of each update instead of a version number, and when
   the code was last edited (sketches saved before this was recorded show it after
-  their next edit); **Cloud Auto-Save** in Settings pushes an open cloud
-  sketch's saved changes in the background while the app is idle, at most once
+  their next edit); **Cloud Auto-Save** in Settings, available
+  while Auto-Save is on, pushes an open cloud sketch's changes in the background
+  once Auto-Save has saved them and the app is idle, at most once
   per the seconds typed beside it (5 to 3600, 15 by default). The toolbar cloud
   arrow rises while Auto-Save pushes the sketch. Opening a Cloud sketch that is
   already saved on this computer with different changes asks first and opens the
@@ -410,10 +417,10 @@ them, see the [README](README.md).
   the board list (342 Arduino ESP32 boards, about 420 MB more to download, 1.6 GB
   on disk), plus Arduino Uno and NodeMCU, so no ESP32 board waits for a download
   on its first compile. It also installs the CP210x and CH34x USB drivers on
-  Windows, in its own setup window. MCU Flasher and MCU Lite are added to the
+  Windows, in its own setup window. MCU Flasher, MCU Lite and MCU Simulator are added to the
   Windows Start menu, with their icons even when the app runs from a network
   share, and to All Apps on Ubuntu, Linux Mint and Fedora. Bootstrap runs
-  whenever either starts, so it has no entry of its own. On Linux, each
+  whenever one of them starts, so it has no entry of its own. On Linux, each
   downloaded package is committed to disk with one flush instead of one per
   file, which took minutes per ESP32 package on a laptop hard disk. Bootstrap stages the
   CH34x driver from WCH's bundled INF with PnPUtil, with no window to click, and
@@ -525,7 +532,11 @@ them, see the [README](README.md).
   archive, and a normal start asks for no permission. Every start of MCU Flasher
   and MCU Lite opens the Bootstrap window, which checks for an application update,
   then runs and logs every installation check before opening the workspace; on
-  Windows, a window opened while the workspace already runs opens directly. Windows Bootstrap can
+  Windows, a window opened while the workspace already runs opens directly. When MCU Flasher,
+  MCU Lite or MCU Simulator is missing from the folder, any of the three
+  downloads it again and leaves every file you already have alone. The setup
+  windows have round corners and no title bar; drag one by any empty part.
+  Windows Bootstrap can
   verify a newer branch revision through Git when the GitHub API is unavailable.
   Updates come straight from the GitHub repository with Git and, after the
   first, download only the files that changed. A Windows copy without Git
@@ -594,7 +605,9 @@ them, see the [README](README.md).
   until the editor and board list finish loading, and one click on it shows the
   credits, disclaimer and developer.
 - **MCU Lite.** A separate lightweight workbench for Ubuntu and Windows
-  that shares the prepared tools, boards and libraries with the main app.
+  that shares the prepared tools, boards and libraries with the main app. Its
+  **Code editor** tab edits the sketch's files with syntax colors, undo and Find,
+  and a **Terminal** button opens a shell in the sketch's folder under the monitor.
   Open sketches refresh after external saves. Upload checks the latest saved
   source bytes after tool preparation before reusing a build.
   Sketch and board pickers keep their confirmation actions visible on small
@@ -616,14 +629,16 @@ them, see the [README](README.md).
 - **MCU Simulator (beta).** Runs Arduino sketches on a drawn circuit, without a
   board: an Arduino Uno with a built-in processor emulator, and ESP32, ESP32-S3 and
   ESP32-C3 boards in Espressif's emulator. LEDs, buttons, servos, sensors, displays,
-  logic chips and a DC supply follow Ohm's law, so a part over its limits heats up and
+  logic chips and DC and AC supplies follow Ohm's law, so a part over its limits heats up and
   breaks until **Reset**. Several boards, two of the same kind included, run together
   and can talk over their TX and RX pins. It opens standard Arduino sketch folders with
   the main app's project window and code editor, compiles only what changed, and saves the
   circuit as `<sketch>.mcusim`, which Cloud uploads with the sketch. **Simulate** in the
-  main app and **Flash** in the Simulator switch between the two on one sketch, and each
-  shows what the other saves. Its own setup window installs what it needs. Windows 10/11, Ubuntu, Linux Mint and Fedora, AMD64 only.
-- **Android app.** Edits Arduino sketches and compiles them on the phone for
+  main app opens your sketch there, and each app shows what the other saves. Secret Keys
+  work in both. Its own setup window installs updates and what it needs. Windows 10/11,
+  Ubuntu, Linux Mint and Fedora, AMD64 only.
+- **Android app.** Edits Arduino and MicroPython sketches. It compiles Arduino
+  ones on the phone for
   ESP32 boards (ESP32, C2, C3, C5, C6, H2, P4, S2, S3), ESP8266 NodeMCU and
   Arduino AVR boards, then uploads them over a USB OTG adapter or data cable,
   or over Wi-Fi to ESP boards running ArduinoOTA, found over mDNS or by IP
@@ -634,8 +649,11 @@ them, see the [README](README.md).
   each sketch keeps its compiled firmware until it changes, and Clean removes
   it. The screen stays on while the app works. Cloud sketches are shared with
   the desktop app, and the AI assistant uses NVIDIA NIM with your own key.
-  New Sketch offers Arduino C (`.c`), Arduino C++ (`.ino`) and PLC (`.S`, AVR
-  boards); MicroPython stays on the desktop. Sketches use the desktop's `src/`
+  New Sketch offers Arduino C (`.c`), Arduino C++ (`.ino`), PLC (`.S`, AVR
+  boards) and MicroPython (`main.py`, ESP32 and ESP8266 boards). A MicroPython
+  sketch uploads over USB: a board without MicroPython gets its firmware first,
+  then the sketch's files, each checked on the board. The Serial monitor's **Send**
+  and **Ctrl+C** work with the running program and the `>>>` prompt. Sketches use the desktop's `src/`
   and `data/` layout; Markdown and `.S` files can be added from the file tabs,
   and two main files in one sketch are shown in bold red and not compiled. Tabs
   show sketch files with a file-type mark (never `AGENTS.md`), a Markdown tab has

@@ -1,6 +1,6 @@
 """MCU Flasher and MCU Simulator working on one sketch folder.
 
-Each app opens the sketch in the other one, or brings the window that has it to the front. The Simulator
+MCU Flasher opens the sketch in the Simulator or brings its window to the front. The Simulator
 notes the text it saves, so MCU Flasher shows it in its tabs instead of asking to review an AI edit.
 """
 from __future__ import annotations
@@ -64,7 +64,7 @@ def saved_by_simulator(project: Path, name: str, text: str | None) -> bool:
     return isinstance(saves, list) and ("" if text is None else _digest(text)) in saves
 
 
-# ── Opening the sketch in the other app ──────────────────────────────────────
+# ── Opening the sketch in the Simulator ──────────────────────────────────────
 
 def unsupported() -> str:
     """Why this computer cannot run the Simulator, or ""."""
@@ -128,15 +128,6 @@ def simulator_command(project: Path) -> list[str]:
         ["/bin/bash", str(folder / "run.sh"), str(project)]
 
 
-def flasher_command(project: Path) -> list[str]:
-    if sys.platform == "win32":
-        system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
-        return [str(system / "wscript.exe"), "//nologo", str(ROOT / "direct" / "windows" / "run.vbs"),
-                "--new-window", "--project", str(project)]
-    return ["/bin/bash", str(ROOT / "direct" / "ubuntu" / "run.sh"), "--desktop", "--new-window",
-            "--project", str(project)]
-
-
 def _start(command: list[str]) -> str:
     environment = {key: value for key, value in os.environ.items() if key not in _PRIVATE}
     options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32"
@@ -154,20 +145,3 @@ def open_in_simulator(project: Path) -> str:
     if find_simulator(project, show=True):
         return ""
     return unsupported() or _start(simulator_command(project))
-
-
-def open_in_flasher(project: Path, board: str = "") -> str:
-    """Show the saved sketch in MCU Flasher, which gets ``board`` for a sketch it has no board for yet."""
-    from main.core import config
-
-    if owner := config.find_project_window(project):
-        if config.focus_project_window(owner["hwnd"], owner["pid"]):
-            return ""
-        return "The sketch is open in MCU Flasher. Select its window from your desktop."
-    if board:
-        shared = config._load_raw_config(fresh=True)
-        boards = shared.setdefault("shared", {}).setdefault("project_board_map", {})
-        if not boards.get(str(project.resolve())):
-            boards[str(project.resolve())] = board
-            config._save_raw_config(shared)
-    return _start(flasher_command(project))

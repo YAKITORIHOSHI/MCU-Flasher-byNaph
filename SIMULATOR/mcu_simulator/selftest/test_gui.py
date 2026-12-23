@@ -38,11 +38,13 @@ def main() -> int:
     settings_directory = tempfile.TemporaryDirectory()
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, settings_directory.name)
     from gui import theme
-    theme.apply_application_theme(app, "light")
+    theme.apply_application_theme(app, "solarized_dark")
 
     from gui.main_window import MainWindow
     from sim.tools import AvrAssembler
 
+    check("loading MCU Flasher's settings keeps the chosen theme", theme.Theme.active_theme == "solarized_dark")
+    theme.apply_application_theme(app, "light")
     window = MainWindow()
     window._new_project()
     window.show()
@@ -330,6 +332,11 @@ def main() -> int:
     check("theme switches", window._theme_combo.currentData() == "default")
 
     from gui.projects import new_project
+
+    window._replace_project(*new_project())
+    cards = window.palette.cards
+    check("hovering a part repeats nothing that is on the screen",
+          cards.count() > 10 and not any(cards.item(row).toolTip() for row in range(cards.count())) and not window.scene.part_items[window._add_part("servo")].toolTip())
 
     window._replace_project(*new_project(board_key=None))
     supply = window._add_part("dc-supply")

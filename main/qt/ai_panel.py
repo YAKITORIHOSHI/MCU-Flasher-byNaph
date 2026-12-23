@@ -67,10 +67,10 @@ class _AIEmbedContainer(QWidget):
         super().__init__(parent)
         self._panel = panel
         self.setProperty("mcuForeignInput", True)
-        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+        from main.qt.responsive import EmbeddedGeometryWatcher, make_native
+        make_native(self)
         self.setMinimumWidth(80)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        from main.qt.responsive import EmbeddedGeometryWatcher
         self._geometry_watcher = EmbeddedGeometryWatcher(self, panel._resize_embedded_ai)
 
 
@@ -82,7 +82,7 @@ class AIPanel(QWidget):
 
     def __init__(self, backend=None, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        from main.core.config import get_ai_assistant_scale, get_monitor_font_size
+        from main.core.config import get_ai_assistant_scale
         from main.qt.signals import signals
 
         self._backend = backend
@@ -99,9 +99,7 @@ class AIPanel(QWidget):
         self._codex_no_daemon = False
         self._session_project = None
         self._badge = ("info", "Ready", "TEXT_DIM")
-        self._font_size = get_monitor_font_size()
         self._font_scale = get_ai_assistant_scale()
-        signals.font_size_changed.connect(self.set_font_size)
         signals.ai_assistant_scale_changed.connect(self.set_assistant_scale)
 
         self._embed_poll_timer = QTimer(self)
@@ -159,14 +157,16 @@ class AIPanel(QWidget):
         main_layout.addWidget(header)
 
         # ── Stacked View (Loading View & Embedded Terminal Container) ────────
+        from main.qt.responsive import make_native
         self._stack = QStackedWidget(self)
+        make_native(self._stack)
         self._stack.layout().setStackingMode(QStackedLayout.StackingMode.StackAll)
 
         # 1. Loading View (Active while launching, attaching, or realigning)
         # The loader is a native sibling of the WebView host, so it can cover
         # the fitted browser while xterm initializes and renders behind it.
         self._loader_card = AssistantLoader(self._stack, can_reveal=False)
-        self._loader_card.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+        make_native(self._loader_card)
         self._load_title, self._load_sub = self._loader_card.title, self._loader_card.status
         self._loader_card.show_idle("Open the assistant to start it in this project.")
         self._loader_card.retry_requested.connect(self._retry)
@@ -358,10 +358,6 @@ class AIPanel(QWidget):
         return [str(get_private_python_exe()), str(_project_root / "src/modules/dedicated_AI.py"),
                 "--launch-ai", target_dir, "--agent", self._agent.id]
 
-    def set_font_size(self, size: int) -> None:
-        self._font_size = size
-        self._publish_font_size()
-
     def set_assistant_scale(self, scale: int) -> None:
         self._font_scale = scale
         self._publish_font_size()
@@ -369,9 +365,10 @@ class AIPanel(QWidget):
     def _publish_font_size(self) -> None:
         if self._tool_session is None:
             return
-        size = max(6, min(96, round(self._font_size * self._font_scale / 100)))
+        from main.core.config import ai_assistant_font_size
         try:
-            (self._tool_session.directory / "font-size").write_text(str(size), encoding="ascii")
+            (self._tool_session.directory / "font-size").write_text(
+                str(ai_assistant_font_size(self._font_scale)), encoding="ascii")
         except OSError:
             pass  # The helper can still use the saved preference at startup.
 

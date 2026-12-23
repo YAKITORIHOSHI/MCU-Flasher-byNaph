@@ -501,6 +501,7 @@ class LauncherChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(launch, "owned_installation_elsewhere", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "open", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "adopt", return_value=None))
+        self.stack.enter_context(patch("src.modules.app_update.restore_missing_programs", return_value=""))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.firmware_pending", return_value=[]))
         self.stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
@@ -976,6 +977,7 @@ class UpdateProgressChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(launch, "owned_installation_elsewhere", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "open", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "adopt", return_value=None))
+        self.stack.enter_context(patch("src.modules.app_update.restore_missing_programs", return_value=""))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.firmware_pending", return_value=[]))
         self.stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
@@ -1137,6 +1139,7 @@ class BootstrapWindowChecks(unittest.TestCase):
         self.stack.enter_context(patch.object(launch, "persistent_setup_root", return_value=self.root))
         self.stack.enter_context(patch.object(launch, "owned_installation_elsewhere", return_value=None))
         self.stack.enter_context(patch.object(launch.BootstrapWindow, "adopt", return_value=None))
+        self.stack.enter_context(patch("src.modules.app_update.restore_missing_programs", return_value=""))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.offer_pending", return_value=False))
         self.stack.enter_context(patch("src.modules.bootstrap_micropython.firmware_pending", return_value=[]))
         self.stack.enter_context(patch("src.modules.default_board_folders.missing_defaults", return_value=[]))
@@ -1223,7 +1226,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
                 patch.object(launch, "runtime_problem", return_value=None), \
                 patch.object(launch, "available_application_update", return_value=None), \
                 patch.object(bootstrap_micropython, "complete_offer") as choice, \
-                patch("direct.ubuntu.user_install.refresh_registered_lite"), \
+                patch("direct.ubuntu.user_install.refresh_menu_entries"), \
                 patch.object(launch, "launch_workspace", return_value=0) as workspace:
             self.assertEqual(launch.main(["--desktop"]), 0)
         choice.assert_not_called()
@@ -1244,7 +1247,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
                     patch("src.modules.app_update.automatic_updates_enabled", return_value=True), \
                     patch("src.modules.app_update.check_for_update", return_value=current), \
                     patch("src.modules.setup_purpose.wants_arduino", return_value=True), \
-                    patch("direct.ubuntu.user_install.refresh_registered_lite"), \
+                    patch("direct.ubuntu.user_install.refresh_menu_entries"), \
                     patch.object(launch, "launch_workspace", return_value=0) as workspace:
                 self.assertEqual(launch.main(arguments), 0)
             opened.assert_called_once()
@@ -1265,7 +1268,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
                 patch.object(bootstrap_micropython, "offer_pending", return_value=False), \
                 patch.object(bootstrap_micropython, "firmware_pending", return_value=boards), \
                 patch.object(bootstrap_micropython, "complete_offer") as build, \
-                patch("direct.ubuntu.user_install.refresh_registered_lite"), \
+                patch("direct.ubuntu.user_install.refresh_menu_entries"), \
                 patch.object(launch, "launch_workspace", return_value=0) as workspace:
             self.assertEqual(launch.main(["--desktop"]), 0)
         build.assert_called_once_with("install", view=unittest.mock.ANY, cancelled=window.micropython_cancelled)
@@ -1293,7 +1296,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
                 patch.object(launch, "available_application_update", return_value=None), \
                 patch.object(bootstrap_micropython, "offer_pending", return_value=True) as pending, \
                 patch.object(bootstrap_micropython, "complete_offer") as install, \
-                patch("direct.ubuntu.user_install.refresh_registered_lite"), \
+                patch("direct.ubuntu.user_install.refresh_menu_entries"), \
                 patch.object(launch, "launch_workspace", return_value=0) as workspace:
             self.assertEqual(launch.main(["--desktop", "--install-esp-idf", "--project", "Sketch Ω"]), 0)
         pending.assert_called_once_with(unittest.mock.ANY, install_requested=True)

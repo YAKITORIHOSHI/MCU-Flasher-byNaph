@@ -116,6 +116,25 @@ class SecretKeyStores(unittest.TestCase):
             self.assertNotEqual(first, secret_keys.digest({"WIFI_SSID": "lab-net2"}))
             self.assertEqual(secret_keys.digest({}), "")
 
+    def test_each_sketch_says_which_store_wins_for_a_name_in_both(self):
+        text = secret_keys.DEFAULT_TYPE
+        with Computer(self.tmp / "pc"):
+            for sketch in (self.one, self.two):
+                secret_keys.store("local", "WIFI_SSID", "lab-net", sketch)
+            secret_keys.store("global", "WIFI_SSID", "home-net")
+            self.assertEqual(secret_keys.priority(self.one), "local")
+            secret_keys.set_priority(self.one, "global")
+            used = lambda sketch: secret_keys.build_values(sketch, self.sources(sketch))["WIFI_SSID"]
+            self.assertEqual((used(self.one), used(self.two)), ((text, "home-net"), (text, "lab-net")))
+            # Later changes to the sketch's own keys keep its choice.
+            secret_keys.store("local", "WIFI_PASSWORD", "only here", self.one)
+            secret_keys.remove("local", "WIFI_SSID", self.one)
+            self.assertEqual(secret_keys.priority(self.one), "global")
+            self.assertEqual(secret_keys.build_values(self.one, self.sources(self.one))["WIFI_PASSWORD"],
+                             (text, "only here"))
+            secret_keys.set_priority(self.one, "local")
+            self.assertEqual(secret_keys.priority(self.one), "local")
+
     def test_without_keys_a_build_costs_no_cryptography(self):
         with Computer(self.tmp / "pc"), mock.patch.object(secret_keys, "_computer_key", side_effect=AssertionError):
             self.assertEqual(secret_keys.build_values(self.one, self.sources(self.one)), {})
@@ -573,8 +592,9 @@ class SecretKeysWindowChecks(unittest.TestCase):
         window.cloud_add_button.click()
         picker = window.cloud_picker
         port = next(row for row in range(picker.table.rowCount()) if picker.table.item(row, 0).text() == "API_PORT")
-        picker.table.selectRow(port)
-        self.assertEqual(picker.chosen(), "API_PORT")
+        self.assertFalse(picker.add_button.isEnabled(), "Nothing is ticked yet")
+        self.tick(picker, port)
+        self.assertEqual((picker.chosen(), picker.add_button.text()), (["API_PORT"], "Add key"))
         picker.add_button.click()
         self.app.processEvents()
         self.assertIsNone(window.cloud_picker)
@@ -583,11 +603,11 @@ class SecretKeysWindowChecks(unittest.TestCase):
                          ("int (MicroPython)", "API_PORT"))
         self.assertIn("Added API_PORT from Cloud Keys to Global Keys", window.status.text())
         with mock.patch.object(window, "_replace", return_value=False):
-            window._add_from_cloud("API_PORT")
+            window._add_from_cloud(["API_PORT"])
         self.assertIn("kept as it was", window.status.text())
         window.show_scope("local")
         self.assertFalse(window.cloud_add_button.isHidden())
-        window._add_from_cloud("API_TOKEN")
+        window._add_from_cloud(["API_TOKEN"])
         self.assertEqual(secret_keys.reveal("local", "API_TOKEN", self.sketch), "tok-123")
         window.show_scope("cloud")
         self.settle()
@@ -595,6 +615,72 @@ class SecretKeysWindowChecks(unittest.TestCase):
         vault.is_authenticated = False
         window.show_scope("global")
         self.assertTrue(window.cloud_add_button.isHidden(), "Signed out: the button goes")
+
+    @staticmethod
+    def tick(picker, row, column=1):
+        """A real click on a row: beside its box, or (column 0) on the box itself."""
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        cell = picker.table.visualItemRect(picker.table.item(row, column))
+        spot = QPoint(cell.left() + 10, cell.center().y())
+        QTest.mouseClick(picker.table.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+
+    def test_several_cloud_keys_are_added_at_once(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        window, vault = self.window, self.vault
+        secret_keys.set_password(vault, "open sesame")
+        for name in ("KEY_A", "KEY_B", "KEY_C", "KEY_D"):
+            secret_keys.store_cloud(vault, name, f"cloud {name}")
+        secret_keys.store("global", "KEY_A", "mine")
+        secret_keys.store("global", "KEY_B", "mine")
+        self.open("open sesame")
+        window.show_scope("global")
+        window.cloud_add_button.click()
+        picker = window.cloud_picker
+        self.tick(picker, 0, column=0)  # On the box.
+        self.assertEqual(picker.chosen(), ["KEY_A"])
+        self.tick(picker, 2)            # Beside it.
+        self.tick(picker, 3)
+        self.tick(picker, 3, column=0)  # The box again: not this one after all.
+        self.tick(picker, 1)
+        self.tick(picker, 1)
+        self.assertEqual((picker.chosen(), picker.add_button.text()), (["KEY_A", "KEY_C"], "Add 2 keys"))
+        picker.table.setCurrentCell(1, 0)
+        QTest.keyClick(picker.table, Qt.Key.Key_Space)
+        self.assertEqual(picker.chosen(), ["KEY_A", "KEY_B", "KEY_C"])
+        with mock.patch.object(window, "_replace", return_value=False) as asked:
+            QTest.keyClick(picker.table, Qt.Key.Key_Return)
+            self.app.processEvents()
+        asked.assert_called_once_with("KEY_A", "KEY_B")  # One question for every name already there.
+        self.assertIsNone(window.cloud_picker)
+        self.assertEqual([secret_keys.reveal("global", name) for name in ("KEY_A", "KEY_B", "KEY_C")],
+                         ["mine", "mine", "cloud KEY_C"])
+        self.assertEqual(window.status.text(), "Added KEY_C from Cloud Keys to Global Keys. "
+                                               "KEY_A was kept as it was. KEY_B was kept as it was.")
+        with mock.patch.object(window, "_replace", return_value=True):
+            window._add_from_cloud(["KEY_A", "KEY_D"])
+        self.assertEqual([secret_keys.reveal("global", name) for name in ("KEY_A", "KEY_D")],
+                         ["cloud KEY_A", "cloud KEY_D"])
+
+    def test_the_priority_switch_is_kept_with_the_sketch(self):
+        window = self.window
+        secret_keys.set_password(self.vault, "open sesame")
+        self.open("open sesame")
+        for scope in ("local", "global"):
+            window.show_scope(scope)
+            self.assertFalse(window.priority_row.isHidden())
+        self.assertTrue(window.priority_buttons["local"].isChecked(), "A sketch's own keys win until it says otherwise")
+        window.priority_buttons["global"].click()
+        self.assertEqual(secret_keys.priority(self.sketch), "global")
+        self.assertIn("Global Keys", window.status.text())
+        window.show_scope("local")
+        self.assertTrue(window.priority_buttons["global"].isChecked() and not window.priority_buttons["local"].isChecked())
+        window.show_scope("cloud")
+        self.assertTrue(window.priority_row.isHidden())
+        self.backend.sketch_dir_path = None  # No sketch: nothing to keep the choice with.
+        window.show_scope("global")
+        self.assertTrue(window.priority_row.isHidden())
 
     def test_the_cloud_picker_finds_keys_and_closes_with_the_window(self):
         window, vault = self.window, self.vault
@@ -607,16 +693,24 @@ class SecretKeysWindowChecks(unittest.TestCase):
         window.cloud_add_button.click()
         picker = window.cloud_picker
         self.assertFalse(picker.find_edit.isHidden(), "A long list can be searched")
-        picker.find_edit.setText("wifi")
-        self.assertEqual(picker.chosen(), "WIFI_SSID")
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
         picker.find_edit.setText("nothing like it")
-        self.assertEqual(picker.chosen(), "")
-        self.assertFalse(picker.add_button.isEnabled())
-        picker.find_edit.setText("")
+        QTest.keyClick(picker.find_edit, Qt.Key.Key_Return)
+        self.assertEqual(picker.chosen(), [])
+        self.assertTrue(picker.isVisible() and not picker.add_button.isEnabled())
+        picker.find_edit.setText("wifi")
+        QTest.keyClick(picker.find_edit, Qt.Key.Key_Return)  # Find and Enter add the match, once.
+        self.app.processEvents()
+        self.assertIsNone(window.cloud_picker)
+        self.assertEqual(secret_keys.names("local", self.sketch), ["WIFI_SSID"])
+        self.assertEqual(window.status.text(), "Added WIFI_SSID from Cloud Keys to Local Keys.")
+        window.cloud_add_button.click()
+        picker = window.cloud_picker
         window.hide()  # Closing Secret Keys locks it, and the picker goes with it.
         self.app.processEvents()
         self.assertIsNone(window.cloud_picker)
-        self.assertEqual(secret_keys.entries("local", self.sketch), [])
+        self.assertEqual(secret_keys.names("local", self.sketch), ["WIFI_SSID"])
 
     def test_the_password_asks_in_a_small_window_that_grows_to_the_keys(self):
         from main.qt import secret_keys_window as module

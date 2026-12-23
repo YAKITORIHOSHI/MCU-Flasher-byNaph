@@ -441,6 +441,8 @@ class Hcsr04Part(PoweredPart):
                 self.hub.set_part_drive(self.id, "ECHO", None)
             return
         if pin_name != "TRIG":
+            if self.drives.get("ECHO") is None:
+                self._echo_end()  # it holds its output low between two echoes
             return
         level = 1 if net.level else 0
         if level and not self._level:
@@ -463,7 +465,7 @@ class Hcsr04Part(PoweredPart):
 
     def _echo_end(self):
         if self.hub is not None:
-            self.hub.set_part_drive(self.id, "ECHO", None)
+            self.hub.set_part_drive(self.id, "ECHO", 0 if self.powered else None)
         self._echoing = False
 
     def state(self):

@@ -9,7 +9,7 @@ local files, read and written here directly; every Cloud request runs on a worke
 through a queued signal. Values never reach a log or notification.
 
 Cloud Keys are a wallet: builds never read them. "Add from Cloud" on Local and Global Keys opens a window
-of them; the one picked is copied there, with its type. It shows only while the account's Cloud Keys are
+of them; the ticked ones are copied there, with their types. It shows only while the account's Cloud Keys are
 open here. An account that does not answer never locks Local and Global Keys: only the Cloud tab waits for it.
 """
 from __future__ import annotations
@@ -40,8 +40,7 @@ _USAGE = ("Use a key by its name. C++: <code>WiFi.begin(WIFI_SSID, WIFI_PASSWORD
 _HINTS = {
     "local": "Only this sketch can use these keys. They are encrypted in its hidden build folder and work "
              "only on this computer.",
-    "global": "Every sketch on this computer can use these keys, e.g. your Wi-Fi name and password. "
-              "A sketch's own key with the same name wins.",
+    "global": "Every sketch on this computer can use these keys, e.g. your Wi-Fi name and password.",
     "cloud": "Your MCU Flasher account keeps these keys like a wallet, on every computer you sign in on. "
              "Builds don't use them directly: add one to Local Keys or Global Keys with Add from Cloud. "
              "Signing out removes them from this computer only.",
@@ -128,7 +127,7 @@ class _TypeBox(QComboBox):
 
 class CloudKeyPicker(GlassDialog):
     """Add from Cloud: the account's Cloud Keys by name and type (never their values) in a window of its
-    own. Add key, a double-click or Enter accepts the picked key; chosen() names it."""
+    own. Add key or Enter accepts the ticked keys; chosen() names them."""
 
     def __init__(self, rows, where: str, parent=None):
         super().__init__(parent)
@@ -141,8 +140,8 @@ class CloudKeyPicker(GlassDialog):
         title = QLabel("Add from Cloud", self)
         title.setProperty("role", "title")
         layout.addWidget(title)
-        self.about = QLabel(f"Pick a Cloud Key to add to {where}. It is copied with its type, and builds use it "
-                            f"from {where}.", self)
+        self.about = QLabel(f"Tick the Cloud Keys to add to {where}. They are copied with their types, and builds "
+                            f"use them from {where}.", self)
         self.about.setWordWrap(True)
         layout.addWidget(self.about)
         self.find_edit = QLineEdit(self)
@@ -150,7 +149,7 @@ class CloudKeyPicker(GlassDialog):
         self.find_edit.setAccessibleName("Find a Cloud Key")
         self.find_edit.setClearButtonEnabled(True)
         self.find_edit.textChanged.connect(self._filter)
-        self.find_edit.returnPressed.connect(self._enter)
+        self.find_edit.returnPressed.connect(self._tick_match)  # Then the same Enter reaches Add key.
         self.find_edit.setVisible(len(rows) > 6)  # A short list needs no search.
         layout.addWidget(self.find_edit)
         self.table = QTableWidget(len(rows), 2, self)
@@ -169,10 +168,14 @@ class CloudKeyPicker(GlassDialog):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         for row, (name, type_, _value) in enumerate(rows):
-            self.table.setItem(row, 0, QTableWidgetItem(name))
+            item = QTableWidgetItem(name)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.table.setItem(row, 0, item)
             self.table.setItem(row, 1, QTableWidgetItem(secret_keys.type_label(type_)))
-        self.table.itemSelectionChanged.connect(self._picked)
-        self.table.cellDoubleClicked.connect(lambda *_args: self._accept())
+        self._beside = False  # A press beside the box, which the box itself has not answered.
+        self.table.itemChanged.connect(self._ticked)
+        self.table.cellPressed.connect(self._press)
+        self.table.cellClicked.connect(self._click)
         layout.addWidget(self.table, 1)
         self.empty = QLabel("Your Cloud Keys have no keys yet. Add them on the Cloud Keys tab.", self)
         self.empty.setWordWrap(True)
@@ -186,8 +189,9 @@ class CloudKeyPicker(GlassDialog):
         actions.addWidget(cancel)
         self.add_button = QPushButton("Add key", self)
         self.add_button.setProperty("role", "primary")
+        self.add_button.setDefault(True)
         self.add_button.setEnabled(False)
-        self.add_button.clicked.connect(self._accept)
+        self.add_button.clicked.connect(self.accept)
         actions.addWidget(self.add_button)
         layout.addLayout(actions)
         fit_dialog(self, (460, 420), (340, 280))
@@ -199,13 +203,28 @@ class CloudKeyPicker(GlassDialog):
             self.table.selectRow(0)
             self.table.setFocus()
 
-    def chosen(self) -> str:
-        row = self.table.currentRow()
-        item = self.table.item(row, 0) if 0 <= row < self.table.rowCount() else None
-        return item.text() if item is not None and not self.table.isRowHidden(row) else ""
+    def chosen(self) -> list[str]:
+        items = (self.table.item(row, 0) for row in range(self.table.rowCount()))
+        return [item.text() for item in items if item.checkState() == Qt.CheckState.Checked]
 
-    def _picked(self) -> None:
-        self.add_button.setEnabled(bool(self.chosen()))
+    def _ticked(self, *_args) -> None:
+        self._beside = False
+        count = len(self.chosen())
+        self.add_button.setEnabled(count > 0)
+        self.add_button.setText(f"Add {count} keys" if count > 1 else "Add key")
+
+    def _press(self, *_args) -> None:
+        self._beside = True
+
+    def _click(self, row: int, _column: int) -> None:
+        self.table.setCurrentCell(row, 0)  # Space ticks the current row's box.
+        if self._beside:
+            self._toggle(row)
+
+    def _toggle(self, row: int) -> None:
+        item = self.table.item(row, 0)
+        ticked = item.checkState() == Qt.CheckState.Checked
+        item.setCheckState(Qt.CheckState.Unchecked if ticked else Qt.CheckState.Checked)
 
     def _filter(self, text: str) -> None:
         text = text.strip().casefold()
@@ -217,15 +236,11 @@ class CloudKeyPicker(GlassDialog):
                 first = row
         if first >= 0 and self.table.isRowHidden(self.table.currentRow()):
             self.table.selectRow(first)
-        self._picked()
 
-    def _enter(self) -> None:
-        if self.chosen():
-            self._accept()
-
-    def _accept(self) -> None:
-        if self.chosen():
-            self.accept()
+    def _tick_match(self) -> None:
+        row = self.table.currentRow()
+        if not self.chosen() and row >= 0 and not self.table.isRowHidden(row):
+            self._toggle(row)
 
 
 class SecretKeysWindow(GlassDialog):
@@ -293,6 +308,25 @@ class SecretKeysWindow(GlassDialog):
         self.hint = QLabel("", self.keys_page)
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
+
+        # Each sketch's own choice for a name that both Local and Global Keys have.
+        self.priority_row = QWidget(self.keys_page)
+        priority = QHBoxLayout(self.priority_row)
+        priority.setContentsMargins(0, 0, 0, 0)
+        priority.setSpacing(6)
+        priority.addWidget(QLabel("If both have the same name, this sketch uses:", self.priority_row))
+        self._priority_group = QButtonGroup(self)
+        self.priority_buttons = {}
+        for scope, label in (("local", "Local"), ("global", "Global")):
+            button = QPushButton(label, self.priority_row)
+            button.setCheckable(True)
+            button.setAccessibleName(f"Use the {label} key when both have the same name")
+            button.clicked.connect(lambda _checked=False, scope=scope: self._prefer(scope))
+            self._priority_group.addButton(button)
+            self.priority_buttons[scope] = button
+            priority.addWidget(button)
+        priority.addStretch(1)
+        layout.addWidget(self.priority_row)
 
         # Signed out, Cloud Keys shows no names at all: only a way to sign in.
         self.sign_in_panel = QWidget(self.keys_page)
@@ -706,6 +740,7 @@ class SecretKeysWindow(GlassDialog):
             hint = (f"Sketch {sketch.name}. " + hint) if sketch else "Open a sketch to keep keys for it."
         self.hint.setText(hint)
         self._say("")
+        self._show_priority()
         self._clear_editor()
         if scope == "cloud":
             self.cloud_add_button.hide()
@@ -714,6 +749,25 @@ class SecretKeysWindow(GlassDialog):
             self._show_key_editor(True)
             self._fill(lambda: secret_keys.entries(scope, sketch), usable=scope != "local" or sketch is not None)
             self._show_cloud_add()
+
+    def _show_priority(self) -> None:
+        sketch = self._sketch_dir()
+        shown = sketch is not None and self._scope != "cloud"
+        if shown:
+            try:
+                self.priority_buttons[secret_keys.priority(sketch)].setChecked(True)
+            except secret_keys.SecretKeyError:
+                shown = False  # Its key file cannot be read; Local Keys says so.
+        self.priority_row.setVisible(shown)
+
+    def _prefer(self, scope: str) -> None:
+        try:
+            secret_keys.set_priority(self._sketch_dir(), scope)
+        except (secret_keys.SecretKeyError, OSError) as error:
+            self._show_priority()
+            self._say(str(error), True)
+            return
+        self._say(f"This sketch now uses {dict(SCOPES)[scope]} for a name that both have.")
 
     def _fill(self, read, usable=True) -> None:
         try:
@@ -792,7 +846,7 @@ class SecretKeysWindow(GlassDialog):
                 self.cloud_add_button.setEnabled(False)
 
     def _pick_cloud_key(self) -> None:
-        """A window of the account's Cloud Keys; the one picked is added to this tab with its type."""
+        """A window of the account's Cloud Keys; the ticked ones are added to this tab with their types."""
         if self._busy or self._scope == "cloud" or not self._cloud_open():
             return
         if self.cloud_picker is not None:
@@ -809,29 +863,34 @@ class SecretKeysWindow(GlassDialog):
         self.cloud_picker = picker
 
         def closed(result):
-            name = picker.chosen() if int(result) == CloudKeyPicker.DialogCode.Accepted.value else ""
+            names = picker.chosen() if int(result) == CloudKeyPicker.DialogCode.Accepted.value else []
             self.cloud_picker = None
             picker.deleteLater()
-            if name and self._unlocked and self._scope == scope:
-                self._add_from_cloud(name)
+            if names and self._unlocked and self._scope == scope:
+                self._add_from_cloud(names)
 
         picker.finished.connect(closed)
         picker.open()  # Window-modal over Secret Keys; it answers through finished.
 
-    def _add_from_cloud(self, name: str) -> None:
+    def _add_from_cloud(self, names: list[str]) -> None:
         if self._scope == "cloud" or not self._cloud_open():
             return
-        where = dict(SCOPES)[self._scope]
-        if any(row[0] == name for row in self._rows) and not self._replace(name):
-            self._say(f"{name} was kept as it was.")
-            return
-        try:
-            secret_keys.copy_from_cloud(self._scope, name, self._sketch_dir() if self._scope == "local" else None)
-        except secret_keys.SecretKeyError as error:
-            self._say(str(error), True)
-            return
+        existing = {row[0] for row in self._rows}
+        taken = [name for name in names if name in existing]
+        kept = taken if taken and not self._replace(*taken) else []
+        added, problems = [], []
+        for name in names:
+            if name in kept:
+                continue
+            try:
+                secret_keys.copy_from_cloud(self._scope, name, self._sketch_dir() if self._scope == "local" else None)
+                added.append(name)
+            except secret_keys.SecretKeyError as error:
+                problems.append(str(error))  # The other keys are still added.
         self.show_scope(self._scope)
-        self._say(f"Added {name} from Cloud Keys to {where}.")
+        said = [f"Added {', '.join(added)} from Cloud Keys to {dict(SCOPES)[self._scope]}."] if added else []
+        said += [f"{name} was kept as it was." for name in kept]
+        self._say(" ".join(said + problems), bool(problems))
 
     def _sign_in(self) -> None:
         """Open the Cloud sign-in, which closes itself once the account is in; Cloud Keys then asks for
@@ -899,10 +958,12 @@ class SecretKeysWindow(GlassDialog):
         self._say("" if value is not None else "This key was saved on another computer. Enter its value again "
                   "and save it.", value is None)
 
-    def _replace(self, name: str) -> bool:
-        where = dict(SCOPES)[self._scope]
+    def _replace(self, *names: str) -> bool:
+        where, many = dict(SCOPES)[self._scope], len(names) > 1
         answer = QMessageBox.question(
-            self, "Replace key?", f"{name} already exists in {where}. Do you want to replace it?",
+            self, "Replace keys?" if many else "Replace key?",
+            f"{', '.join(names)} already {'exist' if many else 'exists'} in {where}. "
+            f"Do you want to replace {'them' if many else 'it'}?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         return answer == QMessageBox.StandardButton.Yes
 

@@ -23,10 +23,12 @@ from main.qt.assistant_loader import (AssistantLoader, no_daemon_badge, style_no
 from main.core.log_colors import glass_inks, glass_terminal_colors
 from main.qt.glass import PageBackdrop, page_surface
 from main.qt.posix_terminal_panel import PtySession, TerminalInteractionBridge
+from main.qt.responsive import show_whole_page
 from main.platforms.session_retirement import pending_retirements, start_session_worker
 from main.platforms.ubuntu_opencode import find_opencode_cli, opencode_argv, OpenCodeRestartPolicy
 from main.platforms.ubuntu_assistant import prepare_context
 from src.modules.ai_prompt_context import PromptInputTracker
+from src.modules.opencode_npm import prepare_plugin_packages
 from src.modules.opencode_repair import DATABASE_ERROR, set_aside_refused_database, set_aside_unusable_databases
 from src.modules.runtime_resources import performance_profile
 
@@ -261,10 +263,9 @@ class PosixAIPanel(QWidget):
 
     def __init__(self, backend=None, parent=None):
         super().__init__(parent)
-        from main.core.config import get_ai_assistant_scale, get_monitor_font_size
+        from main.core.config import get_ai_assistant_scale
         self._backend = backend
         self._theme = Theme.active_theme
-        self._font_size = get_monitor_font_size()
         self._scale = get_ai_assistant_scale()     # Settings › AI Assistant, in percent
         self._requested = False
         self._closing = False
@@ -289,7 +290,6 @@ class PosixAIPanel(QWidget):
         self._build_ui()
         # Window-owned theme propagation remains the only theme subscription.
         from main.qt.signals import signals
-        signals.font_size_changed.connect(self.set_font_size)
         signals.ai_assistant_scale_changed.connect(self.set_assistant_scale)
         self.apply_theme(self._theme)
 
@@ -399,6 +399,8 @@ class PosixAIPanel(QWidget):
                 if executable and not prepare_context(self._backend, cwd,
                         cancelled=lambda: self._closing or generation != self._launch_generation):
                     return
+                if executable and spec.id == DEFAULT_AGENT:
+                    prepare_plugin_packages(executable)
             except Exception as exc:
                 cwd, executable, message = project, None, f"{spec.name} discovery failed: {exc}"
             try:
@@ -418,6 +420,7 @@ class PosixAIPanel(QWidget):
             return
         self._project_dir = cwd
         view = QWebEngineView(self._body)
+        show_whole_page(view)
         view.page().setBackgroundColor(QColor(get_palette(self._theme)["BG_DARKEST"]))
         self._backdrop = PageBackdrop(
             view, lambda values: view.page().runJavaScript(f"window.setGlassBackdrop?.({json.dumps(values)})"))
@@ -581,7 +584,7 @@ class PosixAIPanel(QWidget):
             title = "AI"
         self._title.setText(title)
         self._status_badge.setText(status_text)
-        self._status_badge.setToolTip(status)
+        self._status_badge.setToolTip(status if status_text != status else "")
         set_restart_visible(self._restart_divider, self._btn_restart, self._is_active, width, self._btn_switch)
 
     def resizeEvent(self, event):
@@ -590,15 +593,12 @@ class PosixAIPanel(QWidget):
 
     def _configure_view(self):
         if self._view:
+            from main.core.config import ai_assistant_font_size
             self._view.page().runJavaScript(f"window.setGlassSurface?.({json.dumps(page_surface(self._theme))})")
             self._backdrop.forget()
             self._view.page().runJavaScript(
                 f"window.configureOpenCode?.({json.dumps(glass_terminal_colors(self._theme))}, "
-                f"{self.assistant_font_size()}, {performance_profile().terminal_scrollback})")
-
-    def assistant_font_size(self):
-        """The monitor font scaled by Settings › AI Assistant › Assistant text size."""
-        return max(6, min(96, round(self._font_size * self._scale / 100)))
+                f"{ai_assistant_font_size(self._scale)}, {performance_profile().terminal_scrollback})")
 
     def _apply_surfaces(self):
         self._header.setStyleSheet("QFrame#opencode-header { background: transparent; border: none; }")
@@ -629,13 +629,8 @@ class PosixAIPanel(QWidget):
             self._restart_session()
 
     @Slot(int)
-    def set_font_size(self, size):
-        self._font_size = max(6, min(48, int(size)))
-        self._configure_view()
-
-    @Slot(int)
     def set_assistant_scale(self, percent):
-        self._scale = max(50, min(300, int(percent)))
+        self._scale = percent
         self._configure_view()
         self._fit_timer.start()
 

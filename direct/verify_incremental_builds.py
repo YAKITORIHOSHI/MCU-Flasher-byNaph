@@ -409,6 +409,18 @@ class SharedEnvironment(unittest.TestCase):
         self.assertIn("pre:", environment["PLATFORMIO_EXTRA_SCRIPTS"])
         self.assertIn("post:", environment["PLATFORMIO_EXTRA_SCRIPTS"])
 
+    def test_a_build_never_runs_a_python_the_user_installed(self):
+        from src.modules.arduino_cli_support import _cli_environment
+        from src.modules.platformio_build_env import build_environment
+        with tempfile.TemporaryDirectory() as folder:
+            name = "python.exe" if os.name == "nt" else "python3"
+            other = Path(folder) / name
+            other.write_text("#!/bin/sh\n", encoding="utf-8")
+            other.chmod(0o755)
+            with patch.dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"]):
+                for environment in (build_environment(os.environ, "/core", 1), _cli_environment()):
+                    self.assertEqual(Path(shutil.which(name, path=environment["PATH"])).parent, Path(sys.executable).parent)
+
     def test_no_platformio_run_omits_the_shared_options(self):
         source = (ROOT / "main/web_bridge.py").read_text(encoding="utf-8")
         import re

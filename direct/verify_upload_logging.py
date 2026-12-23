@@ -354,6 +354,7 @@ class WindowsAVRWorkerChecks(UploadWorkerChecks):
         self.prepare_upload_caller(fast=False)
         api = self.api
         api.current_board = api._last_compiled_board = "Arduino UNO"
+        api.clear_serial_output = Mock()
         api.upload_speed = "460800"
         api._resolve_board_info = Mock(return_value=UNO)
         tool = self.root / "fixture-core/packages/tool-avrdude/package.json"

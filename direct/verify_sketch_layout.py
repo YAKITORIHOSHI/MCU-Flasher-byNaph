@@ -76,6 +76,17 @@ class SketchLayout(unittest.TestCase):
         self.assertEqual(organize(self.sketch), [])
         self.assertEqual((self.sketch / "LED.h").read_text(), "// root\n")
 
+    def test_a_second_copy_with_the_same_bytes_becomes_one_file(self):
+        # An earlier Cloud pull left LED_WEB.h beside the src/h/LED_WEB.h that opening the sketch had made.
+        self.write("LED_WEB.ino", '#include "LED_WEB.h"\nvoid setup(){}\nvoid loop(){}\n')
+        self.write("LED_WEB.h", "#pragma once\n")
+        (self.sketch / "src/h").mkdir(parents=True)
+        (self.sketch / "src/h/LED_WEB.h").write_bytes(b"#pragma once\n")
+        organize(self.sketch)
+        self.assertFalse((self.sketch / "LED_WEB.h").exists())
+        self.assertEqual((self.sketch / "src/h/LED_WEB.h").read_bytes(), b"#pragma once\n")
+        self.assertIn('#include "src/h/LED_WEB.h"', (self.sketch / "LED_WEB.ino").read_text())
+
     def test_web_bundle_creates_data_files_listed_for_editing(self):
         self.write("LED_WEB.ino", "void setup(){}\nvoid loop(){}\n")
         created = web_bundle(self.sketch)

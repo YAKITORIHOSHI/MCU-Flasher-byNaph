@@ -17,6 +17,7 @@ UI state updates (busy / idle) come from the MCUSignals bus.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -634,7 +635,7 @@ class PrimaryToolbar(QToolBar):
         self.btn_project.clicked.connect(self._on_new_project)
         rc_layout.addWidget(self.btn_project)
 
-        self.btn_cloud = _make_action_btn("Cloud", "Cloud sketches and account", "btn-cloud")
+        self.btn_cloud = _make_action_btn("Cloud", "Push, pull or upload this sketch", "btn-cloud")
         self.btn_cloud.clicked.connect(self._on_cloud_sketches)
         rc_layout.addWidget(self.btn_cloud)
 
@@ -1521,18 +1522,20 @@ class PrimaryToolbar(QToolBar):
             action_spacing = self.actions_container.layout().spacing()
             right_spacing = self.right_container.layout().spacing()
 
+            button_width = lru_cache(maxsize=None)(self._button_width)  # The candidates share most captions.
+
             def required(compact, sketch, resource_text, logo, tiny):
-                actions = [30 if tiny else self._button_width(button, labels[button]) for button in build]
+                actions = [30 if tiny else button_width(button, labels[button]) for button in build]
                 if compact:
-                    actions.append(30 if tiny else self._button_width(self.btn_actions_dropdown, "Actions"))
+                    actions.append(30 if tiny else button_width(self.btn_actions_dropdown, "Actions"))
                 else:
-                    actions.extend(self._button_width(button, button.text()) for button in secondary[:2])
+                    actions.extend(button_width(button, button.text()) for button in secondary[:2])
                     actions.append(max(0, self._action_sep.sizeHint().width()))
-                    actions.extend(self._button_width(button, button.text()) for button in secondary[2:])
-                right = [30 if tiny else self._button_width(button, labels[button])
+                    actions.extend(button_width(button, button.text()) for button in secondary[2:])
+                right = [30 if tiny else button_width(button, labels[button])
                          for button in (self.btn_project, self.btn_cloud)]
                 if not self.btn_download.isHidden():
-                    right.append(self._button_width(self.btn_download, "Resources") if resource_text else 28)
+                    right.append(button_width(self.btn_download, "Resources") if resource_text else 28)
                 if sketch:
                     right[:0] = [self.lbl_sketch_icon.sizeHint().width(), self.lbl_sketch.sizeHint().width()]
                 # Both ends clear the rounded sheet the window paints under this bar.
@@ -2426,7 +2429,6 @@ class ControlsBar(QWidget):
         # As tall as the buttons in its row: the style centers box and text in that height, as the
         # buttons center their labels. At its own font height it sat high on small Windows screens.
         self.cb_timestamp.setFixedHeight(26)
-        self.cb_timestamp.setToolTip("Show timestamps in console and monitor output")
         from main.core.config import load_gui_config
         init_ts = bool(getattr(self._backend, "timestamp_enabled", False)) if (self._backend and hasattr(self._backend, "timestamp_enabled")) else bool(load_gui_config().get("timestamp_enabled", False))
         self.cb_timestamp.setChecked(init_ts)
@@ -2445,7 +2447,6 @@ class ControlsBar(QWidget):
         self.btn_detach_editor = QPushButton("Detach Editor")
         self.btn_detach_editor.setFixedHeight(26)
         self.btn_detach_editor.setObjectName("btn-detach-editor")
-        self.btn_detach_editor.setToolTip("Pop out the code editor into an independent floating window")
         self.btn_detach_editor.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_detach_editor.clicked.connect(self._toggle_editor_detachment)
         opt_row.addWidget(self.btn_detach_editor)
@@ -2453,7 +2454,6 @@ class ControlsBar(QWidget):
         self.btn_toggle_editor = QPushButton("Hide Editor")
         self.btn_toggle_editor.setFixedHeight(26)
         self.btn_toggle_editor.setObjectName("btn-toggle-editor")
-        self.btn_toggle_editor.setToolTip("Toggle visibility of the code editor pane")
         self.btn_toggle_editor.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_editor.clicked.connect(self._toggle_editor_pane)
         opt_row.addWidget(self.btn_toggle_editor)
@@ -2461,7 +2461,6 @@ class ControlsBar(QWidget):
         self.btn_toggle_monitors = QPushButton("Hide Monitors")
         self.btn_toggle_monitors.setFixedHeight(26)
         self.btn_toggle_monitors.setObjectName("btn-toggle-monitors")
-        self.btn_toggle_monitors.setToolTip("Toggle visibility of the bottom console and monitor tabs")
         self.btn_toggle_monitors.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_monitors.clicked.connect(self._toggle_monitors_pane)
         opt_row.addWidget(self.btn_toggle_monitors)

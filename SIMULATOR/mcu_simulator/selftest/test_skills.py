@@ -20,7 +20,7 @@ SIMULATOR = HERE.parent
 CHECKOUT = SIMULATOR.parent                 # the MCU Flasher folder that holds SIMULATOR
 SKILLS = SIMULATOR / ".agents" / "skills"
 POINTERS = SIMULATOR / ".claude" / "skills"
-RULES = "simulator-user-rules"
+RULES = "simulator-user-rules", "simulator-circuit-rules"
 
 CODE = re.compile(r"`([^`\n]+)`")
 FENCE = re.compile(r"^```.*?^```[ \t]*$", re.M | re.S)
@@ -202,7 +202,7 @@ def rule_problems(text: str) -> list[str]:
 def main() -> int:
     skills = {path.parent.name: read(path) for path in sorted(SKILLS.glob("*/SKILL.md"))}
     print(f"{len(skills)} skills in {SKILLS}")
-    check("the skills folder holds the rules", [] if RULES in skills else [f"{RULES} is missing"])
+    check("the skills folder holds the rules", [f"{name} is missing" for name in RULES if name not in skills])
     expected = {name: pointer(name, (header(text) or {}).get("description", "")) for name, text in skills.items()}
     if "--sync" in sys.argv:
         for name, text in expected.items():
@@ -214,7 +214,7 @@ def main() -> int:
 
     for name, text in skills.items():
         check(name, header_problems(name, text) + broken_references(text, skills))
-    check("every user rule names its code and its test", rule_problems(skills.get(RULES, "")))
+    check("every user rule names its code and its test", rule_problems("\n".join(skills.get(name, "") for name in RULES)))
 
     entry = SIMULATOR / "AGENTS.md"
     guide = read(entry) if entry.is_file() else ""

@@ -5,13 +5,85 @@ from __future__ import annotations
 
 from collections import deque
 
+from ..circuit import LED_DROP, LED_OHMS
 from ..light import LightOutput
 from .base import Part, PoweredPart, PropDef, CATALOG
 
 FREQ = 16_000_000
 
 
-class LedPart(Part):
+FULL_BRIGHTNESS_OHMS = 220.0
+
+
+def brightness(flow, drive) -> float:
+    """How bright a current makes an LED, from 0 to 1. Full brightness is what ``drive`` volts deliver through 220 Ω."""
+    total = 0.0
+    for share, _, amps in flow:
+        if amps > 1e-9 and drive > 0:
+            ohms = round(drive / amps - LED_OHMS, 3)
+            total += share * (min(1.0, FULL_BRIGHTNESS_OHMS / ohms) if ohms > 0 else 1.0)
+    return total
+
+
+class Glow:
+    """One light of an LED. The eye averages what blinks too fast, and sees a dip of the supply."""
+
+    def __init__(self):
+        self.now = 0.0  # 0..1
+        self.seen = 0.0  # what the canvas shows
+        self._light = LightOutput()
+        self._supply = LightOutput(seconds=.080)  # the share of its usual current the board still delivers
+
+    def clear(self):
+        self._light.clear()
+        self._supply.clear()
+
+    def record(self, cycles, light, strength):
+        self.now = light * strength
+        self._light.record(cycles, light)
+        self._supply.record(cycles, strength)
+
+    def sample(self, cycles):
+        self.seen = self._light.brightness_at(cycles) * self._supply.lowest_at(cycles, 1.0)
+
+
+class _LightPart(Part):
+    """Shared by the LED and the RGB LED. Their pins carry the current that the circuit works out."""
+
+    def __init__(self, pid: str, props=None):
+        super().__init__(pid, props)
+        self.glow = {pin: Glow() for pin in self.LIGHTS}
+
+    def _ohms(self) -> float:
+        return LED_OHMS + (FULL_BRIGHTNESS_OHMS if self.props["protected"] else 0.0)
+
+    def on_current(self, pins, flow, strength, nominal, cycles):
+        self.glow[next(pin for pin in pins if pin in self.glow)].record(
+            cycles, 0.0 if self.broken else brightness(flow, strength * (nominal - LED_DROP)), strength)
+
+    def on_rewire(self) -> None:
+        for glow in self.glow.values():
+            glow.clear()
+            glow.record(self.hub._now(), 0.0, 1.0)
+
+    def on_clock_reset(self) -> None:
+        for glow in self.glow.values():
+            glow.clear()
+            glow.seen = 0.0
+            glow.record(0, 0.0 if self.broken else glow.now, 1.0)
+
+    def sample_light(self, cycles: int) -> None:
+        for glow in self.glow.values():
+            glow.sample(cycles)
+            if self.broken:
+                glow.seen = 0.0
+
+    def on_prop(self, name, value):
+        if name in ("common", "protected") and self.hub is not None:
+            self.hub.conductors_changed()
+
+
+class LedPart(_LightPart):
     KIND = "led"
     LABEL = "LED"
 
@@ -20,19 +92,7 @@ class LedPart(Part):
     protected = PropDef("bool", False, "Series resistor present")
 
     SIZE = (56, 72)
-    FULL_BRIGHTNESS_OHMS = 220.0
-
-    def __init__(self, pid: str, props=None):
-        super().__init__(pid, props)
-        self.brightness = 0.0   # 0..1
-        self.pwm_duty = None
-        self.level = 0
-        self._anode_path = []
-        self._cathode_path = []
-        self._series_ohms = 0.0
-        self._light = LightOutput()
-        self._supply = LightOutput(seconds=.080)  # the share of its usual current the board still delivers
-        self._display_brightness = 0.0
+    LIGHTS = ("A",)
 
     def terminals(self):
         return {
@@ -40,94 +100,26 @@ class LedPart(Part):
             "K": {"kind": "digital", "label": "K (cathode)"},
         }
 
-    def on_rewire(self) -> None:
-        self._anode_path = self.hub.resistor_path((self.id, "A"))
-        self._cathode_path = self.hub.resistor_path((self.id, "K"))
-        for pin, path in (("A", self._anode_path), ("K", self._cathode_path)):
-            for net, _ in path[1:]:
-                net.subs.append((self.id, pin))
-        self._light.clear()
-        self._supply.clear()
-        self._refresh_brightness(self.hub._now())
+    def conductors(self):
+        return (("A", "K", self._ohms(), LED_DROP),)
 
-    @staticmethod
-    def _signal(net):
-        if net.shorted or net.passive:  # the resistor path finds what drives a net behind resistors
-            return None
-        if net.pwm is not None:
-            return net.pwm[0], True, net.strength
-        return (float(net.level), False, net.strength) if net.level is not None else None
-
-    @staticmethod
-    def source(path):
-        """The one signal that reaches a lead, as (duty, is PWM, strength), and the resistance in its way."""
-        if not path or path[0][0].shorted:
-            return None, 0.0
-        if (direct := LedPart._signal(path[0][0])) is not None:
-            return direct, 0.0
-        sources = {}
-        for net, resistors in path[1:]:
-            if (signal := LedPart._signal(net)) is not None:
-                resistance = sum(part.resistance for part in resistors)
-                sources[signal] = min(sources.get(signal, resistance), resistance)
-        return sources.popitem() if len(sources) == 1 else (None, 0.0)
-
-    @classmethod
-    def light(cls, anode, cathode, ohms) -> float:
-        """How bright a pair of signals makes an LED, from 0 to 1."""
-        if anode is None or cathode is None:
-            return 0.0
-        return max(0.0, anode[0] - cathode[0]) * cls.FULL_BRIGHTNESS_OHMS / max(cls.FULL_BRIGHTNESS_OHMS, ohms)
-
-    def on_net(self, pin_name, net, cycles):
-        self._refresh_brightness(cycles)
-
-    def _refresh_brightness(self, cycles: int) -> None:
-        anode, ohms_a = self.source(self._anode_path)
-        cathode, ohms_k = self.source(self._cathode_path)
-        self._series_ohms = ohms_a + ohms_k
-        lit = self.light(anode, cathode, 0.0)
-        pwm = bool((anode and anode[1]) or (cathode and cathode[1]))
-        self.level = int(lit > 0 and not pwm)
-        self.pwm_duty = lit if pwm else None
-        light = 0.0 if self.broken else self.light(anode, cathode, self._series_ohms)
-        strength = anode[2] if anode is not None else 1.0
-        self.brightness = light * strength
-        self._light.record(cycles, light)
-        self._supply.record(cycles, strength)
-
-    def sample_light(self, cycles: int) -> None:
-        self._display_brightness = (0.0 if self.broken else
-                                    self._light.brightness_at(cycles) * self._supply.lowest_at(cycles, 1.0))
-
-    def on_clock_reset(self) -> None:
-        self._display_brightness = 0.0
-        self._light.clear()
-        self._supply.clear()
-        self._refresh_brightness(0)
-
-    def on_prop(self, name, value):
-        if name == "protected" and self.hub is not None:
-            self.hub.load_changed()
+    @property
+    def brightness(self) -> float:
+        return self.glow["A"].now
 
     def state(self):
-        return {"brightness": self.brightness, "display_brightness": self._display_brightness,
-                "pwm_duty": self.pwm_duty, "broken": self.broken,
+        return {"brightness": self.brightness, "display_brightness": self.glow["A"].seen, "broken": self.broken,
                 "color": self.props.get("color", "red")}
 
 
-class RgbLedPart(Part):
+class RgbLedPart(_LightPart):
     """Three LEDs that share one lead. Each lights by the same rules as a single LED."""
     KIND = "rgbled"
     LABEL = "RGB LED"
     common = PropDef("choice", "cathode", "Common", choices=["cathode", "anode"])
     protected = PropDef("bool", False, "Series resistors present")
     SIZE = (64, 88)
-
-    def __init__(self, pid: str, props=None):
-        super().__init__(pid, props)
-        self.channels = {"R": 0.0, "G": 0.0, "B": 0.0}
-        self._paths = {}
+    LIGHTS = ("R", "G", "B")
 
     def terminals(self):
         return {
@@ -137,38 +129,19 @@ class RgbLedPart(Part):
             "COM": {"kind": "digital", "label": "Common"},
         }
 
-    def on_rewire(self) -> None:
-        self._paths = {pin: self.hub.resistor_path((self.id, pin)) for pin in self.terminals()}
-        for pin, path in self._paths.items():
-            for net, _ in path[1:]:
-                net.subs.append((self.id, pin))
-        self._refresh()
-
-    def on_net(self, pin_name, net, cycles):
-        self._refresh()
-
-    def _refresh(self) -> None:
-        if not self._paths:
-            return
-        common, common_ohms = LedPart.source(self._paths["COM"])
-        for channel in self.channels:
-            lead, ohms = LedPart.source(self._paths[channel])
-            anode, cathode = (common, lead) if self.props["common"] == "anode" else (lead, common)
-            self.channels[channel] = LedPart.light(anode, cathode, ohms + common_ohms) * (anode[2] if anode else 1.0)
-
-    def on_prop(self, name, value):
-        if name in ("common", "protected") and self.hub is not None:
-            self._refresh()
-            self.hub.load_changed()
+    def conductors(self):
+        anode = self.props["common"] == "anode"
+        return tuple((("COM", pin) if anode else (pin, "COM")) + (self._ohms(), LED_DROP) for pin in self.LIGHTS)
 
     def state(self):
-        return {"channels": dict.fromkeys(self.channels, 0.0) if self.broken else dict(self.channels),
+        return {"channels": {pin: glow.now for pin, glow in self.glow.items()},
+                "display_channels": {pin: glow.seen for pin, glow in self.glow.items()},
                 "common": self.props.get("common", "cathode")}
 
 
 class ButtonPart(Part):
-    """A pushbutton that joins its two contacts while it is held. With only the first one wired it closes that
-    one to ground, so a single wire is enough."""
+    """A pushbutton with four legs. The two on each side always connect, and pressing it joins both sides.
+    With only the first side wired it closes that one to ground, so a single wire is enough."""
     KIND = "button"
     LABEL = "Pushbutton"
     SIZE = (56, 56)
@@ -181,15 +154,17 @@ class ButtonPart(Part):
         self._engine = None
 
     def terminals(self):
-        return {"P": {"kind": "digital", "label": "Pin"},
-                "C": {"kind": "digital", "label": "Other contact (ground while unwired)"}}
+        return {"P": {"kind": "digital", "label": "1 (left)"},
+                "P2": {"kind": "digital", "label": "1 (right)"},
+                "C": {"kind": "digital", "label": "2 (right)"},
+                "C2": {"kind": "digital", "label": "2 (left)"}}
 
     @property
     def grounded(self) -> bool:
-        return self.hub is None or (self.id, "C") not in self.hub.wired
+        return self.hub is None or self.hub.wired.isdisjoint(((self.id, "C"), (self.id, "C2")))
 
     def internal_connections(self):
-        return (("P", "C"),) if self.is_down and not self.grounded else ()
+        return (("P", "P2"), ("C", "C2"), *((("P", "C"),) if self.is_down and not self.grounded else ()))
 
     def on_prop(self, name, value):
         if name == "pressed":
@@ -241,10 +216,38 @@ class PotPart(_AnalogSupplyPart):
     percent = PropDef("float", 50.0, "Position", minimum=0.0, maximum=100.0, step=1.0)
     SIZE = (72, 80)
     OUTPUT = "W"
+    OHMS = 10_000.0
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
         self._apply()
+
+    @property
+    def _on_track(self) -> bool:
+        """Its track conducts like a real one once an end is wired. Older projects may wire only the wiper."""
+        return self.hub is not None and not self.hub.wired.isdisjoint(((self.id, "VCC"), (self.id, "GND")))
+
+    def conductors(self):
+        if not self._on_track:
+            return ()
+        return (("VCC", "W", max(.01, self.OHMS * (1 - self.fraction())), 0.0),
+                ("W", "GND", max(.01, self.OHMS * self.fraction()), 0.0))
+
+    def _apply(self) -> None:
+        if self._on_track:
+            self.hub.resistance_changed(self.id)
+        else:
+            super()._apply()
+
+    def on_rewire(self) -> None:
+        if self._on_track:
+            self._analog_volts = None
+        else:
+            super().on_rewire()
+
+    def on_net(self, pin_name, net, cycles):
+        if not self._on_track:
+            super().on_net(pin_name, net, cycles)
 
     def terminals(self):
         return {"W": {"kind": "analog", "label": "Wiper"}, **super().terminals()}
@@ -264,8 +267,8 @@ class PotPart(_AnalogSupplyPart):
             self.emit("part_state", part_id=self.id)
 
     def state(self):
-        return {"percent": float(self.props.get("percent", 50.0)),
-                "volts": self._analog_volts or 0.0}
+        volts = self.hub.volts((self.id, "W")) if self._on_track else self._analog_volts or 0.0
+        return {"percent": float(self.props.get("percent", 50.0)), "volts": volts}
 
 
 class ResistorPart(Part):
@@ -320,6 +323,9 @@ class ResistorPart(Part):
     def terminals(self):
         return {"1": {"kind": "digital", "label": "1"},
                 "2": {"kind": "digital", "label": "2"}}
+
+    def conductors(self):
+        return (("1", "2", self.resistance, 0.0),)
 
     def state(self):
         return {"ohms": self.resistance}

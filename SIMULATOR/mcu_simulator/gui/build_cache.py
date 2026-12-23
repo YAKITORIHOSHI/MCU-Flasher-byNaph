@@ -56,13 +56,15 @@ def _dependencies(build: Path) -> set[str]:
 class Firmware:
     """One stored build, named by the sketch, its board and the tools that compile it."""
 
-    def __init__(self, sketch: Sketch, target: str, tools: list[Path], libraries: list[Path]):
+    def __init__(self, sketch: Sketch, target: str, tools: list[Path], libraries: list[Path], *, key_digest: str = ""):
         self._file = None
         digest = hashlib.sha256()
         installed = [folder for collection in libraries for folder in sorted(collection.iterdir())]
         for value in (FORMAT, target, sketch.name, sketch.text, sorted(sketch.files.items()),
                       [(str(path), _stamp(path)) for path in (*tools, *installed)]):
             digest.update(repr(value).encode("utf-8", "surrogatepass") + b"\0")
+        if key_digest:
+            digest.update(b"secret-keys:" + key_digest.encode("ascii"))
         if (cache := host.build_cache()) is not None:
             self._file = cache / "firmware" / f"{digest.hexdigest()[:40]}.zip"
 

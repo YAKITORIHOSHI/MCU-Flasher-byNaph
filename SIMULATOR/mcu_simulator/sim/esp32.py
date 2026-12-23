@@ -40,6 +40,11 @@ class EspBoard:
             return (21, 20)
         return (43, 44) if self.machine == "esp32s3" else (1, 3)
 
+    @property
+    def rgb_pin(self) -> int | None:
+        """The GPIO of the RGB LED on the board, Arduino's LED_BUILTIN."""
+        return {"esp32s3": 48, "esp32c3": 8}.get(self.machine)
+
 
 ESP_BOARDS = {
     "esp32": EspBoard("esp32", "ESP32-DevKit-V1", "xtensa", 0, 0x1000,
@@ -58,19 +63,16 @@ ESP_BOARDS = {
         (18.99, 107.55, 686.52, ("3V3", "3V3", None, 4, 5, 6, 7, 15, 16, 17, 18, 8, 3, 46, 9, 10, 11, 12, 13, 14, "VIN", "GND")),
         (294.69, 107.55, 686.52, ("GND", 43, 44, 1, 2, 42, 41, 40, 39, 38, 37, 36, 35, 0, 45, 48, 47, 21, 20, 19, "GND", "GND")),
     )),
-    # DevKitM-1 exposes wired power. Stock C3 QEMU supplies the UART console.
     "esp32c3": EspBoard("esp32c3", "ESP32-C3", "riscv32", 5, 0, "ESP32-C3/esp32-c3-devkitm-1.svg", (
-        (13.79, 62, 447.98, ("GND", "3V3", "3V3", None, None, "GND", None, "GND",
-                               None, None, None, "GND", "5V", "5V", "GND")),
-        (261.92, 62, 447.98, ("GND", None, None, "GND", None, None, "GND", None,
-                                None, None, None, "GND", None, None, "GND")),
+        (13.79, 62, 447.98, ("GND", "3V3", "3V3", 2, 3, "GND", None, "GND", 0, 1, 10, "GND", "5V", "5V", "GND")),
+        (261.92, 62, 447.98, ("GND", 21, 20, "GND", 9, 8, "GND", 7, 6, 5, 4, "GND", 18, 19, "GND")),
     )),
 }
 ESP_BOARD_ALIASES = {"esp32-devkit-v1": "esp32", "esp32-devkitc-v4": "esp32-devkit-v4",
                      "esp32-s3": "esp32s3"}
 _EXAMPLE_DIR = Path(__file__).resolve().parents[2] / "examples" / "Esp32Uart"
-UART_EXAMPLES = {machine: _EXAMPLE_DIR / f"{machine}-uart-echo.bin" for machine in ("esp32", "esp32s3")}
-EXAMPLE_GPIO = {"esp32": (13, 32), "esp32s3": (47, 42)}
+UART_EXAMPLES = {machine: _EXAMPLE_DIR / f"{machine}-uart-echo.bin" for machine in ("esp32", "esp32s3", "esp32c3")}
+EXAMPLE_GPIO = {"esp32": (13, 32), "esp32s3": (47, 42), "esp32c3": (5, 6)}
 
 
 def qemu_executable(board: EspBoard) -> Path:

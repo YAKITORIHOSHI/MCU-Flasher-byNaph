@@ -10,7 +10,7 @@ def prepare_context(backend, project, *, cancelled=lambda: False, timeout=30.0):
     if cancelled():
         return False
     ensure_hidden_read_first_md(project)
-    required = ("AGENTS.md", ".opencodeignore", *(f".opencode/skills/{name}/SKILL.md" for name in SKILL_NAMES))
+    required = ("AGENTS.md", ".opencodeignore", *(f".agents/skills/{name}/SKILL.md" for name in SKILL_NAMES))
     if any(not (Path(project) / name).is_file() for name in required):
         raise RuntimeError("Project instructions could not be prepared. Retry after checking the project folder.")
     if cancelled():

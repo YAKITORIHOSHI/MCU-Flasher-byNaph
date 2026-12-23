@@ -1,5 +1,7 @@
 # Lite development
 
+`src/restore.rs` downloads Main again when its files are gone, before Bootstrap: absent files only,
+never in a Git checkout or with `MCU_FLASH_GUI_SKIP_UPDATES=1`.
 First launches use the main Bootstrap's `--lite` route, returning with
 `--from-bootstrap`; additional owned sketch windows retain that marker. Prefer
 the main prepared Python environment, especially Windows env/ over src/_python.
@@ -38,11 +40,17 @@ animation. Verify the painted frame in the Secret Keys Rust fixture.
 
 Python is a headless tool worker over bounded JSON lines on stdio. Never expose
 arbitrary module names, methods, commands or shell strings over that protocol.
+The terminal (`src/terminal.rs`) stays outside it: `alacritty_terminal` runs one shell
+from the Rust window, in the open sketch's folder.
 Reuse the main backend from a private source snapshot. Changes to the original
 backend should be adopted on the next worker start; do not fork its build logic.
 Private settings, source snapshots and build state live in Lite's own
 per-user state directory. Clean must operate only there. Packages use the shared
-main native core. Original source folders are read-only. Use one idle worker
+main native core. Only the Code editor's Save changes an original sketch:
+`source_save` writes one listed file the window opened, through `writable_here`, and
+only when the disk still holds the bytes the text was edited from (`base`, a SHA-256).
+`source_open` and `source_save` are the two commands accepted during a build, which
+reads its own copy. Everything else reads original folders. Use one idle worker
 poll for the open sketch's root sources. Compare metadata for idle checks and
 publish only changed copies and an in-place file list update. Recheck sketch
 ownership and operation state after the read. Capture actual bytes before tool
@@ -106,6 +114,8 @@ one Developer Access portal (developer-access.lock). Claim sketches through the
 backend's instance registry (one Lite window per sketch). Serial port claims also
 read the main app's live instances and main reads Lite's: each product writes only
 its own registry, and claims only try the other's lock so neither deadlocks.
+The worker's `_watch_ports` thread reads the port list once a second and sends only
+changes; it never opens a port, and there is no Refresh button.
 The first selector keeps a port: a USB drop keeps the claim and Lite reselects
 its returning port without connecting; only another port, No port or closing
 releases it. Both hosts use the same claim code.
@@ -134,6 +144,8 @@ Cloud uploads the original folder and never writes a link into it.
 Open sketch and Resources share `DIALOG_SIZE`. Resources shows the list on the left
 and the sample code beside it from 760x430 points, else one scrolling column; keep
 column widths whole points so no scrollbar appears with nothing to scroll.
+Recent boards and Recent sketches are `menu_button`s as wide as their field; the board
+picker repeats no recent boards.
 Scroll board results and recent sketches below fixed path/search and action
 controls. Reset the sent query on every edit; a regular search can highlight its
 first candidate without applying a target until confirmation.
@@ -158,7 +170,7 @@ once, refit on monitor changes, and keep narrow Monitor/Sketch & Connection view
 Reserve solid scrollbar gutters and card-shadow clearance. Short monitor layouts
 and project/board/Resources windows scroll without shrinking saved fonts or logs.
 Board rows match the main picker: 48 logical pixels, left-aligned title/subtitle,
-full-width hit areas, bounded truncation with tooltips and deduplicated recents.
+full-width hit areas and bounded truncation with tooltips.
 Click selects a candidate; Select Board, Enter or double-click confirms, arrows
 navigate and Escape cancels. Preserve the configured target until confirmation.
 Verify compact and wide windows at 100/125/150/175/200 percent.
@@ -188,7 +200,7 @@ taskkill or retire another process. Check silent/dripping/exited-parent cases.
 Avoid promotional banners, footer slogans and unused
 monitor reservations. Serial send controls and the upload speed stay in Connection;
 the monitor baud belongs to the Serial monitor's status row.
-Source filename links open the original source directory via the native file
+**Show in folder** opens the original source directory via the native file
 manager off the GUI thread, with errors reported in Lite. Preview must never
 launch it. Honor operation-owned progress keys without replacing diagnostics;
 removing decorative marks must retain boxed-table padding.

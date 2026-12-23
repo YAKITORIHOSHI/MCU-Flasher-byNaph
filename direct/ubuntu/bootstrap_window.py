@@ -139,6 +139,11 @@ def build_window(subtitle: str, reply=None, lite: bool = False):
                 QTimer.singleShot(SUCCESS_CLOSE_DELAY_MS, self._on_close)
             else:
                 # Keep the failure readable: bring the window forward and leave it open.
+                self._micropython_later.setText("Close")
+                self._micropython_later.setToolTip("")
+                self._micropython_later.setEnabled(True)
+                self._micropython_later.clicked.connect(self.close)
+                self._micropython_later.show()
                 self.raise_()
                 self.activateWindow()
 

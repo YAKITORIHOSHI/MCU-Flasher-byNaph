@@ -7,10 +7,13 @@ one half-removed while OpenCode was running, leaves npm's ``opencode`` shims
 launching the placeholder ("opencode-ai's postinstall script was not run") or
 nothing at all. Nothing here runs OpenCode to decide: a slow or locked
 ``--version`` is not damage.
+
+``prepare_plugin_packages`` runs on every OS before the assistant starts OpenCode.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -241,3 +244,54 @@ def run_npm(command: Sequence[str], timeout: float) -> subprocess.CompletedProce
     result = subprocess.CompletedProcess(list(command), 1 if timed_out else process.returncode, output or "")
     result.timed_out = timed_out
     return result
+
+
+_PLUGIN = "@opencode-ai/plugin"
+
+
+def prepare_plugin_packages(executable: Path | str) -> bool:
+    """Give OpenCode 1.x the plugin packages it would otherwise install while the user waits.
+
+    OpenCode installs them into its settings folder when they are missing, on the thread that
+    answers Enter: typing worked, but 1.19.6 took 70 s to accept a new account's API key. npm
+    takes seconds with every file named (opencode_plugin_lock.json). OpenCode only checks that
+    the package is there, not its version. True when this call installed them.
+    """
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode"
+    staging = config / ".mcu-flasher-packages"
+    try:
+        if (config / "node_modules").is_dir() and (config / "package-lock.json").is_file():
+            locked = json.loads((config / "package-lock.json").read_text(encoding="utf-8"))
+            if _PLUGIN in locked["packages"][""]["dependencies"]:
+                return False
+        if (config / "package.json").exists():
+            wanted = json.loads((config / "package.json").read_text(encoding="utf-8"))
+            if set(wanted) != {"dependencies"} or set(wanted["dependencies"]) != {_PLUGIN}:
+                return False  # The user's own packages: OpenCode's to install.
+        version = subprocess.run(
+            [str(executable), "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0).stdout
+        if not version.strip().startswith("1."):
+            return False  # OpenCode 2 installs none.
+        from main.core.ai_agents import node_directory
+        from src.modules.agent_setup import _npm_command, system_npm
+        if not (system_npm() or node_directory()):
+            return False
+        npm, _path = _npm_command(on_line=lambda _line: None, cancelled=lambda: False)
+        lock = Path(__file__).with_name("opencode_plugin_lock.json").read_text(encoding="utf-8")
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        (staging / "package-lock.json").write_text(lock, encoding="utf-8")
+        (staging / "package.json").write_text(
+            json.dumps({"dependencies": json.loads(lock)["packages"][""]["dependencies"]}, indent=2), encoding="utf-8")
+        if run_npm([*npm, "ci", "--prefix", str(staging), "--ignore-scripts", "--no-audit", "--no-fund",
+                    "--no-update-notifier", "--loglevel=error"], timeout=45).returncode:  # The pane waits 60 s for its page.
+            return False
+        shutil.rmtree(config / "node_modules", ignore_errors=True)  # An install that was cut short.
+        for name in ("node_modules", "package.json", "package-lock.json"):  # The lock says the rest is complete.
+            os.replace(staging / name, config / name)
+        return True
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False  # OpenCode then installs them itself, as before.
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)

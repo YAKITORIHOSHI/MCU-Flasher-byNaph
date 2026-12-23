@@ -28,6 +28,7 @@ from main.qt.card_browser import Card, CardBrowser
 from main.qt.icons import ActionButton as QPushButton, icon
 from main.qt.log_follow import LogFollow, preserve_log_view
 from main.qt.log_buffer import LogBuffer, display_text
+from main.qt.responsive import set_spacing
 from main.core.log_colors import glass_inks
 from main.qt.log_colors import themed_log_colors
 
@@ -135,13 +136,10 @@ class NotifPanel(QWidget):
         hl.addStretch()
 
         self._btn_expand = QPushButton("Expand all", icon_name="details")
-        self._btn_expand.setToolTip("Show every card's details")
         self._btn_expand.clicked.connect(self._toggle_all)
         self._btn_copy = QPushButton("Copy", icon_name="copy")
-        self._btn_copy.setToolTip("Copy the listed notifications with their details")
         self._btn_copy.clicked.connect(self._copy_notifications)
         self._btn_clear = QPushButton("Clear", icon_name="clear")
-        self._btn_clear.setToolTip("Clear this sketch's notifications")
         self._btn_clear.clicked.connect(self._clear_notifications)
         for button in (self._btn_expand, self._btn_copy, self._btn_clear):
             button.setFixedHeight(24)
@@ -186,7 +184,7 @@ class NotifPanel(QWidget):
             button.set_icon(name)
             button.setText(text if medium else "")
             button.setAccessibleName(text)
-        self._header_layout.setSpacing(8 if wide else 5 if medium else 4)
+        set_spacing(self._header_layout, 8 if wide else 5 if medium else 4)
         self._show_counts()
 
     def connect_signals(self, sig_bus, *, connect_theme=True) -> None:

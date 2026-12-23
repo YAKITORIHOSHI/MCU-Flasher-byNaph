@@ -1,4 +1,4 @@
-"""MCU Flasher's entries in the Windows Start menu, written by Setup: the app and MCU Lite.
+"""The Windows Start menu entries of MCU Flasher, MCU Lite and MCU Simulator, which every Bootstrap writes.
 
 Windows lists the shortcuts in this account's Start Menu\\Programs folder among its apps,
 so with one there MCU Flasher is found by name wherever its folder is. The shortcut starts
@@ -24,14 +24,20 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 NAME = "MCU Flasher"
 DESCRIPTION = "Compile and upload sketches to microcontroller boards"
-LITE_NAME = "MCU Lite"
-# Shortcuts from before each rename; Setup removes them so Search lists each app once.
-# Bootstrap has no entry of its own: it runs whenever the app or Lite starts.
-LEGACY_NAMES = ("MCU Flasher by Naph", "MCU Flasher Bootstrap")
-LEGACY_LITE_NAMES = ("MCU Flasher Lite",)
-LITE_DESCRIPTION = "A lightweight workbench for compiling and uploading sketches"
 # main.qt.taskbar's ID: the taskbar shows this shortcut's name and icon for those windows.
 APP_USER_MODEL_ID = "naph.mcuflasher.gui.v3"
+# Each program: its folder, launcher and icon inside the application folder, its app ID, its description,
+# and the shortcuts from before a rename, which Setup removes so Search lists each program once.
+# Lite's windows carry no app ID of their own, so its shortcut sets none. Bootstrap has no entry of
+# its own: it runs whenever a program starts.
+PROGRAMS = {
+    NAME: (".", "LAUNCHER/WINDOWS.exe", "src/assets/mcu_icon.ico", APP_USER_MODEL_ID, DESCRIPTION,
+           ("MCU Flasher by Naph", "MCU Flasher Bootstrap")),
+    "MCU Lite": ("LITE-MODE", "LITE-MODE/WINDOWS.exe", "LITE-MODE/assets/lite.ico", "",
+                 "A lightweight workbench for compiling and uploading sketches", ("MCU Flasher Lite",)),
+    "MCU Simulator": ("SIMULATOR", "SIMULATOR/WINDOWS.exe", "src/assets/simulator_icon.ico", "naph.mcusimulator.gui",
+                      "Build Arduino sketches and simulate the circuit", ()),
+}
 WRITE_SECONDS = 30
 
 _FUNCTION = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)
@@ -256,25 +262,20 @@ def read_link(link_path: Path) -> dict:
 # ── Setup's call ─────────────────────────────────────────────────────────────
 
 def ensure_entry(root: Path = ROOT, *, run=subprocess.run, folder: Path | None = None,
-                 lite: bool = False) -> tuple[bool, str]:
-    """Write the Start menu entry for the app or Lite in ``root``; (written, what to log). Never raises."""
+                 name: str = NAME) -> tuple[bool, str]:
+    """Write the Start menu entry of one of PROGRAMS in ``root``; (written, what to log). Never raises."""
     if sys.platform != "win32" and run is subprocess.run:
         return True, ""
     root = Path(root)
-    if lite:
-        # Lite's windows carry no app ID of their own, so its shortcut sets none.
-        name, working, what, extra = LITE_NAME, root / "LITE-MODE", "Lite's Start menu entry", ["", LITE_DESCRIPTION]
-        launcher, icon = working / "WINDOWS.exe", working / "assets" / "lite.ico"
-    else:
-        name, working, what, extra = NAME, root, "The Start menu entry", []
-        launcher, icon = root / "LAUNCHER" / "WINDOWS.exe", root / "src" / "assets" / "mcu_icon.ico"
+    working, launcher, icon, app_id, description, legacy_names = PROGRAMS[name]
+    working, launcher, icon, what = root / working, root / launcher, root / icon, f"{name}'s Start menu entry"
     if not launcher.is_file():
         return False, f"{what} was not added: {launcher} is missing."
     link = entry_path(folder, name)
     if link is None:
         return False, f"{what} was not added: this account has no Start menu folder."
     command = [sys.executable, "-I", str(Path(__file__).resolve()), str(link), str(launcher),
-               str(local_icon(icon) if icon.is_file() else launcher), str(working), *extra]
+               str(local_icon(icon) if icon.is_file() else launcher), str(working), app_id, description]
     options = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
     try:
         result = run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -284,7 +285,7 @@ def ensure_entry(root: Path = ROOT, *, run=subprocess.run, folder: Path | None =
     if result.returncode:
         reason = (result.stderr or "").strip().splitlines()[-1:] or [f"exit {result.returncode}"]
         return False, f"{what} could not be written: {reason[0]}"
-    for legacy in LEGACY_LITE_NAMES if lite else LEGACY_NAMES:
+    for legacy in legacy_names:
         try:
             link.with_name(f"{legacy}.lnk").unlink(missing_ok=True)
         except OSError:

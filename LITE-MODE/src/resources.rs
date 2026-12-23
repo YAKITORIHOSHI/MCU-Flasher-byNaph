@@ -1,4 +1,5 @@
 //! Installed resources and an in-process, read-only sample viewer.
+use super::code::{CodeView, Language, field};
 use super::{Palette, Tone, action_row, bold, button, picker_row};
 use eframe::egui::{self, RichText};
 use serde::Deserialize;
@@ -214,20 +215,8 @@ pub(super) struct ResourceBrowser {
     sample_query: String,
     library: String,
     library_name: String,
-    source_id: String,
-    source_name: String,
-    source: String,
-    find: String,
-    case_sensitive: bool,
-    matches: Vec<(usize, usize)>,
-    current: usize,
-    reveal: bool,
-    focus_find: bool,
-    find_id: Option<egui::Id>,
-    layout: Option<(bool, egui::text::LayoutJob)>,
-    search_text: String,
-    search_offsets: Vec<usize>,
-    search_case: Option<bool>,
+    /// The chosen sample file.
+    code: CodeView,
     /// Lite's bundled MicroPython samples rather than installed libraries.
     micropython: bool,
 }
@@ -258,7 +247,7 @@ impl ResourceBrowser {
             })
             .collect();
         let height = match fit {
-            Fit::Stacked if !self.source_id.is_empty() => 150.0,
+            Fit::Stacked if !self.code.id.is_empty() => 150.0,
             _ => fit.list_height(ui.cursor().top() - top),
         };
         let mut selected = None;
@@ -279,7 +268,7 @@ impl ResourceBrowser {
                                 .color(palette.muted),
                         );
                     }
-                    if file_row(ui, sample.title, sample.title == self.source_id).clicked() {
+                    if file_row(ui, sample.title, sample.title == self.code.id).clicked() {
                         selected = Some(*sample);
                     }
                 }
@@ -290,7 +279,7 @@ impl ResourceBrowser {
         if let Some(sample) = selected {
             self.show_sample(sample);
         }
-        if matches!(fit, Fit::Stacked) && !self.source_id.is_empty() {
+        if matches!(fit, Fit::Stacked) && !self.code.id.is_empty() {
             ui.separator();
             self.code_view(ui, Fit::Stacked);
         }
@@ -298,12 +287,11 @@ impl ResourceBrowser {
 
     /// Read one bundled sample; also what a visual preview opens with.
     pub fn show_sample(&mut self, sample: &BundledSample) {
-        self.source_id = sample.title.into();
-        self.source_name = sample.title.into();
-        self.source = sample.code.into();
-        self.layout = None;
-        self.search_case = None;
-        self.search();
+        self.code.id = sample.title.into();
+        self.code.name = sample.title.into();
+        self.code.text = sample.code.into();
+        self.code.language = Language::Python;
+        self.code.changed();
     }
 
     fn request(&mut self, command: &str) -> Value {
@@ -319,19 +307,11 @@ impl ResourceBrowser {
     }
 
     pub fn showing_source(&self) -> bool {
-        !self.source_id.is_empty()
+        !self.code.id.is_empty()
     }
 
     pub fn escape_find(&mut self, ctx: &egui::Context) -> bool {
-        if let Some(id) = self.find_id
-            && ctx.memory(|memory| memory.has_focus(id))
-        {
-            ctx.memory_mut(|memory| memory.surrender_focus(id));
-            self.find.clear();
-            self.search();
-            return true;
-        }
-        false
+        self.code.escape_find(ctx)
     }
 
     pub fn preview(&mut self, code: bool) {
@@ -366,9 +346,10 @@ impl ResourceBrowser {
                     name: "examples/Blink/pins.h".into(),
                 },
             ];
-            self.source_id = "demo".into();
-            self.source_name = "examples/Blink/Blink.ino".into();
-            self.source = "#include <Arduino.h>\n\nvoid setup() {\n    pinMode(LED_BUILTIN, OUTPUT);\n}\n\nvoid loop() {\n    digitalWrite(LED_BUILTIN, HIGH);\n    delay(500);\n    digitalWrite(LED_BUILTIN, LOW);\n    delay(500);\n}\n".into();
+            self.code.id = "demo".into();
+            self.code.name = "examples/Blink/Blink.ino".into();
+            self.code.language = Language::Cpp;
+            self.code.text = "#include <Arduino.h>\n\nvoid setup() {\n    pinMode(LED_BUILTIN, OUTPUT);\n}\n\nvoid loop() {\n    digitalWrite(LED_BUILTIN, HIGH);\n    delay(500);\n    digitalWrite(LED_BUILTIN, LOW);\n    delay(500);\n}\n".into();
         }
     }
 
@@ -421,20 +402,20 @@ impl ResourceBrowser {
             }
             "resources:source" => {
                 if reset {
-                    self.source.clear();
-                    self.layout = None;
-                    self.search_case = None;
+                    self.code.text.clear();
                 }
                 if let Some(items) = data["items"].as_array() {
                     for item in items {
-                        self.source_id = item["id"].as_str().unwrap_or_default().into();
-                        self.source_name = item["name"].as_str().unwrap_or_default().into();
-                        self.source
+                        self.code.id = item["id"].as_str().unwrap_or_default().into();
+                        self.code.name = item["name"].as_str().unwrap_or_default().into();
+                        self.code.language = Language::of(&self.code.name);
+                        self.code
+                            .text
                             .push_str(item["text"].as_str().unwrap_or_default());
                     }
                 }
                 if data["done"].as_bool().unwrap_or(false) {
-                    self.search();
+                    self.code.changed();
                 }
             }
             "resources:loaded" => self.loading = false,
@@ -511,9 +492,11 @@ impl ResourceBrowser {
                             item.frameworks.join(", ")
                         );
                         let response = ui
-                            .add_enabled_ui(idle, |ui| picker_row(ui, &item.name, &detail, "", false))
+                            .add_enabled_ui(idle, |ui| {
+                                picker_row(ui, &item.name, &detail, "", false)
+                            })
                             .inner;
-                        if response.on_hover_text(&item.name).clicked() {
+                        if response.clicked() {
                             commands.push(json!({"cmd": "board", "name": item.name}));
                         }
                     }
@@ -540,10 +523,7 @@ impl ResourceBrowser {
                     for index in range {
                         let item = rows[index];
                         let detail = format!("{} · {}", item.version, item.origin);
-                        if picker_row(ui, &item.name, &detail, "", false)
-                            .on_hover_text(format!("{}\n{}", item.name, item.description))
-                            .clicked()
-                        {
+                        if picker_row(ui, &item.name, &detail, "", false).clicked() {
                             selected = Some((item.id.clone(), item.name.clone()));
                         }
                     }
@@ -552,7 +532,7 @@ impl ResourceBrowser {
                 self.library = id;
                 self.library_name = name;
                 self.samples.clear();
-                self.source_id.clear();
+                self.code.id.clear();
                 self.sample_query.clear();
                 let mut request = self.request("samples");
                 request["library"] = json!(self.library);
@@ -577,11 +557,10 @@ impl ResourceBrowser {
         .clicked()
         {
             self.library.clear();
-            self.source_id.clear();
+            self.code.id.clear();
             return;
         }
-        ui.add(egui::Label::new(RichText::new(&self.library_name).font(bold(14.0))).truncate())
-            .on_hover_text(&self.library_name);
+        ui.add(egui::Label::new(RichText::new(&self.library_name).font(bold(14.0))).truncate());
         ui.add(
             field(&mut self.sample_query)
                 .hint_text("Filter all sample files")
@@ -596,7 +575,7 @@ impl ResourceBrowser {
         ui.label(format!("{} sample files", rows.len()));
         let mut selected = None;
         let height = match fit {
-            Fit::Stacked if !self.source_id.is_empty() => 112.0,
+            Fit::Stacked if !self.code.id.is_empty() => 112.0,
             _ => fit.list_height(ui.cursor().top() - top),
         };
         egui::ScrollArea::vertical()
@@ -607,23 +586,21 @@ impl ResourceBrowser {
             .show_rows(ui, FILE_ROW_HEIGHT, rows.len(), |ui, range| {
                 for index in range {
                     let item = rows[index];
-                    if file_row(ui, &item.name, item.id == self.source_id).clicked() {
+                    if file_row(ui, &item.name, item.id == self.code.id).clicked() {
                         selected = Some(item.id.clone());
                     }
                 }
             });
         if let Some(id) = selected {
-            self.source_id = id.clone();
-            self.source_name = self
+            self.code.id = id.clone();
+            self.code.name = self
                 .samples
                 .iter()
                 .find(|sample| sample.id == id)
                 .map(|sample| sample.name.clone())
                 .unwrap_or_default();
-            self.source.clear();
-            self.layout = None;
-            self.search_case = None;
-            self.matches.clear();
+            self.code.text.clear();
+            self.code.changed();
             let mut request = self.request("sample_source");
             request["sample"] = json!(id);
             commands.push(request);
@@ -631,7 +608,7 @@ impl ResourceBrowser {
         if self.samples.is_empty() && !self.loading {
             ui.label("This library has no sample files.");
         }
-        if matches!(fit, Fit::Stacked) && !self.source_id.is_empty() && !self.loading {
+        if matches!(fit, Fit::Stacked) && !self.code.id.is_empty() && !self.loading {
             ui.separator();
             self.code_view(ui, Fit::Stacked);
         }
@@ -645,11 +622,11 @@ impl ResourceBrowser {
 
     /// The right column: the chosen sample, or what to choose.
     pub fn code_pane(&mut self, ui: &mut egui::Ui) {
-        if self.source_id.is_empty() || self.loading {
+        if self.code.id.is_empty() || self.loading {
             let palette = Palette::from_context(ui.ctx());
             let text = if self.micropython {
                 "Choose a sample to read its code here. Copy code, then paste it into your sketch's main.py."
-            } else if !self.source_id.is_empty() {
+            } else if !self.code.id.is_empty() {
                 "Reading sample files…"
             } else if self.library.is_empty() {
                 "Choose a library, then one of its sample files, to read the code here."
@@ -664,56 +641,11 @@ impl ResourceBrowser {
         self.code_view(ui, Fit::Column(height));
     }
 
-    fn search(&mut self) {
-        self.matches.clear();
-        self.current = 0;
-        if !self.find.is_empty() {
-            // Character offsets belong to the original source, even when a
-            // Unicode lowercase conversion changes a character's byte length.
-            if self.search_case != Some(self.case_sensitive) {
-                self.search_text.clear();
-                self.search_offsets.clear();
-                for (index, character) in self.source.chars().enumerate() {
-                    if self.case_sensitive {
-                        self.search_text.push(character);
-                        self.search_offsets
-                            .extend(std::iter::repeat_n(index, character.len_utf8()));
-                    } else {
-                        for lower in character.to_lowercase() {
-                            self.search_text.push(lower);
-                            self.search_offsets
-                                .extend(std::iter::repeat_n(index, lower.len_utf8()));
-                        }
-                    }
-                }
-                self.search_case = Some(self.case_sensitive);
-            }
-            let query = if self.case_sensitive {
-                self.find.clone()
-            } else {
-                self.find.to_lowercase()
-            };
-            for (byte, value) in self.search_text.match_indices(&query) {
-                self.matches.push((
-                    self.search_offsets[byte],
-                    self.search_offsets[byte + value.len() - 1] + 1,
-                ));
-            }
-        }
-        self.reveal = true;
-    }
-
     fn code_view(&mut self, ui: &mut egui::Ui, fit: Fit) {
         let palette = Palette::from_context(ui.ctx());
         let top = ui.cursor().top();
         ui.horizontal(|ui| {
-            let count = if self.find.is_empty() {
-                String::new()
-            } else if self.matches.is_empty() {
-                "No matches".into()
-            } else {
-                format!("{} / {} matches", self.current + 1, self.matches.len())
-            };
+            let count = self.code.count();
             let reserved = if count.is_empty() { 0.0 } else { 124.0 };
             let width = (ui.available_width() - reserved).max(40.0);
             ui.allocate_ui_with_layout(
@@ -721,91 +653,16 @@ impl ResourceBrowser {
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.set_min_width(width);
-                    let name = RichText::new(&self.source_name).font(bold(14.0));
-                    ui.add(egui::Label::new(name).truncate())
-                        .on_hover_text(&self.source_name);
+                    let name = RichText::new(&self.code.name).font(bold(14.0));
+                    ui.add(egui::Label::new(name).truncate());
                 },
             );
             if !count.is_empty() {
                 ui.label(RichText::new(count).color(palette.muted));
             }
         });
-        if ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F)) {
-            self.focus_find = true;
-        }
-        let mut step = 0;
-        if ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F3)) {
-            step = -1;
-        }
-        if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F3)) {
-            step = 1;
-        }
-        let wide = ui.available_width() >= 560.0;
-        let tools = if wide { TOOLS_WIDTH } else { 0.0 };
-        action_row(ui, !wide, 32.0, |ui| {
-            let width = (ui.available_width() - tools).max(80.0);
-            let response = ui.add(
-                field(&mut self.find)
-                    .hint_text("Find in code (Ctrl+F)")
-                    .desired_width(width),
-            );
-            self.find_id = Some(response.id);
-            if self.focus_find {
-                response.request_focus();
-                self.focus_find = false;
-            }
-            if response.changed() {
-                self.search();
-            }
-            if (response.has_focus() || response.lost_focus())
-                && ui.input(|input| input.key_pressed(egui::Key::Enter))
-            {
-                step = if ui.input(|input| input.modifiers.shift) {
-                    -1
-                } else {
-                    1
-                };
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .checkbox(&mut self.case_sensitive, "Aa")
-                    .on_hover_text("Match case")
-                    .changed()
-                {
-                    self.search();
-                }
-                let tool = |ui: &mut egui::Ui, label: &str, width: f32| {
-                    button(ui, label, "", Tone::Secondary, egui::vec2(width, 32.0)).clicked()
-                };
-                if tool(ui, "Previous", 88.0) {
-                    step = -1;
-                }
-                if tool(ui, "Next", 62.0) {
-                    step = 1;
-                }
-                if tool(ui, "Copy code", 100.0) {
-                    ui.ctx().copy_text(self.source.clone());
-                }
-            });
-        });
-        if !self.matches.is_empty() && step != 0 {
-            self.current =
-                (self.current as isize + step).rem_euclid(self.matches.len() as isize) as usize;
-            self.reveal = true;
-        }
-        if self
-            .layout
-            .as_ref()
-            .is_none_or(|(dark, _)| *dark != palette.dark)
-        {
-            self.layout = Some((
-                palette.dark,
-                code_layout(&self.source, palette, self.micropython),
-            ));
-        }
-        let layout = &self.layout.as_ref().unwrap().1;
-        // The frame's margins and rim and the horizontal scrollbar stay inside.
-        let chrome = 20.0 + ui.spacing().scroll.allocated_width();
+        self.code.tools(ui, true);
+        let chrome = 20.0; // The frame's margins and rim.
         let reading = match fit {
             // A short window scrolls to the code, which then nearly fills it.
             Fit::Stacked => (ui.ctx().content_rect().height() - 130.0).clamp(96.0, 340.0),
@@ -813,77 +670,19 @@ impl ResourceBrowser {
                 .max(80.0)
                 .floor(),
         };
-        let mut layouter = |ui: &egui::Ui, _text: &dyn egui::TextBuffer, _width: f32| {
-            ui.fonts_mut(|fonts| fonts.layout_job(layout.clone()))
-        };
-        egui::Frame::new()
-            .fill(palette.surface)
-            .stroke(egui::Stroke::new(2.0_f32, palette.border))
-            .inner_margin(8)
-            .show(ui, |ui| {
-                egui::ScrollArea::both()
-                    .id_salt((&self.source_id, "source-code"))
-                    .auto_shrink([false, fit.shrinks()])
-                    .min_scrolled_height(reading)
-                    .max_height(reading)
-                    .show(ui, |ui| {
-                        let mut text = self.source.as_str();
-                        let mut output = egui::TextEdit::multiline(&mut text)
-                            .code_editor()
-                            .frame(false)
-                            .layouter(&mut layouter)
-                            .desired_rows(12)
-                            .desired_width(ui.available_width().max(280.0))
-                            .id_salt("sample-source")
-                            .show(ui);
-                        if self.reveal {
-                            self.reveal = false;
-                            if let Some(&(start, end)) = self.matches.get(self.current) {
-                                let cursor = egui::text::CCursor::new(start);
-                                output.state.cursor.set_char_range(Some(
-                                    egui::text::CCursorRange::two(
-                                        cursor,
-                                        egui::text::CCursor::new(end),
-                                    ),
-                                ));
-                                output.state.store(ui.ctx(), output.response.id);
-                                ui.scroll_to_rect(
-                                    output
-                                        .galley
-                                        .pos_from_cursor(cursor)
-                                        .translate(output.galley_pos.to_vec2()),
-                                    Some(egui::Align::Center),
-                                );
-                            }
-                        }
-                    });
-            });
+        self.code.code(ui, reading, fit.shrinks(), false);
     }
 }
 
 const FILE_ROW_HEIGHT: f32 = 32.0;
-const PYTHON_KEYWORDS: &[&str] = &[
-    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
-    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
-    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
-    "with", "yield",
-];
-/// Aa, Previous, Next and Copy code beside the find field.
-const TOOLS_WIDTH: f32 = 342.0;
-
-fn field(text: &mut String) -> egui::TextEdit<'_> {
-    egui::TextEdit::singleline(text)
-        .margin(egui::vec2(6.0, 6.0))
-        .char_limit(200)
-}
-
-/// One sample file; its exact height keeps long lists aligned while scrolling.
-fn file_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
+/// One file; its exact height keeps long lists aligned while scrolling.
+pub(super) fn file_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
     let palette = Palette::from_context(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), FILE_ROW_HEIGHT),
         egui::Sense::click(),
     );
+    let mut cut = false;
     if ui.is_rect_visible(rect) {
         if selected || response.hovered() {
             let fill = if selected {
@@ -905,6 +704,7 @@ fn file_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
             (rect.width() - 20.0).max(1.0),
             egui::TextStyle::Body,
         );
+        cut = galley.elided;
         let top = rect.center().y - galley.size().y * 0.5;
         ui.painter()
             .galley(egui::pos2(rect.left() + 10.0, top), galley, palette.ink);
@@ -917,122 +717,12 @@ fn file_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
             name,
         )
     });
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(name)
-}
-
-/// Comments, strings and keywords of C++ sketches or, with `python`, MicroPython samples.
-fn code_layout(source: &str, palette: Palette, python: bool) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    let bytes = source.as_bytes();
-    let mut index = 0;
-    let keyword = if palette.dark {
-        egui::Color32::from_rgb(161, 199, 255)
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cut {
+        response.on_hover_text(name)
     } else {
-        egui::Color32::from_rgb(31, 72, 140)
-    };
-    let string = if palette.dark {
-        egui::Color32::from_rgb(179, 231, 172)
-    } else {
-        egui::Color32::from_rgb(31, 98, 45)
-    };
-    while index < bytes.len() {
-        let start = index;
-        let mut color = palette.ink;
-        let rest = &source[start..];
-        if python && rest.starts_with('#') {
-            index += rest.find('\n').unwrap_or(rest.len());
-            color = palette.muted;
-        } else if python && (rest.starts_with("\"\"\"") || rest.starts_with("'''")) {
-            index = rest[3..]
-                .find(&rest[..3])
-                .map_or(source.len(), |end| start + end + 6);
-            color = string;
-        } else if !python && rest.starts_with("//") {
-            index += source[start..].find('\n').unwrap_or(source.len() - start);
-            color = palette.muted;
-        } else if !python && source[start..].starts_with("/*") {
-            index = source[start + 2..]
-                .find("*/")
-                .map_or(source.len(), |end| start + end + 4);
-            color = palette.muted;
-        } else if matches!(bytes[index], b'\"' | b'\'') {
-            let quote = bytes[index];
-            index += 1;
-            while index < bytes.len() {
-                if bytes[index] == b'\\' {
-                    index = (index + 2).min(bytes.len());
-                } else if bytes[index] == quote {
-                    index += 1;
-                    break;
-                } else {
-                    index += 1;
-                }
-            }
-            color = string;
-        } else if bytes[index].is_ascii_alphabetic() || bytes[index] == b'_' {
-            index += 1;
-            while index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
-            {
-                index += 1;
-            }
-            let word = &source[start..index];
-            let is_keyword = if python {
-                PYTHON_KEYWORDS.contains(&word)
-            } else {
-                matches!(
-                    word,
-                    "void"
-                        | "int"
-                        | "char"
-                        | "bool"
-                        | "float"
-                        | "double"
-                        | "const"
-                        | "static"
-                        | "return"
-                        | "if"
-                        | "else"
-                        | "for"
-                        | "while"
-                        | "class"
-                        | "struct"
-                        | "public"
-                        | "private"
-                        | "include"
-                        | "define"
-                        | "true"
-                        | "false"
-                        | "unsigned"
-                        | "long"
-                        | "auto"
-                )
-            };
-            if is_keyword {
-                color = keyword;
-            }
-        } else {
-            index += source[start..].chars().next().unwrap().len_utf8();
-        }
-        let format = egui::TextFormat {
-            font_id: egui::FontId::monospace(14.0),
-            color,
-            ..Default::default()
-        };
-        // Adjacent tokens with the same ink share one section; whitespace and
-        // punctuation must not cost a layout allocation for every character.
-        if let Some(last) = job.sections.last_mut()
-            && last.format == format
-        {
-            job.text.push_str(&source[start..index]);
-            last.byte_range.end = job.text.len();
-        } else {
-            job.append(&source[start..index], 0.0, format);
-        }
+        response
     }
-    job
 }
 
 #[cfg(test)]
@@ -1040,7 +730,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_micropython_samples_are_grouped_and_read_as_python() {
+    fn bundled_micropython_samples_are_grouped() {
         let mut titles = std::collections::HashSet::new();
         let mut groups: Vec<&str> = Vec::new();
         for sample in MICROPYTHON_SAMPLES {
@@ -1052,105 +742,20 @@ mod tests {
             }
         }
         assert!(MICROPYTHON_SAMPLES.len() >= 25 && groups.len() >= 6);
-        let palette = Palette::new(false);
-        let source = "# note\ndef f():\n    \"\"\"Doc # inside\"\"\"\n    return 'x'  # end\n";
-        let job = code_layout(source, palette, true);
-        let colour = |text: &str| {
-            let start = job.text.find(text).unwrap();
-            let section = job.sections.iter();
-            section
-                .clone()
-                .find(|section| section.byte_range.contains(&start))
-                .unwrap()
-                .format
-                .color
-        };
-        assert_eq!(job.text, source);
-        assert_eq!(colour("# note"), palette.muted);
-        assert_eq!(colour("# end"), palette.muted);
-        assert!(colour("def") != palette.ink && colour("return") == colour("def"));
-        assert!(colour("Doc") == colour("'x'") && colour("Doc") != palette.muted);
-        let cpp = code_layout("#include <Wire.h>\n// note\n", palette, false);
-        assert_eq!(
-            cpp.sections[0].format.color, palette.ink,
-            "C++ # is not a comment"
-        );
     }
 
     #[test]
-    fn native_viewer_find_keys_select_matches_without_editing_the_source() {
-        let ctx = egui::Context::default();
-        super::super::configure(&ctx);
-        let mut browser = ResourceBrowser::default();
-        browser.preview(true);
-        let original = browser.source.clone();
-        fn frame(ctx: &egui::Context, browser: &mut ResourceBrowser, events: Vec<egui::Event>) {
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(700.0, 800.0),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default()
-                        .show(ctx, |ui| browser.code_view(ui, Fit::Stacked));
-                },
-            );
-        }
-        fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-            egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            }
-        }
-        frame(&ctx, &mut browser, vec![]);
-        frame(
-            &ctx,
-            &mut browser,
-            vec![key(egui::Key::F, egui::Modifiers::CTRL)],
-        );
-        frame(&ctx, &mut browser, vec![egui::Event::Text("delay".into())]);
-        assert_eq!(browser.find, "delay");
-        assert_eq!(browser.matches.len(), 2);
-        frame(
-            &ctx,
-            &mut browser,
-            vec![key(egui::Key::F3, egui::Modifiers::NONE)],
-        );
-        assert_eq!(browser.current, 1);
-        frame(
-            &ctx,
-            &mut browser,
-            vec![key(egui::Key::F3, egui::Modifiers::SHIFT)],
-        );
-        assert_eq!(browser.current, 0);
-        assert!(browser.escape_find(&ctx));
-        assert!(browser.find.is_empty());
-        assert_eq!(browser.source, original);
-    }
-
-    #[test]
-    fn source_is_assembled_only_for_the_current_request_and_find_keeps_unicode_offsets() {
+    fn source_is_assembled_only_for_the_current_request() {
         let mut browser = ResourceBrowser::default();
         browser.request("sample_source");
         browser.event(
             "resources:source",
             &json!({"token": 0, "reset": true, "items": [{"text": "stale"}]}),
         );
-        assert!(browser.source.is_empty());
+        assert!(browser.code.text.is_empty());
         browser.event("resources:source", &json!({"token": 1, "reset": true, "items": [{"id":"a", "name":"demo.ino", "text":"İ blink\n"}]}));
         browser.event("resources:source", &json!({"token": 1, "done": true, "items": [{"id":"a", "name":"demo.ino", "text":"BLINK"}]}));
-        browser.find = "blink".into();
-        browser.search();
-        assert_eq!(browser.matches, vec![(2, 7), (8, 13)]);
-        browser.case_sensitive = true;
-        browser.search();
-        assert_eq!(browser.matches, vec![(2, 7)]);
+        assert_eq!(browser.code.text, "İ blink\nBLINK");
+        assert_eq!(browser.code.language, Language::Cpp);
     }
 }

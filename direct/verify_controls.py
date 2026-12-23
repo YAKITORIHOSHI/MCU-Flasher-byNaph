@@ -383,9 +383,14 @@ class ControlChecks(unittest.TestCase):
         dialog = self.settings()
         self.assertEqual(dialog._theme_map[dialog.theme_combo.currentText()], "solarized_dark")
         dialog.cb_theme_system.setChecked(True)
+        self.assertFalse(dialog.cb_cloud_autosave.isEnabled(), "Cloud Auto-Save needs Auto-Save")
+        dialog.cb_autosave.setChecked(True)
+        dialog.cb_cloud_autosave.setChecked(True)
+        dialog.cb_autosave.setChecked(False)
+        self.assertEqual((dialog.cb_cloud_autosave.isChecked(), dialog.cb_cloud_autosave.isEnabled(),
+                          dialog.cloud_autosave_spin.isEnabled()), (False, False, False))
         dialog.cb_autosave.setChecked(True)
         dialog.autosave_spin.setValue(1600)
-        dialog.cb_cloud_autosave.setChecked(False)
         self.assertFalse(dialog.cloud_autosave_spin.isEnabled(), "The interval follows Cloud Auto-Save")
         dialog.cb_cloud_autosave.setChecked(True)
         self.assertTrue(dialog.cloud_autosave_spin.isEnabled())
@@ -574,11 +579,8 @@ class ControlChecks(unittest.TestCase):
         dialog._save_and_apply()
         changed.assert_called_once_with(150)
         self.assertEqual(self.save.call_args.args[0]["shared"]["ai_assistant_scale"], 150)
-        from main.qt.posix_ai_panel import PosixAIPanel
-        probe = SimpleNamespace(_font_size=12, _scale=150)
-        self.assertEqual(PosixAIPanel.assistant_font_size(probe), 18)
-        probe._scale = 75
-        self.assertEqual(PosixAIPanel.assistant_font_size(probe), 9)
+        from main.core.config import ai_assistant_font_size
+        self.assertEqual([ai_assistant_font_size(scale) for scale in (75, 100, 150, 200)], [9, 12, 18, 24])
 
     def test_clicked_save_shows_progress_and_cannot_be_closed_half_applied(self):
         # Closing Settings restyles every window when the theme changes. Show that work,
@@ -1391,7 +1393,7 @@ class ControlChecks(unittest.TestCase):
             dialog.show()
             QApplication.processEvents()
             image = dialog.grab().toImage()
-            self.assertEqual(image.pixelColor(3, image.height() - 3).name(), paper)  # paper, never the glass scene
+            self.assertEqual(image.pixelColor(3, image.height() // 2).name(), paper)  # paper, never the glass scene
             # The same controls behave the same; only their paint differs.
             self.assertIsInstance(dialog._micropython_install, bootstrap_paper.PaperButton)
             dialog.details_btn.click()

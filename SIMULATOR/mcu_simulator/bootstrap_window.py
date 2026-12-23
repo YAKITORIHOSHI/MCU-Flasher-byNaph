@@ -19,11 +19,12 @@ from pathlib import Path
 import PySide6
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 import bootstrap
 from gui import theme
 from main.qt import taskbar
+from main.qt.frameless import move_window, remove_frame, round_corners
 from main.qt.theme import register_fonts
 from sim import host
 
@@ -40,7 +41,6 @@ PAD_X, ROW = 344, 42
 
 def style_sheet(colors: dict[str, str]) -> str:
     return """
-        QWidget#setup {{ background: {mask}; }}
         QLabel {{ color: {silk}; font-size: 13px; }}
         QLabel#title {{ font-size: 24px; font-weight: 600; }}
         QLabel#beta {{ color: {tag}; font-size: 12px; font-weight: 700; }}
@@ -50,7 +50,7 @@ def style_sheet(colors: dict[str, str]) -> str:
         QLabel#detail[state="failed"] {{ color: {bad}; }}
         QPlainTextEdit {{ background: transparent; color: {muted}; border: none; border-top: 1px solid {trace}; padding-top: 8px;
                           font-family: 'Cascadia Mono', 'Consolas', 'Ubuntu Mono', monospace; font-size: 12px; }}
-        QPushButton {{ background: transparent; color: {silk}; border: 1px solid {muted}; border-radius: 3px;
+        QPushButton {{ outline: none; background: transparent; color: {silk}; border: 1px solid {muted}; border-radius: 3px;
                        padding: 8px 16px; font-size: 13px; font-weight: 600; }}
         QPushButton:hover, QPushButton:focus {{ border-color: {copper}; }}
         QPushButton:pressed {{ background: {trace}; }}
@@ -69,7 +69,8 @@ class Board(QWidget):
         super().__init__()
         self._colors = {name: QColor(value) for name, value in colors.items()}
         self._chip = QPixmap(str(bootstrap.ROOT / "src/assets/simulator_icon.png"))
-        self.states = dict.fromkeys(STEPS, "waiting")
+        steps = bootstrap.UPDATE_STEP, *STEPS
+        self.states = dict.fromkeys(steps, "waiting")
         self.active = ""
         self._percent: int | None = None
         self._phase = 0.0
@@ -77,7 +78,7 @@ class Board(QWidget):
         rows = QVBoxLayout(self)
         rows.setContentsMargins(PAD_X + 24, 0, 0, 0)
         rows.setSpacing(0)
-        for step in STEPS:
+        for step in steps:
             row = QHBoxLayout()
             name, detail = QLabel(step), QLabel()
             name.setObjectName("name")
@@ -88,7 +89,7 @@ class Board(QWidget):
             rows.addLayout(row)
             self._labels[step] = name, detail
             self.set_state(step, "waiting")
-        self.setFixedHeight(ROW * len(STEPS))
+        self.setFixedHeight(ROW * len(steps))
         self._clock = QTimer(self)
         self._clock.setInterval(33)
         self._clock.timeout.connect(self._flow)
@@ -106,7 +107,7 @@ class Board(QWidget):
                 part.style().unpolish(part)
                 part.style().polish(part)
         label.setText(label.fontMetrics().elidedText(detail, Qt.TextElideMode.ElideRight, max(label.width(), 240)))
-        label.setToolTip(detail)
+        label.setToolTip(detail if label.text() != detail else "")
         if hasattr(self, "_clock"):
             # Current flows along the trace only while there is no percentage to show.
             self._clock.start() if self.active and self._percent is None else self._clock.stop()
@@ -119,9 +120,18 @@ class Board(QWidget):
     def _trace(self, index: int) -> QPainterPath:
         """From the step's pad to the chip's pin: straight, 45 degrees, straight."""
         chip_top = (self.height() - CHIP) / 2
-        pad, pin = ROW * (index + .5), chip_top + PINS[index] * CHIP / 256
-        bend = CHIP + 16
+        pad = ROW * (index + .5)
         path = QPainterPath(QPointF(PAD_X, pad))
+        if index == 0:
+            # The update's trace connects to the rightmost pin along the top of the chip.
+            pin_x = 182 * CHIP / 256
+            path.lineTo(pin_x + 32, pad)
+            path.lineTo(pin_x, pad + 32)
+            path.lineTo(pin_x, chip_top + 29 * CHIP / 256)
+            return path
+        index -= 1
+        pin = chip_top + PINS[index] * CHIP / 256
+        bend = CHIP + 16
         path.lineTo(bend + abs(pin - pad), pad)
         path.lineTo(bend, pin)
         path.lineTo(CHIP * 228 / 256, pin)
@@ -133,7 +143,7 @@ class Board(QWidget):
         chip = QRectF(0, (self.height() - CHIP) / 2, CHIP, CHIP)
         painter.drawPixmap(chip, self._chip, QRectF(self._chip.rect()))
         dark = QColor(DARK["mask"])
-        dark.setAlphaF(.62 * list(self.states.values()).count("waiting") / len(STEPS))
+        dark.setAlphaF(.62 * list(self.states.values()).count("waiting") / len(self.states))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(dark)
         painter.drawRoundedRect(chip, CHIP * .24, CHIP * .24)
@@ -171,9 +181,10 @@ class SetupWindow(QWidget):
     def __init__(self):
         super().__init__()
         self.running, self.succeeded, self._answer = True, False, None
+        self.restarting = False
         colors = LIGHT if theme.saved_theme() == "light" else DARK
-        self.setObjectName("setup")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self._mask = QColor(colors["mask"])
+        remove_frame(self)
         self.setStyleSheet(style_sheet(colors))
         self.setWindowTitle("MCU Simulator BETA — Setup")
 
@@ -239,6 +250,13 @@ class SetupWindow(QWidget):
         taskbar.window_hidden(self, event)
         super().hideEvent(event)
 
+    def paintEvent(self, event) -> None:
+        QPainter(self).fillRect(self.rect(), self._mask)
+        round_corners(self)
+
+    def mousePressEvent(self, event) -> None:
+        move_window(self, event)
+
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape:
             self.close()
@@ -277,8 +295,9 @@ class SetupWindow(QWidget):
             self.board.set_state(self.board.active, "active", text.rstrip("…"))
 
     def show_live(self, text: str, percent: int | None) -> None:
-        self.summary.setText("Getting what is missing. Later starts take about a second.")
         if step := self.board.active:
+            self.summary.setText("Installing an update…" if step == bootstrap.UPDATE_STEP else
+                                 "Getting what is missing. Later starts take about a second.")
             self.board.set_state(step, "active", text.replace(f" the {step},", "").replace(f" {step},", ""), percent)
 
     def ask_esp32(self, answer) -> None:
@@ -311,12 +330,13 @@ class SetupWindow(QWidget):
         else:
             self.close()
 
-    def finish(self, error: Exception | None) -> None:
+    def finish(self, error: Exception | None, *, restarting: bool = False) -> None:
         self.running = False
         if error is None:
             self.succeeded = True
+            self.restarting = restarting
             self.stop_button.hide()
-            self.summary.setText("Ready. Opening the simulator…")
+            self.summary.setText("Update installed. Restarting setup…" if restarting else "Ready. Opening the simulator…")
             QTimer.singleShot(450, self.close)
             return
         self.show_log(f"{error}\nThe full log is in {bootstrap.LOG}", "fail")
@@ -347,7 +367,7 @@ class WindowReport(bootstrap.Report):
         self._tell(self._window.show_status, text)
 
     def live(self, action, item, detail="", percent=None):
-        shown = f"{action} {item}" + (f", {detail}" if detail else ""), percent
+        shown = f"{action} {item}".rstrip() + (f", {detail}" if detail else ""), percent
         if shown != self._last:
             self._last = shown
             self._tell(self._window.show_live, *shown)
@@ -366,22 +386,31 @@ class WindowReport(bootstrap.Report):
         return choice[0]
 
 
-def _work(window: SetupWindow, sketch: str) -> None:
+def _work(window: SetupWindow, sketch: str, resumed: bool, update_done: threading.Event) -> None:
     report, error = WindowReport(window), None
+    restarting = False
     try:
-        report.log(f"{bootstrap.admit()} on AMD64, Python {sys.version.split()[0]}", "dim")
-        report.log(f"Qt is in {os.environ.get(bootstrap.SITE_VARIABLE) or sys.prefix}", "dim")
-        report.log(f"{STEPS[0]}: Qt {PySide6.__version__}", "ok")
-        bootstrap.prepare_tools(report, sketch=sketch)
+        try:
+            report.log(f"{bootstrap.admit()} on AMD64, Python {sys.version.split()[0]}", "dim")
+            report.log(f"Qt is in {os.environ.get(bootstrap.SITE_VARIABLE) or sys.prefix}", "dim")
+            report.log(f"{STEPS[0]}: Qt {PySide6.__version__}", "ok")
+            restarting = bootstrap.update_application(report, resumed=resumed)
+        finally:
+            update_done.set()
+        if report.cancelled.is_set():
+            return
+        if not restarting:
+            bootstrap.restore_programs(report)
+            bootstrap.prepare_tools(report, sketch=sketch)
     except bootstrap.Cancelled:
         return  # The window is already closing.
     except Exception as problem:
         report.write(f"Setup failed: {type(problem).__name__}: {problem}")
         error = problem
-    window.call.emit(partial(window.finish, error))
+    window.call.emit(partial(window.finish, error, restarting=restarting))
 
 
-def run(arguments: list[str]) -> int:
+def run(arguments: list[str], *, resumed: bool = False) -> int:
     app = theme.application(["MCU Simulator"])
     app.setStyle("Fusion")
     register_fonts()
@@ -390,12 +419,22 @@ def run(arguments: list[str]) -> int:
     app.setFont(font)
     window = SetupWindow()
     window.show()
-    worker = threading.Thread(target=_work, args=(window, arguments[0] if arguments else ""), name="SimulatorSetup", daemon=True)
+    update_done = threading.Event()
+    worker = threading.Thread(target=_work, args=(window, arguments[0] if arguments else "", resumed, update_done),
+                              name="SimulatorSetup", daemon=True)
     worker.start()
     app.exec()
+    update_done.wait()  # Once files are being replaced, closing the window must let the update finish safely.
     worker.join(5)  # A closed window stops the download that is running.
     if not window.succeeded:
         return 0 if window.running else 1
+    if window.restarting:
+        try:
+            return bootstrap.restart_after_update(arguments)
+        except bootstrap.SetupError as error:
+            bootstrap.Report().write(f"Restart failed: {error.__cause__}")
+            QMessageBox.critical(None, window.windowTitle(), str(error))
+            return 1
     command = [sys.executable, "-B", "-X", "utf8", str(Path(bootstrap.HERE, "main.py")), *arguments]
     if host.WINDOWS:
         subprocess.Popen(command)

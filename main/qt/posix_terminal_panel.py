@@ -20,6 +20,7 @@ from main.core.terminal_frames import terminal_environment
 from main.core.theme import get_palette
 from main.qt.glass import PageBackdrop, page_surface
 from main.qt.icons import ClosableTerminalTabs, terminal_tab_rules
+from main.qt.responsive import show_whole_page
 from main.platforms.ubuntu_pty import PromptObserver, close_pty_tree
 from main.platforms.session_retirement import pending_retirements, start_session_worker
 from src.modules.runtime_resources import performance_profile
@@ -428,7 +429,6 @@ class PosixTerminalPanel(QWidget):
         self._tabs.currentChanged.connect(self._update_session_state)
         self._stack.addWidget(self._tabs)
         layout.addWidget(self._stack, 1)
-        self._label.setToolTip("Commands run in the selected sketch directory. Sessions never restart or replay commands automatically.")
 
     def _update_session_state(self, index=None):
         has_session = bool(self._sessions)
@@ -448,6 +448,7 @@ class PosixTerminalPanel(QWidget):
                 return
             argv = [shell, "-i"]
         view = QWebEngineView(self)
+        show_whole_page(view)
         view.page().setBackgroundColor(QColor(get_palette(self._theme)["BG_DARKEST"]))
         from main.qt.file_drop import PathDrop
         PathDrop(view)  # A dropped file is typed in as its path.

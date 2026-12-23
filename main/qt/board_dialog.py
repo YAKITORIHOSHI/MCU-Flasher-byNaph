@@ -684,7 +684,7 @@ class _BoardListModel(QAbstractListModel):
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.UserRole):
             return row["name"]
         if role == Qt.ItemDataRole.ToolTipRole:
-            return row["problem"] or row["sub_info"]
+            return row["problem"] or None
         if role == Qt.ItemDataRole.UserRole + 2:
             return row["display_family"]
         if role == Qt.ItemDataRole.UserRole + 3:

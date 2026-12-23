@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 from main.qt.glass import GlassDialog
-from main.qt.theme import shortcut_tip
+from main.qt.theme import shortcut_tip, tips_only_when_cut
 from main.core.file_utils import is_app_instruction_note
 
 SKETCH_EXTENSIONS = frozenset({".ino", ".h", ".hpp", ".cpp", ".c", ".s", ".py", ".txt", ".md"})
@@ -192,6 +192,7 @@ class ProjectSearchDialog(GlassDialog):
         options.addWidget(self.search_button)
         root.addLayout(options)
         self.results = QTreeWidget(self)
+        tips_only_when_cut(self.results)
         self.results.setHeaderLabels(["File", "Line", "Match"])
         self.results.setRootIsDecorated(False)
         self.results.setUniformRowHeights(True)

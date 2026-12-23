@@ -82,8 +82,8 @@ def check_analog_pwm(window, board, until) -> None:
 
     session = window._programs[MCU].esp
     serial = window.serial_panel
-    s3 = board.machine == "esp32s3"
-    adc1, adc2, led_pin, servo_pin = (5, 12, 47, 40) if s3 else (34, 25, 23, 18)
+    adc1, adc2, led_pin, servo_pin, scale = {
+        "esp32": (34, 25, 23, 18, 2450), "esp32s3": (5, 12, 47, 40, 3100), "esp32c3": (4, 5, 7, 10, 2500)}[board.machine]
     power = "5V" if window.scene.board.pad_named("5V") else "VIN"
     pot = window._add_part("pot", QPointF(340, 127))
     led = window._add_part("led", QPointF(600, 170))
@@ -105,7 +105,6 @@ def check_analog_pwm(window, board, until) -> None:
     assert window._load_firmware(str(example / f"{board.machine}-analog-pwm.bin"))
     assert window.engine.part(servo).state()["powered"]
 
-    scale = 3100 if s3 else 2450
     for position in (25, 60, 0):
         slider.setValue(position)
         raw = (position * 33 * 4095 + scale // 2) // scale
@@ -163,76 +162,59 @@ def check_qemu() -> None:
     try:
         for key, board in ESP_BOARDS.items():
             circuit, sketch, name, label = new_project(board_key=key)
-            example = UART_EXAMPLES.get(board.machine)
-            if example is not None:
-                output, input_pin = EXAMPLE_GPIO[board.machine]
-                for kind, position in (("led", (560, 117)), ("resistor", (433, 205)), ("button", (460, 295))):
-                    circuit.add_part(create_part(kind, kind), QPointF(*position))
-                assert circuit.wire((MCU, str(output)), ("resistor", "1"))
-                assert circuit.wire(("resistor", "2"), ("led", "A"))
-                assert circuit.wire(("led", "K"), (MCU, "GND"))
-                assert circuit.wire((MCU, str(input_pin)), ("button", "P"))
-            else:
-                circuit.board.usb_enabled = False
-                circuit.add_part(create_part("dc-supply", "supply", {"voltage": 4.7}), QPointF(430, 200))
-                assert circuit.wire(("supply", "V+"), (MCU, "5V"))
-                assert circuit.wire(("supply", "GND"), (MCU, "GND"))
+            example = UART_EXAMPLES[board.machine]
+            output, input_pin = EXAMPLE_GPIO[board.machine]
+            for kind, position in (("led", (560, 117)), ("resistor", (433, 205)), ("button", (460, 295))):
+                circuit.add_part(create_part(kind, kind), QPointF(*position))
+            assert circuit.wire((MCU, str(output)), ("resistor", "1"))
+            assert circuit.wire(("resistor", "2"), ("led", "A"))
+            assert circuit.wire(("led", "K"), (MCU, "GND"))
+            assert circuit.wire((MCU, str(input_pin)), ("button", "P"))
             window._replace_project(circuit, sketch, name, label)
             session = window._programs[MCU].esp
             serial = window.serial_panel
             assert window.scene.board.esp == board and window.view.isVisible()
             assert not window._speed_action.isVisible()
-            if example is not None:
-                assert window.scene.board._art.isValid() and window.scene.editable
-                assert window._load_firmware(str(example))
-                until(lambda: "UART0 ready" in serial.view.toPlainText() and session.can_send)
-                assert session.gpio_ready and not window.scene.editable, serial.view.toPlainText()
-                until(lambda: window.engine.hub.mcu[input_pin]["mode"] == "pullup")
-                button = window.scene.part_items["button"]
-                led = window.engine.part("led")
-                target = window.view.mapFromScene(button.mapToScene(button.wire_body().center()))
-                assert window.view.viewport().rect().contains(target)
-                assert led.state()["brightness"] == 0
-                QTest.mousePress(window.view.viewport(), Qt.MouseButton.LeftButton, pos=target)
-                until(lambda: led.state()["brightness"] > 0 and window.engine.hub.mcu[output]["level"] == 1)
-                QTest.mouseRelease(window.view.viewport(), Qt.MouseButton.LeftButton, pos=target)
-                until(lambda: led.state()["brightness"] == 0 and window.engine.hub.mcu[output]["level"] == 0)
-                with tempfile.TemporaryDirectory() as folder:
-                    project = Path(folder) / "Circuit.mcusim"
-                    original = window._circuit_snapshot()
-                    schematic.save(project, original)
-                    reopened, saved = schematic.load(project)
-                    assert reopened.board.esp == board and schematic.snapshot(reopened, saved) == original
-                serial.eol.setCurrentIndex(serial.eol.findData("\n"))
-                serial.input.setText("Built-in example")
-                lamps = window.scene.board.lamps
-                assert lamps["on"] == 1
-                quiet = [lamp for lamp in lamps if lamp != "on"]
-                until(lambda: not any(lamps[lamp] for lamp in quiet))
-                serial.send_button.click()
-                for lamp in reversed(quiet):  # it receives the line, then sends the echo
-                    until(lambda: lamps[lamp])
-                until(lambda: "Echo: Built-in example" in serial.view.toPlainText())
+            assert window.scene.board._art.isValid() and window.scene.editable
+            assert window._load_firmware(str(example))
+            until(lambda: "UART0 ready" in serial.view.toPlainText() and session.can_send)
+            assert session.gpio_ready and not window.scene.editable, serial.view.toPlainText()
+            until(lambda: window.engine.hub.mcu[input_pin]["mode"] == "pullup")
+            button = window.scene.part_items["button"]
+            led = window.engine.part("led")
+            target = window.view.mapFromScene(button.mapToScene(button.wire_body().center()))
+            assert window.view.viewport().rect().contains(target)
+            assert led.state()["brightness"] == 0
+            QTest.mousePress(window.view.viewport(), Qt.MouseButton.LeftButton, pos=target)
+            until(lambda: led.state()["brightness"] > 0 and window.engine.hub.mcu[output]["level"] == 1)
+            QTest.mouseRelease(window.view.viewport(), Qt.MouseButton.LeftButton, pos=target)
+            until(lambda: led.state()["brightness"] == 0 and window.engine.hub.mcu[output]["level"] == 0)
+            with tempfile.TemporaryDirectory() as folder:
+                project = Path(folder) / "Circuit.mcusim"
+                original = window._circuit_snapshot()
+                schematic.save(project, original)
+                reopened, saved = schematic.load(project)
+                assert reopened.board.esp == board and schematic.snapshot(reopened, saved) == original
+            serial.eol.setCurrentIndex(serial.eol.findData("\n"))
+            serial.input.setText("Built-in example")
+            lamps = window.scene.board.lamps
+            assert lamps["on"] == 1
+            quiet = [lamp for lamp in lamps if lamp not in ("on", "rgb")]
+            until(lambda: not any(lamps[lamp] for lamp in quiet))
+            serial.send_button.click()
+            for lamp in reversed(quiet):  # it receives the line, then sends the echo
+                until(lambda: lamps[lamp])
+            until(lambda: "Echo: Built-in example" in serial.view.toPlainText())
 
             firmware = example if board.machine == "esp32s3" else fixtures / f"micropython-{board.machine}.bin"
             if not firmware.is_file():  # These large images are not part of the simulator.
-                if example is None:
-                    print(f"{board.label} skipped: {firmware.name} is not here")
-                    continue
                 firmware = example
             assert window._load_firmware(str(firmware))
-            if example is None:
-                assert session.state == "empty" and window._status_text == "waiting for power"
-                assert window._can_edit_properties(window.engine.part("supply"))
-                window._prop_changed("supply", "voltage", 5.0)
-            else:
-                assert window.scene.board.usb_connected
+            assert window.scene.board.usb_connected
             log = serial.view.toPlainText
             is_echo = firmware == example
             marker = "UART0 ready" if is_echo else ">>> "
             until(lambda: session.filename == firmware.name and marker in log() and session.can_send)
-            if example is None:
-                assert window.engine.board_power[MCU].source == "5V" and not window.scene.board.usb_connected
             serial.eol.setCurrentIndex(serial.eol.findData("\r"))
             serial.input.setText("Loaded image" if is_echo else "print(41+1)")
             serial.send_button.click()
@@ -259,9 +241,8 @@ def check_qemu() -> None:
             assert not session._process.processId() and not flash_dir.exists()
             assert window._speed_action.isVisible()
             print(f"{board.label} firmware boot, UART round trip and QEMU controls passed")
-            if example:
-                window._replace_project(*new_project(board_key=key))
-                check_analog_pwm(window, board, until)
+            window._replace_project(*new_project(board_key=key))
+            check_analog_pwm(window, board, until)
     finally:
         window._saved_schematic = window._circuit_snapshot()
         window.close()
@@ -358,6 +339,63 @@ void loop() {
         window.close()
 
 
+def check_every_pin(key) -> None:
+    """A sketch uses every header pin with its pull-ups, then lights the RGB LED on the board."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("MCU_SIM_EDITOR", "plain")
+    from PySide6.QtWidgets import QApplication
+
+    from gui import theme
+    from gui.main_window import MainWindow
+    from gui.projects import new_project
+    from sim.pinhub import MCU
+
+    app = QApplication.instance() or QApplication([])
+    theme.apply_application_theme(app, "light")
+    window = MainWindow(project=new_project(board_key=key))
+    window.show()
+    program, board = window._programs[MCU], ESP_BOARDS[key]
+    pins = [pin for pin in board.gpio_pins if pin not in board.uart_pins]
+    program.sketch.editor.setPlainText("const int pins[] = {" + ", ".join(map(str, pins)) + r"""};
+void setup() {
+  Serial.begin(115200);
+  for (int pin : pins) {
+    pinMode(pin, INPUT_PULLUP); int up = digitalRead(pin);
+    pinMode(pin, INPUT_PULLDOWN); int down = digitalRead(pin);
+    pinMode(pin, OUTPUT); digitalWrite(pin, HIGH); int high = digitalRead(pin);
+    delay(40);
+    digitalWrite(pin, LOW);
+    Serial.printf("GPIO%d %d%d%d%d\n", pin, up, down, high, digitalRead(pin));
+  }
+}
+void loop() {
+  rgbLedWrite(LED_BUILTIN, 255, 0, 0); delay(150);
+  rgbLedWrite(LED_BUILTIN, 0, 0, 64); delay(150);
+  digitalWrite(LED_BUILTIN, LOW); Serial.println("round"); delay(150);
+}
+""")
+    high, colours = set(), []
+    try:
+        window._play_btn.click()
+        end = time.monotonic() + 100
+        while program.serial.view.toPlainText().count("round") < 3 and time.monotonic() < end:
+            app.processEvents()
+            high.update(pin for pin in pins if window.engine.hub.mcu[pin]["mode"] == "out" and
+                        window.engine.hub.mcu[pin]["level"])
+            if (colour := window.scene.board.lamps["rgb"]) not in colours[-1:]:
+                colours.append(colour)
+            time.sleep(.004)
+        log = program.serial.view.toPlainText()
+        assert all(f"GPIO{pin} 1010\n" in log for pin in pins), log + program.sketch.console.toPlainText()
+        assert high == set(pins), "the circuit misses an output"
+        assert colours[1:4] == [0x00FF00, 0x000040, 0], colours
+        window._stop_btn.click()
+        print(f"{board.label}: a sketch uses {len(pins)} pins and lights the board's RGB LED")
+    finally:
+        window._saved_schematic = window._circuit_snapshot()
+        window.close()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         check_flash_images(Path(folder))
@@ -367,4 +405,7 @@ if __name__ == "__main__":
         check_qemu()
     if "--sketches" in sys.argv:
         check_linked_sketches("esp32s3")
+        check_linked_sketches("esp32c3")
         check_linked_sketches("uno")
+        check_every_pin("esp32c3")
+        check_every_pin("esp32s3")

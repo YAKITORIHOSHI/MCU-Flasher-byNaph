@@ -94,9 +94,11 @@ pub fn browser_url(url: &str) -> Result<String, String> {
     if rest.is_empty()
         || rest.starts_with(['/', '?', '#'])
         || url.len() > 2048
-        || url
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '`' | '^' | '|' | '\\'))
+        || url.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '"' | '<' | '>' | '`' | '^' | '|' | '\\')
+        })
     {
         return Err(format!("This address can't be opened: {url}"));
     }
@@ -164,6 +166,9 @@ pub fn bootstrap(arguments: &[String]) -> Result<bool, String> {
     let root = lite
         .parent()
         .ok_or("Missing MCU Flasher application folder")?;
+    if !crate::restore::main_ready(root) {
+        return Ok(true);
+    }
     #[cfg(windows)]
     let mut command = Command::new(root.join("LAUNCHER/WINDOWS.exe"));
     #[cfg(not(windows))]
@@ -253,7 +258,10 @@ mod verification {
 
     #[test]
     fn only_web_addresses_reach_the_browser_as_one_literal_argument() {
-        assert_eq!(browser_url("http://192.168.4.1/").as_deref(), Ok("http://192.168.4.1/"));
+        assert_eq!(
+            browser_url("http://192.168.4.1/").as_deref(),
+            Ok("http://192.168.4.1/")
+        );
         assert!(browser_url("HTTPS://rover.local:80/a?b=1").is_ok());
         for bad in [
             "file:///etc/passwd",
@@ -269,7 +277,10 @@ mod verification {
         }
         let url = "http://host/a&b;$(id)";
         let command = url_command(url);
-        assert_eq!(command.get_args().collect::<Vec<_>>(), vec![std::ffi::OsStr::new(url)]);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            vec![std::ffi::OsStr::new(url)]
+        );
     }
 
     #[test]

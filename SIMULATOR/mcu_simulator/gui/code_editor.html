@@ -4,6 +4,11 @@
 <meta charset="UTF-8">
 <title>Sketch editor</title>
 <style>
+  @font-face {
+    font-family: 'Sketch Mono';
+    src: local('Consolas'), local('Ubuntu Mono'), local('Liberation Mono'), local('DejaVu Sans Mono');
+  }
+  :root { --code-font: 'Sketch Mono', monospace; }
   html, body, #editor-container, #monaco-anchor { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
   *:focus { outline: none; }
   #editor-tab-row { display: none; }
@@ -22,7 +27,7 @@
   #md-preview li + li { margin-top: .25em; }
   #md-preview a { color: var(--accent); text-decoration: none; cursor: pointer; }
   #md-preview a:hover { text-decoration: underline; }
-  #md-preview code { padding: .15em .4em; border-radius: 6px; font: 85% 'JetBrains Mono', Consolas, monospace;
+  #md-preview code { padding: .15em .4em; border-radius: 6px; font: 85% var(--code-font);
     background: rgba(127, 127, 127, .18); }
   #md-preview pre { padding: 14px 16px; overflow: auto; border-radius: 6px; background: rgba(127, 127, 127, .14); line-height: 1.45; }
   #md-preview pre code { padding: 0; background: none; }
@@ -48,7 +53,9 @@
 "use strict";
 (() => {
   const models = new Map();  // sketch id -> {model, revision, view}
+  const anchor = document.getElementById("monaco-anchor");
   let editor, bridge, shown = null, loading = false;
+  let layoutFrame = 0;
 
   const API = {
     "pinMode": "pin, mode", "digitalWrite": "pin, value", "digitalRead": "pin", "analogRead": "pin",
@@ -129,9 +136,11 @@
     async start(words) {
       sim.words = words;
       await arduino(words);
+      await document.fonts.load('14px "Sketch Mono"').catch(() => {});
       window.editorInstance.dispose();  // the bundle makes one for MCU Flasher's window
-      editor = window.editorInstance = monaco.editor.create(document.getElementById("monaco-anchor"), {
-        model: null, automaticLayout: true, minimap: {enabled: false}, scrollBeyondLastLine: false,
+      editor = window.editorInstance = monaco.editor.create(anchor, {
+        model: null, automaticLayout: false, minimap: {enabled: false}, scrollBeyondLastLine: false,
+        fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--code-font").trim(),
         tabSize: 4, insertSpaces: true, detectIndentation: true, autoIndent: "full", formatOnPaste: false,
         autoClosingBrackets: "languageDefined", autoClosingQuotes: "languageDefined", autoSurround: "languageDefined",
         autoClosingDelete: "auto", autoClosingOvertype: "auto", matchBrackets: "always",
@@ -141,10 +150,21 @@
         unicodeHighlight: {ambiguousCharacters: false, invisibleCharacters: false, nonBasicASCII: false},
         unusualLineTerminators: "off", mouseWheelZoom: true, fixedOverflowWidgets: true, overviewRulerLanes: 0,
         scrollbar: {verticalScrollbarSize: 10, horizontalScrollbarSize: 10}});
+      monaco.editor.remeasureFonts();
+      new ResizeObserver(sim.layout).observe(document.getElementById("editor-container"));
       editor.onDidChangeModelContent(() => {
         if (!loading && shown) bridge.edited(shown, models.get(shown).revision, editor.getValue());
       });
       window.addEventListener("focus", () => editor.focus());
+    },
+    layout() {
+      if (layoutFrame) return;
+      layoutFrame = requestAnimationFrame(() => {
+        layoutFrame = 0;
+        const width = anchor.clientWidth, height = anchor.clientHeight;
+        const fitted = editor.getLayoutInfo();
+        if (width && height && (width !== fitted.width || height !== fitted.height)) editor.layout({width, height});
+      });
     },
     // Show one sketch. Its undo steps, cursor and scroll position wait here while another one shows.
     open(id, revision, text, caret, language, preview) {
@@ -167,7 +187,7 @@
       loading = false;
       if (entry.view) editor.restoreViewState(entry.view);
       else editor.setPosition(entry.model.getPositionAt(caret));
-      editor.layout();
+      sim.layout();
       sim.note = language === "markdown" ? id + ".md" : "";
       const toggle = document.getElementById("md-preview-toggle");
       window.refreshMarkdownPreview();
@@ -180,7 +200,7 @@
     },
     // Answer once the keys that are still on their way have been typed. Their text goes out first, on the same channel.
     settle: () => { setTimeout(() => setTimeout(() => bridge.settled(), 15), 15); },
-    look({dark, inks, font, size, colors}) {
+    look({dark, inks, size, colors}) {
       const rules = Object.entries({
         "": "text", "identifier": "text", "delimiter": "text", "comment": "comment", "string": "literal", "number": "literal",
         "keyword.directive": "directive", "string.include.identifier": "literal", "keyword": "type",
@@ -193,8 +213,8 @@
       page.setProperty("--text", inks.text);
       page.setProperty("--rim", inks.text + "33");
       page.setProperty("--accent", colors["textLink.foreground"]);
-      editor.updateOptions({fontFamily: font, fontSize: size});
-      monaco.editor.remeasureFonts();
+      editor.updateOptions({fontSize: size});
+      sim.layout();
     }
   };
 

@@ -12,7 +12,7 @@ from gui.canvas_items import BoardItem, make_part_item
 from sim.esp32 import ESP_BOARDS
 from sim.parts import create_part
 from sim.parts.basic import BREADBOARD_VARIANTS, BreadboardPart
-from sim.parts.integrated import DCSupply, MODELS
+from sim.parts.integrated import MODELS, SUPPLIES
 
 
 CATEGORIES = {
@@ -22,7 +22,7 @@ CATEGORIES = {
     "Sensors": ("ldr", "dht22", "hcsr04"),
     "Displays": ("oled", "lcd"),
     "Motors": ("servo", "servo-360"),
-    "Power": (DCSupply.KIND,),
+    "Power": tuple(supply.KIND for supply in SUPPLIES),
     "Breadboards": (*(cls.KIND for cls in BREADBOARD_VARIANTS), BreadboardPart.KIND),
 }
 
@@ -188,7 +188,7 @@ class ComponentLibrary(QWidget):
             kind = row.data(Qt.ItemDataRole.UserRole)
             available = can_place(kind)
             row.setFlags((flags | flag) if available else (flags & ~flag))
-            row.setToolTip(row.text() if available else self._unavailable(kind))
+            row.setToolTip("" if available else self._unavailable(kind))
 
     def _unavailable(self, kind):
         if not self._editable():

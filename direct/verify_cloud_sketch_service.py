@@ -61,7 +61,8 @@ class CloudStatusChecks(unittest.TestCase):
         method.decorator_list = []
         scope = {}
         exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"), scope)
-        panel = SimpleNamespace(_closed=False, _generation=1, _status=Mock(), _complete_job=Mock(), signed_in=Mock())
+        panel = SimpleNamespace(_closed=False, _generation=1, _status=Mock(), _complete_job=Mock(), signed_in=Mock(),
+                                _this_sketch=False)
         panel._apply_state = lambda value: setattr(panel, "_state", value)
         scope["_finish_job"](panel, 1, dict(kind="initialize", state=state,
                                           refresh_error=refresh_error, error=error))
@@ -775,6 +776,9 @@ class CloudChecks(unittest.TestCase):
             backend.is_busy = True
             self.assertEqual(saver.tick(now=1000.0), "busy")
             backend.is_busy = False
+            backend.modified_files = {str(self.local / "Sketch.ino"): True}
+            self.assertEqual(saver.tick(now=1000.0), "unsaved", "Auto-Save writes the edits before a push")
+            backend.modified_files = {str(self.local / "Sketch.ino"): False}
             self.assertEqual(saver.tick(now=1000.0), "pushed")
             self.assertEqual(cloud.read_project_link(self.local)["revision"], 2)
             (self.local / "Sketch.ino").write_bytes(b"// typed again\n")
@@ -792,6 +796,13 @@ class CloudChecks(unittest.TestCase):
         idle = ("project:cloud_autosave", "")
         self.assertEqual(events, [active, idle, active, idle, active, ("notification", str(self.local)), idle])
         self.assertEqual(cloud.read_project_link(self.local)["revision"], 2, "A conflict never overwrites")
+
+    def test_cloud_auto_save_is_on_only_with_auto_save(self):
+        from main.core import config
+        for saving, pushing, expected in ((True, True, True), (False, True, False), (True, False, False)):
+            shared = {"autosave_enabled": saving, "cloud_autosave": pushing}
+            with patch.object(config, "_load_raw_config", return_value={"shared": shared}):
+                self.assertIs(config.get_cloud_autosave(), expected, shared)
 
     def test_hidden_sketch_id_marks_each_update_and_stays_out_of_the_sketch(self):
         tag_format = re.compile(r"\$\d{6}\\\d{4}!sketch#[A-Za-z0-9]{8}")
@@ -1596,6 +1607,30 @@ class SketchFolderChecks(unittest.TestCase):
         self.assertEqual(self.tree(copy_root), files)
         self.assertEqual((copy_root / "Sketch.ino").read_bytes(), b"void setup() {}\nvoid loop() {}\n")
         self.assertFalse(any(name.startswith(("src~", "data~", "data.b64~", "src.b64~")) for name in os.listdir(copy_root)))
+
+    def test_pull_replaces_a_file_that_opening_the_sketch_moved_into_src(self):
+        # A sketch saved before the src/ layout: opening it moved Header.h, and the next pull left two.
+        from main.core.sketch_layout import organize
+        meta = self.upload()
+        root = self.local
+        organize(root)
+        moved = root / "src" / "h" / "Header.h"
+        self.assertTrue(moved.is_file())
+        moved.write_bytes(b"// edited here\n")
+        self.service.pull_project(meta["id"], root)
+        self.assertEqual((root / "Header.h").read_bytes(), b"#pragma once\n")
+        self.assertFalse(moved.exists(), "one Header.h, not two")
+        backups = [path.read_bytes() for path in (self.folder / "user-cloud").rglob("src~h~Header.h.txt")]
+        self.assertIn(b"// edited here\n", backups, "the replaced copy is kept for recovery")
+        # Another computer pushed the src/ layout; this one moved the same file by opening the sketch.
+        organize(root)
+        other = self.service.pull_project(meta["id"], self.folder / "other-computer")
+        organize(other)
+        (other / "src" / "h" / "Header.h").write_bytes(b"#pragma once\n// from the other computer\n")
+        self.service.push_project(other, meta["id"], 1)
+        self.service.pull_project(meta["id"], root)
+        self.assertEqual(moved.read_bytes(), b"#pragma once\n// from the other computer\n")
+        self.assertFalse((root / "Header.h").exists())
 
     def test_auto_save_pushes_an_edit_made_only_in_data_or_src(self):
         from main.core import cloud_autosave

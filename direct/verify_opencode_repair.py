@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""OpenCode's unusable session database, its stop message and the Windows runtime's missing files."""
+"""OpenCode's unusable session database, its plugin packages, its stop message and the Windows runtime's missing files."""
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import sys
@@ -9,11 +10,13 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.modules import opencode_repair as repair
+from src.modules import opencode_npm, opencode_repair as repair
 from src.modules.private_python_guard import restore_missing_runtime_files
 
 
@@ -22,6 +25,67 @@ def database(path: Path, *tables: str) -> None:
         for table in tables:
             connection.execute(f"CREATE TABLE {table} (id TEXT)")
         connection.commit()
+
+
+class PluginPackageChecks(unittest.TestCase):
+    """OpenCode 1.x finds its plugin packages in place, so it never installs them while Enter waits."""
+
+    READY = ["node_modules", "package-lock.json", "package.json"]
+
+    def setUp(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="mcu-opencode-packages-")))
+        self.config, self.code = home / "opencode", 0
+        self.enterContext(patch.dict(os.environ, {"XDG_CONFIG_HOME": str(home)}))
+        self.enterContext(patch("src.modules.agent_setup.system_npm", return_value=["npm"]))
+        self.version = self.enterContext(patch.object(opencode_npm.subprocess, "run", return_value=SimpleNamespace(stdout="1.19.6\n")))
+        self.npm = self.enterContext(patch.object(opencode_npm, "run_npm", side_effect=self.install))
+
+    def install(self, command, timeout):
+        self.assertLess(timeout, 60, "the Windows pane gives up on its page after 60 s")
+        folder = Path(command[command.index("--prefix") + 1])
+        lock = json.loads((folder / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+        self.assertEqual(json.loads((folder / "package.json").read_text(encoding="utf-8"))["dependencies"], lock[""]["dependencies"])
+        self.assertTrue(all(package["integrity"].startswith("sha512-") for name, package in lock.items() if name))
+        (folder / "node_modules/@opencode-ai/plugin").mkdir(parents=True)
+        return SimpleNamespace(returncode=self.code)
+
+    def prepare(self):
+        return opencode_npm.prepare_plugin_packages("/fixture/opencode")
+
+    def files(self):
+        return sorted(path.name for path in self.config.iterdir())
+
+    def test_a_new_account_gets_them_once(self):
+        self.assertTrue(self.prepare())
+        self.assertEqual(self.files(), self.READY)
+        self.assertFalse(self.prepare())
+        self.npm.assert_called_once()
+        self.version.assert_called_once()  # A start with everything in place runs nothing.
+
+    def test_an_install_that_was_cut_short_is_replaced(self):
+        (self.config / "node_modules/half").mkdir(parents=True)
+        (self.config / "package.json").write_text('{"dependencies": {"@opencode-ai/plugin": "1.18.0"}}', encoding="utf-8")
+        self.assertTrue(self.prepare())
+        self.assertEqual(self.files(), self.READY)
+        self.assertEqual([path.name for path in (self.config / "node_modules").iterdir()], ["@opencode-ai"])
+
+    def test_a_failed_download_changes_nothing(self):
+        (self.config / "node_modules/half").mkdir(parents=True)
+        self.code = 1
+        self.assertFalse(self.prepare())
+        self.assertEqual(self.files(), ["node_modules"])
+        self.assertTrue((self.config / "node_modules/half").is_dir())
+
+    def test_the_users_own_packages_and_opencode_2_are_left_alone(self):
+        self.config.mkdir()
+        for own in ('{"dependencies": {"@opencode-ai/plugin": "1.19.6", "zod": "4"}}', '{"name": "mine", "dependencies": {}}', "[]", "{ // mine"):
+            (self.config / "package.json").write_text(own, encoding="utf-8")
+            self.assertFalse(self.prepare())
+            self.assertEqual((self.config / "package.json").read_text(encoding="utf-8"), own)
+        (self.config / "package.json").unlink()
+        self.version.return_value.stdout = "2.5.1\n"
+        self.assertFalse(self.prepare())
+        self.npm.assert_not_called()
 
 
 class SessionDatabaseChecks(unittest.TestCase):

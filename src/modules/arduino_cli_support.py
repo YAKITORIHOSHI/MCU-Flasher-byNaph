@@ -164,6 +164,8 @@ def _cli_environment(*, online=False):
     for key in list(environment):
         if key.startswith("ARDUINO_"):
             environment.pop(key, None)
+    # The cores' recipes run "python3": the app's own, never one on the user's PATH.
+    environment["PATH"] = str(Path(sys.executable).parent) + os.pathsep + environment.get("PATH", os.defpath)
     if online:
         for key in ("MCU_FLASHER_OFFLINE_RUNTIME", "MCU_FLASHER_WORKSPACE_RUNTIME", "PIP_NO_INDEX"):
             environment.pop(key, None)

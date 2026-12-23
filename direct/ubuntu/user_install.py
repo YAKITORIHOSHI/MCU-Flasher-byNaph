@@ -241,46 +241,26 @@ def ensure_user_installation(source, *, data_home=None, report=print):
 
 
 def register_completed_installation(root, *, data_home=None, report=print):
-    from direct.ubuntu.install_desktop import (desktop_entry, install_icon, register_lite, register_simulator,
-                                               remove_bootstrap_entry, write_if_changed)
+    from direct.ubuntu.install_desktop import register_lite, register_main, register_simulator, remove_bootstrap_entry
     root = Path(root).absolute()
     if root != installation_directory(data_home) or not is_owned_installation(root):
         return False
     # Call only after Bootstrap's complete runtime/package validation succeeds.
     data_home = data_directory(data_home)
-    artwork = (root / "src/assets/mcu_icon.png").read_bytes()
-    install_icon(data_home, "mcu-flasher", artwork)
-    write_if_changed(data_home / "applications/mcu-flasher.desktop",
-                     desktop_entry(root).encode("utf-8"), 0o755)
+    register_main(root, data_home)
     remove_bootstrap_entry(data_home)
     lite = register_lite(root, data_home)
-    register_simulator(root, data_home)
-    report("MCU Flasher and MCU Lite are installed and available in All Apps." if lite
-           else "MCU Flasher is installed and available in All Apps.")
+    simulator = register_simulator(root, data_home)
+    names = ["MCU Flasher", *(["MCU Lite"] if lite else []), *(["MCU Simulator"] if simulator else [])]
+    report(f"In All Apps: {', '.join(names)}.")
     return True
 
 
-def refresh_registered_lite(root, *, data_home=None):
-    """Add Lite and the Simulator to All Apps for an installation that completed setup earlier.
-
-    Setup registers both entries; installations registered before Lite had an
-    entry gain it on their next normal launch. Both icons follow an update. Only the owned installation
-    whose main entry exists is touched, and a failure never blocks launching."""
-    from direct.ubuntu.install_desktop import install_icon, register_lite, register_simulator, remove_bootstrap_entry
-    root = Path(root).absolute()
+def refresh_menu_entries(root, *, data_home=None):
+    """Main, Lite and the Simulator in All Apps again at each start of the installed copy, so a missing entry
+    comes back and an update's icon shows. A problem never blocks launching."""
     try:
-        data_home = data_directory(data_home)
-        if (root != installation_directory(data_home) or not is_owned_installation(root)
-                or not (data_home / "applications/mcu-flasher.desktop").is_file()):
-            return False
-        # Bootstrap's own entry from an earlier build goes: Bootstrap runs with the app and Lite.
-        try:
-            remove_bootstrap_entry(data_home)
-        except OSError:
-            pass
-        install_icon(data_home, "mcu-flasher", (root / "src/assets/mcu_icon.png").read_bytes())
-        register_simulator(root, data_home)
-        return register_lite(root, data_home)
+        return register_completed_installation(root, data_home=data_home, report=lambda _text: None)
     except (OSError, ValueError, RuntimeError):
         return False
 

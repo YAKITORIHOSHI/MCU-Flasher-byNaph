@@ -13,13 +13,16 @@ People open `WINDOWS.exe`, `UBUNTU`, `LINUX_MINT` or `FEDORA`. The Linux ones on
 
 Every start goes through setup, `bootstrap.py`. Its docstring lists **every** dependency of the simulator and where each one comes from. When you add an import, a program or a file that a fresh computer does not have, add it there in the same change, and try it on a system that has nothing installed.
 
-1. The first step needs only Python's own library: `bootstrap.py::prepare_libraries` for Linux system libraries and `bootstrap.py::prepare_packages` for Qt and the other packages. MCU Flasher's own copy of Qt is used when it is complete.
-2. The second step runs in `bootstrap_window.py::SetupWindow`, a design of its own: the icon's chip, with one copper trace from each of its seven pins to a step. The trace is that step's progress bar. `bootstrap.py::STEPS` is its list, after the Python packages, and a finished step logs a line that starts with its name, such as `Arduino CLI: 1.3.1`: the Uno processor, the emulators, Arduino CLI, the Uno compiler, the optional ESP32 compiler and the menu entry.
-3. Then `main.py` replaces it. MCU_SIM_SITE tells it where Qt is.
+1. First, `bootstrap.py::prepare_libraries` checks Linux system libraries and `bootstrap.py::prepare_packages` checks Qt and the other packages. On Windows, `launcher/windows.cs` uses MCU Flasher's complete Python when it can run locally. Otherwise it copies the bundled Python to the Simulator's private folder. On Linux, `run.sh` starts setup with the system's own Python and the window runs in MCU Flasher's private environment when there is one. A Python that a person installed is never used. Setup uses MCU Flasher's Qt when it is complete. `WHEELS` must hold what the shared code in `../main` imports too (pyserial, cryptography): a Simulator without MCU Flasher's packages has only these, and `PROBE` imports each of them. Setup turns off Windows' own message boxes about damaged programs (`SetErrorMode`), so a broken tool is repaired without a question.
+2. `bootstrap.py::update_application` checks for and installs updates before preparing the tools. `bootstrap_window.py::SetupWindow` shows the update on its own copper trace. The first start may have to get Qt to open this window. In `--setup` mode the update goes first and progress appears in the terminal.
+3. `bootstrap.py::STEPS` prepares the Uno processor, the emulators, Arduino CLI, the Uno compiler, the optional ESP32 compiler and the menu entries of all three programs. Each trace is its step's progress bar. Then `main.py` starts, with `MCU_SIM_SITE` telling it where Qt is.
 
-- A step first checks what is there, by running it where that is possible, and does nothing when it works. So a second start takes about a second, and a damaged tool is repaired.
+- Updates use `../src/modules/app_update.py`, including its policy, lock and rollback. One update covers the whole MCU Flasher folder. A Git checkout, an open workspace from this installation, or an unavailable check leaves the installed files in place. A copy without the shared updater skips the step silently.
+- `bootstrap.py::check_folder` downloads MCU Flasher's own files again when they are gone, before anything else runs. `bootstrap.py::restore_programs` starts the download of a missing program in the background. Both add absent files only. `launcher/windows.cs` does the first job when even the bundled Python is missing.
+- `bootstrap.py::restart_after_update` returns to the launcher once with the original arguments. On Windows the setup window waits for the launcher to exit before the update can replace it. Closing the window lets a replacement that has started finish safely.
+- A tool step checks what is there, by running it where that is possible, and repairs a damaged tool.
 - A step prepares everything in a temporary folder and `bootstrap.py::publish` swaps it in, so a closed window never leaves half a tool.
-- Downloads have a pinned version and a SHA-256. Keep that when you raise a version.
+- Tool archives setup downloads directly have a pinned version and a SHA-256. This includes Servo. Board cores use the indexes bundled in `../index_json/`, so they can install without downloading a newly signed index.
 - `bootstrap.py::admit` refuses ARM and unsupported systems with a plain sentence. The Linux systems are MCU Flasher's own list.
 - Errors that a person can act on are `bootstrap.py::SetupError`. The whole story is in `setup.log` beside the tools.
 
@@ -48,10 +51,11 @@ Some things are built by us and shipped in `prebuilt/`, because a person's compu
 | MCU_SIM_EDITOR | `plain` keeps the simple text field instead of Monaco, which saves memory |
 | MCU_SIM_QEMU_XTENSA, MCU_SIM_QEMU_RISCV32 | A certain ESP32 emulator |
 | MCU_SIM_SITE | The folder with Qt, set by setup |
+| MCU_FLASH_GUI_SKIP_UPDATES or MCU_FLASHER_DISABLE_APP_UPDATE | Set either to `1` to skip automatic app updates |
 
 ## Shared with MCU Flasher
 
-Many files in `gui/` import from `../main`: the glass look, icons, menus, dialogs, the wiring drawing area and the Arduino CLI finder. The sketch editor loads Monaco from `../src/editor/bundle.js`. Those files belong to the other app. Use them as they are. If one must change, ask the owner, because it changes that app too. The project window, Resources, the setup window and the taskbar identity come from there as well.
+Many files in `gui/` import from `../main` for the glass look, icons, menus, dialogs, wiring drawing area, project window, Resources and taskbar helpers. The sketch editor loads Monaco from `../src/editor/bundle.js`. Those files belong to the other app. Use them as they are. If one must change, ask the owner, because it changes that app too. `sim/host.py::arduino_cli` tries the Simulator's private Arduino CLI, MCU Flasher's copy, then PATH. The setup window lives in `bootstrap_window.py`.
 
 ## Habits that keep it working everywhere
 

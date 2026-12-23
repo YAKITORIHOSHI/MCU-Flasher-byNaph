@@ -82,6 +82,12 @@ class FakeService:
             raise ValueError("Fixture disconnected while refreshing")
         return self.rows
 
+    def sketch(self, sketch_id):
+        self.record("sketch", sketch_id)
+        if self.list_error:
+            raise ValueError("Fixture disconnected while refreshing")
+        return next(row for row in self.rows if row["id"] == sketch_id)
+
     def saved_login(self):
         self.record("saved")
         return self.saved
@@ -189,6 +195,8 @@ class CloudUIChecks(unittest.TestCase):
         self.stack.enter_context(patch("main.core.config.get_open_projects", return_value=[]))
         self.stack.enter_context(patch("main.core.config.find_project_window", return_value=None))
         self.stack.enter_context(patch("main.core.config.get_theme_mode", return_value="default"))
+        # A question no test answers is declined, never waited on.
+        self.stack.enter_context(patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.No))
         self.widgets = []
         self.addCleanup(self.cleanup_widgets)
 
@@ -699,24 +707,65 @@ class CloudUIChecks(unittest.TestCase):
         self.assertEqual(again.result(), QDialog.DialogCode.Accepted)
         self.assertNotIn("list", [call[0] for call in self.service.calls])
 
-    def test_cloud_view_explains_push_and_pull_for_an_unlinked_sketch(self):
+    def test_cloud_button_offers_upload_for_a_local_sketch_and_push_pull_for_a_cloud_one(self):
         dialog = CloudSketchDialog(self.backend)
         self.widgets.append(dialog)
         dialog.show()
         panel = dialog.panel
         self.wait(lambda: not panel._busy)
         self.assertTrue(panel._state.get("authenticated"))
-        for button in (panel._push_btn, panel._pull_btn, panel._history_btn):
-            self.assertTrue(button.isVisible(), button.text())
-            self.assertFalse(button.isEnabled(), button.text())
-            self.assertIn("not linked", button.toolTip())
-        self.assertIn("not in your cloud yet", panel._linked.text())
+        sync = (panel._push_btn, panel._pull_btn, panel._history_btn)
+        self.assertEqual([button.isVisible() for button in sync], [False] * 3)
+        self.assertTrue(panel._upload_btn.isVisible() and panel._upload_btn.isEnabled())
+        self.assertIn("local sketch", panel._linked.text())
         self.service.pull_project("fixture", destination=self.local)
         panel._refresh()
         self.wait(lambda: not panel._busy)
-        self.assertTrue(panel._push_btn.isEnabled())
+        self.assertTrue(all(button.isVisible() and button.isEnabled() for button in sync))
+        self.assertFalse(panel._upload_btn.isVisible())
+        for widget in (panel._sketches, panel._sketch_header, panel._open_btn, panel._empty):
+            self.assertFalse(widget.isVisible(), "the Cloud button shows no list of sketches")
+        self.assertNotIn("list", [call[0] for call in self.service.calls], "and never loads one")
         self.assertEqual(panel._linked.text(), "Open sketch: Sensor sketch\nUpdated "
                          + datetime.fromtimestamp(1791619200).strftime("%b %d, %Y %H:%M"))
+
+    def upload_and_answer(self, answer, *, warning="", confirmed=True):
+        workspace = QWidget()
+        self.widgets.append(workspace)
+        workspace.project_session_warning = lambda: warning
+        self.backend.open_project = Mock(return_value={"success": True})
+        dialog = CloudSketchDialog(self.backend, workspace)
+        self.widgets.append(dialog)
+        dialog.show()
+        self.wait(lambda: not dialog.panel._busy)
+        with patch.object(QMessageBox, "exec", return_value=answer) as asked, \
+                patch("main.qt.session_confirmation.confirm_session_end", return_value=confirmed):
+            dialog.panel._upload_btn.click()
+            self.wait(lambda: asked.called)
+            self.wait(lambda: not dialog.panel._busy)
+        return dialog
+
+    def test_upload_offers_to_work_on_the_cloud_copy_in_this_window(self):
+        dialog = self.upload_and_answer(QMessageBox.StandardButton.Yes)
+        call = next(row for row in self.service.calls if row[0] == "upload")
+        self.assertEqual(call[1], (str(self.local), None), "the open sketch itself, without a folder question")
+        self.backend.open_project.assert_called_once_with(str(self.root / "cloud-copy"))
+        self.backend.open_project_window.assert_not_called()
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual((self.local / "Sensor.ino").read_text(encoding="utf-8"), "// local fixture\n")
+
+    def test_declining_the_cloud_copy_keeps_the_local_sketch_open(self):
+        dialog = self.upload_and_answer(QMessageBox.StandardButton.No)
+        self.assertNotIn("pull", [row[0] for row in self.service.calls])
+        self.backend.open_project.assert_not_called()
+        self.assertTrue(dialog.isVisible())
+        self.assertIn("Uploaded", dialog.panel._status.text())
+
+    def test_live_sessions_are_named_before_the_cloud_copy_replaces_the_sketch(self):
+        dialog = self.upload_and_answer(QMessageBox.StandardButton.Yes, warning="This will end Bash.", confirmed=False)
+        self.backend.open_project.assert_not_called()
+        self.backend.open_project_window.assert_not_called()
+        self.assertIn("stays open", dialog.panel._status.text())
 
     def test_auth_screens_are_separate_and_sketch_actions_require_sign_in(self):
         self.service.authenticated = False
@@ -923,8 +972,7 @@ class CloudUIChecks(unittest.TestCase):
         compact = panel.width() < 480
         self.assertEqual(panel._push_btn.text(), "Push" if compact else "Push changes")
         self.assertEqual(panel._pull_btn.text(), "Pull" if compact else "Pull latest")
-        for button in (panel._upload_btn, panel._open_btn, panel._push_btn,
-                       panel._pull_btn, panel._history_btn):
+        for button in (panel._push_btn, panel._pull_btn, panel._history_btn):
             geometry = QRect(button.mapTo(panel, QPoint()), button.size())
             self.assertTrue(panel.rect().contains(geometry), (button.text(), geometry, panel.size()))
             self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(button.text()) + 16)
@@ -934,10 +982,10 @@ class CloudUIChecks(unittest.TestCase):
         self.assertTrue(panel._forget_action.isVisible())
         from main.qt.responsive import work_area
         from src.modules.ui_metrics import preferred_size
-        fitted_size = preferred_size(work_area(dialog), 590, 580)
+        fitted_size = preferred_size(work_area(dialog), 540, 360)
         self.assert_native_size(dialog, fitted_size)
         self.assertTrue(dialog.screen().availableGeometry().contains(dialog.frameGeometry()))
-        if fitted_size == (590, 580):
+        if fitted_size == (540, 360):
             self.assertEqual(panel._scroll.verticalScrollBar().maximum(), 0)
         self.assertTrue(dialog.grab().save(str(self.output / "simple-cloud-window.png")))
 
@@ -1095,6 +1143,7 @@ class CloudUIChecks(unittest.TestCase):
         editor._autosave_enabled = True
         editor._autosave_timer = QTimer(editor)
         editor._autosave_timer.start(1000)
+        editor.reload_from_disk = Mock()
         parent._editor_panel = editor
         reload_callbacks = []
         parent._on_cloud_project_pulled = lambda path, **kwargs: reload_callbacks.append((path, kwargs))
@@ -1111,12 +1160,12 @@ class CloudUIChecks(unittest.TestCase):
         self.assertFalse(editor.isEnabled())
         self.assertFalse(editor._autosave_enabled)
         pulled.assert_not_called()
+        editor.reload_from_disk.assert_not_called()
+        # A page that cannot take the files starts afresh from disk; it never leaves this window locked.
         reload_callbacks[0][1]["failure_callback"]()
-        self.assertEqual(panel._refresh_btn.text(), "Retry reload")
-        self.assertTrue(panel._refresh_btn.isEnabled())
-        panel._refresh()
-        self.assertEqual(len(reload_callbacks), 2)
-        reload_callbacks[1][1]["callback"]()
+        reload_callbacks[0][1]["failure_callback"]()
+        editor.reload_from_disk.assert_called_once_with()
+        self.assertEqual(len(reload_callbacks), 1)
         self.assertFalse(panel._busy)
         self.assertFalse(self.backend._cloud_project_operation)
         self.assertTrue(editor.isEnabled())
@@ -1266,43 +1315,51 @@ class CloudUIChecks(unittest.TestCase):
             dialog = CloudSketchDialog(self.backend)
             self.widgets.append(dialog)
             dialog.show()
-            panel = dialog.panel
-            self.wait(lambda: not panel._busy)
-            name = "LongCloudSketchName" * 15
-            email = "long.cloud.account." * 10 + "@example.invalid"
-            status = "\n".join(["Cloud refresh failed. Check the connection and try refreshing again."] * 5)
-            state = dict(panel._state)
-            state["account"] = dict(state["account"], email=email)
-            state["sketches"] = [dict(self.service.rows[0], name=name)]
-            state["link"] = dict(state["link"], name=name)
-            panel._apply_state(state)
-            panel._status.setText(status)
-            for mode in ("default", "light", "solarized_dark"):
-                APP.setStyleSheet(build_stylesheet(mode))
-                panel.apply_theme(mode)
-                for width, height in ((590, 580), (400, 360), (360, 300)):
-                    dialog.resize(width, height)
-                    self.settle_layout()
+            self.wait(lambda: not dialog.panel._busy)
+            self.check_long_values(dialog.panel, "cloud")  # The Cloud button's window: this sketch alone.
+            self.check_long_values(self.panel(), "cloud-list")  # The Project window's list.
+
+    def check_long_values(self, panel, label):
+        window, lists = panel.window(), panel._sketches.isVisible()
+        buttons = [panel._push_btn, panel._pull_btn, panel._history_btn]
+        if lists:
+            buttons += [panel._upload_btn, panel._open_btn, panel._refresh_btn]
+        name = "LongCloudSketchName" * 15
+        email = "long.cloud.account." * 10 + "@example.invalid"
+        status = "\n".join(["Cloud refresh failed. Check the connection and try refreshing again."] * 5)
+        state = dict(panel._state)
+        state["account"] = dict(state["account"], email=email)
+        state["sketches"] = [dict(self.service.rows[0], name=name)]
+        state["link"] = dict(state["link"], name=name)
+        panel._apply_state(state)
+        panel._status.setText(status)
+        for mode in ("default", "light", "solarized_dark"):
+            APP.setStyleSheet(build_stylesheet(mode))
+            panel.apply_theme(mode)
+            for width, height in ((590, 580), (400, 360), (360, 300)):
+                window.resize(width, height)
+                self.settle_layout()
+                if lists:
                     self.assert_compact_sketch_header(panel)
-                    self.assertEqual(panel._scroll.horizontalScrollBar().maximum(), 0)
-                    for widget in (panel._account_summary, panel._status):
-                        self.assert_visible_in_ancestors(widget)
-                        self.assertFalse(widget.wordWrap())
-                        shortened = widget.fontMetrics().elidedText(widget.text(), Qt.TextElideMode.ElideRight,
-                                                                   widget.contentsRect().width())
-                        self.assertNotEqual(shortened, widget.text())
-                    self.assertEqual(panel._status.height(), panel._status.fontMetrics().height())
-                    for button in (panel._upload_btn, panel._open_btn, panel._push_btn,
-                                   panel._pull_btn, panel._history_btn, panel._refresh_btn):
-                        self.assert_visible_in_ancestors(button)
-                    self.assertIn(name, panel._sketches.item(0).toolTip())
-                    self.assertEqual(panel._account_summary.toolTip(), email)
-                    self.assertEqual(panel._status.toolTip(), status)
-                    self.assertIn(name, panel._linked.toolTip())
-                    if height >= 360:
-                        self.assertEqual(panel._scroll.verticalScrollBar().maximum(), 0)
+                self.assertEqual(panel._scroll.horizontalScrollBar().maximum(), 0)
+                for widget in (panel._account_summary, panel._status):
+                    self.assert_visible_in_ancestors(widget)
+                    self.assertFalse(widget.wordWrap())
+                    shortened = widget.fontMetrics().elidedText(widget.text(), Qt.TextElideMode.ElideRight,
+                                                               widget.contentsRect().width())
+                    self.assertNotEqual(shortened, widget.text())
+                self.assertEqual(panel._status.height(), panel._status.fontMetrics().height())
+                for button in buttons:
+                    self.assert_visible_in_ancestors(button)
+                self.assertIn(name, panel._sketches.item(0).toolTip())
+                self.assertEqual(panel._account_summary.toolTip(), email)
+                self.assertEqual(panel._status.toolTip(), status)
+                self.assertIn(name, panel._linked.toolTip())
+                if height >= 360:
+                    self.assertEqual(panel._scroll.verticalScrollBar().maximum(), 0)
+                    if lists:
                         self.assertGreaterEqual(panel._sketches.height(), 48)
-                    self.assertTrue(dialog.grab().save(str(self.output / f"{mode}-cloud-long-values-{width}-{height}.png")))
+                self.assertTrue(window.grab().save(str(self.output / f"{mode}-{label}-long-values-{width}-{height}.png")))
 
     def test_cards_follow_viewport_changes_without_resizing_the_panel(self):
         panel = self.panel()

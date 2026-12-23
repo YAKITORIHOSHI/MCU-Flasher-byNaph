@@ -168,8 +168,34 @@
       return Boolean(text);
     };
 
+    // An input method (Windows text suggestions, a touch keyboard, an IME) can hand Enter over as keyCode 229
+    // or commit the line break itself. xterm then sent a line feed, which assistants take as a new line, or
+    // nothing, and Escape was lost. Outside a composition both keys keep their meaning.
+    let entered = 0;
+    const enter = (event) => {
+      event.preventDefault();
+      // A key and the line break it commits are one Enter: a second could confirm an assistant's next question.
+      if (event.timeStamp - entered > 50) term.input("\r");
+      entered = event.timeStamp;
+    };
+    term.textarea?.addEventListener("beforeinput", (event) => {
+      if (/^insert(LineBreak|Paragraph)$/.test(event.inputType)
+          || (event.inputType === "insertText" && event.data === "\n")) enter(event);
+    });
+
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
+      if (event.keyCode === 229 && !event.isComposing) {
+        if (event.code === "Enter" || event.code === "NumpadEnter") {
+          enter(event);
+          return false;
+        }
+        if (event.code === "Escape") {
+          event.preventDefault();
+          term.input("\x1b");
+          return false;
+        }
+      }
       const key = (event.key || "").toLowerCase();
       const ctrl = event.ctrlKey || event.metaKey;
       if (ctrl && event.shiftKey && key === "c") {

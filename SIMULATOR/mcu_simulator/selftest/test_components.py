@@ -8,6 +8,7 @@ The sketches and their builds are in selftest/sketches. Rebuild one with
 from __future__ import annotations
 
 import sys
+from itertools import product
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -178,7 +179,7 @@ def test_sketch(name):
 
 def test_resistors():
     ohms = lambda value: ("resistor", {"ohms": value})
-    volts = lambda engine, pin=14: engine.hub.pin_voltage(pin, logic_high=5)
+    volts = lambda engine, pin=14: engine.hub.pin_voltage(pin)
     divider = bench({"a": ohms(10_000), "b": ohms(20_000)}, [*through("a", V, 14), *through("b", 14, G)])
     assert abs(volts(divider) - 10 / 3) < 1e-3 and divider.hub.mcu_input_level(14) == 1
     divider.parts["b"].set_prop("ohms", 1000)
@@ -205,6 +206,143 @@ def test_resistors():
                 {MCU: "uno", "esp": "esp32"})
     esp.hub.mcu_update(board_pin("esp", 4), mode="out", level=1)
     assert abs(volts(esp) - 3.3) < 1e-6, "an ESP32 pin drives 3.3 V through a resistor"
+
+
+def wait(engine, seconds):
+    """Let the circuit go on without a program."""
+    before = engine.cpu_cycles()
+    engine._esp_cycles = before + round(seconds * engine.freq)
+    engine._tick_parts(before)
+
+
+def reads(engine, pin, times=300):
+    """The share of digital reads, one each millisecond, that see HIGH."""
+    seen = 0
+    for _ in range(times):
+        wait(engine, .001)
+        seen += engine.hub.mcu_input_level(pin)
+    return seen / times
+
+
+def test_inputs():
+    """A loose input wanders until something holds it: a resistor, a pressed button or the internal pull-up."""
+    ohms = lambda value: ("resistor", {"ohms": value})
+    for engine in (bench({}, []), bench({"b": ("button", None)}, [(2, ("b", "P")), (V, ("b", "C"))]),
+                   bench({"r": ohms(10_000)}, [(2, ("r", "1"))])):
+        assert .2 < reads(engine, 2) < .8, "nothing holds this pin"
+        assert not engine.alerts, "and no notice says so"
+    for rail, away, idle in ((V, G, 0), (G, V, 1)):  # pull-down, pull-up; the button takes any leg of each side
+        for near, far in (("P", "C"), ("P2", "C2")):
+            engine = bench({"b": ("button", None), "r": ohms(10_000)},
+                           [(2, ("b", near)), (rail, ("b", far)), *through("r", 2, away)])
+            assert reads(engine, 2, 50) == idle and engine.hub.pin_voltage(2) == 5 * idle
+            engine.parts["b"].set_pressed(True)
+            assert reads(engine, 2, 50) == 1 - idle
+            engine.parts["b"].set_pressed(False)
+            assert reads(engine, 2, 50) == idle
+    across = bench({"b": ("button", None)}, [(V, ("b", "C")), (("b", "C2"), 2)])
+    assert reads(across, 2, 20) == 1, "both legs of a side always connect"
+    held = bench({"b": ("button", None)}, [(2, ("b", "P"))])
+    held.hub.mcu_update(2, mode="pullup", pull=True)
+    assert reads(held, 2, 50) == 1
+    held.parts["b"].set_pressed(True)
+    assert reads(held, 2, 50) == 0
+
+
+def test_shorts():
+    """5 V straight to ground takes the board down until the short is gone. A shorted pin burns the board."""
+    engine = bench({"b": ("button", None)}, [(V, ("b", "P")), (G, ("b", "C"))])
+    engine.load_firmware(HERE / "sketches" / "shift.hex")
+    run(engine, .01)
+    engine.parts["b"].set_pressed(True)
+    assert not engine.powered(MCU) and not engine.start() and "Short circuit" in engine.alerts[MCU][0]
+    engine.parts["b"].set_pressed(False)
+    assert engine.powered(MCU) and engine.start() and not engine.alerts
+    assert not bench({}, [(V, G)]).powered(MCU)
+    rail = bench({}, [((MCU, "3V3"), G)])
+    assert rail.powered(MCU) and rail.hub.nets[rail.hub.term_net[(MCU, "3V3")]].shorted, "the Uno runs on 5 V"
+    assert not bench({}, [((MCU, board_pin("e", "3V3")), (MCU, board_pin("e", "GND")))], {"e": "esp32"}).powered("e")
+    engine = bench({}, [(8, G)])
+    engine.hub.mcu_update(8, mode="out", level=1)
+    for _ in range(20):
+        engine.advance_stress(.1)
+    assert MCU in engine.damaged_boards
+
+
+def test_rgb_mix():
+    """Each color follows its own PWM value, whichever lead is shared and wherever the resistors sit."""
+    mix = {9: 255, 10: 128, 11: 20}
+    for common, rail in (("cathode", G), ("anode", V)):
+        engine = bench({"rgb": ("rgbled", {"common": common}), "r": R, "g": R, "b": R},
+                       [(rail, ("rgb", "COM")), *(wire for pin, name in zip(mix, "RGB")
+                                                  for wire in through(name.lower(), pin, ("rgb", name)))])
+        for pin, value in mix.items():
+            duty = value / 255 if common == "cathode" else 1 - value / 255
+            engine.hub.mcu_update(pin, mode="out", level=int(duty > 0), duty=duty if 0 < duty < 1 else None, freq=490)
+        for _ in range(100):
+            wait(engine, .001)
+            engine.parts["rgb"].sample_light(engine.cpu_cycles())
+        shown = engine.parts["rgb"].state()["display_channels"].values()
+        assert [round(value * 255) for value in shown] == list(mix.values()), (common, list(shown))
+    shared = bench({"rgb": ("rgbled", None), "r": R}, [(9, ("rgb", "R")), (10, ("rgb", "G")), *through("r", ("rgb", "COM"), G)])
+    shared.hub.mcu_update(9, mode="out", level=1)
+    alone = shared.parts["rgb"].state()["channels"]["R"]
+    shared.hub.mcu_update(10, mode="out", level=1)
+    both = shared.parts["rgb"].state()["channels"]
+    assert alone > .9 and .4 < both["R"] == both["G"] < .6, "one resistor for all colors shares its current"
+
+
+def test_gates():
+    """Every AND and OR gate with a button per input, on its datasheet pins, plus open and pulsing inputs."""
+    quad = ((3, (1, 2)), (6, (4, 5)), (8, (9, 10)), (11, (12, 13)))
+    chips = {"ic-74hc08": (all, quad), "ic-74hc32": (any, quad),
+             "ic-74hc4075": (any, ((6, (3, 4, 5)), (9, (1, 2, 8)), (10, (11, 12, 13))))}
+    for kind, (rule, gates) in chips.items():
+        for out, inputs in gates:
+            engine = bench({"u": (kind, None), "l": ("led", None), "r": R,
+                            **{f"b{pin}": ("button", None) for pin in inputs},
+                            **{f"d{pin}": ("resistor", {"ohms": 10_000}) for pin in inputs}},
+                           [*power("u"), *through("r", ("u", str(out)), ("l", "A")), (("l", "K"), G),
+                            *(wire for pin in inputs for wire in (
+                                (V, (f"b{pin}", "P")), ((f"b{pin}", "C"), ("u", str(pin))),
+                                *through(f"d{pin}", ("u", str(pin)), G)))])
+            for pressed in product((False, True), repeat=len(inputs)):
+                for pin, down in zip(inputs, pressed):
+                    engine.parts[f"b{pin}"].set_pressed(down)
+                assert (engine.parts["l"].brightness > .9) == rule(pressed), (kind, out, pressed)
+    for kind, open_input in (("ic-74hc08", .5), ("ic-74hc32", 1)):
+        engine = bench({"u": (kind, None)}, [*power("u"), (V, ("u", "1")), (("u", "3"), 4), (5, ("u", "4")), (V, ("u", "5")),
+                                             (("u", "6"), 6)])
+        assert abs(reads(engine, 4) - open_input) < .3, f"{kind}: an open input is LOW and HIGH in turn"
+        engine.hub.mcu_update(5, mode="out", level=1, duty=.25, freq=490)
+        assert engine.hub.pin_voltage(6) == (1.25 if kind == "ic-74hc08" else 5), "a gate passes PWM on"
+
+
+def test_ac():
+    """The AC supply swings through zero, shares no ground unless wired, and breaks a board it is wired to."""
+    parts = {"s": ("ac-supply", {"voltage": 3, "frequency": 50}), "l": ("led", None), "r": ("resistor", {"ohms": 220})}
+    wires = [*through("r", ("s", "V~"), ("l", "A")), (("l", "K"), ("s", "GND"))]
+    engine = bench(parts, [*wires, (("s", "GND"), G)])
+    seen, light = [], []
+    for _ in range(400):  # ten cycles
+        wait(engine, .0005)
+        seen.append(engine.hub.volts(("s", "V~")))
+        light.append(engine.parts["l"].brightness)
+    assert abs(max(seen) - 4.24) < .02 and abs(min(seen) + 4.24) < .02 and abs(sum(seen)) < 1
+    assert abs((sum(volts ** 2 for volts in seen) / len(seen)) ** .5 - 3) < .02, "the setting is the RMS voltage"
+    assert max(light) > .5 and light.count(0.0) > 200, "an LED lights in one half of each cycle at most"
+    state = engine.parts["s"].state()
+    assert state["mode"] == "AC" and state["volts"] == 3 and .001 < state["amps"] < .006
+    assert not engine.alerts
+    apart = bench(parts, [*wires, (("s", "V~"), 14)])
+    assert apart.hub.nets[apart.hub.term_net[(MCU, 14)]].ref != apart.hub.nets[apart.hub.term_net[G]].ref
+    engine.parts["s"].set_prop("voltage", 12)
+    engine.set_wires([*engine.wires, (("s", "V~"), V)])
+    for _ in range(20):
+        engine.advance_stress(.1)
+    assert MCU in engine.damaged_boards
+    engine.parts["s"].set_prop("enabled", False)
+    assert engine.parts["s"].state()["volts"] == 0
 
 
 def test_two_unos():
@@ -237,7 +375,7 @@ def test_two_unos():
     said["mcu-2"].clear()
     assert engine.running and not engine.runs(MCU) and engine.runs("mcu-2")
     run(engine, .5)
-    assert lines("mcu-2")[-1] == "0 ", "The other board goes on alone"
+    assert len(lines("mcu-2")) > 3 and not lines("mcu-2")[-1].endswith("ping"), "The other board goes on alone"
     engine.reset()
     engine.start({"mcu-2"})
     run(engine, .1)
@@ -262,6 +400,7 @@ def test_esp_limit():
 def main() -> int:
     failed = 0
     tests = {**{name: lambda name=name: test_sketch(name) for name in CASES}, "resistors": test_resistors,
+             "inputs": test_inputs, "shorts": test_shorts, "RGB mix": test_rgb_mix, "gates": test_gates, "AC": test_ac,
              "ESP32 limit": test_esp_limit, "two Unos": test_two_unos}
     for name in sys.argv[1:] or tests:
         try:

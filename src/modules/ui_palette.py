@@ -102,3 +102,26 @@ def setup_text_palette(palette: dict[str, str], *, glass: bool = False) -> dict[
         if candidates:
             result[key] = min(candidates)[1]
     return result
+
+
+# Lite's paper: every setup window that Lite opened wears it.
+INK, YELLOW, GREEN, CORAL = "#171918", "#f5dc48", "#b3e7ac", "#ffae97"
+_LIGHT = dict(paper="#f6f3e8", surface="#fffdf6", ink=INK, muted="#595e58", border=INK, shadow=INK,
+              track="#eae7db", handle="#b2afa0", highlight="#fbeda6", disabled="#e5e3d8",
+              # Log inks, each at least 4.5:1 on the card, the paper and the selection.
+              green="#21642b", red="#992c1e", warn="#714f00", blue="#1f488c", magenta="#6a3d9a")
+_DARK = dict(paper="#1c201e", surface="#282e2a", ink="#eff2ea", muted="#b4beb6", border="#6c766e",
+             shadow="#080a09", track="#2e3430", handle="#5e6660", highlight="#574b1a", disabled="#323834",
+             green=GREEN, red=CORAL, warn=YELLOW, blue="#a1c7ff", magenta="#d9b8ff")
+
+
+def paper_palette(dark: bool) -> dict[str, str]:
+    """The setup window's T_ keys in Lite's light or dark colors."""
+    p = _DARK if dark else _LIGHT
+    return {
+        "T_BG_DARKEST": p["track"], "T_BG_DARK": p["disabled"], "T_BG_MID": p["paper"],
+        "T_BG_LIGHT": p["surface"], "T_BG_HOVER": p["highlight"], "T_BORDER": p["border"],
+        "T_BORDER_LIT": p["ink"], "T_TEXT": p["ink"], "T_TEXT_DIM": p["muted"], "T_TEXT_BRIGHT": p["ink"],
+        "T_GREEN": p["green"], "T_RED": p["red"], "T_YELLOW": p["warn"], "T_CYAN": p["blue"],
+        "T_MAGENTA": p["magenta"], "T_SHADOW": p["shadow"], "T_HANDLE": p["handle"],
+    }

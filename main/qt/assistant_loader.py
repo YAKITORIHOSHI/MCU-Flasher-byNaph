@@ -163,7 +163,6 @@ class AssistantLoader(QFrame):
         self._name = name
         self._hint.setText(f"{name} is taking longer than usual. Its first run in a project can take a minute.")
         self.retry_button.setText("Retry" if self.width() < 200 else f"Retry {name}")
-        self.retry_button.setToolTip(f"Retry {name}")
 
     def show_idle(self, message: str) -> None:
         self._show(f"{self._name} AI Assistant", message, loading=False, error=False)
@@ -222,7 +221,6 @@ class AssistantLoader(QFrame):
         self._trace.setFixedWidth(min(132, max(48, width - 32)))
         self.reveal_button.setText("Show output" if width < 200 else "Show startup output")
         self.retry_button.setText("Retry" if width < 200 else f"Retry {self._name}")
-        self.reveal_button.setToolTip("Show startup output")
         # The mark and the trace yield before any words do.
         self._mark.setVisible(height >= 190)
         self._trace.setVisible(self._loading and height >= 110)
@@ -267,7 +265,6 @@ def restart_controls(parent: QWidget, on_restart) -> tuple[QFrame, QPushButton]:
     button.setFixedHeight(24)
     button.setIconSize(QSize(13, 13))
     button.setCursor(Qt.CursorShape.PointingHandCursor)
-    button.setToolTip("Start a fresh AI assistant session in this project")
     button.setAccessibleName("Restart AI assistant")
     button.setAutoDefault(False)
     button.clicked.connect(lambda *_: on_restart())

@@ -991,6 +991,44 @@ def qt_smoke(app, render_dir=None):
             assert not any(backend.modified_files.values()), "Pulled buffers remained dirty"
             assert not window._editor_panel.bridge._buffer_snapshots
             print("Confirmed cloud Pull replaces all Monaco source buffers and clears dirty recovery: OK")
+            # A sketch can hold one name twice, at its root and in src/h: a Pull once gave both tabs one path.
+            rows = backend.get_project_files()
+            twin = {**rows[1], "path": str(backend.sketch_dir_path / "src" / "h" / rows[1]["name"])}
+            backend.get_project_files = lambda: [*rows, twin]
+            window._editor_panel.reload_cloud_snapshot(callback=read_twin_tabs,
+                failure_callback=lambda: finish(AssertionError("Two files with one name failed the source reload")))
+
+        tab_paths = ("JSON.stringify([...document.querySelectorAll('#tab-bar .tab')]"
+                     ".map(tab => tab._filePath).filter(Boolean).sort())")
+
+        @checked
+        def read_twin_tabs():
+            page.runJavaScript(tab_paths, check_twin_tabs)
+
+        @checked
+        def check_twin_tabs(value):
+            assert json.loads(value) == sorted(row["path"] for row in backend.get_project_files()), value
+            print("Two files with one name keep a tab and a path each: OK")
+            # When a page cannot take the pulled files, a fresh one starts from disk without the old text.
+            backend.modified_files[source_path] = True
+            window._editor_panel.bridge._buffer_snapshots[source_path] = unsaved
+            recovery_deadline[0] = time.monotonic() + 15
+            window._editor_panel.reload_from_disk()
+            QTimer.singleShot(150, read_fresh_page)
+
+        @checked
+        def read_fresh_page():
+            page.runJavaScript("window.__mcuProjectLoadReady === true ? window.editorInstance?.getValue() : null",
+                               check_fresh_page)
+
+        @checked
+        def check_fresh_page(value):
+            if value != "// pulled sketch\n" and time.monotonic() < recovery_deadline[0]:
+                QTimer.singleShot(150, read_fresh_page)
+                return
+            assert value == "// pulled sketch\n", f"A fresh page kept old text: {value!r}"
+            assert not any(backend.modified_files.values()), backend.modified_files
+            print("A fresh editor page reads the pulled files from disk: OK")
             finish()
 
         @checked

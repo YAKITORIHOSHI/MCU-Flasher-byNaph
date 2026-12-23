@@ -69,6 +69,45 @@ byte positions in `desktop/native-ui/src/workspace_icon.rs`). After a change reb
 called after its contents (`start_menu.local_icon`). Verify with `verify_ubuntu_launcher.py`, `verify_start_menu.py`,
 `verify_controls.py` and `verify_monitor_matrix.py`.
 
+## December 22: Cloud button, drawing in one frame, Enter, key priority, Lite's editor and terminal
+
+**Cloud button.** `show_cloud_dialog` opens `CloudSketchPanel(this_sketch=True)`: the open sketch only, with Push
+changes, Pull latest and Versions once it is linked and **Upload local** until then (`service.sketch(id)` reads that
+one entry). The project selector keeps the list. After an upload `_offer_cloud_copy` asks to download the cloud copy
+and work on it; `_open_sketch` opens it in the same window when it replaces the sketch just uploaded. A pull maps root
+files that `sketch_layout.organize` moved into `src/`, `syncTabPaths` pairs tabs by path ID, and a page that did not
+take the restored files is loaded afresh (`EditorPanel.reload_from_disk`), so the window always unlocks. Verify with
+`verify_cloud_sketch_service.py`, `verify_cloud_sketch_ui.py`, `verify_cloud_editor_manifest.py`, `verify_sketch_layout.py`.
+
+**One frame, one size.** The editor page fits its sheet in its own resize event (`fitSheet` in `index.html`); Qt's
+number only says how the two differ. A glass backdrop stretches its last images during a drag and draws exactly once
+the changes stop (`glass._draw_pane_image`, `_KEPT_BORDER`). `make_native` gives only the widgets that host a foreign
+window a system window: Qt otherwise makes every ancestor and sibling native, and Windows moves each at its own
+moment. `MCUMainWindow.resizeEvent` sends the bars' layout requests at once, `set_spacing` skips a spacing that is
+already set, and the cursor filter returns first for paint and move events. While a splitter or window edge is dragged,
+`EditorPanel._fit_web_view` lets the page grow to the screen's size inside its clip and fits it once at the end: a page
+that follows each step arrives a few frames late and Windows shows the gap as a band. Verify with `verify_glass.py`,
+`verify_monitor_matrix.py`, `verify_performance.py` and `node direct/verify_editor_layout_scheduling.js`.
+
+**Web pages below 100%.** At an Interface size under 100% (Mint's Compact is 87.5%) Qt paints only that share of a web
+view. Every `QWebEngineView` other than the editor calls `responsive.show_whole_page(view)` before its page loads: the
+surface grows past the view and the page's own scrollbar gutters cover the hidden part. The editor corrects itself in
+`_fit_web_view`. Verify with `verify_compact_pages.py`.
+
+**Enter in the assistant.** OpenCode 1.x installs its 64 MB plugin package into every settings folder it finds and
+answers no Enter until that ends. The app no longer makes such folders (sketch skills go to `.agents/skills`;
+`file_utils.retire_opencode_folder` removes a `.opencode` that holds only generated files), and
+`opencode_npm.prepare_plugin_packages` installs the package once, from `opencode_plugin_lock.json`, before the
+assistant starts. `terminal_links.js` also takes Enter and Escape that an input method hands over (keyCode 229 or
+`beforeinput`). Verify with `verify_opencode_repair.py`, `verify_ai_agents.py` and `verify_terminal_scroll.py`.
+
+**Secret Keys.** `CloudKeyPicker` has a check box per key. `secret_keys.priority(sketch)` ("local" or "global", in the
+sketch's `secret_keys.json`, which Clean keeps) settles a name both stores hold; `priority_row` sets it in Main and
+Lite. The Android app has no such choice yet: the sketch's own key wins there.
+
+**Lite.** `src/editor.rs` and `src/code.rs` are the Code editor, `src/terminal.rs` the terminal; `LITE-MODE/AGENTS.md`
+has their rules. The port list refreshes by itself, and recent boards are only in their own menu.
+
 ## December 16: the AI presses Clean/Compile/Upload, monitor logs, status button, web colors
 
 **AI buttons.** `src/agent-bin/mcu-flasher` (sh; under Git Bash it uses `src/_python/python.exe`) and
@@ -375,7 +414,7 @@ loop, umask gains 022). `LITE-MODE/run.sh` does the same in bash. Verify with
 still wait for `ready`), the header has no "by Naph", and `port_mark` sits beside Serial port while the
 monitor's port box shows only the port. After a Rust change rebuild `UBUNTU`, `UBUNTU_ARM64` (cargo-zigbuild,
 glibc 2.39) and `WINDOWS.exe` (zigbuild with `WINDRES=~/.local/share/zig-0.14.1/windres` and `AR=~/.local/share/zig-0.14.1/zig-ar`, wrappers that run `zig rc` and `zig ar`; zig 0.14.1 is `~/.local/bin/zig`), then run
-`cargo test`, `tools/verify_layout.py` (39 previews, `about` included) and `direct/verify_lite_launch.py`.
+`cargo test`, `tools/verify_layout.py` (46 previews) and `direct/verify_lite_launch.py`.
 Lite's worker snapshots and stages the `src/` folders and `data/` (`_layout_folders`, `_first_root_file`)
 and copies a sketch's sealed Local Keys (`_stage_sealed_keys`). In Lite `APP_ROOT` is the engine snapshot,
 so `isolation.child_setup` points `secret_keys._home` at the main app's `src/.user-data/<os>/data/secret-keys`
@@ -579,8 +618,8 @@ Verify `node direct/verify_editor_resources.js` and `verify_editor_review_ui.py`
 **Skills for every assistant.** `file_utils._install_sketch_skills` writes the sketch's
 skills (`sketch-workflow`, `mcu-sketch-target`, `serial-monitor-output`, from
 `_sketch_skills()`) for each agent found by files (`_installed_agent_ids`, cached 15 s):
-`.opencode/skills` always, `.claude/skills` for Claude (OpenCode reads it too),
-`.agents/skills` for Codex and Antigravity, and the isolated Hermes's own
+`.agents/skills` always (OpenCode, Codex and Antigravity read it), `.claude/skills` for
+Claude (OpenCode reads it too), and the isolated Hermes's own
 `skills/mcu-flasher`, because Hermes loads project skills only from trusted git checkouts.
 Skills of agents no longer found are retired only when they are ours (marker, or our name
 with `.mcu_flasher_build_cache`); a user's skill of the same name is never overwritten.
@@ -606,7 +645,7 @@ assistant pane names it). Verify `verify_ai_changes.py`, `verify_ai_revert.py` a
 `verify_prompt_sources.py`.
 
 **Assistant text size, serial colors, Frost White.** Settings › AI Assistant stores
-`shared.ai_assistant_scale` (75–200 %). Both platforms apply it live
+`shared.ai_assistant_scale` (75–200 % of 12 pt; the monitor font never changes it). Both platforms apply it live
 (`ai_assistant_scale_changed`). Windows puts the computed font size in the owned
 tool session directory before the helper starts and sends later changes to xterm
 as WebSocket controls. Fit once at the new size without restarting the PTY.
@@ -661,12 +700,17 @@ with `sheet_spec` on top. The project selector's Cloud section (`cloud_sketch_pa
 same liquid glass: glass inputs with selection colours, a list with hover and selected rims,
 `liquid_button_sheet(mode, "glass", radius=11)` buttons and an accent `cloudPrimary` button.
 
-**Start menu (Windows).** After the update checks, Setup runs `src/modules/start_menu.py` in
-a child process (`python -I start_menu.py LINK TARGET ICON WORKDIR`, standard library only)
-to write "MCU Flasher by Naph.lnk" to the user's Programs folder (FOLDERID_Programs), aimed at
-`LAUNCHER/WINDOWS.exe` with `src/assets/mcu_icon.ico` and the app's AppUserModelID, so
-Windows Search finds it. It is written beside as `.partial` and replaced in place; a failure is
-a warning, never a stop. Verify `verify_start_menu.py`.
+**Menu entries (owner, December 23: every Bootstrap lists all three programs).** On Windows, the Bootstraps of
+Main, Lite and the Simulator call `start_menu.ensure_entry(root, name=...)` for each of `start_menu.PROGRAMS`.
+It runs `src/modules/start_menu.py` in a child process (standard library only), which writes the shortcut to the
+user's Programs folder (FOLDERID_Programs) with that program's launcher, icon and app ID, so Windows Search finds
+it. It is written beside as `.partial` and replaced in place; a failure is a warning, never a stop. Verify
+`verify_start_menu.py` and `verify_user_install.py`.
+
+**Hover cards say only what the screen does not (owner, December 23).** No tooltip repeats a caption or a row.
+`main.qt.theme.tips_only_when_cut(widget)` gives a list or one-line label its full text on hover only where that text
+is cut; Lite's rows do the same through `galley.elided`. Keep a tooltip for an icon without a caption, a shortcut, the
+reason a control is off, or a consequence. Verify `verify_tooltips.py`.
 
 **Actual Board for every family.** ESP chips are read by esptool (`_probe_chip_info`, plus
 the USB bridge row). Every other board goes through `_probe_board_details` in both upload
@@ -803,10 +847,10 @@ never row 0, then regrays the list.
 
 Ubuntu All Apps also lists MCU Lite (`install_desktop.lite_desktop_entry`,
 file `dev.naph.mcuflasher.lite.desktop` matching Lite's Wayland app ID, icon
-`mcu-flasher-lite`). `register_completed_installation` writes it after setup;
-`launch.py` calls `refresh_registered_lite` on normal launches so earlier
-installations gain it. Both touch only the owned installation whose main entry
-exists. Install icons through `install_icon`: GTK/GNOME Shell rescan a user
+`mcu-flasher-lite`) and MCU Simulator. `register_completed_installation` writes all three after setup, and
+`launch.py` calls `refresh_menu_entries` at every start, so a missing entry comes back. Both touch only the owned
+installation. The Simulator's setup calls `install_desktop.register_programs`, which leaves the entries of
+another copy that still exists. Install icons through `install_icon`: GTK/GNOME Shell rescan a user
 icon theme only when `icons/hicolor` itself changes, so a real icon change bumps
 its timestamp (as xdg-icon-resource does). GNOME never re-matches an already
 open window, so a Lite window opened before its entry keeps a generic icon until
@@ -971,6 +1015,18 @@ fallback when that fails; a forwarded terminal launch keeps `--bootstrap-window`
 `owned_installation_elsewhere`, `BootstrapWindow.open`, `.adopt` and
 `open_first_run_window`: this account has a real installation.
 
+**Setup windows have no title bar** (owner, December 23): `main/qt/frameless.py` removes the frame, rounds the
+corners at the end of `paintEvent` and moves the window with the pointer; Main, Lite and the Simulator's setup use it,
+`bootstrap_holding_window.py` and `SIMULATOR/launcher/windows.cs` do the same with native calls. A stylesheet
+background is not drawn on a translucent top-level window, so paint it. Escape never hides a running setup, and a
+failed one shows **Close**. Verify `verify_ubuntu_bootstrap_window.py`.
+
+**A missing program comes back** (owner, December 23): every start calls `app_update.restore_missing_programs`, which
+compares the folder with `PROGRAM_FILES` and downloads this copy's own recorded commit in a detached process, adding
+absent files only (`RESTORES_A_DAY`, never in a Git checkout or with updates off; log `restore-programs.log`).
+Main itself is restored by the Simulator's `bootstrap.py::check_folder`, its `launcher/windows.cs` and Lite's
+`src/restore.rs`. Verify `verify_app_update.py` and the Simulator's `test_bootstrap.py`.
+
 Quick board stage (Linux): setup passes `offline_bootstrap.py --auto`,
 which decides in the private runtime (system Python cannot import PlatformIO, so
 its old `ready()` check was always false and every repair re-ran the complete
@@ -997,9 +1053,9 @@ exist. Each board is stamped for its manifest protocol and for '' (the app's `up
 empty when none is chosen, `_prepare_target_tools` looks up that stamp). Three failed boards stop the
 pass; the rest prepare on first compile. `CATALOG_SCHEMA` 3 makes earlier installs run it once.
 Bootstrap has no Start menu or All Apps entry of its own (owner, December 16: it always comes with the app
-and Lite). `start_menu.LEGACY_NAMES` removes an old "MCU Flasher Bootstrap.lnk", and
+and Lite). `start_menu.PROGRAMS` names the old shortcuts to remove, such as "MCU Flasher Bootstrap.lnk", and
 `install_desktop.remove_bootstrap_entry` an old `mcu-flasher-bootstrap.desktop` (from
-`register_completed_installation` and `refresh_registered_lite`). Run from a network share, the shell
+`register_completed_installation`). Run from a network share, the shell
 draws no icon from it: `start_menu.local_icon` copies the .ico to `%LOCALAPPDATA%\MCU-Flasher\icons`. Start
 and Search keep the icon an app ID had when first seen, through SHCNE_UPDATEITEM (seen on the VM: Lite, with
 no app ID, took the new icon; MCU Flasher stayed blank), so `write_link` deletes a shortcut whose
@@ -3156,7 +3212,7 @@ MCU Flasher by Naph/
 - All four terminal pages create xterm with `allowProposedApi: true` and `scrollbar: {showScrollbar: false}` (no scrollbar, so the fit addon reserves no width), then call `mcuTerminalEngine(term)` from `terminal_links.js`: Unicode 11 widths, glyph rescaling and the WebGL renderer, falling back to the DOM renderer without WebGL2 or on context loss. Keep the viewport-scoped CSS hiding the empty `.xterm-viewport`'s native track, and reading padding on the xterm element so fitting subtracts it once. Windows pages add `windowsPty` (`terminal_frames.xterm_windows_pty()`) and `reflowCursorLine: true`, VS Code's settings for the bundled conpty.dll that pywinpty links. xterm holds synchronized output (DECSET 2026) and answers its DECRQM itself, so hosts pass PTY output straight through. Kitty keyboard, win32-input-mode and `scrollOnEraseInDisplay` stay off: `PromptInputTracker` reads plain key bytes. As in VS Code, a row-count change clears the selection. Preserve scrollback, wheel and keyboard scrolling, output acknowledgement and PTY input; do not hide session-tab navigation or edit the vendored files. `direct/verify_terminal_scroll.py` verifies both actual offline pages with fixture transports, computed styles, real wheel/Shift+PageUp events, retained history, viewport fill at lower/fractional scales and no PTY input; verifiers default to `--disable-gpu` (DOM renderer), so also run it and `verify_embedded_viewports.py` with `QTWEBENGINE_CHROMIUM_FLAGS=--ignore-gpu-blocklist` on a machine with a GPU to cover WebGL.
 - `_heal_private_python_runtime()`: Restores a damaged/missing `src/_python` from `src/python-runtime` and deletes the `src/_python.previous-*` copies `run.vbs` moved aside.
 - `_ensure_platformio_core_prebuilt()`: Downloads pre-built PlatformIO toolchain zip with progress bar, resume, and SHA-256 verification.
-- **Strict Private Python Guard**: `src/modules/private_python_guard.py` ensures the application never executes under desktop/system Python.
+- **Strict Private Python Guard**: `src/modules/private_python_guard.py` ensures the application never executes under desktop/system Python. Owner, 2026-12-23: "MUST ONLY USE THE EMBEDDED PYTHON". `platformio_build_env.build_environment` and `arduino_cli_support._cli_environment` put its folder first on PATH, so a recipe that runs `python3` gets it too (`verify_incremental_builds.py`); Lite and the Simulator start with it or not at all.
 - Progress reporting is streamed inline with download percent, speed (MB/s), and extraction progress.
 
 ---
@@ -3278,8 +3334,8 @@ it. The Build Console reports duplicates on every build.
 
 Cloud records `meta/edited_at` (newest changed source's save time) only when sources
 change; an unchanged push adds no revision. The link stores the cloud revision's
-source hashes for Cloud Auto-Save (`main/core/cloud_autosave.py`), which never holds
-a local save, polls every 5 s and pushes at most once per `shared.cloud_autosave_seconds`
+source hashes for Cloud Auto-Save (`main/core/cloud_autosave.py`), which works only with
+Auto-Save on, waits until nothing is unsaved, never holds a local save, polls every 5 s and pushes at most once per `shared.cloud_autosave_seconds`
 (Settings field, 5–3600, default 15). A write the published rules refuse retries without `edited_at`.
 Only an actual push animates the toolbar cloud arrow in the owning workspace.
 Clear the activity state on acknowledgement, conflict or failure.

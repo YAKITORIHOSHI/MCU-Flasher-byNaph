@@ -12,7 +12,7 @@ description: The window of MCU Simulator. Covers the layout, MCU and Components 
   - MCU has one tab for each board, and each board has the pages Sketch, Serial, Pins and Inspector.
   - Inspector shows the board first, then a card for each part wired to it. The owner wants part Inspectors here and not in Components.
   - Components has the library and nothing else, at full height.
-- Toolbar: project, Resources, Flash, Play, Pause, Stop, Reset, speed, theme, charge flow, the BETA tag and the status.
+- Toolbar: project, Resources, Play, Pause, Stop, Reset, speed, theme, charge flow, the BETA tag and the status.
 
 | Piece | Code |
 | --- | --- |
@@ -67,6 +67,7 @@ A value that changes must not move or resize anything around it. The owner repor
 
 - `gui/code_editor.py::CodeEditor` is a Qt text field and always holds the sketch. Read and change the text there, as with any other field, and Monaco follows.
 - `gui/code_editor.py::MonacoHost` is the one Monaco of a window. It moves to the sketch that is showing, so never make one for each board.
+- `gui/code_editor.py::MonacoHost.fit` tells the page its size when it shows or resizes. Monaco measures once and then keeps the old width.
 - The last keystrokes reach the text field a moment after they are typed. Call `gui/code_editor.py::CodeEditor.sync` before you save, compile or compare a sketch.
 - Monaco itself is `../src/editor/bundle.js` and belongs to MCU Flasher. Change only the simulator's page, `gui/code_editor.html`.
 - `main.py` draws web pages without the graphics card, by setting QT_QUICK_BACKEND to `software`. The glass shows through Monaco that way, and it needs no graphics driver. Keep that setting.

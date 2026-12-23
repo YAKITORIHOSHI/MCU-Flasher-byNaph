@@ -33,6 +33,7 @@ from main.qt.sketch_row_delegate import (
     SKETCH_CLOUD_ROLE, SketchRowDelegate, SKETCH_LANGUAGE_ROLE as _RECENT_LANGUAGE_ROLE,
 )
 from main.qt.taskbar import window_hidden, window_shown
+from main.qt.theme import tips_only_when_cut
 from src.modules.ui_palette import setup_text_palette
 
 from main.core.cloud_sketch_service import read_project_link
@@ -760,6 +761,7 @@ class ProjectDialog(GlassDialog):
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Maximum)
         preview.addWidget(self._existing_preview_lbl)
         self._existing_files_list = QListWidget(self._preview_box)
+        tips_only_when_cut(self._existing_files_list)
         self._existing_files_list.setObjectName("existing-project-files")
         self._existing_files_list.setAccessibleName("Files in selected sketch project")
         self._existing_files_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -831,7 +833,6 @@ class ProjectDialog(GlassDialog):
         self._template_combo.addItem("Blink (LED_BUILTIN)", "blink")
         form.addRow("Template", self._template_combo)
         self._cb_include_h = QCheckBox("Include header file (.h)", self._form_box)
-        self._cb_include_h.setToolTip("Create the project header and include it in the generated sketch sources.")
         self._cb_include_h.stateChanged.connect(self._update_new_preview)
         form.addRow(self._cb_include_h)
         self._cb_include_cpp = QCheckBox("Include implementation file (.cpp)", self._form_box)
@@ -1028,6 +1029,7 @@ class ProjectDialog(GlassDialog):
         self._recent_hint_lbl.setWordWrap(True)
         layout.addWidget(self._recent_hint_lbl)
         self._recent_list = QListWidget(tab)
+        tips_only_when_cut(self._recent_list)
         self._recent_list.setMinimumHeight(90)
         self._recent_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._recent_list.setItemDelegate(SketchRowDelegate(self._recent_list, recent=True))
@@ -1910,10 +1912,10 @@ class ProjectDialog(GlassDialog):
         folder_row = QHBoxLayout()
         folder_row.addWidget(hint, 1)
         self._open_folder_btn = self._action("Open folder", "secondary", self._open_project_folder, tab)
-        self._open_folder_btn.setToolTip("Open the selected sketch's actual project folder in your file manager")
         folder_row.addWidget(self._open_folder_btn)
         layout.addLayout(folder_row)
         self._open_projects_list = QListWidget(tab)
+        tips_only_when_cut(self._open_projects_list)
         self._open_projects_list.setItemDelegate(SketchRowDelegate(self._open_projects_list))
         self._open_tags_revision = 0
         self._open_projects_list.setMinimumHeight(90)

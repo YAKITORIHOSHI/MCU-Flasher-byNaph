@@ -30,7 +30,8 @@ except ImportError:  # e.g. a Windows runtime from before the simulator needed i
     QWebEngineView = None
 
 MONACO = Path(__file__).resolve().parents[3] / "src" / "editor"
-LANGUAGES = {".md": "markdown", ".html": "html", ".css": "css", ".js": "javascript", ".json": "json", ".txt": "plaintext"}
+LANGUAGES = {".md": "markdown", ".html": "html", ".htm": "html", ".css": "css", ".js": "javascript",
+             ".json": "json", ".txt": "plaintext"}
 PAIRS = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'"}
 _ids = count(1)
 
@@ -138,6 +139,7 @@ class MonacoHost(QObject):
             focused = editor.hasFocus()
             editor.set_monaco(self.view)
             self.view.show()
+            self.fit()
             if focused:
                 self.view.setFocus()
 
@@ -155,6 +157,8 @@ class MonacoHost(QObject):
 
     def fit(self) -> None:
         self.view.setGeometry(self.editor.contentsRect().adjusted(2, 2, -2, -2))
+        if self.view.isVisible():
+            self.run("layout")
 
     def look(self) -> None:
         if not self.ready:
@@ -165,7 +169,6 @@ class MonacoHost(QObject):
         sheet = theme.Theme.BG_DARKEST
         self.run("look", {
             "dark": not light, "inks": inks, "size": max(12, face.pixelSize()),
-            "font": f"'{face.family()}', 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace",
             "colors": {
                 "editor.background": "#00000000", "editorGutter.background": "#00000000", "editor.foreground": plain,
                 **{f"editorBracketHighlight.foreground{level}": plain for level in range(1, 7)},
@@ -320,7 +323,9 @@ class CodeEditor(QPlainTextEdit):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not event.spontaneous() and self.isEnabled() and (host := self._host(create=True)) is not None:
+        if self.in_monaco:
+            self._host().fit()
+        elif not event.spontaneous() and self.isEnabled() and (host := self._host(create=True)) is not None:
             host.show(self)
 
     def hideEvent(self, event):
@@ -330,8 +335,8 @@ class CodeEditor(QPlainTextEdit):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self.in_monaco:
-            self._host().fit()
+        if (host := self._host()) is not None and host.ready and host.editor is self:
+            host.fit()
         self._show_page()
 
     # ── the text field on its own ────────────────────────────────────────────

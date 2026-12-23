@@ -111,7 +111,7 @@ class UbuntuPtyLifecycleChecks(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         from main.core.sketch_guidance import SKILL_NAMES
-        for name in ("AGENTS.md", ".opencodeignore", *(f".opencode/skills/{skill}/SKILL.md" for skill in SKILL_NAMES)):
+        for name in ("AGENTS.md", ".opencodeignore", *(f".agents/skills/{skill}/SKILL.md" for skill in SKILL_NAMES)):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("Fixture guidance", encoding="utf-8")
@@ -213,7 +213,7 @@ class UbuntuPtyLifecycleChecks(unittest.TestCase):
             project = create_project_scaffold(str(self.root), "Micro", language="micropython")
             self.assertTrue(prepare_context(SimpleNamespace(), project))
         self.assertIn("MicroPython sketch", (project / "AGENTS.md").read_text(encoding="utf-8"))
-        self.assertTrue((project / ".opencode/skills/mcu-sketch-target/SKILL.md").is_file())
+        self.assertTrue((project / ".agents/skills/mcu-sketch-target/SKILL.md").is_file())
 
     def test_actual_backend_queue_acknowledges_the_requested_revision_in_fixture_storage(self):
         from main import web_bridge

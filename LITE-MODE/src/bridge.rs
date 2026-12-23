@@ -8,7 +8,8 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MAX_FRAME: usize = 1024 * 1024;
+/// One source file as JSON (`MAX_FRAME` in python/worker.py).
+const MAX_FRAME: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub struct Event {
@@ -61,16 +62,14 @@ fn python(root: &Path) -> Result<PathBuf, String> {
     #[cfg(windows)]
     let candidates = [
         original.join("env/Scripts/python.exe"),
-        root.join(".venv/Scripts/python.exe"),
         original.join("src/_python/python.exe"),
     ];
     #[cfg(not(windows))]
-    let candidates = [
-        original.join(".venv-linux/bin/python"),
-        root.join(".venv/bin/python"),
-    ];
-    candidates.into_iter().find(|p| p.is_file()).ok_or_else(||
-        "Python tools are missing. Run LITE-MODE/tools/setup.py with Python 3.11+ or prepare the main app's private runtime.".into())
+    let candidates = [original.join(".venv-linux/bin/python")];
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| "Python tools are missing. Start MCU Flasher once to prepare them.".into())
 }
 
 impl Bridge {
@@ -158,7 +157,7 @@ fn run(
             {
                 Ok(0) => break,
                 Ok(_) if frame.len() > MAX_FRAME => {
-                    let _ = tx.send(Event::error("Tool response exceeded the 1 MiB limit"));
+                    let _ = tx.send(Event::error("Tool response exceeded the 8 MiB limit"));
                     break;
                 }
                 Ok(_) => {

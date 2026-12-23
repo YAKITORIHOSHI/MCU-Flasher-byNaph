@@ -1,5 +1,21 @@
 # Lite verification
 
+## Code editor, terminal, file view, key priority and icon (main app round of 2026-12-22)
+
+- 88 Rust tests pass (one is ignored) and strict Clippy has no warnings. They cover the editor's undo, find,
+  saving and unsaved-change questions, the terminal's keys, colors and scrolling, the file view, the board and
+  sketch menus' width, and the port list that refreshes by itself.
+- The Python tools pass: `tools/verify.py` 228 checks (reading and saving sketch files, a file changed outside Lite,
+  the Local/Global key choice that Clean keeps), preparation 62, shared store 20, history and search 30, resources 16,
+  Developer Access 25.
+- `tools/verify_layout.py` renders all 46 previews with the new `UBUNTU`, including `code`, `code-narrow-dark`,
+  `terminal` and `terminal-short-dark`. `assets/preview.png` and `preview-dark.png` are its `wide` previews.
+- All three programs are rebuilt with zig 0.14.1: `UBUNTU` and `UBUNTU_ARM64` need nothing newer than GLIBC_2.39, and
+  `WINDOWS.exe` holds all eight pictures of `assets/lite.ico`. Main's `direct/verify_lite_launch.py` (10 tests) passes.
+- On Windows 11 (a VirtualBox machine, started from Program Files) `WINDOWS.exe` opens a sketch, colors its code, types
+  below the last line, saves with Ctrl+S and runs PowerShell in the sketch folder. The machine's display adapter has no
+  OpenGL 2, so Qt's software `opengl32.dll` stood beside the program for this test; without it Lite does not start there.
+
 ## Boot bar, action locks and Serial clear default (main app round of 2026-12-21)
 
 - 73 Rust tests pass, including `hard_reset_leaves_only_the_connected_boot_row` and

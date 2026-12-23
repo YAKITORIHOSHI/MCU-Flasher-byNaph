@@ -1,20 +1,32 @@
 ---
 name: simulator-electrical
-description: How MCU Simulator models electricity. Covers nets, resistors, supplies, the USB limit and undervolt, the DC supply, current draw, overload, burning, damage and reset. Read before touching sim/pinhub.py, sim/power.py, sim/usb_rail.py, sim/dc_load.py, sim/stress.py or sim/light.py.
+description: How MCU Simulator models electricity. Covers nets, the circuit solver, pull-ups and loose inputs, shorts, supplies, AC, the USB limit and undervolt, the DC supply, current draw, overload, burning, damage and reset. Read before touching sim/circuit.py, sim/pinhub.py, sim/power.py, sim/usb_rail.py, sim/dc_load.py, sim/stress.py or sim/light.py.
 ---
 
 # The electrical model
 
-The model aims for results a person would recognise from a bench. It is not a full circuit solver. Simplifications are marked in the code with a comment that starts with "shortcut:" and says what a better model would need. Keep that habit, so nobody mistakes an estimate for a fact.
+The model aims for results a person would recognise from a bench. Kirchhoff's current law gives the voltages and currents, and there are no capacitors or coils. Simplifications are marked in the code with a comment that starts with "shortcut:" and says what a better model would need. Keep that habit, so nobody mistakes an estimate for a fact.
 
 ## Nets
 
-- `sim/pinhub.py::PinHub` joins wired terminals into nets and works out one state for each: level, pull, PWM, analog voltage, rail voltage or short. `sim/pinhub.py::PinHub.recompute` holds those rules.
+- `sim/pinhub.py::PinHub` joins wired terminals into nets and works out one state for each: level, PWM, analog voltage, rail voltage, short or loose. `sim/pinhub.py::PinHub.recompute` holds those rules.
 - Two different rails on one net, or a high and a low output together, are a short. A shorted net has no level.
-- **A resistor does not join its two nets.** A part that can be driven through a resistor must follow `sim/pinhub.py::PinHub.resistor_path`. Reading only its own net makes the part look dead behind a resistor. Test every new part both with and without one.
+- **A resistor does not join its two nets.** It is one of the paths that a part lists in `sim/parts/base.py::Part.conductors`, as two pins, a resistance and, for a diode, a voltage drop. `sim/circuit.py::solve` then works out every net between the things that drive, and each part hears its own current in `sim/parts/base.py::Part.on_current`. A part never searches the wiring itself.
+- PWM on a path is solved for each state of its outputs and averaged, so three PWM colors through one shared resistor mix as they do on a bench.
 - A terminal is written as an owner and a pin. The first board's pins keep plain names and every later board's pins carry the board's id. Always build the key with `sim/pinhub.py::board_pin`, never by hand.
 - Breadboard strips and other fixed joints come from `sim/parts/base.py::Part.internal_connections`.
 - Feedback between ICs is settled a limited number of times by `sim/pinhub.py::PinHub.outputs_changed`, so an oscillating circuit cannot freeze the app.
+
+## Loose inputs
+
+- An input that nothing holds is loose. `sim/pinhub.py::PinHub.loose_volts` lets its voltage wander, and `sim/pinhub.py::PinHub.input_level` turns that into HIGH and LOW in turn, for boards and for the inputs of ICs.
+- Anything that holds the net steadies it: a pull-up or pull-down resistor, a pressed button, the internal pull-up or an output. `sim/pinhub.py::HELD_VOLTS` is how little the net may still wander to count as held.
+- The app shows no notice about a loose input. See `simulator-circuit-rules`.
+
+## Shorts
+
+- A supply rail wired to its own ground is a short. On a board's main rail it cuts the power and the board goes off, with `sim/power.py::BoardPower.short_alert` as the reason. It comes back when the wire is gone and Play is pressed.
+- A shorted output pin carries far more than its rating, so the board burns like any other overload. See `sim/stress.py::PIN_SHORT_AMPS`.
 
 ## The circuit is off until Play
 
@@ -24,14 +36,16 @@ The model aims for results a person would recognise from a bench. It is not a fu
 
 - `sim/power.py::resolve_power` finds each board's source from USB, enabled DC supplies and the outputs of boards that already have power. A board can feed another board, but a loop cannot start itself.
 - `sim/power.py::input_limits` holds the accepted voltage for each input pin, and `sim/power.py::BoardPower` the result, including the sentence that the person reads.
-- Too little voltage leaves a board off with a reason. Too much keeps it running while it burns. See `simulator-user-rules`.
+- Too little voltage leaves a board off with a reason. Too much keeps it running while it burns. See `simulator-circuit-rules`.
 - `sim/engine.py::SimulatorEngine.planned_power` says what a board would run from after Play, so the window can explain a stopped circuit.
 - A part with VCC and GND both unwired gets the simulator's own supply. Old projects with only a signal wire depend on it. See `sim/pinhub.py::PinHub.supply_voltage`.
 
 ## Current
 
-- `sim/dc_load.py::DCLoad` solves resistors and LEDs that hang on one DC supply. `sim/power.py::supply_loads` adds the boards as typical loads and each servo's present current.
+- `sim/pinhub.py::PinHub.amps_out` gives the current that a rail or a pin delivers into the paths on its net.
+- `sim/dc_load.py::DCLoad` solves everything that hangs on one bench supply. `sim/power.py::supply_loads` adds the boards as typical loads and each servo's present current.
 - The supply obeys its voltage, current and power limits, and reports which one is in charge. See `sim/dc_load.py::DCLoad.limit` and `sim/parts/integrated.py::DCSupply`.
+- `sim/parts/integrated.py::ACSupply` runs through a sine in steps, and its setting is the RMS voltage. It shares no ground with a board until its N lead is wired to that board's GND, so without that wire no current flows between them.
 - Board currents are in `sim/power.py::BOARD_AMPS`. Servo currents are constants in `sim/parts/sensors.py::_ServoMotor`, and `sim/parts/sensors.py::_ServoMotor.load_amps` gives the current of the moment: resting, moving, or much more as it starts or turns around. When you change a value, use a datasheet and list it in `README.md`.
 
 ## USB limit and undervolt
@@ -70,4 +84,4 @@ LED brightness is an average over a short window, so PWM looks steady and slow b
 
 ## Checks
 
-`selftest/test_parts.py` covers all of this without a window. Start with `selftest/test_parts.py::test_board_power`, `selftest/test_parts.py::test_dc_supply_meter`, `selftest/test_parts.py::test_board_load_meter`, `selftest/test_parts.py::test_usb_undervolt`, `selftest/test_parts.py::test_passive_stress`, `selftest/test_parts.py::test_supply_stress` and `selftest/test_parts.py::test_damage_isolation`. Then run `selftest/test_gui.py` and `selftest/test_wiring.py::check_undervolt` for what the person sees.
+`selftest/test_parts.py` covers all of this without a window. `selftest/test_components.py::test_inputs`, `selftest/test_components.py::test_shorts`, `selftest/test_components.py::test_rgb_mix` and `selftest/test_components.py::test_ac` hold the circuit rules above. For the rest start with `selftest/test_parts.py::test_board_power`, `selftest/test_parts.py::test_dc_supply_meter`, `selftest/test_parts.py::test_board_load_meter`, `selftest/test_parts.py::test_usb_undervolt`, `selftest/test_parts.py::test_passive_stress`, `selftest/test_parts.py::test_supply_stress` and `selftest/test_parts.py::test_damage_isolation`. Then run `selftest/test_gui.py` and `selftest/test_wiring.py::check_undervolt` for what the person sees.

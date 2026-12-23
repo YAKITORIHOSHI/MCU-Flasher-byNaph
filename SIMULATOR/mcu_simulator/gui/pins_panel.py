@@ -99,6 +99,12 @@ def wired_servo(hub, uid, pin):
     return None
 
 
+def analog_signal(hub, net, volts, full_scale):
+    """Whether a pin's volts say more than HIGH or LOW: a sensor drives it, or they lie between the two."""
+    return net.pwm is None and (.2 < volts < full_scale - .2 or any(
+        kind in hub._parts and hub._parts[kind].terminals()[key].get("kind") == "analog" for kind, key in net.members))
+
+
 def pin_reading(info, hub, uid, pin, *, analog=False, full_scale=5.0) -> Reading:
     """Describe one pin of a running board in plain words."""
     mode, duty = info["mode"], info.get("duty")
@@ -116,13 +122,12 @@ def pin_reading(info, hub, uid, pin, *, analog=False, full_scale=5.0) -> Reading
                            f"{duty * 100:.0f}%", duty, note=f"{frequency:.0f} Hz" if frequency else "")
         return Reading("Output", "HIGH" if info["level"] else "LOW", high=bool(info["level"]))
     net = hub.nets.get(hub.term_net.get((MCU, board_pin(uid, pin))))
-    if net is not None and not net.shorted and (net.analog is not None and (analog or net.level is None)):
-        volts = hub.pin_voltage(board_pin(uid, pin), logic_high=full_scale)
+    volts = hub.pin_voltage(board_pin(uid, pin))
+    if net is not None and not net.shorted and (net.analog is not None and (analog or analog_signal(hub, net, volts, full_scale))
+                                                or analog and net.loose is not None):
         return Reading("Analog input", f"{volts:.2f} V", max(0.0, min(1.0, volts / full_scale)))
     words = {"pullup": "Input, pulled up", "pulldown": "Input, pulled down"}.get(mode, "Input")
     high = bool(hub.mcu_input_level(board_pin(uid, pin)))
-    if net is not None and net.level is None and net.pwm is None and mode == "in":
-        return Reading(words, "No signal", note="Nothing drives this pin")
     return Reading(words, "HIGH" if high else "LOW", high=high)
 
 

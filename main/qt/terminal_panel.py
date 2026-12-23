@@ -73,13 +73,12 @@ class _EmbedContainer(QWidget):
         super().__init__(parent)
         self._panel = panel
         self.setProperty("mcuForeignInput", True)
-        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors, True)
+        from main.qt.responsive import EmbeddedGeometryWatcher, make_native
+        make_native(self)
         self.setStyleSheet("background: #0a0e14;")
         self.setMinimumSize(40, 40)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        from main.qt.responsive import EmbeddedGeometryWatcher
         self._geometry_watcher = EmbeddedGeometryWatcher(self, panel._resize_embedded_terminal)
 
     def mousePressEvent(self, event) -> None:
@@ -231,8 +230,6 @@ class TerminalPanel(QWidget):
         self._empty_title.setObjectName("terminal-title")
         self._empty_title.setStyleSheet(
             "QLabel#terminal-title { background: transparent; border: none; padding: 0 4px; }")
-        self._empty_title.setToolTip("Commands run in the selected sketch directory. "
-                                     "Sessions never restart or replay commands automatically.")
         hl.addWidget(self._empty_title)
         self._tab_bar = _SessionTabBar(header)
         self._tab_bar.setObjectName("terminal-session-tabs")
@@ -299,20 +296,16 @@ class TerminalPanel(QWidget):
         # Shell choices, Clear and End session: the header actions every host shares.
         self._btn_open_pwsh = QPushButton("New PowerShell", icon_name="terminal")
         self._btn_open_pwsh.setObjectName("btn-open-pwsh")
-        self._btn_open_pwsh.setToolTip("Start PowerShell in this project")
         self._btn_open_pwsh.clicked.connect(lambda: self.add_session("pwsh"))
         self._btn_open_cmd = QPushButton("New CMD", icon_name="terminal")
         self._btn_open_cmd.setObjectName("btn-open-cmd")
-        self._btn_open_cmd.setToolTip("Start Command Prompt in this project")
         self._btn_open_cmd.clicked.connect(lambda: self.add_session("cmd"))
         self._btn_new_empty = self._btn_open_pwsh
         self._btn_clear = QPushButton("Clear", icon_name="clear")
         self._btn_clear.setObjectName("btn-terminal-clear")
-        self._btn_clear.setToolTip("Clear active terminal display")
         self._btn_clear.clicked.connect(self._clear_active_session)
         self._btn_kill = QPushButton("End session", icon_name="stop")
         self._btn_kill.setObjectName("btn-terminal-kill")
-        self._btn_kill.setToolTip("End the active terminal session")
         self._btn_kill.clicked.connect(self._kill_active_session)
         for button in (self._btn_open_pwsh, self._btn_open_cmd):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -326,7 +319,9 @@ class TerminalPanel(QWidget):
         main_layout.addWidget(header)
 
         # ── Stacked View (Loader, Embedded Container, Empty Placeholder) ─────
+        from main.qt.responsive import make_native
         self._stack = QStackedWidget(self)
+        make_native(self._stack)
         self._stack.setObjectName("terminal-stack")
         self._stack.setStyleSheet("QStackedWidget#terminal-stack { background: transparent; border: none; padding: 0; }")
         self._stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)

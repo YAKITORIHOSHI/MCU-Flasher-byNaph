@@ -3,7 +3,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 
-from .pinhub import MCU, board_pin
+from .pinhub import MCU, RAIL_VOLTS, board_pin
 
 USB_VOLTS = 5.0
 USB_AMPS = {"uno": .5}  # what a board's USB plug can deliver for as long as it takes
@@ -38,6 +38,7 @@ class BoardPower:
     supply_id: str | None = None
     excess: float = 0.0  # the rated maximum, while the input is above it
     brownout: bool = False  # the board is held in reset, while its supply still reaches the rails
+    shorted: str = ""  # the supply pin that is wired straight to GND, which leaves the board without power
 
     @property
     def ready(self):
@@ -56,7 +57,14 @@ class BoardPower:
                               for pin, (low, high) in input_limits(key).items())
         return f"Use USB or wire {options} and GND."
 
+    def short_alert(self, key):
+        label = input_label(key, self.shorted)
+        return (f"Short circuit · {label} to GND",
+                f"{label} is wired straight to GND, so the USB power is cut and the board is off.", False)
+
     def outputs(self):
+        if self.shorted:
+            return {self.shorted: RAIL_VOLTS[self.shorted]}
         if not (self.ready or self.brownout):
             return {}
         if self.source in ("VIN", "USB"):
@@ -83,6 +91,11 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False):
 
     def inspect(uid, key, *, usb=False):
         ground = net(uid, "GND")
+        if usb and ground is not None:
+            # The Uno runs on 5 V, so a shorted 3.3 V output only loses that rail.
+            for pin in ("5V",) if key == "uno" else ("5V", "3V3"):
+                if net(uid, pin) == ground:
+                    return BoardPower("USB", issue=f"{input_label(key, pin)} is wired straight to GND.", shorted=pin)
         inputs = {}
         excess = None
         disabled_supply = None

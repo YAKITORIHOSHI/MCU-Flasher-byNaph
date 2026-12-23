@@ -1,9 +1,10 @@
 """Cloud Auto-Save: a background poll pushes a linked cloud sketch's saved changes.
 
-It never holds a local save. It skips while the app compiles, uploads, synchronizes
-or waits on AI review, waits for a quiet CPU, and pushes at most once per the
-seconds chosen in Settings (15 by default). It looks every POLL_SECONDS, so a new
-choice applies at once.
+It works only with Auto-Save on and never holds a local save: Auto-Save writes the
+edits first, then a push sends them. It skips while the app compiles, uploads,
+synchronizes or waits on AI review, waits for a quiet CPU, and pushes at most once
+per the seconds chosen in Settings (15 by default). It looks every POLL_SECONDS, so a
+new choice applies at once.
 """
 from __future__ import annotations
 
@@ -85,6 +86,8 @@ class CloudAutoSave:
                 or getattr(backend, "_current_op_phase", None) is not None
                 or (review is not None and review.has_any_pending_ai_edits()) or not _cpu_ready()):
             return "busy"
+        if any(list(getattr(backend, "modified_files", {}).values())):
+            return "unsaved"  # Auto-Save goes first: the cloud gets the sketch as it stands in the editor.
         link = read_project_link(root)
         if not link:
             return "not linked"
@@ -107,7 +110,7 @@ class CloudAutoSave:
             backend.emit("notification", {
                 "title": "Cloud Auto-Save paused", "type": "warning",
                 "message": f"{link.get('name') or 'This sketch'} changed in the cloud. "
-                           "Pull it in Cloud Sketches; Auto-Save continues after that."})
+                           "Pull it with the Cloud button; Auto-Save continues after that."})
             return "conflict"
         finally:
             self.pushing_path = ""

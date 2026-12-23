@@ -75,24 +75,18 @@ def _ensure_opencode_config() -> None:
     'autoupdate': False / "autoupdate": false
     Prevents OpenCode from querying npm or prompting inside the embedded terminal.
     """
-    for base in (Path.home() / ".opencode", Path.home() / ".config" / "opencode"):
-        try:
-            cfg_file = base / "config.json"
-            cfg_data = {}
-            if cfg_file.is_file():
-                try:
-                    cfg_data = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
-                except Exception:
-                    # JSONC comments or a file mid-write: never replace the user's settings.
-                    continue
-            if not isinstance(cfg_data, dict):
-                continue
-            if cfg_data.get("autoupdate") is not False:
-                cfg_data["autoupdate"] = False
-                base.mkdir(parents=True, exist_ok=True)
-                cfg_file.write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
-        except Exception:
-            pass
+    try:
+        cfg_file = Path.home() / ".config" / "opencode" / "config.json"
+        cfg_data = {}
+        if cfg_file.is_file():
+            # JSONC comments or a file mid-write raise here: never replace the user's settings.
+            cfg_data = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
+        if isinstance(cfg_data, dict) and cfg_data.get("autoupdate") is not False:
+            cfg_data["autoupdate"] = False
+            cfg_file.parent.mkdir(parents=True, exist_ok=True)
+            cfg_file.write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
 
 _ensure_opencode_config()
@@ -700,9 +694,9 @@ def get_ai_html(agent_name: str = "OpenCode", inline: bool = False, *, embedded:
 
 def _assistant_font_size() -> int:
     """The page's text size: Settings › AI Assistant › Assistant text size, read at start."""
-    from main.core.config import get_ai_assistant_scale, get_monitor_font_size
+    from main.core.config import ai_assistant_font_size, get_ai_assistant_scale
 
-    return max(6, min(96, round(get_monitor_font_size() * get_ai_assistant_scale() / 100)))
+    return ai_assistant_font_size(get_ai_assistant_scale())
 
 
 # Private OSC telling the assistant page a session is ending; xterm never displays it.
@@ -737,6 +731,9 @@ class TerminalServer:
         from src.modules.opencode_repair import set_aside_unusable_databases
         for moved in set_aside_unusable_databases():  # OpenCode would stop on it at once.
             print(f"[AI] OpenCode's session database could not be opened; it was set aside as {moved}.", flush=True)
+        if agent is None or agent.id == "opencode":
+            from src.modules.opencode_npm import prepare_plugin_packages
+            prepare_plugin_packages(self.command)
 
     def _supervised_opencode_command(self):
         """Start the CLI in the CMD supervisor's project directory.
@@ -1521,8 +1518,10 @@ def run_standalone_ai(target_directory=None, agent_id="opencode", *, codex_no_da
     # The chosen agent may have been downloaded moments ago: give the sketch its skills
     # where that agent reads them before it starts (Ubuntu does this in prepare_context).
     try:
-        from main.core.file_utils import ensure_hidden_read_first_md
+        from main.core.file_utils import ensure_hidden_read_first_md, retire_opencode_folder
         ensure_hidden_read_first_md(target_dir)
+        # Earlier releases wrote a setting OpenCode never reads here, and it filled the folder with packages.
+        retire_opencode_folder(Path.home() / ".opencode")
     except Exception:
         pass
     # Remove a stale marker from an earlier process. The new process publishes

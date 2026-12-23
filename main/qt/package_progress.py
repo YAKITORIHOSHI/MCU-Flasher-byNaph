@@ -8,6 +8,7 @@ from src.modules.package_jobs import TERMINAL
 
 
 from main.qt.icons import ActionButton as QPushButton
+from main.qt.theme import tips_only_when_cut
 
 
 def progress_cells(percent, cells: int) -> str:
@@ -38,6 +39,7 @@ class PackageProgressCard(QFrame):
         self.title = QLabel(self)
         self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.title.setObjectName("package-title")
+        tips_only_when_cut(self.title)
         header.addWidget(self.title, 1)
         hide = QPushButton("", self)
         hide.setFixedSize(24, 24)
@@ -63,7 +65,6 @@ class PackageProgressCard(QFrame):
         self.phase.setTextFormat(Qt.TextFormat.PlainText)
         row.addWidget(self.phase, 1)
         details = QPushButton("Details", self)
-        details.setToolTip("Open package activity and preparation results")
         details.clicked.connect(self.details_requested.emit)
         row.addWidget(details)
         box.addLayout(row)
@@ -135,7 +136,7 @@ class PackageProgressCard(QFrame):
         self.title.setToolTip(full_title)
         message = str(data.get("message", ""))
         self.message.setText(message[:260] + ("…" if len(message) > 260 else ""))
-        self.message.setToolTip(message)
+        self.message.setToolTip(message if len(message) > 260 else "")
         pct = data.get("progress")
         self._percent = None if pct is None else max(0, min(100, int(pct)))
         self.progress.setVisible(pct is not None)
@@ -162,7 +163,6 @@ class PackageProgressCard(QFrame):
         done, rest = self._bar_colors
         self.progress.setText(f'<span style="color:{done}">{bar[:filled]}</span>'
                               f'<span style="color:{rest}">{bar[filled:]}</span>')
-        self.progress.setToolTip(f"{self._percent}%")
 
     def _dismiss(self):
         if self._current:

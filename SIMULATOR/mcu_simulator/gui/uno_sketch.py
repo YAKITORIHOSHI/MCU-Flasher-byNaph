@@ -9,7 +9,7 @@ import shutil
 import signal
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, Signal
@@ -21,8 +21,9 @@ from gui import theme
 from gui.board_tabs import BoardTabs
 from gui.build_cache import Firmware, Workspace
 from gui.code_editor import CodeEditor
-from gui.sketch_project import ENTRY_EXTENSIONS, Sketch
-from main.core.file_utils import ORGANIZED_FOLDERS, WEB_FOLDER
+from gui.sketch_project import ENTRY_EXTENSIONS, Sketch, is_web_bundle_file
+from main.core import secret_keys
+from main.core.file_utils import ORGANIZED_FOLDERS, WEB_FOLDER, get_sketch_files_fast, is_app_instruction_note
 from main.core.sketch_project import duplicate_main_message
 from main.qt.icons import icon
 from sim import host
@@ -41,6 +42,11 @@ void loop() {
 """
 
 EMPTY_SKETCH = "void setup() {\n}\n\nvoid loop() {\n}\n"
+
+
+@dataclass(frozen=True)
+class _CompileSource(Sketch):
+    key_digest: str | None = ""
 
 
 @dataclass(frozen=True)
@@ -73,29 +79,10 @@ def _shared_arduino_inputs() -> tuple[Path | None, Path]:
     return None, configured / "Libs"
 
 
-def _find_arduino_cli() -> str | None:
-    """This OS's private CLI first, then the CLI MCU Flasher itself uses on this OS."""
-    if private := host.private_tool("arduino-cli", "arduino-cli"):
-        return str(private)
-    found = None
-    try:
-        if host.WINDOWS:
-            from main.platforms.windows import find_arduino_cli_executable as find
-        else:
-            from main.platforms.ubuntu_arduino import find_arduino_cli as find
-        found = find()
-    except Exception:  # The app's finder is optional; a plain install still works.
-        found = None
-    for candidate in (found, shutil.which("arduino-cli")):
-        if candidate and host.runs_here(candidate):
-            return candidate
-    return None
-
-
 FILE_ICONS = Path(__file__).resolve().parents[3] / "src" / "assets" / "icons" / "sketch_files"
 # The owner's file pictures, by the types MCU Flasher shows each one for.
 ICON_NAMES = {".ino": "ino", ".pde": "ino", ".c": "cpp", ".cpp": "cpp", ".h": "h", ".hpp": "h", ".hh": "h",
-              ".html": "html", ".css": "css", ".js": "js"}
+              ".html": "html", ".htm": "html", ".css": "css", ".js": "js"}
 NEW_FILE_TYPES = (".h", ".cpp", ".ino", ".hpp", ".c", ".S", ".txt", ".md", ".html", ".css", ".js")
 
 
@@ -110,6 +97,7 @@ class SketchFiles(QWidget):
     """The Sketch page's editor: one tab for each file, as in MCU Flasher."""
 
     edited = Signal()
+    secret_keys_requested = Signal(object)
     is_micropython = False  # for MCU Flasher's New file window
 
     def __init__(self, label, parent=None):
@@ -144,7 +132,15 @@ class SketchFiles(QWidget):
         self.add_button.setToolTip("New file")
         self.add_button.setAccessibleName("New sketch file")
         self.add_button.clicked.connect(self._new_file)
-        row.addWidget(self.add_button, 0, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(self.add_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.secret_button = QPushButton(self)  # the key alone, as MCU Flasher shows it in a narrow editor
+        self.secret_button.setObjectName("tab-secrets")
+        self.secret_button.setAccessibleName("Secret Keys")
+        self.secret_button.setToolTip("Secret Keys")
+        self.secret_button.setFixedSize(26, 26)
+        self.secret_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.secret_button.clicked.connect(lambda: self.secret_keys_requested.emit(self.sketch_dir_path))
+        row.addWidget(self.secret_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(row)
         self._stack = QStackedWidget(self)
         layout.addWidget(self._stack, 1)
@@ -158,6 +154,10 @@ class SketchFiles(QWidget):
     @property
     def editor(self) -> CodeEditor:
         return self._editors[self._current][0]
+
+    @property
+    def sketch_dir_path(self) -> Path | None:
+        return self.folder.root if self.folder is not None else None
 
     def _file(self, name) -> str:
         editor, opened = self._editors.get(name, (None, ""))
@@ -216,12 +216,20 @@ class SketchFiles(QWidget):
             self._current = self._name
         names = [self._name, *sorted((name for name in self._texts if name != self._name),
                                      key=lambda name: (Path(name).suffix.lower() not in ENTRY_EXTENSIONS, name.casefold()))]
+        web = [name for name in names if is_web_bundle_file(name)]
+        if web:
+            names = [name for name in names if not is_web_bundle_file(name)] + [None, *web]
         with QSignalBlocker(self.bar):
             while self.bar.count():
                 self.bar.removeTab(0)
             for name in names:
-                index = self.bar.addTab(Path(name).name)
-                self.bar.setTabData(index, name)
+                index = self.bar.addTab(Path(name).name if name is not None else "")
+                if name is None:
+                    self.bar.setTabEnabled(index, False)
+                    self.bar.setTabToolTip(index, "Web Bundle files")
+                    self.bar.setAccessibleTabName(index, "Web Bundle files")
+                else:
+                    self.bar.setTabData(index, name)
         self.mark_tabs()
         self._show(self._current)
 
@@ -229,6 +237,8 @@ class SketchFiles(QWidget):
         mains = self.sketch().mains()
         for index in range(self.bar.count()):
             name = self.bar.tabData(index)
+            if name is None:
+                continue
             unsaved = self.folder is not None and not self.folder.saved(name, self._file(name))
             title = Path(name).name + (" •" if unsaved else "")
             if self.bar.tabText(index) != title:
@@ -245,8 +255,8 @@ class SketchFiles(QWidget):
         return QIcon(str(FILE_ICONS / shade / f"{ICON_NAMES.get(Path(name).suffix.lower(), 'txt')}.svg"))
 
     def _tab_changed(self, index) -> None:
-        if index >= 0:
-            self._show(self.bar.tabData(index))
+        if index >= 0 and (name := self.bar.tabData(index)) is not None:
+            self._show(name)
 
     def _show(self, name) -> None:
         self._current = name
@@ -268,9 +278,11 @@ class SketchFiles(QWidget):
             self.preview_button.setText("Edit" if editor.preview else "Preview")
         self.tabs.reveal(self.bar.currentIndex())
 
-    def show_file(self, name) -> None:
-        if name in self._texts:
-            self._show(name)
+    def show_file(self, name) -> bool:
+        if name not in self._texts:
+            return False
+        self._show(name)
+        return True
 
     def _typed(self) -> None:
         self._marks.start()
@@ -281,7 +293,15 @@ class SketchFiles(QWidget):
         self.preview_button.setText("Edit" if on else "Preview")
 
     def refresh_theme(self) -> None:
+        from main.qt.theme import glass_tokens, liquid_button_sheet
+
+        rim = glass_tokens(theme.Theme.active_theme)["rim"]
+        self.bar.setStyleSheet(f"QTabBar#sim-file-tabs::tab:disabled {{ background: {rim}; width: 1px; "
+                               "border: none; border-radius: 0; padding: 0; margin: 4px; }")
         self.add_button.setIcon(icon("add", theme.accent(), size=16))
+        self.secret_button.setIcon(icon("key", theme.danger_color(), size=14))
+        self.secret_button.setStyleSheet(liquid_button_sheet(theme.Theme.active_theme, "glass", radius=13,
+                                                             padding="0"))
         for editor, _opened in self._editors.values():
             editor.refresh_theme()
         self.mark_tabs()
@@ -360,9 +380,8 @@ class SketchFiles(QWidget):
 
     def _show_menu(self, position) -> None:
         index = self.bar.tabAt(position)
-        if index < 0:
+        if index < 0 or (name := self.bar.tabData(index)) is None:
             return
-        name = self.bar.tabData(index)
         menu = QMenu(self)
         rename, delete = menu.addAction("Rename…"), menu.addAction("Delete…")
         for action in (rename, delete):  # the main sketch names its folder, so the project window renames both
@@ -420,6 +439,7 @@ class ArduinoSketchPanel(QWidget):
         layout.addWidget(self.console)
 
         self._scratch = None
+        self._key_digest = ""
         self._workspace = None
         self._stored = None
         self._report = ""
@@ -451,12 +471,39 @@ class ArduinoSketchPanel(QWidget):
     def current_sketch(self) -> Sketch:
         return self.files.sketch()
 
-    def current_code(self) -> Sketch:
+    def current_code(self) -> _CompileSource:
         """The part of the sketch a build depends on."""
-        return self.files.sketch().code()
+        source = self.files.sketch().code()
+        return _CompileSource(source.text, source.name, source.files, self._key_digest)
+
+    def _read_build_keys(self, source: Sketch) -> tuple[dict, str]:
+        try:
+            with tempfile.TemporaryDirectory(prefix="mcu-sim-key-sources-") as directory:
+                root = Path(directory)
+
+                def paths():
+                    # The shared store opens source files only when a key store exists.
+                    sketch = source.stage(root)
+                    yield from (path for path in get_sketch_files_fast(sketch, strict=True)
+                                if not is_app_instruction_note(path))
+
+                values = secret_keys.build_values(self.files.sketch_dir_path or root, paths())
+            return values, secret_keys.digest(values)
+        except secret_keys.SecretKeyError as exc:
+            raise ValueError(str(exc)) from None
+        except Exception:
+            raise ValueError("Could not read Secret Keys.") from None
+
+    def refresh_key_digest(self) -> None:
+        """Check for key edits before deciding whether a board can reuse its build."""
+        try:
+            _, self._key_digest = self._read_build_keys(self.current_code())
+        except ValueError:
+            self._key_digest = None  # An unreadable store must not make an old build look current.
 
     def set_sketch(self, sketch: Sketch, folder=None) -> None:
         self.cancel()
+        self._key_digest = ""
         self.files.open(sketch, folder)
         self.console.clear()
 
@@ -480,7 +527,7 @@ class ArduinoSketchPanel(QWidget):
             self._release()
             return
         override = os.environ.get("MCU_SIM_ARDUINO_CLI")
-        program = shutil.which(override) if override else _find_arduino_cli()
+        program = shutil.which(override) if override else host.arduino_cli()
         if program is None:
             self.console.setPlainText("Arduino CLI is missing. " + host.SETUP_HINT)
             self._release()
@@ -497,6 +544,15 @@ class ArduinoSketchPanel(QWidget):
             self._release()
             return
 
+        try:
+            values, self._key_digest = self._read_build_keys(source)
+        except ValueError as exc:
+            self._key_digest = None
+            self.console.setPlainText(str(exc))
+            self._release()
+            return
+        source = replace(source, key_digest=self._key_digest)
+        secret_flags = ""
         try:
             core, libraries = _shared_arduino_inputs()
             collections = [libraries]
@@ -525,7 +581,8 @@ class ArduinoSketchPanel(QWidget):
             root = Path(self._scratch.name)
             self._stored = Firmware(source, fqbn, [Path(program), *(
                 folder / name for folder in sorted(platforms)
-                for name in ("platform.txt", "platform.local.txt", "boards.txt"))], collections)
+                for name in ("platform.txt", "platform.local.txt", "boards.txt"))], collections,
+                key_digest=source.key_digest)
             image = root / self._firmware_name()
             if (report := self._stored.restore(image)) is not None:
                 self._append(f"{report.strip()}\n\nThis sketch was already compiled, so that build is used.\n")
@@ -542,13 +599,15 @@ class ArduinoSketchPanel(QWidget):
                 (root / "build" / self._firmware_name()).unlink(missing_ok=True)
             else:
                 sketch = source.stage(root)
+            if mark := secret_keys.write_header(root, values):
+                secret_flags = f'-include "{(root / secret_keys.HEADER).as_posix()}" {mark}'
             hardware = root / "sketchbook/hardware/arduino/avr"
             if core is not None and self.board is None and not host.WINDOWS:
                 hardware.parent.mkdir(parents=True)
                 hardware.symlink_to(core.resolve(), target_is_directory=True)
             config = root / "arduino-cli.json"
             config.write_text("{}", encoding="utf-8")
-        except (OSError, ValueError, RecursionError) as exc:
+        except (OSError, ValueError, RecursionError, secret_keys.SecretKeyError) as exc:
             self._release()
             self.console.setPlainText(f"Could not prepare the sketch. {exc}")
             return
@@ -560,6 +619,8 @@ class ArduinoSketchPanel(QWidget):
         env.insert("ARDUINO_UPDATER_ENABLE_NOTIFICATION", "false")
         if not host.WINDOWS:
             env.insert("PYTHONPATH", str(host.PYSERIAL))
+            # The ESP32 tools run "python3": the simulator's own, never another one on the PATH.
+            env.insert("PATH", str(Path(sys.executable).parent) + os.pathsep + env.value("PATH"))
         if host.WINDOWS:
             # Arduino's ctags picks the same temporary file name in two builds at once, and then one of them fails.
             for name in ("TEMP", "TMP"):
@@ -569,6 +630,9 @@ class ArduinoSketchPanel(QWidget):
         self._deadline.start()
         arguments = ["compile", "--config-file", str(config), "--fqbn", fqbn,
                      "--jobs", str(jobs), "--no-color", "--build-path", str(root / "build")]
+        if secret_flags:
+            for language in ("cpp", "c"):
+                arguments.extend(("--build-property", f"compiler.{language}.extra_flags={secret_flags}"))
         for folder in collections:
             collection = str(folder)
             if "," in collection:
@@ -605,13 +669,15 @@ class ArduinoSketchPanel(QWidget):
         self._append(self._decoder.decode(b"", final=True))
         # Failed code leaves whole files behind. A crash or a stop can leave half of one.
         finished = status == QProcess.ExitStatus.NormalExit
+        if finished and code == 0:
+            self.refresh_key_digest()
         try:
             if code != 0 or status != QProcess.ExitStatus.NormalExit:
                 self._append("\nArduino CLI could not compile the sketch.\n")
                 if "avr-gcc" in self.console.toPlainText() and host.avr_data() is None:
                     self._append(f"The Uno compiler is missing. {host.SETUP_HINT}\n")
             elif self.current_code() != self._compile_source:
-                self._append("\nThe sketch changed during compilation. Compile again to run the current code.\n")
+                self._append("\nThe sketch or its Secret Keys changed during compilation. Compile again.\n")
             else:
                 root = self._workspace.path if self._workspace else Path(self._scratch.name)
                 firmware = root / "build" / self._firmware_name()

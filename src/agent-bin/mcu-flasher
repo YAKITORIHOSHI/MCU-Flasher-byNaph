@@ -4,4 +4,6 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd) || exit 3
 case "$(uname -s 2>/dev/null)" in
     MINGW*|MSYS*|CYGWIN*) exec "$root/src/_python/python.exe" -I -B -X utf8 "$root/main/core/ai_buttons.py" "$@" ;;
 esac
-exec python3 -I -B -X utf8 "$root/main/core/ai_buttons.py" "$@"
+python="$root/.venv-linux/bin/python"
+[ -x "$python" ] || python=/usr/bin/python3  # Never another Python on the PATH.
+exec "$python" -I -B -X utf8 "$root/main/core/ai_buttons.py" "$@"

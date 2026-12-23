@@ -82,7 +82,7 @@ class StressMarks:
         heat = 0.0 if burned else round(heat, 1)
         if (heat, burned) != (self.heat, self.burned):
             if burned != self.burned:
-                self.setToolTip(detail if burned else getattr(self, "TOOLTIP", ""))
+                self.setToolTip(detail if burned else "")
             self.heat, self.burned = heat, burned
             self.update()
 

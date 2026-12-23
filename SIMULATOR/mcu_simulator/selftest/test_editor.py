@@ -97,6 +97,24 @@ def check_monaco(app) -> None:
         assert host().view.isVisible() and not editor.viewport().isVisible()
         assert script("editorInstance.getValue()") == editor.toPlainText()
         assert script("editorInstance.getModel().getLanguageId()") == "arduino"
+        assert script("[...document.fonts].some(font => font.family === 'Sketch Mono' && font.status === 'loaded')")
+        assert "Sketch Mono" in script("editorInstance.getOption(monaco.editor.EditorOption.fontInfo).fontFamily")
+
+        fitted = """(() => {
+            const anchor = document.getElementById('monaco-anchor');
+            const layout = editorInstance.getLayoutInfo();
+            const row = document.querySelector('.view-overlays .current-line');
+            return layout.width === anchor.clientWidth && layout.height === anchor.clientHeight &&
+              row && Math.abs(row.getBoundingClientRect().right - anchor.getBoundingClientRect().right) <= 10;
+        })()"""
+        until(lambda: script(fitted), what="the current line across the first view")
+        narrow = script("editorInstance.getLayoutInfo().width")
+        window._open_page(window._serial_pages)
+        window.resize(1536, 900)
+        window._splitter.setSizes([560, 940])
+        window._open_page(window._sketch_pages)
+        until(lambda: editor.in_monaco and script("editorInstance.getLayoutInfo().width") > narrow and script(fitted),
+              what="the current line across the resized view")
 
         editor.setPlainText("")
         until(lambda: script("editorInstance.getValue()") == "", what="an empty sketch")

@@ -33,11 +33,11 @@ QT_PLATFORM_CLAMPS_WINDOWS = not os.environ["QT_QPA_PLATFORM"].startswith("offsc
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt, QUrl
 from PySide6.QtTest import QTest
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QSplitter, QVBoxLayout, QWidget
 
 from main.qt.garbage_collection import install_gui_garbage_collector
 
@@ -933,6 +933,35 @@ class WindowsPanelChecks(unittest.TestCase):
         self.panel._ready_poll_timer.start()
         self.addCleanup(self.panel._ready_poll_timer.stop)
 
+    def test_only_the_embedded_views_get_a_system_window(self):
+        # Every other widget with one is put on screen by itself, so a resize shows the panes apart.
+        from main.qt.terminal_panel import TerminalPanel
+        window = QMainWindow()
+        self.addCleanup(window.deleteLater)
+        window.addToolBar("Actions").addWidget(QLabel("Compile"))
+        across, down = QSplitter(Qt.Orientation.Horizontal), QSplitter(Qt.Orientation.Vertical)
+        window.setCentralWidget(across)
+        terminal = TerminalPanel(self.panel._backend)
+        for view in (QLabel("Editor"), terminal):
+            down.addWidget(view)
+        for side in (down, self.panel):
+            across.addWidget(side)
+        with patch.object(terminal, "ensure_started"), patch.object(self.panel, "ensure_started"):
+            window.resize(1200, 700)
+            window.show()
+            self.addCleanup(window.hide)
+            views = [view for panel in (self.panel, terminal) for view in (panel._stack, panel._embed_container)]
+            for view in views:
+                self.assertTrue(view.winId())  # As embedding asks for them.
+            APP.processEvents()
+            native = {widget for widget in window.findChildren(QWidget) if widget.internalWinId()}
+            self.assertEqual(native, {*views, self.panel._loader_card})
+            across.setSizes([500, 700])
+            APP.processEvents()
+            for view in (self.panel._stack, self.panel._loader_card, terminal._stack):
+                above = view.nativeParentWidget()
+                self.assertEqual(view.windowHandle().geometry(), QRect(view.mapTo(above, QPoint()), view.size()))
+
     def owned_panel(self):
         panel = self.panel
         panel._is_active = True
@@ -1036,10 +1065,13 @@ class WindowsPanelChecks(unittest.TestCase):
     def test_settings_publish_a_font_update_to_the_owned_session(self):
         panel = self.panel
         self.owned_panel()
-        panel.set_font_size(16)
         panel.set_assistant_scale(150)
-        self.assertEqual((self.root / "font-size").read_text(encoding="ascii"), "24")
+        self.assertEqual((self.root / "font-size").read_text(encoding="ascii"), "18")
+        from main.qt.signals import signals
+        signals.font_size_changed.emit(30)
+        self.assertEqual((self.root / "font-size").read_text(encoding="ascii"), "18", "The monitors' size is theirs alone")
         self.assertTrue(panel._is_active)
+
     def test_slow_output_uses_the_same_workspace_loader(self):
         panel = self.panel
         native, _ = self.owned_panel()
@@ -1467,7 +1499,7 @@ while True:
              patch.object(self.ai, "find_agent", return_value=str(self.executable)), \
              patch.object(self.ai, "prepare_context", return_value=True), \
              patch.object(self.ai, "remember_agent"), \
-             patch("main.core.config.get_monitor_font_size", return_value=13), \
+             patch("main.core.config.get_ai_assistant_scale", return_value=110), \
              patch("src.modules.ai_prompt_context.PromptInputTracker._publish"), \
              patch("src.modules.ai_prompt_context.assistant_process_active", return_value=False), \
              patch.dict(os.environ, {"FIXTURE_BLANK_SECONDS": str(blank_seconds)}):
@@ -1573,7 +1605,7 @@ while True:
 
 
     def test_opencode_restarts_when_the_theme_switches_between_light_and_dark(self):
-        with patch("main.core.config.get_monitor_font_size", return_value=13):
+        with patch("main.core.config.get_ai_assistant_scale", return_value=110):
             panel = self.ai.PosixAIPanel(SimpleNamespace(sketch_dir_path=str(self.project)))
         self.addCleanup(panel.deleteLater)
         panel.apply_theme("light")

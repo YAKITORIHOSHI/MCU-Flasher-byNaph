@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import sys
 import time
 from itertools import combinations
@@ -16,7 +17,7 @@ os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer
-from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QMouseEvent, QPainter, QWheelEvent
+from PySide6.QtGui import QColor, QContextMenuEvent, QFontMetricsF, QIcon, QImage, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QDoubleSpinBox, QFileDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -34,7 +35,7 @@ from main.qt.combo_popup import GlassMenu
 from sim.avr.machine import BOARD_PINS
 from sim.esp32 import ESP_BOARDS
 from sim.parts import CATALOG, create_part
-from sim.pinhub import JUNCTION, MCU
+from sim.pinhub import JUNCTION, MCU, PinHub
 from sim.tools import AvrAssembler
 
 
@@ -223,7 +224,7 @@ def check_charge_sign_layer() -> None:
     uid = scene.wire((MCU, "GND"), ("load", "1"))
     wire = scene.wire_items[uid]
     marker = wire._path.pointAtPercent(wire._path.percentAtLength(wire.MARKER_MARGIN))
-    assert scene.items(marker)[0] is scene.board
+    assert scene.items(marker)[0] is wire, "A wire shows from its pin on, over the board"
 
     def render():
         image = QImage(100, 100, QImage.Format.Format_ARGB32_Premultiplied)
@@ -254,7 +255,7 @@ def check_charge_sign_layer() -> None:
     assert render() != initial
     wire.set_flow(("−", 1), 0)
     assert render().pixelColor(50, 50) == QColor("#233849")
-    assert scene.items(marker)[0] is scene.board
+    assert scene.items(marker)[0] is wire, "A wire shows from its pin on, over the board"
 
 
 def check_short_routes() -> None:
@@ -297,9 +298,9 @@ def check_terminal_alignment() -> None:
             item.setRotation(angle)
             for pad in item.pads():
                 end = scene._terminal_point((kind, pad.name))
-                if kind == "dc-supply":
+                if kind in ("dc-supply", "ac-supply"):
                     w, h = item.part.SIZE
-                    x = 289 if pad.name == "V+" else 342
+                    x = 342 if pad.name == "GND" else 289
                     assert end == item.mapToScene(QPointF(w * x / 640, h * 580 / 650)).toTuple()
                 else:
                     assert all(value % GRID == 0 for value in end), (kind, angle, pad.name, end)
@@ -480,7 +481,8 @@ def check_rounded_junction(app) -> None:
 
         click_point = QPointF(720, 120)
         nearby = window._add_part("resistor", QPointF(660, 95))
-        assert scene.item_at_part(click_point) is scene.part_items[nearby]
+        assert not scene.part_items[nearby].caption_bounds().contains(
+            scene.part_items[nearby].mapFromScene(click_point)), "A name takes only the place of its text"
         assert isinstance(scene._target_at(click_point), TracePoint)
         click(click_point)
         QTest.keyClick(view, Qt.Key.Key_Delete)
@@ -518,7 +520,7 @@ def check_rail_colors() -> None:
         for level, duty in ((0, None), (1, None), (1, .5)):
             window.engine.hub.mcu_update(13, mode="out", level=level, duty=duty, freq=500)
             scene.refresh_wires(window.engine.hub)
-            assert wire.trace_color() == color == scene.board._wired_pins["13"]
+            assert wire.trace_color() == color
         wire.color_override = QColor("#a275bd")
         scene.refresh_wires(window.engine.hub, .1)
         assert wire.trace_color() == QColor("#a275bd")
@@ -594,22 +596,219 @@ def check_manual_routing(app) -> None:
 
 
 def check_terminal_hover(app) -> None:
+    """The box around a pin shows wherever a press would wire that pin, also while a wire is drawn."""
+    scene = CircuitScene(board_key=None)
+    turns = [(angle, mirrored) for angle in (0, 90, 180, 270) for mirrored in (False, True)]
+    for kind in CATALOG:
+        for angle, mirrored in turns:
+            scene.add_part(create_part(kind, "p"), QPointF(400, 300), angle, mirrored)
+            item = scene.part_items["p"]
+            for pad in item.pads()[::1 + len(item.pads()) // 30]:  # a breadboard has hundreds of the same hole
+                for offset in (QPointF(), QPointF(2, 0), QPointF(0, -2)):  # pins are 5 apart or more
+                    scene.show_pin(item.mapToScene(pad.pos) + offset)
+                    assert scene._hover_pin == (item, pad), (kind, angle, mirrored, pad.name)
+            scene.remove_part("p")
+            assert scene._hover_pin is None
+    for key in ("uno", *ESP_BOARDS):
+        scene = CircuitScene(board_key=key)
+        for pad in scene.board.pads():
+            scene.show_pin(scene.board.mapToScene(pad.pos))
+            assert scene._hover_pin == (scene.board, pad), (key, pad.name)
+
     window = ghost_window()
+    view, scene = window.view, window.scene
     try:
-        for kind, name, offset in (("servo", "SIG", QPointF(14, 0)), ("led", "A", QPointF(0, -10))):
-            part_id = window._add_part(kind)
-            item = window.scene.part_items[part_id]
-            for pad in item.pads():
-                point = window.view.mapFromScene(item.mapToScene(pad.pos))
-                QTest.mouseMove(window.view.viewport(), point)
-                assert item._hover_pin == pad.name
-            lead = item.pad_named(name).pos + offset
-            QTest.mouseMove(window.view.viewport(), window.view.mapFromScene(item.mapToScene(lead)))
-            assert item._hover_pin == name
-            QTest.mouseMove(window.view.viewport(), QPoint(5, 5))
-            assert item._hover_pin is None
+        def point_at(item, pad, offset=QPointF()):
+            view.centerOn(item.mapToScene(pad.pos))
+            point = view.mapFromScene(item.mapToScene(pad.pos + offset))
+            QTest.mouseMove(view.viewport(), point + QPoint(60, 60))
+            QTest.mouseMove(view.viewport(), point)
+            return point
+
+        def box(item, pad):
+            """The pixels that the box and the pin's name change on the screen."""
+            view.viewport().repaint()
+            shown = view.viewport().grab().toImage()
+            scene.show_pin(None)
+            plain = view.viewport().grab().toImage()
+            scene.show_pin(item.mapToScene(pad.pos))
+            center = view.mapFromScene(item.mapToScene(pad.pos))
+            return sum(shown.pixel(center.x() + x, center.y() + y) != plain.pixel(center.x() + x, center.y() + y)
+                       for x in range(-18, 19) for y in range(-18, 19))
+
+        servo, led, breadboard = (scene.part_items[window._add_part(kind)]
+                                  for kind in ("servo", "led", "breadboard-tiny"))
+        for item, name, offset in ((servo, "SIG", QPointF(14, 0)), (led, "A", QPointF(0, -10))):
+            point_at(item, item.pad_named(name), offset)
+            assert scene._hover_pin == (item, item.pad_named(name))
+            QTest.mouseMove(view.viewport(), QPoint(5, 5))
+            assert scene._hover_pin is None
+        breadboard.setPos(QPointF(900, 500))
+        hole = breadboard.pads()[20]
+        led.setPos(led.pos() + breadboard.mapToScene(hole.pos) - led.mapToScene(led.caption_bounds().center()))
+        for scale in (.4, 1, 3):
+            view.resetTransform()
+            view.scale(scale, scale)
+            for item, pad in ((servo, servo.pad_named("SIG")), (scene.board, scene.board.pad_named(13)),
+                              (breadboard, hole)):  # the hole is under the LED's name
+                point = point_at(item, pad)
+                assert scene._hover_pin == (item, pad), (scale, pad.name)
+                assert box(item, pad) > 20, (scale, pad.name)
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point_at(scene.board, scene.board.pad_named(13)))
+            point = point_at(breadboard, hole)
+            assert scene._wire_start == (MCU, "13") and scene._hover_pin == (breadboard, hole)
+            assert box(breadboard, hole) > 20, scale
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+            assert list(scene.wire_signatures.values()) == [((MCU, "13"), (breadboard.part.id, hole.name))]
+            scene._delete_wires(list(scene.wire_items))
+        app.sendEvent(view.viewport(), QEvent(QEvent.Type.Leave))
+        assert scene._hover_pin is None
     finally:
         close_fixture(window)
+
+
+def check_part_names(app) -> None:
+    """A name starts clear of its part and pins, and then stays exactly where a person drops it."""
+    scene = CircuitScene(board_key=None)
+    for kind in CATALOG:
+        for angle in (0, 90, 180, 270):
+            for mirrored in (False, True):
+                scene.add_part(create_part(kind, "p"), QPointF(400, 300), angle, mirrored)
+                item = scene.part_items["p"]
+                name = item.caption_bounds()
+                where = kind, angle, mirrored
+                assert not name.intersects(item.caption_frame()), where
+                assert not any(name.adjusted(-5, -5, 5, 5).contains(pad.pos) for pad in item.pads()), where
+                if hasattr(item, "_readout"):
+                    reading = item._readout()[0]
+                    assert not name.intersects(item._upright_transform(reading.center()).mapRect(reading)), where
+                box = item.mapRectToScene(name)
+                text = QFontMetricsF(item._caption_font()).horizontalAdvance(item.caption())
+                assert box.width() >= text and abs(box.height() - 14) < 1e-6, where
+                assert item.boundingRect().contains(name), where
+                scene.remove_part("p")
+
+    window = ghost_window()
+    view = window.view
+    try:
+        def drag(item, to):
+            view.centerOn((item.mapToScene(item.caption_bounds().center()) + to) / 2)
+            start, end = (view.mapFromScene(point) for point in (item.mapToScene(item.caption_bounds().center()), to))
+            assert view.viewport().rect().contains(start) and view.viewport().rect().contains(end)
+            QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseMove(view.viewport(), end, 5)
+            QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
+            app.processEvents()
+            return item.mapToScene(item.caption_bounds().center())
+
+        resistor, button = window._add_part("resistor"), window._add_part("button")
+        window.scene.part_items[button].setPos(600, 160)
+        for scale, angle, mirrored in ((1, 0, False), (.6, 90, True), (2, 180, False), (1, 270, True)):
+            view.resetTransform()
+            view.scale(scale, scale)
+            item = window.scene.part_items[resistor]
+            item.set_caption_offset(QPointF())
+            item.setPos(760, 330)
+            item.setRotation(angle)
+            item.set_mirrored(mirrored)
+            place = QPointF(*item.pos().toTuple())
+            corner = QPointF(760, 330) + QPointF(150, -110) / scale
+            assert (drag(item, corner) - corner).manhattanLength() <= 3 / scale, (scale, angle)
+            over = window.scene.part_items[button].mapToScene(window.scene.part_items[button].wire_body().center())
+            if scale <= 1:
+                assert (drag(item, over) - over).manhattanLength() <= 3 / scale, "A name can lie on another part"
+                assert (drag(item, corner) - corner).manhattanLength() <= 3 / scale, "and be picked up from there"
+            assert item.pos() == place and window.scene.part_items[button].pos() == QPointF(600, 160)
+        beside = item.mapToScene(item.caption_bounds().center())
+        item.setPos(item.pos() + QPointF(40, 20))
+        assert (item.mapToScene(item.caption_bounds().center()) - beside - QPointF(40, 20)).manhattanLength() < 1e-6
+        saved = window._circuit_snapshot()
+        copy = schematic.restore_circuit(saved)
+        assert (copy.part_items[resistor].caption_offset - item.caption_offset).manhattanLength() < 1e-6
+        width = item.caption_bounds()
+        item.part.set_prop("ohms", 2_260_000)
+        item.refresh()
+        assert item._caption == item.caption() and item.caption_bounds() != width
+    finally:
+        close_fixture(window)
+
+
+def check_whole_wires() -> None:
+    """Whatever is done to a circuit, a drawn wire is one line from pin to pin, and nothing else looks like one."""
+    def picture(scene):
+        image = QImage(500, 400, QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.white)
+        with QPainter(image) as painter:
+            scene.render(painter, QRectF(image.rect()), QRectF(60, 20, 500, 400))
+        return image
+
+    scene = CircuitScene()
+    scene.add_part(create_part("led", "led1"), QPointF(700, 300))
+    before = picture(scene)
+    for free in (True, False):
+        uid = scene.wire((MCU, "13"), ("led1", "A"), free=free)
+        scene.refresh_wires(PinHub({}))
+        assert picture(scene) != before
+        scene.wire_items[uid].hide()
+        assert picture(scene) == before, "A board drew a piece of the wire by itself"
+        scene._delete_wires([uid])
+
+    kinds = ("led", "resistor", "button", "rgbled", "breadboard-tiny", "ic-74hc08", "servo")
+    for seed in range(12):
+        chance = random.Random(seed)
+        scene = CircuitScene(board_key=chance.choice(("uno", "esp32")))
+        for step in range(45):
+            ends = [(MCU, pad.name) for pad in scene.board.pads()]
+            ends += [(pid, pad.name) for pid, item in scene.part_items.items() for pad in item.pads()]
+            action = chance.choice(("add", "wire", "wire", "wire", "branch", "branch", "move", "turn", "bend",
+                                    "drop", "cut", "reopen"))
+            part = chance.choice(list(scene.part_items)) if scene.part_items else None
+            wire = chance.choice(list(scene.wire_items)) if scene.wire_items else None
+            point = QPointF(chance.randrange(0, 1400, 10), chance.randrange(0, 900, 10))
+            if action == "add" and len(scene.part_items) < 9:
+                scene.add_part(create_part(chance.choice(kinds), f"p{step}"), point, chance.choice((0, 90, 180, 270)),
+                               chance.random() < .5)
+            elif action == "wire":
+                scene.wire(*chance.sample(ends, 2), free=chance.random() < .5,
+                           waypoints=[point.toTuple()] if chance.random() < .3 else ())
+            elif action == "branch" and wire:
+                route = scene._routes[wire]
+                (ax, ay), (bx, by) = chance.choice(list(zip(route, route[1:])))
+                trace = scene._snap_trace(TracePoint(wire, ((ax + bx) / 2, (ay + by) / 2)))
+                scene._connect(chance.choice(ends), trace, free=chance.random() < .5)
+            elif action == "move" and part:
+                scene.part_items[part].setPos(point)
+            elif action == "move":
+                scene.board.setPos(point)
+            elif action == "turn" and part:
+                scene._rotate_part(scene.part_items[part], 90)
+                scene.part_items[part].set_mirrored(chance.random() < .5)
+            elif action == "bend" and wire:
+                route = scene._routes[wire]
+                moved = move_segment(route, chance.randrange(len(route) - 1), chance.choice((-30, 20)),
+                                     chance.choice((-20, 40)))
+                scene._manual_routes[wire] = moved
+                scene._route_wires({**scene._routes, wire: moved})
+            elif action == "drop" and part:
+                scene.remove_part(part)
+            elif action == "cut" and wire:
+                scene._delete_wires([wire])
+            elif action == "reopen":
+                scene._route_wires()
+                scene = schematic.restore_circuit(schematic.circuit_snapshot(scene))
+            if scene._route_timer.isActive():
+                scene._route_scheduled()
+            where = seed, step, action
+            assert set(scene.wire_items) == set(scene.wire_signatures) == set(scene._routes), where
+            joints = [end for ends in scene.wire_signatures.values() for end in ends if end[0] == JUNCTION]
+            assert set(joints) == set(scene._junctions), where
+            assert all(joints.count(joint) > 2 for joint in scene._junctions), (where, "a wire ends in nothing")
+            for uid, ends in scene.wire_signatures.items():
+                path, route = scene.wire_items[uid]._path, scene._routes[uid]
+                assert (route[0], route[-1]) == tuple(map(scene._terminal_point, ends)), where
+                assert path.pointAtPercent(0) == QPointF(*route[0]), where
+                assert path.currentPosition() == QPointF(*route[-1]), where
+                assert not any(path.elementAt(index).isMoveTo() for index in range(1, path.elementCount())), where
 
 
 def check_schematic_file(app) -> None:
@@ -664,11 +863,15 @@ def check_schematic_file(app) -> None:
             with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
                 window._open_project(path)
                 assert window.scene is scene
-            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
-                window._project_btn.click()
-                picker = window._project_picker
-                picker._open_path_edit.setText(str(source))
+            window._project_btn.click()
+            picker = window._project_picker
+            picker._open_path_edit.setText(str(source))
+            with patch.object(picker, "_choose_project_window", return_value=False):  # This window
                 picker._open_existing()
+            QTest.qWait(30)
+            assert window.scene is scene and editor.toPlainText() == "changed", "Reopening the open sketch keeps edits"
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
+                window._open_project(path)
                 QTest.qWait(30)
             assert window._circuit_snapshot() == expected
             assert window.engine.hub.term_net[(MCU, 9)] == window.engine.hub.term_net[(resistor, "1")]
@@ -1007,7 +1210,8 @@ def check_project_choices(app) -> None:
                 picker = window._project_picker
                 picker._new_name_edit.setText("Created")
                 picker._new_parent_edit.setText(folder)
-                picker._create_project()
+                with patch.object(picker, "_choose_project_window", return_value=False):  # This window
+                    picker._create_project()
                 QTest.qWait(30)
             assert path.is_file() and source.is_file() and window._schematic_path == path
             window.sketch_panel.editor.appendPlainText("// save before reopen")
@@ -1256,7 +1460,8 @@ def check_circuit_history(app) -> None:
         app.processEvents()
         moved = QPointF(item.caption_offset)
         assert item.pos() == old_position and abs(moved.x()) + abs(moved.y()) > 0
-        assert abs((moved.x() ** 2 + moved.y() ** 2) ** .5 - item.CAPTION_RANGE) < 1e-6
+        dropped = item.mapToScene(item.caption_bounds().center())
+        assert (dropped - center - QPointF(-120, -55)).manhattanLength() < 4, "The name stays where it was dropped"
         shortcut(Qt.Key.Key_Z)
         assert window.scene.part_items[second].caption_offset.isNull()
         shortcut(Qt.Key.Key_Y)
@@ -1847,9 +2052,19 @@ def check_undervolt(app) -> None:
             window._stop_btn.click()
             QTest.qWait(90)
             assert not scene._stress_badges and window._status_chip.text() == "stopped" and not engine.browned_out
+            short = scene.wire((MCU, "5V"), (MCU, "GND2"))
+            for shorted in (True, False):
+                window._load_firmware(str(image.with_name("Swing1.bin")))
+                QTest.qWait(300)
+                badge = scene._stress_badges.get(MCU)
+                assert engine.running == engine.powered(MCU) == (engine.part(led).brightness > .8) == (not shorted)
+                assert (badge is not None and badge.text() == "Short circuit · 5V to GND") == shorted
+                window._stop_btn.click()
+                scene.remove_wire(short)
     finally:
         close_fixture(window)
     print("Overloaded USB power dims LEDs, warns on the board, and restarts it, and everything recovers")
+    print("5 V wired straight to GND keeps the board off until that wire is gone")
 
 
 def check_power_and_pins(app) -> None:
@@ -2015,6 +2230,8 @@ CHECKS = (
     check_rail_colors,
     check_manual_routing,
     check_terminal_hover,
+    check_part_names,
+    check_whole_wires,
     check_schematic_file,
     check_schematic_view,
     check_schematic_editing,

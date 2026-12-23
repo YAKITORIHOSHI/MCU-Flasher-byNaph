@@ -23,6 +23,9 @@ pub struct Preferences {
     pub width: f32,
     pub height: f32,
     pub maximized: bool,
+    pub code_tab: bool,
+    pub terminal: bool,
+    pub terminal_height: f32,
     pub serial_tab: bool,
     pub compact_controls: bool,
     pub follow: bool,
@@ -42,6 +45,9 @@ impl Default for Preferences {
             width: DEFAULT_SIZE[0],
             height: DEFAULT_SIZE[1],
             maximized: false,
+            code_tab: false,
+            terminal: false,
+            terminal_height: 240.0,
             serial_tab: false,
             compact_controls: false,
             follow: true,
@@ -65,6 +71,9 @@ impl Preferences {
         }
         if !self.height.is_finite() || !(240.0..=16384.0).contains(&self.height) {
             self.height = standard.height;
+        }
+        if !(120.0..=16384.0).contains(&self.terminal_height) {
+            self.terminal_height = standard.terminal_height;
         }
         if !["both", "nl", "cr", "none"].contains(&self.line_ending.as_str()) {
             self.line_ending = standard.line_ending;
@@ -94,7 +103,13 @@ pub fn directory() -> Option<PathBuf> {
         _ => "linux",
     };
     let lite = crate::bridge::lite_root().ok()?;
-    Some(lite.parent()?.join("src").join(".user-data").join(system).join("lite"))
+    Some(
+        lite.parent()?
+            .join("src")
+            .join(".user-data")
+            .join(system)
+            .join("lite"),
+    )
 }
 
 pub fn load(directory: &Path) -> Preferences {
@@ -147,6 +162,9 @@ mod verification {
             width: 900.0,
             height: 640.0,
             maximized: true,
+            code_tab: true,
+            terminal: true,
+            terminal_height: 300.0,
             serial_tab: true,
             compact_controls: true,
             follow: false,

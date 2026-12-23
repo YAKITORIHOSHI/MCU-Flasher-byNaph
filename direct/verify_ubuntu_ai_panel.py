@@ -65,7 +65,7 @@ class ProjectTerminalRendererChecks(unittest.TestCase):
         for name, value in (("PtySession", FakePty), ("QWebEngineView", FakeView),
                             ("QWebChannel", lambda *_: SimpleNamespace(registerObject=Mock()))):
             self.stack.enter_context(patch.object(terminal, name, value))
-        self.stack.enter_context(patch("main.core.config.get_monitor_font_size", return_value=12))
+        self.stack.enter_context(patch("main.core.config.get_ai_assistant_scale", return_value=100))
         self.panel = terminal.PosixTerminalPanel(SimpleNamespace(sketch_dir_path=ROOT / "temp"))
         PANELS.append(self.panel)
         self.addCleanup(self.panel.close)
@@ -116,14 +116,14 @@ class DedicatedAssistantChecks(unittest.TestCase):
         FakePty.instances.clear()
         for name, value in (("PtySession", FakePty), ("QWebEngineView", FakeView),
                             ("QWebChannel", lambda *_: SimpleNamespace(registerObject=Mock())),
-                            ("prepare_context", Mock(return_value=True)),
+                            ("prepare_context", Mock(return_value=True)), ("prepare_plugin_packages", Mock()),
                             ("find_opencode_cli", Mock(return_value="/fixture/opencode")),
                             ("find_agent", Mock(side_effect=lambda agent_id: f"/fixture/{agent_id}")),
                             ("last_agent", Mock(return_value="opencode")), ("remember_agent", Mock())):
             self.stack.enter_context(patch.object(ai, name, value))
         self.stack.enter_context(patch("main.core.ai_agents.installed_agents", return_value={"opencode": "/fixture/opencode"}))
         self.stack.enter_context(patch("main.core.ai_agents.internet_available", return_value=True))
-        self.stack.enter_context(patch("main.core.config.get_monitor_font_size", return_value=12))
+        self.stack.enter_context(patch("main.core.config.get_ai_assistant_scale", return_value=100))
 
     def panel(self):
         panel = ai.PosixAIPanel(SimpleNamespace(sketch_dir_path=self.root))
@@ -181,6 +181,7 @@ class DedicatedAssistantChecks(unittest.TestCase):
         # One click on the agent starts it; there is no Start button to press after it.
         QTest.mouseClick(panel._chooser.row("opencode"), Qt.MouseButton.LeftButton, pos=QPoint(30, 20))
         self.wait_for(lambda: panel._session is not None)
+        ai.prepare_plugin_packages.assert_called_once_with("/fixture/opencode")
         session, view = panel._session, panel._view
         session.start()
         child = session._child
@@ -382,7 +383,7 @@ class DedicatedAssistantChecks(unittest.TestCase):
         self.assertIs(panel._stack.currentWidget(), view)
         for theme in ("light", "solarized_dark", "default"):
             panel.apply_theme(theme)
-            panel.set_font_size(16)
+            panel.set_assistant_scale(125)
         self.assertIs(panel._session, session)
         self.assertIs(panel._view, view)
         self.assertEqual(len(FakePty.instances), 1)
@@ -573,7 +574,8 @@ while True:
         patches.enter_context(patch("main.core.ai_agents.installed_agents", return_value={"opencode": str(executable)}))
         patches.enter_context(patch("main.core.ai_agents.internet_available", return_value=True))
         patches.enter_context(patch.object(ai, "prepare_context", return_value=True))
-        patches.enter_context(patch("main.core.config.get_monitor_font_size", return_value=14))
+        patches.enter_context(patch.object(ai, "prepare_plugin_packages"))
+        patches.enter_context(patch("main.core.config.get_ai_assistant_scale", return_value=110))
         patches.enter_context(patch("src.modules.ai_prompt_context.PromptInputTracker._publish"))
         patches.enter_context(patch("src.modules.ai_prompt_context.assistant_process_active", return_value=False))
         owner = None
@@ -699,7 +701,7 @@ while True:
             for theme, width in (("default", 760), ("light", 340), ("solarized_dark", 500)):
                 APP.setStyleSheet(build_stylesheet(theme))
                 panel.apply_theme(theme)
-                panel.set_font_size(14)
+                panel.set_assistant_scale(110)
                 if owner:
                     owner.resize(1400 if width == 760 else 900, 900)
                 else:

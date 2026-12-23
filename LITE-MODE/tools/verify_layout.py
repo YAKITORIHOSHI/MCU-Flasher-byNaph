@@ -118,6 +118,12 @@ def main():
             ("about-dark-smallest", "360x240", ["--preview-about", "--preview-dark"]),
             ("secret-keys", "900x600", ["--preview-keys", "--preview-sketch", "--preview-target"]),
             ("secret-keys-dark-smallest", "360x240", ["--preview-keys", "--preview-dark"]),
+            ("cloud-keys", "900x700", ["--preview-keys", "--preview-cloud-keys", "--preview-sketch"]),
+            ("code", "1140x800", ["--preview-code", "--preview-sketch", "--preview-target"]),
+            ("code-narrow-dark", "430x700", ["--preview-code", "--preview-sketch", "--preview-dark"]),
+            ("terminal", "1140x800", ["--preview-terminal", "--preview-sketch", "--preview-target"]),
+            ("terminal-short-dark", "700x420", ["--preview-terminal", "--preview-code", "--preview-sketch",
+                                                "--preview-dark"]),
         ]
         captures = []
         for name, size, flags in cases:

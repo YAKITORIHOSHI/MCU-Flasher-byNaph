@@ -1,35 +1,38 @@
 #!/usr/bin/env python3
-"""MCU Simulator's own setup. It runs at every start and installs what is missing.
+"""MCU Simulator's own setup. It updates the installation and installs what is missing.
 
 The simulator needs other things than MCU Flasher, so this is a list of its own:
 
 ==================  ===============================================================
+App update          MCU Flasher's shared updater, when included in this copy
 System libraries    Linux only: what Qt's window and code editor load (apt or dnf)
-Python packages     Qt with WebEngine, psutil, requests: MCU Flasher's when it has
-                    all of them, otherwise a private copy
+Python packages     Qt with WebEngine, psutil, requests, pyserial, cryptography:
+                    MCU Flasher's when it has all of them, otherwise a private copy
 Uno processor       ``prebuilt/avr-native``, one file for each Python version
 ESP32 emulators     ``prebuilt/qemu-<system>-amd64.zip``
-Arduino CLI         downloaded, on Linux with pyserial for the ESP32 compiler's own scripts
-Uno compiler        Arduino AVR Boards and the Servo library, through Arduino CLI
-ESP32 compiler      Espressif's Arduino core. It is large, so the window asks first
-Menu entry          the applications menu, or the Start menu
+Arduino CLI         Private copy, MCU Flasher's copy, or on PATH. On Linux with
+                    pyserial for the ESP32 compiler's own scripts
+Uno compiler        Arduino AVR Boards from the bundled index, and a pinned Servo zip
+ESP32 compiler      Espressif's core from the bundled index. The window asks first
+Menu entries        the applications menu, or the Start menu
 ==================  ===============================================================
 
-Every download is pinned and checked against its SHA-256. The start has two steps,
-because the setup window itself needs Qt:
+Setup verifies the checksums of the tool archives it downloads directly. The start has two steps,
+because the setup window itself needs Qt.
 
 1. ``bootstrap.py [arguments]`` on Linux, started by ``run.sh``, or ``--runtime`` on
    Windows, started by ``WINDOWS.exe``: the system, its libraries and Python packages.
-2. ``bootstrap.py --window [arguments]``: everything else, in the setup window, which
-   then starts ``main.py``.
+2. ``bootstrap.py --window [arguments]``: the update, then the tools, in the setup window,
+   which starts ``main.py``. After an update, setup starts again from the new files.
 
-``run.sh --setup`` does it all in a terminal without a window, and ``--setup esp32``
-also installs the ESP32 compiler. Only the standard library is used until Qt is there.
+``run.sh --setup`` checks for updates first and does it all in a terminal without a window.
+``--setup esp32`` also installs the ESP32 compiler. Only the standard library is required until Qt is there.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib
 import os
 import platform
 import re
@@ -43,7 +46,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
@@ -57,16 +60,40 @@ from sim import host  # noqa: E402
 from sim.avr import native_core_path  # noqa: E402
 
 WINDOWS = host.WINDOWS
+if WINDOWS:
+    # A damaged tool only fails its check: Windows' own message about it would stop setup until someone closes it.
+    # As in MCU Flasher's Bootstrap. Every program started from here inherits it.
+    import ctypes
+    ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
 RUNTIME = host.PRIVATE_RUNTIME
 SITE = RUNTIME / "site"
 LOG = RUNTIME / "setup.log"
 # The packages folder this start uses, for main.py. Windows' Python ignores PYTHONPATH.
 SITE_VARIABLE = "MCU_SIM_SITE"
+UPDATE_MODULE = "src/modules/app_update.py"
+UPDATE_STEP = "App update"
+SOURCE_ARCHIVE = "https://codeload.github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/zip/refs/heads/main"
+RESUME_UPDATE = "--resume-application-update"
 QUIET = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 MB = 1024 * 1024
 
-# Wheels that fit every Python from 3.10, so a Python update on Linux keeps them working.
 _PYPI = "https://files.pythonhosted.org/packages/"
+PYSERIAL = (_PYPI + "07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl",
+            "c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0")
+# Part of cryptography, and the only wheel here that fits one Python version.
+_CFFI = ({(3, 14): ("a7/06/1c3e01e3ba14c39f6d10bfbac52753b7e22259e38088e5cfe1d704918690/cffi-2.1.1-cp314-cp314-win_amd64.whl",
+                    "3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48")} if WINDOWS else {
+    (3, 12): ("b1/db/dceb9dd5b231e1da801793f8acc9f3c52a7e1afe40bb1aae37e02b0faad5/"
+              "cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+              "c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf"),
+    (3, 13): ("95/95/86342356ff5953b3fb06f7ef7c5bee212d45e770abc7218d451b9148313c/"
+              "cffi-2.1.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+              "a931079504ecc49efed7744c476a5c343a92fabf66dec2db95edb1b2fdc770e2"),
+    (3, 14): ("e9/02/4e7d553a7ac4b4238b38b3c1b80d486e9d4436f8d2acbf87a0997fe3f402/"
+              "cffi-2.1.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+              "b0431303acaea1089ad4b3e9ce4e6518193def1118d4073ca848635ee4ea2e96"),
+}).get(sys.version_info[:2])
+# The others fit every Python from 3.10, so a Python update on Linux keeps them working.
 WHEELS = tuple((_PYPI + path, digest) for path, digest in ((
     ("d7/6e/afda9ab9c5a148af65ac154815b1a857407e35c3b9a629bf08bceb308ff2/shiboken6-6.12.1-cp310-abi3-win_amd64.whl",
      "2f1946526681a6b18c5cb9bc3dd40c30d1eb1e074d5ae092ab05ecdd9b50b8ff"),
@@ -79,6 +106,8 @@ WHEELS = tuple((_PYPI + path, digest) for path, digest in ((
      "53e48784eb270d75e2f6551bcb7285a9774f2a645c75d9be1f001d45caea65b6"),
     ("b4/90/e2159492b5426be0c1fef7acba807a03511f97c5f86b3caeda6ad92351a7/psutil-7.2.2-cp37-abi3-win_amd64.whl",
      "eb7e81434c8d223ec4a219b5fc1c47d0417b12be7ea866e24fb5ad6e84b3d988"),
+    ("f6/b6/a1faf3a27ae9405fb34b1713cc73b2d8a26b04d5c561578fa2e6ef3e5bb9/cryptography-50.0.2-cp39-abi3-win_amd64.whl",
+     "4e81d95e5bafc2d6e34e4bed780e53e4d5b9a2f928573428aa4d35fbec1eb0de"),
 ) if WINDOWS else (
     ("09/5d/9312919bf4b9697d55eab81345e7e549e0d45f0414452ef7624782f5721e/shiboken6-6.12.1-cp310-abi3-manylinux_2_34_x86_64.whl",
      "d03e14ac31e1c14929ac3962120000165a14d87ffef518c6b06457786c1b6f03"),
@@ -91,6 +120,8 @@ WHEELS = tuple((_PYPI + path, digest) for path, digest in ((
     ("b5/70/5d8df3b09e25bce090399cf48e452d25c935ab72dad19406c77f4e828045/"
      "psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl",
      "076a2d2f923fd4821644f5ba89f059523da90dc9014e85f8e45a5774ca5bc6f9"),
+    ("40/cf/6b5c8e2fd9202d98988ab7cb5cc5c991704c4ad55f492ff408e4969f83f1/cryptography-50.0.2-cp39-abi3-manylinux_2_34_x86_64.whl",
+     "1981f1db4630889b9ef7803fadef12b056f428cb6b85c27ba57b774793b6093c"),
 )) + (
     ("a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
      "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0"),
@@ -102,23 +133,26 @@ WHEELS = tuple((_PYPI + path, digest) for path, digest in ((
      "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"),
     ("d2/0d/07ab8eb9b7015274353eac2add4067bde1ab1b51912bbae505392905eedd/charset_normalizer-3.5.3-py3-none-any.whl",
      "96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132"),
-))
+    *([_CFFI] if _CFFI else []),
+)) + (PYSERIAL,)
 CLI_VERSION = "1.6.1"
 _CLI = f"https://github.com/arduino/arduino-cli/releases/download/v{CLI_VERSION}/arduino-cli_{CLI_VERSION}_"
 ARDUINO_CLI = ((_CLI + "Windows_64bit.zip", "af2575009a30a0e7963985322857c8ec2439f8ed026c06f293219ee314f99d87") if WINDOWS else
                (_CLI + "Linux_64bit.tar.gz", "dfc19ec8da960ac5ab8b527a8964ce1ba9252b29bf025971c496efc3294f24c4"))
-PYSERIAL = (_PYPI + "07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl",
-            "c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0")
-AVR_CORE, SERVO, ESP32_CORE = "arduino:avr@1.8.8", "Servo@1.3.0", "esp32:esp32@3.0.7"
+SERVO = ("https://downloads.arduino.cc/libraries/github.com/arduino-libraries/Servo-1.3.0.zip",
+         "d25b0d77f10a810d24876c570410f32cc3129f9cc3d0370c861a278b969b4b38")
+AVR_CORE, ESP32_CORE = "arduino:avr@1.8.8", "esp32:esp32@3.0.7"
 ESP32_INDEX = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
 QEMU = SIMULATOR / "prebuilt" / f"qemu-{host.TAG}.zip"
 NATIVE_CORES = SIMULATOR / "prebuilt" / "avr-native"
 # Everything the simulator imports from its Python packages.
 PROBE = ("from PySide6 import QtNetwork, QtSvg, QtSvgWidgets, QtWebChannel, QtWebEngineCore, QtWebEngineWidgets, QtWidgets; "
-         "import psutil, requests, PySide6; print(PySide6.__version__)")
+         "import psutil, requests, serial, PySide6; "  # serial and AESGCM: MCU Flasher's code for projects and Secret Keys
+         + ("from cryptography.hazmat.primitives.ciphers.aead import AESGCM; " if _CFFI else "")
+         + "print(PySide6.__version__)")
 # MCU Flasher's own files that the simulator runs on.
-SHARED_FILES = ("main/qt/theme.py", "main/core/theme.py", "src/modules/runtime_resources.py", "src/modules/bootstrap_qt.py",
-                "src/editor/bundle.js", "src/assets/simulator_icon.ico", "src/assets/simulator_icon.png")
+SHARED_FILES = (UPDATE_MODULE, "main/qt/theme.py", "main/core/theme.py", "src/modules/runtime_resources.py", "src/modules/bootstrap_qt.py",
+                "index_json/package_index.json", "index_json/package_esp32_index.json", "src/editor/bundle.js", "src/assets/simulator_icon.ico", "src/assets/simulator_icon.png")
 
 
 class SetupError(RuntimeError):
@@ -148,8 +182,11 @@ class Report:
     def write(self, text: str) -> None:
         with self._lock:
             if self._file is not None:
-                self._file.write(f"{time.strftime('%H:%M:%S')} {text}\n")
-                self._file.flush()
+                try:
+                    self._file.write(f"{time.strftime('%H:%M:%S')} {text}\n")
+                    self._file.flush()
+                except OSError:
+                    pass  # A log failure must not interrupt an update.
 
     def log(self, text: str, tag: str = "normal") -> None:
         self.write(text)
@@ -202,6 +239,8 @@ def admit() -> str:
         version = sys.getwindowsversion()
         if version.major < 10:
             raise SetupError("MCU Simulator requires Windows 10 or Windows 11.")
+        if not Path(sys.base_prefix, "mcu-runtime.txt").is_file():
+            raise SetupError("MCU Simulator runs only on MCU Flasher's own Python. Start it with WINDOWS.exe.")
         return f"Windows {11 if version.build >= 22000 else 10} (build {version.build})"
     from src.modules.ubuntu_release import linux_distribution
     try:
@@ -211,10 +250,54 @@ def admit() -> str:
     return platform.freedesktop_os_release()["PRETTY_NAME"]
 
 
-def check_folder() -> None:
-    missing = [name for name in SHARED_FILES if not (ROOT / name).is_file()]
-    if missing:
-        raise SetupError("MCU Simulator is part of MCU Flasher and needs its complete folder. Missing: " + ", ".join(missing))
+def check_folder(report: Report) -> None:
+    """The simulator is part of MCU Flasher and uses its files."""
+    def missing() -> list[str]:
+        return [name for name in SHARED_FILES if not (ROOT / name).is_file()]
+
+    if missing() and not (ROOT / ".git").exists() and os.environ.get("MCU_FLASH_GUI_SKIP_UPDATES") != "1":
+        restore_application(report)
+    if gone := missing():
+        raise SetupError("MCU Simulator is part of MCU Flasher and needs its complete folder. Missing: " + ", ".join(gone))
+
+
+def restore_application(report: Report) -> None:
+    """MCU Flasher is gone, and its updater with it. Download it, and add only the files that are not there."""
+    report.log("MCU Flasher is missing. Downloading it again…")
+    try:
+        with TemporaryFile() as archive:
+            with urlopen(Request(SOURCE_ARCHIVE, headers={"User-Agent": "MCU-Simulator"}), timeout=45) as response:
+                while chunk := response.read(256 * 1024):
+                    archive.write(chunk)
+                    report.live("Downloading", "MCU Flasher", f"{archive.tell() // MB} MB")
+            report.log("Putting the files back…")
+            with zipfile.ZipFile(archive) as bundle:
+                for entry in bundle.infolist():
+                    name = entry.filename.partition("/")[2]
+                    target = ROOT / name
+                    # installers/ holds only Git LFS pointers here, and the phone app's source runs on no desktop.
+                    if (entry.is_dir() or ".." in Path(name).parts or target.exists()
+                            or name.startswith(("installers/", "MCU_Flasher_APK/"))):
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    partial = target.with_name(target.name + ".part")
+                    with bundle.open(entry) as source, partial.open("wb") as stream:
+                        shutil.copyfileobj(source, stream)
+                    if entry.external_attr >> 16 & 0o111:
+                        partial.chmod(0o755)
+                    os.replace(partial, target)
+    except (OSError, zipfile.BadZipFile) as error:
+        raise SetupError(f"MCU Flasher could not be downloaded again: {error}. "
+                         "Check the internet connection, then start MCU Simulator again.") from error
+    importlib.invalidate_caches()  # Python remembers which modules a folder had.
+
+
+def restore_programs(report: Report) -> None:
+    """MCU Flasher's updater puts back a program that is gone, in the background."""
+    from src.modules import app_update
+    config = app_update._read_json(ROOT / "src/dbs/bootstrap_config.json", limit=app_update.MAX_METADATA_BYTES)
+    if note := app_update.restore_missing_programs(ROOT, config):
+        report.log(note, "warn")
 
 
 def need_space(megabytes: int, folder: Path) -> None:
@@ -222,6 +305,150 @@ def need_space(megabytes: int, folder: Path) -> None:
     free = shutil.disk_usage(folder).free // MB
     if free < megabytes:
         raise SetupError(f"Setup needs {megabytes / 1000:.1f} GB of free space for {folder}, and {free / 1000:.1f} GB is free.")
+
+
+# ── Application updates ────────────────────────────────────────────────────
+
+def _workspace_is_running() -> bool:
+    try:
+        from src.modules.crash_detector import running_sessions
+        sessions = running_sessions(ROOT)
+        if not WINDOWS:
+            return bool(sessions)
+        return any(session.get("installation_root") == str(ROOT).casefold() for session in sessions)
+    except Exception:
+        return False  # Session records are advisory, as in MCU Flasher's launcher.
+
+
+def _launcher_has_exited() -> bool:
+    if not WINDOWS:
+        return True
+    try:
+        import psutil
+    except ImportError:
+        return True  # Direct terminal setup can run before the Python packages are installed.
+    try:
+        parent = psutil.Process().parent()
+        if parent is not None and Path(parent.exe()).resolve() == SIMULATOR / "WINDOWS.exe":
+            parent.wait(timeout=5)  # Windows holds the executable open until the launcher exits.
+    except psutil.NoSuchProcess:
+        pass
+    except (psutil.Error, OSError):
+        return False
+    return True
+
+
+def _other_window_is_open() -> bool:
+    """Look for Simulator, Lite and older MCU Flasher windows without session records."""
+    try:
+        import psutil
+    except ImportError:
+        return False
+    lite = ROOT / "LITE-MODE" / ("WINDOWS.exe" if WINDOWS else "UBUNTU")
+    launchers = (lite, SIMULATOR / "WINDOWS.exe") if WINDOWS else (lite,)
+    scripts = (HERE / "main.py", ROOT / "mcu_flash_gui.py", ROOT / "main" / "mcu_flash_gui.py")
+    for process in psutil.process_iter(["name", "exe"]):
+        try:
+            name = (process.info["name"] or "").casefold()
+            if name == lite.name.casefold() and (exe := process.info["exe"]) and Path(exe).resolve() in launchers:
+                return True
+            if "python" in name:
+                for argument in process.cmdline()[1:]:
+                    path = Path(argument)
+                    if path.name.casefold() in ("mcu_flash_gui.py", "main.py"):
+                        path = path if path.is_absolute() else Path(process.cwd()) / path
+                        if path.resolve() in scripts:
+                            return True
+        except (psutil.Error, OSError, ValueError):
+            pass  # The process may have closed, or belong to another user.
+    return False
+
+
+def update_application(report: Report, *, resumed: bool = False) -> bool:
+    """Use the shared source updater. Return true when setup needs to start again."""
+    if resumed:
+        report.log(f"{UPDATE_STEP}: installed", "ok")
+        return False
+    try:
+        from src.modules import app_update
+        config = app_update._read_json(ROOT / "src/dbs/bootstrap_config.json", limit=app_update.MAX_METADATA_BYTES)
+        if not app_update.automatic_updates_enabled(config):
+            report.log(f"{UPDATE_STEP}: turned off", "dim")
+            return False
+        if reason := app_update.update_skip_reason(ROOT):
+            report.write(reason)
+            report.log(f"{UPDATE_STEP}: skipped", "dim")
+            return False
+        if _workspace_is_running():
+            report.log(f"{UPDATE_STEP}: another window is open", "dim")
+            return False
+
+        report.status(f"{UPDATE_STEP}…")
+        report.log("Checking for updates…", "dim")
+        if WINDOWS:
+            from src.modules.https_trust import ensure_https_trust
+            ensure_https_trust()
+        git_timeout = app_update.git_check_timeout()
+        outcome = []
+
+        def check() -> None:
+            try:
+                outcome.append(app_update.check_for_update(ROOT, config=config,
+                                                          timeout=app_update.STARTUP_CHECK_TIMEOUT_SECONDS,
+                                                          git_timeout=git_timeout))
+            except Exception as error:
+                outcome.append(app_update.UpdateCheck("unavailable", detail=str(error)))
+
+        # DNS can outlast the request timeout.
+        checker = threading.Thread(target=check, daemon=True)
+        checker.start()
+        checker.join(app_update.STARTUP_CHECK_BUDGET_SECONDS + git_timeout)
+        if not outcome:
+            raise TimeoutError("The update check timed out.")
+        checked = outcome[0]
+        if checked.detail:
+            report.write(checked.detail)
+        if checked.status == "current":
+            report.log(f"{UPDATE_STEP}: up to date", "ok")
+            return False
+        if checked.status != "available" or checked.candidate is None:
+            report.log(f"{UPDATE_STEP}: check unavailable", "dim")
+            return False
+        if report.cancelled.is_set():
+            return False
+        if not _launcher_has_exited() or _workspace_is_running() or _other_window_is_open():
+            report.log(f"{UPDATE_STEP}: another window is open", "dim")
+            return False
+        report.status("Preparing update…")
+        report.log("Installing an update…", "dim")
+
+        def progress(update: app_update.TransferProgress) -> None:
+            percent = round(update.percent) if update.percent is not None else None
+            detail = " · ".join(filter(None, (f"{percent}%" if percent is not None else "", update.detail)))
+            report.live(update.phase, "", detail, percent)
+
+        app_update.apply_source_update(ROOT, checked.candidate, report=report.write, progress=progress,
+                                       cancelled=report.cancelled.is_set)
+    except Exception as error:
+        report.write(f"App update: {type(error).__name__}: {error}")
+        report.log(f"{UPDATE_STEP}: will try again on a later start", "warn")
+        return False
+    report.log(f"{UPDATE_STEP}: installed", "ok")
+    return True
+
+
+def restart_after_update(arguments: list[str]) -> int:
+    """Start the new setup at its normal entry point with the original arguments."""
+    try:
+        if not WINDOWS:
+            command = ["/bin/bash", str(SIMULATOR / "run.sh"), RESUME_UPDATE, *arguments]
+            return os.execv(command[0], command)
+        if arguments[:1] == ["--setup"]:
+            return subprocess.call([sys.executable, "-B", "-X", "utf8", __file__, RESUME_UPDATE, *arguments])
+        subprocess.Popen([str(SIMULATOR / "WINDOWS.exe"), RESUME_UPDATE, *arguments])
+        return 0
+    except OSError as error:
+        raise SetupError("The update is installed. Start MCU Simulator again to finish setup.") from error
 
 
 def missing_libraries() -> list[str]:
@@ -394,13 +621,12 @@ def _runtimes() -> list[tuple[str, Path | None]]:
     """(Python, packages folder) to try. MCU Flasher's own packages come first, so Qt is not downloaded twice."""
     own = (sys.executable, SITE)
     if WINDOWS:
-        shared = ROOT / "src" / "_python" / "Lib" / "site-packages"
         # Windows does not load programs from a network folder reliably.
-        return [own] if str(ROOT).startswith("\\\\") else [(sys.executable, shared), own]
+        shared = () if str(ROOT).startswith("\\\\") else (ROOT / "env", ROOT / "src" / "_python")
+        return [*((sys.executable, folder / "Lib" / "site-packages") for folder in shared), own]
     data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    pythons = (os.environ.get("MCU_FLASHER_PYTHON"), data / "mcu-flasher/application/.venv-linux/bin/python",
-               ROOT / ".venv-linux/bin/python")
-    return [*((str(python), None) for python in pythons if python and os.access(python, os.X_OK)), own]
+    pythons = (data / "mcu-flasher/application/.venv-linux/bin/python", ROOT / ".venv-linux/bin/python")
+    return [*((str(python), None) for python in pythons if os.access(python, os.X_OK)), own]
 
 
 def _environment(site: Path | None) -> dict[str, str]:
@@ -494,32 +720,30 @@ def prepare_qemu(report: Report) -> None:
     report.log(f"ESP32 emulators: {version().replace('QEMU emulator version', 'QEMU')}", "ok")
 
 
-def _cli() -> Path:
-    return RUNTIME / "arduino-cli" / f"arduino-cli{host.EXE}"
-
-
 def _cli_version() -> str | None:
-    found = re.search(r"Version: (\S+)", answer([str(_cli()), "version"]) or "")
+    """The version of the Arduino CLI that builds use. Before 1.0 it took other options, so that one does not count."""
+    found = re.search(r"Version: ([1-9]\d*\.\S+)", answer([host.arduino_cli() or "", "version"]) or "")
     return found and found[1]
 
 
 def prepare_cli(report: Report) -> None:
-    if _cli_version() != CLI_VERSION:
+    if not _cli_version():
         need_space(100, RUNTIME)
+        cli = RUNTIME / "arduino-cli" / f"arduino-cli{host.EXE}"
         archive, = download((ARDUINO_CLI,), RUNTIME / "downloads", report, "Arduino CLI")
         with TemporaryDirectory(prefix="cli-", dir=RUNTIME) as work:
             unpack(archive, Path(work))
-            _cli().parent.mkdir(parents=True, exist_ok=True)
-            os.replace(Path(work) / _cli().name, _cli())
-        if _cli_version() != CLI_VERSION:
-            raise SetupError(f"Arduino CLI does not start: {_cli()}")
-    probe = ["python3", "-c", "import serial; print(serial.__file__)"]
+            cli.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(Path(work) / cli.name, cli)
+        if not _cli_version():
+            raise SetupError(f"Arduino CLI does not start: {cli}")
+    probe = [sys.executable, "-c", "import serial; print(serial.__file__)"]
     if not WINDOWS and not (answer(probe, env={**os.environ, "PYTHONPATH": str(host.PYSERIAL)}) or "").startswith(str(host.PYSERIAL)):
         archive, = download((PYSERIAL,), RUNTIME / "downloads", report, "pyserial")
         with TemporaryDirectory(prefix="pyserial-", dir=RUNTIME) as work:
             unpack(archive, Path(work) / "new")
             publish(Path(work) / "new", host.PYSERIAL)
-    report.log(f"Arduino CLI: {CLI_VERSION}", "ok")
+    report.log(f"Arduino CLI: {_cli_version()} in {Path(host.arduino_cli()).parent}", "ok")
 
 
 def _arduino(report: Report, root: Path, item: str, *commands: tuple[str, ...]) -> None:
@@ -531,7 +755,7 @@ def _arduino(report: Report, root: Path, item: str, *commands: tuple[str, ...]) 
     environment.update(ARDUINO_DIRECTORIES_DATA=str(root / "data"), ARDUINO_DIRECTORIES_DOWNLOADS=str(downloads),
                        ARDUINO_DIRECTORIES_USER=str(root / "user"), ARDUINO_UPDATER_ENABLE_NOTIFICATION="false")
     for command in commands:
-        process = subprocess.Popen([str(_cli()), *command, "--no-color"], env=environment, stdin=subprocess.DEVNULL,
+        process = subprocess.Popen([host.arduino_cli(), *command, "--no-color"], env=environment, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **QUIET)
         lines: list[str] = []
 
@@ -560,16 +784,36 @@ def _arduino(report: Report, root: Path, item: str, *commands: tuple[str, ...]) 
     shutil.rmtree(downloads, ignore_errors=True)  # The tools are unpacked, so the archives can go.
 
 
+def _install_core(report: Report, root: Path, item: str, core: str, *options: str) -> None:
+    """Install a board core with the indexes that come with MCU Flasher. Arduino signs its downloads of them, and
+    Arduino CLI refuses one signed after the time this computer shows, which stopped setup on a PC whose clock ran late."""
+    data = root / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    for index in ("package_index.json", "package_esp32_index.json"):
+        shutil.copyfile(ROOT / "index_json" / index, data / index)
+    if not (data / "library_index.json").is_file():
+        (data / "library_index.json").write_text('{"libraries": []}', encoding="utf-8")  # or the CLI downloads it
+    install = ("core", "install", core, *options)
+    try:
+        _arduino(report, root, item, install)
+    except SetupError as error:  # An index from before this core was published.
+        report.write(str(error))
+        _arduino(report, root, item, ("core", "update-index", *options), install)
+
+
 def prepare_avr(report: Report) -> None:
     root = RUNTIME / "arduino-cli"
     if host.avr_data() is None:
         need_space(800, RUNTIME)
-        _arduino(report, root, "Uno compiler", ("core", "update-index"), ("core", "install", AVR_CORE))
+        _install_core(report, root, "Uno compiler", AVR_CORE)
         if host.avr_data() is None:
             raise SetupError("Arduino CLI finished, but there is no Uno compiler for this computer.")
     libraries = host.avr_data().parent / "user" / "libraries"
     if not (libraries / "Servo" / "library.properties").is_file():
-        _arduino(report, libraries.parents[1], "Servo library", ("lib", "update-index"), ("lib", "install", SERVO))
+        archive, = download((SERVO,), RUNTIME / "downloads", report, "Servo library")
+        with TemporaryDirectory(prefix="servo-", dir=RUNTIME) as work:
+            unpack(archive, Path(work))
+            publish(Path(work) / archive.stem, libraries / "Servo")
     report.log("Uno compiler: ready", "ok")
 
 
@@ -593,9 +837,7 @@ def prepare_esp32(report: Report, *, wanted: bool = False, sketch: str = "") -> 
             return
         try:
             need_space(5000, host.ESP_RUNTIME)
-            index = ("--additional-urls", ESP32_INDEX)
-            _arduino(report, host.ESP_RUNTIME, "ESP32 compiler", ("core", "update-index", *index),
-                     ("core", "install", ESP32_CORE, *index))
+            _install_core(report, host.ESP_RUNTIME, "ESP32 compiler", ESP32_CORE, "--additional-urls", ESP32_INDEX)
         except Cancelled:
             report.log("ESP32 compiler: cancelled. Setup offers it again at the next start", "warn")
             return
@@ -604,42 +846,39 @@ def prepare_esp32(report: Report, *, wanted: bool = False, sketch: str = "") -> 
     report.log("ESP32 compiler: ready", "ok")
 
 
-def add_menu_entry(report: Report) -> None:
-    """The simulator's name and icon in the applications or Start menu. A problem here never stops the start."""
+def add_menu_entries(report: Report) -> None:
+    """MCU Simulator, MCU Flasher and MCU Lite in the applications or Start menu. A problem never stops the start."""
     try:
         done = _start_menu() if WINDOWS else _applications_menu()
     except Exception as error:
-        report.log(f"Menu entry: {error}", "warn")
+        report.log(f"Menu entries: {error}", "warn")
     else:
-        report.log("Menu entry: " + done, "ok")
+        report.log("Menu entries: " + done, "ok")
 
 
 def _start_menu() -> str:
     from src.modules import start_menu
-    link = start_menu.entry_path(name="MCU Simulator")
-    icon = start_menu.local_icon(ROOT / "src" / "assets" / "simulator_icon.ico")
-    result = subprocess.run([sys.executable, "-I", start_menu.__file__, str(link), str(SIMULATOR / "WINDOWS.exe"), str(icon),
-                             str(SIMULATOR), host.APP_ID, "Build Arduino sketches and simulate the circuit"],
-                            capture_output=True, text=True, errors="replace", timeout=start_menu.WRITE_SECONDS, **QUIET)
-    if result.returncode:
-        raise SetupError((result.stderr.strip().splitlines() or ["the Start menu entry was not written"])[-1])
-    return "in the Start menu"
+    problems = [message for written, message in (start_menu.ensure_entry(ROOT, name=name) for name in start_menu.PROGRAMS)
+                if not written]
+    if problems:
+        raise SetupError(" ".join(problems))
+    return "all three programs are in the Start menu"
 
 
 def _applications_menu() -> str:
-    from direct.ubuntu.install_desktop import register_simulator
-    folder = register_simulator(ROOT, Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"))
-    return "in the applications menu" if folder == str(SIMULATOR) else f"already there for {folder}"
+    from direct.ubuntu.install_desktop import register_programs
+    names = register_programs(ROOT, Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"))
+    return ", ".join(names) + " in the applications menu"
 
 
 STEPS = (("Uno processor", prepare_native_core), ("ESP32 emulators", prepare_qemu), ("Arduino CLI", prepare_cli),
-         ("Uno compiler", prepare_avr), ("ESP32 compiler", prepare_esp32), ("Menu entry", add_menu_entry))
+         ("Uno compiler", prepare_avr), ("ESP32 compiler", prepare_esp32), ("Menu entries", add_menu_entries))
 
 
 def prepare_tools(report: Report, *, esp32: bool = False, sketch: str = "") -> None:
     """Everything after the Python packages. ``sketch`` opens afterwards."""
     with exclusive(report):
-        for pattern in ("*.old-*", "qemu-*", "cli-*", "site-*", "pyserial-*"):
+        for pattern in ("*.old-*", "qemu-*", "cli-*", "site-*", "pyserial-*", "servo-*"):
             for leftover in RUNTIME.glob(pattern):
                 shutil.rmtree(leftover, ignore_errors=True)  # From a setup that was closed halfway.
         for number, (name, step) in enumerate(STEPS):
@@ -658,8 +897,8 @@ def prepare_tools(report: Report, *, esp32: bool = False, sketch: str = "") -> N
 class Notice(Report):
     """Linux's small native progress window, until Qt is there to show the real one."""
 
-    def __init__(self):
-        super().__init__(fresh=True)
+    def __init__(self, fresh: bool = True):
+        super().__init__(fresh=fresh)
         self._window = None
         self._zenity = shutil.which("zenity") if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") else None
 
@@ -708,7 +947,7 @@ class Lines(Report):
     _shown = ""
 
     def live(self, action, item, detail="", percent=None) -> None:
-        text = f"{action} {item}" + (f" ({detail})" if detail else "")
+        text = f"{action} {item}".rstrip() + (f" ({detail})" if detail else "")
         # A terminal keeps every line, so it gets one for each tenth.
         step = text if WINDOWS else f"{action} {item} {percent // 10 if percent is not None else ''}"
         if step != self._shown:
@@ -716,10 +955,8 @@ class Lines(Report):
             print(text, flush=True)
 
 
-def _first_step(report: Report) -> tuple[str, dict[str, str]]:
-    system = admit()
+def _first_step(report: Report, system: str) -> tuple[str, dict[str, str]]:
     report.log(f"MCU Simulator BETA setup on {system}, Python {platform.python_version()}", "dim")
-    check_folder()
     if not WINDOWS:
         if os.geteuid() == 0 and "--setup" not in sys.argv:
             raise SetupError("Start MCU Simulator from your normal account, without sudo.")
@@ -728,15 +965,29 @@ def _first_step(report: Report) -> tuple[str, dict[str, str]]:
 
 
 def main(argv: list[str]) -> int:
+    resumed = RESUME_UPDATE in argv
+    argv = [argument for argument in argv if argument != RESUME_UPDATE]
     mode, arguments = (argv[0], argv[1:]) if argv[:1] and argv[0] in ("--runtime", "--window", "--setup") else ("", argv)
     if mode == "--window":
         if site := os.environ.get(SITE_VARIABLE):
             sys.path.insert(0, site)
-        import bootstrap_window
-        return bootstrap_window.run(arguments)
-    report = Lines(fresh=True) if mode else Notice()
+        try:
+            import bootstrap_window
+        except ImportError as error:
+            Notice(fresh=False).fail(f"The setup window could not open: {error}")
+            return 1
+        return bootstrap_window.run(arguments, resumed=resumed)
+    continuing_setup = "MCU_SIM_SETUP" in os.environ
+    fresh = not (resumed or continuing_setup)
+    report = Lines(fresh=fresh) if mode else Notice(fresh=fresh)
     try:
-        python, environment = _first_step(report)
+        check_folder(report)
+        system = admit()
+        if mode == "--setup" and not continuing_setup:
+            if update_application(report, resumed=resumed):
+                return restart_after_update(argv)
+            restore_programs(report)
+        python, environment = _first_step(report, system)
         if mode == "--setup":
             if Path(python).resolve() != Path(sys.executable).resolve() and "MCU_SIM_SETUP" not in environment:
                 # The Uno processor belongs to the Python that runs the simulator.
@@ -757,7 +1008,7 @@ def main(argv: list[str]) -> int:
         print(f"{SITE_VARIABLE}={environment[SITE_VARIABLE]}", flush=True)
         return 0
     report.close()
-    os.execve(python, [python, "-B", __file__, "--window", *arguments], environment)
+    os.execve(python, [python, "-B", __file__, "--window", *([RESUME_UPDATE] if resumed else []), *arguments], environment)
 
 
 if __name__ == "__main__":

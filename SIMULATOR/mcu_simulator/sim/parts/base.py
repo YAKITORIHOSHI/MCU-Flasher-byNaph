@@ -38,9 +38,9 @@ class Part:
                     self.props[key] = value
         # electrical state used by the hub
         self.broken = False
-        self._drive_level: int | None = None
-        self._pull: bool | None = None
+        self.drives: dict = {}  # pin: the level it drives, or None while it lets go
         self._analog_volts: float | None = None
+        self.pulses: dict = {}  # output pin: (duty, frequency) while it passes a PWM signal on
         self.hub = None
         self.emit = None  # set by the engine: fn(event, **data)
 
@@ -92,8 +92,20 @@ class Part:
         """Pairs of directly connected terminals within a passive part."""
         return ()
 
+    def conductors(self):
+        """What conducts between two of its terminals: (from, to, ohms, volts lost on the way, as in a diode)."""
+        return ()
+
+    def on_current(self, pins, flow, strength: float, nominal: float, cycles: int) -> None:  # noqa: B027
+        """What a diode of this part carries now, as [(share of the time, volts, amps), ...], on a supply of
+        ``nominal`` volts that still gives ``strength`` of its usual current."""
+
+    def listens(self, pin) -> bool:
+        """Whether this input follows a loose wire's every change."""
+        return False
+
     def pin_drive(self, pin):
-        return self._drive_level, None
+        return self.drives.get(pin), None
 
     def on_attached(self, engine) -> None:  # noqa: B027
         """Called by the engine after hub registration."""

@@ -61,12 +61,12 @@ def check_drawings() -> None:
     assert {key: {name: lamp[-1] for name, lamp in lamps.items()} for key, lamps in BOARD_LAMPS.items()} == {
         "uno": {"on": RED, "l": RED, "tx": AMBER, "rx": AMBER},
         "esp32": {"on": RED, "data": BLUE}, "esp32-devkit-v4": {"on": RED, "data": BLUE},
-        "esp32s3": {"on": RED, "tx": GREEN, "rx": BLUE}, "esp32c3": {"on": RED}}
+        "esp32s3": {"on": RED, "tx": GREEN, "rx": BLUE, "rgb": None}, "esp32c3": {"on": RED, "rgb": None}}
     for key, lamps in BOARD_LAMPS.items():
         board = BoardItem(board_key=key)
 
         def render(level):
-            board.set_lamps(**dict.fromkeys(lamps, level))
+            board.set_lamps(**dict.fromkeys(lamps, level) | {"rgb": level * 0x00ff00})
             image = QImage((board.boundingRect().size() * 3).toSize(), QImage.Format.Format_RGB32)
             image.fill(Qt.GlobalColor.white)
             painter = QPainter(image)
@@ -81,7 +81,9 @@ def check_drawings() -> None:
             unlit = [off.pixelColor(((point - board.boundingRect().topLeft()) * 3).toPoint()) for point in (
                 lens.center(), lens.topLeft() + inset, lens.bottomRight() - inset)]
             lit = on.pixelColor(((lens.center() - board.boundingRect().topLeft()) * 3).toPoint())
-            assert abs(lit.hsvHue() - QColor(lamps[name][-1]).hsvHue()) < 12 and lit.value() > 200, (key, name, lit.name())
+            assert abs(lit.hsvHue() - QColor(lamps[name][-1] or "#ff0000").hsvHue()) < 12 and lit.value() > 200, (key, name, lit.name())
+            if name == "rgb":  # Its round window shows the chips inside.
+                continue
             # The drawn lens has one plain colour that the circuit board around it does not have.
             assert all(abs(color.lightness() - unlit[0].lightness()) < 6 for color in unlit), (key, name)
             beside = QPointF(lens.right() + .7 * lens.width(), lens.center().y())

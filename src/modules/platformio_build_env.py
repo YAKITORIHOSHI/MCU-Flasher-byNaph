@@ -9,6 +9,7 @@ only a real source, flag or dependency change can rebuild anything.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 HOOK = Path(__file__).with_name("platformio_build_hook.py")
@@ -59,6 +60,8 @@ def build_environment(base, core_dir, jobs) -> dict:
     # bytecode every build recompiles PlatformIO and SCons from source.
     env.pop("PYTHONDONTWRITEBYTECODE", None)
     env["PYTHONPYCACHEPREFIX"] = str(cache_directory())
+    # A build tool that runs "python" gets the app's own, never one on the user's PATH.
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", os.defpath)
     return env
 
 

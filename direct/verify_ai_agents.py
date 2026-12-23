@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shlex
+import shutil
 import stat
 import sys
 import tarfile
@@ -1178,7 +1179,7 @@ class SketchSkillChecks(Fixture):
     def test_each_installed_agent_gets_the_skills_where_it_reads_them(self):
         sketch = self.sketch()
         self.generate(sketch, {"opencode", "codex", "claude"})
-        for folder in (".opencode", ".claude", ".agents"):
+        for folder in (".claude", ".agents"):
             self.assertEqual(self.skills(sketch / folder), sorted(self.NAMES), folder)
         self.assertIn("AGENTS.md", {path.name for path in sketch.iterdir()})
         self.assertFalse((sketch / "CLAUDE.md").exists(), "Claude reads AGENTS.md when a project has no CLAUDE.md")
@@ -1201,7 +1202,7 @@ class SketchSkillChecks(Fixture):
         for expected in ("MicroPython sketch", "main.py", "boot.py", ".venv", "mpy-cross", "serial REPL", "Bootstrap"):
             self.assertIn(expected, root)
         self.assertNotIn("setup()", root)
-        for folder in (".opencode", ".agents", ".claude"):
+        for folder in (".agents", ".claude"):
             agent = sketch / folder
             self.assertEqual(self.skills(agent), sorted(self.NAMES))
             target = (agent / "skills/mcu-sketch-target/SKILL.md").read_text(encoding="utf-8")
@@ -1219,14 +1220,35 @@ class SketchSkillChecks(Fixture):
         mine = sketch / ".agents/skills/sketch-workflow/SKILL.md"
         mine.write_text("---\nname: sketch-workflow\ndescription: My own.\n---\nMine. Read .mcu_flasher_build_cache/project_state.json.\n", encoding="utf-8")
         self.generate(sketch, {"opencode"})
-        self.assertEqual(self.skills(sketch / ".opencode"), sorted(self.NAMES), "OpenCode is built in")
         self.assertEqual(self.skills(sketch / ".claude"), [], "Claude is gone, so are its skills")
         self.assertTrue(own.is_file(), "Claude's own settings are not this app's to remove")
-        self.assertEqual(self.skills(sketch / ".agents"), ["sketch-workflow"], "A user's skill of that name stays")
-        self.assertIn("Mine.", mine.read_text(encoding="utf-8"))
-        self.generate(sketch, {"opencode", "codex"})
-        self.assertIn("Mine.", mine.read_text(encoding="utf-8"), "and is never overwritten")
+        self.assertEqual(self.skills(sketch / ".agents"), sorted(self.NAMES), "OpenCode is built in")
+        self.assertIn("Mine.", mine.read_text(encoding="utf-8"), "A user's skill of that name is never overwritten")
+
+    def test_the_folder_opencode_fills_with_packages_leaves_the_sketch(self):
+        from main.core import file_utils
+        from main.core.sketch_guidance import sketch_skills
+        sketch = self.sketch()
+        folder = sketch / ".opencode"
+
+        def earlier_release(manifest='{"dependencies": {"@opencode-ai/plugin": "1.19.6"}}', **own):
+            file_utils._write_sketch_skills(folder / "skills", sketch_skills())
+            (folder / "node_modules/effect").mkdir(parents=True, exist_ok=True)
+            for name, text in {".gitignore": "node_modules", "package.json": manifest, "package-lock.json": "{}", **own}.items():
+                (folder / name).write_text(text, encoding="utf-8")
+
+        earlier_release()
+        self.generate(sketch, {"opencode"})
+        self.assertFalse(folder.exists(), "nothing in it is the user's")
         self.assertEqual(self.skills(sketch / ".agents"), sorted(self.NAMES))
+        for own in ({"opencode.json": "{}"}, {"config.json": '{"theme": "mine"}'}, {"manifest": '{"dependencies": {"zod": "4"}}'},
+                    {"manifest": "{ not json"}):
+            with self.subTest(own=own):
+                earlier_release(**own)
+                self.generate(sketch, {"opencode"})
+                self.assertTrue((folder / "node_modules/effect").is_dir(), "the user's own OpenCode setup stays")
+                self.assertEqual(self.skills(folder), [], "without this app's skills")
+                shutil.rmtree(folder)
 
     @unittest.skipIf(sys.platform == "win32", "Hermes is isolated on Linux")
     def test_isolated_hermes_gets_them_in_its_own_home(self):
@@ -1244,7 +1266,7 @@ class SketchSkillChecks(Fixture):
         self.assertIn("### MicroPython", found["sketch-workflow"])
         self.generate(sketch, {"opencode", "hermes"})
         self.assertEqual(found, {path.parent.name: path.read_text(encoding="utf-8") for path in hub.glob("*/SKILL.md")})
-        self.assertFalse((sketch / ".hermes").exists() or (sketch / ".agents").exists())
+        self.assertFalse((sketch / ".hermes").exists())
 
     def test_preview_and_schematic_examples_work_with_the_app_readers(self):
         import re

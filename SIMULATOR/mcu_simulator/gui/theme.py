@@ -202,6 +202,7 @@ def apply_application_theme(app, mode: str = "light") -> str:
     This is the same path `main/mcu_flash_gui.py` takes at startup, so controls,
     tabs, fields, scrollbars and dialogs look identical in both applications.
     """
+    from main.core import config  # noqa: F401  Loading it applies MCU Flasher's own theme, so it goes first.
     from main.core.theme import Theme as _Theme
     from main.qt.theme import build_stylesheet, install_no_focus_lines, register_fonts
     from PySide6.QtGui import QFont

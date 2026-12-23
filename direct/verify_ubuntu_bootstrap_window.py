@@ -133,6 +133,20 @@ class WindowChecks(unittest.TestCase):
         self.assertTrue(self.window.isVisible())
         self.assertFalse(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
 
+    def test_a_frameless_window_has_round_corners_and_a_way_out_after_a_failure(self):
+        from PySide6.QtCore import Qt
+
+        self.assertTrue(self.window.windowFlags() & Qt.WindowType.FramelessWindowHint)
+        image = self.window.grab().toImage()
+        self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+        self.assertEqual(image.pixelColor(image.rect().center()).alpha(), 255)
+        self.window.reject()
+        self.assertTrue(self.window.isVisible(), "Escape never hides a setup that is still running")
+        self.feed(("finish", False, "Setup stopped"), end=False)
+        self.assertEqual(self.window._micropython_later.text(), "Close")
+        self.window._micropython_later.click()
+        self.assertFalse(self.window.isVisible())
+
     def test_esp_idf_choice_and_cancel_live_inside_the_original_window(self):
         from src.modules.bootstrap_micropython import DESCRIPTION
 

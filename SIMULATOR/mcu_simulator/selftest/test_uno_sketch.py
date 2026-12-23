@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import time
+from math import isclose
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -24,8 +25,11 @@ from gui.canvas_items import (UNO_ART, WOKWI_ART, BreadboardItem, LedItem, Servo
 from gui.circuit_canvas import CircuitScene
 from gui.main_window import MainWindow
 from gui.panels import IDLE, PropertyDialog
-from gui.sketch_project import Sketch
+from gui.sketch_project import Sketch, SketchFolder
 from gui.uno_sketch import _shared_arduino_inputs
+from direct.verify_secret_keys import Computer, FakeVault
+from main.core import secret_keys
+from main.qt.secret_keys_window import SecretKeysWindow
 from sim import host
 from sim.avr import core, native_core_path
 from sim.pinhub import MCU, PinHub
@@ -114,6 +118,7 @@ def check_servo_readout() -> None:
                 painter.save()
                 painter.setTransform(item.sceneTransform(), combine=True)
                 item.paint(painter, None)
+                item.paint_caption(painter)
                 painter.restore()
     finally:
         painter.end()
@@ -219,6 +224,50 @@ def until(window, predicate, seconds):
     raise AssertionError(window.sketch_panel.console.toPlainText())
 
 
+def check_secret_keys(window, root: Path) -> None:
+    vault, password = FakeVault(), "sample unlock"
+    secret_keys.set_password(vault, password)
+    vault.is_authenticated = False
+    panel = window.sketch_panel
+    button, source = panel.files.secret_button, panel.current_sketch()
+    click = lambda widget: QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
+    assert button.isVisible() and not button.icon().isNull() and button.width() <= 26, "a small key, not a wide button"
+    with patch("gui.main_window.cloud_service", return_value=vault):
+        click(button)
+    keys = window._secret_keys_window
+    assert isinstance(keys, SecretKeysWindow) and keys._gate_mode == "enter" and not keys._unlocked
+    try:
+        keys.password_edit.setText(password)
+        click(keys.gate_button)
+        assert keys._unlocked and not keys.save_button.isEnabled(), "A sketch without a folder has no Local Keys"
+        click(keys.scope_buttons["cloud"])
+        assert keys.sign_in_panel.isVisible() and not keys.table.isVisible()
+        with patch("main.qt.cloud_sketch_panel.show_cloud_dialog") as sign_in:
+            click(keys.sign_in_button)
+            sign_in.assert_called_once_with(keys._backend, parent=keys, sign_in_only=True)
+        click(keys.scope_buttons["local"])
+        keys.close()
+
+        folder = SketchFolder.create(root, "KeyEditor", source)
+        panel.set_sketch(folder.sketch(), folder)
+        vault.is_authenticated = True
+        click(button)
+        until(window, lambda: keys._gate_mode == "enter" and not keys._busy, 5)
+        assert keys is window._secret_keys_window and not keys._unlocked
+        keys.password_edit.setText(password)
+        click(keys.gate_button)
+        keys.name_edit.setText("SIM_EDITED")
+        keys.value_edit.setText("made-up editor value")
+        click(keys.save_button)
+        assert secret_keys.reveal("local", "SIM_EDITED", folder.root) == "made-up editor value"
+        click(keys.scope_buttons["cloud"])
+        until(window, lambda: not keys._busy, 5)
+        assert not keys.sign_in_panel.isVisible() and keys.table.isVisible()
+    finally:
+        keys.close()
+        panel.set_sketch(source)
+
+
 def check_blink(window) -> None:
     panel = window.sketch_panel
     scene = window.scene
@@ -232,6 +281,8 @@ def check_blink(window) -> None:
     load = scene.wire((resistor, "2"), (led_id, "A"))
     ground = scene.wire((led_id, "K"), (MCU, "GND2"))
     assert all((drive, load, ground))
+    secret_keys.store("global", "SIM_BLINK_DELAY", "500", type_="int")
+    panel.editor.setPlainText(panel.editor.toPlainText().replace("delay(500)", "delay(SIM_BLINK_DELAY)"))
     panel.compile_button.click()
     combo = window._theme_combo
     original_theme = combo.currentIndex()
@@ -254,7 +305,7 @@ def check_blink(window) -> None:
         intervals = [b - a for a, b in zip(transitions, transitions[1:])]
         assert all(0.36 <= interval <= 0.66 for interval in intervals), intervals
         print("Visible Blink intervals:", ", ".join(f"{interval:.3f}s" for interval in intervals))
-    print("Arduino CLI Blink toggled the Uno's L LED and the wired LED through a series resistor")
+    print("Arduino CLI Blink used a typed Secret Key and toggled the Uno's L LED and the wired LED")
 
     panel.editor.setPlainText("void setup() { invalid_test_function(); }\nvoid loop() {}\n")
     panel.compile_button.click()
@@ -288,7 +339,7 @@ def check_low_duty_glow() -> None:
         item = LedItem(led)
         centers, halos = [], []
         for level in (0.0, 0.031, 0.112, 1.0):
-            led._display_brightness = level
+            led.glow["A"].seen = level
             centers.append([render_part(item, bg).pixelColor(74, 73).lightness()
                             for bg in (0xFF18242F, 0xFFE3EAF4)])
             halos.append(render_part(item, 0).pixelColor(106, 81).alpha())
@@ -398,9 +449,11 @@ void loop() {
         duty = (value + 1) / 256 if 0 < value < 255 else value / 255
         brightness = duty / 2
         pwm = value if 0 < value < 255 else None
-        until(window, lambda: led.brightness == led.state()["display_brightness"] == brightness
+        text = f"On, {max(1, round(brightness * 100))}% bright" if value else "Off"
+        until(window, lambda: isclose(led.brightness, brightness)
+              and isclose(led.state()["display_brightness"], brightness)
               and tuple(window.engine.hub.mcu[pin]["pwm_value"] for pin in (6, 9)) == (pwm, pwm)
-              and readout() == ("On" if value else "Off"), 10)
+              and readout() == text, 10)
         if pwm is not None:
             assert flows() == ((str(value), 1), (str(value), -1)), flows()
         assert item.caption() == "LED"
@@ -606,23 +659,26 @@ if __name__ == "__main__":
     window.show()
     app.processEvents()
     try:
-        check_low_duty_glow()
-        check_board_art(window)
-        check_board_library(window)
-        print("The Uno artwork renders at 2× and the board library shows uniform previews")
-        check_wokwi_components()
-        check_servo_readout()
-        check_property_menus(app)
-        check_servo_horns(window)
-        check_sketch_syntax(window)
-        print("Servo readouts stay fixed, all horn choices render and save, and Arduino colors follow the theme")
-        for flag, check in (("--compile", check_blink), ("--pwm", check_pwm),
-                            ("--fade", check_fade), ("--servo", check_servo),
-                            ("--servo-360", check_continuous_servo)):
-            if flag in sys.argv:
-                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
-                    window._start_ghost()
-                check(window)
+        with Computer(Path(settings.name) / "keys"):
+            check_low_duty_glow()
+            check_board_art(window)
+            check_board_library(window)
+            print("The Uno artwork renders at 2× and the board library shows uniform previews")
+            check_wokwi_components()
+            check_servo_readout()
+            check_property_menus(app)
+            check_servo_horns(window)
+            check_sketch_syntax(window)
+            print("Servo readouts stay fixed, all horn choices render and save, and Arduino colors follow the theme")
+            check_secret_keys(window, Path(settings.name))
+            print("The Sketch button opens MCU Flasher's Secret Keys with its gate and sketch folder")
+            for flag, check in (("--compile", check_blink), ("--pwm", check_pwm),
+                                ("--fade", check_fade), ("--servo", check_servo),
+                                ("--servo-360", check_continuous_servo)):
+                if flag in sys.argv:
+                    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
+                        window._start_ghost()
+                    check(window)
     finally:
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
             window.close()

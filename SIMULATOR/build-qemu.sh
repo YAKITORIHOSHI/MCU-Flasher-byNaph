@@ -101,9 +101,9 @@ fi
 # Espressif's build file turns network emulation (slirp) on even when it is disabled. The simulator has no network.
 sed -i "s/^if not get_option('slirp').auto() or have_system$/if get_option('slirp').enabled()/" "$work/source/meson.build"
 grep -q "^if get_option('slirp').enabled()$" "$work/source/meson.build"
-# esp32-gpio.patch is for the ESP32 and ESP32-S3. The ESP32-C3 emulator stays as Espressif makes it.
+# The RISC-V emulator is for the ESP32-C3 only: the patch replaces GPIO code that Espressif's other RISC-V chips use.
+git -C "$work/source" apply "$simulator_dir/esp32-gpio.patch"
 for arch in riscv32 xtensa; do
-    [[ $arch == xtensa ]] && git -C "$work/source" apply "$simulator_dir/esp32-gpio.patch"
     mkdir "$work/$arch"
     cd "$work/$arch"
     ../source/configure --target-list="$arch-softmmu" "${options[@]}"

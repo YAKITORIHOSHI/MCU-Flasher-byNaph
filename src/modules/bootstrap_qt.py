@@ -12,11 +12,13 @@ from PySide6.QtCore import Qt, QTimer, Slot, QPointF
 from PySide6.QtGui import (QIcon, QTextCursor, QTextCharFormat, QColor, QFont,
     QTextBlockUserData, QPainter, QPainterPath, QPen, QLinearGradient)
 from main.core.theme import Theme
+from main.qt.frameless import RADIUS, move_window, remove_frame, round_corners
 from main.qt.log_follow import LogFollow, preserve_log_view
 from main.qt.glass import GlassDialog
 from main.qt.icons import app_icon, icon
 from main.qt.setup_components import GlassCard, VectorGlyph, StatusChip, SetupProgressRow
 from main.qt.taskbar import window_hidden, window_shown
+from main.qt.theme import tips_only_when_cut
 from src.modules.bootstrap_micropython import firmware_line_tone
 from src.modules.bootstrap_presentation import BootstrapPresentation, concise_status
 from src.modules.ui_palette import setup_text_palette, frosted_palette
@@ -124,7 +126,7 @@ class BootstrapDialog(GlassDialog):
                      max(420, int(screen_height * 0.70)))
         fit_dialog(self, preferred, (340, 300))
         self._screen_watcher = ScreenWatcher(self)
-        self.setSizeGripEnabled(True)
+        remove_frame(self)
         from src.modules.runtime_resources import performance_profile
         self._constrained = performance_profile().constrained
         self._display_char_limit = 256000 if self._constrained else 1000000
@@ -499,6 +501,7 @@ class BootstrapDialog(GlassDialog):
         footer_layout.setSpacing(10)
         self.overall_row = row_type(footer, pal)
         self.status_lbl = self.overall_row.status_lbl
+        tips_only_when_cut(self.status_lbl)
         self.status_lbl.setObjectName("statusLabel")
         self.spin_lbl = self.overall_row.glyph
         self.pct_lbl = self.overall_row.pct_lbl
@@ -549,6 +552,10 @@ class BootstrapDialog(GlassDialog):
             QPainter(self).fillRect(self.rect(), QColor(self._theme_pal["T_BG_MID"]))
         else:
             super().paintEvent(event)
+        round_corners(self)
+
+    def mousePressEvent(self, event):
+        move_window(self, event)
 
     def bind_dispatcher(self):
         self._gui._signals.attach(self.dispatch)
@@ -1080,7 +1087,8 @@ class BootstrapDialog(GlassDialog):
         pal = self._theme_pal
         scrim = QFrame(self)
         scrim.setObjectName("purposeScrim")
-        scrim.setStyleSheet("QFrame#purposeScrim { background: rgba(0, 0, 0, 90); border: none; }")
+        scrim.setStyleSheet("QFrame#purposeScrim { background: rgba(0, 0, 0, 90); border: none;"
+                            f" border-radius: {RADIUS}px; }}")
         # The same glass card as the window's own panes (paper in MCU Lite). The window
         # behind it is blurred, so the card reads as frosted glass and the log never
         # shows through as text.
@@ -1258,8 +1266,7 @@ class BootstrapDialog(GlassDialog):
         window_hidden(self, event)
 
     def reject(self):
-        if not self._defer_micropython():
-            super().reject()
+        self.close()  # Escape asks what Alt+F4 asks: hiding the window would leave setup running unseen.
 
     def closeEvent(self, event):
         if getattr(self, "_allow_close", False) or getattr(self._gui, "_closed", False):

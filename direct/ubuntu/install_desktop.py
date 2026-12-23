@@ -108,6 +108,7 @@ def desktop_entry(root: Path, *, portable: bool = False) -> str:
 # Bootstrap runs whenever the app or Lite starts, so it has no All Apps entry of its own;
 # setup removes the one an earlier build wrote.
 BOOTSTRAP_ENTRY = "mcu-flasher-bootstrap.desktop"
+MAIN_ENTRY = "mcu-flasher.desktop"
 
 
 def remove_bootstrap_entry(data_home: Path) -> None:
@@ -150,18 +151,39 @@ def register_lite(root: Path, data_home: Path) -> bool:
 SIMULATOR_ENTRY = "mcu-simulator"
 
 
-def register_simulator(root: Path, data_home: Path) -> str:
-    """List the Simulator in All Apps. Returns the folder that the entry opens, or "" when there is none.
+def used_by_another_copy(entry: Path, folder: Path, script: str = "run.sh") -> bool:
+    """Whether this menu entry opens another copy that still exists: that copy keeps it."""
+    used = re.search(r"^Path=(.+)$", entry.read_text(encoding="utf-8"), re.M) if entry.is_file() else None
+    return bool(used and used[1] != string_value(str(folder)) and Path(used[1], script).is_file())
 
-    Another copy that still exists keeps its entry, so two copies do not take it from each other."""
+
+def register_main(root: Path, data_home: Path) -> None:
+    install_icon(data_home, "mcu-flasher", (root / "src/assets/mcu_icon.png").read_bytes())
+    write_if_changed(data_home / "applications" / MAIN_ENTRY, desktop_entry(root).encode("utf-8"), 0o755)
+
+
+def register_programs(root: Path, data_home: Path) -> list[str]:
+    """All three programs in All Apps, for the Simulator's setup, which also runs from a folder that is not
+    installed: another copy that still exists keeps its entries. Returns the programs that the menu lists."""
+    applications = data_home / "applications"
+    if (root / "direct/ubuntu/run.sh").is_file() \
+            and not used_by_another_copy(applications / MAIN_ENTRY, root, "direct/ubuntu/run.sh"):
+        register_main(root, data_home)
+    if not used_by_another_copy(applications / LITE_ENTRY, root / "LITE-MODE"):
+        register_lite(root, data_home)
+    register_simulator(root, data_home)
+    return [name for name, entry in (("MCU Flasher", MAIN_ENTRY), ("MCU Lite", LITE_ENTRY),
+                                     ("MCU Simulator", f"{SIMULATOR_ENTRY}.desktop")) if (applications / entry).is_file()]
+
+
+def register_simulator(root: Path, data_home: Path) -> bool:
+    """List the Simulator in All Apps. Two copies do not take the entry from each other."""
     folder, artwork = root / "SIMULATOR", root / "src/assets/simulator_icon.png"
     if platform.machine().lower() not in ("x86_64", "amd64") or not (folder / "run.sh").is_file() or not artwork.is_file():
-        return ""
+        return False
     entry = data_home / "applications" / f"{SIMULATOR_ENTRY}.desktop"
-    if entry.is_file():
-        used = re.search(r"^Path=(.+)$", entry.read_text(encoding="utf-8"), re.M)
-        if used and used[1] != string_value(str(folder)) and Path(used[1], "run.sh").is_file():
-            return used[1]
+    if used_by_another_copy(entry, folder):
+        return False
     install_icon(data_home, SIMULATOR_ENTRY, artwork.read_bytes())
     write_if_changed(entry, "\n".join((
         "[Desktop Entry]", "Version=1.0", "Type=Application",
@@ -173,7 +195,7 @@ def register_simulator(root: Path, data_home: Path) -> str:
         "Keywords=MCU;Arduino;ESP32;Circuit;Simulator;",
         "StartupNotify=true", "StartupWMClass=MCU Simulator", "",
     )).encode("utf-8"), 0o755)
-    return str(folder)
+    return True
 
 
 def install_icon(data_home: Path, name: str, contents: bytes) -> bool:
@@ -235,7 +257,7 @@ def main(argv=None) -> int:
         return 1
     entries = [(ROOT / "MCU Flasher.desktop", desktop_entry(ROOT, portable=True))]
     if args.install:
-        entries.append((data_home / "applications/mcu-flasher.desktop", desktop_entry(ROOT)))
+        entries.append((data_home / "applications" / MAIN_ENTRY, desktop_entry(ROOT)))
     try:
         install_icon(data_home, "mcu-flasher", icon)
         for path, text in entries:
@@ -245,6 +267,8 @@ def main(argv=None) -> int:
             remove_bootstrap_entry(data_home)
         if args.install and register_lite(ROOT, data_home):
             print(f"Shortcut created: {data_home / 'applications' / LITE_ENTRY}")
+        if args.install:
+            register_simulator(ROOT, data_home)
     except OSError as exc:
         print(f"Cannot register MCU Flasher's icon or shortcuts: {exc}", file=sys.stderr)
         return 1

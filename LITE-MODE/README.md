@@ -2,8 +2,8 @@
 
 A separate Rust desktop workbench with the main MCU Flasher's Python build and
 device tools. All Lite source, launchers, assets and documentation belong to this
-folder. Lite reuses the main build logic and reads your original sketches without
-modifying them. Shared Developer Access and Bootstrap fixes live in the main sources. Shared
+folder. Lite reuses the main build logic, and only saving in its **Code editor**
+changes your sketches. Shared Developer Access and Bootstrap fixes live in the main sources. Shared
 Bootstrap/release inventory code includes Lite and future public source files automatically.
 
 ![Lite workspace](assets/preview.png)
@@ -23,23 +23,12 @@ can be moved. This checkout supplies Ubuntu x64, Ubuntu ARM64 and Windows x64
 executables.
 
 The first launch goes through the main application's Bootstrap for the runtime
-and the board list, in its setup window, then opens Lite. Lite prefers that prepared private
-Python environment; an existing Lite `.venv` remains a fallback. The worker does
-not install into the borrowed interpreter. For an optional separate tool runtime:
-
-```sh
-# Ubuntu, Python 3.11+ with venv available
-python3 LITE-MODE/tools/setup.py
-```
-
-```bat
-rem Windows, from LITE-MODE
-py -3 tools\setup.py
-```
+and the board list, in its setup window, then opens Lite. Lite uses only that private Python
+environment, never a Python installed on the computer. The worker does
+not install into it.
 
 The Rust GUI does not need Python GUI rendering or Qt WebEngine. The headless
-backend still uses Qt Core through PySide6 Essentials. The optional setup command
-installs only into `LITE-MODE/.venv`; normal Bootstrap prepares the main runtime.
+backend still uses Qt Core through PySide6 Essentials.
 Rust is needed to rebuild, not to use the supplied
 native executables.
 
@@ -50,16 +39,13 @@ native executables.
    folder or source-file path. Choose **Open sketch** to confirm. Open an Arduino
    folder with a saved `.ino`, `.cpp` or `.c` file, or a MicroPython folder
    with `main.py` at its root. You can also drop a folder or source file into the workspace.
-   Save in your usual editor. Lite refreshes the open sketch's root sources
-   and file list in the background while idle. **Recent sketches** and
+   Edit it in the **Code editor** tab, or save in your usual editor: Lite refreshes
+   the open sketch in the background while idle. **Recent sketches** and
    the Open sketch dialog retain your 10 most recently opened folders. Like the
    main app, choosing another sketch while one is open opens it in a new Lite
    window after Lite checks the folder. A sketch already open in another Lite
    window is marked. Open sketch, Resources and the board picker stay in front
    of their window until closed. Press Escape to close the top picker.
-   Click a source filename, such as `MySketch.ino`, to open its original sketch
-   directory in Ubuntu Files or Windows Explorer. File-manager launch errors
-   appear in Lite; the link never opens the private build snapshot.
    The dialog's **Cloud** tab signs in to your MCU Flasher Cloud account (**Keep
    me signed in** lets the system keep the session for Lite and the main app) and
    lists your Cloud sketches. Choose one to download it into the main app's Cloud
@@ -67,14 +53,16 @@ native executables.
    revision first, while an edited one opens as it is. **Save to Cloud** copies
    the open sketch to your Cloud as a new Cloud sketch: when the name is taken,
    **Replace** adds it as that sketch's newest revision and **Save a copy** keeps
-   both. Create accounts, and edit, push or pull Cloud sketches, in the main app.
+   both. Create accounts, and push or pull Cloud sketches, in the main app.
    **Secret Keys** opens below **Open sketch**. Enter your password if asked.
-   The key list expands from the center of the workspace.
+   The key list expands from the center of the workspace. **Add from Cloud** copies
+   the keys you tick. If Local and Global Keys share a name, choose below the list
+   which one the sketch uses.
 2. **Board** searches the bundled official PlatformIO catalog by board name,
    ID, vendor, platform, MCU or framework. Multiple words match across these
    fields; exact names/IDs rank first, and misspellings offer labeled closest
    matches. Each build target is one row, showing its `platform / MCU / ID`, however
-   many downloaded copies describe it. **Recent boards** retains the last 5 selections. Select the exact
+   many downloaded copies describe it. The **Recent boards** menu holds the last 5 selections. Select the exact
    board; Lite uses the main app's catalog default for its platform and framework,
    with no separate selector. Earlier Lite framework choices are ignored.
    Lite reopens with the board it was left with; another sketch's window starts
@@ -114,9 +102,10 @@ native executables.
    require compilation again. There is no Skip Compile checkbox.
 5. **Build monitor** shows action output. **Serial monitor** shows device output
    and holds the monitor's baud rate. **Connection** contains port selection, upload
-   speed, Connect/Disconnect, sending and CR/LF controls. The port list grows to
-   show every port, also when one appears while it is open. Follow, Clear on action
-   and Serial on success sit at the monitor's bottom-left. Selecting a
+   speed, Connect/Disconnect, sending and CR/LF controls. Lite looks for ports every
+   second, so there is nothing to refresh, and the port list grows to show every one
+   of them. Follow, Clear on action and Serial on success sit at the monitor's
+   bottom-left, and **Terminal** at its bottom-right. Selecting a
    port does not open it; Connect uses the main app's passive serial connection.
    Baud changes request no reset. Upload retains the backend's monitor handoff.
    An ESP32 or ESP8266 board running ArduinoOTA is listed by its IP address with
@@ -126,6 +115,24 @@ native executables.
    italic, underline, inverse; 16, 256 and 24-bit colors) in the theme's tones.
    Other escape sequences are hidden, a screen clear (`ESC[2J`, `ESC c`) empties
    the view, and Copy never includes the escapes.
+
+### Code editor
+
+The **Code editor** tab, or **View files** in the Sketch card, lists the sketch's
+sources, notes and `data/` files and shows the chosen one with syntax colors, line
+numbers, undo and **Find** (Ctrl+F). A dot marks a file with unsaved changes.
+**Save** (Ctrl+S) writes every changed file; Compile and Upload save first, and
+closing Lite asks. When another program changed a file you are editing, Lite asks
+which version to keep. **Show in folder** opens the sketch's folder. The editor opens
+UTF-8 files up to 1 MB. Add, rename and delete files in the main app or your file manager.
+
+### Terminal
+
+**Terminal** (Ctrl+`) shows or hides a shell in the sketch's folder under the monitor;
+drag its top edge to resize it. Linux starts your own shell; Windows offers
+PowerShell and CMD. Hiding it keeps its program running, **End session** stops it,
+and closing Lite asks while one runs. Ctrl+C copies a selection and otherwise
+interrupts; Ctrl+V pastes.
 
 ### MicroPython
 
@@ -147,9 +154,8 @@ above that board’s full log. Resources has no Flash firmware action: **Upload*
 writes MicroPython firmware first only when the board does not answer as a
 MicroPython REPL, even after Lite restarts it the way esptool does.
 
-The board picker follows the main app with equal-height, left-aligned rows, a
-Recent boards group without duplicate entries, and a separate **Select Board**
-action. A search highlights its first regular result. Click a different row or
+The board picker follows the main app with equal-height, left-aligned rows and a
+separate **Select Board** action. A search highlights its first regular result. Click a different row or
 use Up/Down to move the highlight, then use Select Board, Enter, or double-click
 to confirm. Choose a row explicitly when the picker offers closest matches.
 Escape cancels. Long names truncate with the full target available on hover.
@@ -212,7 +218,7 @@ stopping, cleanup and protected firmware-write/restart states. Closing Lite
 is held while a command, compilation, download or firmware operation is active.
 Lite's own start (reading the board list, tidying older tools) never offers Stop:
 it ends by itself, and closing the window then ends it safely.
-There is deliberately no editor, assistant, cloud session or Reset action.
+There is deliberately no assistant or Reset action.
 Uploader and download progress updates replace their own activity row. Completed
 warnings/errors remain in history, and decorative-mark removal preserves table
 columns. A successful "Written and verified" upload remains a success report.
@@ -239,9 +245,10 @@ kept in `~/.local/share/mcu-flasher-lite` or `%LOCALAPPDATA%\mcu-flasher-lite` t
 
 That directory owns the backend snapshot, settings, staged sketches, caches and
 `window.json`, the small file that remembers how the window was left.
-Board packages and installed libraries use the shared store below. Original root sources are read only; protected original
+Board packages and installed libraries use the shared store below. Only the Code
+editor's Save writes to an original sketch; protected original
 cache/journal trees are not copied. The optional `MCU_LITE_STATE` override must be
-absolute. `MCU_LITE_PYTHON` can name a compatible interpreter, and `MCU_LITE_ROOT`
+absolute. Bootstrap sets `MCU_LITE_PYTHON` to the private environment it prepared, and `MCU_LITE_ROOT`
 can explicitly locate this folder. No override is necessary for ordinary use.
 Several Lite windows can share this state. Each window's worker registers
 itself and keeps its scratch files separate; windows take turns installing tools
@@ -333,7 +340,8 @@ reading settings, enumerating ports or touching hardware. The capture options
 `--preview-recents` adds explicitly synthetic history paths for previewing the
 `--preview-projects` and `--preview-boards` dialogs.
 `--preview-dark` captures the alternate palette without changing the remembered theme.
-`--preview-sketch` displays synthetic filenames for checking the folder-link UI.
+`--preview-sketch` displays synthetic files for checking the Sketch card.
+`--preview-code` shows the Code editor and `--preview-terminal` the terminal.
 `--preview-controls` selects the compact controls view and `--preview-error`
 shows a synthetic long diagnostic. `--preview-resource-boards` opens board tools.
 `tools/verify_layout.py` captures the actual

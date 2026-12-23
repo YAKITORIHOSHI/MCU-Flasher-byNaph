@@ -19,8 +19,8 @@ _C_SOURCES = (".ino", ".cpp", ".c", ".h", ".hpp", ".s")
 
 def organize(sketch_dir) -> list[tuple[Path, Path]]:
     """Move root .h, .hpp, .cpp, .c and .S files into src/h, src/hpp, src/cpp, src/c and src/S; returns
-    the (old, new) moves. A name already taken in its destination stays where it is, and so does a
-    root .c that defines main() or root .S that exports main (the main sketch, also while a duplicate
+    the (old, new) moves. A name taken in its destination by other content stays where it is, and so does
+    a root .c that defines main() or root .S that exports main (the main sketch, also while a duplicate
     main waits to be deleted)."""
     from main.core.sketch_project import asm_main_files, c_main_files
     root = Path(sketch_dir)
@@ -30,14 +30,15 @@ def organize(sketch_dir) -> list[tuple[Path, Path]]:
     for path in sources:
         folder = ORGANIZED_FOLDERS[path.suffix.lower()]
         target = root / folder / path.name
-        if path.parent == root and path not in mains and not path.is_symlink() and not target.exists():
+        if path.parent == root and path not in mains and not path.is_symlink() \
+                and (not target.exists() or target.is_file() and target.read_bytes() == path.read_bytes()):
             moves[path.name] = (path, target)
     if not moves:
         return []
     root_names = {entry.name for entry in root.iterdir() if entry.is_file()}
     for path, target in moves.values():
         target.parent.mkdir(parents=True, exist_ok=True)
-        path.rename(target)
+        path.replace(target)  # A second copy an earlier pull left there holds the same bytes.
 
     def location(name: str) -> Path:
         return moves[name][1] if name in moves else root / name

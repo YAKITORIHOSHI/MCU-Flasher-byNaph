@@ -32,6 +32,7 @@ from main.core.credential_store import (
     CredentialStore, SecureStorageError, user_cloud_directory,
 )
 from src.modules.offline_runtime import OfflineDependencyError, firebase_network_access
+from main.core.file_utils import ORGANIZED_FOLDERS
 from main.core.firebase_provider import firebase_configuration, validate_firebase_destination
 
 
@@ -1200,6 +1201,11 @@ class CloudSketchService:
                 rows = [_shown(row) for row in pool.map(self._list_row if languages else self._meta, ids)]
             return sorted(rows, key=lambda row: row.get("updated_at", 0), reverse=True)
 
+    def sketch(self, sketch_id: str) -> dict:
+        """One cloud sketch as list_sketches shows it, without reading the whole list."""
+        with self._lock:
+            return _shown(self._meta(_safe_id(sketch_id)))
+
     def _record(self, sketch_id: str) -> tuple[dict, str]:
         value, headers = self._database("GET", "cloud_sketches/" + _safe_id(sketch_id),
                                          headers={"X-Firebase-ETag": "true"})
@@ -1704,6 +1710,14 @@ class CloudSketchService:
                 raise CloudError("This folder belongs to another cloud sketch or account.")
             tracked = {name for name in (old_link["files"] if old_link else [])
                        if not _app_instruction_entry(io_root, name)}  # Never replaced or deleted by a pull.
+            # Opening a sketch moves its root sources into src/ (sketch_layout.organize). The moved file is the
+            # linked one: left alone, a pull put a second web_page.h beside src/h/web_page.h.
+            cloud_paths = {entry[0]: name for name in sources if (entry := folder_entry(name))}
+            for name in [name for name in tracked if folder_entry(name) is None]:
+                folder = ORGANIZED_FOLDERS.get(Path(name).suffix.lower())
+                if folder and not (io_root / name).exists() and (io_root / folder / name).is_file():
+                    moved = f"{folder}/{name}"
+                    tracked.add(cloud_paths.get(moved) or _folder_name(moved, False))
             if replace_existing:
                 local_state, local_sources = _local_pull_state(root)
                 if not expected_local_state or local_state != expected_local_state:

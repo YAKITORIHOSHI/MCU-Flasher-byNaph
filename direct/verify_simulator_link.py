@@ -120,7 +120,6 @@ class SimulatorLinkChecks(unittest.TestCase):
             self.assertEqual(command[-1], str(self.project))
             self.assertTrue(Path(command[-2 if os.name != "nt" else 0]).is_file())
             self.assertNotIn("MCU_FLASHER_APP_ROOT", options["env"])
-        self.assertTrue(Path(next(part for part in link.flasher_command(self.project) if "direct" in part)).is_file())
 
     def test_the_button_saves_first_and_follows_the_sketch(self):
         backend = SimpleNamespace(is_busy=False, active_operation=None, _current_op_phase=None, current_board="", current_port="",

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QColorDialog, QFrame, QGraphicsItem
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView, QHBoxLayout, QToolTip, QWidget)
 
 from gui import theme
-from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, PartItem, ResistorItem,
+from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, PartItem, ResistorItem, RgbLedItem,
                               RgbLedItem, ServoItem, WireItem, make_part_item)
 from gui.canvas_items import PWM_HOLD_SECONDS, pwm_label
 from gui.wire_routes import (GRID as WIRE_GRID, join_routes, move_segment, route_through, route_via,
@@ -23,9 +23,9 @@ from sim.avr.machine import UNO_3V3, UNO_GROUND, UNO_VCC, UNO_VIN
 from sim.esp32 import ESP_BOARDS
 from sim.pinhub import JUNCTION, MCU, board_pin, native_pin, net_roots
 from sim.parts import create_part  # noqa: F401  (re-export convenience)
-from sim.parts.integrated import DCSupply
+from sim.parts.integrated import SUPPLIES
 
-SUPPLY_TERMINALS = frozenset((UNO_VCC, UNO_3V3, UNO_VIN, "VCC", "V+", "VCCB"))
+SUPPLY_TERMINALS = frozenset((UNO_VCC, UNO_3V3, UNO_VIN, "VCC", "V+", "V~", "VCCB"))
 MAX_BOARDS = 8
 MAP_REACH = 1_000_000  # how far the open map goes each way, over 500 screens at full size
 
@@ -151,6 +151,7 @@ class CircuitScene(QGraphicsScene):
         self._cursor_pos = QPointF()
         self._pressed_button: str | None = None
         self._caption_drag = None
+        self._hover_pin = None  # (part or board, pad) with the box around it
         self._supply_drag = None
         self._wire_counter = 0
         self._route_timer = QTimer(self)
@@ -192,6 +193,7 @@ class CircuitScene(QGraphicsScene):
     def remove_board(self, uid):
         if not self.editable or uid not in self.boards:
             return
+        self.show_pin(None)
         self._cancel_wire()
         if self._route_timer.isActive():
             self._route_wires()
@@ -285,6 +287,7 @@ class CircuitScene(QGraphicsScene):
         if item is None:
             return
         self._animated_parts.pop(part_id, None)
+        self.show_pin(None)
         self._cancel_wire()
         for uid in [u for u, ends in self.wire_signatures.items() if any(end[0] == part_id for end in ends)]:
             self._remove_wire(uid)
@@ -482,7 +485,7 @@ class CircuitScene(QGraphicsScene):
                     neighbors[b].append((a, True))
         self._flow_neighbors = neighbors
         self._flow_pins = tuple(point for point in neighbors if point[0] == MCU or (
-            point[0] in self.part_items and isinstance(self.part_items[point[0]].part, DCSupply)))
+            point[0] in self.part_items and isinstance(self.part_items[point[0]].part, SUPPLIES)))
         self._flow_servos = tuple(item.part for item in self.part_items.values()
                                   if isinstance(item, ServoItem) and (item.part.id, "SIG") in neighbors)
         self._flow_drives = None
@@ -510,6 +513,8 @@ class CircuitScene(QGraphicsScene):
             terminal = native_pin(pin)
             if terminal == "V+":
                 label = "+" if self.part_items[point[0]].part.pin_drive(terminal)[0] else None
+            elif terminal == "V~":
+                label = "~" if self.part_items[point[0]].part.waves else None
             elif terminal in (UNO_VCC, UNO_3V3):
                 powered = hub is None or (hub.mcu[pin]["mode"] == "out" and hub.mcu[pin]["level"])
                 label = "+" if powered else None
@@ -603,7 +608,7 @@ class CircuitScene(QGraphicsScene):
 
     def refresh_animation(self, cycles: int) -> None:
         for item in self._animated_parts.values():
-            if isinstance(item, LedItem):
+            if isinstance(item, (LedItem, RgbLedItem)):
                 item.part.sample_light(cycles)
             item.refresh()
 
@@ -635,7 +640,6 @@ class CircuitScene(QGraphicsScene):
             self.update()
 
     def _refresh_wire_styles(self, hub) -> None:
-        board_colors = defaultdict(dict)
         net_styles = {}
         for uid, (a, b) in self.wire_signatures.items():
             wire = self.wire_items[uid]
@@ -649,19 +653,16 @@ class CircuitScene(QGraphicsScene):
                 net_styles[nid] = {"short": bool(net and net.shorted), "ground": UNO_GROUND in terminals,
                                    "power": bool(terminals & SUPPLY_TERMINALS)}
             wire.set_net_style(net_styles[nid])
-            for kind, pin in (a, b):
-                if kind in self.boards:
-                    board_colors[kind][pin] = wire.trace_color()
-        for uid, board in self.boards.items():
-            board.update_wired_pins(board_colors[uid])
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawForeground(painter, rect)
         x, y = self._wire_guides
-        if not self.wire_items and self._draft_pad is None and x is None and y is None:
-            return
+        items = self.items(rect, Qt.ItemSelectionMode.IntersectsItemBoundingRect, Qt.SortOrder.AscendingOrder)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for part in items:
+            if isinstance(part, PartItem):
+                self._paint_on(painter, part, part.paint_caption)
         if x is not None or y is not None:
             guide_color = QColor(theme.accent())
             guide_color.setAlphaF(.42)
@@ -675,8 +676,7 @@ class CircuitScene(QGraphicsScene):
         if self._draft_pad is not None:
             part_id, hole = self._draft_pad
             self.part_items[part_id].paint_strip(painter, hole, QColor(theme.ok_color()))
-        wires = [item for item in self.items(rect, Qt.ItemSelectionMode.IntersectsItemBoundingRect,
-                                            Qt.SortOrder.AscendingOrder) if isinstance(item, WireItem)]
+        wires = [item for item in items if isinstance(item, WireItem)]
         for wire in wires:
             wire.paint_bridges(painter)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
@@ -694,6 +694,18 @@ class CircuitScene(QGraphicsScene):
             if self._charge_flow:
                 wire.paint_flow(painter, rect)
             wire.paint_contacts(painter, self._routes[wire.uid], self.editable and wire.isSelected())
+        if self._hover_pin is not None:
+            item, pad = self._hover_pin
+            self._paint_on(painter, item, item.paint_pin_focus, pad)
+        painter.restore()
+
+    @staticmethod
+    def _paint_on(painter, item, paint, *args) -> None:
+        """Paint a piece of an item, in the item's own coordinates, over everything else."""
+        painter.save()
+        painter.setOpacity(item.opacity())
+        painter.setTransform(item.sceneTransform(), True)
+        paint(painter, *args)
         painter.restore()
 
     def _route_wires(self, fixed=None, *, prune_junctions: bool = False) -> None:
@@ -728,7 +740,6 @@ class CircuitScene(QGraphicsScene):
         paths, junctions, bridges = wire_paths(routes, self.wire_signatures, self._junctions,
                                                 wire_nets=self._wire_nets())
         for uid, wire in self.wire_items.items():
-            wire.setZValue(4.5 if uid in self._manual_routes else 3)
             wire.set_trace(paths[uid], junctions.get(uid, ()), bridges.get(uid))
 
     def _wire_nets(self):
@@ -843,13 +854,38 @@ class CircuitScene(QGraphicsScene):
 
     # ── hit-testing ──────────────────────────────────────────────────────────
     def pad_hit(self, scene_pos: QPointF):
+        """The closest pin in reach of a point. Of two in the same place, the one on top."""
+        hits = []
         for item in self.items(scene_pos):
-            if not isinstance(item, (PartItem, BoardItem)):
-                continue
-            pad = item.pad_at(item.mapFromScene(scene_pos))
-            if pad is not None:
-                return item, pad
-        return None, None
+            if isinstance(item, (PartItem, BoardItem)):
+                pad = item.pad_at(item.mapFromScene(scene_pos))
+                if pad is not None:
+                    hits.append(((item.mapToScene(pad.pos) - scene_pos).manhattanLength(), len(hits), item, pad))
+        return min(hits)[2:] if hits else (None, None)
+
+    def pin_at(self, scene_pos: QPointF):
+        """The pin that a press here wires, which is the one that shows a box."""
+        item, pad = self.pad_hit(scene_pos)
+        if (pad is not None and self.editable and self._wire_start is None
+                and (item.mapToScene(pad.pos) - scene_pos).manhattanLength() > 5
+                and (self.caption_at(scene_pos) is not None or self._trace_at(scene_pos) is not None)):
+            return None, None  # beside the pin itself, a name or a wire is what the person sees and takes
+        return item, pad
+
+    def caption_at(self, scene_pos: QPointF):
+        """The part whose name is here, also when the name lies on another part."""
+        return next((item for item in self.items(scene_pos) if isinstance(item, PartItem)
+                     and item.caption_bounds().contains(item.mapFromScene(scene_pos))), None)
+
+    def show_pin(self, scene_pos: QPointF | None) -> None:
+        """Move the box to the pin under the pointer, or take it away."""
+        hit = None
+        if scene_pos is not None and self._placement is None:
+            item, pad = self.pin_at(scene_pos)
+            hit = (item, pad) if pad is not None else None
+        if hit != self._hover_pin:
+            self._hover_pin = hit
+            self.update()
 
     def item_at_part(self, scene_pos: QPointF):
         return next((item for item in self.items(scene_pos) if isinstance(item, PartItem)), None)
@@ -858,13 +894,11 @@ class CircuitScene(QGraphicsScene):
         return (item is not None and not isinstance(item, BreadboardItem)
                 and item.wire_body().contains(item.mapFromScene(scene_pos)))
 
-    def _trace_at(self, scene_pos: QPointF, *, include_board_stubs: bool = False):
+    def _trace_at(self, scene_pos: QPointF):
         best = None
         rank = (True, float("inf"))
-        over_board = None if include_board_stubs else next(
-            (board for board in self.boards.values() if self._blocks_wire(board, scene_pos)), None)
         for item in self.items(scene_pos):
-            if not isinstance(item, WireItem) or (over_board and item.zValue() < over_board.zValue()):
+            if not isinstance(item, WireItem):
                 continue
             point, candidate = item.branch_point(scene_pos, self._routes[item.uid])
             priority = (not item.bridge_contains(scene_pos), candidate)
@@ -940,6 +974,20 @@ class CircuitScene(QGraphicsScene):
                 part_item.setSelected(not part_item.isSelected())
                 event.accept()
                 return
+            pin = self.pin_at(scene_pos)[1] if self.editable else None
+            if self.editable and self._wire_start is None and pin is None:
+                if (bend := self._bend_at(scene_pos)) is not None:
+                    uid, index = bend
+                    self._trace_gesture = TraceGesture(uid, scene_pos, event.screenPos(), self._routes[uid], index,
+                                                       bend=True)
+                    event.accept()
+                    return
+                if (named := self.caption_at(scene_pos)) is not None:
+                    self.clearSelection()
+                    named.setSelected(True)
+                    self._caption_drag = named, named.mapFromScene(scene_pos), QPointF(named.caption_offset)
+                    event.accept()
+                    return
             if self._wire_start is None and isinstance(part_item, DCSupplyItem):
                 local = part_item.mapFromScene(scene_pos)
                 control = part_item.control_at(local)
@@ -950,20 +998,6 @@ class CircuitScene(QGraphicsScene):
                     part_item.show_setting(control if control != "enabled" else None)
                     event.accept()
                     return
-            if self.editable and self._wire_start is None and part_item is not None:
-                local = part_item.mapFromScene(scene_pos)
-                if part_item.caption_bounds().contains(local) and part_item.pad_at(local) is None:
-                    self.clearSelection()
-                    part_item.setSelected(True)
-                    self._caption_drag = part_item, local, QPointF(part_item.caption_offset)
-                    event.accept()
-                    return
-            if self.editable and self._wire_start is None and (bend := self._bend_at(scene_pos)) is not None:
-                uid, index = bend
-                self._trace_gesture = TraceGesture(uid, scene_pos, event.screenPos(), self._routes[uid], index,
-                                                   bend=True)
-                event.accept()
-                return
             target = self._target_at(scene_pos, snap_trace=self._wire_start is not None) if self.editable else None
             if self._wire_start is not None:
                 if target is not None:
@@ -975,10 +1009,8 @@ class CircuitScene(QGraphicsScene):
                 event.accept()
                 return
             if target is not None:
-                if not isinstance(target, TracePoint) and target[0] != JUNCTION:
-                    pad = QPointF(*self._terminal_point(target))
-                    if (scene_pos - pad).manhattanLength() > 5:
-                        target = self._trace_at(scene_pos, include_board_stubs=True) or target
+                if pin is None and not isinstance(target, TracePoint) and target[0] != JUNCTION:
+                    target = self._trace_at(scene_pos)
                 self.clearSelection()
                 if isinstance(target, TracePoint):
                     self.wire_items[target.uid].setSelected(True)
@@ -1013,6 +1045,7 @@ class CircuitScene(QGraphicsScene):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        self.show_pin(event.scenePos() if self._wire_start is not None or not event.buttons() else None)
         if (gesture := self._supply_drag) is not None:
             if gesture.control != "enabled":
                 self._move_supply_dial(gesture, event)
@@ -1073,7 +1106,10 @@ class CircuitScene(QGraphicsScene):
                 self.finish_supply_drag(linger=control != "enabled")
                 event.accept()
                 return
-            if self.finish_caption_drag():
+            if (drag := self._caption_drag) is not None:
+                self.finish_caption_drag()
+                if drag[0].caption_offset == drag[2]:  # a click on the name is a click on the part
+                    self.inspected.emit(drag[0].part.id)
                 event.accept()
                 return
             if (gesture := self._trace_gesture) is not None:
@@ -1083,7 +1119,6 @@ class CircuitScene(QGraphicsScene):
                     route = self._routes[gesture.uid]
                     if route != gesture.route:
                         self._manual_routes[gesture.uid] = route
-                        self.wire_items[gesture.uid].setZValue(4.5)
                         self.edited.emit()
                 event.accept()
                 return
@@ -1115,14 +1150,12 @@ class CircuitScene(QGraphicsScene):
         if clicked is not None and (event.screenPos() - clicked[1]).manhattanLength() < QApplication.startDragDistance():
             self.inspected.emit(clicked[0])
 
-    def finish_caption_drag(self) -> bool:
-        if self._caption_drag is None:
-            return False
-        part, _, offset = self._caption_drag
-        self._caption_drag = None
-        if part.caption_offset != offset:
-            self.edited.emit()
-        return True
+    def finish_caption_drag(self) -> None:
+        if self._caption_drag is not None:
+            part, _, offset = self._caption_drag
+            self._caption_drag = None
+            if part.caption_offset != offset:
+                self.edited.emit()
 
     def finish_supply_drag(self, *, linger=False) -> None:
         if (gesture := self._supply_drag) is not None:
@@ -1189,7 +1222,7 @@ class CircuitScene(QGraphicsScene):
                 self.supply_properties.emit(item.part.id, control)
                 event.accept()
                 return
-        if item is not None and (self.editable or isinstance(item, ResistorItem) or isinstance(item.part, DCSupply)):
+        if item is not None and (self.editable or isinstance(item, ResistorItem) or isinstance(item.part, SUPPLIES)):
             self.part_properties.emit(item.part.id)
             event.accept()
             return
@@ -1629,8 +1662,10 @@ class CircuitView(QGraphicsView):
 
     def viewportEvent(self, event):
         scene = self.scene()
-        if event.type() == QEvent.Type.Leave and scene is not None and scene._placement is not None:
-            scene._placement.hide()
+        if event.type() == QEvent.Type.Leave and scene is not None:
+            scene.show_pin(None)
+            if scene._placement is not None:
+                scene._placement.hide()
         elif event.type() == QEvent.Type.UngrabMouse and scene is not None:
             scene.release_board_reset()
             scene.finish_caption_drag()

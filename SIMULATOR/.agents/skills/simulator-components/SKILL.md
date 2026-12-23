@@ -1,6 +1,6 @@
 ---
 name: simulator-components
-description: The parts of MCU Simulator, such as LEDs, resistors, buttons, servos, sensors, displays, buzzers, logic ICs, breadboards and the DC supply. Covers how a part is built, its properties, drawing, Inspector card and library card. Read before changing any part.
+description: The parts of MCU Simulator, such as LEDs, resistors, buttons, servos, sensors, displays, buzzers, logic ICs, breadboards and the DC and AC supplies. Covers how a part is built, its properties, drawing, Inspector card and library card. Read before changing any part.
 ---
 
 # Components
@@ -16,7 +16,7 @@ Each part has one class for how it behaves and one for how it looks. They meet o
 | LED, RGB LED, button, potentiometer, resistor, breadboards, buzzer, photoresistor | `sim/parts/basic.py` |
 | Servo, 360° servo, DHT22, HC-SR04 | `sim/parts/sensors.py` |
 | OLED, LCD | `sim/parts/displays.py` |
-| DC supply, logic ICs | `sim/parts/integrated.py` |
+| DC supply, AC supply, logic ICs | `sim/parts/integrated.py` |
 
 What a part can use:
 
@@ -30,7 +30,7 @@ What a part can use:
 Three rules for a part:
 
 - It rests while the circuit is off and while it is broken.
-- It works through a series resistor where a real one would. See `simulator-electrical`.
+- Its conducting paths are in `sim/parts/base.py::Part.conductors`, so that it works through resistors as a real one does. See `simulator-electrical`.
 - **Errors inside a part are swallowed.** The engine and the hub catch them, so a part with a mistake simply does nothing. Test the class without a window first.
 
 ## Looks
@@ -52,18 +52,16 @@ Three rules for a part:
 ## Facts about single parts
 
 - **Servos:** `sim/parts/sensors.py::ServoPart` turns pulse width into an angle and `sim/parts/sensors.py::ContinuousServoPart` into a speed. The pulse limits are constants in each class. The positional servo always has 0° to 180°, and older range settings are ignored. Their current and what a low voltage does to them are in `simulator-electrical`.
+- **LED and RGB LED:** both are `sim/parts/basic.py::_LightPart`. Full brightness is what a 220 Ω resistor on 5 V gives, or on 3.3 V for an ESP32 pin. The Inspector shows an RGB LED's mix on the 0 to 255 scale of `analogWrite`, for common cathode and common anode alike.
+- **Button:** `sim/parts/basic.py::ButtonPart` has four legs. The two of one side always connect. With only the first side wired it closes that side to ground, because old projects and quick circuits use one wire.
 - **Resistor:** any value inside the limits of the class, with colour bands to three digits. Older names such as 2k2 still open.
-- **DC supply:** `gui/canvas_items.py::DCSupplyItem` draws the knobs. Dragging, scrolling and Properties all set the same property.
-- **Logic ICs:** each one is a row in `sim/parts/integrated.py::MODELS`. A new gate chip often needs a row and a picture only.
+- **DC and AC supply:** `gui/canvas_items.py::DCSupplyItem` draws the knobs, and `gui/canvas_items.py::ACSupplyItem` changes only what differs. Dragging, scrolling and Properties all set the same property.
+- **Logic ICs:** each one is a row in `sim/parts/integrated.py::MODELS`. A new gate chip often needs a row and a picture only. Take its pins from the datasheet: chips with the same number of gates can still have different pins, as the 74HC11 and 74HC4075 do.
 - **OLED and LCD:** they speak the real protocols, SSD1306 over I2C and HD44780 in 4 or 8 bit mode. I2C needs both lines on the Uno's SDA and SCL.
 - **Breadboards:** each layout is a subclass of `sim/parts/basic.py::BreadboardPart` that changes columns and rails.
 
-## Known gaps
-
-- **RGB LED:** `sim/parts/basic.py::RgbLedPart` reads only its own nets. It stays dark behind a series resistor, lights with COM unwired and never lights as common anode, although its current is counted. The plain LED shows the right way, in `sim/parts/basic.py::LedPart._refresh_brightness`.
-
 ## Checks
 
-`selftest/test_parts.py` for behavior, `selftest/test_uno_sketch.py::check_wokwi_components` for pictures, `selftest/test_uno_sketch.py::check_property_menus` for Properties, `selftest/test_wiring.py::check_component_library` for the library.
+`selftest/test_parts.py` and `selftest/test_components.py` for behavior, `selftest/test_uno_sketch.py::check_wokwi_components` for pictures, `selftest/test_uno_sketch.py::check_property_menus` for Properties, `selftest/test_wiring.py::check_component_library` for the library.
 
 To add a part, follow `simulator-add-component`.

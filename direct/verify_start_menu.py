@@ -58,7 +58,8 @@ class SetupCall(unittest.TestCase):
         self.assertEqual(command, [sys.executable, "-I", str(Path(start_menu.__file__).resolve()),
                                    str(self.folder / "MCU Flasher.lnk"),
                                    str(self.root / "LAUNCHER" / "WINDOWS.exe"),
-                                   str(self.root / "src" / "assets" / "mcu_icon.ico"), str(self.root)])
+                                   str(self.root / "src" / "assets" / "mcu_icon.ico"), str(self.root),
+                                   start_menu.APP_USER_MODEL_ID, start_menu.DESCRIPTION])
         self.assertEqual((options["timeout"], options["capture_output"]), (start_menu.WRITE_SECONDS, True))
         # The shortcut under the app's old name goes once the renamed one is written.
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -69,24 +70,36 @@ class SetupCall(unittest.TestCase):
 
     def test_lite_gets_its_own_entry_without_the_apps_taskbar_id(self):
         lite = self.root / "LITE-MODE"
-        ok, message = self.ensure(lite=True)
+        ok, message = self.ensure(name="MCU Lite")
         self.assertFalse(ok)
-        self.assertTrue(message.startswith("Lite's Start menu entry was not added"), message)
+        self.assertTrue(message.startswith("MCU Lite's Start menu entry was not added"), message)
         self.assertEqual(self.calls, [], "Nothing runs without Lite's launcher")
         (lite / "assets").mkdir(parents=True)
         (lite / "WINDOWS.exe").write_bytes(b"MZ")
         (lite / "assets" / "lite.ico").write_bytes(b"\0\0\1\0")
-        ok, message = self.ensure(lite=True)
+        ok, message = self.ensure(name="MCU Lite")
         self.assertEqual((ok, message), (True, "MCU Lite is in the Start menu, so Windows Search finds it by name."))
         command, _options = self.calls[-1]
         self.assertEqual(command[3:], [str(self.folder / "MCU Lite.lnk"), str(lite / "WINDOWS.exe"),
-                                       str(lite / "assets" / "lite.ico"), str(lite), "", start_menu.LITE_DESCRIPTION])
+                                       str(lite / "assets" / "lite.ico"), str(lite), "",
+                                       "A lightweight workbench for compiling and uploading sketches"])
         # Lite's shortcut under its old name goes once the renamed one is written.
         self.folder.mkdir(parents=True, exist_ok=True)
         legacy = self.folder / "MCU Flasher Lite.lnk"
         legacy.write_bytes(b"L")
-        self.assertTrue(self.ensure(lite=True)[0])
+        self.assertTrue(self.ensure(name="MCU Lite")[0])
         self.assertFalse(legacy.exists())
+
+    def test_the_simulator_gets_its_own_entry(self):
+        simulator = self.root / "SIMULATOR"
+        simulator.mkdir()
+        (simulator / "WINDOWS.exe").write_bytes(b"MZ")
+        icon = self.root / "src" / "assets" / "simulator_icon.ico"
+        icon.write_bytes(b"\0\0\1\0")
+        self.assertTrue(self.ensure(name="MCU Simulator")[0])
+        self.assertEqual(self.calls[-1][0][3:], [str(self.folder / "MCU Simulator.lnk"), str(simulator / "WINDOWS.exe"),
+                                                 str(icon), str(simulator), "naph.mcusimulator.gui",
+                                                 "Build Arduino sketches and simulate the circuit"])
 
     def test_bootstrap_has_no_entry_of_its_own(self):
         # It runs whenever the app or Lite starts: the entry an earlier build wrote goes.
@@ -96,7 +109,8 @@ class SetupCall(unittest.TestCase):
         self.assertTrue(self.ensure()[0])
         self.assertFalse(old.exists())
         source = (ROOT / "src" / "modules" / "bootstrap.py").read_text(encoding="utf-8")
-        self.assertIn('for choice in ({}, {"lite": True}):', source, "Setup writes the app's and Lite's entries only")
+        self.assertIn(f'for name in ({", ".join(f"{chr(34)}{name}{chr(34)}" for name in start_menu.PROGRAMS)}):', source,
+                      "Setup writes the entries of the three programs only")
         self.assertNotIn("from the Start menu", source)
 
     def test_a_new_picture_gets_a_new_file_name_on_this_pc(self):
@@ -118,14 +132,14 @@ class SetupCall(unittest.TestCase):
 
     def test_failures_are_words_and_never_exceptions(self):
         ok, message = self.ensure(SimpleNamespace(returncode=1, stderr="first\nSave failed (0x80070005)\n"))
-        self.assertEqual((ok, message), (False, "The Start menu entry could not be written: Save failed (0x80070005)"))
+        self.assertEqual((ok, message), (False, "MCU Flasher's Start menu entry could not be written: Save failed (0x80070005)"))
         self.assertEqual(self.ensure(SimpleNamespace(returncode=3, stderr=""))[1],
-                         "The Start menu entry could not be written: exit 3")
+                         "MCU Flasher's Start menu entry could not be written: exit 3")
         ok, message = self.ensure(error=subprocess.TimeoutExpired("python", start_menu.WRITE_SECONDS))
         self.assertFalse(ok)
         self.assertIn("timed out", message)
         ok, message = self.ensure(error=OSError("no python"))
-        self.assertEqual((ok, message), (False, "The Start menu entry could not be written: no python"))
+        self.assertEqual((ok, message), (False, "MCU Flasher's Start menu entry could not be written: no python"))
         (self.root / "LAUNCHER" / "WINDOWS.exe").unlink()
         ok, message = self.ensure()
         self.assertFalse(ok)

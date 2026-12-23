@@ -297,9 +297,11 @@ class IconLabel(QLabel):
     def set_icon(self, name):
         if name and name not in NAMES:
             raise ValueError(f"Unknown label icon: {name}")
-        self._icon_name = name
         if name and not self.text():
             self.setAccessibleName(name.replace("_", " ").capitalize())
+        if name == self._icon_name:
+            return
+        self._icon_name = name
         self.setIndent(22 if name else 0)
         self.setMinimumWidth(22 if name else 0)
         self.updateGeometry()
