@@ -102,6 +102,7 @@ The library also has digital ICs such as gates, shift registers and level shifte
 - When the parts ask for more than USB can give, the voltage falls: LEDs dim, servos slow down and boards restart. Give the servos a **DC supply** and join its GND with the board's GND.
 - A part over its limits shows a warning, heats up and then breaks. It stays broken until **Reset** or **Stop**.
 - Scroll over a knob of the DC supply to change it by 0.1.
+- A board with power lights its red LED. **TX** and **RX** flicker while it sends and receives serial data: green and blue on the ESP32-S3, one blue LED for both on the DevKit boards.
 
 ## ESP32 limits
 

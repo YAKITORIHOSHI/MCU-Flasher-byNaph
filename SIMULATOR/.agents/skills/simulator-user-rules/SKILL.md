@@ -52,6 +52,13 @@ To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Wher
 - **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
 - **Ours:** Pause keeps the picture as it is, and the supply's knobs can be set while stopped.
 
+### Boards have a red power light, and TX and RX lights that work
+
+- **Asked:** 2026-12-23, L in "RED", "power color red indicator for ESP32 too". With two LEDs, one "should blink fast with inconsistent time interval". With three, "Red is the power, the Green is the Write/Transfer(TX), and the Blue is the Read/Receive(RX)".
+- **Where:** `gui/canvas_items.py::BOARD_LAMPS` and `sim/light.py::DataLight`.
+- **Guard:** `selftest/test_lamps.py::main`.
+- **Ours:** the Uno's TX and RX stay amber. See `simulator-boards`.
+
 ### USB gives the Uno 0.5 A and ESP32 boards 2 A, and overloading it makes parts run badly
 
 - **Asked:** 2026-12-22, "the USB power together with each MCU should only 5v@2A", with the real current of LEDs and servos looked up, and later that day "Use 0.5 A on the Uno". When USB is overloaded, "the servo won't run properly due to lack of power" or the LED is "too dim or fluctuating", and the person is led to an external supply.

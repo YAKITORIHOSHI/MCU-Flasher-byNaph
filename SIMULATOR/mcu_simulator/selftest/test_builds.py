@@ -124,7 +124,7 @@ def check_play_and_upload(log: Path) -> None:
     window.show()
     window._new_project()
     panel, console = window.sketch_panel, window.sketch_panel.console
-    light = lambda: window.scene.board.builtin_led
+    light = lambda: window.scene.board.lamps["l"]
     window._set_usb_enabled(MCU, True)
 
     panel.editor.setPlainText("// LIGHT\nvoid setup() {}\nvoid loop() {}\n")

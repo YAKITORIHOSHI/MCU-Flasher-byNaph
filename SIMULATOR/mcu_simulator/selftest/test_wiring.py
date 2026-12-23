@@ -1900,7 +1900,7 @@ def check_power_and_pins(app) -> None:
             assert not parts[ids["buzzer"]].state()["active"]
             assert not parts[ids["oled"]].state()["on"] and not parts[ids["lcd"]].state()["on"]
             assert not scene._power_flows and not scene._stress_badges
-            assert scene.board is None or scene.board.builtin_led == 0
+            assert scene.board is None or scene.board.lamps["l"] == 0
             assert all(net.level is None and net.rail_voltage is None for net in window.engine.hub.nets.values())
             assert not screens()
 

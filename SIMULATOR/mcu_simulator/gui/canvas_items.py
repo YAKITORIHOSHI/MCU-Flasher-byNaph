@@ -1141,6 +1141,19 @@ def _marked_pins(artwork, headers):
     return found
 
 
+RED, GREEN, BLUE, AMBER = "#ff3b30", "#2fd566", "#3d8bff", "#ffc359"
+# Each board's lamps: the lens (x, y, width, height) in the drawing's own units, and its colour when lit.
+BOARD_LAMPS = {
+    "uno": {"on": (2267.5, 630, 65, 36, RED), "l": (1059.5, 414, 65, 36, RED),
+            "tx": (1059.5, 643, 65, 36, AMBER), "rx": (1059.5, 729, 65, 36, AMBER)},
+    "esp32": {"on": (207, 747, 18, 14, RED), "data": (263, 747, 18, 14, BLUE)},
+    "esp32-devkit-v4": {"on": (135, 508.6, 4.3, 13.2, RED), "data": (164.4, 508.6, 4.3, 13.2, BLUE)},
+    "esp32s3": {"on": (194.5, 473.2, 10.8, 19.7, RED), "tx": (223.2, 473.2, 10.8, 19.7, GREEN),
+                "rx": (251, 473.2, 10.8, 19.7, BLUE)},
+    "esp32c3": {"on": (190, 290, 9, 8, RED)},
+}
+
+
 class BoardItem(StressMarks, QGraphicsObject):
     """Draggable board with clickable pin pads."""
 
@@ -1154,7 +1167,6 @@ class BoardItem(StressMarks, QGraphicsObject):
     ICSP_PINS = (("MISO", SPI_PINS["MISO"]), ("5V", UNO_VCC),
                  ("SCK", SPI_PINS["SCK"]), ("MOSI", SPI_PINS["MOSI"]),
                  ("RESET", UNO_RESET), ("GND", UNO_GROUND))
-    L_LED_CENTER = (1092, 432)
     CHIP = (1130, 1264, 1440, 380)  # the ATmega328P package in the SVG
     RESET_BUTTON = (96, 78, 238, 190)  # the push button's body in the SVG
     # Left, top, width and height of the USB socket in pin pitches from the first pin of the left header.
@@ -1174,7 +1186,7 @@ class BoardItem(StressMarks, QGraphicsObject):
         self._wired_pins = {}
         self._hover_pin = None
         self.setAcceptHoverEvents(True)
-        self.builtin_led = 0.0
+        self.lamps = dict.fromkeys(BOARD_LAMPS[board_key], 0.0)  # how brightly each one is lit, 0 to 1
         self.reset_pressed = False
         self._usb_enabled = True
         self._usb_hover = False
@@ -1186,6 +1198,7 @@ class BoardItem(StressMarks, QGraphicsObject):
             return
         self._art = self._load_art()
         scale = self.ART_SCALE
+        self._place_lamps(QTransform.fromScale(scale, scale) if self._art else None)
         if self._art:
             view = self._art.viewBoxF()
             self._art_rect = QRectF(view.x() * scale, view.y() * scale,
@@ -1242,6 +1255,7 @@ class BoardItem(StressMarks, QGraphicsObject):
         run = (end - start) / (right - left)
         across = QTransform(run, 0, 0, rise, start - left * run, snap((first - view.y()) * rise) - first * rise)
         self._art_rect = across.mapRect(view)
+        self._place_lamps(across)
         self._board_bounds = self._art_rect.adjusted(-6, -6, 6, 6)
         # The socket is measured from the first pin in pin pitches, so it follows the drawing at any scale.
         x, y, w, h = (3 * GRID * value for value in self.ESP_USB_SOCKETS[self.board_key])
@@ -1450,10 +1464,24 @@ class BoardItem(StressMarks, QGraphicsObject):
         plug = self._usb_rect.translated(self._usb_shift) if self.usb_connected else self._usb_rect
         return self._usb_socket.united(plug)
 
-    def update_builtin_led(self, level: float) -> None:
-        if level != self.builtin_led:
-            self.builtin_led = level
-            self.update()
+    def _place_lamps(self, across: QTransform | None) -> None:
+        lenses = BOARD_LAMPS[self.board_key].items()
+        self._lenses = ({name: across.mapRect(QRectF(*lens)) for name, (*lens, _) in lenses} if across else
+                        {"l": QRectF(23, 89.5, 10, 5)})
+
+    def set_lamps(self, **levels: float) -> None:
+        """Light this board's lamps. A name the board has no lamp for is left out."""
+        for name in self._lenses.keys() & levels.keys():
+            if levels[name] != self.lamps[name]:
+                self.lamps[name] = levels[name]
+                self.update(self._lamp_glow(name))
+
+    def _lamp_glow(self, name: str) -> QRectF:
+        lens = self._lenses[name]
+        side = 2.3 * max(lens.width(), lens.height())
+        glow = QRectF(0, 0, side, side)
+        glow.moveCenter(lens.center())
+        return glow
 
     def paint(self, painter: QPainter, option, widget=None) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1482,8 +1510,8 @@ class BoardItem(StressMarks, QGraphicsObject):
         else:
             self._paint_board(painter, w, h)
         self.paint_stress(painter, self.stress_area())
+        self._paint_lamps(painter)
         if self.esp is None:
-            self._paint_builtin_led(painter)
             self._paint_reset_button(painter)
         if self.scene() is not None and len(getattr(self.scene(), "boards", ())) > 1:
             font = QFont(painter.font())
@@ -1593,38 +1621,28 @@ class BoardItem(StressMarks, QGraphicsObject):
         f.setPointSizeF(8)
         painter.setFont(f)
         painter.drawText(QRectF(10, 84, w - 40, 22), Qt.AlignmentFlag.AlignCenter, "UNO R3")
-
-    def _paint_builtin_led(self, painter):
-        brightness = self.builtin_led ** (1 / 2.2)
-        if self._art:
-            if not brightness:
-                return
-            x, y = (value * self.ART_SCALE for value in self.L_LED_CENTER)
-        else:
-            x, y = 28, 92
+        f.setBold(True)
+        painter.setFont(f)
+        painter.drawText(QPointF(38, 96), "L")
         painter.setPen(Qt.PenStyle.NoPen)
-        if brightness:
-            glow = QColor("#ffc359")
-            glow.setAlphaF(0.45 * brightness)
-            painter.setBrush(glow)
-            painter.drawEllipse(QPointF(x, y), 11, 11)
-        lens = QRectF(x - 5, y - 2.5, 10, 5)
-        if not self._art:
-            painter.setBrush(QColor("#756953"))
-            painter.drawRoundedRect(lens, 1.2, 1.2)
-        if brightness:
-            lamp = QColor("#ffe28e")
-            lamp.setAlphaF(brightness)
-            painter.setBrush(lamp)
-            painter.drawRoundedRect(lens, 1.2, 1.2)
-        if self._art:
-            return
-        painter.setPen(QColor("#e8f1fa"))
-        font = QFont()
-        font.setBold(True)
-        font.setPointSizeF(8)
-        painter.setFont(font)
-        painter.drawText(QPointF(x + 10, y + 4), "L")
+        painter.setBrush(QColor("#756953"))
+        painter.drawRoundedRect(self._lenses["l"], 1.2, 1.2)
+
+    def _paint_lamps(self, painter):
+        painter.setPen(Qt.PenStyle.NoPen)
+        for name, lens in self._lenses.items():
+            if brightness := self.lamps[name] ** (1 / 2.2):
+                color, area = QColor(BOARD_LAMPS[self.board_key][name][-1]), self._lamp_glow(name)
+                glow = QRadialGradient(area.center(), area.width() / 2)
+                for place, strength in ((0, .7), (.6, .42), (1, 0)):
+                    color.setAlphaF(strength * brightness)
+                    glow.setColorAt(place, color)
+                painter.setBrush(glow)
+                painter.drawEllipse(area)
+                color = color.lighter(120)
+                color.setAlphaF(brightness)
+                painter.setBrush(color)
+                painter.drawRoundedRect(lens, 1.2, 1.2)
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange:
