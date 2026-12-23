@@ -29,8 +29,15 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - `gui/build_cache.py::Workspace` keeps ESP32 build folders, so a small edit does not rebuild the whole core.
 - Several boards build side by side, in `gui/main_window.py::MainWindow._request_run`.
 - `gui/sketch_project.py::Sketch` is one sketch with its companion files. It checks names, because they can come from someone else's project. `gui/sketch_project.py::Sketch.code` is the part that a compiler sees, so a changed note never makes a build out of date.
-- `gui/uno_sketch.py::_find_arduino_cli` and `gui/uno_sketch.py::_shared_arduino_inputs` find the tools and MCU Flasher's boards and libraries.
+- `sim/host.py::arduino_cli` finds the CLI in the Simulator's private folder, in MCU Flasher, or on PATH, in that order. `gui/uno_sketch.py::_shared_arduino_inputs` finds MCU Flasher's boards and libraries.
+- `bootstrap.py` installs board cores from the bundled indexes without waiting for a fresh signature. It installs Servo from a pinned zip.
 - `windows_compile.py` starts the compiler on Windows.
+
+## Secret Keys
+
+- The small key beside the file tabs opens MCU Flasher's Secret Keys window, with its password. `gui/main_window.py::MainWindow._open_secret_keys` loads it only then.
+- A build gets the keys that its sketch uses in a header, the way MCU Flasher does it. `../main/core/secret_keys.py` finds the values and writes the header into the build's own folder, never into the sketch.
+- `gui/uno_sketch.py::ArduinoSketchPanel.refresh_key_digest` puts a fingerprint of the used keys into the name of a stored build, so a changed key builds again. A key's value never goes into a name, a log or a project file.
 
 ## The Uno
 
@@ -46,12 +53,12 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - `gui/esp_session.py::EspSession` runs one Espressif QEMU process for each board, with its own copy of the flash. `sim/esp32.py::prepare_flash` makes that copy from a sketch build, an MCU Flasher build or a merged image.
 - Pins need our version of QEMU, built with `esp32-gpio.patch` by `build-qemu.sh` and shipped in `prebuilt/`. `bootstrap.py::prepare_qemu` unpacks it and `sim/esp32.py::qemu_executable` finds it. A stock QEMU gives serial only.
 - Pin states arrive in samples, through `gui/esp_session.py::EspSession.poll_gpio` and `sim/engine.py::SimulatorEngine.apply_esp_gpio`. So the circuit sees an ESP32 pin at intervals and not every edge, while the Uno's pins are exact.
-- The link carries digital pins, LEDC PWM and single ADC readings.
+- The link carries digital pins, LEDC PWM, single ADC readings and the colour of the board's RGB LED.
 
 Not possible with this emulator today. Say so plainly instead of faking it:
 
 - Wi-Fi and Bluetooth radio.
-- GPIO on ESP32-C3.
+- `analogRead` on GPIO5 of an ESP32-C3, which Espressif's own library refuses.
 - GPIO interrupts from the circuit, continuous ADC, fades driven by interrupts, and I2C or SPI wiring on ESP32 boards.
 
 ## Serial

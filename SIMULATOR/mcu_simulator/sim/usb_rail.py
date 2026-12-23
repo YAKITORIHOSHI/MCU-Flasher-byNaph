@@ -11,8 +11,8 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 
-from .dc_load import LED_DROP, DCLoad, diode_resistance, diodes
-from .pinhub import MCU, RAIL_VOLTS, board_pin, native_pin
+from .circuit import LED_DROP
+from .pinhub import MCU, board_pin
 from .power import BOARD_AMPS, SERVO_KINDS, USB_AMPS, USB_VOLTS, usb_amps
 
 UNDERVOLT = 4.75  # the lowest voltage a USB port should deliver
@@ -27,7 +27,7 @@ FUSE_SECONDS = 38.0
 FUSE_RESET = .85  # estimate: it conducts again after about 6 s
 WARNING_SECONDS = 1.5  # keeps the warning readable, since one dip lasts only some hundredths of a second
 STEP = .002
-LAMP_STEPS = 10  # LEDs draw little, so their total is measured once per this many steps
+LOAD_STEPS = 10  # LEDs and resistors draw little, so their total is measured once per this many steps
 REGULATOR_DROP = {"uno": 0.0}  # the Uno's 3.3 V regulator needs next to nothing above its output
 ESP_DROP = 1.1  # AMS1117-3.3 on the ESP32 boards
 RESET_VOLTS = {"uno": 2.7}  # ATmega328P brown-out level with the Uno's fuse setting
@@ -66,20 +66,6 @@ class UsbReading:
             detail += " The board restarted because its voltage got too low."
         return ("Undervolt · use an external supply",
                 f"{detail} Power the servos from a DC power supply and join its GND to the board's GND.", False)
-
-
-def _drive(net, hub):
-    """How strongly a net is driven high (0 to 1), and by which board or rail."""
-    if net.shorted or net.passive:
-        return None
-    level = net.pwm[0] if net.pwm is not None else net.level
-    if level is None:
-        return None
-    if level:
-        for kind, key in net.members:
-            if kind == MCU and hub.mcu[key]["mode"] == "out":
-                return level, net, key[0] if isinstance(key, tuple) else MCU, native_pin(key) in RAIL_VOLTS
-    return level, net, None, False
 
 
 class Fuse:
@@ -134,48 +120,23 @@ class UsbRail:
         parts = engine.parts.values()
         self.servos = [part for part in parts if part.KIND in SERVO_KINDS and ground != positive
                        and nets.get((part.id, "GND")) == ground and nets.get((part.id, "VCC")) in rails]
-        self._lamps = [part for part in parts if diodes(part)]
-        self._fixed = 0.0  # current through resistors and LEDs wired straight across a rail
-        for net in rails:
-            solved = DCLoad(None, parts, nets, rail=(net, ground))._solve(USB_VOLTS if net in five else 3.3)
-            self._fixed += solved[0] if solved else 0.0
-        self._rails, self._hub = rails, hub
-        self._lamp_amps, self._lamp_age = 0.0, 0
-        self.measure_lamps()
+        self._hub, self._positive = hub, positive
+        self._feeds = rails | {nets[MCU, key] for key in hub.mcu if (key[0] if isinstance(key, tuple) else MCU) in self.boards}
+        self._feeds.discard(ground)
+        self._load_amps, self._load_age = 0.0, 0
+        self.measure_loads()
 
-    def measure_lamps(self):
-        """Add up the LEDs that this rail lights through a pin."""
-        hub, total = self._hub, 0.0
-        for part in self._lamps:
-            if part.broken:
-                continue
-            for anode, cathode in diodes(part):
-                high = self._nearest(hub, (part.id, anode))
-                low = self._nearest(hub, (part.id, cathode))
-                if high is None or low is None:
-                    continue
-                (level, net, uid, on_rail), ohms = high
-                (sink, sink_net, _, _), more = low
-                if uid not in self.boards or level <= sink or (net.nid in self._rails and sink_net.nid == self.ground):
-                    continue
-                volts = net.rail_voltage if on_rail else 5.0 if self.boards[uid] == "uno" else 3.3
-                nominal = USB_VOLTS if volts and volts > 3.3 else 3.3
-                total += (level - sink) * (nominal - LED_DROP) / (diode_resistance(part) + ohms + more)
-        self._lamp_amps, self._lamp_age = total, 0
-
-    @staticmethod
-    def _nearest(hub, terminal):
-        found = None
-        for net, resistors in hub.resistor_path(terminal):
-            if (drive := _drive(net, hub)) is not None:
-                ohms = sum(part.resistance for part in resistors)
-                if found is None or ohms < found[1]:
-                    found = drive, ohms
-        return found
+    def measure_loads(self):
+        """Add up what the rails and the boards' pins deliver to LEDs, resistors and potentiometers."""
+        self._load_age = 0
+        nets = self._hub.nets
+        volts = nets[self._positive].source or 0.0
+        if volts > .5:  # a rail that is down shows nothing about its load
+            self._load_amps = sum(self._hub.amps_out(nets[nid]) for nid in self._feeds) * USB_VOLTS / volts
 
     def demand(self, volts):
         boards = sum(BOARD_AMPS[key] for uid, key in self.boards.items() if uid not in self.engine.browned_out)
-        return ((boards + self._fixed) * volts / USB_VOLTS + self._lamp_amps * led_drive(volts, USB_VOLTS)
+        return ((boards + self._load_amps) * volts / USB_VOLTS
                 + sum(servo.load_amps(volts) for servo in self.servos))
 
     def _fuse_amps(self, volts):
@@ -205,9 +166,9 @@ class UsbRail:
         return low, self.stiff_amps + closed * self._fuse_amps(low), wanted
 
     def step(self, seconds):
-        self._lamp_age += 1
-        if self._lamp_age >= LAMP_STEPS:
-            self.measure_lamps()
+        self._load_age += 1
+        if self._load_age >= LOAD_STEPS:
+            self.measure_loads()
         for servo in self.servos:
             servo.follow_command()
         volts, amps, wanted = self.solve()

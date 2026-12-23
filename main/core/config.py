@@ -441,7 +441,7 @@ def get_monitor_font_size() -> int:
     return max(6, min(48, size))
 
 
-# The AI Assistant's own text size, in percent of the monitor font.
+# The AI Assistant's own text size, in percent of 12 pt; the monitor font size never changes it.
 AI_ASSISTANT_SCALES = (75, 90, 100, 110, 125, 150, 175, 200)
 
 
@@ -452,6 +452,10 @@ def get_ai_assistant_scale() -> int:
     except (TypeError, ValueError, AttributeError):
         return 100
     return value if value in AI_ASSISTANT_SCALES else 100
+
+
+def ai_assistant_font_size(scale: int) -> int:
+    return round(12 * scale / 100)
 
 
 def set_monitor_font_size(size: int) -> bool:
@@ -605,9 +609,11 @@ def set_clear_build_console_on_action(enabled: bool):
 
 
 def get_cloud_autosave() -> bool:
-    """Whether a linked cloud sketch's saved changes are pushed in the background (off by default)."""
+    """Whether a linked cloud sketch's saved changes are pushed in the background (off by default).
+    Only with Auto-Save on: it saves the edits that a push sends."""
     try:
-        return bool(_load_raw_config().get("shared", {}).get("cloud_autosave", False))
+        shared = _load_raw_config().get("shared", {})
+        return bool(shared.get("cloud_autosave", False) and shared.get("autosave_enabled", False))
     except Exception:
         return False
 
@@ -1362,6 +1368,7 @@ __all__ = [
     "get_editor_mode",
     "get_monaco_boot_pending",
     "get_monitor_font_size",
+    "ai_assistant_font_size",
     "get_occupied_folders",
     "get_occupied_ports",
     "get_open_projects",

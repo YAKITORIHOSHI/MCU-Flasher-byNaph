@@ -19,13 +19,14 @@ from .esp32 import ESP_BOARDS
 from .firmware import load_firmware, FirmwareError
 from .light import LightOutput
 from .parts import Part
-from .parts.integrated import DCSupply
+from .parts.integrated import SUPPLIES, DCSupply
 from .pinhub import PinHub, I2CBus, MCU, board_pin, native_pin
 from .power import SERVO_KINDS, BoardPower, resolve_power, supply_loads
 from .stress import stress_readings
 from .usb_rail import (ESP_RESTART_SECONDS, RESTART_SECONDS, STEP, USB_VOLTS, led_drive, logic_volts,
                        usb_rails)
 
+DRIFT_STEP = 16_000  # cycles between two looks at loose wires, 1 ms
 TIMER_OUTPUT_PINS = {(pin.port, pin.bit): (num,) for num, pin in BOARD_PINS.items()}
 
 
@@ -75,6 +76,7 @@ class SimulatorEngine:
         self.browned_out = {}  # board: seconds of steady supply it still needs before it boots again
         self._sag = {}  # board header: its voltage while the USB supply is overloaded
         self._usb_cycles = 0
+        self._drifted = 0  # when inputs on loose wires last followed them
         self._free_servos = ()
         self._servo_amps = 0.0
         self.damaged_boards = set()
@@ -185,6 +187,7 @@ class SimulatorEngine:
     def refresh_power(self, *, regroup=True):
         """Work out what every board runs from. ``regroup`` also follows changed wiring behind the USB plugs."""
         usb = () if not self.live else self.board_keys if self._usb_boards is None else self._usb_boards
+        self.hub.share_usb_ground(usb)
         live_boards = {uid: key for uid, key in self.board_keys.items() if uid not in self.damaged_boards}
         parts = self.parts.values()
         supplies = {part.id: part for part in parts if isinstance(part, DCSupply)} if self.live else {}
@@ -293,7 +296,7 @@ class SimulatorEngine:
     def _read_analog(self, uid, channel):
         # The ADC compares against the Uno's own 5 V, so a divider on the same rail keeps its reading.
         volts = max(self._uno_volts(uid), .1)
-        return min(5.0, self.hub.pin_voltage(board_pin(uid, 14 + channel), logic_high=volts) * 5.0 / volts)
+        return max(0.0, min(5.0, self.hub.pin_voltage(board_pin(uid, 14 + channel)) * 5.0 / volts))
 
     def _advance_power(self):
         """Move the servo motors on and let the USB voltage follow what the parts draw."""
@@ -351,7 +354,8 @@ class SimulatorEngine:
     @property
     def alerts(self):
         """Every warning to show beside a board or part, by its id."""
-        return self.undervolt | self.stress_alerts
+        return self.undervolt | {uid: state.short_alert(self.board_keys[uid]) for uid, state in self.board_power.items()
+                                 if state.shorted} | self.stress_alerts
 
     def usb_reading(self, uid):
         """The live voltage and current of the board's USB supply, in a text of constant length."""
@@ -404,14 +408,10 @@ class SimulatorEngine:
             self._update_after_damage(changed)
 
     def _update_after_damage(self, changed):
-        if any(part.KIND == "resistor" for part in changed):
-            self.set_wires(self.wires)
-            return
         for part in changed:
             if hasattr(part, "on_rewire"):
                 part.on_rewire()
-        self.hub.recompute_all()
-        self._refresh_supply_loads()
+        self.hub.conductors_changed()
 
     def _reset_parts(self):
         repaired = [part for part in self.parts.values() if part.broken]
@@ -585,7 +585,7 @@ class SimulatorEngine:
 
     def _refresh_supply_loads(self):
         for part in self.parts.values():
-            if isinstance(part, DCSupply):
+            if isinstance(part, SUPPLIES):
                 part.refresh_load(self.parts.values())
         self.refresh_power()
 
@@ -637,7 +637,7 @@ class SimulatorEngine:
                 duty, level = None, 0
             key = board_pin(uno.uid, num)
             self.hub.mcu_update(key, mode=info["mode"], level=level,
-                                pull=info["mode"] == "pullup",
+                                pull=info["mode"] == "pullup" or num in (0, 1),  # the USB chip holds RX and TX high
                                 duty=duty, freq=info["freq"], pwm_value=info["pwm_value"])
             if num == 13:
                 light = level * self.hub.mcu[key].get("strength", 1.0) if info["mode"] == "out" else 0
@@ -700,13 +700,14 @@ class SimulatorEngine:
         for pin in self.esp_boards[board_id].gpio_pins:
             key = board_pin(board_id, pin)
             net = self.hub.nets.get(self.hub.term_net.get((MCU, key)))
-            if net is not None and len(net.members) > 1 and not net.shorted:
-                if self.hub.mcu[key]["mode"] != "out":
-                    if net.level == 1:
+            if net is not None and not net.shorted and (len(net.members) > 1 or net.loose is not None):
+                if self.hub.mcu[key]["mode"] != "out" and net.pwm is None:
+                    level = self.hub.input_level(net)
+                    if level:
                         high |= 1 << pin
-                    elif net.level == 0:
+                    if level == (net.loose is not None):  # low, or both for a loose pin: any pull outweighs that one
                         low |= 1 << pin
-                millivolts = round(self.hub.pin_voltage(key, logic_high=3.3) * 1000)
+                millivolts = round(max(0.0, min(5.0, self.hub.pin_voltage(key))) * 1000)
                 if millivolts:
                     analog.append((pin, millivolts))
         return high, low, tuple(analog)
@@ -757,7 +758,7 @@ class SimulatorEngine:
                 getattr(part, "set_" + prop)(value)
             elif part is not None:
                 part.set_prop(prop, value)
-                if isinstance(part, DCSupply):
+                if isinstance(part, SUPPLIES):
                     self.refresh_power()
         self.post(apply)
 
@@ -874,6 +875,9 @@ class SimulatorEngine:
 
     def _tick_parts(self, previous):
         self._advance_power()
+        if not 0 <= self.cpu_cycles() - self._drifted < DRIFT_STEP:
+            self._drifted = self.cpu_cycles()
+            self.hub.drift()
         if not self._part_ticks:
             return
         cycles = self.cpu_cycles()

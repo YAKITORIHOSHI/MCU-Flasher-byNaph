@@ -41,7 +41,7 @@ def isolated_backend_class():
     scope = {"Any": Any, "Path": Path, "get_sketch_files_fast": file_utils.get_sketch_files_fast,
              "get_project_root_source_files": file_utils.get_project_root_source_files,
              "is_application_codebase_dir": is_application_codebase_dir,
-             "_is_mcu_generated_instruction_file": file_utils._is_mcu_generated_instruction_file,
+             "is_app_instruction_note": file_utils.is_app_instruction_note,
              "ARDUINO": ARDUINO, "ARDUINO_SOURCES": ARDUINO_SOURCES,
              "MICROPYTHON": MICROPYTHON, "MICROPYTHON_SOURCES": MICROPYTHON_SOURCES}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[*tab_rules, selected], type_ignores=[])),

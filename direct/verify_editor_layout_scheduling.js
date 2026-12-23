@@ -130,9 +130,14 @@ assert.equal(frames.length, 0);
 // The initial sheet and later menu placement both follow the visible pane.
 const firstScript = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const properties = new Map();
+// At 87.5% the view is wider and taller than the 421 x 250 pane it is seen through.
+const pageView = {width: 482, height: 286};
+let resizePage = null;
 const pageWindow = {
-  get innerWidth() { return 481; },
-  get innerHeight() { return 286; },
+  devicePixelRatio: 0.875,
+  get innerWidth() { return pageView.width; },
+  get innerHeight() { return pageView.height; },
+  addEventListener(name, callback) { if (name === 'resize') resizePage = callback; },
 };
 vm.runInNewContext(firstScript, {
   window: pageWindow, URLSearchParams,
@@ -149,10 +154,27 @@ assert.equal(properties.get('--host-height'), '250px');
 assert.equal(properties.get('--scene-radius'), '16px');
 assert.equal(pageWindow.innerWidth, 421);
 assert.equal(pageWindow.innerHeight, 250);
+// The view has its next size first; Qt's number for it comes a frame or more later. Until
+// then the sheet must already fit the view, or a drag draws the pane at two sizes at once.
+Object.assign(pageView, {width: 526, height: 315});
+resizePage();
+assert.equal(properties.get('--host-width'), '460px');
+assert.equal(properties.get('--host-height'), '275px');
 pageWindow.setGlassBackdrop({hostWidth: 460, hostHeight: 275});
 assert.equal(pageWindow.innerWidth, 460);
 assert.equal(pageWindow.innerHeight, 275);
+// Below 100% Chromium can round the view up one pixel. Qt's own number settles it.
+pageWindow.setGlassBackdrop({hostWidth: 459, hostHeight: 275});
+assert.equal(properties.get('--host-width'), '459px');
+pageWindow.setGlassBackdrop({hostWidth: 460, hostHeight: 275});
 pageWindow.setGlassBackdrop({hostWidth: 0, hostHeight: NaN});
 assert.equal(properties.get('--host-width'), '460px', 'A hidden or unmeasured host keeps the last real size');
+// During a drag the view is larger than its pane: the sheet fills the view, and only the tab row follows the pane.
+Object.assign(pageView, {width: 1100, height: 315});
+resizePage();
+pageWindow.setGlassBackdrop({hostWidth: 520, hostHeight: 275});
+assert.equal(properties.get('--host-width'), '962px');
+assert.equal(properties.get('--pane-width'), '520px');
+assert.match(html, /#editor-tab-row \{[^}]*max-width: var\(--pane-width, 100%\);/);
 
 console.log('Monaco layout coalesces geometry/DPR changes, keeps CSS dimensions, corrects drifted sizes, ignores hidden frames, and the sheet follows its host.');

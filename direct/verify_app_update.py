@@ -146,7 +146,7 @@ class SourceUpdateChecks(unittest.TestCase):
     def test_staged_source_replaces_application_files_and_preserves_local_state(self):
         android = "MCU_Flasher_APK/app/build.gradle.kts"
         sdk_path = "MCU_Flasher_APK/local.properties"
-        self._file(self.source, android, b"tracked Android source\n")
+        self._file(self.source, android, b"the phone app is not installed\n")
         self._file(self.install, sdk_path, b"sdk.dir=local-sdk\n")
         result = app_update.install_staged_source(
             self.install, self.source, self._source_names(extra=(android,)), self.candidate,
@@ -160,7 +160,7 @@ class SourceUpdateChecks(unittest.TestCase):
         self.assertEqual((self.install / "index_json/package_index.json").read_bytes(), b'{"cached": true}\n')
         self.assertEqual((self.install / "installers/example.exe").read_bytes(), b"local-installer")
         self.assertEqual((self.install / "AGENTS.md").read_bytes(), b"user-owned instructions\n")
-        self.assertEqual((self.install / android).read_bytes(), b"tracked Android source\n")
+        self.assertFalse((self.install / android).exists())
         self.assertEqual((self.install / sdk_path).read_bytes(), b"sdk.dir=local-sdk\n")
         self.assertEqual((self.install / "LAUNCHER/WINDOWS.exe").read_bytes(), b"active-launcher")
         state = json.loads(app_update.update_state_path(self.install, state_base=self.state).read_text(encoding="utf-8"))
@@ -171,7 +171,7 @@ class SourceUpdateChecks(unittest.TestCase):
 
     def test_a_long_file_name_updates_within_the_windows_path_limit(self):
         """Every Windows copy once stopped updating here: the backup's temporary name passed 259 characters."""
-        name = "MCU_Flasher_APK/app/src/main/java/com/platformio/mcuflasher/assistant/SketchAssistant.kt"
+        name = "src/assets/simulator_models/ELECTRONIC-SYMBOLS/SVG/Miscellaneous-COM-Crystal_Oscillator.svg"
         for length in (240, 258, 300):  # The backup file's full path; Windows itself judges the last one.
             with self.subTest(length=length), tempfile.TemporaryDirectory() as short:
                 self._file(self.install, name, b"installed\n")
@@ -655,6 +655,56 @@ class SourceUpdateChecks(unittest.TestCase):
             self.assertEqual(replace.call_count, expected)
         self.assertFalse(destination.exists())
 
+    def _copy(self):
+        files = sorted({file for group in app_update.PROGRAM_FILES.values() for file in group})
+        for root in (self.install, self.source):
+            for relative in app_update.REQUIRED_SOURCE_FILES | set(files):
+                self._file(root, relative, relative.encode())
+        self._file(self.source, "feature.py", b"newer")
+        app_update._write_json_atomically(self.install / app_update.BUNDLED_REVISION_FILE,
+                                          {"repository": app_update.REPOSITORY, "commit": self.candidate.commit})
+        return sorted({*self._source_names(), *files})
+
+    def _restore(self, config=None):
+        started = []
+        note = app_update.restore_missing_programs(self.install, config, state_base=self.state,
+                                                   start=lambda command, **_options: started.append(command))
+        return note, len(started)
+
+    def test_a_complete_copy_a_checkout_and_updates_turned_off_download_nothing(self):
+        self._copy()
+        self.assertEqual(self._restore(), ("", 0))
+        shutil.rmtree(self.install / "LITE-MODE")
+        with patch.dict(os.environ, {"MCU_FLASH_GUI_SKIP_UPDATES": "1"}):
+            self.assertEqual(self._restore(), ("", 0))
+        (self.install / ".git").touch()
+        self.assertEqual(self._restore(), ("", 0))
+
+    def test_a_missing_program_is_named_and_tried_three_times_a_day(self):
+        self._copy()
+        shutil.rmtree(self.install / "LITE-MODE")
+        (self.install / "SIMULATOR/run.sh").unlink()
+        for _start in range(app_update.RESTORES_A_DAY):
+            note, started = self._restore()
+            self.assertEqual(started, 1)
+            self.assertIn("Missing from this folder: MCU Lite, MCU Simulator. ", note)
+        note, started = self._restore()
+        self.assertEqual(started, 0)
+        self.assertIn("antivirus", note)
+
+    def test_only_absent_files_are_written(self):
+        names = self._copy()
+        shutil.rmtree(self.install / "LITE-MODE")
+        (self.install / "mcu_flash_gui.py").unlink()  # Main itself too: an update refuses such a copy.
+        with patch.object(app_update, "_prepare_git_source", return_value=(self.source, names)) as download:
+            restored = app_update.restore_recorded_source(self.install, report=lambda _text: None, state_base=self.state)
+            self.assertEqual(download.call_args.args[1].commit, self.candidate.commit)
+            self.assertEqual(restored, len(app_update.PROGRAM_FILES["MCU Lite"]) + 1)
+            self.assertEqual(app_update.missing_programs(self.install), [])
+            self.assertEqual((self.install / "feature.py").read_bytes(), b"installed:feature\n")
+            self.assertEqual(app_update.restore_recorded_source(self.install, state_base=self.state), 0)
+            self.assertEqual(download.call_count, 1)
+
 
 class BootstrapRestartChecks(unittest.TestCase):
     """Run the real restart function against a real child in a folder with spaces."""
@@ -1008,6 +1058,8 @@ class IncrementalSourceChecks(unittest.TestCase):
         (work / "installers/driver.exe").write_bytes(os.urandom(128 * 1024))
         (work / "index_json").mkdir()
         (work / "index_json/package_index.json").write_text("{}\n", encoding="utf-8")
+        (work / "MCU_Flasher_APK").mkdir()
+        (work / "MCU_Flasher_APK/README.md").write_text("The phone app\n", encoding="utf-8")
         third = self.commit(work, "third")
         self.git(work, "push", "-q", str(self.server), "main")
         checkout, names, updates, _messages = self.prepare(self.stage("one"), third)
@@ -1016,6 +1068,7 @@ class IncrementalSourceChecks(unittest.TestCase):
         # …but their contents never crossed the wire and nothing was written for them.
         self.assertFalse((checkout / "installers").exists())
         self.assertFalse((checkout / "index_json").exists())
+        self.assertFalse((checkout / "MCU_Flasher_APK").exists())
         self.assertTrue(any(update.phase == "Downloading 6 files" for update in updates))
         blob = self.git(checkout, "rev-parse", f"{third}:installers/driver.exe").strip()
         missing = subprocess.run(["git", "-C", str(checkout), "cat-file", "-e", blob],
@@ -1028,6 +1081,7 @@ class IncrementalSourceChecks(unittest.TestCase):
                                                   strategy="git-clone", state_base=self.fixture / "user-state")
         self.assertGreater(result.preserved_files, 0)
         self.assertEqual((install / "installers/driver.exe").read_bytes(), b"local driver")
+        self.assertFalse((install / "MCU_Flasher_APK").exists())
         self.assertEqual((install / "mcu_flash_gui.py").read_text(encoding="utf-8"), "changed\n")
 
     def test_a_second_launch_waits_for_the_first_update_instead_of_downloading_again(self):

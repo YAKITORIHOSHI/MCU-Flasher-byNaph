@@ -59,6 +59,7 @@ class EspSession(QObject):
         self._gpio_deadline = 0.0
         self._drive_pending = False
         self._last_drive = None
+        self.rgb = {}  # the colour last sent to an RGB LED, for each pin, as 0xGGRRBB
 
         self._server = QTcpServer(self)
         self._server.newConnection.connect(self._attach_uart)
@@ -146,16 +147,19 @@ class EspSession(QObject):
             if (version not in (1, 2) or clock < 0 or len(channels) > 49 or (version == 1 and channels)
                     or not all(0 <= mask < (1 << 49) for mask in (output, high, up, down))):
                 raise ValueError
-            pwm = {}
+            pwm, rgb = {}, {}
             for channel in channels:
                 pin, period, on = map(int, channel.split(","))
+                if period == 0 and 0 <= pin < 49 and 0 < on < 1 << 24:
+                    rgb[pin] = on
+                    continue
                 if not (0 <= pin < 49 and 0 < on < period < (1 << 63)) or pin in pwm:
                     raise ValueError
                 pwm[pin] = (on / period, 1_000_000_000 / period)
         except (AttributeError, ValueError):
             self._lose_gpio("This QEMU build cannot connect the ESP32's pins. " + host.SETUP_HINT)
             return
-        self._gpio_version = version
+        self._gpio_version, self.rgb = version, rgb
         if probing or (self.state == "running" and not self._command):
             self.gpio_sample.emit((clock, output, high, up, down, pwm))
         if probing:
@@ -286,6 +290,7 @@ class EspSession(QObject):
                     if self._stopping:
                         self._execute("system_reset")
                 elif command == "system_reset":
+                    self.rgb = {}
                     if self._stopping:
                         self._stopping = False
                         self.state = "stopped"
@@ -335,6 +340,7 @@ class EspSession(QObject):
         self._gpio_version = 0
         self._drive_pending = False
         self._last_drive = None
+        self.rgb = {}
         with QSignalBlocker(self._process):
             if self._process.state() != QProcess.ProcessState.NotRunning:
                 if self._negotiated:

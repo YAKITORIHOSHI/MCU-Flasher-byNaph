@@ -762,6 +762,12 @@ def main(argv=None) -> int:
                     # earlier answers described the replaced source: ask again.
                     runtime_check = None
                     host_problem = host_check()
+            from src.modules.app_update import restore_missing_programs
+            note = restore_missing_programs(ROOT, application_update_config())
+            if note:
+                print(note, file=sys.stderr, flush=True)
+                if window is not None:
+                    window.log(note, "warn")
         if args.check:
             problem = check_runtime(env)
             if problem:
@@ -862,8 +868,8 @@ def main(argv=None) -> int:
                 raise RuntimeError(problem)
         if window is not None:
             window.log("The private runtime and its tools are ready.", "ok")
-        from direct.ubuntu.user_install import refresh_registered_lite
-        refresh_registered_lite(ROOT)
+        from direct.ubuntu.user_install import refresh_menu_entries
+        refresh_menu_entries(ROOT)
         show("Checking the default boards")
         window = restore_default_boards(arguments, env, window)
         window = offer_micropython_setup(arguments, env, window)

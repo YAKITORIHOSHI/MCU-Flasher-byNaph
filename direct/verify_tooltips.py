@@ -18,14 +18,15 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from unittest.mock import patch
 
-from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
-from PySide6.QtGui import QKeySequence, QTextDocument, QTextDocumentFragment
-from PySide6.QtWidgets import QApplication, QMainWindow, QPushButton, QToolTip, QWidget
+from PySide6.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer
+from PySide6.QtGui import QHelpEvent, QKeySequence, QTextDocument, QTextDocumentFragment
+from PySide6.QtWidgets import (QApplication, QLabel, QListWidget, QListWidgetItem, QMainWindow, QPushButton, QToolTip,
+                               QWidget)
 
 APP = QApplication.instance() or QApplication([])
 
 from main.core.theme import Theme, get_palette
-from main.qt.theme import build_stylesheet, install_no_focus_lines, shortcut_tip, tooltip_sheet
+from main.qt.theme import build_stylesheet, install_no_focus_lines, shortcut_tip, tips_only_when_cut, tooltip_sheet
 from src.modules.ui_palette import contrast_ratio
 
 install_no_focus_lines(APP)
@@ -42,6 +43,31 @@ class Tooltips(unittest.TestCase):
     def tearDown(self):
         QToolTip.hideText()
         pump(20)
+
+    def test_text_shows_its_own_tooltip_only_where_it_is_cut(self):
+        rows, label = QListWidget(), QLabel()
+        rows.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        tips_only_when_cut(rows, label)
+        for text in ("Servo", "Adafruit NeoPixel " * 8):
+            QListWidgetItem(text, rows).setToolTip(text)
+        for widget in (rows, label):
+            self.addCleanup(widget.deleteLater)
+            self.addCleanup(widget.close)
+            widget.resize(200, 120)
+            widget.show()
+        pump(50)
+
+        def hovered(target, spot):
+            QToolTip.hideText()
+            pump(400)
+            APP.sendEvent(target, QHelpEvent(QEvent.Type.ToolTip, spot, target.mapToGlobal(spot)))
+            return QToolTip.isVisible()
+
+        for row, cut in enumerate((False, True)):
+            spot = rows.visualItemRect(rows.item(row)).center()
+            self.assertEqual(hovered(rows.viewport(), spot), cut, rows.item(row).text())
+            label.setToolTip(rows.item(row).text())
+            self.assertEqual(hovered(label, QPoint(20, 20)), cut, "label")
 
     def shown_tip(self, mode: str, panel_sheet: str = "", text: str = "Upload to the selected board"):
         Theme.apply_theme(mode)

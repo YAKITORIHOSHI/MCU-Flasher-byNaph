@@ -25,7 +25,7 @@
       document.documentElement.classList.toggle('resource-constrained', window.__mcuResourceConstrained);
       document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark';
 
-      const paneSize = {};
+      const told = {}, spare = {}, paneSize = {}, viewSize = {};
       const axes = [
         ['hostWidth', '--host-width', 'innerWidth'],
         ['hostHeight', '--host-height', 'innerHeight']
@@ -35,12 +35,28 @@
       for (const [dimension, , property] of axes) {
         const viewport = Object.getOwnPropertyDescriptor(window, property);
         if (viewport?.configurable && viewport.get) {
+          viewSize[dimension] = () => viewport.get.call(window);
           Object.defineProperty(window, property, {
             ...viewport,
-            get: () => Math.min(viewport.get.call(window), paneSize[dimension] ?? Infinity)
+            get: () => Math.min(viewSize[dimension](), paneSize[dimension] ?? Infinity)
           });
         }
       }
+      // The view has its next size before Qt's message about it arrives. The sheet follows the
+      // view in the same frame, or a drag paints the sheet, the tabs and Monaco at two sizes.
+      function fitSheet() {
+        const scale = Math.min(1, window.devicePixelRatio || 1);
+        for (const [dimension, property] of axes) {
+          const size = Math.floor((viewSize[dimension]?.() || 0) * scale + 0.001);
+          if (!told[dimension] || size < 1) continue;
+          // Below 100% Chromium can round the view one pixel up. Only Qt's number tells.
+          const extra = size - told[dimension];
+          if (extra === 0 || (scale < 1 && extra === 1)) spare[dimension] = extra;
+          paneSize[dimension] = size - (spare[dimension] || 0);
+          document.documentElement.style.setProperty(property, paneSize[dimension] + 'px');
+        }
+      }
+      window.addEventListener?.('resize', fitSheet);
 
       // Line this page's copy of the scene up with its window's. A web view cannot show
       // the window behind it, so the same images are painted here at the same position.
@@ -49,14 +65,12 @@
         for (const name of ['width', 'height', 'x', 'y', 'radius']) {
           if (Number.isFinite(backdrop[name])) style.setProperty('--scene-' + name, backdrop[name] + 'px');
         }
-        // Pin the sheet to the visible widget even if Chromium rounds its surface up.
-        for (const [dimension, property] of axes) {
-          const size = backdrop[dimension];
-          if (Number.isFinite(size) && size > 0) {
-            paneSize[dimension] = size;
-            style.setProperty(property, size + 'px');
-          }
+        for (const [dimension] of axes) {
+          if (backdrop[dimension] > 0) told[dimension] = backdrop[dimension];
         }
+        // During a drag the view is larger than its pane; the tab row's right end stays in sight.
+        if (told.hostWidth) style.setProperty('--pane-width', told.hostWidth + 'px');
+        fitSheet();
       };
       const backdrop = (parameters.get('backdrop') || '').split(',').map(Number);
       if (backdrop.length >= 5) {
@@ -323,6 +337,7 @@
       flex: 0 0 auto;
       align-items: center;
       min-width: 0;
+      max-width: var(--pane-width, 100%);
       background: transparent;
     }
 
@@ -2524,13 +2539,17 @@
             fileList = Array.isArray(files) ? files : [];
             window.projectFileList = fileList;
             const tabs = Array.from(document.querySelectorAll('#tab-bar .tab:not([data-preview])'));
-            // Root filenames uniquely identify sources. Async construction and
-            // drag ordering can change DOM positions, so never map by index.
-            // Wrong paths corrupt dirty snapshots and cross-file review routing.
+            // A tab's ID is its path's: a sketch can hold one name twice (web_page.h
+            // and src/h/web_page.h). The name stands in only for a path that the
+            // host now spells differently. Async construction and drag ordering can
+            // change DOM positions, so never map by index: wrong paths corrupt
+            // dirty snapshots and cross-file review routing.
+            const tabId = window.__mcuProjectFileStore?.tabId || (() => '');
+            const filesById = new Map(fileList.map(file => [tabId(file.path), file]));
             const filesByName = new Map(fileList.map(file => [file.name, file]));
             tabs.forEach(tab => {
               const label = tab.querySelector('span:first-child')?.textContent;
-              const file = filesByName.get(label);
+              const file = filesById.get(tab.id) || filesByName.get(label);
               if (!file) return;
               tab._filePath = file.path;
               tab.setAttribute('data-file-path', file.path);

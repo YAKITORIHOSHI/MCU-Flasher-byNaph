@@ -1,5 +1,7 @@
 """Screen-aware sizing in Qt logical pixels; Qt handles physical DPI scaling."""
-from PySide6.QtCore import QObject, QEvent, QRect, QTimer, Slot
+import math
+
+from PySide6.QtCore import QCoreApplication, QObject, QEvent, QRect, Qt, QTimer, Slot
 from PySide6.QtGui import QGuiApplication, QCursor
 from src.modules.ui_metrics import WorkArea, fit_rect, preferred_size
 
@@ -13,6 +15,23 @@ def native_client_size(widget, native_api):
     """
     left, top, right, bottom = native_api.GetClientRect(int(widget.winId()))
     return max(1, right - left), max(1, bottom - top)
+
+
+def make_native(widget):
+    """Give this widget its own system window, for a foreign window to live in, and only this one.
+
+    Qt otherwise gives one to every widget above it and beside those: the toolbars, splitters and
+    editor. Windows puts each on screen at its own moment, so a resize tore the workspace apart.
+    """
+    QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_DontCreateNativeWidgetSiblings)
+    widget.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors)
+    widget.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
+
+
+def set_spacing(layout, spacing):
+    """Qt lays the whole window out again after setSpacing, even for the spacing it already has."""
+    if layout.spacing() != spacing:
+        layout.setSpacing(spacing)
 
 
 class EmbeddedGeometryWatcher(QObject):
@@ -32,6 +51,48 @@ class EmbeddedGeometryWatcher(QObject):
                             QEvent.Type.ScreenChangeInternal, QEvent.Type.WinIdChange):
             self._timer.start(0)
         return False
+
+
+# The gutters are as wide and high as the part of the page that show_whole_page keeps hidden.
+_HIDDEN_GUTTERS = """(() => {
+  const sheet = new CSSStyleSheet();
+  const fit = () => {
+    const hidden = 100 * (1 - Math.min(1, devicePixelRatio));
+    sheet.replaceSync(hidden ? `
+      html { overflow: scroll !important; scrollbar-width: auto !important; scrollbar-color: auto !important; }
+      html::-webkit-scrollbar { width: calc(${hidden}vw + SCROLLBARpx) !important; height: ${hidden}vh !important;
+                                background: transparent !important; }
+      html::-webkit-scrollbar-thumb { border: 0 solid transparent !important; border-right-width: ${hidden}vw !important;
+                                      background: #8888 padding-box !important; }
+      html::-webkit-scrollbar-thumb:horizontal { background: none !important; }` : '');
+  };
+  fit();
+  addEventListener('resize', fit);
+  document.adoptedStyleSheets.push(sheet);
+})()"""
+
+
+def show_whole_page(view, scrollbar=0):
+    """Paint all of a web page at an Interface size below 100%; call it before the page loads.
+
+    There Chromium lays a page out for the whole view, and Qt paints only the first 87.5% of it (at
+    87.5%). So the page's surface grows past its view, which clips it, and the page's own scrollbar
+    gutters take up the hidden part. `scrollbar` is the visible width for a page that scrolls itself."""
+    from PySide6.QtWebEngineCore import QWebEngineScript
+    script = QWebEngineScript()
+    script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+    script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+    script.setSourceCode(_HIDDEN_GUTTERS.replace("SCROLLBAR", str(scrollbar)))
+    view.page().scripts().insert(script)
+
+    def fit():
+        surface, ratio = view.focusProxy(), min(1, view.devicePixelRatioF())
+        view.layout().setEnabled(ratio == 1)
+        size = QRect(0, 0, math.ceil(view.width() / ratio), math.ceil(view.height() / ratio))
+        if surface is not None and surface.geometry() != size:
+            surface.setGeometry(size)
+
+    EmbeddedGeometryWatcher(view, fit)
 
 
 def active_screen(widget=None):

@@ -984,13 +984,15 @@ class MonacoEditorPanel(QWidget):
             pass
 
         layout.addWidget(self._viewport, 1)
+        self._resizing = QTimer(self, singleShot=True, interval=200)
+        self._resizing.timeout.connect(lambda: self._fit_web_view(settled=True))
         self._view_geometry = EmbeddedGeometryWatcher(self._viewport, self._fit_web_view)
         self._fit_web_view()
 
         self._backdrop = PageBackdrop(self._viewport, self._send_backdrop)
         self._load_editor()
 
-    def _fit_web_view(self) -> None:
+    def _fit_web_view(self, settled: bool = False) -> None:
         if not isValid(self._view):
             return
         rect = self._viewport.rect()
@@ -1001,7 +1003,19 @@ class MonacoEditorPanel(QWidget):
             # PageBackdrop gives Monaco the visible pane's logical dimensions.
             rect.setWidth(math.ceil(rect.width() / ratio))
             rect.setHeight(math.ceil(rect.height() / ratio))
-        if rect != self._view.geometry():
+        view = self._view.geometry()
+        if rect == view:
+            return
+        if not settled and self._view.isVisible():
+            # Chromium draws a new size some frames late, and a growing pane showed the gap. While a
+            # drag lasts the view keeps spare room, clipped by the pane, and fits once the pane rests.
+            dragging = self._resizing.isActive() or QApplication.mouseButtons() != Qt.MouseButton.NoButton
+            self._resizing.start()
+            if dragging:
+                room = self.screen().size() / min(1, ratio)
+                rect.setWidth(max(view.width(), room.width() if rect.width() > view.width() else 0))
+                rect.setHeight(max(view.height(), room.height() if rect.height() > view.height() else 0))
+        if rect != view:
             self._view.setGeometry(rect)
 
     def _send_backdrop(self, backdrop: dict[str, float]) -> None:
@@ -1129,6 +1143,14 @@ class MonacoEditorPanel(QWidget):
             "}"
         )
         self._view.page().runJavaScript(js)
+
+    def reload_from_disk(self) -> None:
+        """Start the editor page afresh from the saved files: no open buffer, saved or not, survives."""
+        self._bridge._buffer_snapshots.clear()
+        self._bridge.recovery_complete()
+        if self._backend:
+            self._backend.modified_files.clear()
+        self._load_editor()
 
     def reload_cloud_snapshot(self, *, callback=None, failure_callback=None) -> None:
         """Apply only an explicitly confirmed pull to all open source buffers."""

@@ -15,6 +15,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QMessageBox
 
 from main.core.theme import Theme, get_palette
+from main.qt.responsive import show_whole_page
 from .serial_links import DEFAULT_PORT, Origin
 
 
@@ -165,6 +166,7 @@ class BrowserSurface(QWebEngineView):
             }
         """)
         self.browser_page.scripts().insert(disable_peer_connections)
+        show_whole_page(self, scrollbar=0 if origin is None else 10)  # The preview's frame scrolls inside itself.
 
     def _certificate_error(self, error):
         """A board serving HTTPS usually has a self-signed certificate: ask before opening its page."""

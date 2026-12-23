@@ -26,6 +26,7 @@ from PySide6 import QtWidgets
 from PySide6.QtCore import QSize
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from main.qt.log_follow import LogFollow, preserve_log_view
+from main.qt.responsive import set_spacing
 
 
 class ConsolePanelHeader(QWidget):
@@ -85,7 +86,6 @@ class ConsolePanelHeader(QWidget):
         self.cb_autoscroll = QCheckBox("Auto-scroll", self)
         self.cb_autoscroll.setChecked(bool(cfg.get("build_autoscroll", True)))
         self._console.set_autoscroll(self.cb_autoscroll.isChecked())
-        self.cb_autoscroll.setToolTip("Auto-scroll console output to bottom")
         self.cb_autoscroll.stateChanged.connect(self._on_autoscroll_changed)
 
         # Copy button
@@ -102,7 +102,6 @@ class ConsolePanelHeader(QWidget):
         btn_clear = QPushButton("Clear", self)
         btn_clear.setObjectName("btn-clear-console")
         btn_clear.setFixedHeight(26)
-        btn_clear.setToolTip("Clear build console output buffer")
         btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_clear.clicked.connect(console.clear)
         self._btn_clear = btn_clear
@@ -124,7 +123,7 @@ class ConsolePanelHeader(QWidget):
         self._btn_clear.setText("" if self._is_ultra_compact else "Clear")
         if hasattr(self, "_header_layout"):
             spacing, margin = (8, 10) if width >= 1100 else (5, 6) if width >= 850 else (4, 4)
-            self._header_layout.setSpacing(spacing)
+            set_spacing(self._header_layout, spacing)
             self._header_layout.setContentsMargins(margin, 4, margin, 4)
 
     def _on_timestamp_changed(self, state: int) -> None:

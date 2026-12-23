@@ -190,9 +190,6 @@ class UserInstallChecks(unittest.TestCase):
         theme = self.data / 'icons/hicolor'
         theme.mkdir(parents=True)
         os.utime(theme, (1, 1))
-        # Never before the main entry exists: that marks a completed setup.
-        self.assertFalse(install.refresh_registered_lite(destination, data_home=self.data))
-        self.assertFalse(entry.exists())
         self.assertTrue(install.register_completed_installation(destination, data_home=self.data, report=lambda _text: None))
         text = entry.read_text()
         self.assertIn('Name=MCU Lite', text)
@@ -204,20 +201,44 @@ class UserInstallChecks(unittest.TestCase):
         # An installation registered before Lite had an entry gains it on launch, once, and loses
         # the Bootstrap entry an earlier build wrote.
         entry.unlink()
+        (self.data / 'applications/mcu-flasher.desktop').unlink()
         (self.data / 'applications' / BOOTSTRAP_ENTRY).write_text('[Desktop Entry]\nName=MCU Flasher Bootstrap\n')
         main_icon = theme / '256x256/apps/mcu-flasher.png'
         main_icon.write_bytes(b'icon from before an update')
-        self.assertTrue(install.refresh_registered_lite(destination, data_home=self.data))
+        self.assertTrue(install.refresh_menu_entries(destination, data_home=self.data))
         self.assertEqual(main_icon.read_bytes(), (self.source / 'src/assets/mcu_icon.png').read_bytes())
         os.utime(theme, (1, 1))
         before = entry.stat().st_mtime_ns
-        self.assertTrue(install.refresh_registered_lite(destination, data_home=self.data))
+        self.assertTrue(install.refresh_menu_entries(destination, data_home=self.data))
         self.assertEqual(entry.stat().st_mtime_ns, before)
         self.assertEqual(theme.stat().st_mtime, 1, 'Unchanged icons leave the theme timestamp alone')
-        self.assertFalse(install.refresh_registered_lite(self.source, data_home=self.data),
+        self.assertFalse(install.refresh_menu_entries(self.source, data_home=self.data),
                          'A portable folder never registers itself')
         self.assertEqual(sorted(path.name for path in (self.data / 'applications').glob('*.desktop')),
                          sorted([LITE_ENTRY, 'mcu-flasher.desktop']))
+
+    def test_the_simulators_setup_lists_all_three_and_leaves_an_installed_copys_entries(self):
+        from direct.ubuntu.install_desktop import LITE_ENTRY, register_programs
+        destination, portable = self.stage(), self.data / 'portable'
+        for root in (destination, portable):
+            for name in ('SIMULATOR/run.sh', 'LITE-MODE/run.sh', 'LITE-MODE/assets/lite.png', 'direct/ubuntu/run.sh',
+                         'src/assets/mcu_icon.png', 'src/assets/simulator_icon.png'):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(b'fixture')
+        menu = self.data / 'applications'
+        entries = [menu / name for name in ('mcu-flasher.desktop', LITE_ENTRY, 'mcu-simulator.desktop')]
+        with patch('direct.ubuntu.install_desktop.platform.machine', return_value='x86_64'), \
+                patch('direct.ubuntu.install_desktop.lite_supported', return_value=True):
+            self.assertEqual(register_programs(portable, self.data), ['MCU Flasher', 'MCU Lite', 'MCU Simulator'])
+            self.assertTrue(all(f'Path={portable}' in entry.read_text() for entry in entries))
+            shutil.rmtree(portable)
+            install.refresh_menu_entries(destination, data_home=self.data)
+            self.assertTrue(all(f'Path={destination}' in entry.read_text() for entry in entries))
+            other = self.data / 'other'
+            shutil.copytree(destination, other)
+            register_programs(other, self.data)
+            self.assertTrue(all(f'Path={destination}' in entry.read_text() for entry in entries),
+                            'A copy that still exists keeps its entries')
 
     def test_installation_lists_the_simulator_and_leaves_another_copys_entry(self):
         from direct.ubuntu.install_desktop import exec_argument

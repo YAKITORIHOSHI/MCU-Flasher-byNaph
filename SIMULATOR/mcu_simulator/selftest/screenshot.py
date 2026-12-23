@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PySide6.QtCore import QPointF
+from PySide6.QtCore import QPointF, QSettings
 from PySide6.QtWidgets import QApplication
 
 from sim.tools import AvrAssembler
@@ -46,6 +46,8 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication as QA
     from PySide6.QtWidgets import QMessageBox
     from unittest.mock import patch
+    settings = tempfile.TemporaryDirectory()
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, settings.name)  # not the person's theme
     app = QA.instance() or QA(sys.argv)
     from gui import theme
     theme.apply_application_theme(app, "light")

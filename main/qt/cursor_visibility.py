@@ -4,6 +4,11 @@ from PySide6.QtWidgets import QWidget, QLineEdit, QTextEdit, QPlainTextEdit
 from shiboken6 import isValid
 
 
+_HANDLED = (QEvent.Type.MouseMove, QEvent.Type.Enter, QEvent.Type.CursorChange, QEvent.Type.MouseButtonPress,
+            QEvent.Type.FocusIn, QEvent.Type.ChildAdded, QEvent.Type.ChildRemoved, QEvent.Type.ChildPolished,
+            QEvent.Type.ParentChange)
+
+
 class WorkspacePointerGuard(QObject):
     """Do not let an embedded renderer leave the workspace pointer blank.
 
@@ -57,14 +62,15 @@ class WorkspacePointerGuard(QObject):
             self._restoring = False
 
     def eventFilter(self, watched, event):
-        if not isValid(watched) or not isinstance(watched, QWidget):
-            return False
         kind = event.type()
+        # Every event of every widget passes here, so the paints and moves of a drag leave at once.
+        if kind not in _HANDLED or not isValid(watched) or not isinstance(watched, QWidget):
+            return False
         explicit_input = (kind == QEvent.Type.MouseButtonPress or
                           (kind == QEvent.Type.FocusIn and event.reason() in (
                               Qt.FocusReason.MouseFocusReason, Qt.FocusReason.TabFocusReason,
                               Qt.FocusReason.BacktabFocusReason, Qt.FocusReason.ShortcutFocusReason)))
-        if not self._handing_input and self.owns(watched) and explicit_input:
+        if explicit_input and not self._handing_input and self.owns(watched):
             from main.qt.native_input import return_input_to_qt
             self._handing_input = True
             try:

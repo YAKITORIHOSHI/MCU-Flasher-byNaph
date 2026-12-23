@@ -5,6 +5,7 @@ mod bridge;
 mod desktop;
 mod links;
 mod preferences;
+mod restore;
 mod ui;
 
 fn main() -> eframe::Result {

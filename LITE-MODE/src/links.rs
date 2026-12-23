@@ -64,12 +64,12 @@ fn bare_host(token: &str) -> bool {
             && host[..host.len() - 6]
                 .split('.')
                 .all(|label| label.len() > 1)
-            && host[..host.len() - 6]
-                .split('.')
-                .all(|label| {
-                    !label.is_empty()
-                        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                });
+            && host[..host.len() - 6].split('.').all(|label| {
+                !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
     if !host_ok {
         return false;
     }
@@ -84,7 +84,9 @@ fn bare_host(token: &str) -> bool {
         !port.is_empty()
             && port.len() <= 5
             && port.bytes().all(|b| b.is_ascii_digit())
-            && port.parse::<u32>().is_ok_and(|value| (1..=65535).contains(&value))
+            && port
+                .parse::<u32>()
+                .is_ok_and(|value| (1..=65535).contains(&value))
     })
 }
 
@@ -111,7 +113,9 @@ pub fn find(text: &str) -> Vec<Link> {
             .or_else(|| {
                 raw.char_indices()
                     .filter(|(at, c)| {
-                        (*at == 0 || !raw[..*at].ends_with(|p: char| p.is_ascii_alphanumeric() || p == '.'))
+                        (*at == 0
+                            || !raw[..*at]
+                                .ends_with(|p: char| p.is_ascii_alphanumeric() || p == '.'))
                             && c.is_ascii_alphanumeric()
                     })
                     .map(|(at, _)| at)
@@ -164,7 +168,7 @@ pub fn style(job: &mut LayoutJob, links: &[Link], color: Color32) {
             let mut format = section.format.clone();
             if at(links, range.start).is_some() {
                 format.color = color;
-                format.underline = Stroke::new(1.0, color);
+                format.underline = Stroke::new(1.0_f32, color);
             }
             sections.push(LayoutSection {
                 leading_space: if range.start == section.byte_range.start {
@@ -190,21 +194,51 @@ mod tests {
 
     #[test]
     fn addresses_in_device_output_become_links() {
-        assert_eq!(urls("Open http://192.168.4.1/ in a browser."), ["http://192.168.4.1/"]);
-        assert_eq!(urls("WiFi connected, IP address: 192.168.1.42"), ["http://192.168.1.42"]);
-        assert_eq!(urls("I (5123) esp_netif: got ip:10.0.0.7, mask: 255.255.255.0"),
-            ["http://10.0.0.7", "http://255.255.255.0"]);
-        assert_eq!(urls("Web server at 192.168.1.42:8080/status"), ["http://192.168.1.42:8080/status"]);
-        assert_eq!(urls("See (https://example.com/docs?a=1)."), ["https://example.com/docs?a=1"]);
-        assert_eq!(urls("mDNS: http://rover.local and rover.local:80"),
-            ["http://rover.local", "http://rover.local:80"]);
-        assert_eq!(urls("[https://example.com/a_(b)]"), ["https://example.com/a_(b)"]);
+        assert_eq!(
+            urls("Open http://192.168.4.1/ in a browser."),
+            ["http://192.168.4.1/"]
+        );
+        assert_eq!(
+            urls("WiFi connected, IP address: 192.168.1.42"),
+            ["http://192.168.1.42"]
+        );
+        assert_eq!(
+            urls("I (5123) esp_netif: got ip:10.0.0.7, mask: 255.255.255.0"),
+            ["http://10.0.0.7", "http://255.255.255.0"]
+        );
+        assert_eq!(
+            urls("Web server at 192.168.1.42:8080/status"),
+            ["http://192.168.1.42:8080/status"]
+        );
+        assert_eq!(
+            urls("See (https://example.com/docs?a=1)."),
+            ["https://example.com/docs?a=1"]
+        );
+        assert_eq!(
+            urls("mDNS: http://rover.local and rover.local:80"),
+            ["http://rover.local", "http://rover.local:80"]
+        );
+        assert_eq!(
+            urls("[https://example.com/a_(b)]"),
+            ["https://example.com/a_(b)"]
+        );
     }
 
     #[test]
     fn numbers_and_versions_stay_plain_text() {
-        for text in ["v1.2.3", "1.2.3.4.5", "999.1.1.1", "temp=23.5", "01.2.3.4", "heap 123456",
-                     "http://", "10.0.0.7:99999", "file.ino", "ftp://host/x", "x.local"] {
+        for text in [
+            "v1.2.3",
+            "1.2.3.4.5",
+            "999.1.1.1",
+            "temp=23.5",
+            "01.2.3.4",
+            "heap 123456",
+            "http://",
+            "10.0.0.7:99999",
+            "file.ino",
+            "ftp://host/x",
+            "x.local",
+        ] {
             assert!(urls(text).is_empty(), "{text}: {:?}", urls(text));
         }
     }
@@ -213,7 +247,10 @@ mod tests {
     fn a_click_finds_its_link_and_styling_keeps_every_byte() {
         let text = "IP 192.168.1.42 ready";
         let links = find(text);
-        assert_eq!(at(&links, 3).map(|link| link.url.as_str()), Some("http://192.168.1.42"));
+        assert_eq!(
+            at(&links, 3).map(|link| link.url.as_str()),
+            Some("http://192.168.1.42")
+        );
         assert!(at(&links, 2).is_none() && at(&links, 15).is_none());
         let mut job = LayoutJob::simple_singleline(text.into(), Default::default(), Color32::WHITE);
         style(&mut job, &links, Color32::BLUE);

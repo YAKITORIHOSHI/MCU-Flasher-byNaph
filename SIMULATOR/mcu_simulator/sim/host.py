@@ -9,6 +9,7 @@ a Linux binary there must never be picked on Windows, or the other way round.
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 WINDOWS = os.name == "nt"
@@ -74,6 +75,24 @@ def private_tool(*parts: str) -> Path | None:
         if runs_here(candidate):
             return candidate
     return None
+
+
+def arduino_cli() -> str | None:
+    """The simulator's own Arduino CLI where setup had to get one, otherwise the one MCU Flasher installed."""
+    if private := private_tool("arduino-cli", "arduino-cli"):
+        return str(private)
+    found = []
+    try:
+        if WINDOWS:
+            from main.platforms.windows import find_arduino_cli_executable
+            found.append(find_arduino_cli_executable())
+        else:
+            from main.platforms.ubuntu_arduino import find_arduino_cli, managed_arduino_cli
+            data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+            found += [find_arduino_cli(), managed_arduino_cli(data / "mcu-flasher/application")]
+    except Exception:  # The app's finder is optional; a plain install still works.
+        pass
+    return next((str(path) for path in (*found, shutil.which("arduino-cli")) if runs_here(path)), None)
 
 
 def private_folder(*parts: str, probe: tuple[str, ...]) -> Path | None:

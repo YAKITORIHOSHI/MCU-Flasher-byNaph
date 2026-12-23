@@ -1,9 +1,9 @@
 """Circuit traces, with jumps at insulated crossings and dots at junctions."""
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from heapq import heappop, heappush
-from math import ceil, floor, hypot
+from math import ceil, floor, hypot, inf
 
 from PySide6.QtGui import QPainterPath
 
@@ -86,6 +86,8 @@ def route_wire(first, second, bodies, earlier, *, separate_tracks=False):
         xs.update((floor(left / GRID) * GRID, ceil(right / GRID) * GRID))
         ys.update((floor(top / GRID) * GRID, ceil(bottom / GRID) * GRID))
 
+    vertical.sort()
+    horizontal.sort()
     block_cache, cost_cache = {}, {}
     # A schematic has room to space its tracks out and to go around instead of across.
     near, crossing_cost = (SPACING - 1, 3 * CROSSING_COST) if separate_tracks else (4, CROSSING_COST)
@@ -125,20 +127,21 @@ def route_wire(first, second, bodies, earlier, *, separate_tracks=False):
                 coordinate = a[1]
                 lo, hi = (a[0], b[0]) if a[0] < b[0] else (b[0], a[0])
                 rails, across = horizontal, vertical
-            for track, start, end in rails:
+            for track, start, end in _between(rails, coordinate - near, coordinate + near):
                 shared = min(end, hi) - max(start, lo)
-                if shared > 0 and abs(track - coordinate) < near:
+                if shared > 0:
                     crowding += min(shared, OVERLAP_COST)
                     if separate_tracks and track == coordinate:
                         overlap += shared
-            for track, start, end in across:
-                if lo < track < hi and start < coordinate < end:
+            for _, start, end in _between(across, lo, hi):
+                if start < coordinate < end:
                     crossings += 1
             value = crossing_cost * crossings + crowding, overlap
             cost_cache[key] = value
         return value
 
-    def score(points):
+    def outline(points):
+        """A route's score without the other wires, which can only add to it."""
         blocked = sum(segment_block(a, b) for a, b in _segments(points))
         full = _simplify([*first, *points, *reversed(second)])
         length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in _segments(full))
@@ -146,7 +149,9 @@ def route_wire(first, second, bodies, earlier, *, separate_tracks=False):
                      (int(_continuation(first, points[1]) < 0) + int(_continuation(second, points[-2]) < 0)))
         if separate_tracks:
             blocked += reversals  # a schematic wire never runs back through its own symbol
-        cost = length + BEND_COST * (len(full) + 2 * reversals)
+        return blocked, length + BEND_COST * (len(full) + 2 * reversals), full
+
+    def score(points, blocked, cost, full):
         overlap = 0
         for a, b in _segments(full if separate_tracks else points):
             extra, shared = segment_cost(a, b)
@@ -156,16 +161,32 @@ def route_wire(first, second, bodies, earlier, *, separate_tracks=False):
 
     lanes_x = sorted({ax, bx, *map(snap, xs)})
     lanes_y = sorted({ay, by, *map(snap, ys)})
-    candidates = [((ax, ay), (x, ay), (x, by), (bx, by)) for x in lanes_x]
-    candidates.extend(((ax, ay), (ax, y), (bx, y), (bx, by)) for y in lanes_y)
-    interior = min(map(_simplify, candidates), key=score)
-    blocked, overlap, _ = score(interior)
+    # Each candidate starts with its length between the exits, which its cost can undercut only by the two exits.
+    candidates = [(abs(x - ax) + abs(x - bx) + abs(by - ay), index, ((ax, ay), (x, ay), (x, by), (bx, by)))
+                  for index, x in enumerate(lanes_x)]
+    candidates.extend((abs(y - ay) + abs(y - by) + abs(bx - ax), index, ((ax, ay), (ax, y), (bx, y), (bx, by)))
+                      for index, y in enumerate(lanes_y, len(lanes_x)))
+    exits = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for stub in (first, second) for a, b in _segments(stub))
+    best = None
+    for length, index, points in sorted(candidates):
+        if best and best[:2] == (0, 0) and length - exits > best[2]:
+            break  # A clear route is shorter than all that follow.
+        points = _simplify(points)
+        blocked, cost, full = outline(points)
+        if best is None or (blocked, 0, cost, index) < best[:4]:
+            best = min(best or (inf,), (*score(points, blocked, cost, full), index, points))
+    blocked, overlap, _, _, interior = best
     if blocked or overlap:
         options = {"lanes": (lanes_x, lanes_y), "trace_cost": segment_cost} if separate_tracks else {}
         detour = _clear_detour((ax, ay), (bx, by), bodies, segment_block, **options)
-        if detour and score(detour) < score(interior):
+        if detour and score(detour, *outline(detour)) < best[:3]:
             interior = detour
     return _simplify([*first, *interior, *reversed(second)])
+
+
+def _between(tracks, low, high):
+    """The sorted tracks strictly between two coordinates."""
+    return tracks[bisect_right(tracks, (low, inf)):bisect_left(tracks, (high,))]
 
 
 def _clear_detour(start, finish, bodies, blocked, *, lanes=((), ()), trace_cost=None):

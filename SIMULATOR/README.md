@@ -22,7 +22,7 @@ It comes with MCU Flasher and opens the same sketch folders.
 | Linux Mint | `LINUX_MINT` |
 | Fedora | `FEDORA` |
 
-Every start checks what the simulator needs and installs what is missing: Qt, the Uno processor, the ESP32 emulators, Arduino CLI and the Uno compiler. The first start needs the internet and takes a few minutes. On Linux it may ask for your password to install system libraries. Setup also adds **MCU Simulator** to the Start menu or applications menu.
+Every start installs updates by itself, then checks what the simulator needs and installs what is missing: Qt, the Uno processor, the ESP32 emulators, Arduino CLI and the Uno compiler. It uses the Python, Qt and Arduino CLI of MCU Flasher when they are there. When MCU Flasher or MCU Lite is missing from the folder, it downloads that again. The first start needs the internet and takes a few minutes. On Linux it may ask for your password to install system libraries. Setup also adds MCU Simulator, MCU Flasher and MCU Lite to the Start menu or applications menu. Another Python on the computer is never used.
 
 The **ESP32 compiler** is optional, because it is about 1 GB to download and uses about 3.3 GB. Setup offers it until it is installed, except when it opens a circuit without an ESP32 board.
 
@@ -42,10 +42,11 @@ SIMULATOR/run.sh --setup esp32                          # only set up, with the 
 The simulator works on **Standard Arduino C++** sketch folders, the same ones that MCU Flasher uses.
 
 - **Existing** opens a sketch folder, its main `.ino` file or a `.mcusim` file. The circuit is saved beside the sketch under the same name: `OTA_TEST.ino` gets `OTA_TEST.mcusim`. MCU Flasher uploads that file to the cloud with the sketch.
-- **New** creates a sketch folder with a Blink sketch.
+- **New** creates a sketch folder with an empty sketch or Blink.
+- **Recent** and **Open windows** go back to a sketch, and **Cloud** opens the ones in your MCU Flasher account.
 - **Ghost Sketch** is a temporary project. Saving it asks for a folder.
 
-**Flash** opens the sketch in MCU Flasher for a real board, and **Simulate** there comes back here. Both can stay open: each saves before it switches, and shows what the other one saved.
+For a real board, open the same folder in MCU Flasher. **Simulate** there comes back here. Both can stay open, and each shows what the other one saved.
 
 ## Build a circuit
 
@@ -62,11 +63,13 @@ The simulator works on **Standard Arduino C++** sketch folders, the same ones th
 | Change a part's settings | Double-click it |
 | Plug USB in or out | Click the board's USB plug |
 | Undo, redo, copy, paste, delete | `Ctrl+Z`, `Ctrl+Y`, `Ctrl+C`, `Ctrl+V`, `Delete` |
-| Play or pause, reset, save | `F5`, `Ctrl+R`, `Ctrl+S` |
+| Move a part's name | Drag the name |
+| Play or pause, reset, save, open | `F5`, `Ctrl+R`, `Ctrl+S`, `Ctrl+O` |
 
 - **Play** first compiles only the sketches that changed. **Compile & Upload** loads one board and leaves the others running.
 - **Stop** ends the simulation, so that you can change the circuit. **Reset** repairs broken parts and boards and restarts them with the code they have.
-- **Sketch** opens every file of the project: `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.md` with a preview, `.txt`, `.html`, `.css` and `.js`.
+- **Sketch** opens every file of the project: `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.md` with a preview, `.txt`, `.html`, `.css` and `.js`. The web files come after a divider.
+- The small red key beside those tabs opens MCU Flasher's Secret Keys. A sketch uses a key by its name, as it does there.
 - **Schematic** draws the same circuit as a diagram. You can rearrange and rewire it, and export it as a PDF.
 - **Resources** shows the installed Arduino libraries and the library index, and installs more.
 
@@ -74,12 +77,12 @@ The simulator works on **Standard Arduino C++** sketch folders, the same ones th
 
 | Component | Pads | Typical wiring | Interaction |
 | --- | --- | --- | --- |
-| **LED** | `A` (anode), `K` (cathode) | Digital or PWM output → series resistor → `A`. Connect `K` to `GND`. | Brightness follows the output or PWM duty when both leads are wired, and drops with the voltage of an overloaded board. Sustained overcurrent or excessive reverse voltage can burn it out. |
-| **RGB LED** | `R`, `G`, `B`, `COM` | `R`/`G`/`B` → three PWM pins (e.g. D9/D10/D11) | Per-channel brightness; **Common** cathode/anode in properties. |
-| **Pushbutton** | `P` | `P` → D2 (enable `INPUT_PULLUP` in firmware) | Hold the body on the canvas or the **Hold to press** button in Inspector; pulls the pin low while held. |
+| **LED** | `A` (anode), `K` (cathode) | Digital or PWM output → series resistor → `A`. Connect `K` to `GND`. | Brightness follows the current: the resistor, the PWM duty and the voltage of an overloaded board. Sustained overcurrent or excessive reverse voltage can burn it out. |
+| **RGB LED** | `R`, `G`, `B`, `COM` | `R`/`G`/`B` → a resistor each → three PWM pins (e.g. D9/D10/D11). `COM` → `GND`, or 5 V for common anode. | `analogWrite` mixes any color, and Inspector shows the mix as three numbers from 0 to 255. Choose common cathode or anode in **Properties**. |
+| **Pushbutton** | `1.l`, `1.r`, `2.l`, `2.r`. Both legs of a side always connect. | One side → D2, the other → `GND` with `INPUT_PULLUP`, or → 5 V with a pull-down resistor from D2 to `GND` | Hold the body on the canvas or the **Hold to press** button in Inspector. |
 | **Potentiometer** | `W`, `VCC`, `GND` | `W` → A0–A5, `VCC` → 3.3 V or 5 V, `GND` → GND | The 0–100% slider scales the wiper voltage to the selected supply. |
 | **Photoresistor (LDR)** | `S`, `VCC`, `GND` | `S` → an analog pin, `VCC` → 3.3 V or 5 V, `GND` → GND | The light slider changes the analog output within the selected supply. |
-| **Resistor** | `1`, `2` | Any net | Set resistance in **Properties**. The resistor opens if its modeled dissipation stays above ¼ W. |
+| **Resistor** | `1`, `2` | Any net. Works as a series, pull-up, pull-down or divider resistor. | Set resistance in **Properties**. The resistor opens if its modeled dissipation stays above ¼ W. |
 | **Breadboards** | Rows `A`–`J` with 17, 30, or 63 columns. Small and full-size boards include `T+`, `T-`, `B+`, and `B-` rails. | Feed each rail with the required supply or ground. Attach signal and component leads to the strip holes. | Groups `A`–`E` and `F`–`J` each connect five holes per column. The full-size split model disconnects rail holes 25 and 26. |
 | **Piezo buzzer** | `S`, `GND` | `S` → a digital/PWM pin, `GND` → GND | Passive or Active type in Properties. Shows tone frequency on the canvas and in Inspector. |
 | **Servo motor** | `SIG`, `VCC`, `GND` | `SIG` → D9 (or another GPIO), `VCC` → 5V, `GND` → GND | Measures the command pulse (544–2400 µs) and turns the horn toward the resulting angle at up to 360°/s. Slows down below 5 V and shows **no power** below 3.5 V, or when `VCC` or `GND` is missing. |
@@ -101,14 +104,17 @@ The library also has digital ICs such as gates, shift registers and level shifte
 
 - When the parts ask for more than USB can give, the voltage falls: LEDs dim, servos slow down and boards restart. Give the servos a **DC supply** and join its GND with the board's GND.
 - A part over its limits shows a warning, heats up and then breaks. It stays broken until **Reset** or **Stop**.
+- A supply wired straight to ground takes the board down until that wire is gone.
+- An input pin that nothing drives reads HIGH and LOW at random, as on a real board. A pull-up or pull-down resistor, or `INPUT_PULLUP`, holds it.
+- The **AC supply** gives 0 to 250 V RMS at 1 to 400 Hz.
 - Scroll over a knob of the DC supply to change it by 0.1.
 - A board with power lights its red LED. **TX** and **RX** flicker while it sends and receives serial data: green and blue on the ESP32-S3, one blue LED for both on the DevKit boards.
 
 ## ESP32 limits
 
-The ESP32 boards run in Espressif's QEMU emulator. DevKit V1, DevKitC V4 and ESP32-S3 have digital pins, PWM and single ADC readings. ESP32-C3 has its serial monitor only. The emulator has no Wi-Fi or Bluetooth, no pin interrupts, and no I²C or SPI on the pins.
+The ESP32 boards run in Espressif's QEMU emulator. DevKit V1, DevKitC V4 and ESP32-S3 have digital pins, PWM and single ADC readings. So does the ESP32-C3, on every pin of its header; its analog pins are GPIO 0 to 4. On the ESP32-S3 and ESP32-C3 a sketch also lights the RGB LED on the board. The emulator has no Wi-Fi or Bluetooth, no pin interrupts, and no I²C or SPI on the pins.
 
-To let two boards talk, join their GND pins and connect each TX to the other's RX: D1 and D0 on the Uno, GPIO 1 and 3 on the ESP32, GPIO 43 and 44 on the ESP32-S3. On an ESP32-S3, compile with **USB CDC On Boot** disabled.
+To let two boards talk, join their GND pins and connect each TX to the other's RX: D1 and D0 on the Uno, GPIO 1 and 3 on the ESP32, GPIO 43 and 44 on the ESP32-S3, GPIO 21 and 20 on the ESP32-C3. On an ESP32-S3 or ESP32-C3, compile with **USB CDC On Boot** disabled.
 
 [examples](examples/) has sketches and ESP32 images to try.
 

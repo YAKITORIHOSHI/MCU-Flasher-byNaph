@@ -18,7 +18,7 @@ from main.qt.sketch_tools.wiring_scene import Segment, _label, _trace_paths
 from main.qt.sketch_tools.wiring_theme import drawing_theme
 from sim.avr.machine import BOARD_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
 from sim.parts.basic import BreadboardPart, ResistorPart
-from sim.parts.integrated import DCSupply, LogicIC
+from sim.parts.integrated import SUPPLIES, ACSupply, DCSupply, LogicIC
 from sim.pinhub import MCU, board_pin
 
 PITCH = 14
@@ -38,6 +38,7 @@ _LEAD_ART = {
     "pot": "Resistor-IEEE-Potentiometer",
     "buzzer": "Audio-COM-Buzzer",
     DCSupply.KIND: "Source-COM-DC",
+    ACSupply.KIND: "Source-COM-AC",
 }
 _MODULE_ART = {"ldr": "Resistor-IEEE-Photoresistor", "rgbled": "Diode-COM-LED"}
 
@@ -47,7 +48,8 @@ _PIN_LABELS = {
 }
 _UNO_PINS = (UNO_VIN, UNO_VCC, UNO_3V3, UNO_RESET, UNO_GROUND, *BOARD_PINS)
 _REFERENCES = {"resistor": "R", "ldr": "R", "pot": "R", "led": "D", "rgbled": "D",
-               "button": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ", DCSupply.KIND: "V"}
+               "button": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ",
+               **{supply.KIND: "V" for supply in SUPPLIES}}
 
 
 @lru_cache(maxsize=64)
@@ -220,10 +222,13 @@ def _device_symbol(part, reference):
         keys = part.terminals()
         if kind == "pot":
             keys = ("VCC", "GND", "W")
-        elif kind == DCSupply.KIND:
-            keys = ("GND", "V+")
-        elif kind == "button" and part.grounded:
-            keys = ("P",)
+        elif isinstance(part, SUPPLIES):
+            keys = reversed(keys)
+        elif kind == "button":
+            # Both legs of a side are one contact, so the symbol shows the one that has a wire.
+            wired = part.hub.wired if part.hub is not None else ()
+            keys = [second if (part.id, second) in wired and (part.id, first) not in wired else first
+                    for first, second in (("P", "P2"), ("C", "C2"))[:1 if part.grounded else 2]]
         pins = [_Pin((part.id, key), key, direction * half, direction)
                 for key, direction in zip(keys, (QPointF(-1, 0), QPointF(1, 0), QPointF(0, 1)))]
         return _Symbol(title, kind, QRectF(-half, -half, SYMBOL_SIZE, SYMBOL_SIZE), pins,
@@ -375,10 +380,10 @@ class CircuitSchematic:
         self.nets = {net: [] for net, ends in grouped.items() if len(ends) > 1}
         self.pin_nets = {key: net for net, ends in grouped.items() if net in self.nets for key in ends}
         ground_pins = [(MCU, board_pin(uid, UNO_GROUND)) for uid in circuit.boards]
-        ground_pins.extend((part.id, "GND") for part in parts if isinstance(part, DCSupply))
+        ground_pins.extend((part.id, "GND") for part in parts if isinstance(part, SUPPLIES))
         self.ground_nets = {str(terminal_nets[pin]) for pin in ground_pins if pin in terminal_nets} & self.nets.keys()
         supply_pins = [(MCU, board_pin(uid, pin)) for uid in circuit.boards for pin in (UNO_VIN, UNO_VCC, UNO_3V3)]
-        supply_pins.extend((part.id, "V+") for part in parts if isinstance(part, DCSupply))
+        supply_pins.extend((part.id, next(iter(part.terminals()))) for part in parts if isinstance(part, SUPPLIES))
         supply_nets = self.ground_nets | {str(terminal_nets[pin]) for pin in supply_pins if pin in terminal_nets}
         self._supply_nets = supply_nets
         _layout_devices(boards, devices, self.pin_nets, supply_nets, direct)

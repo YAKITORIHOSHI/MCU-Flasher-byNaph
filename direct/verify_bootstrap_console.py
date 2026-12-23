@@ -38,6 +38,7 @@ from src.modules.bootstrap_console import ConsoleBootstrapView
 from src.modules.bootstrap_dispatch import BootstrapDispatcher
 
 REPORT_DIR = None
+CONTEXT = SimpleNamespace(lite=False, palette={f"T_{name}": color for name, color in Theme.PALETTES["light"].items()})
 
 
 def fixture(mode="default", has_qt=False, *, preimport_qt=False, stream=None):
@@ -263,7 +264,7 @@ class WindowsNoConsoleChecks(unittest.TestCase):
         with patch("src.modules.bootstrap_holding_window.HoldingWindow", holding), \
                 patch("src.modules.app_identity.claim_process") as claim, \
                 patch.object(sys, "platform", "win32"):
-            view = ConsoleBootstrapView(Mock(), record, dispatcher=BootstrapDispatcher())
+            view = ConsoleBootstrapView(Mock(), record, dispatcher=BootstrapDispatcher(), context=CONTEXT)
             view._on_log("Retained for the window", "ok")
             view._on_status("Installing PySide6 for the setup window...")
             view._on_progress(40)
@@ -285,26 +286,35 @@ class WindowsNoConsoleChecks(unittest.TestCase):
         record = Mock()
         with patch("src.modules.bootstrap_holding_window.HoldingWindow", holding), \
                 patch("src.modules.app_identity.claim_process"), patch.object(sys, "platform", "win32"):
-            view = ConsoleBootstrapView(Mock(), record, dispatcher=BootstrapDispatcher())
+            view = ConsoleBootstrapView(Mock(), record, dispatcher=BootstrapDispatcher(), context=CONTEXT)
             view._on_status("Still running")
             view.retire()
         self.assertIsNone(view._holding)
         self.assertTrue(view.closed)
         record.assert_called_once()
 
-    def test_holding_text_names_the_step_and_elapsed_time(self):
-        from src.modules.bootstrap_holding_window import HoldingWindow, holding_text
-        text = holding_text("Installing PySide6", 125)
-        self.assertIn("setup window", text)
-        self.assertIn("Qt", text)
-        self.assertIn("Installing PySide6", text)
-        self.assertNotIn("▰", text, "No bar until a percent is known")
-        self.assertTrue(text.endswith("Elapsed 2:05"))
-        barred = holding_text("PySide6: Downloading", 61, 50)
-        self.assertIn(f"[ {'▰' * 12}{'▱' * 12} ]  50%", barred, "The same 24-cell bar as the app")
-        self.assertTrue(barred.endswith("Elapsed 1:01"))
+    def test_holding_window_wears_the_look_of_the_setup_window_that_follows(self):
+        holding = MagicMock()
+        for lite, name, picture in ((False, None, "mcu_icon.ico"), (True, "MCU Lite", "lite.ico")):
+            with patch("src.modules.bootstrap_holding_window.HoldingWindow", holding), \
+                    patch("src.modules.app_identity.claim_process"), patch.object(sys, "platform", "win32"):
+                ConsoleBootstrapView(Mock(), Mock(), dispatcher=BootstrapDispatcher(),
+                                     context=SimpleNamespace(lite=lite, palette=CONTEXT.palette)).retire()
+            [palette], options = holding.call_args
+            self.assertEqual((options.get("title"), options["icon"].name), (name, picture))
+            self.assertTrue(options["icon"].is_file() and options["icon"].with_suffix(".png").is_file())
+            self.assertEqual(palette["T_BG_MID"] == CONTEXT.palette["T_BG_MID"], not lite)
+
+    def test_holding_window_names_its_step_for_the_taskbar_and_screen_readers(self):
+        from src.modules.bootstrap_holding_window import HoldingWindow, _format_elapsed
+        window = HoldingWindow(CONTEXT.palette)
+        window.set_status("PySide6: Downloading")
+        self.assertEqual(window.caption(), "MCU Flasher setup: PySide6: Downloading")
+        window.set_progress(42.6)
+        self.assertEqual(window.caption(), "MCU Flasher setup: PySide6: Downloading 42%")
+        self.assertEqual((_format_elapsed(4), _format_elapsed(125)), ("0:04", "2:05"))
         with patch.object(sys, "platform", "linux"):
-            self.assertFalse(HoldingWindow().start())
+            self.assertFalse(window.start())
 
     def test_holding_window_shows_the_qt_download_as_one_bar(self):
         holding = MagicMock()
@@ -312,7 +322,7 @@ class WindowsNoConsoleChecks(unittest.TestCase):
         bar = "▰" * 21 + "▱" * 29
         with patch("src.modules.bootstrap_holding_window.HoldingWindow", holding), \
                 patch("src.modules.app_identity.claim_process"), patch.object(sys, "platform", "win32"):
-            view = ConsoleBootstrapView(Mock(), Mock(), dispatcher=BootstrapDispatcher())
+            view = ConsoleBootstrapView(Mock(), Mock(), dispatcher=BootstrapDispatcher(), context=CONTEXT)
             view._on_update_block("pip", f"PySide6  ⬇ Downloading\n  {bar}   42%")
             view.retire()
         window = holding.return_value

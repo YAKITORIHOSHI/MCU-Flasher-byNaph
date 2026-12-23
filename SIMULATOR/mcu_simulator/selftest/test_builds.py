@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from zipfile import ZipFile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
@@ -19,12 +20,18 @@ from gui import theme
 from gui.build_cache import WORKSPACES, Firmware, Workspace, _dependencies
 from gui.esp_session import EspSession
 from gui.main_window import MainWindow
-from gui.sketch_project import Sketch
+from gui.projects import open_project
+from gui.sketch_project import Sketch, SketchFolder
+from gui.uno_sketch import ArduinoSketchPanel
+from direct.verify_secret_keys import Computer, FakeVault
+from main.core import secret_keys
 from sim.pinhub import MCU
 
 # "LIGHT" in a sketch turns D13 on, "BROKEN" fails, and every run is written to a log.
-COMPILER = '''#!{python}
-import json, os, sys, time
+# The second line hands the script to Python, because a #! line cannot hold a path with spaces.
+COMPILER = '''#!/bin/sh
+"exec" "{python}" "$0" "$@"
+import json, os, shlex, sys, time
 from pathlib import Path
 if os.name == "nt":
     open(os.path.join(os.environ["TEMP"], "one-build-only"), "x").close()
@@ -33,20 +40,33 @@ started = time.monotonic()
 build, sketch = Path(args[args.index("--build-path") + 1]), Path(args[-1])
 source = next(sketch.glob("*.ino"))
 text = source.read_text(encoding="utf-8")
+flags = [args[index + 1] for index, arg in enumerate(args) if arg == "--build-property"]
+injected, dependency = "", ""
+if flags:
+    assert [flag.split("=")[0] for flag in flags] == ["compiler.cpp.extra_flags", "compiler.c.extra_flags"]
+    include, name, mark = shlex.split(flags[0].split("=", 1)[1])
+    assert include == "-include" and mark.startswith("-DMCU_SECRET_KEYS_ID=k")
+    assert flags[0].split("=", 1)[1] == flags[1].split("=", 1)[1]
+    header = Path(name)
+    assert header.name == "mcu_secret_keys.h" and not header.is_relative_to(sketch)
+    injected = header.read_text(encoding="utf-8")
+    dependency = " " + name.replace(" ", "\\\\ ")
+    assert "#pragma GCC system_header" in injected, "A compiler message must never quote a key from the include"
 reused = (build / "core.o").exists()
 (build / "sketch").mkdir(parents=True, exist_ok=True)
 (build / "core.o").touch()
 time.sleep(.4)
 print("Sketch uses 6 bytes")
 if "BROKEN" not in text:
-    words = (0x9A25, 0x9A2D, 0xCFFF) if "LIGHT" in text else (0xCFFF,)
+    lit = "#define SIM_LIGHT true" in injected if flags else "LIGHT" in text
+    words = (0x9A25, 0x9A2D, 0xCFFF) if lit else (0xCFFF,)
     data = b"".join(word.to_bytes(2, "little") for word in words)
     row = bytes((len(data), 0, 0, 0)) + data
     (build / (source.name + ".hex")).write_text(
         ":" + (row + bytes((-sum(row) & 255,))).hex().upper() + "\\\\n:00000001FF\\\\n")
-    (build / (source.name + ".merged.bin")).write_bytes(text.encode())
+    (build / (source.name + ".merged.bin")).write_bytes((text + injected).encode())
     (build / "sketch" / "sketch.d").write_text("sketch.o: " + str(source).replace(" ", "\\\\ ")
-                                               + " " + {header!r}.replace(" ", "\\\\ ") + "\\\\n")
+                                               + " " + {header!r}.replace(" ", "\\\\ ") + dependency + "\\\\n")
 with open({log!r}, "a") as log:
     log.write(json.dumps([args[args.index("--fqbn") + 1], str(build), reused, started, time.monotonic()]) + "\\\\n")
 sys.exit("BROKEN" in text)
@@ -130,7 +150,7 @@ def check_play_and_upload(log: Path) -> None:
     panel.editor.setPlainText("// LIGHT\nvoid setup() {}\nvoid loop() {}\n")
     panel.compile_button.click()
     until(panel.compile_button.isEnabled)
-    assert "Compilation succeeded" in console.toPlainText() and "Press Play" in console.toPlainText()
+    assert "Compilation succeeded" in console.toPlainText() and "Press Play" in console.toPlainText(), console.toPlainText()
     assert not window.engine.running and window.scene.editable, "An upload must not start a stopped simulation"
     assert len(runs()) == 1
     window._play_btn.click()
@@ -217,6 +237,74 @@ def check_play_and_upload(log: Path) -> None:
         reopened.close()
 
 
+def check_secret_key_builds(root: Path, log: Path) -> None:
+    source = Sketch('#include "src/h/Keys.h"\nvoid setup() { if (SIM_LIGHT) pinMode(13, OUTPUT); }\nvoid loop() {}\n',
+                    files={"src/h/Keys.h": "const char *label = SIM_LABEL;\nconstexpr int SIM_OWN = 3;\n"
+                                            "#ifdef SIM_CLOUD\n#endif\n"})
+    label = "simulator fixture label"
+    secret_keys.store("global", "SIM_LABEL", label)
+    secret_keys.store("global", "SIM_LIGHT", "false", type_="bool")
+    secret_keys.store("global", "SIM_OWN", "42", type_="int")
+    secret_keys.store_cloud(FakeVault(), "SIM_CLOUD", "86", type_="int")
+    folder = SketchFolder.create(root, "KeyDemo", source)
+    secret_keys.store("local", "SIM_LIGHT", "true", folder.root, type_="bool")
+
+    window = MainWindow(project=open_project(folder.root))
+    try:
+        window.show()
+        window._set_usb_enabled(MCU, True)
+        panel = window.sketch_panel
+        panel.compile_button.click()
+        until(panel.compile_button.isEnabled)
+        assert "Compilation succeeded" in panel.console.toPlainText() and label not in panel.console.toPlainText()
+        window._play_btn.click()
+        until(lambda: window.scene.board.lamps["l"] == 1)
+        window._pause_btn.click()
+        before = len(log.read_text().splitlines())
+        secret_keys.store("global", "SIM_UNUSED", "unused fixture")
+        window._play_btn.click()
+        assert window.engine.running and len(log.read_text().splitlines()) == before
+        window._pause_btn.click()
+        secret_keys.remove("local", "SIM_LIGHT", folder.root)
+        window._play_btn.click()
+        until(lambda: not window._compiling)
+        assert len(log.read_text().splitlines()) == before + 1, "Play must rebuild when the effective key changes"
+        until(lambda: window.engine.running and window.scene.board.lamps["l"] == 0)
+    finally:
+        window.close()
+
+    panel = ArduinoSketchPanel(board_key="esp32")
+    panel.set_sketch(source)
+    builds = []
+    panel.firmware_ready.connect(lambda path: builds.append(panel.keep_build(path)))
+    panel.compile_sketch()
+    until(panel.compile_button.isEnabled)
+    firmware = builds[-1].path.read_text()
+    assert '#define SIM_LABEL "' + label + '"' in firmware and "#define SIM_LIGHT false" in firmware
+    assert not any(f"#define {name}" in firmware for name in ("SIM_OWN", "SIM_CLOUD", "SIM_UNUSED"))
+    secret_keys.copy_from_cloud("global", "SIM_CLOUD")
+    panel.compile_sketch()
+    until(panel.compile_button.isEnabled)
+    assert len(builds) == 2 and "#define SIM_CLOUD ((int)86)" in builds[-1].path.read_text()
+    compiled = len(log.read_text().splitlines())
+    panel.compile_sketch()
+    assert len(builds) == 3 and len(log.read_text().splitlines()) == compiled, "An unchanged key can reuse its build"
+    assert label not in panel.console.toPlainText()
+
+    panel.editor.setPlainText(source.text + "// BROKEN\n")
+    panel.compile_sketch()
+    until(panel.compile_button.isEnabled)
+    assert "could not compile" in panel.console.toPlainText() and label not in panel.console.toPlainText()
+    for build in builds:
+        assert list(Path(build.storage.name).iterdir()) == [build.path]
+        build.storage.cleanup()
+    assert all(label.encode() not in path.read_bytes() for path in folder.root.rglob("*") if path.is_file())
+    for path in (root / "cache" / "firmware").glob("*.zip"):
+        with ZipFile(path) as cache:
+            assert label not in path.name and all(label.encode() not in cache.read(name)
+                                                  for name in ("inputs.json", "report.txt"))
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="sim builds ") as name:
         root = Path(name)
@@ -238,7 +326,10 @@ if __name__ == "__main__":
             script, compiler = compiler, root / "arduino-cli.cmd"
             compiler.write_text(f'@"{sys.executable}" -B -X utf8 "{script}" %*\n')
         os.environ.update(MCU_SIM_ARDUINO_CLI=str(compiler), ARDUINO_DIRECTORIES_DATA=str(root))
-        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard), \
+        with Computer(root / "keys"), \
+                patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard), \
                 patch("gui.uno_sketch._shared_arduino_inputs", return_value=(None, root / "Libs")):
             check_play_and_upload(log)
+            check_secret_key_builds(root, log)
         print("Play reuses finished code, and Compile & Upload restarts only its own board")
+        print("Uno and ESP32 builds use the shared key stores and keep key values out of build reports")

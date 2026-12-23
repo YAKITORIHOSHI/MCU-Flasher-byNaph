@@ -194,7 +194,6 @@ class AIChangesPanel(QWidget):
         self._status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(self._status, 1)
         self._review = ActionButton("Review file", self)
-        self._review.setToolTip("Open this file's pending Accept / Reject review")
         self._review.clicked.connect(self._review_selected)
         header.addWidget(self._review)
         self._revert = ActionButton("Revert edit", self, icon_name="undo")
@@ -218,7 +217,6 @@ class AIChangesPanel(QWidget):
         self._splitter = splitter
         self._tree = QTreeWidget(splitter)
         self._tree.setHeaderLabels(["Prompt / file", "Decision"])
-        self._tree.headerItem().setToolTip(0, "Edited filename and local edit time; hover for the full path")
         self._tree.header().setStretchLastSection(False)
         self._tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -397,7 +395,6 @@ class AIChangesPanel(QWidget):
         self._select(target)
         count = len(self._records)
         self._status.setText(f"{count} change{'s' if count != 1 else ''}" if count else "No changes yet")
-        self._status.setToolTip(self._status.text())
         self._clear.setEnabled(bool(self._records) and not self._busy)
 
     def _current_card(self):

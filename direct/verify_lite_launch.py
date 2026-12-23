@@ -65,7 +65,7 @@ class LiteLaunchChecks(unittest.TestCase):
                 patch.object(launch.os, "geteuid", return_value=1000, create=True), \
                 patch("direct.ubuntu.preflight.host_preflight"), \
                 patch("src.modules.runtime_resources.enforce_minimum_cpu_requirement", return_value=True), \
-                patch("direct.ubuntu.user_install.refresh_registered_lite"), \
+                patch("direct.ubuntu.user_install.refresh_menu_entries"), \
                 patch.object(launch.subprocess, "call", return_value=0) as setup, \
                 patch.object(launch, "launch_workspace", return_value=0) as workspace:
             self.assertEqual(launch.main(["--lite", "--project", self.project]), 0)

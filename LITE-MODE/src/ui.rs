@@ -10,8 +10,14 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
+#[path = "code.rs"]
+mod code;
+#[path = "editor.rs"]
+mod editor;
 #[path = "resources.rs"]
 mod resource_browser;
+#[path = "terminal.rs"]
+mod terminal;
 
 const INK: Color32 = Color32::from_rgb(23, 25, 24);
 const PAPER: Color32 = Color32::from_rgb(246, 243, 232);
@@ -25,7 +31,9 @@ const LIMIT: usize = 4000;
 
 /// Byte offset of a character index in a row's text.
 fn job_byte(text: &str, chars: usize) -> usize {
-    text.char_indices().nth(chars).map_or(text.len(), |(byte, _)| byte)
+    text.char_indices()
+        .nth(chars)
+        .map_or(text.len(), |(byte, _)| byte)
 }
 
 fn log_columns(text: &str) -> usize {
@@ -434,6 +442,7 @@ fn picker_row(
         egui::vec2(ui.available_width(), PICKER_ROW_HEIGHT),
         Sense::click(),
     );
+    let mut cut = false; // The hover repeats the row only when its text does not fit.
     if ui.is_rect_visible(rect) {
         let fill = if selected {
             ui.visuals().selection.bg_fill
@@ -486,6 +495,7 @@ fn picker_row(
                     width,
                     egui::TextStyle::Body,
                 );
+            cut |= galley.elided;
             ui.painter()
                 .with_clip_rect(rect.intersect(ui.clip_rect()))
                 .galley(rect.min + egui::vec2(10.0, top), galley, color);
@@ -504,9 +514,12 @@ fn picker_row(
     } else {
         format!("{name} ({tag})")
     };
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("{named}\n{detail}"))
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cut {
+        response.on_hover_text(format!("{named}\n{detail}"))
+    } else {
+        response
+    }
 }
 
 pub fn app_icon() -> egui::IconData {
@@ -564,8 +577,10 @@ struct KeysView {
     confirm: Option<String>,
     /// The key was saved or deleted: the entry row empties and Variable takes the cursor.
     saved: bool,
-    /// The question is about a key added from Cloud Keys: Replace adds it again, replacing.
-    confirm_from_cloud: bool,
+    /// The question is about these keys from Cloud Keys: both answers add them, Keep it only the new ones.
+    confirm_from_cloud: Vec<String>,
+    /// The list that wins a name both have, "local" or "global"; empty without a sketch and on Cloud Keys.
+    priority: String,
     /// Signed in, but the account did not answer at this opening: only the Cloud tab waits for it.
     cloud_problem: String,
     cloud_problem_title: String,
@@ -667,6 +682,11 @@ fn action_row<R>(
     ui.allocate_ui_with_layout(size, layout, add)
 }
 
+/// The room a raised button keeps around its frame, for its shadow.
+const BUTTON_INSET: Vec2 = egui::vec2(2.0, 3.0);
+/// The options row's right end, kept for the Terminal button.
+const TERMINAL_BUTTON: f32 = 104.0;
+
 fn button(ui: &mut egui::Ui, label: &str, image: &str, tone: Tone, size: Vec2) -> egui::Response {
     let palette = Palette::from_context(ui.ctx());
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
@@ -675,7 +695,7 @@ fn button(ui: &mut egui::Ui, label: &str, image: &str, tone: Tone, size: Vec2) -
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
     let enabled = ui.is_enabled();
-    let rect = rect.shrink2(egui::vec2(2.0, 3.0));
+    let rect = rect.shrink2(BUTTON_INSET);
     let (fill, ink, outline) = if enabled {
         palette.tone(tone)
     } else {
@@ -768,12 +788,21 @@ fn flavour_options(menu: &Value) -> Vec<(String, String, bool)> {
         .collect()
 }
 
-/// A secondary button that opens a menu below itself.
+/// A secondary button that opens a menu below itself, edge to edge with the button's frame.
+/// A small button's menu keeps room for its controls instead.
 fn menu_button(ui: &mut egui::Ui, label: &str, size: Vec2, contents: impl FnOnce(&mut egui::Ui)) {
     let response = button(ui, label, "", Tone::Secondary, size);
+    let frame = response.rect.shrink2(BUTTON_INSET);
+    let width = if size.x < 200.0 { 240.0 } else { frame.width() };
+    let margin = egui::Frame::popup(ui.style()).total_margin().sum().x;
     egui::Popup::menu(&response)
-        .width(size.x.max(240.0))
+        .anchor(egui::Rect::from_x_y_ranges(
+            frame.x_range(),
+            response.rect.y_range(),
+        ))
+        .width(width)
         .show(|ui| {
+            ui.set_width(width - margin);
             ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
             contents(ui);
         });
@@ -869,6 +898,44 @@ fn picker_window(
     fitted_picker_window(ctx, title, preferred, minimum_height).0
 }
 
+/// A question with its answers as buttons, the harmless one last: Escape or closing the window picks it.
+fn ask(
+    ctx: &egui::Context,
+    title: &'static str,
+    question: &str,
+    detail: &str,
+    answers: &[(&str, Tone)],
+) -> Option<usize> {
+    let (mut answer, mut open) = (None, true);
+    picker_window(ctx, title, egui::vec2(400.0, 150.0), 130.0)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.label(RichText::new(question).strong());
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(detail).truncate());
+            ui.add_space(10.0);
+            action_row(ui, ui.available_width() < 300.0, 36.0, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    for (index, (label, tone)) in answers.iter().enumerate() {
+                        let width = if label.len() > 6 { 112.0 } else { 88.0 };
+                        if button(ui, label, "", *tone, egui::vec2(width, 36.0)).clicked() {
+                            answer = Some(index);
+                        }
+                    }
+                });
+            });
+            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                answer = Some(answers.len() - 1);
+            }
+        });
+    if open {
+        answer
+    } else {
+        Some(answers.len() - 1)
+    }
+}
+
 fn fitted_picker_window(
     ctx: &egui::Context,
     title: &'static str,
@@ -913,8 +980,7 @@ fn status_box(ui: &mut egui::Ui, label: &str, value: &str, width: f32) -> egui::
             ui.set_width((width - 16.0).max(50.0));
             ui.spacing_mut().item_spacing.y = 2.0;
             caption(ui, label);
-            ui.add(egui::Label::new(RichText::new(value).size(12.0)).truncate())
-                .on_hover_text(value);
+            ui.add(egui::Label::new(RichText::new(value).size(12.0)).truncate());
         })
         .response
 }
@@ -940,8 +1006,7 @@ fn firmware_header(ui: &mut egui::Ui, board: &FirmwareBoard) {
             ui.add(
                 egui::Label::new(RichText::new(&board.detail).size(12.0).color(palette.muted))
                     .truncate(),
-            )
-            .on_hover_text(&board.detail);
+            );
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let percent = board.percent.map(|value| format!("{value}%"));
@@ -1469,11 +1534,19 @@ pub struct LiteApp {
     /// Add from Cloud's window is open, with its search text.
     keys_cloud_picker: bool,
     keys_cloud_find: String,
+    keys_cloud_ticked: HashSet<String>,
+    /// What the window asked of the worker, which no check starts.
+    #[cfg(test)]
+    requests: Vec<Value>,
     /// When the unlocked keys began growing from the password's small window, and whether they reached full size.
     keys_grow: Option<f64>,
     keys_grown: bool,
     /// The password window's last size, where the keys grow from.
     keys_gate_size: Vec2,
+    /// The Code editor covers the monitors; `serial_tab` keeps which of them is behind it.
+    code_tab: bool,
+    editor: editor::Editor,
+    terminal: terminal::Terminal,
     serial_tab: bool,
     build_log: Log,
     serial_log: Log,
@@ -1581,6 +1654,9 @@ impl LiteApp {
         self.preferences = preferences::load(&folder);
         self.preferences_folder = Some(folder);
         let left = &self.preferences;
+        self.code_tab = left.code_tab;
+        self.terminal.open = left.terminal;
+        self.terminal.height = left.terminal_height;
         self.serial_tab = left.serial_tab;
         self.compact_controls = left.compact_controls;
         self.autoscroll = left.follow;
@@ -1604,6 +1680,9 @@ impl LiteApp {
         }
         let mut now = self.preferences.clone();
         now.dark = Palette::from_context(ctx).dark;
+        now.code_tab = self.code_tab;
+        now.terminal = self.terminal.open;
+        now.terminal_height = self.terminal.height.round();
         now.serial_tab = self.serial_tab;
         now.compact_controls = self.compact_controls;
         now.follow = self.autoscroll;
@@ -1746,9 +1825,15 @@ impl LiteApp {
             key_shown: HashSet::new(),
             keys_cloud_picker: false,
             keys_cloud_find: String::new(),
+            keys_cloud_ticked: HashSet::new(),
+            #[cfg(test)]
+            requests: Vec::new(),
             keys_grow: None,
             keys_grown: false,
             keys_gate_size: KEYS_GATE_SIZE,
+            code_tab: false,
+            editor: Default::default(),
+            terminal: terminal::Terminal::new(false, Preferences::default().terminal_height),
             serial_tab: false,
             build_log: Log::default(),
             serial_log: Log::default(),
@@ -1856,6 +1941,14 @@ impl LiteApp {
             app.ready = true;
             app.compact_controls = std::env::args().any(|arg| arg == "--preview-controls");
             app.serial_tab = std::env::args().any(|arg| arg == "--preview-serial");
+            if std::env::args().any(|arg| arg == "--preview-code") {
+                app.code_tab = true;
+                app.editor.preview(&app.source);
+            }
+            if std::env::args().any(|arg| arg == "--preview-terminal") {
+                app.terminal.open = true;
+                app.terminal.preview(ctx);
+            }
             app.resources_open = std::env::args().any(|arg| arg == "--preview-resources");
             app.installed
                 .preview(std::env::args().any(|arg| arg == "--preview-samples"));
@@ -1909,6 +2002,9 @@ impl LiteApp {
                     "usage": "Use a key by its name. C++: WiFi.begin(WIFI_SSID, WIFI_PASSWORD); with no \
                               #include. MicroPython: from secret_keys import WIFI_SSID.",
                     "status": "Saved PORT in Local Keys.", "default_type": "const char*",
+                    "priority": "local", "cloud_add": true,
+                    "cloud_keys": [{"name": "API_HOST", "label": "const char*"}, {"name": "API_PORT", "label": "int"},
+                                   {"name": "API_TOKEN", "label": "const char*"}],
                     "scopes": [{"id": "local", "label": "Local Keys"}, {"id": "global", "label": "Global Keys"},
                                {"id": "cloud", "label": "Cloud Keys"}],
                     "types": [{"id": "const char*", "label": "const char*"}, {"id": "int", "label": "int"}],
@@ -1918,6 +2014,8 @@ impl LiteApp {
                 .unwrap_or_default();
                 app.key_type = app.keys.default_type.clone();
                 app.key_shown.insert("WIFI_SSID".into());
+                app.keys_cloud_picker = std::env::args().any(|arg| arg == "--preview-cloud-keys");
+                app.keys_cloud_ticked = ["API_HOST".into(), "API_TOKEN".into()].into();
             }
             app.project_dialog = std::env::args().any(|arg| arg == "--preview-projects");
             app.board_dialog = std::env::args().any(|arg| arg == "--preview-boards");
@@ -2005,13 +2103,30 @@ impl LiteApp {
         app
     }
 
-    fn send(&mut self, mut request: Value) {
+    /// Queue a command for the worker; false when it cannot take one.
+    fn send(&mut self, mut request: Value) -> bool {
+        #[cfg(test)]
+        if request["cmd"]
+            .as_str()
+            .is_some_and(|cmd| cmd.starts_with("source_"))
+        {
+            self.requests.push(request);
+            return true;
+        }
         let tracked = !matches!(
             request["cmd"].as_str(),
-            Some("status" | "ports" | "boards" | "history" | "flavour")
+            Some(
+                "status"
+                    | "ports"
+                    | "boards"
+                    | "history"
+                    | "flavour"
+                    | "source_open"
+                    | "source_save"
+            )
         );
         if self.bridge.is_none() && !tracked {
-            return;
+            return false;
         }
         if tracked {
             self.next_id += 1;
@@ -2024,6 +2139,7 @@ impl LiteApp {
             .as_ref()
             .ok_or_else(|| "Visual preview: Python tools are disabled".to_owned())
             .and_then(|bridge| bridge.send(request));
+        let sent = result.is_ok();
         if let Err(error) = result {
             if tracked {
                 self.awaiting.remove(&self.next_id);
@@ -2031,9 +2147,15 @@ impl LiteApp {
             self.pending = !self.awaiting.is_empty();
             self.error = error;
         }
+        sent
     }
 
     fn action(&mut self, cmd: &str) {
+        // A build reads the disk, so the code editor's changes go there first.
+        if matches!(cmd, "compile" | "upload") && self.editor.unsaved() {
+            let cmd = cmd.to_owned();
+            return self.save_then(move |app, _| app.action(&cmd));
+        }
         self.pending = true;
         self.error.clear();
         // Compile and Upload report in the Build monitor: show it while they run.
@@ -2234,7 +2356,10 @@ impl LiteApp {
             )
             .add_filter("Standard Arduino Sketches", &["ino", "c"])
             .add_filter("MicroPython Sources", &["py"])
-            .add_filter("C/C++ & Assembly Sources and Headers", &["cpp", "c", "h", "hpp", "S", "s"])
+            .add_filter(
+                "C/C++ & Assembly Sources and Headers",
+                &["cpp", "c", "h", "hpp", "S", "s"],
+            )
             .add_filter("Text & Markdown Files", &["txt", "md"])
             .add_filter("All Files", &["*"])
             .set_parent(frame);
@@ -2302,6 +2427,8 @@ impl LiteApp {
             (self.keys_open, SECRET_KEYS_DIALOG),
             (self.keys_open && self.keys_cloud_picker, CLOUD_KEYS_DIALOG),
             (self.about_open, ABOUT_DIALOG),
+            (self.editor.closing, editor::UNSAVED_DIALOG),
+            (self.terminal.closing, terminal::CLOSE_DIALOG),
         ];
         let Some(top) = open
             .iter()
@@ -2328,6 +2455,8 @@ impl LiteApp {
         if top != BOARD_DIALOG
             && top != SPEED_DIALOG
             && top != QUESTION_DIALOG
+            && top != editor::UNSAVED_DIALOG
+            && top != terminal::CLOSE_DIALOG
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
             if top == RESOURCES_DIALOG
@@ -2462,6 +2591,9 @@ impl LiteApp {
                 }
             }
             "project" => {
+                if self.source != text("path") {
+                    self.editor = Default::default();
+                }
                 self.source = text("path");
                 let micropython = data["language"].as_str() == Some("micropython");
                 if micropython != self.micropython_project {
@@ -2476,6 +2608,10 @@ impl LiteApp {
                 self.log_channel.clear();
                 self.source_in_cloud = data["cloud"].as_bool().unwrap_or(false);
                 self.project_dialog = false;
+                self.recheck_files();
+            }
+            "source" if data["path"].as_str() == Some(self.source.as_str()) => {
+                self.source_event(&data)
             }
             "cloud" => {
                 self.cloud = serde_json::from_value(data).unwrap_or_default();
@@ -2496,6 +2632,7 @@ impl LiteApp {
                 if let Ok(channels) = serde_json::from_value(data["channels"].clone()) {
                     self.sketch_channels = channels;
                 }
+                self.recheck_files();
             }
             "project:window" => self.open_project_window(&text("path")),
             "target" => {
@@ -2551,7 +2688,7 @@ impl LiteApp {
                     && data["success"].as_bool() == Some(true)
                     && matches!(data["op"].as_str(), Some("upload" | "flash"))
                 {
-                    self.serial_tab = true;
+                    self.show_serial_monitor();
                 }
                 if !self.busy
                     || matches!(
@@ -2620,6 +2757,7 @@ impl LiteApp {
                     self.stop_reason = "Python tools are unavailable".into();
                     self.phase = "Tools unavailable".into();
                     self.cloud.busy = false;
+                    self.editor.disconnected();
                 }
                 self.build_log.push(&self.error, "error", true);
             }
@@ -2731,8 +2869,7 @@ impl LiteApp {
                             RichText::new(&self.error).color(palette.log_color(LogTone::Error)),
                         )
                         .truncate(),
-                    )
-                    .on_hover_text(&self.error);
+                    );
                 }
                 let mut selected = None;
                 if ui.available_height() >= 36.0 {
@@ -2788,6 +2925,10 @@ impl LiteApp {
     fn cloud_request(&mut self, mut request: Value, working: &str) {
         if self.cloud.busy || self.bridge.is_none() {
             return;
+        }
+        if request["action"] == "upload" && self.editor.unsaved() {
+            let working = working.to_owned();
+            return self.save_then(move |app, _| app.cloud_request(request, &working));
         }
         request["cmd"] = json!("cloud");
         self.cloud.busy = true;
@@ -2949,8 +3090,7 @@ impl LiteApp {
                 if !narrow {
                     save = save_button(ui);
                 }
-                ui.add(egui::Label::new(RichText::new(&self.cloud.email).strong()).truncate())
-                    .on_hover_text(&self.cloud.email);
+                ui.add(egui::Label::new(RichText::new(&self.cloud.email).strong()).truncate());
             },
         );
         if narrow {
@@ -3045,21 +3185,7 @@ impl LiteApp {
         let mut open = self.board_dialog;
         let mut confirm = false;
         let mut cancel = false;
-        let recent = if self.board_query.trim().is_empty() {
-            self.recent_boards.clone()
-        } else {
-            Vec::new()
-        };
-        let names: Vec<String> = recent
-            .iter()
-            .cloned()
-            .chain(
-                self.boards
-                    .iter()
-                    .filter(|board| !recent.contains(&board.name))
-                    .map(|board| board.name.clone()),
-            )
-            .collect();
+        let names: Vec<String> = self.boards.iter().map(|board| board.name.clone()).collect();
         let mut moved = false;
         if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp))
             && !names.is_empty()
@@ -3120,35 +3246,7 @@ impl LiteApp {
                 }
                 let results = results.show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    if !recent.is_empty() {
-                        caption(ui, "Recent boards");
-                        for name in &recent {
-                            let detail = self
-                                .boards
-                                .iter()
-                                .find(|b| &b.name == name)
-                                .map(Board::detail)
-                                .unwrap_or_else(|| "Recently selected target".into());
-                            let response =
-                                picker_row(ui, name, &detail, "", self.board_candidate == *name);
-                            #[cfg(test)]
-                            self.board_rows.push((name.clone(), response.rect));
-                            if response.clicked() {
-                                self.board_candidate = name.clone();
-                            }
-                            if response.double_clicked() {
-                                confirm = true;
-                            }
-                            if moved && self.board_candidate == *name {
-                                response.scroll_to_me(Some(Align::Center));
-                            }
-                        }
-                        caption(ui, "All boards");
-                    }
                     for board in &self.boards {
-                        if recent.contains(&board.name) {
-                            continue;
-                        }
                         let detail = board.detail();
                         let response = picker_row(
                             ui,
@@ -3169,7 +3267,7 @@ impl LiteApp {
                             response.scroll_to_me(Some(Align::Center));
                         }
                     }
-                    if !self.board_loading && self.boards.is_empty() && recent.is_empty() {
+                    if !self.board_loading && self.boards.is_empty() {
                         ui.label("No matching boards. Try a board ID, MCU, or a shorter name.");
                     }
                 });
@@ -3193,7 +3291,7 @@ impl LiteApp {
                         .truncate()
                 };
                 if stacked {
-                    ui.add(count()).on_hover_text(&summary);
+                    ui.add(count());
                 }
                 let actions = action_row(ui, false, footer_height, |ui| {
                     if !stacked {
@@ -3201,7 +3299,7 @@ impl LiteApp {
                         ui.allocate_ui_with_layout(
                             egui::vec2(width, footer_height),
                             egui::Layout::left_to_right(Align::Center),
-                            |ui| ui.add(count()).on_hover_text(&summary),
+                            |ui| ui.add(count()),
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -3213,7 +3311,6 @@ impl LiteApp {
                                 Tone::Primary,
                                 egui::vec2(154.0, footer_height),
                             )
-                            .on_hover_text(&self.board_candidate)
                             .clicked();
                         });
                         cancel |= button(
@@ -3394,8 +3491,14 @@ impl LiteApp {
 
     fn show_build_monitor(&mut self) {
         self.resources_open = false;
+        self.code_tab = false;
         self.serial_tab = false;
         self.compact_controls = false;
+    }
+
+    fn show_serial_monitor(&mut self) {
+        self.code_tab = false;
+        self.serial_tab = true;
     }
 
     /// Short and narrow windows: one scrolling column, code below its list.
@@ -3672,8 +3775,6 @@ impl LiteApp {
                     .unwrap_or_else(|| "No sketch open".into());
                 ui.add(egui::Label::new(RichText::new(name).font(bold(17.0))).truncate())
                     .on_hover_text(&self.source);
-                let source_count = format!("{} source files", self.files.len());
-                ui.label(RichText::new(source_count).size(12.0).color(palette.muted));
                 ui.add_space(8.0);
                 let running = self.action_running();
                 let open_sketch = ui
@@ -3699,7 +3800,6 @@ impl LiteApp {
                         "Recent sketches",
                         egui::vec2(ui.available_width(), 36.0),
                         |ui| {
-                            ui.set_max_width(360.0);
                             for path in &self.recent_projects {
                                 if recent_sketch(ui, path, &self.open_elsewhere) {
                                     recent = Some(path.clone());
@@ -3713,6 +3813,14 @@ impl LiteApp {
                     self.open_project(path);
                 }
                 ui.add_space(4.0);
+                if !self.files.is_empty() {
+                    let files = format!("View files ({})", self.files.len());
+                    let size = egui::vec2(ui.available_width(), 36.0);
+                    if button(ui, &files, "", Tone::Secondary, size).clicked() {
+                        (self.code_tab, self.compact_controls) = (true, false);
+                    }
+                    ui.add_space(4.0);
+                }
                 if button(
                     ui,
                     "Secret Keys",
@@ -3724,41 +3832,6 @@ impl LiteApp {
                 .clicked()
                 {
                     self.open_keys();
-                }
-                if !self.files.is_empty() {
-                    ui.add_space(6.0);
-                    let mut reveal = false;
-                    egui::ScrollArea::vertical()
-                        .id_salt("sources")
-                        .max_height(54.0)
-                        .show(ui, |ui| {
-                            for file in &self.files {
-                                if ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(file)
-                                                .monospace()
-                                                .size(12.0)
-                                                .underline()
-                                                .color(palette.ink),
-                                        )
-                                        .truncate()
-                                        .sense(Sense::click()),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text(format!(
-                                        "Open original sketch folder:\n{}",
-                                        self.source
-                                    ))
-                                    .clicked()
-                                {
-                                    reveal = true;
-                                }
-                            }
-                        });
-                    if reveal {
-                        self.open_sketch_directory(ui.ctx());
-                    }
                 }
             });
             #[cfg(test)]
@@ -3782,7 +3855,6 @@ impl LiteApp {
                             .wrap()
                             .min_size(egui::vec2(ui.available_width(), 32.0)),
                     )
-                    .on_hover_text("Search the board catalog")
                     .clicked()
                 {
                     self.open_board_picker();
@@ -3795,7 +3867,13 @@ impl LiteApp {
                         egui::vec2(ui.available_width(), 36.0),
                         |ui| {
                             for name in &self.recent_boards {
-                                if ui.add(egui::Button::new(name).wrap()).clicked() {
+                                let row = ui.add(egui::Button::new(name).truncate());
+                                // Only a name that the menu cuts shows in full on hover.
+                                let cut = row
+                                    .intrinsic_size
+                                    .is_some_and(|size| size.x > row.rect.width());
+                                let row = if cut { row.on_hover_text(name) } else { row };
+                                if row.clicked() {
                                     recent = Some(name.clone());
                                     ui.close();
                                 }
@@ -3815,7 +3893,7 @@ impl LiteApp {
                     }
                 });
                 let previous = self.port.clone();
-                egui::ComboBox::from_id_salt("port")
+                let list = egui::ComboBox::from_id_salt("port")
                     .width(ui.available_width())
                     // Ports found while the list is open make it taller in place instead of
                     // turning it into a scrolling list.
@@ -3850,6 +3928,10 @@ impl LiteApp {
                             });
                         }
                     });
+                // The worker keeps this list current; opening it also looks for Wi-Fi boards at once.
+                if list.response.clicked() && list.inner.is_some() {
+                    self.send(json!({"cmd": "ports", "scan": true}));
+                }
                 if previous != self.port {
                     self.pending = true;
                     self.send(json!({"cmd": "port", "value": self.port}));
@@ -3911,31 +3993,16 @@ impl LiteApp {
                     }
                 }
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.add_enabled_ui(!self.port.is_empty(), |ui| {
-                        let active = self.monitor_active();
-                        let (label, tone) = if active {
-                            ("Disconnect", Tone::Danger)
-                        } else {
-                            ("Connect", Tone::Primary)
-                        };
-                        if button(
-                            ui,
-                            label,
-                            "serial",
-                            tone,
-                            egui::vec2((ui.available_width() - 48.0).max(100.0), 40.0),
-                        )
-                        .clicked()
-                        {
-                            self.send(json!({"cmd": "monitor", "connect": !active}));
-                        }
-                    });
-                    if button(ui, "", "refresh", Tone::Secondary, egui::vec2(40.0, 40.0))
-                        .on_hover_text("Refresh ports")
-                        .clicked()
-                    {
-                        self.send(json!({"cmd": "ports", "scan": true}));
+                ui.add_enabled_ui(!self.port.is_empty(), |ui| {
+                    let active = self.monitor_active();
+                    let (label, tone) = if active {
+                        ("Disconnect", Tone::Danger)
+                    } else {
+                        ("Connect", Tone::Primary)
+                    };
+                    let size = egui::vec2(ui.available_width(), 40.0);
+                    if button(ui, label, "serial", tone, size).clicked() {
+                        self.send(json!({"cmd": "monitor", "connect": !active}));
                     }
                 });
                 self.serial_input(ui);
@@ -4086,7 +4153,7 @@ impl LiteApp {
     fn workspace(&mut self, ui: &mut egui::Ui) {
         if ui.available_width() < 650.0 {
             ui.horizontal(|ui| {
-                if tab(ui, !self.compact_controls, "Monitor").clicked() {
+                if tab(ui, !self.compact_controls, "Code & Monitor").clicked() {
                     self.compact_controls = false;
                 }
                 if tab(ui, self.compact_controls, "Sketch & Connection").clicked() {
@@ -4199,7 +4266,7 @@ impl LiteApp {
                         json!({"cmd": "send", "text": self.send_text, "ending": self.line_ending}),
                     );
                     self.send_text.clear();
-                    self.serial_tab = true;
+                    self.show_serial_monitor();
                     response.request_focus();
                 }
             });
@@ -4336,6 +4403,9 @@ impl LiteApp {
 
     /// Follow and the monitor's options: one row at the monitor's bottom-left, at every size.
     fn monitor_options(&mut self, ui: &mut egui::Ui) {
+        if self.code_tab {
+            return self.code_status(ui);
+        }
         ui.checkbox(&mut self.autoscroll, "Follow");
         let (clear, what) = if self.serial_tab {
             (
@@ -4359,8 +4429,6 @@ impl LiteApp {
     }
 
     fn monitor(&mut self, ui: &mut egui::Ui) {
-        let palette = Palette::from_context(ui.ctx());
-        let channel_view = self.channel_filter();
         #[cfg(test)]
         {
             self.monitor_rows.clear();
@@ -4373,29 +4441,49 @@ impl LiteApp {
         let narrow = ui.available_width() < 780.0;
         let short = ui.available_height() < 240.0;
         ui.horizontal(|ui| {
-            let labels = if short {
-                [(false, "Build"), (true, "Serial")]
+            let labels = if short || ui.available_width() < 430.0 {
+                ["Code", "Build", "Serial"]
             } else {
-                [(false, "Build monitor"), (true, "Serial monitor")]
+                ["Code editor", "Build monitor", "Serial monitor"]
             };
-            for (serial, label) in labels {
-                let response = tab(ui, self.serial_tab == serial, label);
+            let shown = if self.code_tab {
+                0
+            } else {
+                1 + usize::from(self.serial_tab)
+            };
+            for (index, label) in labels.into_iter().enumerate() {
+                let response = tab(ui, shown == index, label);
                 #[cfg(test)]
                 {
                     self.tab_geometry = self.tab_geometry.union(response.rect);
                 }
+                if index == 0 && self.editor.unsaved() {
+                    let ink = if shown == 0 {
+                        INK
+                    } else {
+                        Palette::from_context(ui.ctx()).ink
+                    };
+                    let place = response.rect.right_top() + egui::vec2(-7.0, 8.0);
+                    ui.painter().circle_filled(place, 3.0, ink);
+                }
                 if response.clicked() {
-                    self.serial_tab = serial;
+                    self.code_tab = index == 0;
+                    if index > 0 {
+                        self.serial_tab = index == 2;
+                    }
                 }
             }
             if short {
                 menu_button(ui, "Options", egui::vec2(88.0, 32.0), |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        self.monitor_tools(ui);
+                        if !self.code_tab {
+                            self.monitor_tools(ui);
+                        }
                         self.monitor_options(ui);
+                        self.terminal_toggle(ui);
                     });
                 });
-            } else if !narrow {
+            } else if !narrow && !self.code_tab {
                 let tools = ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     self.monitor_tools(ui)
                 });
@@ -4408,6 +4496,55 @@ impl LiteApp {
             }
         });
         ui.add_space(4.0);
+        // A short pane keeps its options in the Options menu; otherwise they take one
+        // row under the tab's own part, with the Terminal button at its right end.
+        let gap = ui.spacing().item_spacing.y;
+        let options_width = ui.available_width() - TERMINAL_BUTTON;
+        let options_height = monitor_options_height(ui, options_width);
+        let row_height = options_height.max(32.0);
+        let footer = if short { 0.0 } else { row_height + gap + 2.0 };
+        let space = ui.available_height() - footer;
+        let terminal = self.terminal_height(space);
+        if terminal < space {
+            let taken = if terminal > 0.0 { terminal + gap } else { 0.0 };
+            if self.code_tab {
+                // A short message keeps the tab's height too, so that the row below never moves.
+                let height = space - taken;
+                ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                    ui.set_min_height(height);
+                    self.code_editor(ui, height);
+                });
+            } else {
+                self.monitor_view(ui, narrow, short, footer + taken);
+            }
+        }
+        if terminal > 0.0 {
+            self.terminal_pane(ui, terminal);
+        }
+        if !short {
+            ui.add_space(2.0);
+            let row = ui
+                .allocate_space(egui::vec2(ui.available_width(), row_height))
+                .1;
+            let options = egui::Align2::LEFT_CENTER
+                .align_size_within_rect(egui::vec2(options_width, options_height), row);
+            ui.new_child(egui::UiBuilder::new().max_rect(options))
+                .horizontal_wrapped(|ui| self.monitor_options(ui));
+            let corner = egui::Layout::right_to_left(Align::Center);
+            self.terminal_toggle(
+                &mut ui.new_child(egui::UiBuilder::new().max_rect(row).layout(corner)),
+            );
+            #[cfg(test)]
+            {
+                self.options_geometry = Some(options);
+            }
+        }
+    }
+
+    /// The chosen monitor's status boxes and output, down to `footer` points above the pane's end.
+    fn monitor_view(&mut self, ui: &mut egui::Ui, narrow: bool, short: bool, footer: f32) {
+        let palette = Palette::from_context(ui.ctx());
+        let channel_view = self.channel_filter();
         let network = self.network_port();
         // The mark beside the Serial port caption shows whether the monitor is connected.
         let port = if self.port.is_empty() {
@@ -4480,14 +4617,6 @@ impl LiteApp {
         ui.add_space(4.0);
         // min_scrolled_height describes the reading area, excluding the
         // reserved horizontal scrollbar as well as the frame's padding/rim.
-        // A short monitor keeps its options in the Options menu; otherwise they take one
-        // row under the output.
-        let options_height = monitor_options_height(ui, ui.available_width());
-        let footer = if short {
-            0.0
-        } else {
-            options_height + ui.spacing().item_spacing.y + 2.0
-        };
         let height =
             (ui.available_height() - 24.0 - ui.spacing().scroll.allocated_width() - footer)
                 .max(32.0);
@@ -4625,12 +4754,12 @@ impl LiteApp {
                                     if let (Some(galley), Some(pointer)) =
                                         (galley, response.hover_pos())
                                     {
-                                        let cursor = galley.cursor_from_pos(
-                                            pointer - response.rect.left_top(),
-                                        );
+                                        let cursor = galley
+                                            .cursor_from_pos(pointer - response.rect.left_top());
                                         let byte = job_byte(&galley.job.text, cursor.index);
                                         if let Some(link) = crate::links::at(&links, byte) {
-                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            ui.ctx()
+                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
                                             if response.clicked() {
                                                 clicked_link = Some(link.url.clone());
                                             }
@@ -4652,10 +4781,10 @@ impl LiteApp {
                             let _ = row;
                         }
                     });
-                if let Some(url) = clicked_link {
-                    if let Err(error) = crate::desktop::open_url(&url) {
-                        self.error = error;
-                    }
+                if let Some(url) = clicked_link
+                    && let Err(error) = crate::desktop::open_url(&url)
+                {
+                    self.error = error;
                 }
                 #[cfg(test)]
                 {
@@ -4674,20 +4803,6 @@ impl LiteApp {
         }
         #[cfg(not(test))]
         let _ = monitor_frame;
-        if !short {
-            ui.add_space(2.0);
-            let width = ui.available_width();
-            let options = ui.allocate_ui(egui::vec2(width, options_height), |ui| {
-                ui.set_min_height(options_height);
-                ui.horizontal_wrapped(|ui| self.monitor_options(ui));
-            });
-            #[cfg(test)]
-            {
-                self.options_geometry = Some(options.response.rect);
-            }
-            #[cfg(not(test))]
-            let _ = options;
-        }
     }
 }
 
@@ -4761,7 +4876,6 @@ impl LiteApp {
         }
         if self.ready && self.last_poll.elapsed() > Duration::from_secs(2) {
             self.send(json!({"cmd": "status"}));
-            self.send(json!({"cmd": "ports"}));
             self.last_poll = Instant::now();
         }
         if self.ready
@@ -4776,6 +4890,18 @@ impl LiteApp {
         }
         ctx.request_repaint_after(Duration::from_millis(if self.ready { 250 } else { 1000 }));
         self.remember(ctx);
+        self.finish_saves(ctx);
+        self.terminal.update(ctx);
+        if ctx.memory(|memory| memory.top_modal_layer().is_none()) {
+            let pressed =
+                |key| ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, key));
+            if pressed(egui::Key::S) {
+                self.save_files();
+            }
+            if pressed(egui::Key::Backtick) {
+                self.toggle_terminal();
+            }
+        }
         let working = self.busy || self.pending || self.resource_busy;
         if ctx.input(|i| i.viewport().close_requested())
             && ((working && !self.starting) || self.developer_open || self.folder_picker.is_some())
@@ -4789,6 +4915,12 @@ impl LiteApp {
                 "Wait for the current operation to finish before closing Lite."
             }
             .into();
+        } else if self.editor.unsaved() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.editor.closing = true;
+        } else if ctx.input(|i| i.viewport().close_requested()) && self.terminal.running() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.terminal.closing = true;
         }
         if !self.ready
             && !self.offline_preview
@@ -4820,7 +4952,9 @@ impl LiteApp {
         }
         match self.take_logo_clicks(Instant::now()) {
             1 => self.about_open = true,
-            5 => self.send(json!({"cmd": "developer_access"})),
+            5 => {
+                self.send(json!({"cmd": "developer_access"}));
+            }
             _ => {}
         }
         let palette = Palette::from_context(ctx);
@@ -4938,6 +5072,8 @@ impl LiteApp {
         if self.board_dialog {
             self.board_picker(ctx);
         }
+        self.unsaved_question(ctx);
+        self.terminal_question(ctx);
         if self.speed_question.is_some() {
             self.speed_question(ctx);
         }
@@ -5098,6 +5234,8 @@ impl LiteApp {
 
     /// Sends one Secret Keys request; the worker answers each with one "secret_keys" event.
     fn keys_request(&mut self, mut request: Value) {
+        #[cfg(test)]
+        self.requests.push(request.clone());
         if self.bridge.is_none() {
             self.keys.status = "Secret Keys needs Lite's Python tools.".into();
             self.keys.problem = true;
@@ -5143,11 +5281,9 @@ impl LiteApp {
     fn keys_window(&mut self, ctx: &egui::Context) {
         let palette = Palette::from_context(ctx);
         let mut open = true;
-        let (window, body, chrome) = fitted_picker_window(ctx, SECRET_KEYS_DIALOG, KEYS_SIZE, 300.0);
-        let mut window = window
-            .open(&mut open)
-            .pivot(Align2::LEFT_TOP)
-            .vscroll(true);
+        let (window, body, chrome) =
+            fitted_picker_window(ctx, SECRET_KEYS_DIALOG, KEYS_SIZE, 300.0);
+        let mut window = window.open(&mut open).pivot(Align2::LEFT_TOP).vscroll(true);
         if let Some(size) = self.keys_size(ctx) {
             // egui positions the window before laying out this frame's size.
             let size = size.min(body);
@@ -5155,26 +5291,26 @@ impl LiteApp {
             window = window.fixed_pos(top_left).fixed_size(size).constrain(false);
         }
         window.show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                if self.keys.unlocked {
-                    self.keys_page(ui);
-                } else {
-                    self.keys_gate(ui);
-                }
-                if self.keys_waiting || !self.keys.status.is_empty() {
-                    ui.horizontal(|ui| {
-                        if self.keys_waiting {
-                            ui.add(egui::Spinner::new().size(14.0));
-                        }
-                        let color = if self.keys.problem {
-                            palette.log_color(LogTone::Error)
-                        } else {
-                            palette.muted
-                        };
-                        ui.add(egui::Label::new(RichText::new(&self.keys.status).color(color)).wrap());
-                    });
-                }
-            });
+            ui.spacing_mut().item_spacing.y = 8.0;
+            if self.keys.unlocked {
+                self.keys_page(ui);
+            } else {
+                self.keys_gate(ui);
+            }
+            if self.keys_waiting || !self.keys.status.is_empty() {
+                ui.horizontal(|ui| {
+                    if self.keys_waiting {
+                        ui.add(egui::Spinner::new().size(14.0));
+                    }
+                    let color = if self.keys.problem {
+                        palette.log_color(LogTone::Error)
+                    } else {
+                        palette.muted
+                    };
+                    ui.add(egui::Label::new(RichText::new(&self.keys.status).color(color)).wrap());
+                });
+            }
+        });
         if !open {
             self.close_keys();
         }
@@ -5209,7 +5345,7 @@ impl LiteApp {
     }
 
     /// Add from Cloud (python/keys.py's "add_from_cloud"): the account's Cloud Keys by name and type, never
-    /// their values, in a window over Secret Keys. Add copies the key, with its type, to the open tab.
+    /// their values, in a window over Secret Keys. Add copies the ticked keys, with their types, to the open tab.
     fn cloud_keys_window(&mut self, ctx: &egui::Context) {
         let palette = Palette::from_context(ctx);
         let where_ = self
@@ -5219,8 +5355,7 @@ impl LiteApp {
             .find(|scope| scope.id == self.keys.scope)
             .map_or_else(|| self.keys.scope.clone(), |scope| scope.label.clone());
         let keys = self.keys.cloud_keys.clone();
-        let (mut open, mut cancel) = (true, false);
-        let mut chosen = None;
+        let (mut open, mut cancel, mut add) = (true, false, false);
         picker_window(ctx, CLOUD_KEYS_DIALOG, egui::vec2(440.0, 400.0), 240.0)
             .open(&mut open)
             .show(ctx, |ui| {
@@ -5228,8 +5363,8 @@ impl LiteApp {
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!(
-                            "Pick a Cloud Key to add to {where_}. It is copied with its type, and builds use \
-                             it from {where_}."
+                            "Tick the Cloud Keys to add to {where_}. They are copied with their types, and \
+                             builds use them from {where_}."
                         ))
                         .color(palette.muted),
                     )
@@ -5246,7 +5381,6 @@ impl LiteApp {
                 let find = self.keys_cloud_find.trim().to_lowercase();
                 let shown: Vec<&CloudKey> =
                     keys.iter().filter(|key| find.is_empty() || key.name.to_lowercase().contains(&find)).collect();
-                let enabled = !self.keys_waiting;
                 egui::Frame::new()
                     .fill(palette.surface)
                     .stroke(Stroke::new(2.0_f32, palette.border))
@@ -5268,29 +5402,36 @@ impl LiteApp {
                                 }
                                 for key in shown {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(&key.name).font(bold(13.0)));
+                                        let mut ticked = self.keys_cloud_ticked.contains(&key.name);
+                                        let name = RichText::new(&key.name).font(bold(13.0));
+                                        let changed = ui.checkbox(&mut ticked, name).changed();
                                         ui.label(RichText::new(&key.label).monospace().size(12.0).color(palette.muted));
-                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                            let add = ui.add_enabled_ui(enabled, |ui| {
-                                                button(ui, "Add", "", Tone::Primary, egui::vec2(72.0, 30.0))
-                                                    .on_hover_text(format!("Add {} to {where_}", key.name))
-                                                    .clicked()
-                                            });
-                                            if add.inner {
-                                                chosen = Some(key.name.clone());
-                                            }
-                                        });
+                                        if changed && !self.keys_cloud_ticked.remove(&key.name) {
+                                            self.keys_cloud_ticked.insert(key.name.clone());
+                                        }
                                     });
                                 }
                             });
                     });
                 action_row(ui, false, 36.0, |ui| {
+                    let count = self.keys_cloud_ticked.len();
+                    let label = if count > 1 { format!("Add {count} keys") } else { "Add key".into() };
+                    add = ui
+                        .add_enabled_ui(count > 0 && !self.keys_waiting, |ui| {
+                            button(ui, &label, "", Tone::Primary, egui::vec2(130.0, 36.0)).clicked()
+                        })
+                        .inner;
                     cancel = button(ui, "Cancel", "", Tone::Secondary, egui::vec2(110.0, 36.0)).clicked();
                 });
             });
-        if let Some(name) = chosen {
+        if add {
             self.keys_cloud_picker = false;
-            self.keys_request(json!({"action": "add_from_cloud", "name": name}));
+            let names: Vec<_> = keys
+                .iter()
+                .map(|key| &key.name)
+                .filter(|name| self.keys_cloud_ticked.contains(*name))
+                .collect();
+            self.keys_request(json!({"action": "add_from_cloud", "names": names}));
         } else if cancel || !open {
             self.keys_cloud_picker = false;
         }
@@ -5345,8 +5486,14 @@ impl LiteApp {
                         .clicked();
                 }
                 if gate.skip {
-                    skip = button(ui, "Keep my password", "", Tone::Secondary, egui::vec2(170.0, 36.0))
-                        .clicked();
+                    skip = button(
+                        ui,
+                        "Keep my password",
+                        "",
+                        Tone::Secondary,
+                        egui::vec2(170.0, 36.0),
+                    )
+                    .clicked();
                 }
             });
         });
@@ -5359,7 +5506,9 @@ impl LiteApp {
             let request = match gate.mode.as_str() {
                 "retry" => json!({"action": "retry"}),
                 "enter" => json!({"action": "unlock", "password": self.key_password}),
-                _ => json!({"action": "set_password", "password": self.key_password, "again": self.key_again}),
+                _ => {
+                    json!({"action": "set_password", "password": self.key_password, "again": self.key_again})
+                }
             };
             self.keys_request(request);
         }
@@ -5371,8 +5520,14 @@ impl LiteApp {
         ui.horizontal_wrapped(|ui| {
             for scope in &self.keys.scopes {
                 let selected = scope.id == self.keys.scope;
-                let tone = if selected { Tone::Primary } else { Tone::Secondary };
-                if button(ui, &scope.label, "", tone, egui::vec2(132.0, 36.0)).clicked() && !selected {
+                let tone = if selected {
+                    Tone::Primary
+                } else {
+                    Tone::Secondary
+                };
+                if button(ui, &scope.label, "", tone, egui::vec2(132.0, 36.0)).clicked()
+                    && !selected
+                {
                     chosen = Some(scope.id.clone());
                 }
             }
@@ -5386,7 +5541,8 @@ impl LiteApp {
             ui.label(RichText::new(&self.keys.cloud_problem_title).font(bold(15.0)));
             ui.add(
                 egui::Label::new(
-                    RichText::new(&self.keys.cloud_problem).color(palette.log_color(LogTone::Error)),
+                    RichText::new(&self.keys.cloud_problem)
+                        .color(palette.log_color(LogTone::Error)),
                 )
                 .wrap(),
             );
@@ -5445,8 +5601,10 @@ impl LiteApp {
                                     ui.label(RichText::new(&row.label).monospace().size(12.0));
                                     if ui
                                         .add(
-                                            egui::Label::new(RichText::new(&row.name).font(bold(13.0)))
-                                                .sense(Sense::click()),
+                                            egui::Label::new(
+                                                RichText::new(&row.name).font(bold(13.0)),
+                                            )
+                                            .sense(Sense::click()),
                                         )
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .on_hover_text("Edit this key")
@@ -5454,26 +5612,39 @@ impl LiteApp {
                                     {
                                         picked = Some(row.clone());
                                     }
-                                    ui.horizontal(|ui| {
-                                        ui.set_min_width((right - ui.min_rect().left()).max(140.0));
-                                        let Some(value) = &row.value else {
-                                            ui.label(
-                                                RichText::new("Saved on another computer")
-                                                    .italics()
-                                                    .color(palette.muted),
-                                            );
-                                            return;
-                                        };
+                                    let width =
+                                        (right - ui.available_rect_before_wrap().left()).max(136.0);
+                                    let size = egui::vec2(width, ui.spacing().interact_size.y);
+                                    let end = egui::Layout::right_to_left(Align::Center);
+                                    ui.allocate_ui_with_layout(size, end, |ui| {
+                                        ui.add_space(6.0);
                                         let shown = self.key_shown.contains(&row.name);
-                                        ui.label(
-                                            RichText::new(if shown { value.as_str() } else { "••••••••" })
-                                                .monospace(),
-                                        );
-                                        if ui.small_button(if shown { "Hide" } else { "Show" }).clicked()
-                                            && !self.key_shown.remove(&row.name)
-                                        {
-                                            self.key_shown.insert(row.name.clone());
+                                        if row.value.is_some() {
+                                            // One width for both words keeps the buttons in one column.
+                                            let toggle = egui::Button::new(if shown {
+                                                "Hide"
+                                            } else {
+                                                "Show"
+                                            });
+                                            if ui.add_sized([64.0, 20.0], toggle.small()).clicked()
+                                                && !self.key_shown.remove(&row.name)
+                                            {
+                                                self.key_shown.insert(row.name.clone());
+                                            }
                                         }
+                                        let value = match &row.value {
+                                            Some(value) if shown => {
+                                                RichText::new(value).monospace()
+                                            }
+                                            Some(_) => RichText::new("••••••••").monospace(),
+                                            None => RichText::new("Saved on another computer")
+                                                .italics()
+                                                .color(palette.muted),
+                                        };
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(Align::Center),
+                                            |ui| ui.add(egui::Label::new(value).wrap()),
+                                        );
                                     });
                                     ui.end_row();
                                 }
@@ -5483,6 +5654,30 @@ impl LiteApp {
                         }
                     });
             });
+        if !self.keys.priority.is_empty() {
+            let mut prefer = None;
+            ui.add_enabled_ui(!self.keys_waiting, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("If both have the same name, this sketch uses:");
+                    for (scope, label) in [("local", "Local"), ("global", "Global")] {
+                        let selected = scope == self.keys.priority;
+                        let tone = if selected {
+                            Tone::Primary
+                        } else {
+                            Tone::Secondary
+                        };
+                        if button(ui, label, "", tone, egui::vec2(84.0, 30.0)).clicked()
+                            && !selected
+                        {
+                            prefer = Some(scope);
+                        }
+                    }
+                })
+            });
+            if let Some(scope) = prefer {
+                self.keys_request(json!({"action": "priority", "scope": scope}));
+            }
+        }
         if let Some(row) = picked {
             self.key_type = row.kind;
             self.key_value = row.value.unwrap_or_default();
@@ -5555,24 +5750,45 @@ impl LiteApp {
         action_row(ui, false, 36.0, |ui| {
             ui.add_enabled_ui(ready, |ui| {
                 if let Some(name) = &confirm {
-                    replace = button(ui, &format!("Replace {name}"), "", Tone::Danger, egui::vec2(170.0, 36.0))
+                    replace = button(
+                        ui,
+                        &format!("Replace {name}"),
+                        "",
+                        Tone::Danger,
+                        egui::vec2(170.0, 36.0),
+                    )
+                    .clicked();
+                    keep = button(ui, "Keep it", "", Tone::Secondary, egui::vec2(110.0, 36.0))
                         .clicked();
-                    keep = button(ui, "Keep it", "", Tone::Secondary, egui::vec2(110.0, 36.0)).clicked();
                 } else {
-                    save |= button(ui, "Save", "", Tone::Primary, egui::vec2(110.0, 36.0)).clicked();
+                    save |=
+                        button(ui, "Save", "", Tone::Primary, egui::vec2(110.0, 36.0)).clicked();
                     delete = button(ui, "Delete", "", Tone::Danger, egui::vec2(110.0, 36.0))
                         .on_hover_text("Delete the key named in Variable")
                         .clicked();
                     // Cloud Keys are a wallet: a build uses one once it is added here.
                     if cloud_add {
-                        from_cloud = button(ui, "Add from Cloud", "", Tone::Secondary, egui::vec2(150.0, 36.0))
-                            .on_hover_text("Pick a key from your Cloud Keys in its own window")
-                            .clicked();
+                        from_cloud = button(
+                            ui,
+                            "Add from Cloud",
+                            "",
+                            Tone::Secondary,
+                            egui::vec2(150.0, 36.0),
+                        )
+                        .on_hover_text("Pick a key from your Cloud Keys in its own window")
+                        .clicked();
                     }
                 }
             });
         });
-        ui.add(egui::Label::new(RichText::new(&self.keys.usage).size(12.0).color(palette.muted)).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(&self.keys.usage)
+                    .size(12.0)
+                    .color(palette.muted),
+            )
+            .wrap(),
+        );
         if !ready {
             return;
         }
@@ -5580,13 +5796,15 @@ impl LiteApp {
             json!({"action": "store", "name": app.key_name.trim(), "value": app.key_value,
                    "type": app.key_type, "editing": app.key_editing, "replace": replace})
         };
-        if keep {
+        if (keep || replace) && !self.keys.confirm_from_cloud.is_empty() {
+            let names = self.keys.confirm_from_cloud.clone();
+            self.keys_request(
+                json!({"action": "add_from_cloud", "names": names, "replace": replace}),
+            );
+        } else if keep {
             self.keys.confirm = None;
             self.keys.status = format!("{} was kept as it was.", confirm.unwrap_or_default());
             self.keys.problem = false;
-        } else if replace && self.keys.confirm_from_cloud {
-            let name = confirm.unwrap_or_default();
-            self.keys_request(json!({"action": "add_from_cloud", "name": name, "replace": true}));
         } else if replace {
             self.keys_request(store(true, self));
         } else if save && confirm.is_none() {
@@ -5595,6 +5813,7 @@ impl LiteApp {
             self.keys_request(json!({"action": "remove", "name": self.key_name.trim()}));
         } else if from_cloud {
             self.keys_cloud_find.clear();
+            self.keys_cloud_ticked.clear();
             self.keys_cloud_picker = true;
         }
     }
@@ -6376,27 +6595,46 @@ mod verification {
         app.keys_open = true;
         app.event(keys_fixture(json!({"unlocked": false, "gate": {"mode": "enter",
             "title": "Enter your Secret Keys password", "text": "", "fields": 1, "button": "Unlock", "skip": false}})));
-        assert!(!app.keys.unlocked && app.key_focus, "Locked, the password takes the cursor");
+        assert!(
+            !app.keys.unlocked && app.key_focus,
+            "Locked, the password takes the cursor"
+        );
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
         assert!(!app.key_focus, "The gate's field took the focus");
         app.event(keys_fixture(json!({})));
-        assert!(app.keys.unlocked && app.key_focus && app.key_type == "const char*",
-            "Opening puts the cursor in Variable with the default type");
+        assert!(
+            app.keys.unlocked && app.key_focus && app.key_type == "const char*",
+            "Opening puts the cursor in Variable with the default type"
+        );
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
         assert!(!app.key_focus);
         (app.key_type, app.key_name, app.key_value) = ("int".into(), "PORT".into(), "8080".into());
         app.event(keys_fixture(json!({"confirm": "PORT",
             "status": "PORT already exists in Local Keys. Do you want to replace it?"})));
-        assert!(app.key_name == "PORT" && app.key_value == "8080" && app.key_type == "int" && !app.key_focus,
-            "A question keeps what was typed");
-        app.event(keys_fixture(json!({"saved": true, "status": "Saved PORT in Local Keys.",
-            "rows": [{"name": "PORT", "type": "int", "label": "int", "value": "8080"}]})));
-        assert!(app.key_name.is_empty() && app.key_value.is_empty() && app.key_type == "const char*"
-            && app.key_focus && app.keys.rows.len() == 1,
-            "A save empties the entry row and returns the cursor to Variable");
+        assert!(
+            app.key_name == "PORT"
+                && app.key_value == "8080"
+                && app.key_type == "int"
+                && !app.key_focus,
+            "A question keeps what was typed"
+        );
+        app.event(keys_fixture(
+            json!({"saved": true, "status": "Saved PORT in Local Keys.",
+            "rows": [{"name": "PORT", "type": "int", "label": "int", "value": "8080"}]}),
+        ));
+        assert!(
+            app.key_name.is_empty()
+                && app.key_value.is_empty()
+                && app.key_type == "const char*"
+                && app.key_focus
+                && app.keys.rows.len() == 1,
+            "A save empties the entry row and returns the cursor to Variable"
+        );
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
         assert!(!app.key_focus, "Variable took the focus");
-        app.event(keys_fixture(json!({"scope": "cloud", "signed_in": false, "usable": false, "rows": []})));
+        app.event(keys_fixture(
+            json!({"scope": "cloud", "signed_in": false, "usable": false, "rows": []}),
+        ));
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
         // An account that does not answer: only the Cloud tab says so, with Try again.
         app.event(keys_fixture(json!({"scope": "cloud", "usable": false, "rows": [],
@@ -6414,18 +6652,205 @@ mod verification {
             app.keys_window(ctx);
             app.cloud_keys_window(ctx);
         });
-        assert!(ctx.memory(|memory| memory.area_rect(egui::Id::new(CLOUD_KEYS_DIALOG))).is_some(),
-            "Add from Cloud is a window of its own");
+        assert!(
+            ctx.memory(|memory| memory.area_rect(egui::Id::new(CLOUD_KEYS_DIALOG)))
+                .is_some(),
+            "Add from Cloud is a window of its own"
+        );
         app.event(keys_fixture(json!({"scope": "local", "cloud_add": true,
             "cloud_keys": [{"name": "API_PORT", "label": "int (MicroPython)"}]})));
-        assert!(!app.keys_cloud_picker, "Another tab closes the picker opened on Global Keys");
-        app.event(keys_fixture(json!({"scope": "global", "confirm": "API_PORT", "confirm_from_cloud": true})));
-        assert!(app.keys.confirm_from_cloud);
+        assert!(
+            !app.keys_cloud_picker,
+            "Another tab closes the picker opened on Global Keys"
+        );
+        app.event(keys_fixture(
+            json!({"scope": "global", "confirm": "API_PORT", "confirm_from_cloud": ["API_PORT"]}),
+        ));
+        assert_eq!(app.keys.confirm_from_cloud, ["API_PORT"]);
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.keys_window(ctx));
         app.close_keys();
         assert!(!app.keys_open && !app.keys.unlocked && app.key_password.is_empty());
         app.event(keys_fixture(json!({})));
-        assert!(!app.keys.unlocked, "A late answer cannot reopen a closed window");
+        assert!(
+            !app.keys.unlocked,
+            "A late answer cannot reopen a closed window"
+        );
+    }
+
+    /// Every text a frame painted and where it is.
+    pub(super) fn painted(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        fn add(shape: &egui::Shape, found: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    found.push((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| add(shape, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        output
+            .shapes
+            .iter()
+            .for_each(|shape| add(&shape.shape, &mut found));
+        found
+    }
+
+    /// One frame of `show` in a window of this size, at rest or with a click at a point.
+    pub(super) fn frame_of(
+        ctx: &egui::Context,
+        size: Vec2,
+        click: Option<egui::Pos2>,
+        mut show: impl FnMut(&egui::Context),
+    ) -> Vec<(String, egui::Rect)> {
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            painted(&ctx.run(input, |ctx| show(ctx)))
+        };
+        if let Some(pos) = click {
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+        for _ in 0..5 {
+            frame(Vec::new()); // A table's columns settle over a few frames.
+        }
+        frame(Vec::new())
+    }
+
+    #[test]
+    fn secret_keys_show_and_hide_in_one_column_at_the_end_of_the_rows() {
+        for size in [egui::vec2(1280.0, 800.0), egui::vec2(430.0, 700.0)] {
+            let ctx = egui::Context::default();
+            let mut app = LiteApp::with_context(&ctx, true);
+            app.keys_open = true;
+            app.keys_grown = true;
+            let long = "8f3a".repeat(20);
+            app.event(keys_fixture(json!({"rows": [
+                {"name": "A", "type": "int", "label": "int", "value": "1"},
+                {"name": "LONG_TOKEN", "type": "const char*", "label": "const char*", "value": long},
+                {"name": "OTHER", "type": "const char*", "label": "const char*", "value": null},
+                {"name": "WIFI_PASSWORD", "type": "const char*", "label": "const char*", "value": "secret"}]})));
+            let texts = frame_of(&ctx, size, None, |ctx| app.keys_window(ctx));
+            let of = |texts: &[(String, egui::Rect)], label: &str| -> Vec<egui::Rect> {
+                texts
+                    .iter()
+                    .filter(|(text, _)| text == label)
+                    .map(|(_, rect)| *rect)
+                    .collect()
+            };
+            let show = of(&texts, "Show");
+            assert_eq!(
+                show.len(),
+                3,
+                "One button for each key this computer can read"
+            );
+            let window = ctx
+                .memory(|memory| memory.area_rect(egui::Id::new(SECRET_KEYS_DIALOG)))
+                .unwrap();
+            assert!(
+                (0.0..50.0).contains(&(window.right() - show[0].right())),
+                "{size:?}: {show:?} in {window:?}"
+            );
+            let column = |rects: &[egui::Rect]| {
+                assert!(
+                    rects
+                        .iter()
+                        .all(|rect| (rect.center().x - rects[0].center().x).abs() < 1.5),
+                    "{size:?}: {rects:?}"
+                );
+            };
+            column(&show);
+            let (name, last) = (of(&texts, "WIFI_PASSWORD")[0], show[2]);
+            assert!(
+                last.left() > name.right() && (last.center().y - name.center().y).abs() < 2.0,
+                "{size:?}: a button ends its own row: {name:?} {last:?}"
+            );
+            // A key that shows leaves its button in the column, and a long one wraps before it.
+            let texts = frame_of(&ctx, size, Some(show[1].center()), |ctx| {
+                app.keys_window(ctx)
+            });
+            assert!(
+                app.key_shown.contains("LONG_TOKEN"),
+                "{size:?}: {show:?} {texts:?}"
+            );
+            let hide = of(&texts, "Hide")[0];
+            column(&[vec![hide], of(&texts, "Show")].concat());
+            let value = of(&texts, &long)[0];
+            assert!(
+                value.right() < hide.left(),
+                "{size:?}: {value:?} reaches {hide:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn several_cloud_keys_are_ticked_and_added_together() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.keys_open = true;
+        app.keys_grown = true;
+        app.event(keys_fixture(json!({"scope": "global", "cloud_add": true, "priority": "local",
+            "cloud_keys": [{"name": "HOST", "label": "const char*"}, {"name": "PORT", "label": "int"},
+                           {"name": "TOKEN", "label": "const char*"}]})));
+        app.keys_cloud_picker = true;
+        let size = egui::vec2(1280.0, 800.0);
+        let press = |app: &mut LiteApp, label: Option<&str>| {
+            let at = label.map(|label| {
+                let texts = frame_of(&ctx, size, None, |ctx| app.cloud_keys_window(ctx));
+                texts
+                    .iter()
+                    .find(|(text, _)| text == label)
+                    .unwrap_or_else(|| panic!("{label} in {texts:?}"))
+                    .1
+                    .center()
+            });
+            frame_of(&ctx, size, at, |ctx| app.cloud_keys_window(ctx))
+        };
+        press(&mut app, Some("Add key"));
+        assert!(
+            app.requests.is_empty() && app.keys_cloud_picker,
+            "Nothing is ticked, so nothing is added"
+        );
+        for name in ["TOKEN", "PORT", "HOST", "PORT"] {
+            press(&mut app, Some(name)); // The second click on PORT unticks it.
+        }
+        press(&mut app, Some("Add 2 keys"));
+        assert_eq!(
+            app.requests,
+            [json!({"action": "add_from_cloud", "names": ["HOST", "TOKEN"]})]
+        );
+        assert!(!app.keys_cloud_picker);
+        // A name both lists have: the sketch chooses the list its builds take it from.
+        app.keys_waiting = false;
+        let texts = frame_of(&ctx, size, None, |ctx| app.keys_window(ctx));
+        let global = texts
+            .iter()
+            .find(|(text, _)| text == "Global")
+            .expect("The choice is offered")
+            .1
+            .center();
+        frame_of(&ctx, size, Some(global), |ctx| app.keys_window(ctx));
+        assert_eq!(
+            app.requests[1..],
+            [json!({"action": "priority", "scope": "global"})]
+        );
+        app.event(keys_fixture(json!({"scope": "cloud"})));
+        let texts = frame_of(&ctx, size, None, |ctx| app.keys_window(ctx));
+        assert!(
+            !texts.iter().any(|(text, _)| text == "Global"),
+            "Cloud Keys has no such choice"
+        );
     }
 
     #[test]
@@ -6437,7 +6862,10 @@ mod verification {
             "title": "Enter your Secret Keys password", "text": "", "fields": 1, "button": "Unlock", "skip": false}})));
         let at = |time: f64| egui::RawInput {
             time: Some(time),
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
             ..Default::default()
         };
         let size = |ctx: &egui::Context| {
@@ -6452,8 +6880,10 @@ mod verification {
                     && let [_, egui::Shape::Rect(frame)] = shapes.as_slice()
                 {
                     let center = frame.rect.center();
-                    assert!(center.distance(egui::pos2(640.0, 400.0)) <= 2.0,
-                        "The painted window stays centered: {center:?} at {time}");
+                    assert!(
+                        center.distance(egui::pos2(640.0, 400.0)) <= 2.0,
+                        "The painted window stays centered: {center:?} at {time}"
+                    );
                     return true;
                 }
             }
@@ -6463,17 +6893,26 @@ mod verification {
             render(&mut app, time);
         }
         let locked = size(&ctx);
-        assert!(locked.x < 520.0 && locked.y < 380.0, "The password asks in a small window: {locked:?}");
+        assert!(
+            locked.x < 520.0 && locked.y < 380.0,
+            "The password asks in a small window: {locked:?}"
+        );
         app.event(keys_fixture(json!({})));
         assert!(render(&mut app, 1.0));
         assert!(render(&mut app, 1.12));
         let middle = size(&ctx);
-        assert!(middle.x > locked.x && !app.keys_grown, "Unlocking grows the window: {middle:?}");
+        assert!(
+            middle.x > locked.x && !app.keys_grown,
+            "Unlocking grows the window: {middle:?}"
+        );
         for time in [1.5, 1.6, 1.7] {
             assert!(render(&mut app, time));
         }
         let full = size(&ctx);
-        assert!(app.keys_grown && full.x > middle.x && full.y > middle.y, "The keys reach full size: {full:?}");
+        assert!(
+            app.keys_grown && full.x > middle.x && full.y > middle.y,
+            "The keys reach full size: {full:?}"
+        );
         app.close_keys();
         assert!(app.keys_grow.is_none() && !app.keys_grown && !app.keys_cloud_picker);
     }
@@ -7147,7 +7586,10 @@ mod verification {
         assert_eq!(idle, "Not connected");
         // Blinking: green while an action runs, red for a DTR/RTS reset, yellow when reachable
         // with an issue. Steady: everything else.
-        assert_eq!(port_status("busy", false), (green, "Busy with the current action", true));
+        assert_eq!(
+            port_status("busy", false),
+            (green, "Busy with the current action", true)
+        );
         assert_eq!(port_status("resetting", true).0, red);
         assert!(port_status("resetting", false).2);
         for issue in ["no_server", "no_answer"] {
@@ -7163,7 +7605,10 @@ mod verification {
         app.port = "/dev/ttyUSB0".into();
         let now = Instant::now();
         let status = |app: &mut LiteApp, data: serde_json::Value| {
-            app.event(Event { event: "serial:status".into(), data });
+            app.event(Event {
+                event: "serial:status".into(),
+                data,
+            });
         };
         status(&mut app, json!({"connected": true, "state": "connected"}));
         assert_eq!(app.port_light(now), "connected");
@@ -7173,18 +7618,40 @@ mod verification {
         app.phase = "reset".into();
         assert_eq!(app.port_light(now), "resetting");
         app.busy = false;
-        app.event(Event { event: "port:reset".into(), data: json!({"port": "/dev/ttyUSB9"}) });
-        assert_eq!(app.port_light(now), "connected", "another port's reset leaves this mark alone");
-        app.event(Event { event: "port:reset".into(), data: json!({"port": "/dev/ttyUSB0"}) });
+        app.event(Event {
+            event: "port:reset".into(),
+            data: json!({"port": "/dev/ttyUSB9"}),
+        });
+        assert_eq!(
+            app.port_light(now),
+            "connected",
+            "another port's reset leaves this mark alone"
+        );
+        app.event(Event {
+            event: "port:reset".into(),
+            data: json!({"port": "/dev/ttyUSB0"}),
+        });
         assert_eq!(app.port_light(Instant::now()), "resetting");
         assert_eq!(app.port_light(Instant::now() + RESET_BLINK), "connected");
-        status(&mut app, json!({"connected": false, "state": "reconnecting", "online": true}));
+        status(
+            &mut app,
+            json!({"connected": false, "state": "reconnecting", "online": true}),
+        );
         assert_eq!(app.port_light(Instant::now() + RESET_BLINK), "no_server");
-        status(&mut app, json!({"connected": false, "state": "reconnecting", "online": true, "issue": "no_answer"}));
+        status(
+            &mut app,
+            json!({"connected": false, "state": "reconnecting", "online": true, "issue": "no_answer"}),
+        );
         assert_eq!(app.port_light(Instant::now() + RESET_BLINK), "no_answer");
-        status(&mut app, json!({"connected": false, "state": "reconnecting"}));
+        status(
+            &mut app,
+            json!({"connected": false, "state": "reconnecting"}),
+        );
         assert_eq!(app.port_light(Instant::now() + RESET_BLINK), "reconnecting");
-        status(&mut app, json!({"connected": false, "state": "disconnected"}));
+        status(
+            &mut app,
+            json!({"connected": false, "state": "disconnected"}),
+        );
         assert_eq!(app.port_light(Instant::now() + RESET_BLINK), "disconnected");
     }
 
@@ -7266,10 +7733,11 @@ mod verification {
                     screen.expand(1.0).contains_rect(window),
                     "Board picker exceeds {size:?} at {scale}: {window:?}"
                 );
+                let listed: Vec<_> = app.board_rows.iter().map(|(name, _)| name).collect();
+                let boards: Vec<_> = app.boards.iter().map(|board| &board.name).collect();
                 assert_eq!(
-                    app.board_rows.len(),
-                    3,
-                    "Recent boards must not be duplicated in all boards"
+                    listed, boards,
+                    "A recent board has no second place in this list"
                 );
                 let first = app.board_rows[0].1;
                 for (_, row) in &app.board_rows {
@@ -7556,8 +8024,18 @@ mod verification {
         // The worker keys each boot row by its pattern; the waiting row is a live row.
         let key = Some("1:pattern:boot");
         let mut log = Log::default();
-        log.push_progress("  Boot connection [ ▱▰▰▱ ] | Hold BOOT.", "orange", true, key);
-        log.push_progress("  Boot connection [ ▱▱▰▰ ] | Hold BOOT..", "orange", true, key);
+        log.push_progress(
+            "  Boot connection [ ▱▰▰▱ ] | Hold BOOT.",
+            "orange",
+            true,
+            key,
+        );
+        log.push_progress(
+            "  Boot connection [ ▱▱▰▰ ] | Hold BOOT..",
+            "orange",
+            true,
+            key,
+        );
         log.push_progress(
             "  Boot connection [ ▰▰▰▰ ] | Connected — release BOOT",
             "success",
@@ -7576,7 +8054,11 @@ mod verification {
         app.ready = true;
         app.starting = false;
         assert!(!app.action_running());
-        for (busy, pending, resource_busy) in [(true, false, false), (false, true, false), (false, false, true)] {
+        for (busy, pending, resource_busy) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
             app.busy = busy;
             app.pending = pending;
             app.resource_busy = resource_busy;
@@ -8334,7 +8816,10 @@ mod verification {
         let mut app = LiteApp::with_context(&ctx, true);
         app.serial_tab = true;
         app.action("clean");
-        assert!(app.serial_tab, "other actions leave the chosen monitor alone");
+        assert!(
+            app.serial_tab,
+            "other actions leave the chosen monitor alone"
+        );
     }
 
     #[test]
@@ -8357,7 +8842,7 @@ mod verification {
     fn monitor_options_sit_at_the_bottom_left_under_the_output() {
         for scale in [1.0, 1.5, 2.0] {
             for size in [
-                egui::vec2(500.0, 600.0),
+                egui::vec2(720.0, 600.0), // At 200%, the narrowest window Lite allows.
                 egui::vec2(1000.0, 700.0),
                 egui::vec2(1920.0, 1000.0),
             ] {

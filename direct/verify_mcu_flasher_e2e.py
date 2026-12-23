@@ -793,10 +793,10 @@ class TestTier2_R4_HardwareState_Boundaries(BaseE2ETestCase):
         """ensure_hidden_read_first_md() in file_utils contains synchronized skill templates."""
         from main.core import file_utils
         from main.core.sketch_guidance import SKILL_NAMES
-        # Codex installed beside the built-in OpenCode: both folders get the skills.
-        with patch.object(file_utils, "_installed_agent_ids", return_value=frozenset({"opencode", "codex"})):
+        # Claude installed beside the built-in OpenCode: both folders get the skills.
+        with patch.object(file_utils, "_installed_agent_ids", return_value=frozenset({"opencode", "claude"})):
             file_utils.ensure_hidden_read_first_md(self.temp_path)
-        for folder in (".opencode", ".agents"):
+        for folder in (".agents", ".claude"):
             for name in SKILL_NAMES:
                 skill = self.temp_path / folder / "skills" / name / "SKILL.md"
                 self.assertTrue(skill.exists(), f"{folder} skill {name} must be generated in sketch dir")

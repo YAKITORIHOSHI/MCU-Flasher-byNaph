@@ -357,6 +357,11 @@ class MCUMainWindow(QMainWindow):
                     toolbar.updateGeometry()
         self._fit_controls_toolbar()
         self._apply_responsive_layout(event.size().width())
+        # The bars have just asked for new gaps. Left to the event loop, that layout comes after this
+        # size's first paint, and every step of a resize shows the bars at their old places first.
+        # A window not on screen yet drops such requests: its first layout stays with the event loop.
+        if self.isVisible():
+            QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         self._layout_timer.start()
 
     def _fit_controls_toolbar(self) -> None:

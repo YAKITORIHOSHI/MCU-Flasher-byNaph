@@ -36,7 +36,7 @@ from main.qt.glass import GlassDialog, GlassWorkspace
 from main.qt.icons import ActionButton, IconLabel, icon
 from main.qt.responsive import ScreenWatcher, fit_dialog
 from main.qt.taskbar import window_hidden, window_shown
-from main.qt.theme import build_stylesheet, glass_tokens, install_no_focus_lines, register_fonts, shortcut_tip
+from main.qt.theme import build_stylesheet, glass_tokens, install_no_focus_lines, register_fonts, shortcut_tip, tips_only_when_cut
 from main.core.config import get_monitor_font_size
 from src.modules import app_identity
 from src.modules import arduino_lib_req as engine
@@ -207,6 +207,7 @@ def _package_list(model, parent=None) -> QListView:
     view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     view.setTextElideMode(Qt.TextElideMode.ElideRight)
     view.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+    tips_only_when_cut(view)
     return view
 
 
@@ -409,7 +410,7 @@ class BrowseTab(QWidget):
         # Very long URLs must not force the pane wider than its splitter share.
         shown = url if len(url or "") <= 70 else url[:67] + "…"
         button.setText(shown or "")
-        button.setToolTip(url or "")
+        button.setToolTip(url if url != shown else "")
         button.setVisible(bool(url))
 
     def _row_icon(self, name):
@@ -1333,6 +1334,7 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
 
         bottom = QHBoxLayout()
         self.status_label = QLabel("Ready")
+        tips_only_when_cut(self.status_label)
         self.status_label.setProperty("packageTone", "dim")
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         bottom.addWidget(self.status_label, 1)

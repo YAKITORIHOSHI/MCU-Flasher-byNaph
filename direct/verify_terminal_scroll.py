@@ -294,6 +294,44 @@ class TerminalScrollChecks(unittest.TestCase):
             self.assertEqual(json.loads(self.js('JSON.stringify(auditZoom)')), [1, -1, -1, 0])
         self.assertEqual(self.js('auditInput.join("")'), '', 'Zoom keys must not reach the shell')
 
+    def check_enter_always_submits(self, variant):
+        self.load_renderer(variant)
+        target = self.view.focusProxy() or self.view
+        target.setFocus()
+        self.js("auditTerm.focus(); true")
+        # Windows text suggestions, touch keyboards and IMEs hand a key over as keyCode 229, commit a line break
+        # of their own, or both; whatever the page does not take, the browser writes into the hidden text box.
+        handed = '''((code, inputType, data, composing) => {
+          const box = auditTerm.textarea, options = {bubbles: true, cancelable: true};
+          box.value = 'a';
+          auditInput.length = 0;
+          if (code) box.dispatchEvent(new KeyboardEvent('keydown',
+            {key: 'Process', code, keyCode: 229, isComposing: composing, ...options}));
+          if (inputType && box.dispatchEvent(new InputEvent('beforeinput', {inputType, data, ...options})))
+            document.execCommand(inputType, false, data);
+          return true;
+        })'''
+        for code, kind, data, composing, expected in (
+                ('Enter', '', None, False, '\r'), ('NumpadEnter', '', None, False, '\r'),
+                ('Enter', 'insertLineBreak', None, False, '\r'), ('Enter', 'insertText', '\n', False, '\r'),
+                ('', 'insertLineBreak', None, False, '\r'), ('', 'insertText', '\n', False, '\r'),
+                ('Escape', '', None, False, '\x1b'), ('Backspace', 'delete', None, False, '\x7f'),
+                ('Enter', '', None, True, '')):  # Enter that only accepts an IME's candidate is not a submit.
+            with self.subTest(renderer=variant, code=code, kind=kind, composing=composing):
+                self.assertTrue(self.js(f"{handed}({', '.join(map(json.dumps, (code, kind, data, composing)))})"))
+                QTest.qWait(60)
+                self.assertEqual(self.js('auditInput.join("")'), expected)
+        self.js('auditInput.length = 0; true')
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            QTest.keyClick(target, key)
+        self.wait_for(lambda: self.js('auditInput.join("")') == '\r\r', 'An ordinary Enter must submit once')
+
+    def test_windows_enter_always_submits(self):
+        self.check_enter_always_submits('windows')
+
+    def test_ubuntu_enter_always_submits(self):
+        self.check_enter_always_submits('ubuntu')
+
     def test_ubuntu_dropped_files_arrive_as_their_quoted_paths(self):
         from PySide6.QtCore import QMimeData
         from PySide6.QtGui import QDragEnterEvent, QDropEvent

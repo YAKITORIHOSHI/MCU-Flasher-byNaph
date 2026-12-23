@@ -8,6 +8,7 @@ import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, QSignalBlocker, QThreadPool, QTimer,
                             Signal)
@@ -25,12 +26,12 @@ from gui.esp_session import EspSession
 from gui.inspector import BoardPanel, NoBoard, boards_by_part
 from gui.panels import PartsPanel, PropertyDialog, SerialPanel
 from gui.pins_panel import PinsPanel, pin_connections
-from gui.projects import ProjectPicker, default_parent, file_dialog, new_project, open_file_dialog, open_project
+from gui.projects import ProjectPicker, cloud_service, default_parent, file_dialog, new_project, open_file_dialog, open_project
 from gui.schematic_editor import HINT as SCHEMATIC_HINT, SchematicCanvas
 from gui.schematic_view import CircuitSchematic, save_pdf
 from gui.sketch_project import Sketch, SketchFolder
 from gui.uno_sketch import EMPTY_SKETCH, ArduinoSketchPanel, BuiltSketch
-from main.core.simulator_link import listen_for_flasher, open_in_flasher
+from main.core.simulator_link import listen_for_flasher
 from main.qt.sketch_tools.wiring_theme import drawing_theme
 from sim.avr.machine import BOARD_PINS, UNO_VCC
 from sim.engine import EngineThread, SimulatorEngine
@@ -39,15 +40,13 @@ from sim.firmware import FirmwareError
 from sim.light import DataLight
 from sim.parts import create_part
 from sim.parts.basic import ResistorPart
-from sim.parts.integrated import DCSupply
+from sim.parts.integrated import SUPPLIES
 from sim.pinhub import MCU, board_pin
 from sim.power import BoardPower
 
 SPEEDS = (("0.05×", 0.05), ("0.1×", 0.1), ("0.25×", 0.25), ("0.5×", 0.5),
           ("Full speed", 1.0))
 DEFAULT_SPEED_INDEX = 4
-# MCU Flasher's names for the simulator's boards, for a sketch it has no board for yet.
-FLASHER_BOARDS = {"esp32": "ESP32 Dev Module", "esp32s3": "ESP32S3 Dev Module", "esp32c3": "ESP32C3 Dev Module"}
 
 
 @dataclass
@@ -96,6 +95,7 @@ class EngineBridge(QObject):
 
 class MainWindow(QMainWindow):
     _folder_looked = Signal(object, bool)
+    _project_windows = set()
 
     def __init__(self, initial_firmware: str | None = None, initial_board: str = "uno", project=None):
         super().__init__()
@@ -206,29 +206,23 @@ class MainWindow(QMainWindow):
 
         self._brand_icon = QLabel()
         self._brand_icon.setFixedSize(26, 26)
-        self._brand_icon.setToolTip("MCU Simulator")
         self._brand_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         bar.addWidget(self._brand_icon)
         beta = QLabel("BETA")
         beta.setObjectName("sim-beta")
-        beta.setToolTip("MCU Simulator is a beta: parts of it can still change or go wrong.")
         beta.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         bar.addWidget(beta)
 
         self._project_btn = QPushButton("Project", bar)
-        self._project_btn.setToolTip("Open or create a simulator project")
+        self._project_btn.setToolTip("Choose where to open a project (Ctrl+O)")
         self._project_btn.clicked.connect(self.show_project_picker)
+        self._project_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._project_btn.customContextMenuRequested.connect(lambda _: self.show_project_picker(native=True))
         bar.addWidget(self._project_btn)
         self._resources = None
         self._resources_btn = QPushButton("Resources", bar)
-        self._resources_btn.setToolTip("See the installed libraries and install more from the library index")
         self._resources_btn.clicked.connect(self._open_resources)
         bar.addWidget(self._resources_btn)
-        self._flash_btn = QPushButton("Flash", bar)
-        self._flash_btn.setToolTip("Save, then open this sketch in MCU Flasher to upload it to a real board")
-        self._flash_btn.setEnabled(False)
-        self._flash_btn.clicked.connect(self._flash)
-        bar.addWidget(self._flash_btn)
 
         line = QFrame(bar)  # Windows draws the toolbar's own separator as a black bar
         line.setObjectName("separator-vertical")
@@ -265,7 +259,6 @@ class MainWindow(QMainWindow):
 
         self._charge_flow_check = QCheckBox("Charge flow", bar)
         self._charge_flow_check.setChecked(theme.saved_settings().value("charge_flow", True, bool))
-        self._charge_flow_check.setToolTip("Show moving charge markers on the circuit wires.")
         self._charge_flow_check.toggled.connect(self._set_charge_flow)
         bar.addWidget(self._charge_flow_check)
 
@@ -282,7 +275,6 @@ class MainWindow(QMainWindow):
             if self._theme_combo.itemData(i) == active:
                 self._theme_combo.setCurrentIndex(i)
                 break
-        self._theme_combo.setToolTip("Simulator theme. Your choice is saved for the next launch.")
         self._theme_combo.currentIndexChanged.connect(self._theme_selected)
         bar.addWidget(self._theme_combo)
 
@@ -412,6 +404,7 @@ class MainWindow(QMainWindow):
 
         QShortcut(QKeySequence("F5"), self, self._toggle_run)
         QShortcut(QKeySequence("Ctrl+R"), self, self._reset)
+        QShortcut(QKeySequence.StandardKey.Open, self, self.show_project_picker)
         QShortcut(QKeySequence("Ctrl+Shift+O"), self, self.show_project_picker)
         self._save_schematic_action = QAction("Save Project", self)
         self._save_schematic_action.setShortcut(QKeySequence("Ctrl+S"))
@@ -450,7 +443,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(theme.sim_icon())
         self._brand_icon.setPixmap(theme.sim_icon().pixmap(24, 24))
         for button, glyph in ((self._reset_btn, "reload"), (self._project_btn, "file"), (self._resources_btn, "package"),
-                              (self._flash_btn, "upload"), (self._play_btn, "resume"), (self._pause_btn, "pause"), (self._stop_btn, "stop")):
+                              (self._play_btn, "resume"), (self._pause_btn, "pause"), (self._stop_btn, "stop")):
             button.setIcon(icon(glyph, accent, size=16))
         # Room for the longest usual status, so the toolbar stays still when the text changes.
         self._status_chip.setMinimumWidth(
@@ -514,6 +507,7 @@ class MainWindow(QMainWindow):
                 self._folder_board, source, folder = uid, self._folder_sketch or self._folder.sketch(), self._folder
             source = sources.get(uid) or source or Sketch(EMPTY_SKETCH, "Sketch.ino")
             sketch.set_sketch(source, folder)
+            sketch.files.secret_keys_requested.connect(self._open_secret_keys)
             sketch.upload_requested.connect(lambda uid=uid: self._request_run((uid,), upload=True))
             sketch.compiling.connect(lambda busy, uid=uid: self._compile_changed(uid, busy))
             sketch.firmware_ready.connect(lambda path, uid=uid: self._start_compiled_firmware(uid, path))
@@ -696,6 +690,7 @@ class MainWindow(QMainWindow):
         self.engine_thread.circuit_active = active and not paused
         preparing = any(session.state in ("preparing", "starting") or session._command for session in sessions)
         busy = self._compiling or preparing
+        self._project_btn.setEnabled(not busy)
         self._play_btn.setEnabled(can_play and self._project_open and not busy)
         self._pause_btn.setEnabled(active and not paused and not preparing)
         self._stop_btn.setEnabled(active or busy)
@@ -747,22 +742,50 @@ class MainWindow(QMainWindow):
             with self.engine_thread.lock:
                 self.engine.reset_esp_circuit(uid, preserve_parts=True)
 
-    def show_project_picker(self) -> None:
-        if self._project_picker is not None:
+    def _project_action_busy(self) -> bool:
+        return self._compiling or any(program.esp and (program.esp.state in ("preparing", "starting")
+                                                      or program.esp._command) for program in self._programs.values())
+
+    def show_project_picker(self, *, native=False) -> None:
+        if self._project_picker is not None or self._project_action_busy():
             return
-        before = self._saved_schematic
-        dialog = ProjectPicker(self, confirm=self._confirm_project_change, folder=self._folder,
-                               save=self._choose_save_project if self._save_schematic_action.isEnabled() else None)
+        dialog = ProjectPicker(self, save=self._choose_save_project if self._save_schematic_action.isEnabled() else None)
         self._project_picker = dialog
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
 
         def choose():
-            if not (dialog.opened_existing and self._saved_open_project(dialog.project[2], before)):
+            if dialog.project is not None:
                 self._replace_project(*dialog.project)
 
         dialog.accepted.connect(choose)
         dialog.finished.connect(lambda _: setattr(self, "_project_picker", None))
+        if native and dialog.open_with_native_picker():
+            if dialog.result() != dialog.DialogCode.Accepted:
+                dialog.reject()
+            return
         dialog.open()
+
+    @classmethod
+    def open_project_window(cls, project) -> None:
+        from main.qt.responsive import ScreenWatcher
+
+        window = cls(project=project)
+        window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        cls._project_windows.add(window)
+        window.destroyed.connect(lambda: cls._project_windows.discard(window))
+        window._screen_watcher = ScreenWatcher(window)
+        QTimer.singleShot(0, window, window.show)
+
+    def _show_project_file(self, path: str) -> None:
+        if self._folder is None or self._folder_board not in self._programs:
+            return
+        try:
+            name = Path(path).relative_to(self._folder.root).as_posix()
+        except ValueError:
+            return
+        files = self._programs[self._folder_board].sketch.files
+        if files.show_file(name):
+            self._select_board(self._folder_board, edit=True)
 
     def _open_resources(self) -> None:
         if self._resources is None:
@@ -770,21 +793,25 @@ class MainWindow(QMainWindow):
             self._resources = Resources(lambda: self._compiling)
         self._resources.open()
 
-    def _flash(self) -> None:
-        """Save, then show the project's sketch in MCU Flasher, which uploads to real boards."""
-        if not self._choose_save_project(in_folder=True):
-            return
-        key = self._board_keys().get(self._folder_board)
-        board = "Arduino UNO" if key == "uno" else FLASHER_BOARDS.get(ESP_BOARDS[key].machine, "") if key else ""
-        if problem := open_in_flasher(self._folder.root, board):
-            QMessageBox.information(self, "MCU Flasher", problem)
+    def _open_secret_keys(self, sketch_dir: Path | None) -> None:
+        from main.qt.secret_keys_window import SecretKeysWindow
 
-    def _choose_save_project(self, *, in_folder=False) -> bool:
-        """Save. A Ghost Sketch first gets a name and its own folder, as in MCU Flasher, and with ``in_folder``
-        so does a project that keeps its sketch inside its .mcusim."""
+        window = getattr(self, "_secret_keys_window", None)
+        if window is None:
+            backend = SimpleNamespace(sketch_dir_path=sketch_dir, cloud_sketch_service=cloud_service())
+            window = self._secret_keys_window = SecretKeysWindow(backend, parent=self)
+        else:
+            window._backend.sketch_dir_path = sketch_dir
+            window.show_scope(window._scope)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _choose_save_project(self) -> bool:
+        """Save. A Ghost Sketch first gets a name and its own folder, as in MCU Flasher."""
         if not self._save_schematic_action.isEnabled():
             return False
-        if self._schematic_path is not None and (self._folder is not None or not in_folder):
+        if self._schematic_path is not None:
             return self._save_schematic(self._schematic_path)
         from main.qt.ghost_sketch import ask_ghost_save_location
 
@@ -799,6 +826,14 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "Save Project", str(exc))
             return False
+        self._use_named_folder(folder, board)
+        if not self._save_schematic(folder.circuit):
+            return False
+        from main.core.config import add_recent_project
+        add_recent_project(str(folder.root))
+        return True
+
+    def _use_named_folder(self, folder: SketchFolder, board) -> None:
         self._use_folder(folder)
         self._folder_board, self._folder_sketch = board, None if board else folder.sketch()
         self._project_label = folder.root.name
@@ -810,11 +845,27 @@ class MainWindow(QMainWindow):
             program.running_source = rename(program.running_source)
             if program.build is not None:
                 program.build = replace(program.build, source=rename(program.build.source))
-        if not self._save_schematic(folder.circuit):
-            return False
-        from main.core.config import add_recent_project
-        add_recent_project(str(folder.root))
-        return True
+
+    def _rename_open_folder(self, name, rename) -> dict:
+        if self._project_action_busy() or not self._choose_save_project():
+            return {"success": False, "error": "Save the project before renaming it."}
+        folder, board = self._folder, self._folder_board
+        circuit = folder.root / f"{name}.mcusim"
+        if circuit.exists() and not circuit.samefile(folder.circuit):
+            return {"success": False, "error": f"{circuit.name} already exists. Choose another sketch name."}
+        self._use_folder(None)
+        result = None
+        try:
+            result = rename()
+        finally:
+            if result and result.get("renamed"):
+                folder = folder.moved_to(Path(result["path"]))
+                self._use_named_folder(folder, board)
+                self._schematic_path = folder.circuit
+                self._update_window_title()
+            else:
+                self._use_folder(folder)
+        return result
 
     def _circuit_snapshot(self) -> dict:
         """Everything the .mcusim holds. The sketch in the project's own folder is in its own files."""
@@ -893,7 +944,7 @@ class MainWindow(QMainWindow):
         self._replace_project(*project)
 
     def _save_sketch(self) -> None:
-        """Save the code that is about to run, as MCU Flasher does before a build: it then flashes what was tried."""
+        """Save the code that is about to run, as MCU Flasher does before a build."""
         if self._folder is None or not self._folder.root.is_dir():
             return
         try:
@@ -1171,7 +1222,7 @@ class MainWindow(QMainWindow):
         self._connect_scene()
 
     def _replace_project(self, scene: CircuitScene, sketch, path: Path | None, label: str,
-                         folder: SketchFolder | None = None) -> None:
+                         folder: SketchFolder | None = None, active_file: str | None = None) -> None:
         self._cancel_builds()
         self._bench_state = "stopped"
         self.engine_thread.circuit_active = False
@@ -1190,7 +1241,6 @@ class MainWindow(QMainWindow):
         self._project_label = label
         self._splitter.setEnabled(True)
         self._save_schematic_action.setEnabled(True)
-        self._flash_btn.setEnabled(True)
         with self.engine_thread.lock:
             self.engine.set_live(False)
             self.engine.set_usb_power(())
@@ -1202,6 +1252,8 @@ class MainWindow(QMainWindow):
         self._perf.update(cycles=0, t=time.monotonic(), mhz=0.0)
         self._sync_programs(sources)
         self._open_page(self._sketch_pages if scene.boards else self.palette)
+        if active_file:
+            self._show_project_file(active_file)
         self._canvas_tabs.setCurrentWidget(self.view)
         self.view.frame_board()
         self._sync_parts_panel()
@@ -1237,6 +1289,8 @@ class MainWindow(QMainWindow):
         self._failed_builds = []
         for uid in self._run_targets:
             program = self._programs[uid]
+            if not upload:
+                program.sketch.refresh_key_digest()
             if upload or (program.running_source != program.sketch.current_code()
                           and self._current_build(program) is None):
                 self._build_queue.append(uid)
@@ -1270,8 +1324,10 @@ class MainWindow(QMainWindow):
             return
         for uid in targets:
             program = self._programs[uid]
-            if program.running_source != program.sketch.current_code() and self._current_build(program) is None:
-                program.sketch._append("\nThe sketch changed during compilation. Run again to build the current code.\n")
+            program.sketch.refresh_key_digest()
+            if ((self._uploading or program.running_source != program.sketch.current_code())
+                    and self._current_build(program) is None):
+                program.sketch._append("\nThe sketch or its Secret Keys changed during compilation. Run again.\n")
                 self._select_board(uid, edit=True)
                 self._update_controls()
                 return
@@ -1533,7 +1589,7 @@ class MainWindow(QMainWindow):
                 return
             for name, value in dlg.values.items():
                 part.set_prop(name, value)
-            if isinstance(part, DCSupply):
+            if isinstance(part, SUPPLIES):
                 self.engine.refresh_power()
                 self.scene.part_items[part_id].show_setting(focus_property, linger=focus_property is not None)
         self._history_timer.start(0)
@@ -1541,7 +1597,7 @@ class MainWindow(QMainWindow):
         self._refresh_live()
 
     def _can_edit_properties(self, part) -> bool:
-        return self.scene.editable or (isinstance(part, (ResistorPart, DCSupply)) and self._controls_live())
+        return self.scene.editable or (isinstance(part, (ResistorPart, *SUPPLIES)) and self._controls_live())
 
     def _controls_live(self) -> bool:
         """Knobs and values stay usable while a running circuit waits for an upload."""
@@ -1579,7 +1635,7 @@ class MainWindow(QMainWindow):
     def _set_supply_control(self, part_id, prop, value):
         with self.engine_thread.lock:
             part = self.engine.part(part_id)
-            if not isinstance(part, DCSupply) or not self._can_edit_properties(part):
+            if not isinstance(part, SUPPLIES) or not self._can_edit_properties(part):
                 return
             part.set_prop(prop, value)
             self.engine.refresh_power()
@@ -1708,7 +1764,8 @@ class MainWindow(QMainWindow):
             fed = state.ready or state.brownout
             tx, rx = ((program.tx_light.level_at(now), program.rx_light.level_at(now)) if fed and program else (0.0, 0.0))
             rail = self.engine.hub.mcu.get(board_pin(uid, UNO_VCC), {})
-            board.set_lamps(on=rail.get("strength", 1.0) if fed else 0.0, tx=tx, rx=rx, data=max(tx, rx),
+            rgb = program.esp.rgb.get(board.esp.rgb_pin, 0) if fed and program and program.esp else 0
+            board.set_lamps(on=rail.get("strength", 1.0) if fed else 0.0, tx=tx, rx=rx, data=max(tx, rx), rgb=rgb,
                             l=uno.light.brightness_at(uno.machine.cpu.cycles) if uno and uno.machine else 0.0)
         self.scene.refresh_animation(cycles)
 

@@ -635,9 +635,6 @@ class OpenCodeConfigChecks(unittest.TestCase):
         jsonc.parent.mkdir(parents=True)
         text = '{\n  // providers configured by hand\n  "model": "fixture/model",\n}\n'
         jsonc.write_text(text, encoding="utf-8")
-        plain = home / ".opencode/config.json"
-        plain.parent.mkdir(parents=True)
-        plain.write_text('\ufeff{"theme": "fixture"}', encoding="utf-8")
         source = ROOT / "src/modules/dedicated_AI.py"
         tree = ast.parse(source.read_text(encoding="utf-8-sig"))
         namespace = dict(Path=Path, json=json)
@@ -646,8 +643,11 @@ class OpenCodeConfigChecks(unittest.TestCase):
             type_ignores=[]), str(source), "exec"), namespace)
         with patch.object(Path, "home", return_value=home):
             namespace["_ensure_opencode_config"]()
-        self.assertEqual(jsonc.read_text(encoding="utf-8"), text)
-        self.assertEqual(json.loads(plain.read_text(encoding="utf-8")), {"theme": "fixture", "autoupdate": False})
+            self.assertEqual(jsonc.read_text(encoding="utf-8"), text)
+            jsonc.write_text('\ufeff{"theme": "fixture"}', encoding="utf-8")
+            namespace["_ensure_opencode_config"]()
+        self.assertEqual(json.loads(jsonc.read_text(encoding="utf-8")), {"theme": "fixture", "autoupdate": False})
+        self.assertFalse((home / ".opencode").exists(), "OpenCode reads no config.json there and fills it with packages")
 
 
 class OpenCodeInstallChecks(unittest.TestCase):

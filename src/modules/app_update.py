@@ -107,6 +107,16 @@ REQUIRED_SOURCE_FILES = frozenset((
     "direct/ubuntu/run.sh",
     "LAUNCHER/README.md",
 ))
+# The three programs of one folder, by files each cannot start without.
+PROGRAM_FILES = {
+    "MCU Flasher": ("mcu_flash_gui.py", "main/core/config.py", "src/modules/bootstrap.py", "direct/ubuntu/run.sh",
+                    "direct/windows/run.vbs", "LAUNCHER/UBUNTU"),
+    "MCU Lite": ("LITE-MODE/WINDOWS.exe", "LITE-MODE/UBUNTU", "LITE-MODE/UBUNTU_ARM64", "LITE-MODE/run.sh",
+                 "LITE-MODE/python/worker.py"),
+    "MCU Simulator": ("SIMULATOR/WINDOWS.exe", "SIMULATOR/UBUNTU", "SIMULATOR/run.sh",
+                      "SIMULATOR/mcu_simulator/bootstrap.py", "SIMULATOR/mcu_simulator/main.py"),
+}
+RESTORES_A_DAY = 3
 _COMMIT = re.compile(r"^[0-9a-f]{40,64}$")
 _BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 _INVALID_PATH_CHARACTERS = frozenset('<>:"|?*')
@@ -121,6 +131,7 @@ _PROTECTED_TOP_LEVEL = frozenset((
     ".git", ".mcu_flasher_build_cache", ".mcu_ai_edits", ".pio", ".vscode",
     ".clangd", ".opencode", "temp", "logs", "env", ".venv", ".venv-linux",
     ".venv-macos", ".ubuntu-tools", ".macos-tools", ".ai-agents", "index_json", "installers",
+    "mcu_flasher_apk",  # The phone app's source: no desktop copy runs it.
 ))
 _PROTECTED_DYNAMIC_FILES = frozenset((
     "src/dbs/bootstrap_config.json",
@@ -954,9 +965,11 @@ def install_staged_source(root: Path | str, source_root: Path | str, source_name
                           state_base: Path | str | None = None,
                           cancelled: Callable[[], bool] | None = None,
                           progress: Callable[[TransferProgress], None] | None = None,
-                          archive_bytes: int | None = None) -> InstalledUpdate:
-    """Apply a pre-validated staged source tree; public for isolated verification."""
-    reason = update_skip_reason(root)
+                          archive_bytes: int | None = None, only_missing: bool = False) -> InstalledUpdate:
+    """Apply a pre-validated staged source tree; public for isolated verification.
+
+    ``only_missing`` adds files that are gone and changes none that exist."""
+    reason = None if only_missing else update_skip_reason(root)
     if reason:
         raise ApplicationUpdateError(f"Automatic application update skipped: {reason}.")
     from src.modules.bootstrap_platformio import extended_windows_path
@@ -997,7 +1010,7 @@ def install_staged_source(root: Path | str, source_root: Path | str, source_name
                 info = destination.lstat()
                 if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
                     raise ApplicationUpdateError("An existing application source file is redirected or invalid.")
-                if _files_equal(source, destination):
+                if only_missing or _files_equal(source, destination):
                     continue
                 _backup_file(destination, backup_root, relative)
             _copy_file_atomically(source, destination, stat.S_IMODE(source.stat().st_mode))
@@ -2004,7 +2017,8 @@ def _apply_source_update_locked(install_root: Path, candidate: SourceCandidate, 
                                 report: Callable[[str], None], state_file: Path,
                                 state_base: Path | str | None, opener: Callable[..., Any],
                                 cancelled: Callable[[], bool] | None,
-                                progress: Callable[[TransferProgress], None] | None) -> InstalledUpdate:
+                                progress: Callable[[TransferProgress], None] | None,
+                                only_missing: bool = False) -> InstalledUpdate:
     try:
         stage_parent = state_file.parent / "staging"
         stage_parent.mkdir(parents=True, exist_ok=True)
@@ -2051,7 +2065,7 @@ def _apply_source_update_locked(install_root: Path, candidate: SourceCandidate, 
         return install_staged_source(install_root, source_root, names, candidate, strategy=strategy,
                                      report=report, state_base=state_base, cancelled=cancelled,
                                      progress=_stage_progress(progress, install_share, began),
-                                     archive_bytes=archive_bytes)
+                                     archive_bytes=archive_bytes, only_missing=only_missing)
     finally:
         # A checkout verified at the exact commit is kept even if installing failed
         # (a locked file, say), so the retry needs no second download. Every use
@@ -2059,3 +2073,64 @@ def _apply_source_update_locked(install_root: Path, candidate: SourceCandidate, 
         if verified_checkout is not None:
             _keep_source_cache(verified_checkout, cache)
         _remove_tree(stage)
+
+
+def missing_programs(root: Path | str) -> list[str]:
+    return [name for name, files in PROGRAM_FILES.items() if not all((Path(root) / file).is_file() for file in files)]
+
+
+def restore_missing_programs(root: Path | str, config: object | None = None, *,
+                             state_base: Path | str | None = None, start: Callable[..., Any] = subprocess.Popen) -> str:
+    """Begin downloading a program that is gone from this folder; return what to tell the person, if anything.
+
+    A process of its own does it, so the program being started neither waits for it nor ends it."""
+    missing = ", ".join(missing_programs(root))
+    if not missing or not automatic_updates_enabled(config) or (Path(root) / ".git").exists():
+        return ""
+    try:
+        install_root = _installation_root(root)
+        record = update_state_path(install_root, state_base=state_base).with_name("restore.json")
+        today, earlier = time.strftime("%Y-%m-%d"), _read_json(record)
+        tries = earlier.get("tries", 0) if earlier.get("day") == today else 0
+        if tries >= RESTORES_A_DAY:
+            # An antivirus that removes a program again would otherwise cost a download at every start.
+            return (f"Still missing after {tries} downloads today: {missing}. Check the internet connection, "
+                    "and whether an antivirus removes it.")
+        _write_json_atomically(record, {"day": today, "tries": tries + 1})
+        logs = install_root / "logs"
+        logs.mkdir(exist_ok=True)
+        apart = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+        with (logs / "restore-programs.log").open("w", encoding="utf-8") as log:
+            start([sys.executable, "-B", "-X", "utf8", str(install_root / "src/modules/app_update.py")],
+                  cwd=install_root, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **apart)
+    except (OSError, ApplicationUpdateError) as exc:
+        return f"Missing from this folder: {missing}. It could not be downloaded again: {exc}"
+    return f"Missing from this folder: {missing}. Downloading again in the background…"
+
+
+def restore_recorded_source(root: Path | str, *, report: Callable[[str], None] = print,
+                            state_base: Path | str | None = None, opener: Callable[..., Any] = urlopen) -> int:
+    """Put back the files of this copy's own revision that are gone, and return how many."""
+    install_root = _installation_root(root)
+    state_file = update_state_path(install_root, state_base=state_base)
+    with _exclusive_update(state_file.parent, report=report, cancelled=None,
+                           timeout=CLONE_TIMEOUT_SECONDS + ARCHIVE_TIMEOUT_SECONDS):
+        if not missing_programs(install_root):
+            return 0  # An update came first, and brought everything.
+        # A copy that differs from its record (a plain GitHub ZIP) fails the check of its critical files,
+        # which undoes this; its next update brings the missing program.
+        record = _read_json(install_root / BUNDLED_REVISION_FILE, limit=4096)
+        candidate = SourceCandidate(str(record.get("commit")), DEFAULT_BRANCH,
+                                    committed_at=_recorded_date(record, "committed_at"))
+        return _apply_source_update_locked(
+            install_root, candidate, report=report, state_file=state_file, state_base=state_base, opener=opener,
+            cancelled=None, progress=None, only_missing=True).changed_files
+
+
+if __name__ == "__main__":  # Started by restore_missing_programs.
+    _root = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(_root))
+    from src.modules.https_trust import ensure_https_trust
+    ensure_https_trust()
+    print("Missing:", ", ".join(missing_programs(_root)), flush=True)
+    print("Files put back:", restore_recorded_source(_root, report=lambda text: print(text, flush=True)), flush=True)

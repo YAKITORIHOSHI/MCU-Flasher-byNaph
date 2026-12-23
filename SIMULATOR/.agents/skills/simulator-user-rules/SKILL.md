@@ -16,67 +16,7 @@ Each rule has the same lines:
 
 To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Where and Guard lines.
 
-## Power and damage
-
-### Too much voltage breaks the part and the simulation goes on
-
-- **Asked:** 2026-12-22, overvoltage must not stop the simulation. The Uno's IC breaks instead, and "Do it on every component".
-- **Where:** `sim/power.py::BoardPower` keeps an overdriven board running, `sim/engine.py::SimulatorEngine.advance_stress` breaks it after a while, and `sim/engine.py::SimulatorEngine.run_idle` keeps the rest moving.
-- **Guard:** `selftest/test_parts.py::test_damage_isolation`, `selftest/test_parts.py::test_supply_stress` and `selftest/test_gui.py::main`.
-- **Ours:** the time until a part breaks, shorter for a bigger overload.
-
-### Show a warning only while a part burns, and no label on a broken part
-
-- **Asked:** 2026-12-22, "don't put the label on the overloaded/damage components just add warning if the component was burning before it actually breaks".
-- **Where:** `gui/circuit_canvas.py::CircuitScene.refresh_stress` shows the badge, and `gui/damage_art.py::StressMarks` draws the heat and then the scorch marks.
-- **Guard:** `selftest/test_gui.py::main`.
-- **Ours:** the toolbar counts burned out parts, and hovering the badge gives the measured value.
-
-### A broken part stays broken until the simulation is reset
-
-- **Asked:** 2026-12-22, "Damaged components must not be recovered just by lowering down the voltage", "it must need a reset simulation".
-- **Where:** only `sim/engine.py::SimulatorEngine._reset_parts` repairs a part or a board.
-- **Guard:** `selftest/test_parts.py::test_damage_isolation` and `selftest/test_gui.py::main`.
-- **Ours:** Stop also repairs, because it ends the simulation. The Uno's own red button does not.
-
-### Reset brings a broken board back with the code it had
-
-- **Asked:** 2026-12-23, "Components was not working as intended if the MCU broke, reset should fix it but it requires me to re-compile and it should not have done that, keep the code working until changed".
-- **Where:** `gui/main_window.py::MainWindow._reset`. Only `gui/main_window.py::MainWindow._request_run` compiles, and only a sketch that changed.
-- **Guard:** `selftest/test_builds.py::check_play_and_upload` and `selftest/test_gui.py::main`.
-
-### Nothing lights, moves or shows a value until Play
-
-- **Asked:** 2026-12-22, "DON'T START COMPONENTS OR DISPLAY ANYTHING IF THE SIMULATION WAS NOT YET RUNNING. E.g. DC PSU and LED".
-- **Where:** `gui/main_window.py::MainWindow._circuit_on` decides, `sim/engine.py::SimulatorEngine.set_live` switches the circuit, and a part asks `sim/parts/base.py::Part.live`.
-- **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
-- **Ours:** Pause keeps the picture as it is, and the supply's knobs can be set while stopped.
-
-### Boards have a red power light, and TX and RX lights that work
-
-- **Asked:** 2026-12-23, L in "RED", "power color red indicator for ESP32 too". With two LEDs, one "should blink fast with inconsistent time interval". With three, "Red is the power, the Green is the Write/Transfer(TX), and the Blue is the Read/Receive(RX)".
-- **Where:** `gui/canvas_items.py::BOARD_LAMPS` and `sim/light.py::DataLight`.
-- **Guard:** `selftest/test_lamps.py::main`.
-- **Ours:** the Uno's TX and RX stay amber. See `simulator-boards`.
-
-### USB gives the Uno 0.5 A and ESP32 boards 2 A, and overloading it makes parts run badly
-
-- **Asked:** 2026-12-22, "the USB power together with each MCU should only 5v@2A", with the real current of LEDs and servos looked up, and later that day "Use 0.5 A on the Uno". When USB is overloaded, "the servo won't run properly due to lack of power" or the LED is "too dim or fluctuating", and the person is led to an external supply.
-- **Where:** `sim/power.py::usb_amps`, `sim/usb_rail.py::UsbRail`, `sim/parts/sensors.py::_ServoMotor.load_amps` and `sim/usb_rail.py::UsbRail.alert`.
-- **Guard:** `selftest/test_parts.py::test_usb_undervolt` and `selftest/test_wiring.py::check_undervolt`.
-- **Ours:** undervolt damages nothing, an Uno carries one servo's start without a warning, its fuse opens after a lasting overload, boards restart when the voltage gets too low, and the warning stands above the board, in the toolbar and in the board's Inspector.
-
-### One scroll step on the DC supply is exactly 0.1
-
-- **Asked:** 2026-12-22, "Scroll Mouse on DC PSU should only increment/decrement exactly +0.1/-0.1".
-- **Where:** `gui/canvas_items.py::DCSupplyItem.scroll_setting` and `gui/canvas_items.py::DCSupplyItem.SCROLL_STEP`.
-- **Guard:** `selftest/test_wiring.py::check_supply_controls`.
-
-### Each part works the way the real one does
-
-- **Asked:** 2026-12-23, "Make each component work as intended one-by-one."
-- **Where:** `sim/parts/`, one class for each part.
-- **Guard:** `selftest/test_components.py::main`, where a real Uno program drives each of them.
+The rules about parts, power and damage have their own skill, `simulator-circuit-rules`.
 
 ## Play, compile and upload
 
@@ -86,6 +26,12 @@ To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Wher
 - **Where:** `gui/build_cache.py::Firmware` returns an unchanged build at once, `gui/main_window.py::MainWindow._request_run` builds only what changed, and `gui/main_window.py::MainWindow._upload` loads one board.
 - **Guard:** `selftest/test_builds.py::check_play_and_upload` and `selftest/test_builds.py::check_stored_builds`.
 - **Ours:** an upload restarts only that board, waits for Play when the simulation is stopped, and a failed build leaves the old program running.
+
+### Secret Keys work in the simulator
+
+- **Asked:** 2026-12-23, "Oh I almost forgot, the secret keys should be accessible to SIMULATOR too." Later that day, about its button: "THE SECRET KEY BUTTON WAS HUGE! FIX IT."
+- **Where:** `gui/main_window.py::MainWindow._open_secret_keys` opens MCU Flasher's own window, and `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` gives the keys to a build. `gui/uno_sketch.py::SketchFiles` has the button, a key no larger than the file tab.
+- **Guard:** `selftest/test_builds.py::check_secret_key_builds` and `selftest/test_uno_sketch.py::check_secret_keys`.
 
 ## The window
 
@@ -105,15 +51,15 @@ To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Wher
 
 ### The sketch editor is Monaco, with the habits of a real code editor
 
-- **Asked:** 2026-12-22, "could you please make the editor monaco too? This code editor was not actually an code editor textfield so better use one so it will be comfortable to use." With "common feature like the auto tab enter when enter hit for new line or auto close parenthesis or brackets".
-- **Where:** `gui/code_editor.py::MonacoHost` shows it over `gui/code_editor.py::CodeEditor`, and `gui/code_editor.html` sets it up.
+- **Asked:** 2026-12-22, "could you please make the editor monaco too? This code editor was not actually an code editor textfield so better use one so it will be comfortable to use." With "common feature like the auto tab enter when enter hit for new line or auto close parenthesis or brackets". On 2026-12-23, with a picture of a line highlight that stopped halfway and a typewriter font: "Another issue have been found."
+- **Where:** `gui/code_editor.py::MonacoHost` shows it over `gui/code_editor.py::CodeEditor` and keeps it as wide as the page, and `gui/code_editor.html` sets it up and names the font.
 - **Guard:** `selftest/test_editor.py::check_monaco` and `selftest/test_editor.py::check_text_field`.
 - **Ours:** it uses the offline Monaco that comes with MCU Flasher. All boards share one, and each keeps its own undo steps, cursor and scroll position. It suggests Arduino functions while typing. Where Qt WebEngine is missing, the plain text field stays and has the same automatic indents and closing brackets.
 
 ### The Sketch page opens all files of the project, like MCU Flasher
 
-- **Asked:** 2026-12-23, "Rework the Sketch TAB, do it just like how does MAIN have it - support the variety of files of the ff.: .c, .cpp, .h, .hpp, .ino, .md(with preview mode too), .txt, .html, .js, and .css".
-- **Where:** `gui/sketch_project.py::belongs` lists them, and `gui/uno_sketch.py` shows the tabs.
+- **Asked:** 2026-12-23, "Rework the Sketch TAB, do it just like how does MAIN have it - support the variety of files of the ff.: .c, .cpp, .h, .hpp, .ino, .md(with preview mode too), .txt, .html, .js, and .css". And "Just like the MCU Flasher MAIN, add a divider for WEB Bundles."
+- **Where:** `gui/sketch_project.py::belongs` lists them, and `gui/uno_sketch.py::SketchFiles` shows the tabs, with the Web Bundle after a divider.
 - **Guard:** `selftest/test_projects.py::check_tabs`.
 - **Ours:** new files go into the same folders as in MCU Flasher, and a deleted file is kept in the project's bak folder.
 
@@ -126,7 +72,7 @@ To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Wher
 ### The simulator has its own icon and a BETA tag
 
 - **Asked:** 2026-12-23, "Add a BETA TAG, since this will now be included for public use", and with a picture of three icons, "This is the dedicated MCU Flasher Simulator ICON please use it for windows amd linux".
-- **Where:** `gui/theme.py::sim_icon` and `gui/theme.py::application`. `bootstrap.py::add_menu_entry` and the executables use the same icon.
+- **Where:** `gui/theme.py::sim_icon` and `gui/theme.py::application`. `bootstrap.py::add_menu_entries` and the executables use the same icon.
 - **Guard:** `selftest/test_projects.py::check_picker` for the tag. Look at the taskbar for the icon.
 
 ### The board tabs scroll and have room
@@ -189,6 +135,25 @@ To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Wher
 - **Where:** `gui/canvas_items.py::BoardItem.usb_hit_rect` and `gui/main_window.py::MainWindow._toggle_usb`.
 - **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
 
+### A part's name goes where a person puts it
+
+- **Asked:** 2026-12-23, "The Label for each components were not free and was holding/locking on a wrong place so please optimize and apply appropriate fix."
+- **Where:** `gui/canvas_items.py::PartItem._caption_slot` and `gui/circuit_canvas.py::CircuitScene.caption_at`.
+- **Guard:** `selftest/test_wiring.py::check_part_names`.
+- **Ours:** a name starts on the side without wires, can lie on top of anything, and moves and turns with its part.
+
+### The box around a pin always shows
+
+- **Asked:** 2026-12-23, "when hovering to the pin the box indicator for connection when missing".
+- **Where:** `gui/circuit_canvas.py::CircuitScene.pin_at` answers both the hover and the click.
+- **Guard:** `selftest/test_wiring.py::check_terminal_hover`.
+
+### No loose piece of wire
+
+- **Asked:** 2026-12-23, with a picture of a short line beside pin 13 that led nowhere: "There was this floating wire."
+- **Where:** `gui/canvas_items.py::WireItem` draws the whole wire. A board draws none of it.
+- **Guard:** `selftest/test_wiring.py::check_whole_wires`.
+
 ### Wires end on the pin holes of every board
 
 - **Asked:** 2026-12-22, "CRITICAL: Please work on the BOARDS svg's, UNO were perfectly fine but other boards were not".
@@ -212,16 +177,16 @@ To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Wher
 
 ### The project window is MCU Flasher's
 
-- **Asked:** 2026-12-23, "Just like on MCU Flasher MAIN, copy how does Open Project window work and do that too", and "Accept it just like how the MCU Flasher MAIN accepts it."
+- **Asked:** 2026-12-23, "Just like on MCU Flasher MAIN, copy how does Open Project window work and do that too", "Accept it just like how the MCU Flasher MAIN accepts it", and "Rework the 'Open Project' of Simulator and make it exactly how the MAIN Open Projects work."
 - **Where:** `gui/projects.py::ProjectPicker`.
-- **Guard:** `selftest/test_projects.py::check_picker`.
+- **Guard:** `selftest/test_projects.py::check_picker` and `selftest/test_projects.py::check_cloud_picker`.
 
 ### The simulator and MCU Flasher work on one sketch together
 
-- **Asked:** 2026-12-23, "I want you to synchronize the MCU Flasher MAIN to MCU Flasher SIMULATOR. So the idea is when user was working on both simulator and flasher, the user may working on simulator to test the circuits and components and then flash it using the MAIN Flasher, so as much as possible we want them to work together on stable situation and functionality."
-- **Where:** `../main/core/simulator_link.py` holds what both apps share. Here it is `gui/main_window.py::MainWindow._flash`, `gui/main_window.py::MainWindow._use_folder` and `gui/sketch_project.py::SketchFolder.merge`.
+- **Asked:** 2026-12-23, "I want you to synchronize the MCU Flasher MAIN to MCU Flasher SIMULATOR. So the idea is when user was working on both simulator and flasher, the user may working on simulator to test the circuits and components and then flash it using the MAIN Flasher, so as much as possible we want them to work together on stable situation and functionality." Later that day: "Remove Flash Button from the Simulator, let the user open it from their end."
+- **Where:** `../main/core/simulator_link.py` holds what both apps share. Here it is `gui/main_window.py::MainWindow._use_folder` and `gui/sketch_project.py::SketchFolder.merge`.
 - **Guard:** `selftest/test_projects.py::check_flasher_link`, and MCU Flasher's `../direct/verify_simulator_link.py`.
-- **Ours:** the **Flash** button here and the **Simulate** button there. Each saves first, then shows the other app's open window or starts it. Play saves the code too, so what was tested is what gets flashed. Upload stays a click in MCU Flasher.
+- **Ours:** the **Simulate** button in MCU Flasher saves first, then shows the simulator's open window or starts it. Play saves the code too, so what was tested is what gets flashed.
 
 ### Only Standard Arduino C++, for now
 
@@ -240,10 +205,23 @@ To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Wher
 
 ### An executable starts it, and its own setup misses nothing
 
-- **Asked:** 2026-12-23, "Create an executable for Simulator too", and "CRITICAL: Add a dedicated bootstrap for this since the dependencies of this simulator project was a different kind so please make sure that this simulators' bootstrap won't miss a thing."
+- **Asked:** 2026-12-23, "Create an executable for Simulator too", and "CRITICAL: Add a dedicated bootstrap for this since the dependencies of this simulator project was a different kind so please make sure that this simulators' bootstrap won't miss a thing." Also "It also re-downloads the Arduino-CLI instead of using the existing one installed by MCU Flasher", and "MUST ONLY USE THE EMBEDDED PYTHON AND NOT THE PYTHON DOWNLOADED ON USERS PC".
 - **Where:** `bootstrap.py`, `bootstrap_window.py` and `launcher/`.
 - **Guard:** `selftest/test_bootstrap.py`, and a start on a system with nothing installed.
-- **Ours:** the large ESP32 compiler is offered and not forced.
+- **Ours:** the large ESP32 compiler is offered and not forced. Nothing that setup downloads depends on the computer's clock being right.
+
+### Setup installs updates by itself
+
+- **Asked:** 2026-12-23, "Make sure to full that Bootstrap of Simulator auto downloads the new updates just like the rest does."
+- **Where:** `bootstrap.py::update_application`, with MCU Flasher's own updater.
+- **Guard:** `selftest/test_bootstrap.py::test_updates` and `selftest/test_bootstrap.py::test_update_restart`.
+
+### Every program puts a missing one back
+
+- **Asked:** 2026-12-23, "Simulator Bootstrap - on the background, check for MAIN and LITE mode existence and when one of them were missing then fix it via re-downloading them. This also goes for both MAIN and LITE, they should check for others then re-download then is missing."
+- **Where:** `bootstrap.py::check_folder` and `bootstrap.py::restore_programs`, with MCU Flasher's `../src/modules/app_update.py::restore_missing_programs`. `launcher/windows.cs` and Lite's `../LITE-MODE/src/restore.rs` bring MCU Flasher back when no Python is left to run.
+- **Guard:** `selftest/test_bootstrap.py::test_restored_folder`, and `../direct/verify_app_update.py`.
+- **Ours:** only absent files are added, at most three downloads a day, and never in a Git checkout or with updates turned off.
 
 ### The setup window has its own design
 
@@ -252,10 +230,23 @@ To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Wher
 - **Guard:** `selftest/test_bootstrap.py::test_window`.
 - **Ours:** the circuit board, its colors from the simulator's icon, and a light and a dark version that follow the saved theme.
 
-### Charge flow stays as it was left
+### Setup windows have round corners and no title bar
 
-- **Asked:** 2026-12-23, "Add remember state for Charge Flow checkbox even if restart."
-- **Where:** `gui/main_window.py::MainWindow._set_charge_flow`, kept in `gui/theme.py::saved_settings`.
+- **Asked:** 2026-12-23, "Make the Bootstrap Windows for All Simulator, LITE, and MAIN no window decoration - meaning there will be no close button or minimize, make it smooth and decent to look at. Make it a circular edge."
+- **Where:** `bootstrap_window.py::SetupWindow` with `../main/qt/frameless.py`, and `launcher/windows.cs`.
+- **Guard:** `selftest/test_bootstrap.py::test_window`.
+- **Ours:** any empty part drags the window. After a failure it shows **Close**, so nobody is stuck with it.
+
+### Every setup lists all three programs in the menus
+
+- **Asked:** 2026-12-23, "they will add all executable for each on shortcut so it can be searchable on windows search".
+- **Where:** `bootstrap.py::add_menu_entries`.
+- **Guard:** `selftest/test_bootstrap.py::test_menu_entries`.
+
+### Hovering shows nothing that is already on the screen
+
+- **Asked:** 2026-12-23, "remove the floating card/panel when the mouse hovered on something obvious".
+- **Where:** `gui/canvas_items.py` and `gui/component_library.py`. Pins, wires and icons without a caption keep theirs.
 - **Guard:** `selftest/test_gui.py::main`.
 
 ### AI skills describe the whole app and stay current

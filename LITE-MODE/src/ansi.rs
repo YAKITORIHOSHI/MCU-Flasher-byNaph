@@ -9,20 +9,20 @@ use eframe::egui::{
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Color {
+pub enum Color {
     Index(u8),
     Rgb(u8, u8, u8),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
-struct Style {
-    fg: Option<Color>,
-    bg: Option<Color>,
-    bold: bool,
-    dim: bool,
-    italic: bool,
-    underline: bool,
-    inverse: bool,
+pub struct Style {
+    pub fg: Option<Color>,
+    pub bg: Option<Color>,
+    pub bold: bool,
+    pub dim: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub inverse: bool,
 }
 
 impl Style {
@@ -249,7 +249,7 @@ fn readable(color: Color32, background: Color32) -> Color32 {
 }
 
 impl Colors {
-    fn resolve(&self, color: Color, background: bool) -> Color32 {
+    pub fn resolve(&self, color: Color, background: bool) -> Color32 {
         match color {
             Color::Index(index) if index < 16 && !background => self.system[index as usize],
             Color::Index(index) => {
@@ -258,6 +258,30 @@ impl Colors {
             }
             Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
         }
+    }
+
+    /// The text and background colors of `style`; `base` is the text's own color.
+    pub fn paint(&self, style: &Style, base: Color32) -> (Color32, Option<Color32>) {
+        // Bold with one of the eight colors is its bright twin, as terminals show it.
+        let fg = match style.fg {
+            Some(Color::Index(index)) if style.bold && index < 8 => Some(Color::Index(index + 8)),
+            other => other,
+        };
+        let mut fg = fg.map_or(if style.bold { self.ink } else { base }, |c| {
+            self.resolve(c, false)
+        });
+        let mut bg = style.bg.map(|c| self.resolve(c, true));
+        if style.inverse {
+            let back = bg.unwrap_or(self.background);
+            bg = Some(fg);
+            fg = back;
+        }
+        let surface = bg.unwrap_or(self.background);
+        fg = readable(fg, surface);
+        if style.dim {
+            fg = mix(fg, surface, 0.4);
+        }
+        (fg, bg)
     }
 }
 
@@ -270,25 +294,7 @@ pub fn layout(text: &str, font: FontId, base: Color32, colors: &Colors) -> Layou
         if part.is_empty() {
             return;
         }
-        // Bold with one of the eight colors is its bright twin, as terminals show it.
-        let fg = match style.fg {
-            Some(Color::Index(index)) if style.bold && index < 8 => Some(Color::Index(index + 8)),
-            other => other,
-        };
-        let mut fg = fg.map_or(if style.bold { colors.ink } else { base }, |c| {
-            colors.resolve(c, false)
-        });
-        let mut bg = style.bg.map(|c| colors.resolve(c, true));
-        if style.inverse {
-            let back = bg.unwrap_or(colors.background);
-            bg = Some(fg);
-            fg = back;
-        }
-        let surface = bg.unwrap_or(colors.background);
-        fg = readable(fg, surface);
-        if style.dim {
-            fg = mix(fg, surface, 0.4);
-        }
+        let (fg, bg) = colors.paint(style, base);
         job.append(
             part,
             0.0,

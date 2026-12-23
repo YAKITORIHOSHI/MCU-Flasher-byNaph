@@ -92,6 +92,7 @@ class UploadWorkerChecks(unittest.TestCase):
         exec(compile(ast.Module(body=[iterator, upload_classifier, cls], type_ignores=[]),
                      "isolated_upload", "exec"), self.ns)
         self.api = self.ns["MCUWebBackendAPI"]()
+        self.api.clear_serial_output = Mock()
         b = self.api
         b.is_micropython = False
         b.current_board, b.current_port = "Fixture ESP32", "COM99"
@@ -311,7 +312,6 @@ class UploadWorkerChecks(unittest.TestCase):
         self.prepare_upload_caller(fast=True)
         self.ns["load_gui_config"] = lambda: {"clear_console_on_action": True, "clear_serial_on_action": True}
         self.api.clear_console_on_action = self.api.clear_serial_on_action = False
-        self.api.clear_serial_output = Mock()
         self.outputs = [(0, "Hash of data verified.\n")]
         self.api._upload_worker(can_skip=True)
         self.assertNotIn("console:clear", [call.args[0] for call in self.api.emit.call_args_list])

@@ -70,6 +70,7 @@ class ActionChecks(unittest.TestCase):
         b._check_target = lambda *a, **k: True
         b._stop_serial_monitor = Mock()
         b._start_serial_monitor = Mock()
+        b.clear_serial_output = Mock()
         b._remote_workspace_root = lambda _: None
         b._block_if_pending_ai_edits = lambda _: False
         b._block_if_duplicate_main = lambda _: False
@@ -126,6 +127,20 @@ class ActionChecks(unittest.TestCase):
         success, logs = self.clean_result()
         self.assertTrue(success, logs)
         self.assertFalse(cached.exists())
+
+    def test_clean_keeps_the_sketchs_key_choice(self):
+        from main.core import secret_keys
+        build = self.root / ".mcu_flasher_build_cache"
+        secret_keys.set_priority(self.root, "global")
+        self.clean_with_object_cache()
+        for micropython in (False, True):
+            self.api.is_micropython = micropython
+            (build / "boards").mkdir(exist_ok=True)
+            with self.subTest(micropython=micropython), patch.object(micropython_tools, "refresh_project_venv"):
+                success, logs = self.clean_result()
+                self.assertTrue(success, logs)
+                self.assertEqual((build / "boards").exists(), micropython)
+                self.assertEqual(secret_keys.priority(self.root), "global")
 
     def test_clean_keeps_the_object_cache_while_another_build_runs(self):
         core, cached = self.clean_with_object_cache()

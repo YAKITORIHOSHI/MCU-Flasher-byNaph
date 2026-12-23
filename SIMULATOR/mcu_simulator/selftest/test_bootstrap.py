@@ -3,7 +3,9 @@
 import ast
 import hashlib
 import http.server
+import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -53,6 +55,24 @@ def test_admission() -> None:
             refused(bootstrap.admit, "MCU Simulator needs Ubuntu")
 
 
+def test_only_the_applications_python() -> None:
+    if host.WINDOWS:
+        with TemporaryDirectory() as folder, patch.object(sys, "base_prefix", folder):
+            refused(bootstrap.admit, "only on MCU Flasher's own Python")
+        return
+    with TemporaryDirectory() as folder:
+        other, script = Path(folder) / "bin" / "python3", Path(folder) / "mcu_simulator" / "bootstrap.py"
+        for file, text in ((other, "#!/bin/sh\necho another Python\n"), (script, "import sys; print(sys.executable)\n")):
+            file.parent.mkdir()
+            file.write_text(text)
+        other.chmod(0o755)
+        shutil.copy(bootstrap.SIMULATOR / "run.sh", folder)
+        ran = subprocess.run([Path(folder) / "run.sh"], capture_output=True, text=True, timeout=60,
+                             env={**os.environ, "PATH": f"{other.parent}:{os.environ['PATH']}"})
+        assert ran.stdout == "/usr/bin/python3\n", ran
+    print("Another Python on the PATH never runs")
+
+
 def test_shipped_files() -> None:
     """Every supported Python has a fast processor for today's source, and the emulators have today's patch."""
     cores = {path.name for path in (bootstrap.NATIVE_CORES / native_core_path().parent.name).glob("core.*")}
@@ -69,7 +89,34 @@ def test_shipped_files() -> None:
     for name in ("WINDOWS.exe", "UBUNTU", "LINUX_MINT", "FEDORA", "run.sh"):
         path = bootstrap.SIMULATOR / name
         assert path.is_file() and (host.WINDOWS or os.access(path, os.X_OK)), name
-    bootstrap.check_folder()
+    bootstrap.check_folder(Quiet())
+
+
+def test_restored_folder() -> None:
+    """MCU Flasher is gone: its files come back, and none that is still there changes."""
+    with TemporaryDirectory(ignore_cleanup_errors=True) as folder, patch.object(bootstrap, "ROOT", Path(folder) / "app"), \
+            patch.dict(os.environ, {"MCU_FLASH_GUI_SKIP_UPDATES": "0"}):
+        archive, kept = Path(folder) / "main.zip", bootstrap.ROOT / "README.md"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            for name in (*bootstrap.SHARED_FILES, "README.md", "installers/driver.exe", "../../escaped"):
+                bundle.writestr(f"MCU-Flasher-main/{name}", name)
+            script = zipfile.ZipInfo("MCU-Flasher-main/direct/ubuntu/run.sh")
+            script.external_attr = 0o755 << 16
+            bundle.writestr(script, "#!/bin/sh")
+        kept.parent.mkdir()
+        kept.write_text("mine")
+        with patch.object(bootstrap, "SOURCE_ARCHIVE", archive.as_uri()):
+            (bootstrap.ROOT / ".git").touch()
+            refused(lambda: bootstrap.check_folder(Quiet()), "complete folder", bootstrap.UPDATE_MODULE)
+            (bootstrap.ROOT / ".git").unlink()
+            bootstrap.check_folder(Quiet())
+        assert kept.read_text() == "mine" and not (bootstrap.ROOT / "installers").exists()
+        assert sorted(path.name for path in Path(folder).iterdir()) == ["app", "main.zip"]
+        assert host.WINDOWS or os.access(bootstrap.ROOT / "direct/ubuntu/run.sh", os.X_OK)
+        assert not list(bootstrap.ROOT.rglob("*.part"))
+        (bootstrap.ROOT / bootstrap.UPDATE_MODULE).unlink()
+        with patch.object(bootstrap, "SOURCE_ARCHIVE", (Path(folder) / "gone.zip").as_uri()):
+            refused(lambda: bootstrap.check_folder(Quiet()), "could not be downloaded", "internet")
 
 
 def test_no_package_is_missed() -> None:
@@ -87,6 +134,9 @@ def test_no_package_is_missed() -> None:
             for name in names:
                 top = name.split(".")[0]
                 assert top in sys.stdlib_module_names or top in local or top in known, f"{path.name} imports {name}"
+    load = (f"import runpy; runpy.run_path({str(HERE / 'bootstrap.py')!r}); "
+            "from src.modules import app_update; app_update.git_check_timeout()")
+    subprocess.run([sys.executable, "-I", "-S", "-B", "-c", load], check=True)
 
 
 def test_downloads() -> None:
@@ -148,12 +198,185 @@ def test_repair() -> None:
         assert (old / "a").read_text() == "old", "A failed swap keeps the old tool"
 
 
+def test_compilers_without_arduinos_clock() -> None:
+    """A PC whose clock runs late installs the Uno compiler: nothing asks Arduino for a freshly signed index."""
+    with TemporaryDirectory(ignore_cleanup_errors=True) as folder, patch.object(bootstrap, "RUNTIME", Path(folder)):
+        data, asked = Path(folder) / "arduino-cli" / "data", []
+        servo = Path(folder) / "Servo-1.3.0.zip"
+        with zipfile.ZipFile(servo, "w") as archive:
+            archive.writestr("Servo-1.3.0/library.properties", "name=Servo")
+
+        def arduino(_report, _root, _item, *commands):
+            asked.extend(command[:2] for command in commands)
+            assert (data / "package_index.json").stat().st_size > 1_000_000 and (data / "library_index.json").is_file()
+            data.joinpath("packages").mkdir(exist_ok=True)
+
+        def installed():
+            return data if (data / "packages").is_dir() else None
+
+        with patch.object(bootstrap, "_arduino", arduino), patch.object(host, "avr_data", installed), \
+                patch.object(bootstrap, "need_space"), patch.object(bootstrap, "download", return_value=[servo]) as fetched:
+            bootstrap.prepare_avr(Quiet())
+            bootstrap.prepare_avr(Quiet())
+        assert asked == [("core", "install")] and fetched.call_count == 1, asked
+        assert (Path(folder) / "arduino-cli/user/libraries/Servo/library.properties").is_file()
+
+
+def test_flashers_arduino_cli() -> None:
+    """The Arduino CLI that MCU Flasher installed is used, not downloaded again."""
+    with TemporaryDirectory(ignore_cleanup_errors=True) as folder, patch.object(bootstrap, "RUNTIME", Path(folder)), \
+            patch.object(host, "PYSERIAL", Path(folder) / "pyserial"), patch.object(host, "arduino_cli", return_value="/flasher/arduino-cli"), \
+            patch.object(bootstrap, "publish"), patch.object(bootstrap, "unpack"), \
+            patch.object(bootstrap, "download", return_value=[Path(folder) / "pyserial.whl"]) as fetched:
+        with patch.object(bootstrap, "answer", lambda command, *_a, **_k: "arduino-cli  Version: 1.3.1 Commit: x" if "version" in command else ""):
+            report = Quiet()
+            bootstrap.prepare_cli(report)
+        assert all(call.args[0] != (bootstrap.ARDUINO_CLI,) for call in fetched.call_args_list), fetched.call_args_list
+        assert any("1.3.1" in line for line in report.lines), report.lines
+        for old in ("Version: 0.35.3 Commit: x", None):
+            with patch.object(bootstrap, "answer", lambda command, *_a, old=old, **_k: old):
+                assert not bootstrap._cli_version()
+
+
+def test_menu_entries() -> None:
+    from src.modules import start_menu
+    assert start_menu.PROGRAMS["MCU Simulator"][3] == host.APP_ID, "the taskbar groups the windows with their entry"
+    with patch.object(bootstrap, "WINDOWS", True), \
+            patch.object(start_menu, "ensure_entry", side_effect=lambda root, name: (name != "MCU Lite", name)) as wrote:
+        try:
+            bootstrap._start_menu()
+        except bootstrap.SetupError as error:
+            assert str(error) == "MCU Lite", error
+    assert [call.kwargs["name"] for call in wrote.call_args_list] == ["MCU Flasher", "MCU Lite", "MCU Simulator"]
+    print("Setup lists all three programs in the Start menu, and names one that it could not write")
+
+
 def test_private_python() -> None:
     """Windows' own Python leaves the script's folder off the import path, like -I does."""
     import PySide6
     load = (f"import runpy, sys; sys.path.append({str(Path(PySide6.__file__).parents[1])!r}); "
             f"runpy.run_path({str(HERE / 'bootstrap.py')!r}); import bootstrap_window")
     subprocess.run([sys.executable, "-I", "-B", "-c", load], check=True)
+
+
+def test_updates() -> None:
+    """The shared updater gates, installs and rolls back a whole installation without using the network."""
+    from src.modules import app_update, crash_detector, https_trust
+    policy = dict(MCU_FLASH_GUI_SKIP_UPDATES="0", MCU_FLASHER_DISABLE_APP_UPDATE="0", MCU_FLASHER_UPDATE_BRANCH="main")
+    candidate = app_update.SourceCandidate(commit="b" * 40, branch="main")
+    with TemporaryDirectory(ignore_cleanup_errors=True) as folder, patch.dict(os.environ, policy):
+        root, stage, state = (Path(folder).resolve() / name for name in ("install", "new source", "state"))
+        launcher = "SIMULATOR/WINDOWS.exe"
+        names = app_update.REQUIRED_SOURCE_FILES | {bootstrap.UPDATE_MODULE, launcher}
+        for copy, text in ((root, "old"), (stage, "new")):
+            for name in names:
+                path = copy / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+        revision = root / app_update.BUNDLED_REVISION_FILE
+        revision.parent.mkdir()
+        revision.write_text(json.dumps(dict(repository=app_update.REPOSITORY, commit="a" * 40)), encoding="utf-8")
+
+        replace = app_update._replace_file
+
+        def locked(temporary, destination):
+            if destination == root / launcher:
+                raise PermissionError("Launcher file is in use")
+            replace(temporary, destination)
+
+        def check(**_options):
+            return candidate
+
+        with patch.object(bootstrap, "ROOT", root), patch.dict(os.environ, MCU_FLASHER_STATE_DIR=str(state)), \
+                patch.object(crash_detector, "running_sessions", return_value=[]) as sessions, \
+                patch.object(https_trust, "ensure_https_trust"), patch.object(app_update, "git_check_timeout", return_value=0), \
+                patch.object(app_update, "_read_remote_commit", side_effect=check) as remote, \
+                patch.object(app_update, "_branch_offers_newer_source", return_value=True), \
+                patch.object(app_update, "_provide_windows_git", return_value=True), \
+                patch.object(app_update, "_prepare_git_source", return_value=(stage, names)) as download, \
+                patch.object(bootstrap, "_launcher_has_exited", return_value=True) as released, \
+                patch.object(bootstrap, "_other_window_is_open", return_value=False):
+            for switch in ("MCU_FLASH_GUI_SKIP_UPDATES", "MCU_FLASHER_DISABLE_APP_UPDATE"):
+                with patch.dict(os.environ, {switch: "1"}):
+                    assert not bootstrap.update_application(Quiet())
+            config = revision.with_name("bootstrap_config.json")
+            config.write_text('{"app_update_policy": "manual"}', encoding="utf-8")
+            assert not bootstrap.update_application(Quiet())
+            config.unlink()
+            (root / ".git").touch()  # A worktree marker protects this copy too.
+            assert not bootstrap.update_application(Quiet())
+            (root / ".git").unlink()
+            sessions.return_value = [{"pid": 10, "installation_root": str(root).casefold()}]
+            assert not bootstrap.update_application(Quiet())
+            sessions.assert_called_with(root)
+            sessions.return_value = []
+            remote.assert_not_called()
+
+            remote.side_effect = app_update.ApplicationUpdateError("Offline")
+            assert not bootstrap.update_application(Quiet())
+            remote.side_effect = check
+            released.return_value = False
+            assert not bootstrap.update_application(Quiet()), "Wait for the launcher to release its file"
+            released.return_value = True
+            with patch.object(bootstrap, "_other_window_is_open", return_value=True):
+                assert not bootstrap.update_application(Quiet()), "An open Simulator or Lite window defers the update"
+            download.assert_not_called()
+
+            with patch.object(app_update, "_replace_file", side_effect=locked):
+                assert not bootstrap.update_application(Quiet())
+            assert all((root / name).read_text("utf-8") == "old" for name in names), "A locked launcher rolls back"
+            assert json.loads(revision.read_text("utf-8"))["commit"] == "a" * 40
+
+            report, progress = Quiet(), []
+            report.live = lambda *event: progress.append(event)
+            assert bootstrap.update_application(report)
+            assert progress[-1][-1] == 100, progress
+            lock = app_update.update_state_path(root).with_name(app_update.UPDATE_LOCK_FILE)
+            assert lock.is_file() and (root / launcher).read_text("utf-8") == "new"
+            assert json.loads(revision.read_text("utf-8"))["commit"] == candidate.commit
+            count = remote.call_count
+            assert not bootstrap.update_application(Quiet(), resumed=True)
+            assert remote.call_count == count, "Resuming setup does not check again"
+
+
+def test_update_restart() -> None:
+    """Terminal setup updates first, and both launchers restart with the same arguments."""
+    import psutil
+    resume, marker = bootstrap.RESUME_UPDATE, bootstrap.SITE_VARIABLE
+    with patch.object(bootstrap, "admit", return_value="Test system"), patch.object(bootstrap, "Lines", return_value=Quiet()), \
+            patch.object(bootstrap, "_first_step", return_value=(sys.executable, {marker: "Qt"})) as runtime, \
+            patch.object(bootstrap, "prepare_tools") as tools, \
+            patch.object(bootstrap, "update_application", return_value=True) as update, \
+            patch.object(bootstrap, "restart_after_update", return_value=0) as restart, patch.dict(os.environ):
+        os.environ.pop("MCU_SIM_SETUP", None)
+        assert bootstrap.main(["--setup", "esp32"]) == 0
+        runtime.assert_not_called()
+        restart.assert_called_once_with(["--setup", "esp32"])
+        update.return_value = False
+        assert bootstrap.main([resume, "--setup", "esp32"]) == 0
+        assert update.call_args.kwargs == {"resumed": True}
+        tools.assert_called_once_with(update.call_args.args[0], esp32=True)
+        update.reset_mock()
+        assert bootstrap.main(["--runtime", resume]) == 0
+        update.assert_not_called()
+
+    arguments = ["--board", "uno", "My Blink.hex"]
+    command = ["/bin/bash", str(bootstrap.SIMULATOR / "run.sh"), resume, *arguments]
+    with patch.object(bootstrap, "WINDOWS", False), patch.object(os, "execv", return_value=0) as exe:
+        assert bootstrap.restart_after_update(arguments) == 0
+        exe.assert_called_once_with(command[0], command)
+    with patch.object(bootstrap, "WINDOWS", True), patch.object(subprocess, "Popen") as launch, \
+            patch.object(psutil, "Process") as process:
+        parent = process.return_value.parent.return_value
+        parent.exe.return_value = str(bootstrap.SIMULATOR / "WINDOWS.exe")
+        assert bootstrap._launcher_has_exited()
+        parent.wait.assert_called_once_with(timeout=5)
+        parent.wait.side_effect = psutil.TimeoutExpired(5)
+        assert not bootstrap._launcher_has_exited()
+        assert bootstrap.restart_after_update(arguments) == 0
+        launch.assert_called_once_with([str(bootstrap.SIMULATOR / "WINDOWS.exe"), resume, *arguments])
+    source = (bootstrap.SIMULATOR / "launcher" / "windows.cs").read_text("utf-8")
+    assert f'arguments[0] == "{resume}"' in source and '"--runtime", runtimeArguments' in source
 
 
 def test_esp32_question() -> None:
@@ -185,6 +408,17 @@ def test_window():
     source = Path(bootstrap.__file__).read_text("utf-8")
     for step in setup.STEPS:
         assert f'"{step}: ' in source, f"No line in setup finishes the row {step}"
+    window = setup.SetupWindow()
+    step = bootstrap.UPDATE_STEP
+    assert tuple(window.board.states) == (step, *setup.STEPS)
+    window.show_status(f"{step}…")
+    window.show_live("Downloading, 50%", 50)
+    assert window.board.active == step and window.board._percent == 50
+    window.show_log(f"{step}: installed", "ok")
+    assert window.board.states[step] == "done" and not window.board._clock.isActive()
+    image = window.grab().toImage()
+    assert window.windowFlags() & setup.Qt.WindowType.FramelessWindowHint
+    assert image.pixelColor(0, 0).alpha() == 0 and image.pixelColor(image.rect().center()).alpha() == 255, "Round corners"
 
     def steps(install, fail=False):
         window = setup.SetupWindow()
@@ -214,7 +448,7 @@ def test_window():
         return window
 
     window = steps(install=False)
-    assert window.board.states["Menu entry"] == "waiting" and not window.board._clock.isActive()
+    assert window.board.states["Menu entries"] == "waiting" and not window.board._clock.isActive()
     window.running = False
     window.close()
     window = steps(install=True, fail=True)
@@ -225,8 +459,34 @@ def test_window():
     assert not bootstrap.Report.cancelled.is_set(), "Closing after a failure cancels nothing"
     assert window.board.grab().width() == window.board.width()
 
+    app.processEvents()
+    arguments = ["My Blink.hex"]
+
+    def cancel_update(report, *, resumed):
+        report._tell(report._window.close)
+        assert report.cancelled.wait(5)
+        return True  # The files were already being replaced, so installation still finishes.
+
+    with TemporaryDirectory(ignore_cleanup_errors=True) as folder, patch.object(bootstrap, "LOG", Path(folder) / "setup.log"), \
+            patch.object(setup.theme, "application", return_value=app), \
+            patch.object(bootstrap, "update_application", return_value=True) as update, \
+            patch.object(bootstrap, "prepare_tools") as tools, \
+            patch.object(bootstrap, "restart_after_update", return_value=0) as restart:
+        assert setup.run(arguments) == 0
+        restart.assert_called_once_with(arguments)
+        app.processEvents()
+        restart.reset_mock()
+        update.side_effect = cancel_update
+        with patch.object(bootstrap.Report, "cancelled", threading.Event()) as cancelled:
+            assert setup.run(arguments) == 0 and cancelled.is_set()
+        restart.assert_not_called()
+        tools.assert_not_called()
+
 
 if __name__ == "__main__":
-    for test in (test_admission, test_shipped_files, test_no_package_is_missed, test_downloads, test_repair, test_private_python, test_esp32_question, test_window):
+    for test in (test_admission, test_only_the_applications_python, test_menu_entries, test_shipped_files,
+                 test_restored_folder, test_no_package_is_missed, test_downloads, test_repair,
+                 test_compilers_without_arduinos_clock, test_flashers_arduino_cli, test_private_python,
+                 test_updates, test_update_restart, test_esp32_question, test_window):
         test()
         print(test.__name__.removeprefix("test_").replace("_", " "), "passed")

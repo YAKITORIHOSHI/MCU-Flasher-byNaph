@@ -13,10 +13,11 @@ A project is an Arduino sketch folder with one JSON file beside the main sketch:
 
 - `gui/schematic.py::snapshot` writes and `gui/schematic.py::load` reads. `gui/schematic.py::circuit_snapshot` and `gui/schematic.py::restore_circuit` do the same for the circuit alone, and undo uses them too.
 - `gui/schematic.py::save` replaces the file only after everything was written, so a crash cannot leave half a project.
-- `gui/projects.py::ProjectPicker` opens at launch. It is MCU Flasher's project window without its Cloud and open window tabs. It takes only Standard Arduino C++.
+- `gui/projects.py::ProjectPicker` opens at launch and from the Project button. It is MCU Flasher's own project window with all of its tabs, and takes only Standard Arduino C++. When a project is open it asks for this window or a new one, which is another window of the same program.
+- `gui/projects.py::cloud_service` is the one Cloud sign-in of the program. The project window and Secret Keys share it.
 - `gui/projects.py::open_project` opens a sketch folder, a main .ino file or a .mcusim file. A sketch without a circuit gets a new one.
 - `gui/sketch_project.py::SketchFolder` reads and writes the folder. MCU Flasher can save the same files at any time, so `gui/sketch_project.py::SketchFolder.merge` keeps both sides' changes. Never write a file whose text did not change.
-- `gui/sketch_project.py::belongs` says which files the Sketch page shows.
+- `gui/sketch_project.py::belongs` says which files the Sketch page shows, and `gui/sketch_project.py::is_web_bundle_file` which of them go after the divider.
 - MCU Flasher uploads the .mcusim file with the sketch, and renames it when the sketch is renamed. Both live in that app.
 
 ## Beside MCU Flasher
@@ -28,7 +29,7 @@ Both apps can have the same sketch open. `../main/core/simulator_link.py` is the
 - A circuit replaced on disk, such as by a cloud pull, is loaded again by `gui/main_window.py::MainWindow._take_circuit`.
 - One sketch opens in one simulator window. Opening it again shows that window.
 - `main.py` takes a sketch folder, a main file or a .mcusim file as its argument. The executables pass it on.
-- **Flash** opens the first board's sketch, because that one is the folder. Sketches of the other boards are only in the .mcusim file.
+- The folder holds the first board's sketch, so that is what MCU Flasher uploads. Sketches of the other boards are only in the .mcusim file.
 
 ## Versions
 

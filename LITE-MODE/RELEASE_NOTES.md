@@ -2,8 +2,8 @@
 
 **Platforms:** Ubuntu 24.04+ (x64, ARM64) · Windows 10/11 (x64)
 
-MCU Lite is a lightweight native workbench for compiling, uploading and
-monitoring sketches you edit in your own editor. It ships inside MCU Flasher and
+MCU Lite is a lightweight native workbench for editing, compiling, uploading and
+monitoring sketches. It ships inside MCU Flasher and
 uses the same build tools, boards and libraries. To open and use it, see the
 [Lite guide](README.md).
 
@@ -13,10 +13,19 @@ uses the same build tools, boards and libraries. To open and use it, see the
   .py, C/C++, assembly (.S), .txt, Markdown or all files) and recent sketches on startup, with the last
   sketch ready to reopen. Lite validates a folder or source path before opening
   the sketch. Each sketch has its own workspace window. Lite refreshes the open sketch as you save
-  changes in your editor. A tag above the sketch shows whether it is Standard Arduino,
+  changes in another editor. A tag above the sketch shows whether it is Standard Arduino,
   PLC (a root `.S` main and no `.ino`) or MicroPython. A sketch where two root files
   (`.ino`, `.c` or `.S`) each define a main does not open; Lite names them so you can
   delete all but one.
+- **Code editor.** A tab beside the monitors lists the sketch's sources, notes and
+  `data/` files and edits them with syntax colors, line numbers, undo, Find
+  (Ctrl+F) and Save (Ctrl+S). Compile and Upload save changed files first, closing
+  Lite asks about unsaved ones, and a file changed by another program is never
+  overwritten without asking. **View files** in the Sketch card opens it.
+- **Terminal.** The button at the monitor's bottom-right, or Ctrl+`, shows or hides
+  a shell in the sketch's folder: your own shell on Linux, PowerShell or CMD on
+  Windows, with colors, scrollback, copy and paste. It keeps running while hidden,
+  and closing Lite asks while a program runs in it.
 - **Cloud sketches.** The Open sketch dialog's Cloud tab signs in to your MCU
   Flasher Cloud account, or stays signed in when the main app or Lite kept the
   session, and lists your Cloud sketches. Choosing one downloads it into the main
@@ -26,24 +35,26 @@ uses the same build tools, boards and libraries. To open and use it, see the
   never replaced. **Save to Cloud**
   copies the open sketch to your Cloud, asking before it replaces a Cloud sketch
   of the same name. Downloading and Save to Cloud both carry the sketch's `src/`
-  sources and `data/` Web Bundle files in their folders. Accounts are created, and Cloud sketches edited, in the main app.
+  sources and `data/` Web Bundle files in their folders. Accounts are created, and Cloud sketches pushed and pulled, in the main app.
 - **Secret Keys.** The button under Open sketch opens the main app's Local,
   Global and Cloud Keys in Lite's own style: a typed list (Type, Variable, Key)
-  with each value hidden until shown, and an entry row whose Save asks before it
+  with each value hidden until **Show** at the row's end, and an entry row whose Save asks before it
   replaces a taken name and then puts the cursor back in Variable. With an
   account signed in, or a Secret Keys password on this computer, every opening
   asks for that password first, and **Keep my password** remembers it on this
   computer. The key list expands from the center of the workspace after unlock;
   if the keys cannot open, the window says so and offers **Try again**. Cloud Keys signs in through Open sketch's Cloud tab.
   **Add from Cloud** on Local and Global Keys opens its own window listing the vault's
-  variables to copy one.
+  variables and copies the ticked ones. **Local / Global** below the list says which key
+  the open sketch uses when both hold the same name; Clean never changes it.
 - **Boards.** Searches the official PlatformIO board catalog by name, ID, vendor,
   platform, MCU or framework, ranks exact matches first and suggests close
   matches for typos. Each board is listed once, with its platform, MCU and ID.
   Selecting a board sets its platform and default framework
   using the main app's catalog, without a separate framework dropdown.
   A MicroPython sketch lists MicroPython's own boards instead, each with its
-  firmware ID, such as ESP32 / WROOM with ESP32_GENERIC.
+  firmware ID, such as ESP32 / WROOM with ESP32_GENERIC. The **Recent boards** menu
+  holds the last 5; the full list shows no separate recent group.
 - **Flavour.** The **Flavour** button in the header lists the selected board's
   Arduino IDE options for the open sketch, with **Restore to default**. Choices are
   the main app's: a CPU Frequency picked in the main window is already picked in
@@ -61,8 +72,8 @@ uses the same build tools, boards and libraries. To open and use it, see the
 - **Monitors.** Separate Build and Serial monitors with Follow, Copy and Clear.
   Follow, Clear on action and Serial on success sit in one row at the monitor's
   bottom-left at every window size, wrapping only when the window is narrow; Clear
-  and Copy stay beside the tabs. The serial port list grows when a port appears
-  while it is open, instead of scrolling. A sketch opened in a window that already
+  and Copy stay beside the tabs. The serial port list refreshes by itself every
+  second and grows when a port appears while it is open, instead of scrolling. A sketch opened in a window that already
   had one starts with no board and no port, as in the main app; the monitor closes
   without touching DTR or RTS, so the board keeps running.
   The Serial monitor shows a device's ANSI colors and styles in the theme's tones,

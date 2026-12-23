@@ -127,6 +127,27 @@ def theme_tooltip(tip) -> None:
     tip.setStyleSheet(sheet)
 
 
+def tips_only_when_cut(*widgets) -> None:
+    """These lists and one-line labels show the tooltip that repeats their text only where that text is cut."""
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QAbstractItemView
+
+    class Filter(QObject):
+        def eventFilter(self, target, event):
+            if event.type() != QEvent.Type.ToolTip:
+                return False
+            view = self.parent()
+            if isinstance(view, QAbstractItemView):
+                index = view.indexAt(event.pos())
+                shown = view.visualRect(index).intersected(target.rect())
+                return view.sizeHintForIndex(index).width() <= shown.width()
+            return view.fontMetrics().size(0, view.toolTip()).width() <= view.contentsRect().width()
+
+    for widget in widgets:
+        target = widget.viewport() if isinstance(widget, QAbstractItemView) else widget
+        target.installEventFilter(Filter(widget))
+
+
 def shortcut_tip(action: str, keys: str, detail: str = "") -> str:
     """Hover text naming an action with its shortcut as key caps, and any detail below it.
 
@@ -1085,23 +1106,23 @@ QCheckBox {{
     color: {text};
     spacing: 7px;
 }}
-QCheckBox::indicator {{
+QCheckBox::indicator, QAbstractItemView::indicator {{
     width: 15px;
     height: 15px;
     border: 1px solid {border};
     border-radius: 3px;
     background: {bg_darkest};
 }}
-QCheckBox::indicator:hover {{
+QCheckBox::indicator:hover, QAbstractItemView::indicator:hover {{
     border-color: {cyan};
     background: {bg_hover};
 }}
-QCheckBox::indicator:checked {{
+QCheckBox::indicator:checked, QAbstractItemView::indicator:checked {{
     background-color: {cyan_dim};
     border: 1px solid {cyan};
     image: url("{_icon_checked}");
 }}
-QCheckBox::indicator:checked:hover {{
+QCheckBox::indicator:checked:hover, QAbstractItemView::indicator:checked:hover {{
     background-color: {cyan};
     border-color: {border_lit};
     image: url("{_icon_checked_hover}");
@@ -1393,10 +1414,10 @@ QComboBox:focus {{ border-color: {cyan}; }}
 QComboBox:disabled {{ background: {button_disabled}; border-color: {rim}; }}
 QLineEdit {{ background: {well}; border: 1px solid {rim}; border-radius: 10px; }}
 QLineEdit:focus, QSpinBox:focus, QComboBox:editable:focus {{ border: 2px solid {cyan}; }}
-QCheckBox::indicator {{ background: {well}; border: 1px solid {rim}; border-radius: 5px; }}
-QCheckBox::indicator:hover {{ background: {glass_highlight}; border-color: {cyan}; }}
-QCheckBox::indicator:checked {{ background: {cyan_dim}; border: 1px solid {cyan}; }}
-QCheckBox::indicator:checked:hover {{ background: {cyan}; border-color: {border_lit}; }}
+QCheckBox::indicator, QAbstractItemView::indicator {{ background: {well}; border: 1px solid {rim}; border-radius: 5px; }}
+QCheckBox::indicator:hover, QAbstractItemView::indicator:hover {{ background: {glass_highlight}; border-color: {cyan}; }}
+QCheckBox::indicator:checked, QAbstractItemView::indicator:checked {{ background: {cyan_dim}; border: 1px solid {cyan}; }}
+QCheckBox::indicator:checked:hover, QAbstractItemView::indicator:checked:hover {{ background: {cyan}; border-color: {border_lit}; }}
 QCheckBox::indicator:disabled {{ background: {button_disabled}; border-color: {rim}; }}
 QCheckBox::indicator:checked:disabled {{ background: {button_disabled}; border-color: {rim}; }}
 QGroupBox, QDialog QGroupBox {{ background: {glass}; border: 1px solid {rim}; border-radius: 14px; }}

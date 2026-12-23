@@ -12,6 +12,7 @@ from main.core.sketch_project import arduino_entrypoints, defines_asm_main, defi
 ENTRY_EXTENSIONS = (".ino", ".pde")
 SOURCE_EXTENSIONS = (".c", ".cpp", ".S", ".h", ".hpp", ".hh", ".tpp", ".ipp", ".inc")
 NOTE_EXTENSIONS = (".md", ".txt", ".html", ".css", ".js")
+WEB_BUNDLE_EXTENSIONS = (*WEB_EXTENSIONS, ".htm")
 SOURCE_LIMIT = 2 * 1024 * 1024
 BOM = b"\xef\xbb\xbf"
 WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
@@ -75,8 +76,12 @@ def belongs(name: str) -> bool:
         return False
     if len(parts) == 1:
         return suffix in (*ENTRY_EXTENSIONS, *SOURCE_EXTENSIONS) or suffix.lower() in NOTE_EXTENSIONS
-    return (parts[0] == "src" and suffix in SOURCE_EXTENSIONS
-            or parts[0] == WEB_FOLDER and len(parts) == 2 and suffix.lower() in WEB_EXTENSIONS)
+    return parts[0] == "src" and suffix in SOURCE_EXTENSIONS or is_web_bundle_file(name)
+
+
+def is_web_bundle_file(name: str) -> bool:
+    path = Path(name)
+    return path.parent == Path(WEB_FOLDER) and path.suffix.lower() in WEB_BUNDLE_EXTENSIONS
 
 
 def _file_name(name: str) -> bool:
@@ -129,6 +134,14 @@ class SketchFolder:
     def circuit(self) -> Path:
         return self.root / f"{Path(self.entry).stem}.mcusim"
 
+    def moved_to(self, root: Path) -> "SketchFolder":
+        """Keep the saved text when its folder, main sketch and circuit have been renamed together."""
+        folder = SketchFolder(root, root.name + Path(self.entry).suffix)
+        folder.linked = self.linked
+        folder.disk = {folder.entry if name == self.entry else name: text for name, text in self.disk.items()}
+        folder.mark_circuit()
+        return folder
+
     def _read_circuit_stamp(self):
         try:
             info = self.circuit.stat()
@@ -161,7 +174,7 @@ class SketchFolder:
         """Read the folder again and return the files' text."""
         paths = self._paths()
         stamp, disk, remaining = self._signature(paths), {}, SOURCE_LIMIT
-        optional = {name for name in paths if Path(name).suffix.lower() in (*WEB_EXTENSIONS, *NOTE_EXTENSIONS)}
+        optional = {name for name in paths if is_web_bundle_file(name) or Path(name).suffix.lower() in NOTE_EXTENSIONS}
         for name in sorted(paths, key=optional.__contains__):
             with paths[name].open("rb") as source:
                 payload = source.read(remaining + 1)

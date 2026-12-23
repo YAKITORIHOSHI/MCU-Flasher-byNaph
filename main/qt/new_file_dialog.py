@@ -98,7 +98,6 @@ class NewFileDialog(GlassDialog):
             tile.setCheckable(True)
             tile.setText(f"{extension}\n{FILE_TYPES[extension]}")
             tile.setAccessibleName(f"{FILE_TYPES[extension]} ({extension})")
-            tile.setToolTip(f"Create a {FILE_TYPES[extension].lower()} ({extension})")
             tile.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
             tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             tile.setMinimumSize(92, 50)

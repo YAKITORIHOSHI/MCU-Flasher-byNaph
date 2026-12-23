@@ -1,8 +1,11 @@
 """Pinouts and ideal digital behavior for the bundled IC packages."""
 
 from dataclasses import dataclass
+from itertools import product
+from math import copysign, inf, prod, sin, sqrt, tau
 
 from ..dc_load import DCLoad
+from ..pinhub import AC_PHASES
 from .base import CATALOG, Part, PropDef
 
 
@@ -42,9 +45,6 @@ class DCSupply(Part):
             self._load_conductance = conductance
             self.on_prop(None, None)
 
-    def node_voltages(self):
-        return self._load.node_voltages(self.output_voltage) if self.output_voltage else {}
-
     def on_prop(self, name, value):
         previous = self.output_voltage
         if self.props["enabled"] and self.live:
@@ -60,6 +60,87 @@ class DCSupply(Part):
         return {"volts": volts, "amps": self.amps, "watts": None if self.amps is None else volts * self.amps,
                 "mode": self.mode, "enabled": self.props["enabled"],
                 "settings": (self.props["voltage"], self.props["current_limit"], self.props["power_limit"])}
+
+
+class ACSupply(Part):
+    """A bench supply for alternating current. Its output swings through zero, so half of the time it is negative."""
+    KIND = "ac-supply"
+    LABEL = "AC power supply"
+    SIZE = DCSupply.SIZE
+    voltage = PropDef("float", 12.0, "Voltage (V RMS)", minimum=0, maximum=250, step=.1)
+    frequency = PropDef("float", 60.0, "Frequency (Hz)", minimum=1, maximum=400, step=1)
+    current_limit = PropDef("float", 2.0, "Current limit (A RMS)", minimum=0, maximum=10, step=.01)
+    enabled = PropDef("bool", True, "Output enabled")
+    SINE = tuple(sqrt(2) * sin(tau * (step + .5) / AC_PHASES) for step in range(AC_PHASES))
+
+    def __init__(self, pid, props=None):
+        super().__init__(pid, props)
+        self._loads = DCLoad(pid, (), {}), DCLoad(pid, (), {})
+        self._angle = 0.0  # cycles since the output was switched on
+        self.phase = 0
+        self.waves = ()  # (volts, amps) in each step of a cycle
+        self.on_prop(None, None)
+
+    def terminals(self):
+        return {"V~": {"label": "L (alternating output)", "rail": True, "ac": True},
+                "GND": {"label": "N (return)", "ground": True}}
+
+    def pin_drive(self, pin):
+        if pin == "GND":
+            return 0, None
+        if self.waves:
+            volts = self.waves[self.phase][0]
+            return int(volts > 0), volts
+        return None, None
+
+    def refresh_load(self, parts):
+        line, neutral = (self.hub.term_net.get((self.id, pin)) for pin in ("V~", "GND"))
+        parts = tuple(parts)
+        self._loads = tuple(DCLoad(self.id, parts, self.hub.term_net, rail=rail)
+                            for rail in ((line, neutral), (neutral, line)))
+        self.on_prop(None, None)
+
+    def on_prop(self, name, value):
+        previous = self.waves
+        self.waves = ()
+        self.mode = ""
+        if self.props["enabled"] and self.live:
+            peak_amps = self.props["current_limit"] * sqrt(2)
+            waves = []
+            self.mode = "AC"
+            for unit in self.SINE:
+                volts, amps, mode = self._loads[unit < 0].limit(abs(unit) * self.props["voltage"], peak_amps, inf)
+                if mode == "CC":
+                    self.mode = mode
+                waves.append((round(copysign(volts, unit), 6), amps))
+            self.waves = tuple(waves)
+        if self.hub and self.waves != previous:
+            self.hub.outputs_changed(self.id, ("V~",))
+
+    @property
+    def peak(self) -> float:
+        return max((abs(volts) for volts, _ in self.waves), default=0.0)
+
+    def on_clock_reset(self):
+        self._angle, self.phase = 0.0, 0
+
+    def tick(self, dt, cycles):
+        if not self.waves:
+            return
+        self._angle = (self._angle + dt * self.props["frequency"]) % 1.0
+        phase = int(self._angle * AC_PHASES) % AC_PHASES
+        if phase != self.phase:
+            self.phase = phase
+            self.hub.outputs_changed(self.id, ("V~",))
+
+    def state(self):
+        volts, amps = (sqrt(sum(wave[index] ** 2 for wave in self.waves) / AC_PHASES) for index in (0, 1))
+        return {"volts": round(volts, 4), "amps": round(amps, 6), "watts": sum(abs(v) * a for v, a in self.waves) / AC_PHASES,
+                "hertz": self.props["frequency"], "mode": self.mode, "enabled": self.props["enabled"],
+                "settings": (self.props["voltage"], self.props["frequency"], self.props["current_limit"])}
+
+
+SUPPLIES = (DCSupply, ACSupply)
 
 
 @dataclass(frozen=True)
@@ -110,7 +191,7 @@ MODELS = (
     _gate("NOT_74HC04", "74HC04 NOT", "nor", _HEX),
     _gate("NOT_SCHMITT_74HC14", "74HC14 NOT", "nor", _HEX),
     _gate("OR_74HC32", "74HC32 OR", "or", _QUAD),
-    _gate("OR3_74HC4075", "74HC4075 OR", "or", _TRIPLE),
+    _gate("OR3_74HC4075", "74HC4075 OR", "or", ((6, (3, 4, 5)), (9, (1, 2, 8)), (10, (11, 12, 13)))),
     _gate("XOR_74HC86", "74HC86 XOR", "xor", _QUAD),
     _gate("XNOR_74HC7266", "74HC7266 XNOR", "xnor", ((3, (1, 2)), (4, (5, 6)), (10, (8, 9)), (11, (12, 13)))),
     _gate("LEVEL_IN_74HC4050", "74HC4050 buffer", "or", ((2, (3,)), (4, (5,)), (6, (7,)),
@@ -152,9 +233,19 @@ class LogicIC(Part):
     def pin_drive(self, pin):
         return self._outputs.get(pin, (None, None))
 
+    def _net(self, pin):
+        return self.hub.nets[self.hub.term_net[(self.id, self.terminal_name(pin))]]
+
     def _level(self, pin):
-        net = self.hub.nets.get(self.hub.term_net.get((self.id, self.terminal_name(pin))))
-        return net.level if net and not net.shorted else None
+        return self.hub.input_level(self._net(pin))
+
+    def listens(self, pin):
+        """An input that nothing drives switches its gate at random, which matters once the gate's output is wired."""
+        if pin in ("VCC", "VCCB", "GND") or not self.MODEL.channels:
+            return pin.isdecimal()
+        gates = {out: inputs for out, inputs in self.MODEL.channels}
+        return any((self.id, str(out)) in self.hub.wired and (int(pin) in inputs or self.MODEL.operation == "buffer")
+                   for out, inputs in gates.items())
 
     def on_clock_reset(self):
         self._shift = self._latch = 0
@@ -169,6 +260,7 @@ class LogicIC(Part):
         vcc = self.hub.supply_voltage(self.id, implicit=False)
         operation = self.MODEL.operation
         values = {}
+        pulses = {}
         low, high = self.MODEL.supply_range
         if not self.broken and vcc >= low:
             # Above its rating a chip keeps switching until the stress model breaks it.
@@ -176,27 +268,39 @@ class LogicIC(Part):
         elif self._outputs:
             self._shift = self._latch = 0
             self._clock = self._latch_clock = False
-        outputs = {self.terminal_name(pin): (int(level), volts) for pin, (level, volts) in values.items()}
-        if outputs != self._outputs:
+        outputs = {}
+        for pin, (level, volts) in values.items():
+            name = self.terminal_name(pin)
+            if isinstance(level, tuple):
+                level, pulses[name] = 1, level
+            outputs[name] = int(level), volts
+        if outputs != self._outputs or pulses != self.pulses:
             changed = outputs.keys() | self._outputs.keys()
-            self._outputs = outputs
+            self._outputs, self.pulses = outputs, pulses
             self.hub.outputs_changed(self.id, changed)
+
+    def _gate(self, gate, inputs):
+        """The gate's output as 0 or 1, or as (duty, frequency) while a PWM signal passes it."""
+        nets = [self._net(pin) for pin in inputs]
+        pulsing = {net.nid: net.pwm for net in nets if net.pwm is not None}
+        levels = {net.nid: self.hub.input_level(net) for net in nets if net.pwm is None}
+        # shortcut: two PWM inputs count as independent, use waveforms for outputs of one timer that stay in step.
+        duty = sum(prod(on if state else 1 - on for state, (on, _) in zip(states, pulsing.values()))
+                   for states in product((1, 0), repeat=len(pulsing))
+                   if gate([(levels | dict(zip(pulsing, states)))[net.nid] for net in nets]))
+        return (duty, next(iter(pulsing.values()))[1]) if 0 < duty < 1 else int(duty > 0)
 
     def _levels(self, operation, vcc):
         read = self._level
         if operation in _GATES:
-            gate = _GATES[operation]
-            return {out: (gate(bits), vcc) for out, inputs in self.MODEL.channels
-                    if None not in (bits := tuple(read(pin) for pin in inputs))}
+            return {out: (self._gate(_GATES[operation], inputs), vcc) for out, inputs in self.MODEL.channels}
         if operation == "buffer":
-            return {out: (read(inputs[0]), vcc) for (out, inputs), enable in
-                    zip(self.MODEL.channels, (1, 4, 10, 13)) if read(enable) == 0 and read(inputs[0]) is not None}
+            return {out: (self._gate(any, inputs), vcc) for (out, inputs), enable in
+                    zip(self.MODEL.channels, (1, 4, 10, 13)) if read(enable) == 0}
         if operation == "transceiver":
-            direction = read(1)
             left, right = range(2, 10), range(18, 10, -1)
-            inputs, outputs = (left, right) if direction else (right, left)
-            return {out: (level, vcc) for pin, out in zip(inputs, outputs)
-                    if read(19) == 0 and direction is not None and (level := read(pin)) is not None}
+            inputs, outputs = (left, right) if read(1) else (right, left)
+            return {out: (self._gate(any, (pin,)), vcc) for pin, out in zip(inputs, outputs) if read(19) == 0}
         if operation == "translator":
             return self._translate(vcc)
         if operation == "shift-in":
@@ -234,6 +338,7 @@ class LogicIC(Part):
 
 
 CATALOG[DCSupply.KIND] = DCSupply
+CATALOG[ACSupply.KIND] = ACSupply
 for model in MODELS:
     count = len(model.pins)
     size = (150, 144) if model.operation == "translator" else (count // 2 * 15 + 12, 60)

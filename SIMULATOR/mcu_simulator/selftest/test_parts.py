@@ -357,8 +357,9 @@ def test_component_supply_rails():
               engine.hub.analog_volts(0) == voltage / 2 and 0 < engine.hub.analog_volts(1) < voltage)
         check(f"the OLED acknowledges I²C on {voltage} V", bus.write_address(0x78))
     engine.set_wires(signal + supply)
-    check("a missing ground drops analog output and OLED acknowledgements",
-          engine.hub.analog_volts(0) == 0 and not bus.write_address(0x78))
+    check("without ground a sensor and the OLED stop, and a potentiometer passes the whole supply on",
+          engine.hub.nets[engine.hub.term_net[("ldr", "S")]].loose and abs(engine.hub.analog_volts(0) - 3.3) < 1e-6
+          and not bus.write_address(0x78))
     engine.set_wires(signal + supply + ground + [((MCU, "3V3"), (MCU, "5V"))])
     check("shorted rails cannot power modules", all(not part.powered for part in parts.values()))
     engine.set_wires(signal)
@@ -664,6 +665,9 @@ def test_integrated_circuits():
     for part in (power, create_part("ic-74hc08", "and"), create_part("ic-74hc595", "shift"),
                  create_part("ic-txs0108e", "translator")):
         eng.add_part(part)
+    # Before the wires: a clock or latch input that nothing drives picks up random edges.
+    for pin in (2, 3, 5, 6, 7, 8):
+        eng.hub.mcu_update(pin, mode="out", level=0)
     eng.set_wires([
         (ground, (MCU, "GND")),
         *((rail, (chip, "VCC")) for chip in ("and", "shift")),
@@ -674,8 +678,6 @@ def test_integrated_circuits():
         ((MCU, 5), ("shift", "14")), ((MCU, 6), ("shift", "11")), ((MCU, 8), ("shift", "12")),
         (ground, ("shift", "13")), (rail, ("shift", "10")), (("shift", "15"), (MCU, 9)),
     ])
-    for pin in (2, 3, 5, 6, 7, 8):
-        eng.hub.mcu_update(pin, mode="out", level=0)
     for first, second in ((0, 0), (1, 0), (0, 1), (1, 1)):
         eng.hub.mcu_update(2, level=first)
         eng.hub.mcu_update(3, level=second)
@@ -802,8 +804,8 @@ def test_board_load_meter():
           eng.board_power[MCU].source == "5V" and servo.powered and motor.powered and led.brightness > 0
           and supply.amps > state["amps"])
     check("the Uno takes 5 V from the supply and generates 3.3 V",
-          eng.hub.mcu["5V"]["mode"] == "in" and eng.hub.pin_voltage("5V", logic_high=5) == 5
-          and eng.hub.pin_voltage("3V3", logic_high=5) == 3.3)
+          eng.hub.mcu["5V"]["mode"] == "in" and eng.hub.pin_voltage("5V") == 5
+          and eng.hub.pin_voltage("3V3") == 3.3)
     for volts, ready in ((4.74, False), (4.75, True), (5.25, True), (5.26, True), (5, True)):
         supply.set_prop("voltage", volts)
         eng.refresh_power()

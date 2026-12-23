@@ -1,0 +1,2 @@
+# ESP-IDF leaves ADC2 out on this chip unless it is asked for.
+CONFIG_ADC_ONESHOT_FORCE_USE_ADC2_ON_C3=y

@@ -26,6 +26,7 @@ from main.core.cloud_sketch_service import (CloudSketchService, CloudNameConflic
                                             CloudError, read_project_link)
 from main.qt.combo_popup import GlassMenu
 from main.qt.sketch_row_delegate import SKETCH_LANGUAGE_ROLE, SketchRowDelegate
+from main.qt.theme import tips_only_when_cut
 
 
 _CLOUD_UI_GATE = threading.Lock()
@@ -59,6 +60,10 @@ def hide_password(field: QLineEdit) -> None:
 
 class _ElidedLabel(QLabel):
     """Keep account/status text readable without letting long values widen a card."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        tips_only_when_cut(self)
 
     def setText(self, text):
         super().setText(text)
@@ -404,15 +409,15 @@ class CloudSketchPanel(QWidget):
     }
     LOADING_ELAPSED_AFTER_SECONDS = 5
 
-    def __init__(self, backend=None, parent=None, *, service=None, offer_sync=False, sign_in_only=False):
+    def __init__(self, backend=None, parent=None, *, service=None, this_sketch=False, sign_in_only=False):
         super().__init__(parent)
         self._backend = backend
         # Opened only to sign in (Secret Keys' Cloud Keys): the sketch list is never loaded.
         self._sign_in_only = bool(sign_in_only)
-        # The workspace's Cloud view always shows Push/Pull for its open project, disabled
-        # with the reason when that project has no cloud link. The project selector, made for
-        # choosing projects, keeps its compact footer and shows them only for a linked project.
-        self._offer_sync = bool(offer_sync)
+        # The workspace's Cloud button is about its open sketch alone: Push, Pull and Versions once it is
+        # linked, Upload local until then. The project selector, made for choosing, lists every sketch.
+        self._this_sketch = bool(this_sketch)
+        self._uploaded = ("", "")  # (local folder, cloud sketch) of the upload whose cloud copy was asked for.
         self._service = service or getattr(backend, "cloud_sketch_service", None) or CloudSketchService()
         self._closed = False
         self._initialized = False
@@ -426,8 +431,6 @@ class CloudSketchPanel(QWidget):
         self._job_buttons = []
         self._project_token = None
         self._held_editors = []
-        self._reload_pending = None
-        self._reload_running = False
         self.setObjectName("cloud-sketch-panel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumSize(0, 0)
@@ -501,7 +504,7 @@ class CloudSketchPanel(QWidget):
         account.setContentsMargins(10, 8, 10, 8)
         account.setSpacing(6)
         heading = QHBoxLayout()
-        self._account_title = self._label("Cloud sketches", self._account_card)
+        self._account_title = self._label("Cloud" if self._this_sketch else "Cloud sketches", self._account_card)
         self._account_title.setObjectName("cloud-heading")
         heading.addWidget(self._account_title, 1)
         account.addLayout(heading)
@@ -564,7 +567,6 @@ class CloudSketchPanel(QWidget):
         forgot_row.setContentsMargins(0, 0, 0, 0)
         forgot_row.addStretch(1)
         self._forgot_btn = self._button("Forgot password?", self._forgot_password, self._login_fields)
-        self._forgot_btn.setToolTip("Email a link that sets a new password for the address above")
         forgot_row.addWidget(self._forgot_btn)
         login.addLayout(forgot_row)
         self._save_login = QCheckBox("Save credentials", self._account_card)
@@ -694,6 +696,7 @@ class CloudSketchPanel(QWidget):
         sketch_heading.addWidget(self._sketch_actions)
         sketches.addWidget(self._sketch_header)
         self._sketches = QListWidget(sketches_card)
+        tips_only_when_cut(self._sketches)
         self._sketches.setAccessibleName("Cloud sketch list")
         self._sketches.setMinimumHeight(105)
         # The explicit reading minimum owns the short-window budget; QListWidget's
@@ -720,9 +723,6 @@ class CloudSketchPanel(QWidget):
         self._push_btn = self._button("Push changes", self._push_current, self._linked_actions)
         self._pull_btn = self._button("Pull latest", self._pull_current, self._linked_actions)
         self._history_btn = self._button("Versions", self._load_history, self._linked_actions)
-        self._push_btn.setToolTip("Save editor changes and update this sketch's cloud copy")
-        self._pull_btn.setToolTip("Restore the latest cloud copy into this sketch")
-        self._history_btn.setToolTip("Choose an earlier version of this sketch to restore")
         for button in (self._push_btn, self._pull_btn, self._history_btn):
             linked_actions.addWidget(button, 1)
         linked_layout.addWidget(self._linked_actions)
@@ -766,14 +766,18 @@ class CloudSketchPanel(QWidget):
         self._upload_btn = self._button("Upload local", self._show_upload)
         self._open_btn = self._button("Open sketch", self._open_cloud)
         self._open_btn.setProperty("cloudPrimary", True)
-        self._open_btn.setToolTip("Open the selected cloud sketch in a separate workspace")
         self._open_btn.setAccessibleName("Open cloud sketch in another window")
-        self._upload_btn.setToolTip("Choose a local sketch to upload to your account")
+        self._upload_btn.setToolTip("Save this sketch to your cloud account" if self._this_sketch else
+                                    "Choose a local sketch to upload to your account")
         self._upload_btn.setAccessibleName("Upload local sketch to cloud")
         primary_actions.addWidget(self._upload_btn, 1)
         primary_actions.addWidget(self._open_btn, 1)
         footer.addLayout(primary_actions)
         self._sync_actions.setMaximumWidth(700)
+        if self._this_sketch:
+            for widget in (self._sketch_header, self._sketches, self._open_btn):
+                widget.hide()
+            sketches.addStretch(1)
         footer_row = QHBoxLayout()
         footer_row.setContentsMargins(0, 0, 0, 0)
         footer_row.setSpacing(0)
@@ -857,10 +861,18 @@ class CloudSketchPanel(QWidget):
         if load_sketches and state["authenticated"] and progress:
             progress(2)
         if load_sketches or not state["authenticated"]:
-            state["sketches"] = service.list_sketches() if state["authenticated"] else []
+            state["sketches"] = (service.list_sketches() if not self._this_sketch else
+                                 [service.sketch(state["link"]["sketch_id"])] if self._own_link(state) else []
+                                 ) if state["authenticated"] else []
         if include_saved:
             state["saved_login"] = service.saved_login()
         return state
+
+    @staticmethod
+    def _own_link(state):
+        """The open sketch's cloud link, when it belongs to the signed-in account."""
+        link = state.get("link")
+        return link if link and link.get("uid") == state.get("account", {}).get("uid") else None
 
     def _request(self, kind, message, operation, *, project_io=False, include_saved=False,
                  include_connectivity=False, redactions=()):
@@ -972,8 +984,7 @@ class CloudSketchPanel(QWidget):
             self._resolve_upload_conflict(result["upload_conflict"])
             return
         if result.get("error") and result.get("sources_changed"):
-            self._reload_pending = result
-            self._reload_current()
+            self._reload_current(result)
             return
         if result.get("error"):
             self._status.setText(result["error"])
@@ -982,14 +993,14 @@ class CloudSketchPanel(QWidget):
                 self._status.setText("Cloud sketch downloaded. Wait for the current action before opening it.")
             else:
                 try:
-                    response = self._backend.open_project_window(str(value)) if self._backend else {"success": False}
+                    response = self._open_sketch(value) if self._backend else {"success": False}
                     if response.get("rename_to") and self._backend:
                         from main.qt.project_dialog import confirm_arduino_folder_rename
                         if confirm_arduino_folder_rename(self, Path(value), response):
                             value = self._backend.rename_arduino_sketch_folder(str(value), response["rename_to"])
-                            response = self._backend.open_project_window(str(value))
+                            response = self._open_sketch(value)
                     if response.get("success"):
-                        self._status.setText("Cloud sketch opened in its own workspace.")
+                        self._status.setText("Cloud sketch opened.")
                         self._complete_job()
                         self.cloud_opened.emit(str(value))
                         return
@@ -998,8 +1009,7 @@ class CloudSketchPanel(QWidget):
                 except Exception as error:
                     self._status.setText(f"The cloud sketch window could not open. {error}")
         elif kind in {"pull", "restore"}:
-            self._reload_pending = result
-            self._reload_current()
+            self._reload_current(result)
             return
         elif kind == "history":
             self._revisions.clear()
@@ -1011,7 +1021,7 @@ class CloudSketchPanel(QWidget):
             self._scroll.ensureWidgetVisible(self._history_box, 8, 12)
             self._status.setText("Choose a version to restore.")
         elif kind == "upload":
-            self._status.setText(f"Uploaded {(value or {}).get('name', 'local sketch')}. Open it from the cloud list.")
+            self._status.setText(f"Uploaded {(value or {}).get('name', 'local sketch')}.")
         elif kind == "rename_sketch":
             self._status.setText(f"Cloud sketch renamed to {(value or {}).get('name', '')}.")
         elif kind == "delete_sketch":
@@ -1045,7 +1055,8 @@ class CloudSketchPanel(QWidget):
             self._status.setText("Account and cloud sketches deleted." if kind == "delete" else
                                  "Signed out and saved login removed." if kind == "forget" else "Signed out.")
         elif kind == "initialize":
-            self._status.setText(("Select a sketch to open." if self._state.get("authenticated") else
+            self._status.setText((("Connected to your cloud account." if self._this_sketch else "Select a sketch to open.")
+                                  if self._state.get("authenticated") else
                                   "Sign in to access your cloud sketches.") if result.get("state", {}).get("connectivity")
                                  else "Cloud service is unreachable. Please check your internet connection.")
         else:
@@ -1053,7 +1064,7 @@ class CloudSketchPanel(QWidget):
                                  "Sign in to open or upload cloud sketches." if self._state.get("configured") else
                                  "The built-in cloud connection is unavailable.")
         if result.get("refresh_error") and not result.get("error"):
-            self._status.setText("Cloud list refresh failed: " + result["refresh_error"])
+            self._status.setText("Cloud refresh failed: " + result["refresh_error"])
         if (self._state.get("configuration_error") and not self._state.get("authenticated")
                 and not result.get("error")):
             self._status.setText(self._state["configuration_error"])
@@ -1061,6 +1072,41 @@ class CloudSketchPanel(QWidget):
         if kind in {"initialize", "sign_in", "create"} and not result.get("error") \
                 and self._state.get("authenticated"):
             self.signed_in.emit()
+        if kind == "upload" and not result.get("error"):
+            self._offer_cloud_copy(value or {})
+
+    def _offer_cloud_copy(self, row):
+        """The uploaded folder stays local: only its downloaded cloud copy can push and pull."""
+        if not row.get("id"):
+            return
+        prompt = QMessageBox(QMessageBox.Icon.Question, "Work on the cloud copy?",
+                             f"“{row.get('name', 'This sketch')}” is saved in your cloud.\n\n"
+                             "Download that copy and work on it from now on? Only the downloaded copy can push and "
+                             "pull its changes, or push them by itself with Cloud Auto-Save in Settings. "
+                             "Your local sketch stays as it is.",
+                             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
+        prompt.setTextFormat(Qt.TextFormat.PlainText)
+        prompt.setDefaultButton(QMessageBox.StandardButton.Yes)
+        accepted = prompt.exec() == QMessageBox.StandardButton.Yes
+        prompt.deleteLater()
+        if accepted and not self._closed:
+            self._uploaded = (self._local_path.text(), row["id"])
+            self._open_cloud(row)
+
+    def _open_sketch(self, path):
+        """Open a downloaded cloud copy: in this window when it takes over the sketch just uploaded from it
+        (already saved for the upload), else in a window of its own."""
+        backend, (folder, sketch_id) = self._backend, self._uploaded
+        workspace = self._ancestor_with("project_session_warning")
+        link = read_project_link(path) if workspace and sketch_id else None
+        if (not link or link["sketch_id"] != sketch_id or folder != self._active_root()
+                or getattr(backend, "is_ghost_sketch", False) is True):
+            return backend.open_project_window(str(path))
+        warning = workspace.project_session_warning()
+        from main.qt.session_confirmation import confirm_session_end
+        if warning and not confirm_session_end(self, "Open the cloud copy?", warning, "End Sessions and Open"):
+            return {"success": False, "error": "Your local sketch stays open. The cloud copy is in Project > Cloud."}
+        return backend.open_project(str(path))
 
     def _complete_job(self, *, restart_autosave=True):
         token = self._project_token
@@ -1078,35 +1124,35 @@ class CloudSketchPanel(QWidget):
                 self._apply_state({})
             self._update_controls()
 
-    def _pull_handler(self):
+    def _ancestor_with(self, name):
         ancestor = self.parentWidget()
-        while ancestor is not None:
-            handler = getattr(ancestor, "_on_cloud_project_pulled", None)
-            if callable(handler):
-                return handler
+        while ancestor is not None and getattr(ancestor, name, None) is None:
             ancestor = ancestor.parentWidget()
-        return None
+        return ancestor
 
-    def _reload_current(self):
-        result = self._reload_pending
-        if not result or self._reload_running:
-            return
-        self._reload_running = True
+    def _pull_handler(self):
+        return getattr(self._ancestor_with("_on_cloud_project_pulled"), "_on_cloud_project_pulled", None)
+
+    def _reload_current(self, result):
+        """Show the restored files in the editor, then release the project. Always ends in ``success``."""
         self._status.setText("Cloud sources restored. Reloading editor buffers…")
-        self._update_controls()
+        finished = False
         def success():
-            if self._reload_pending is not result:
+            nonlocal finished
+            if finished:
                 return
-            self._reload_running = False
-            self._reload_pending = None
+            finished = True
             self._status.setText((result.get("error") or "Cloud sources restored. A recovery copy of the previous source files was kept.")
-                + (" Cloud list refresh failed; use Refresh to reconnect." if result.get("refresh_error") else ""))
+                + (" Cloud refresh failed; check your connection." if result.get("refresh_error") else ""))
             self.project_pulled.emit(str(result["value"]))
             self._complete_job(restart_autosave=False)
         def failure():
-            self._reload_running = False
-            self._status.setText("Cloud files were restored, but editor reload failed. Use Retry reload before editing or closing.")
-            self._update_controls()
+            # The open page did not take the restored files. A fresh page reads them from disk, so neither
+            # old text nor this window's lock can outlive the pull.
+            editor = self._editor()
+            if editor is not None and not finished:
+                editor.reload_from_disk()
+            success()
         handler = self._pull_handler()
         try:
             if handler:
@@ -1119,13 +1165,7 @@ class CloudSketchPanel(QWidget):
             failure()
 
     def _editor(self):
-        ancestor = self.parentWidget()
-        while ancestor is not None:
-            editor = getattr(ancestor, "_editor_panel", None)
-            if editor is not None:
-                return editor
-            ancestor = ancestor.parentWidget()
-        return None
+        return getattr(self._ancestor_with("_editor_panel"), "_editor_panel", None)
 
     def _hold_editor(self):
         editor = self._editor()
@@ -1233,11 +1273,10 @@ class CloudSketchPanel(QWidget):
                 if row.get("id") == selected:
                     target = item
             self._sketches.setCurrentItem(target or self._sketches.item(0))
-            self._empty.setVisible(not self._sketches.count())
+            self._empty.setVisible(not self._sketches.count() and not self._this_sketch)
             self._empty.setText("No cloud sketches yet. Upload a local sketch to begin." if authenticated else "Sign in to see your sketches.")
         link = self._state.get("link")
-        own_link = bool(link and link.get("uid") == self._state.get("account", {}).get("uid"))
-        if own_link:
+        if self._own_link(self._state):
             metadata = next((row for row in self._state.get("sketches", [])
                              if row.get("id") == link.get("sketch_id")), {})
             name = metadata.get("name") or link.get("name") or "Current cloud sketch"
@@ -1250,8 +1289,7 @@ class CloudSketchPanel(QWidget):
             self._linked.setText("This sketch is linked to another cloud account.\n"
                                  "Sign in with that account to push or pull it.")
         else:
-            self._linked.setText("This sketch is not in your cloud yet.\n"
-                                 "Upload it, then open the cloud copy to push and pull.")
+            self._linked.setText("This is a local sketch.\nUpload it to save it in your cloud.")
         self._update_controls()
         self._fit_centered_content()
 
@@ -1328,21 +1366,16 @@ class CloudSketchPanel(QWidget):
         # wait for that sketch to appear in a freshly loaded list: one timed-out or
         # unreadable list made them vanish. The service still checks the link, account,
         # revision and ETag before any transfer, and reports a sketch that is gone.
-        linked_account = bool(link and link.get("uid") == self._state.get("account", {}).get("uid"))
-        shown = bool(self._active_root()) and (linked_account or self._offer_sync)
-        self._linked_section.setVisible(authenticated and shown)
-        self._linked_actions.setVisible(authenticated and shown)
+        linked_account = bool(self._own_link(self._state))
+        root = bool(self._active_root())
+        self._linked_section.setVisible(authenticated and root and (linked_account or self._this_sketch))
+        self._linked_actions.setVisible(authenticated and root and linked_account)
+        if self._this_sketch:
+            self._upload_btn.setVisible(not linked_account)
         if not linked_account:
             self._history_box.hide()
         for button in (self._push_btn, self._pull_btn, self._history_btn):
             button.setEnabled(idle and authenticated and linked_account and not self._backend_busy())
-        unlinked = ("This sketch is not linked to your cloud account yet. Upload it, then open "
-                    "the cloud copy from the list to push and pull its changes.")
-        self._push_btn.setToolTip("Save editor changes and update this sketch's cloud copy"
-                                  if linked_account else unlinked)
-        self._pull_btn.setToolTip("Restore the latest cloud copy into this sketch" if linked_account else unlinked)
-        self._history_btn.setToolTip("Choose an earlier version of this sketch to restore"
-                                     if linked_account else unlinked)
         self._restore_btn.setEnabled(self._pull_btn.isEnabled() and self._revisions.count() > 0)
         secure = self._state.get("secure", (False, ""))[0]
         self._save_login.setEnabled(idle and secure)
@@ -1358,9 +1391,6 @@ class CloudSketchPanel(QWidget):
         self._forget_action.setEnabled(idle and authenticated and secure)
         self._delete_account_action.setEnabled(idle and authenticated)
         self._change_password_action.setEnabled(idle and authenticated)
-        self._refresh_btn.setText("Retry reload" if self._reload_pending else "Refresh")
-        if self._reload_pending:
-            self._refresh_btn.setEnabled(not self._reload_running)
 
     def _sign_in(self):
         self._authenticate(False)
@@ -1453,9 +1483,7 @@ class CloudSketchPanel(QWidget):
         if not self._state.get("authenticated"):
             self._status.setText("Sign in to manage cloud sketches.")
             return
-        if self._reload_pending:
-            self._reload_current()
-        elif not self._initialized:
+        if not self._initialized:
             self._initialize()
         else:
             self._request("refresh", "Refreshing cloud sketches…", lambda: None, include_connectivity=True)
@@ -1463,8 +1491,13 @@ class CloudSketchPanel(QWidget):
     def _show_upload(self):
         if not self._state.get("authenticated") or self._busy or self._waiting_for_save or self._backend_busy():
             return
-        root = "" if self._state.get("link") else self._active_root()
-        dialog = _CloudUploadDialog(root, self)
+        root = self._active_root()
+        if self._this_sketch and getattr(self._backend, "is_ghost_sketch", False) is not True:
+            self._local_path.setText(root)
+            self._name.clear()
+            self._upload_local()
+            return
+        dialog = _CloudUploadDialog("" if self._state.get("link") else root, self)  # A Ghost Sketch needs a name.
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._local_path.setText(dialog.folder.text())
             self._name.setText(dialog.name.text())
@@ -1581,11 +1614,11 @@ class CloudSketchPanel(QWidget):
             return self._service.upload_project(root, name=name, **(options or {}))
         self._with_saved_project(root, lambda: self._request("upload", "Uploading local sketch…", upload, project_io=True))
 
-    def _open_cloud(self):
+    def _open_cloud(self, row=None):
         if not self._state.get("authenticated"):
             self._status.setText("Sign in to open cloud sketches.")
             return
-        row = self._selected_sketch()
+        row = row or self._selected_sketch()
         if not row or self._backend_busy():
             return
         sketch_id = row["id"]
@@ -1602,7 +1635,7 @@ class CloudSketchPanel(QWidget):
                     raise CloudLocalCopy(working, sketch_id, row.get("name") or working.name, edited, moved)
                 return working
             return self._service.pull_project(sketch_id)
-        self._request("open", "Opening cloud sketch in another workspace…", download)
+        self._request("open", "Opening the cloud sketch…", download)
 
     def _resolve_local_conflict(self, conflict):
         if self._closed or self._busy or not self._state.get("authenticated") or not self._can_change_project():
@@ -1810,14 +1843,14 @@ class CloudSketchPanel(QWidget):
 class CloudSketchDialog(GlassDialog):
     def __init__(self, backend, parent=None, *, on_pulled=None, sign_in_only=False):
         super().__init__(parent)
-        self.setWindowTitle("Cloud sign-in — MCU Flasher" if sign_in_only else "Cloud sketches — MCU Flasher")
+        self.setWindowTitle("Cloud sign-in — MCU Flasher" if sign_in_only else "Cloud — MCU Flasher")
         self.setModal(True)
         self._glass = GlassCard(self, radius=0)
         self._glass.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._glass.lower()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
-        self.panel = CloudSketchPanel(backend, self, offer_sync=True, sign_in_only=sign_in_only)
+        self.panel = CloudSketchPanel(backend, self, this_sketch=True, sign_in_only=sign_in_only)
         self._glass.set_palette(self.panel._palette)
         self.panel.palette_changed.connect(self._glass.set_palette)
         self.panel.cloud_opened.connect(self.accept)
@@ -1828,7 +1861,7 @@ class CloudSketchDialog(GlassDialog):
         if on_pulled and self.panel._pull_handler() is None:
             self.panel.project_pulled.connect(on_pulled)
         from main.qt.responsive import fit_dialog, ScreenWatcher
-        fit_dialog(self, (590, 580), (360, 300))
+        fit_dialog(self, (540, 360), (360, 300))
         self._screen_watcher = ScreenWatcher(self)
 
     def resizeEvent(self, event):

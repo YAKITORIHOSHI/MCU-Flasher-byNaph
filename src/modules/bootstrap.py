@@ -1153,7 +1153,8 @@ class BootstrapGUI:
                 globals().get("_BOOTSTRAP_QT_IMPORT_ERROR", "") or "Qt is unavailable"))
         if self._app is None:
             from src.modules.bootstrap_console import ConsoleBootstrapView
-            self._native_window = ConsoleBootstrapView(self, _record_bootstrap_exception, dispatcher=self._signals)
+            self._native_window = ConsoleBootstrapView(self, _record_bootstrap_exception, dispatcher=self._signals,
+                                                       context=_bootstrap_qt_context())
             self._window = self._native_window
             detail = globals().get("_BOOTSTRAP_QT_IMPORT_ERROR", "")
             if detail:
@@ -9538,6 +9539,11 @@ def _run_start_in_thread(gui: BootstrapGUI, check_update: bool, update_settled: 
                     gui.restart_after_update = True
                     gui.root.after(0, gui.close_after_delay, 0.25)
                     return
+                from src.modules.app_update import restore_missing_programs
+                note = restore_missing_programs(SCRIPT_DIR, load_bootstrap_config())
+                if note:
+                    _record_bootstrap_log("UPDATE", note)
+                    gui.root.after(0, lambda: gui.log_warn(note))
         finally:
             update_settled.set()
     except Exception as exc:
@@ -10889,15 +10895,15 @@ def _run_setup_in_thread(gui: BootstrapGUI):
         # override are logged inside run_update_checks().
         run_update_checks()
 
-        # ── Start menu entry (Windows) ───────────────────────────────
+        # ── Start menu entries (Windows) ─────────────────────────────
         if sys.platform == "win32":
-            # Start and Windows Search then find the app by name wherever its folder is;
-            # each run writes it again, so a moved folder is followed. Never a reason to stop.
-            # The app, then MCU Lite: Bootstrap runs whenever either starts, so it has no entry.
-            for choice in ({}, {"lite": True}):
+            # Start and Windows Search then find each program by name wherever its folder is;
+            # each run writes them again, so a moved folder is followed. Never a reason to stop.
+            # Bootstrap runs whenever a program starts, so it has no entry.
+            for name in ("MCU Flasher", "MCU Lite", "MCU Simulator"):
                 try:
                     from src.modules.start_menu import ensure_entry
-                    entry_ok, entry_message = ensure_entry(SCRIPT_DIR, **choice)
+                    entry_ok, entry_message = ensure_entry(SCRIPT_DIR, name=name)
                 except Exception as exc:
                     entry_ok, entry_message = False, f"The Start menu entry could not be written: {exc}"
                 gui.root.after(0, lambda entry_ok=entry_ok, entry_message=entry_message:

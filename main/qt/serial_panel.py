@@ -31,6 +31,7 @@ from main.qt.glass import GlassDialog
 from main.core.log_colors import glass_inks
 from main.core.theme import DEFAULT_THEME, Theme
 from main.qt.log_follow import LogFollow, preserve_log_view
+from main.qt.responsive import set_spacing
 
 # Support callable Theme.active_theme() and "dark" theme mode compatibility for test suites
 class _ThemeStr(str):
@@ -1047,7 +1048,6 @@ class SerialPanel(QWidget):
         # Autoscroll
         self.cb_autoscroll = QCheckBox("Auto-scroll")
         self.cb_autoscroll.setChecked(bool(cfg.get("serial_autoscroll", True)))
-        self.cb_autoscroll.setToolTip("Auto-scroll output to newest received line")
         self.cb_autoscroll.stateChanged.connect(self._on_autoscroll_changed)
 
         # Clear on Action checkbox
@@ -1313,9 +1313,7 @@ class SerialPanel(QWidget):
             self.btn_copy.setText("Copy")
             self.btn_clear.set_icon("clear")
             self.btn_clear.setText("Clear")
-            if hasattr(self, "_header_layout"):
-                self._header_layout.setSpacing(8)
-                self._header_layout.setContentsMargins(10, 4, 10, 4)
+            spacing, side = 8, 10
         elif width >= 850:
             self._is_ultra_compact = False
             self._title_lbl.setText("Serial")
@@ -1329,9 +1327,7 @@ class SerialPanel(QWidget):
             self.btn_copy.setText("Copy")
             self.btn_clear.set_icon("clear")
             self.btn_clear.setText("Clear")
-            if hasattr(self, "_header_layout"):
-                self._header_layout.setSpacing(5)
-                self._header_layout.setContentsMargins(6, 4, 6, 4)
+            spacing, side = 5, 6
         else:
             self._is_ultra_compact = True
             self._title_lbl.setText("Serial")
@@ -1345,10 +1341,14 @@ class SerialPanel(QWidget):
             self.btn_copy.setText("")
             self.btn_clear.set_icon("clear")
             self.btn_clear.setText("")
-            if hasattr(self, "_header_layout"):
-                self._header_layout.setSpacing(4)
-                self._header_layout.setContentsMargins(4, 4, 4, 4)
+            spacing, side = 4, 4
 
+        short_panel = self.height() < 140
+        if short_panel:
+            spacing, side = 3, 4
+        edge = 2 if short_panel else 4
+        set_spacing(self._header_layout, spacing)
+        self._header_layout.setContentsMargins(side, edge, side, edge)
         if captions:
             self._lbl_baud.setText(captions[0])
             self._lbl_logs.setText(captions[1])
@@ -1359,12 +1359,11 @@ class SerialPanel(QWidget):
         self._reflow_header(width)
         compact_send = width < 420
         self._send_label.setVisible(not compact_send)
-        self._send_layout.setContentsMargins(4 if compact_send else 10, 4, 4 if compact_send else 10, 4)
-        self._send_layout.setSpacing(4 if compact_send else 8)
-        short_panel = self.height() < 140
+        set_spacing(self._send_layout, 4 if compact_send else 8)
         self.btn_send.setFixedHeight(26 if short_panel else 30)
         self._send_bar.setFixedHeight(32 if short_panel else 40)
-        self._send_layout.setContentsMargins(4 if compact_send else 10, 2 if short_panel else 4, 4 if compact_send else 10, 2 if short_panel else 4)
+        side = 4 if compact_send else 10
+        self._send_layout.setContentsMargins(side, edge, side, edge)
 
     def _sync_display_options(self) -> None:
         previous = self._wrap_action.blockSignals(True)
@@ -1407,8 +1406,6 @@ class SerialPanel(QWidget):
         mode = "single" if width >= required else "stacked" if width >= row_required + 16 else "micro"
         if self.height() < 140:
             mode = "short"
-            h.setContentsMargins(4, 2, 4, 2)
-            h.setSpacing(3)
         compact_options = mode in ("micro", "short")
         # The row that holds the Baud rate and Logs lists in the narrow modes; when both lists cannot fit
         # there, they move into the Options menu instead of being squeezed out of sight.

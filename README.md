@@ -106,7 +106,7 @@ latest version.
 
 - **Ubuntu, Linux Mint and Fedora:** setup installs the application for your
   account in `~/.local/share/mcu-flasher/application` and adds **MCU Flasher**
-  to All Apps (with **MCU Lite** on Ubuntu and Mint). Start it from there afterwards.
+  to All Apps (with **MCU Lite** on Ubuntu and Mint, and **MCU Simulator**). Start it from there afterwards.
   **Save credentials** and **Remember me** in Cloud need an unlocked desktop
   keyring; when it is locked, Cloud signs you in for that session only and says
   so. Uploading needs your account in the group that owns the USB serial port
@@ -134,7 +134,8 @@ latest version.
 | Find in project | Ctrl+Shift+F |
 | Go to definition | Ctrl+Click or F12 |
 | Add, rename or delete files | The **+** chip after the last source tab, and the context menu on source tabs |
-| Keep passwords and tokens out of the sketch | Open **SECRET KEY** beside the source tabs. When asked, enter your password to open the key list in place. Add a key (type, name, value) under **Local Keys**, **Global Keys** or **Cloud Keys** (requires sign-in), then use its name in the sketch (C/C++ macro, MicroPython `secret_keys`). |
+| Keep passwords and tokens out of the sketch | Open **SECRET KEY** beside the source tabs. When asked, enter your password to open the key list in place. Add a key (type, name, value) under **Local Keys**, **Global Keys** or **Cloud Keys** (requires sign-in), then use its name in the sketch (C/C++ macro, MicroPython `secret_keys`). If Local and Global Keys share a name, choose below the list which one the sketch uses. |
+| Save the open sketch to your cloud, push it or pull it | **Cloud** in the title bar; **Project** → **Cloud** lists all your cloud sketches |
 | Add web files for the board | **+** → **Web Bundle** adds `data/`; Upload writes it to the board's LittleFS |
 | Rename the sketch | **Rename sketch…** in a source tab's menu, or **Rename…** on the project window's Recent tab |
 | Watch serial output | The **Serial Monitor** tab; the baud rate follows `Serial.begin()`, and **Logs** shows one `<LOGS#Name>` log at a time |
@@ -287,24 +288,25 @@ or restarting that window also warns about sessions it will end.
 colors and any animation the agent draws. It starts the agent at the pane's
 size and shares the Project Terminal's scrollback, clipboard shortcuts and
 clickable links.
-On Windows, **Settings → AI Assistant → Assistant text size** updates the running
-terminal. **Auto Mode** accepts edits quietly and keeps them available to inspect
+**Settings → AI Assistant → Assistant text size** sizes only the assistant's text,
+in the running terminal too. **Auto Mode** accepts edits quietly and keeps them available to inspect
 or revert in **AI Changes**. In Auto Mode the review bar stays hidden and edits
 are not colored; the review button beside **+** at the top opens the bar when
 you want it. Switch Auto Mode off to review pending conflicts or failed decisions.
 
 **Settings** covers the theme, interface size, editor behaviour, compiler
 parallelism and serial options. To auto-save, enable **Auto-Save** and type a
-delay from 500 to 10,000 ms. **Cloud Auto-Save** pushes an open cloud sketch's saved
-changes in the background while the app is idle, at most once per the seconds typed
-beside it (15 by default). The arrow beside the sketch name rises while a cloud
+delay from 500 to 10,000 ms. **Cloud Auto-Save** needs Auto-Save: once that has saved,
+it pushes an open cloud sketch's changes in the background while the app is idle, at
+most once per the seconds typed beside it (15 by default). The arrow beside the sketch name rises while a cloud
 push is in progress. **Offline Mode**, for coding without internet, prepares
 every default board's tools and MicroPython's firmware and sketch tools in advance,
 then uses local packages only.
 
 **MCU Lite** is a lightweight workbench for Ubuntu and Windows. Open
 `LITE-MODE/UBUNTU` or `LITE-MODE/WINDOWS.exe`. Use **Open sketch** to choose a
-folder, then choose its exact board in **Connection**. Lite uses the
+folder, then choose its exact board in **Connection**. Edit the sketch in Lite's
+**Code editor** tab or in your own editor. Lite uses the
 tools the main app prepared. See [Lite's guide](LITE-MODE/README.md).
 
 ### MCU Simulator (beta)
@@ -314,8 +316,7 @@ Open `SIMULATOR/WINDOWS.exe`, `SIMULATOR/UBUNTU`, `SIMULATOR/LINUX_MINT` or
 `SIMULATOR/FEDORA` (AMD64 only). Its own setup installs what it needs. Choose any
 standard Arduino sketch folder: the circuit is saved beside the sketch as
 `<sketch>.mcusim`, and Cloud uploads it with the sketch. **Simulate** in the main app
-and **Flash** in the Simulator open the same sketch in the other one, and each shows
-what the other saves. See the
+opens your sketch there, and each app shows what the other saves. See the
 [Simulator's guide](SIMULATOR/README.md).
 
 ### Android app
@@ -328,7 +329,8 @@ what the other saves. See the
 3. Connect the board through an OTG adapter or a USB data cable, or choose an
    ESP board running ArduinoOTA under **Wi-Fi (OTA)**, and tap **Upload**.
    Upload compiles when needed, writes the firmware and shows the compile and
-   upload log.
+   upload log. MicroPython sketches upload over USB; the first upload installs
+   MicroPython on the board.
 4. **Sketch actions** add libraries (shared by every sketch), open the serial
    monitor once a board is attached by USB or found on Wi-Fi, and clean the
    saved build. See the

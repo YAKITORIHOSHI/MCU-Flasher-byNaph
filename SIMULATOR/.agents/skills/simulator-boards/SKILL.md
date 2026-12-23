@@ -17,7 +17,6 @@ A board key such as `esp32` or `uno` is written into saved projects. Never renam
 
 - `sim/esp32.py::EspBoard.gpio_pins` lists what can be wired as GPIO. It comes from the header rows, so a pin that is None there exists on the drawing but cannot be wired.
 - `sim/esp32.py::EspBoard.uart_pins` gives TX0 and RX0.
-- ESP32-C3 has power pins only. The stock emulator has no GPIO link for it, so its header holds no GPIO numbers and it is left out of board to board serial.
 - The label a person reads can differ from the key. `sim/power.py::input_label` writes VIN for the 5 V input of boards whose print says VIN.
 
 ## The drawing and the terminals
@@ -34,7 +33,7 @@ If you replace a drawing, keep or redraw the sim-pins group, then run the guard 
 
 ## Lights
 
-`gui/canvas_items.py::BOARD_LAMPS` holds each board's lights, measured in the drawing's own units after any group transform, with the colour each one shows when lit. The names say what drives them: "on" is power, "tx" and "rx" are the serial lines, "data" is both of them on a board with one light for it, and "l" is the Uno's D13. A drawing shows its lights unlit. `gui/canvas_items.py::BoardItem.set_lamps` gives the levels, and names a board lacks are skipped. On the DevKitC V4 the two unnamed parts above the USB socket serve as the red and the blue light. The ESP32-C3 has a power light only. The power light dims with an overloaded USB supply.
+`gui/canvas_items.py::BOARD_LAMPS` holds each board's lights, measured in the drawing's own units after any group transform, with the colour each one shows when lit. The names say what drives them: "on" is power, "tx" and "rx" are the serial lines, "data" is both of them on a board with one light for it, and "l" is the Uno's D13. A drawing shows its lights unlit. `gui/canvas_items.py::BoardItem.set_lamps` gives the levels, and names a board lacks are skipped. On the DevKitC V4 the two unnamed parts above the USB socket serve as the red and the blue light. "rgb" is the RGB LED of the ESP32-S3 (GPIO48) and the ESP32-C3 (GPIO8), `sim/esp32.py::EspBoard.rgb_pin`; the emulator reads its colour from the RMT transmitter. The power light dims with an overloaded USB supply.
 
 ## USB plug
 

@@ -19,6 +19,7 @@ from shiboken6 import isValid
 from main.core.theme import Theme
 from main.qt.combo_popup import install_combo_popup
 from main.qt.icons import ActionButton, IconLabel
+from main.qt.theme import tips_only_when_cut
 
 from .boards import logical_pin_label, reference_header
 from .parts import ground_sockets, sketch_diagram
@@ -158,6 +159,7 @@ class WiringPane(QWidget):
 
         body.addWidget(IconLabel("Pin references", details, icon_name="file"))
         self.references = QTreeWidget(details)
+        tips_only_when_cut(self.references)
         self.references.setAccessibleName("Sketch pin references")
         self.references.setHeaderLabels(["Reference", "Line"])
         self.references.setUniformRowHeights(True)
@@ -384,7 +386,7 @@ class WiringPane(QWidget):
 
     def _save_message(self, text, tooltip=None):
         self.caption.setText(text)
-        self.caption.setToolTip(tooltip or text)
+        self.caption.setToolTip(tooltip or "")
 
     def _ground_key(self):
         board_key = (self.board.target or self.board.identity, self.board.pin_count) if self.board else None

@@ -96,9 +96,8 @@ class HygieneChecks(unittest.TestCase):
         self.assertNotIn(self.project / ".vscode", [c.args[0] for c in directory.call_args_list])
 
     def test_instruction_generation_repeated_writes_remain_readable(self):
-        # Codex installed beside the built-in OpenCode: .agents/skills is written too.
         with patch.object(file_utils, "SCRIPT_DIR", self.project / "app"), \
-                patch.object(file_utils, "_installed_agent_ids", return_value=frozenset({"opencode", "codex"})):
+                patch.object(file_utils, "_installed_agent_ids", return_value=frozenset({"opencode"})):
             file_utils.ensure_hidden_read_first_md(self.project)
             file_utils.ensure_hidden_read_first_md(self.project)
         agents = self.project / "AGENTS.md"
@@ -109,8 +108,7 @@ class HygieneChecks(unittest.TestCase):
         self.assertNotIn(str(self.project.resolve()), agents_text)
         self.assertNotIn("Active Project Directory", agents_text)
         self.assertNotIn("Currently Selected Board", agents_text)
-        self.assertTrue((self.project / ".opencode/skills/sketch-workflow/SKILL.md").exists())
-        self.assertFalse((self.project / ".opencode/AGENTS.md").exists())
+        self.assertFalse((self.project / ".opencode").exists(), "OpenCode installs 64 MB into any .opencode folder")
         self.assertFalse((self.project / ".mcu_flasher_build_cache").exists())
         workflow = (self.project / ".agents/skills/sketch-workflow/SKILL.md").read_text(encoding="utf-8")
         target = (self.project / ".agents/skills/mcu-sketch-target/SKILL.md").read_text(encoding="utf-8")
@@ -119,7 +117,7 @@ class HygieneChecks(unittest.TestCase):
         self.assertIn("Report saved values as saved state", workflow)
         self.assertIn("A family name alone is insufficient", target)
         if sys.platform == "win32":
-            for name in ("AGENTS.md", ".opencodeignore", ".opencode", ".agents"):
+            for name in ("AGENTS.md", ".opencodeignore", ".agents"):
                 self.assertTrue(self.attributes(self.project / name) & 0x02, name)
 
     def test_generator_preserves_user_instructions_and_ignore_rules(self):

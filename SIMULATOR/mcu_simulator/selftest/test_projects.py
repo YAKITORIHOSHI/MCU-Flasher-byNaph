@@ -7,15 +7,16 @@ import threading
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
 
 from gui import schematic, theme
 from gui.main_window import MainWindow
@@ -23,6 +24,7 @@ from gui.projects import ProjectPicker, open_project
 from gui.sketch_project import Sketch, SketchFolder, belongs
 from main.core import config
 from main.core.simulator_link import find_simulator, saved_by_simulator
+from main.qt.project_dialog import ProjectDialog
 from sim.parts import create_part
 from sim.pinhub import MCU
 
@@ -51,7 +53,8 @@ def refuses(call, *words):
 
 
 def check_names() -> None:
-    for name in ("a.ino", "a.h", "src/h/a.h", "src/S/a.S", "src/deep/er/a.cpp", "data/a.html", "a.md", "a.txt", "a b.cpp"):
+    for name in ("a.ino", "a.h", "src/h/a.h", "src/S/a.S", "src/deep/er/a.cpp", "data/a.html", "data/old.HTM",
+                 "data/site.json", "data/a.txt", "a.md", "a.txt", "a b.cpp"):
         assert belongs(name), name
     for name in ("../a.h", "/a.h", "src/../a.h", "lib/a.h", "data/a.cpp", "data/x/a.css", "a.py", "CON.h", "a\\b.h", ""):
         assert not belongs(name), name
@@ -110,12 +113,11 @@ def check_folder(root: Path) -> None:
 
 
 def check_flasher_link(app, root: Path) -> None:
-    """MCU Flasher and the simulator on one sketch: each sees what the other saves, and opens the other."""
+    """MCU Flasher and the simulator see each other's saves and can find the open simulator window."""
     project = make(root)
     main = project / "OTA_TEST.ino"
     window = MainWindow(project=open_project(project))
     window.show()
-    files = window.sketch_panel.files
     text = lambda: window.sketch_panel.current_sketch().text
 
     def until(ready, seconds=6):
@@ -158,16 +160,7 @@ def check_flasher_link(app, root: Path) -> None:
         until(lambda: "LED1" in window.scene.part_items)
 
         assert find_simulator(project) and not find_simulator(root)
-        started = []
-        with patch("main.core.simulator_link.subprocess.Popen", lambda command, **_options: started.append(command)):
-            window._flash_btn.click()
-            assert started[0][-2:] == ["--project", str(project)], started
-            assert config._load_raw_config(fresh=True)["shared"]["project_board_map"][str(project)] == "Arduino UNO"
-            with patch.object(config, "find_project_window", return_value={"hwnd": 1, "pid": 2}), \
-                    patch.object(config, "focus_project_window", return_value=True) as focus:
-                window._flash_btn.click()
-            focus.assert_called_once_with(1, 2)
-            assert len(started) == 1, "An open MCU Flasher window comes to the front instead of a second one"
+        assert all(button.text() != "Flash" for button in window._toolbar.findChildren(QPushButton))
         assert ProjectPicker().load(project)["error"].startswith("This sketch is already open")
     finally:
         close(window)
@@ -197,6 +190,11 @@ def check_old_files(app, root: Path) -> None:
     alone.write_bytes(before)
     _scene, sketch, path, label = open_project(alone)
     assert sketch.text.startswith("// the copy") and path == alone and label == "Alone"
+    picker = ProjectPicker()
+    picker._open_path_edit.setText(str(alone))
+    picker._btn_open_existing.click()
+    assert picker.result() and picker.project[2] == alone
+    picker.deleteLater()
     moved = root / "Moved.mcusim"
     moved.write_bytes(old.read_bytes())
     refuses(lambda: open_project(moved), "belongs to Moved.ino")
@@ -224,36 +222,117 @@ def check_picker(app, root: Path) -> None:
     picker.show()
     app.processEvents()
     shown = [picker._tabs.tabText(i) for i in range(picker._tabs.count())]
-    assert shown == ["Existing", "New", "Recent"], shown
+    assert isinstance(picker, ProjectDialog) and shown == ["Existing", "New", "Recent", "Open windows", "Cloud"], shown
     assert picker._language_combo.count() == 1 and "BETA" in picker._title_lbl.text()
     for folder in (python, plain_c):
         picker._open_path_edit.setText(str(folder))
         picker._open_existing()
         assert picker.project is None and "Standard Arduino C++" in picker._existing_status.text(), folder
         assert not list(folder.glob("*.mcusim")), "A project that is refused gets no simulator file"
-    picker._open_path_edit.setText(str(project / "Picked.ino"))
-    picker._open_existing()
-    assert picker.result() and picker.project[2] == project / "Picked.mcusim" and picker.opened_existing
+    with patch.object(QFileDialog, "getOpenFileName", return_value=(str(project / "Picked.ino"), "")) as browse:
+        picker._btn_browse.click()
+        assert "*.mcusim" in browse.call_args.args[-1] and Path(picker._open_path_edit.text()) == project / "Picked.ino"
+    path = project / "src" / "h" / "Pins.h"
+    picker._open_path_edit.setText(str(path))
+    picker._btn_open_existing.setFocus()
+    QTest.keyClick(picker._btn_open_existing, Qt.Key.Key_Return)
+    assert picker.result() and picker.project[2] == project / "Picked.mcusim"
     assert not (project / "Picked.mcusim").exists(), "Choosing a sketch writes nothing yet"
 
     window = MainWindow(project=picker.project)
+    picker.deleteLater()
+    window.show()
     try:
         assert (project / "Picked.mcusim").is_file() and not window._unsaved()
+        assert window.sketch_panel.files._current == "src/h/Pins.h"
+        window._add_part("led")
+        assert window._unsaved()
+        other_project = make(root, "Other")
+        window.show_project_picker()
+        picker = window._project_picker
+        picker._open_path_edit.setText(str(other_project))
+        with patch.object(ProjectDialog, "_choose_project_window", return_value=False), \
+                patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as prompt:
+            picker._btn_open_existing.click()
+        assert prompt.called and picker.project is None and window._folder.root == project and window._unsaved()
+        assert not (other_project / "Other.mcusim").exists()
+
+        with patch.object(ProjectDialog, "_choose_project_window", return_value=True), \
+                patch.object(QMessageBox, "question", side_effect=AssertionError("The current circuit stays open")):
+            picker._btn_open_existing.click()
+        app.processEvents()
+        (other_window,) = MainWindow._project_windows
+        try:
+            assert other_window._folder.root == other_project and window._folder.root == project and window._unsaved()
+            window.show_project_picker()
+            picker = window._project_picker
+            rows = picker._open_projects_list
+            assert rows.count() == 2 and "(this window)" in rows.item(0).text() and "Other" in rows.item(1).text()
+            rows.setCurrentRow(1)
+            with patch.object(other_window, "activateWindow") as focus:
+                picker._focus_project_btn.click()
+            focus.assert_called_once()
+        finally:
+            close(other_window)
+
+        window.show_project_picker()
+        picker = window._project_picker
+        listing = picker._recent_list
+        listing.setCurrentItem(next(listing.item(i) for i in range(listing.count())
+                                    if listing.item(i).data(Qt.ItemDataRole.UserRole) == str(project)))
+        with patch("main.qt.sketch_rename.ask_sketch_name", return_value="Renamed"), \
+                patch.object(QMessageBox, "warning", side_effect=AssertionError("The sketch should rename")):
+            picker._btn_rename_recent.click()
+        renamed = root / "Renamed"
+        assert window._folder.root == renamed and (renamed / "Renamed.ino").is_file()
+        assert (renamed / "Renamed.mcusim").is_file() and not project.exists()
+        assert window.scene.part_items and not window._unsaved()
+        assert str(renamed) in config.load_recent_projects()
+        picker.reject()
     finally:
         close(window)
-    picker = ProjectPicker(confirm=lambda: False)
-    picker._open_path_edit.setText(str(project))
-    picker._open_existing()
-    assert picker.project is None, "Cancel keeps the open project"
-    assert any(str(project) in str(entry) for entry in picker._backend.get_recent_projects())
-    picker.deleteLater()
 
     picker = ProjectPicker()
     picker._new_name_edit.setText("Made Here")
     picker._new_parent_edit.setText(str(root))
     picker._create_project()
     (made,) = root.glob("Made*")
-    assert picker.project and (made / f"{made.name}.ino").is_file() and not picker.opened_existing
+    assert picker.result() and picker.project[4].root == made and (made / f"{made.name}.ino").is_file()
+    picker.deleteLater()
+
+    mismatched = make(root, "Mismatched")
+    (mismatched / "Mismatched.ino").rename(mismatched / "Match.ino")
+    picker = ProjectPicker()
+    picker._open_path_edit.setText(str(mismatched))
+    with patch("main.qt.project_dialog.confirm_arduino_folder_rename", return_value=True) as confirm:
+        picker._btn_open_existing.click()
+    assert confirm.called and picker.result() and picker.project[4].root == root / "Match" and not mismatched.exists()
+    picker.deleteLater()
+
+
+def check_cloud_picker(app, root: Path) -> None:
+    project = make(root, "CloudSketch")
+    service = SimpleNamespace(configured=True, is_authenticated=True, account_info={"uid": "owner"},
+                              secure_storage_status=(False, "Unavailable"), check_connection=lambda: True,
+                              list_sketches=lambda: [{"id": "sketch", "name": "CloudSketch"}], saved_login=lambda: None,
+                              working_directory=lambda *_args, **_kwargs: project, pull_project=lambda _sketch: project)
+    with patch("gui.projects.cloud_service", return_value=service):
+        picker = ProjectPicker()
+    cloud = picker._cloud_panel
+    picker._tabs.setCurrentWidget(cloud)
+    picker.show()
+    for _ in range(200):
+        if cloud._open_btn.isEnabled():
+            break
+        QTest.qWait(20)
+    assert cloud._open_btn.isEnabled(), cloud._status.text()
+    cloud._open_btn.click()
+    for _ in range(200):
+        if not picker.isVisible():
+            break
+        QTest.qWait(20)
+    assert picker.result() and picker.project[4].root == project, cloud._status.text()
+    picker.deleteLater()
 
 
 def check_closing_during_scan(app, _root) -> None:
@@ -277,13 +356,25 @@ def check_closing_during_scan(app, _root) -> None:
 
 def check_tabs(app, root: Path) -> None:
     project = make(root, "Tabs")
+    (project / "data" / "About.HTM").write_text("<p>Hello</p>\n")
+    (project / "data" / "site.json").write_text("{}\n")
     window = MainWindow(project=open_project(project))
     window.show()
     app.processEvents()
     try:
         files = window.sketch_panel.files
         names = lambda: [files.bar.tabData(i) for i in range(files.bar.count())]
-        assert names()[0] == "Tabs.ino" and set(names()) == {"Tabs.ino", "README.md", "src/h/Pins.h", "data/index.html"}
+        assert names() == ["Tabs.ino", "README.md", "src/h/Pins.h", None,
+                           "data/About.HTM", "data/index.html", "data/site.json"]
+        divider = names().index(None)
+        assert not files.bar.isTabEnabled(divider) and files.bar.tabToolTip(divider) == "Web Bundle files"
+        files.show_file("src/h/Pins.h")
+        QTest.keyClick(files.bar, Qt.Key.Key_Right)
+        assert files.bar.currentIndex() == divider + 1, "The divider is skipped by the keyboard"
+        assert files.editor.language == "html"
+        files.editor.appendPlainText("<p>Saved here</p>")
+        assert window._save_schematic(window._schematic_path)
+        assert "Saved here" in (project / "data" / "About.HTM").read_text()
         files.show_file("README.md")
         assert files.preview_button.isVisible() and files.editor.syntax is None
         files.preview_button.click()
@@ -396,7 +487,8 @@ if __name__ == "__main__":
         app.setStyle("Fusion")
         theme.apply_application_theme(app)
         check_names()
-        for check in (check_folder, check_flasher_link, check_old_files, check_picker, check_closing_during_scan, check_tabs, check_resources):
+        for check in (check_folder, check_flasher_link, check_old_files, check_picker, check_cloud_picker,
+                      check_closing_during_scan, check_tabs, check_resources):
             root = folder / check.__name__
             root.mkdir()
             check(root) if check is check_folder else check(app, root)

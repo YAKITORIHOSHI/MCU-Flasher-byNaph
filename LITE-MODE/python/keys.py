@@ -15,8 +15,7 @@ SCOPES = (("local", "Local Keys"), ("global", "Global Keys"), ("cloud", "Cloud K
 HINTS = {
     "local": "Only this sketch can use these keys. They are encrypted in its hidden build folder and work "
              "only on this computer.",
-    "global": "Every sketch on this computer can use these keys, e.g. your Wi-Fi name and password. "
-              "A sketch's own key with the same name wins.",
+    "global": "Every sketch on this computer can use these keys, e.g. your Wi-Fi name and password.",
     "cloud": "Your MCU Flasher account keeps these keys like a wallet, on every computer you sign in on. "
              "Builds don't use them directly: add one to Local Keys or Global Keys with Add from Cloud. "
              "Signing out removes them from this computer only.",
@@ -24,7 +23,7 @@ HINTS = {
 USAGE = ("Use a key by its name. C++: WiFi.begin(WIFI_SSID, WIFI_PASSWORD); with no #include. "
          "MicroPython: from secret_keys import WIFI_SSID. Values never enter the sketch's files.")
 ACTIONS = frozenset(("open", "retry", "unlock", "set_password", "skip", "scope", "store", "remove", "close",
-                     "add_from_cloud"))
+                     "add_from_cloud", "priority"))
 UNREACHABLE = "Cloud Keys could not reach your account"
 
 
@@ -234,15 +233,36 @@ class LiteKeys:
 
     def _add_from_cloud(self, request):
         keys = _keys()
-        name = str(request.get("name", "")).strip()
+        names = [str(name) for name in request.get("names") or ()]
         if self.scope == "cloud" or not self._cloud_open():
             return self.view("Open Cloud Keys with your account's Secret Keys password first.", True)
         where = dict(SCOPES)[self.scope]
-        if any(row[0] == name for row in self._rows()) and request.get("replace") is not True:
-            return {**self.view(f"{name} already exists in {where}. Do you want to replace it?"),
-                    "confirm": name, "confirm_from_cloud": True}
-        keys.copy_from_cloud(self.scope, name, self._sketch_for_scope())
-        return {**self.view(f"Added {name} from Cloud Keys to {where}."), "saved": True}
+        existing = {row[0] for row in self._rows()}
+        taken = [name for name in names if name in existing]
+        replace = request.get("replace")  # None until the question below is answered.
+        if taken and replace is None:
+            one = len(taken) == 1
+            return {**self.view(f"{', '.join(taken)} already exist{'s' if one else ''} in {where}. "
+                                f"Do you want to replace {'it' if one else 'them'}?"),
+                    "confirm": taken[0] if one else f"{len(taken)} keys", "confirm_from_cloud": names}
+        kept = [] if replace else taken
+        added, problems = [], []
+        for name in names:
+            if name in kept:
+                continue
+            try:
+                keys.copy_from_cloud(self.scope, name, self._sketch_for_scope())
+                added.append(name)
+            except keys.SecretKeyError as error:
+                problems.append(str(error))  # The other keys are still added.
+        said = [f"Added {', '.join(added)} from Cloud Keys to {where}."] if added else []
+        said += [f"{name} was kept as it was." for name in kept]
+        return {**self.view(" ".join(said + problems), bool(problems)), "saved": bool(added)}
+
+    def _priority(self, request):
+        scope = str(request.get("scope", ""))
+        _keys().set_priority(self.sketch(), scope)
+        return self.view(f"This sketch now uses {dict(SCOPES)[scope]} for a name that both have.")
 
     def _signed_in(self):
         service = self._account()
@@ -290,6 +310,12 @@ class LiteKeys:
                         default_type=keys.DEFAULT_TYPE, cloud_problem=cloud_problem,
                         cloud_problem_title=UNREACHABLE, cloud_add=False, cloud_keys=[])
             return view
+        priority = ""  # The list that wins a name both have; empty where there is nothing to choose.
+        if sketch is not None and self.scope != "cloud":
+            try:
+                priority = keys.priority(sketch)
+            except keys.SecretKeyError:
+                pass  # The sketch's key file cannot be read; Local Keys says so.
         cloud_add, cloud_keys = self.scope != "cloud" and self._cloud_open(), []
         if cloud_add:
             try:
@@ -308,5 +334,6 @@ class LiteKeys:
                           for name, type_, value in rows],
                     types=[{"id": type_, "label": keys.type_label(type_)}
                            for type_ in (*keys.CPP_TYPES, *("py:" + name for name in keys.PY_TYPES))],
-                    default_type=keys.DEFAULT_TYPE, cloud_add=cloud_add, cloud_keys=cloud_keys)
+                    default_type=keys.DEFAULT_TYPE, cloud_add=cloud_add, cloud_keys=cloud_keys,
+                    priority=priority)
         return view

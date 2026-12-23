@@ -514,6 +514,76 @@ class Scene(unittest.TestCase):
         finally:
             painter.end()
 
+    def test_a_dragged_pane_reuses_its_sheet_and_settles_to_the_exact_one(self):
+        # Building every pane's sheet for every step of a splitter drag made the workspace lag and tear.
+        def panes(split):
+            return ((QRect(8, 6, 884, 38), 8), (QRect(8, 52, 884, split), 16), (QRect(8, 60 + split, 884, 532 - split), 16))
+
+        def difference(one, other):
+            painter = QPainter(one)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Difference)
+            painter.drawImage(0, 0, other)
+            painter.end()
+            one = one.convertToFormat(QImage.Format.Format_RGB888)
+            return max(max(bytes(one.constScanLine(y))[:one.width() * 3]) for y in range(one.height()))
+
+        for ratio in (1.0, 1.25, 1.5):
+            widget = QWidget()
+            self.addCleanup(widget.deleteLater)
+            widget.resize(900, 600)
+            widget.devicePixelRatioF = lambda ratio=ratio: ratio
+
+            def shot(scene, split):
+                canvas = QImage(QSize(900, 600) * ratio, QImage.Format.Format_RGB32)
+                canvas.setDevicePixelRatio(ratio)
+                painter = QPainter(canvas)
+                scene.paint(painter, panes(split))
+                painter.end()
+                canvas.setDevicePixelRatio(1)
+                return canvas
+
+            with self.subTest(ratio=ratio):
+                scene = glass.GlassScene(widget)
+                shot(scene, 300)
+                shot(scene, 303)
+                with patch.object(glass, "_sheet_image", wraps=glass._sheet_image) as sheets:
+                    for split in (310, 340, 390, 261):
+                        dragged = shot(scene, split)
+                    drawn = {call.args[:2] for call in sheets.call_args_list}
+                self.assertEqual(drawn, {(884, 38), (884, 303), (884, 229)}, "a drag must build no new sheet")
+                scene._settle.stop()
+                scene._rebuild()
+                settled = shot(scene, 261)
+                exact = shot(glass.GlassScene(widget), 261)
+                self.assertEqual(difference(settled, exact), 0, "the resting picture must be the exact one")
+                if ratio == 1.0:
+                    self.assertLessEqual(difference(dragged, exact), 12, "a dragged sheet must look like the real one")
+
+    def test_a_dragged_editor_keeps_spare_room_and_settles_to_its_pane(self):
+        """Chromium draws a new size some frames late, so a growing pane once showed a bare band."""
+        from types import SimpleNamespace
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QWidget
+        from main.qt.editor_panel import MonacoEditorPanel
+        pane = QWidget()
+        self.addCleanup(pane.deleteLater)
+        view = QWidget(pane)
+        panel = SimpleNamespace(_viewport=pane, _view=view, _resizing=QTimer(pane, singleShot=True, interval=10_000),
+                                screen=lambda: SimpleNamespace(size=lambda: QSize(1920, 1080)))
+
+        def drag(width, height, settled=False):
+            pane.resize(width, height)
+            MonacoEditorPanel._fit_web_view(panel, settled)
+            return view.size().toTuple()
+
+        self.assertEqual(drag(600, 400), (600, 400), "A pane not shown yet is fitted exactly")
+        pane.show()
+        self.assertEqual(drag(610, 400), (610, 400), "A single change is fitted exactly")
+        self.assertEqual(drag(620, 400), (1920, 400), "Only the growing side takes spare room")
+        self.assertEqual(drag(900, 380), (1920, 400), "The page keeps its size for the rest of the drag")
+        self.assertTrue(panel._resizing.isActive())
+        self.assertEqual(drag(900, 380, settled=True), (900, 380))
+
     def test_a_settled_window_repaints_with_one_image(self):
         widget = QWidget()
         self.addCleanup(widget.deleteLater)

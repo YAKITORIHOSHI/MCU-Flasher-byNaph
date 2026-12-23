@@ -32,6 +32,9 @@ _ASSETS = Path(__file__).resolve().parents[2] / "src" / "assets" / "glass"
 # Both images of every theme have this shape, so one fit describes them all.
 _SCENE_ASPECT = 640 / 400
 _RESIZE_SETTLE_MS = 120
+# While a pane is dragged, this much of its last image's border keeps its size and the rest is
+# stretched. It holds the corners, the rim's band of light, the bevel and the lower glow.
+_KEPT_BORDER = 20
 # How far a pane's shadow reaches past its edge, in logical pixels.
 PANE_SHADOW = 8
 # The shadow is cast from the pane's shape dropped this far down and tucked in this far at
@@ -212,7 +215,7 @@ def _shadow_image(width: int, height: int, radius: float, ratio: float, theme) -
     return _shadow_for(width, height, radius, ratio, _material_name(theme))
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=12)
 def _shadow_for(width: int, height: int, radius: float, ratio: float, name: str) -> QImage:
     """A pane's soft shadow, PANE_SHADOW logical pixels larger on every side and hollow inside."""
     light = theme_is_light(name)
@@ -249,7 +252,7 @@ def _sheet_image(width: int, height: int, radius: float, ratio: float, theme) ->
     return _sheet_for(width, height, radius, ratio, _material_name(theme))
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=12)
 def _sheet_for(width: int, height: int, radius: float, ratio: float, name: str) -> QImage:
     """One sheet of the theme's glass without what is behind it: tint, reflection, lensing and rim."""
     light = theme_is_light(name)
@@ -353,6 +356,34 @@ def _sheet_for(width: int, height: int, radius: float, ratio: float, name: str) 
     return image
 
 
+def _stretches(now: int, was: int, border: int) -> bool:
+    return now == was or min(now, was) > 2 * border
+
+
+def _draw_pane_image(painter: QPainter, image: QImage, rect: QRect, border: int, hollow: bool = False) -> None:
+    """Draw a pane's image over this area. One made for another size keeps its borders and stretches between them."""
+    ratio = image.devicePixelRatio()
+    kept = math.ceil(border * ratio)
+
+    def cuts(start: int, length: int, pixels: int):
+        # Whole device pixels: at a fractional scale, pieces that round by themselves leave seams.
+        start, length = math.floor(start * ratio + .5), math.ceil(length * ratio)
+        if length == pixels:
+            return (start, 0), (start + length, pixels)
+        return (start, 0), (start + kept, kept), (start + length - kept, pixels - kept), (start + length, pixels)
+
+    painter.save()
+    painter.scale(1 / ratio, 1 / ratio)
+    down = cuts(rect.y(), rect.height(), image.height())
+    across = cuts(rect.x(), rect.width(), image.width())
+    for row, ((top, source_top), (bottom, source_bottom)) in enumerate(zip(down, down[1:])):
+        for column, ((left, source_left), (right, source_right)) in enumerate(zip(across, across[1:])):
+            if not (hollow and row == column == 1):
+                painter.drawImage(QRect(left, top, right - left, bottom - top), image,
+                                  QRect(source_left, source_top, source_right - source_left, source_bottom - source_top))
+    painter.restore()
+
+
 class _WholeWindowUpdates(QObject):
     """Repaint the whole window whenever part of it changes, at a fractional scale on Linux.
 
@@ -381,7 +412,7 @@ def keep_whole_window_updates(window: QWidget | None) -> None:
 
 
 class GlassScene:
-    """One window's backdrop. A live resize stretches what it has until the burst settles."""
+    """One window's backdrop. A live resize or drag stretches what it has until the burst settles."""
 
     def __init__(self, owner: QWidget, veiled: bool = False):
         self._owner = owner
@@ -391,7 +422,8 @@ class GlassScene:
         self._composite: QPixmap | None = None
         self._scene_key = None
         self._composite_key = None
-        self._settled = False
+        self._built = ()  # The panes last drawn exactly.
+        self._stretched = False
         self._settle = QTimer(owner)
         self._settle.setSingleShot(True)
         self._settle.setInterval(_RESIZE_SETTLE_MS)
@@ -403,24 +435,32 @@ class GlassScene:
         self._owner.update()
 
     def _rebuild(self) -> None:
-        self._settled = True
-        self._owner.update()
+        if self._stretched:
+            self._composite = None
+            self._owner.update()
 
     def _paint_panes(self, painter: QPainter, panes, ratio: float, name: str, target: QRect) -> None:
         """Each sheet: the frosted scene clipped to its shape, then its own tint and rim."""
         margin = PANE_SHADOW
+        # The size to take each pane's images in. In a burst it is the last exact one, stretched:
+        # building both images for every step of a drag costs more than all else the window does.
+        sizes = [rect.size() for rect, _ in panes]
+        if self._stretched and [radius for _, radius in self._built] == [radius for _, radius in panes]:
+            sizes = [built.size() if (_stretches(rect.width(), built.width(), _KEPT_BORDER)
+                                      and _stretches(rect.height(), built.height(), _KEPT_BORDER)) else rect.size()
+                     for (rect, _), (built, _) in zip(panes, self._built)]
         # Every shadow first: one pane's shadow must never fall across its neighbor.
-        for rect, radius in panes:
-            painter.drawImage(rect.x() - margin, rect.y() - margin,
-                              _shadow_image(rect.width(), rect.height(), radius, ratio, name))
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        for rect, radius in panes:
+        for (rect, radius), size in zip(panes, sizes):
+            _draw_pane_image(painter, _shadow_image(size.width(), size.height(), radius, ratio, name),
+                             rect.adjusted(-margin, -margin, margin, margin), _KEPT_BORDER + margin, hollow=True)
+        for (rect, radius), size in zip(panes, sizes):
             painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setClipPath(_pane_path(rect.width(), rect.height(), radius, ratio).translated(rect.topLeft()),
                                 Qt.ClipOperation.IntersectClip)
             painter.drawPixmap(target, self._frost)
             painter.restore()
-            painter.drawImage(rect.topLeft(), _sheet_image(rect.width(), rect.height(), radius, ratio, name))
+            _draw_pane_image(painter, _sheet_image(size.width(), size.height(), radius, ratio, name), rect, _KEPT_BORDER)
 
     def paint(self, painter: QPainter, panes=()) -> None:
         owner = self._owner
@@ -433,30 +473,35 @@ class GlassScene:
         if self._composite is not None and composite_key == self._composite_key:
             painter.drawPixmap(0, 0, self._composite)
             return
-        # A new theme or monitor is not a burst, a first paint has nothing to reuse, and when
-        # only the panes moved the scene is still good, so there is nothing to wait for.
+        # A new theme or monitor is not a burst, and a first paint has nothing to reuse. Panes
+        # that move once are drawn exactly too. Another change right after is a drag or a resize:
+        # it shows what the window already has, stretched, until the changes stop.
         fresh = self._base is None or scene_key[2:] != self._scene_key[2:]
-        if fresh or self._settled or scene_key == self._scene_key:
-            self._settled = False
-            self._settle.stop()
-            if scene_key != self._scene_key or self._base is None:
+        self._stretched = not fresh and (self._settle.isActive() or
+                                         (scene_key != self._scene_key and not self._stretched))
+        if not fresh:
+            self._settle.start()
+        if not self._stretched:
+            self._built = panes
+            if fresh or scene_key != self._scene_key:
                 self._base = _render_scene(owner.size(), ratio, name, self._veiled)
                 self._frost = None if self._veiled else _render_layer(owner.size(), ratio, name, frosted=True)
                 self._scene_key = scene_key
+        if scene_key == self._scene_key:
             composite = QPixmap(self._base)
+        else:
+            composite = QPixmap(math.ceil(owner.width() * ratio), math.ceil(owner.height() * ratio))
             layer = QPainter(composite)
-            if panes:
-                self._paint_panes(layer, panes, ratio, name, owner.rect())
+            layer.drawPixmap(composite.rect(), self._base)
             layer.end()
-            self._composite = composite
-            self._composite_key = composite_key
-            painter.drawPixmap(0, 0, self._composite)
-            return
-        # Mid-resize: what the window already has, stretched, under sheets at their new places.
-        self._settle.start()
-        painter.drawPixmap(owner.rect(), self._base)
+            composite.setDevicePixelRatio(ratio)
+        layer = QPainter(composite)
         if panes and self._frost is not None:
-            self._paint_panes(painter, panes, ratio, name, owner.rect())
+            self._paint_panes(layer, panes, ratio, name, owner.rect())
+        layer.end()
+        self._composite = composite
+        self._composite_key = composite_key
+        painter.drawPixmap(0, 0, composite)
 
 
 def paint_scene(widget: QWidget, panes=(), *, veiled: bool = False) -> None:

@@ -2,6 +2,8 @@
 """Headless JSON-lines adapter to an unchanged MCU Flasher backend snapshot."""
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -18,7 +20,8 @@ import time
 
 from cloud import LiteCloud
 from keys import LiteKeys
-from isolation import adopt_legacy_state, child_setup, environment, protect_original, share_sketch_cache, state_directory
+from isolation import (adopt_legacy_state, child_setup, environment, protect_original, share_sketch_cache,
+                       state_directory, writable_here)
 from preparation import main_core_directory
 from search import BoardSearch, rank_libraries
 from resources import Inventory, main_download_directory
@@ -28,11 +31,15 @@ ORIGINAL = LITE.parent
 SOURCE_EXTENSIONS = {".ino", ".h", ".hpp", ".cpp", ".c", ".s"}
 BUILD_SOURCE_EXTENSIONS = {".ino", ".cpp", ".c", ".s"}
 PYTHON_SOURCE_EXTENSIONS = {".py", ".txt"}
+# Notes and pages at the sketch root: tabs in the main app, so the code editor lists them. Builds ignore them.
+NOTE_EXTENSIONS = {".md", ".txt", ".html", ".css", ".js"}
 ARDUINO_ENTRY_REQUIRED = "Choose a folder containing a non-empty root .ino, .cpp or .c file"
 MICROPYTHON_UPDATE_REQUIRED = "Close the other Lite windows and reopen Lite to update MicroPython support"
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 SOURCE_REFRESH_SECONDS = 2.0
-MAX_FRAME = 256 * 1024
+PORT_REFRESH_SECONDS = 1.0
+MAX_EDIT_BYTES = 1024 * 1024  # The largest file the code editor opens (MAX_BYTES in src/editor.rs).
+MAX_FRAME = 8 * 1024 * 1024  # One such file as JSON, which may write a byte as six.
 # The rates Lite's menus offer, as listed in src/preferences.rs and main.core.constants:
 # the Arduino IDE Serial Monitor's rates plus 1500000, and the ESP upload speeds.
 MONITOR_RATES = frozenset({300, 600, 750, 1200, 2400, 4800, 9600, 19200, 31250, 38400, 57600, 74880,
@@ -236,6 +243,16 @@ def _folder_entries(path, wanted):
     return found
 
 
+@functools.lru_cache(maxsize=256)
+def _is_app_note(path, _changed):
+    """The AI's instruction files stay out of the list, as in the main app; a note saved again is read again."""
+    try:
+        from main.core.file_utils import is_app_instruction_note
+    except ImportError:  # An older engine cannot tell them from the user's own.
+        return path.lower().endswith(".md")
+    return is_app_instruction_note(path)
+
+
 def project_source_inventory(source, *, language="arduino"):
     """A shallow metadata scan. File bytes still decide build and upload reuse."""
     root = source.lstat()
@@ -264,6 +281,14 @@ def project_source_inventory(source, *, language="arduino"):
             size += info.st_size
             if len(files) > 128 or size > MAX_SOURCE_BYTES:
                 raise ValueError("Sketch files exceed Lite's 128-file / 8 MiB snapshot budget")
+    for entry, name in _folder_entries(source, NOTE_EXTENSIONS):
+        info = os.stat(entry.path, follow_symlinks=False)
+        # A note that does not fit is left out; only sources may refuse the sketch.
+        if (name not in files and not name.startswith(".") and stat.S_ISREG(info.st_mode) and len(files) < 128
+                and info.st_size <= min(MAX_EDIT_BYTES, MAX_SOURCE_BYTES - size)
+                and not _is_app_note(entry.path, info.st_mtime_ns)):
+            files[name] = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_dev, info.st_ino)
+            size += info.st_size
     return (root.st_dev, root.st_ino), files
 
 
@@ -273,8 +298,9 @@ def _has_arduino_source(contents):
 
 
 def _first_root_file(files):
-    """The file an action starts from: a root source, never one in src/h, src/cpp or data/."""
-    return next((name for name in files if "/" not in name), files[0])
+    """The file an action starts from: a root source, never a note or one in src/h, src/cpp or data/."""
+    return next((name for name in files if "/" not in name and Path(name).suffix.lower() not in NOTE_EXTENSIONS),
+                files[0])
 
 
 def read_project_sources(source, *, inventory=None, require_sketch=True, language="arduino"):
@@ -371,8 +397,8 @@ def stage_project_sources(source, state, contents):
     destination.mkdir(parents=True, exist_ok=True)
     changed = False
     for entry in destination.iterdir():
-        if (entry.is_file() and entry.suffix.lower() in (SOURCE_EXTENSIONS | PYTHON_SOURCE_EXTENSIONS)
-                and entry.name not in contents):
+        if (entry.is_file() and entry.suffix.lower() in (SOURCE_EXTENSIONS | PYTHON_SOURCE_EXTENSIONS | NOTE_EXTENSIONS)
+                and entry.name not in contents and not _is_app_note(str(entry), entry.stat().st_mtime_ns)):
             entry.unlink()
             changed = True
     # Only Lite writes the copy's layout folders, so whatever the sketch no longer has goes.
@@ -420,6 +446,23 @@ def snapshot_sources(source, state):
     language, inventory, contents = read_project_selection(source)
     destination, _ = stage_project_sources(source, state, contents)
     return source, destination, sorted(contents), inventory, language
+
+
+def _fingerprint(data):
+    """Which bytes the code editor's text came from; empty when there is no file."""
+    return "" if data is None else hashlib.sha256(data).hexdigest()
+
+
+def _editor_text(name, data):
+    """A file as the code editor shows it, with plain line ends; saving restores the file's own."""
+    if len(data) > MAX_EDIT_BYTES:
+        raise ValueError(f"{name} is larger than 1 MB, the most the code editor opens.")
+    try:
+        if b"\0" not in data:
+            return data.decode("utf-8").replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        pass
+    raise ValueError(f"{name} is not UTF-8 text, so the code editor cannot show it.")
 
 
 class Output:
@@ -478,6 +521,7 @@ class Worker:
         self._reader_cancel = threading.Event()
         self.source = None
         self._source_inventory = None
+        self._opened = set()  # The open sketch's files the code editor may save.
         self._source_watch = None
         self._stop_source_watch = threading.Event()
         self.resource_busy = False
@@ -490,6 +534,7 @@ class Worker:
         self.closing = False
         self.cancel = threading.Event()
         self.last_ports = []
+        self._ports_shown = None
         # The Wi-Fi upload's open question: its id, kind and the backend's answer callback.
         self._question_lock = threading.Lock()
         self._question = (0, "", None)
@@ -907,10 +952,23 @@ class Worker:
             self.log("Selected port disconnected; it stays reserved for this window until it returns.", "warning")
         self.api._restore_if_returned(ports, devices - set(previous))
         self.last_ports = ports
-        from main.core.config import annotate_port_owners
-        self.output.send("ports", annotate_port_owners(ports))
-        from main.core.config import get_occupied_folders
-        self.output.send("sketches", {"open_elsewhere": sorted(get_occupied_folders())})
+        from main.core.config import annotate_port_owners, get_occupied_folders
+        shown = (annotate_port_owners(ports), {"open_elsewhere": sorted(get_occupied_folders())})
+        if shown != self._ports_shown:
+            self._ports_shown = shown
+            self.output.send("ports", shown[0])
+            self.output.send("sketches", shown[1])
+
+    def _watch_ports(self):
+        """Refresh the port list on a thread of its own; it never opens a port."""
+        while not self.api._stop_port_monitor.wait(PORT_REFRESH_SECONDS):
+            with self._action_lock:
+                if self.closing:
+                    return
+                try:
+                    self.ports()
+                except Exception:
+                    continue  # A list that cannot be read now is read again a second later.
 
     def select_project(self, path, *, open_in_new_window=False):
         source = project_folder(path)
@@ -940,6 +998,8 @@ class Worker:
         switching = self.source is not None and self.source != source
         self.source = source
         self._source_inventory = inventory
+        if switching:
+            self._opened.clear()
         self.api.sketch_dir_path = staged
         self.api.project_language = language
         # Another sketch starts with no board and no port, as if both were unselected:
@@ -962,7 +1022,7 @@ class Worker:
                                      # A Cloud sketch's own copy: the main app pushes its edits, so Save to Cloud stays off.
                                      "cloud": read_project_link(source) is not None})
         self.history(expected_project=str(source))
-        self.log(f"Opened {source.name}. {len(files)} root source files captured; originals stay read-only.")
+        self.log(f"Opened {source.name} ({len(files)} files). Only the code editor's Save changes them.")
         if self._source_watch is None:
             watch = threading.Thread(target=self._watch_sources, name="LiteSketchWatch", daemon=True)
             watch.start()
@@ -979,7 +1039,7 @@ class Worker:
                 # the next poll; an explicit action reports any capture error.
                 continue
 
-    def _refresh_idle_sources(self):
+    def _refresh_idle_sources(self, *, quiet=False):
         with self._action_lock:
             if self.closing or self.source is None or self.busy():
                 return
@@ -995,7 +1055,7 @@ class Worker:
             if (self.closing or self.busy() or self.source != source
                     or self._source_inventory is not previous):
                 return
-            self._publish_sources(source, inventory, contents)
+            self._publish_sources(source, inventory, contents, quiet=quiet)
 
     def _capture_operation_sources(self, cancelled):
         if self.closing or cancelled():
@@ -1008,7 +1068,7 @@ class Worker:
             self._publish_sources(source, inventory, contents)
             return True
 
-    def _publish_sources(self, source, inventory, contents):
+    def _publish_sources(self, source, inventory, contents, *, quiet=False):
         """Under the action lock, update only the owning window's build inputs."""
         destination, changed = stage_project_sources(source, self.state, contents)
         previous = self._source_inventory
@@ -1019,7 +1079,55 @@ class Worker:
                 self.api.active_file_path = str(destination / _first_root_file(files)) if files else None
             from main.core.log_channels import source_channels
             self.output.send("project:files", {"path": str(source), "files": files, "channels": source_channels(source)})
-            self.log(f"Refreshed {source.name} from disk ({len(files)} source files).")
+            if not quiet:
+                self.log(f"Refreshed {source.name} from disk ({len(files)} files).")
+
+    def edit_source(self, request):
+        """The code editor's two commands. Each gets exactly one `source` answer, a problem included."""
+        name, base, saving = str(request.get("name", "")), request.get("base"), request["cmd"] == "source_save"
+        try:
+            answer = self.save_source(name, base, str(request.get("text", ""))) if saving else self.open_source(name, base)
+        except OSError as exc:
+            from src.modules.file_access import file_access_message
+            answer = {"error": file_access_message(self.source / name, exc)}
+        except (RuntimeError, ValueError) as exc:
+            answer = {"error": str(exc)}
+        self.output.send("source", {"path": str(self.source), "name": name, "saving": saving, **answer})
+        if answer.get("saved"):
+            with contextlib.suppress(OSError, ValueError):  # The next poll reads the sketch again.
+                self._refresh_idle_sources(quiet=True)
+
+    def open_source(self, name, base):
+        """A file's text, left out when the window already has it."""
+        if self.source is None or name not in self._source_inventory[1]:
+            raise ValueError(f"{name} is not a file of the open sketch.")
+        data = (self.source / name).read_bytes()
+        answer = {"base": _fingerprint(data)}
+        if answer["base"] != base:
+            answer["text"] = _editor_text(name, data)
+        self._opened.add(name)
+        return answer
+
+    def save_source(self, name, base, text):
+        """Write one edited file, the only change Lite makes to a sketch, unless the disk holds something else
+        than the text it was edited from: then the window gets that and asks."""
+        if name not in self._opened:
+            raise ValueError(f"Open {name} before saving it.")
+        from main.core.file_utils import ensure_file_writable, write_source_text
+        target = self.source / name
+        try:
+            previous = target.read_bytes()
+        except FileNotFoundError:
+            previous = None
+        if _fingerprint(previous) != base:
+            return {"base": _fingerprint(previous), "conflict": True,
+                    "text": None if previous is None else _editor_text(name, previous)}
+        if previous and previous.count(b"\r\n") * 2 > previous.count(b"\n"):
+            text = text.replace("\n", "\r\n")
+        with writable_here(target.parent):
+            ensure_file_writable(target)
+            write_source_text(target, text, expected=previous)
+        return {"base": _fingerprint(text.encode("utf-8")), "saved": True}
 
     def micropython_boards(self):
         """MicroPython's own boards for a MicroPython sketch; None otherwise or with an older engine."""
@@ -1533,6 +1641,9 @@ class Worker:
         if cmd == "secret_keys":
             self.keys.request(request)  # Also on its own thread; a build reads the keys as they are saved.
             return True
+        if cmd in {"source_open", "source_save"}:
+            self.edit_source(request)  # Also during a build, which reads its own copy.
+            return True
         if cmd == "flavour":
             self.flavour()
             return True
@@ -1765,11 +1876,12 @@ def main():
     output.send("ready", {"protocol": 1, "state_path": str(state), "host": platform.system()})
     worker.history()
     worker.ports()
+    threading.Thread(target=worker._watch_ports, name="LitePorts", daemon=True).start()
     worker.status()
     try:
         while line := sys.stdin.buffer.readline(MAX_FRAME + 1):
             if len(line) > MAX_FRAME:
-                output.send("error", {"message": "Command exceeds the 256 KiB limit"})
+                output.send("error", {"message": "Command exceeds the 8 MiB limit"})
                 break
             request = None
             try:

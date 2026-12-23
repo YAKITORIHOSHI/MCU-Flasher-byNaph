@@ -373,13 +373,19 @@ class PartsPanel(QWidget):
                 elif state.get("broken"):
                     s.setText("Burned out. Add a series resistor, then press Reset.")
                 else:
-                    s.setText("On" if state["display_brightness"] else "Off")
+                    level = round(state["display_brightness"] * 100)
+                    s.setText("On" if level == 100 else f"On, {max(1, level)}% bright" if state["display_brightness"]
+                              else "Off")
         elif kind == "rgbled":
             def update(p=part, s=status):
-                ch = p.state().get("channels", {})
-                active = [name for channel, name in (("R", "Red"), ("G", "Green"), ("B", "Blue"))
-                          if ch.get(channel)]
-                s.setText((", ".join(active) or "Off") if p.live else IDLE)
+                mix = p.state()["display_channels"]
+                if not p.live:
+                    s.setText(IDLE)
+                elif p.broken:
+                    s.setText("Burned out. Add a series resistor to each color, then press Reset.")
+                else:  # the same scale as analogWrite(), to balance a color
+                    s.setText(" · ".join(f"{name} {round(mix[pin] * 255)}" for pin, name in
+                                         (("R", "Red"), ("G", "Green"), ("B", "Blue"))) if any(mix.values()) else "Off")
         elif kind in ("servo", "servo-360"):
             def update(p=part, s=status):
                 state = p.state()
@@ -414,6 +420,17 @@ class PartsPanel(QWidget):
                 if not p.live:
                     output = f"Set to {supply_reading(target, 'V')}" + ("" if state["enabled"] else " · output switched off")
                 s.setText(f"{output}\nLimits {supply_reading(current_limit, 'A')} · {supply_reading(power_limit, 'W')}")
+            update()
+        elif kind == "ac-supply":
+            def update(p=part, s=status):
+                state = p.state()
+                volts, hertz, amps = state["settings"]
+                setting = f"{supply_reading(volts, 'V')} RMS · {hertz:g} Hz"
+                output = " · ".join((supply_reading(state["volts"], "V"), supply_reading(state["amps"], "A"),
+                                     supply_reading(state["watts"], "W"), state["mode"])) if state["enabled"] else "Output off"
+                if not p.live:
+                    output = f"Set to {setting}" + ("" if state["enabled"] else " · output switched off")
+                s.setText(f"{output}\nLimit {supply_reading(amps, 'A')}" + (f" · {setting}" if p.live else ""))
             update()
         elif isinstance(part, BreadboardPart):
             def update(p=part, s=status):

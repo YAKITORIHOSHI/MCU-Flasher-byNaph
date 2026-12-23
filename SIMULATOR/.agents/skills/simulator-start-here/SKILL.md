@@ -18,7 +18,7 @@ Paths are written from `mcu_simulator`.
 | Setup | `bootstrap.py`, `bootstrap_window.py` | Checks and installs every dependency, then starts `main.py` |
 | Entry | `main.py` | Reads the options, opens the project picker, then the window |
 | Engine | `sim/engine.py` | Owns the circuit and its clock. `sim/engine.py::SimulatorEngine` is the state, `sim/engine.py::EngineThread` runs it in real time |
-| Circuit | `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/dc_load.py`, `sim/stress.py`, `sim/light.py` | Nets, supplies, undervolt, current, damage, brightness |
+| Circuit | `sim/circuit.py`, `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/dc_load.py`, `sim/stress.py`, `sim/light.py` | Nets, supplies, undervolt, current, damage, brightness |
 | Parts | `sim/parts/` | One class for each component |
 | Uno | `sim/avr/` | Processor, timers, serial, ADC, pin map |
 | ESP32 | `sim/esp32.py`, `gui/esp_session.py` | Board data and flash images, and the emulator process |
@@ -43,7 +43,7 @@ Three lines to keep:
 
 ## Which skill next
 
-- What the owner wants: `simulator-user-rules`. Read it for any visible change.
+- What the owner wants: `simulator-user-rules` and `simulator-circuit-rules`. Read it for any visible change.
 - One area: `simulator-electrical`, `simulator-boards`, `simulator-components`, `simulator-wiring`, `simulator-sketches`, `simulator-projects`, `simulator-interface`, `simulator-platforms`.
 - A job from start to end: `simulator-add-board`, `simulator-add-component`, `simulator-add-behavior`.
 

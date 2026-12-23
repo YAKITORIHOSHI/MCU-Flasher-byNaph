@@ -380,7 +380,7 @@ no AI agent downloaded and no dependency prepared.
    `direct/ubuntu/setup.py` and confirm Bootstrap prepares the runtime from nothing.
 3. Confirm the fresh state: Frost White (`DEFAULT_THEME`, no theme saved), OpenCode
    listed as built in and every other agent as downloadable, nothing in `.ai-agents`,
-   and a new sketch given only `AGENTS.md`, `.opencodeignore` and `.opencode/skills`.
+   and a new sketch given only `AGENTS.md`, `.opencodeignore` and `.agents/skills`.
 4. Build the ZIP from that commit with `direct/build_release.py` and run
    `direct/verify_release_sources.py`: no `.ai-agents`, environments, settings or logs.
 
@@ -485,7 +485,8 @@ kept only after a verified install. It is owned state: never package it or copy 
 into an installation. They may replace only
 verified tracked application source files. Preserve `src/dbs` settings, user
 instructions, project/build caches, private runtimes, installers, catalog data
-and active launchers. A source checkout is managed by Git and must be skipped.
+and active launchers. `MCU_Flasher_APK/` is never installed either, and
+`.gitattributes` keeps it out of GitHub's source downloads. A source checkout is managed by Git and must be skipped.
 Never package a public ZIP by hand: one hand-made v11 ZIP recorded a commit amended
 before pushing (`7710ca7`). GitHub answered 404 for it, so those copies never updated
 and lost Developer Access fixes. Records now carry `committed_at`, and a 404/422

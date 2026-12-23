@@ -21,6 +21,7 @@ from main.qt.card_browser import Card, CardBrowser
 from main.qt.icons import ActionButton as QPushButton, IconLabel as QLabel
 from main.qt.log_colors import themed_log_colors
 from main.qt.log_follow import LogFollow, preserve_log_view
+from main.qt.theme import tips_only_when_cut
 
 EMPTY_STATUS = "Compile to see compatible devices"
 FAMILY_ORDER = ("ESP32-S3", "ESP32-C6", "ESP32-C3", "ESP32-S2", "ESP32-C2", "ESP32", "ESP32 (other)",
@@ -36,6 +37,7 @@ class _ElidedStatus(QLabel):
     def __init__(self, text: str):
         super().__init__(text)
         self._full = text
+        tips_only_when_cut(self)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setMinimumWidth(0)
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -98,7 +100,6 @@ class CompatPanel(QWidget):
         self.search_input.textChanged.connect(self._apply_filter)
         row.addWidget(self.search_input, stretch=3)
         self.btn_clear_search = QPushButton("Clear", icon_name="close")
-        self.btn_clear_search.setToolTip("Clear search filter")
         self.btn_clear_search.clicked.connect(self.search_input.clear)
         self.btn_clear_search.setEnabled(False)
         row.addWidget(self.btn_clear_search)
@@ -106,7 +107,6 @@ class CompatPanel(QWidget):
         self.lbl_status.setProperty("role", "dim")
         row.addWidget(self.lbl_status, stretch=2)
         self.btn_copy = QPushButton("Copy", icon_name="copy")
-        self.btn_copy.setToolTip("Copy compatible devices list to clipboard")
         self.btn_copy.clicked.connect(self._copy_output)
         row.addWidget(self.btn_copy)
         for button in (self.btn_clear_search, self.btn_copy):

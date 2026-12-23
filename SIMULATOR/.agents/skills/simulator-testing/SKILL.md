@@ -31,14 +31,14 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_alu_flags.py` | Every arithmetic flag result | Python only, slow without the fast core |
 | `selftest/test_parts.py` | Nets, power, undervolt, damage, every part | Python only |
 | `selftest/test_components.py` | Every part, driven by a real Uno program | Python only, slow without the fast core |
-| `selftest/test_bootstrap.py` | Setup: checksums, repair, refused systems, shipped files | Python only |
-| `selftest/test_projects.py` | Sketch folders, the project window, file tabs, Resources | PySide6 |
+| `selftest/test_bootstrap.py` | Setup: updates, checksums, repair, refused systems, shipped files | Python only |
+| `selftest/test_projects.py` | Sketch folders, the project window with a stand-in Cloud, file tabs, Resources | PySide6 |
 | `selftest/test_gui.py` | The whole window: Play, damage, reset, themes, saving | PySide6 |
 | `selftest/test_lamps.py` | The boards' power, TX, RX and L lights | PySide6 |
-| `selftest/test_wiring.py` | Canvas, routing, schematic, projects, tabs, Pins page | PySide6 |
-| `selftest/test_builds.py` | Play, uploads, stored builds, with a stand-in compiler | PySide6 |
+| `selftest/test_wiring.py` | Canvas, routing, names, pin boxes, random circuits, schematic, projects, tabs, Pins page | PySide6 |
+| `selftest/test_builds.py` | Play, uploads, stored builds, Secret Keys, with a stand-in compiler | PySide6 |
 | `selftest/test_uno_sketch.py` | Board and part pictures, editor, Properties | PySide6. `--compile`, `--pwm`, `--fade`, `--servo` and `--servo-360` also need Arduino CLI |
-| `selftest/test_editor.py` | Sketch editor: typing, brackets, indents, suggestions, undo, saving, several boards | PySide6. Monaco is skipped where Qt WebEngine is missing, and `--monaco` makes that a failure |
+| `selftest/test_editor.py` | Sketch editor: typing, brackets, indents, suggestions, undo, saving, several boards, font and width | PySide6. Monaco is skipped where Qt WebEngine is missing, and `--monaco` makes that a failure |
 | `selftest/test_esp32.py` | Flash images | `--qemu` needs the emulator, `--sketches` also the ESP32 compiler |
 | `selftest/screenshot.py` | Makes pictures of the window to look at | PySide6 |
 

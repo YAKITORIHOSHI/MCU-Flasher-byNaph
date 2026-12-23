@@ -23,7 +23,7 @@ class ConsoleBootstrapView:
     MAX_SHOWN_CHARS = 256000
     POLL_SECONDS = .03
 
-    def __init__(self, gui, record_exception, *, dispatcher, stream=None):
+    def __init__(self, gui, record_exception, *, dispatcher, stream=None, context=None):
         self.gui, self.record_exception, self.signals = gui, record_exception, dispatcher
         self.thread_id = threading.get_ident()
         self.closed = False
@@ -37,18 +37,22 @@ class ConsoleBootstrapView:
         self._stream = stream if stream is not None else (None if sys.platform == "win32" else sys.stdout)
         self._holding = None
         if stream is None and sys.platform == "win32":
-            self._holding = self._open_holding_window()
+            self._holding = self._open_holding_window(context)
         dispatcher.attach(self.dispatch)
         self._write("MCU Flasher setup is preparing its components. Its window opens when they are ready.")
 
-    def _open_holding_window(self):
+    def _open_holding_window(self, context):
         try:
-            from pathlib import Path
-            from src.modules.bootstrap_holding_window import HoldingWindow
+            from src.modules.bootstrap_holding_window import ROOT, HoldingWindow
             from src.modules.app_identity import claim_process
             claim_process()  # Group it under MCU Flasher's taskbar icon, not Python's.
-            icon = Path(__file__).resolve().parents[1] / "assets" / "mcu_icon.ico"
-            window = HoldingWindow(icon=icon)
+            if context.lite:  # The setup window that follows wears Lite's paper too.
+                from src.modules.lite_launch import lite_dark_mode
+                from src.modules.ui_palette import YELLOW, paper_palette
+                window = HoldingWindow(paper_palette(lite_dark_mode()), title="MCU Lite", accent=YELLOW,
+                                       icon=ROOT / "LITE-MODE/assets/lite.ico")
+            else:
+                window = HoldingWindow(context.palette, icon=ROOT / "src/assets/mcu_icon.ico")
             return window if window.start() else None
         except Exception as error:  # pylint: disable=broad-except
             self.record_exception(f"Setup holding window could not open: {error}")
