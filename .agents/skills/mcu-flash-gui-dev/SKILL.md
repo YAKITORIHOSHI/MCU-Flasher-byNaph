@@ -946,8 +946,9 @@ blocks, so Linux Mint's window lagged minutes behind) and feeds decoded chunks t
 a `bootstrap_output.PackageOutput` subclass: PlatformIO, pip and apt share Windows Bootstrap's
 live progress row (`update_block`/`clear_block`), pip's "Requirement already satisfied" lines
 become one count, and the run log keeps every raw line. Keep `_show_line` for stage tests.
-`launch.main` adopts first, opens the window for an update or a repair, forwards
-a portable copy to `owned_installation_elsewhere()` by exec with `--desktop`.
+`launch.main` adopts first, otherwise opens the window on every icon start, in Main and Lite
+(owner, December 23), and logs each check in it (`available_application_update(report=)`, `show`);
+it forwards a portable copy to `owned_installation_elsewhere()` by exec with `--desktop`.
 With no private Qt yet (a first run), `open_first_run_window` installs the
 per-user copy, runs `setup.py --window-only` (system prerequisites through pkexec,
 the venv and `requirements-window.txt`: PySide6 Essentials only, same bounds as

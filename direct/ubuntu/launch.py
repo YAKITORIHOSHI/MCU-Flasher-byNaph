@@ -44,22 +44,32 @@ def workspace_is_running() -> bool:
         return False
 
 
-def available_application_update(arguments: list[str]):
-    """Return a verified source revision for a normal native launch, if any."""
+def available_application_update(arguments: list[str], report=lambda text, tag="normal": None):
+    """Return a verified source revision for a normal native launch, if any.
+
+    ``report`` tells the Bootstrap window the outcome."""
     if "--resume-application-update" in arguments:
+        report("This start follows an update.", "ok")
         return None
     try:
         if workspace_is_running():
+            report("MCU Flasher is already open in another window, so an update waits for a later start.", "dim")
             return None
         from src.modules import app_update
         config = application_update_config()
         if not app_update.automatic_updates_enabled(config):
+            report("Automatic updates are turned off.", "dim")
             return None
         # With Git (a Bootstrap system tool), a GitHub API that does not answer is checked through Git.
         checked = app_update.check_for_update(ROOT, config=config, timeout=app_update.STARTUP_CHECK_TIMEOUT_SECONDS,
                                               git_timeout=app_update.git_check_timeout())
         if checked.status == "unavailable":
             print(f"MCU Flasher could not check GitHub for updates: {checked.detail}", file=sys.stderr, flush=True)
+            report(f"GitHub could not be checked for updates: {checked.detail}", "warn")
+        elif checked.status == "current":
+            report(f"MCU Flasher is up to date ({checked.candidate.branch}@{checked.candidate.commit[:12]}).", "ok")
+        elif checked.status != "available":
+            report(f"No update check: {checked.detail}", "dim")
         return checked.candidate if checked.status == "available" else None
     except Exception:
         # A source check is never allowed to block an otherwise usable native
@@ -490,7 +500,9 @@ def restore_default_boards(arguments, env, window, python=None):
     """Every start: a deleted default board, its tools or its ArduinoOTA download again."""
     from src.modules.setup_purpose import wants_arduino
     if not wants_arduino():
-        return window  # MicroPython only: no Arduino boards by choice.
+        if window is not None:
+            window.log("Set up for MicroPython only: no Arduino boards.", "dim")
+        return window
     from src.modules.default_board_folders import missing_defaults, restore_command
     from src.modules.platform_runtime import native_platformio_dir
     core = native_platformio_dir(ROOT)
@@ -499,6 +511,8 @@ def restore_default_boards(arguments, env, window, python=None):
     except Exception:  # The check must never keep the workspace from opening.
         return window
     if not missing:
+        if window is not None:
+            window.log("The default boards are ready.", "ok")
         return window
     if window is None and (sys.stdin is None or not sys.stdin.isatty()):
         window = BootstrapWindow.open(ROOT, env=env, subtitle="Restoring default boards", lite="--lite" in arguments)
@@ -697,6 +711,10 @@ def main(argv=None) -> int:
         if not args.check:
             # A launcher restarted after an update keeps the window that showed it.
             window = BootstrapWindow.adopt(env)
+            if window is None and desktop and not args.bootstrap_window:
+                # Every start from an icon shows Bootstrap and its checks, as on Windows.
+                window = BootstrapWindow.open(ROOT, env=env, subtitle="Startup checks · Prepare your workspace",
+                                              lite=args.lite)
             if args.install_arduino or args.install_esp_idf:
                 # Asked for from Settings: that part is wanted from now on, so the
                 # runtime check below finds what is missing and setup installs it.
@@ -717,19 +735,28 @@ def main(argv=None) -> int:
         # validated on a host whose system prerequisites still need repair.
         host_problem = host_check()
         runtime_check = None
+
+        def show(title: str, outcome: str | None = None) -> None:
+            if window is not None:
+                window.section(title)
+                window.status(f"{title}…")
+                if outcome is not None:
+                    window.log(outcome, "ok")
+
         if not args.check:
             # The private runtime's check (about half a second of child processes) and
             # GitHub's answer (one or two network round trips) used to run one after
             # the other before any window could appear. Neither changes anything.
             if not args.repair and host_problem is None:
                 runtime_check = BackgroundCheck(check_runtime, env)
-            candidate = available_application_update(arguments_in)
+            show(f"Checking {label}", None if host_problem else "The system libraries and tools are ready.")
+            show("Checking for updates")
+            candidate = (available_application_update(arguments_in) if window is None else
+                         available_application_update(arguments_in, window.log))
             if candidate is not None:
                 if runtime_check is not None:
                     # Never replace source files under a check that is reading them.
                     runtime_check.wait()
-                if window is None and desktop and not args.bootstrap_window:
-                    window = BootstrapWindow.open(ROOT, env=env, subtitle="Updating from GitHub", lite=args.lite)
                 if install_application_update(candidate, arguments_in, env, desktop=desktop, window=window):
                     # Normally the launcher has restarted by now. If it could not, the
                     # earlier answers described the replaced source: ask again.
@@ -757,6 +784,7 @@ def main(argv=None) -> int:
             arguments += ["--project", project]
         if args.new_window:
             arguments += ["--new-window"]
+        show("Checking Python, Qt and the board tools")
         problem = host_problem or (f"Explicit {label} repair requested." if args.repair else
                                    runtime_check.result() if runtime_check is not None else check_runtime(env))
         if problem:
@@ -768,9 +796,6 @@ def main(argv=None) -> int:
                     # checks and repairs itself: no terminal, no second setup.
                     return forward_to_installation(installed, arguments, env, repair=args.repair,
                                                    project=project, window=window)
-                if window is None:
-                    window = BootstrapWindow.open(ROOT, env=env, subtitle="Runtime setup · Prepare your workspace",
-                                                  lite=args.lite)
                 if window is None:
                     # A first run: prepare the window's Qt in the final runtime, then show it.
                     window, window_root = open_first_run_window(env, lite=args.lite)
@@ -835,10 +860,11 @@ def main(argv=None) -> int:
             problem = check_runtime(env)
             if problem:
                 raise RuntimeError(problem)
-            if window is not None:
-                window.log("The private runtime is ready.", "ok")
+        if window is not None:
+            window.log("The private runtime and its tools are ready.", "ok")
         from direct.ubuntu.user_install import refresh_registered_lite
         refresh_registered_lite(ROOT)
+        show("Checking the default boards")
         window = restore_default_boards(arguments, env, window)
         window = offer_micropython_setup(arguments, env, window)
         if args.install_esp_idf:
