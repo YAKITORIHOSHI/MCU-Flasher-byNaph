@@ -58,10 +58,10 @@ def ground_sockets(board):
     return tuple(sockets) or (GroundSocket("GND", "GND (logical)", "right"),)
 
 
-def default_ground_socket(sockets):
-    """The parts sit right of the board: the lowest socket on its right side, else the bottom header's
-    one nearest them, else the first. A ground from there crosses none of their signal rows."""
-    for side in ("right", "bottom"):
+def default_ground_socket(sockets, header="right"):
+    """The lowest socket on the header that carries the part's signals, else on the right one, else the
+    bottom header's nearest the parts, else the first. A ground from there crosses none of their signal rows."""
+    for side in (header, "right", "bottom"):
         facing = [socket for socket in sockets if socket.side == side]
         if facing:
             return facing[-1]
@@ -205,8 +205,11 @@ def sketch_diagram(references, board, ground_by_device=None):
         if return_pin:
             part["pins"].append(return_pin)
             socket = ground_by_device.get(part_id)
-            sinks_by_socket[socket if socket in socket_names else default_ground_socket(sockets).pin].append(
-                f"{part_id}:{return_pin}")
+            if socket not in socket_names:
+                headers = [pin_sides[port] for _, port in entries if port is not None]
+                on_left = headers.count("left") > headers.count("right")
+                socket = default_ground_socket(sockets, "left" if on_left else "right").pin
+            sinks_by_socket[socket].append(f"{part_id}:{return_pin}")
         for terminal in terminals:
             matches = signals[terminal]
             port, resistance = next(iter(matches))

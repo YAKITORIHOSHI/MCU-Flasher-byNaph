@@ -50,11 +50,15 @@ LINK_NAME = ".mcu_cloud_link.json"
 # "data~index.html.txt". A file whose bytes are not UTF-8 text is kept as Base64, marked by ".b64" after
 # its folder: "data.b64~logo.png.txt". In a part of the path, "%" is written "%25" and "~" "%7E".
 # A Markdown note in the sketch folder itself travels the same way: README.md as "note~README.md.txt".
+# So does the MCU Simulator's circuit beside the main sketch: Robot.mcusim as "circuit~Robot.mcusim.txt". An app
+# from before the Simulator keeps that name as a plain text file, and sends it back unchanged.
 SKETCH_FOLDERS = ("src", "data")
 FOLDER_SEPARATOR = "~"
 NOTE_SUFFIX = ".md"
+CIRCUIT_SUFFIX = ".mcusim"
+_ROOT_TOKENS = {"note": NOTE_SUFFIX, "circuit": CIRCUIT_SUFFIX}
 _FOLDER_TOKENS = {"src": ("src", False), "data": ("data", False), "src.b64": ("src", True), "data.b64": ("data", True),
-                  "note": ("", False), "note.b64": ("", True)}
+                  "note": ("", False), "note.b64": ("", True), "circuit": ("", False), "circuit.b64": ("", True)}
 # Every file in data/ goes to the board; src/ carries what the Arduino IDE and PlatformIO compile there.
 SRC_FOLDER_SUFFIXES = frozenset({".ino", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".s", ".txt"})
 MAX_FOLDER_DEPTH = 8
@@ -168,9 +172,10 @@ def folder_entry(name: str) -> tuple[str, bool] | None:
     folder, binary = _FOLDER_TOKENS[token]
     parts = [re.sub("%(25|7[Ee])", lambda match: "%" if match.group(1) == "25" else "~", part)
              for part in rest.split(FOLDER_SEPARATOR)]
-    if not folder:  # A root Markdown note.
-        if len(parts) != 1 or not _path_part(parts[0]) or Path(parts[0]).suffix.lower() != NOTE_SUFFIX:
-            raise CloudError(f"The cloud sketch file {name} is not a valid Markdown note name.")
+    if not folder:  # A root Markdown note or circuit.
+        if (len(parts) != 1 or not _path_part(parts[0])
+                or Path(parts[0]).suffix.lower() != _ROOT_TOKENS[token.removesuffix(".b64")]):
+            raise CloudError(f"The cloud sketch file {name} is not a valid Markdown note or circuit name.")
         return parts[0], binary
     if len(parts) > MAX_FOLDER_DEPTH or not all(_path_part(part) for part in parts):
         raise CloudError(f"The cloud sketch file {name} has an invalid {folder} folder path.")
@@ -180,8 +185,8 @@ def folder_entry(name: str) -> tuple[str, bool] | None:
 def _folder_name(relative: str, binary: bool) -> str:
     """The flat cloud name of ``relative`` (``src/...`` or ``data/...``); ``binary``: kept as Base64."""
     folder, *parts = relative.split("/")
-    if not parts:  # A root Markdown note: README.md is "note~README.md.txt".
-        folder, parts = "note", [folder]
+    if not parts:  # A root Markdown note or circuit: README.md is "note~README.md.txt".
+        folder, parts = "circuit" if folder.lower().endswith(CIRCUIT_SUFFIX) else "note", [folder]
     name = (folder + (".b64" if binary else "") + FOLDER_SEPARATOR
             + FOLDER_SEPARATOR.join(part.replace("%", "%25").replace("~", "%7E") for part in parts) + ".txt")
     try:
@@ -223,6 +228,8 @@ def _app_instruction_note(name: str, item: Path | None = None, raw: bytes | None
     so the cloud neither carries nor restores one."""
     if Path(name).name.casefold() in APP_INSTRUCTION_NOTES:
         return True
+    if Path(name).suffix.lower() != NOTE_SUFFIX:
+        return False
     if raw is None and item is not None:
         try:
             if item.is_symlink() or not item.is_file() or item.stat().st_size > MAX_FILE_BYTES:
@@ -244,13 +251,13 @@ def _app_instruction_entry(root: Path, name: str) -> bool:
 
 def _folder_files(folder: Path) -> list[tuple[str, Path]]:
     """(path in the sketch, file) for each src/ and data/ file a cloud sketch carries, and each root .md
-    note (its path is just its name).
+    note and .mcusim circuit (its path is just its name).
 
     Hidden files and folders stay out, as in the sketch folder itself; a link is refused, never followed.
     """
     found: list[tuple[str, Path]] = []
     for item in sorted(folder.iterdir(), key=lambda path: path.name):
-        if item.name.startswith(".") or item.suffix.lower() != NOTE_SUFFIX:
+        if item.name.startswith(".") or item.suffix.lower() not in (NOTE_SUFFIX, CIRCUIT_SUFFIX):
             continue
         if _app_instruction_note(item.name, item):
             continue  # MCU Flasher writes AGENTS.md for each computer: it is never a cloud file.
@@ -330,12 +337,16 @@ def _redirected_directory(path: Path) -> bool:
 
 
 def _renamed_main(files: dict, old: str, new: str) -> dict:
-    """``files`` with the main Arduino sketch, ``<old>.ino``, renamed for the sketch ``new``. Other files,
-    and a MicroPython ``main.py``, keep their names."""
+    """``files`` with the main Arduino sketch, ``<old>.ino``, and its circuit, ``<old>.mcusim``, renamed for the
+    sketch ``new``. Other files, and a MicroPython ``main.py``, keep their names."""
     result = {}
     for key, entry in files.items():
-        if isinstance(entry, dict) and str(entry.get("name", "")).casefold() == f"{old}.ino".casefold():
-            name = _source_name(f"{new}.ino")
+        kept = str(entry.get("name", "")) if isinstance(entry, dict) else ""
+        circuit = folder_entry(kept) if kept.startswith("circuit") else None
+        name = (_source_name(f"{new}.ino") if kept.casefold() == f"{old}.ino".casefold() else
+                _folder_name(new + CIRCUIT_SUFFIX, circuit[1])
+                if circuit and circuit[0].casefold() == (old + CIRCUIT_SUFFIX).casefold() else None)
+        if name:
             key = base64.urlsafe_b64encode(name.encode("utf-8")).decode("ascii").rstrip("=")
             entry = dict(entry, name=name)
         result[key] = entry
@@ -429,8 +440,8 @@ def _root_snapshot(root: Path | str) -> dict[str, dict[str, str]]:
             if total > MAX_SOURCE_BYTES:
                 raise CloudError("Cloud sketches allow up to 4 MiB of source and notes.")
             if folder_entry(name) is not None:
-                raise CloudError(f"Rename {name}: names that start with src~, data~ or note~ stand for files "
-                                 "in the src and data folders and Markdown notes of a cloud sketch.")
+                raise CloudError(f"Rename {name}: names that start with src~, data~, note~ or circuit~ stand for "
+                                 "files in the src and data folders, Markdown notes and circuits of a cloud sketch.")
             text = raw.decode("utf-8")
             key = base64.urlsafe_b64encode(name.encode("utf-8")).decode("ascii").rstrip("=")
             result[key] = {"name": name, "content": text, "sha256": hashlib.sha256(raw).hexdigest()}

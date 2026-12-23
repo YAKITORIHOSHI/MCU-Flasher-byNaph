@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # would split their windows into separate taskbar groups.
 APP_USER_MODEL_ID = "naph.mcuflasher.gui.v3"
 DISPLAY_NAME = "MCU Flasher"
+ICON, LAUNCHER = "src/assets/mcu_icon.ico", "LAUNCHER/WINDOWS.exe"
 # A first launch can build the button without the icon, so ask again once it exists.
 REFRESH_DELAYS_MS = (500, 2000)
 
@@ -85,9 +86,15 @@ def _write_properties(hwnd: int, values: list[tuple[int, str | None]]) -> bool:
         return False
 
 
+def use_identity(app_id: str, name: str, icon: str, launcher: str) -> None:
+    """For another program that shows this application's windows, such as MCU Simulator. Call before the first one."""
+    global APP_USER_MODEL_ID, DISPLAY_NAME, ICON, LAUNCHER
+    APP_USER_MODEL_ID, DISPLAY_NAME, ICON, LAUNCHER = app_id, name, icon, launcher
+
+
 def relaunch_command() -> str:
     """What Windows runs for a pinned button; the normal launcher, so setup checks still apply."""
-    launcher = ROOT / "LAUNCHER" / "WINDOWS.exe"
+    launcher = ROOT / LAUNCHER
     if launcher.is_file():
         return f'"{launcher}"'
     host = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "wscript.exe"
@@ -109,11 +116,11 @@ def relaunch_icon(root: Path = ROOT, cache: Path | None = None) -> Path:
 
     The shell does not read a button's icon from a network share, so the button showed
     Python's own icon when MCU Flasher ran from one. A local copy is kept up to date."""
-    icon = root / "src" / "assets" / "mcu_icon.ico"
+    icon = root / ICON
     if not _on_network_share(root):
         return icon
     base = cache or Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "MCU-Flasher"
-    local = base / "mcu_icon.ico"
+    local = base / icon.name
     try:
         data = icon.read_bytes()
         if not local.is_file() or local.read_bytes() != data:
@@ -124,14 +131,14 @@ def relaunch_icon(root: Path = ROOT, cache: Path | None = None) -> Path:
         return icon
 
 
-def set_window_identity(hwnd: int, *, app_id: str = APP_USER_MODEL_ID, relaunch: bool = True) -> bool:
+def set_window_identity(hwnd: int, *, app_id: str | None = None, relaunch: bool = True) -> bool:
     values: list[tuple[int, str | None]] = []
     if relaunch:
         # Windows ignores either of these without the other.
         values += [(_RELAUNCH_COMMAND, relaunch_command()), (_RELAUNCH_NAME, DISPLAY_NAME)]
     values.append((_RELAUNCH_ICON, f"{relaunch_icon()},0"))
     # Setting the ID notifies the taskbar, so everything it should read is stored first.
-    values.append((_ID, app_id))
+    values.append((_ID, app_id or APP_USER_MODEL_ID))
     return _write_properties(hwnd, values)
 
 
@@ -139,10 +146,11 @@ def clear_window_identity(hwnd: int) -> bool:
     return _write_properties(hwnd, [(_ID, None), (_RELAUNCH_ICON, None), (_RELAUNCH_NAME, None), (_RELAUNCH_COMMAND, None)])
 
 
-def window_shown(window, *, app_id: str = APP_USER_MODEL_ID, relaunch: bool = True) -> None:
+def window_shown(window, *, app_id: str | None = None, relaunch: bool = True) -> None:
     """Call from showEvent, which Qt sends after creating the native window and before showing it."""
     if sys.platform != "win32":
         return
+    app_id = app_id or APP_USER_MODEL_ID
     hwnd = int(window.winId())
     if getattr(window, "_taskbar_hwnd", 0) == hwnd:
         return  # Restored from a minimized state.

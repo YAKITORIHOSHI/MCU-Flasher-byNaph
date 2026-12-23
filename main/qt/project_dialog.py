@@ -272,9 +272,6 @@ class ProjectDialog(GlassDialog):
         self._existing_preview_applied_revision = 0
         self._existing_preview_running = False
         self._existing_preview_pending: tuple[int, str] | None = None
-        self._existing_preview_worker: _ProjectPreviewWorker | None = None
-        self._existing_preview_pool = QThreadPool(self)
-        self._existing_preview_pool.setMaxThreadCount(1)
         self._existing_preview_timer = QTimer(self)
         self._existing_preview_timer.setSingleShot(True)
         self._existing_preview_timer.setInterval(140)
@@ -1081,15 +1078,13 @@ class ProjectDialog(GlassDialog):
         revision, path = self._existing_preview_pending
         self._existing_preview_pending = None
         worker = _ProjectPreviewWorker(revision, lambda: _scan_existing_project_preview(path))
-        worker.setAutoDelete(False)
-        worker.signals.finished.connect(self._on_existing_preview_scanned)
-        self._existing_preview_worker = worker
+        worker.signals.finished.connect(self._on_existing_preview_scanned, Qt.ConnectionType.QueuedConnection)
         self._existing_preview_running = True
-        self._existing_preview_pool.start(worker)
+        # Never a pool of this window: deleting it would wait for a slow scan, which waits for Python in turn.
+        QThreadPool.globalInstance().start(worker)
 
     def _on_existing_preview_scanned(self, revision: int, result: dict) -> None:
         self._existing_preview_running = False
-        self._existing_preview_worker = None
         if revision == self._existing_preview_revision:
             self._existing_preview_applied_revision = revision
             self._show_existing_preview(result)
@@ -1996,7 +1991,6 @@ class ProjectDialog(GlassDialog):
         self._existing_preview_timer.stop()
         self._existing_preview_revision += 1
         self._existing_preview_pending = None
-        self._existing_preview_pool.clear()
         super().done(code)
 
     def _focus_open_project(self, item=None) -> None:

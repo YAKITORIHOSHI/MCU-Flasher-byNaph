@@ -1,0 +1,103 @@
+"""Which native tools this computer can run.
+
+The simulator supports Windows 10/11 and Linux (Ubuntu, Mint, Fedora) on AMD64.
+A SIMULATOR folder can be shared between them (the Windows VM reaches the
+Linux copy over SMB), so tools kept in ``.runtime`` are checked before use:
+a Linux binary there must never be picked on Windows, or the other way round.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+WINDOWS = os.name == "nt"
+EXE = ".exe" if WINDOWS else ""
+# What desktops group the simulator's windows by: Windows' taskbar, and the menu entry's file name on Linux.
+APP_ID, DESKTOP_FILE = "naph.mcusimulator.gui", "mcu-simulator"
+SETUP_HINT = "Close MCU Simulator and start it again: its setup installs what is missing."
+# Private tools for this OS and CPU live in .runtime/<TAG>/ beside older, untagged folders.
+TAG = ("windows" if WINDOWS else "linux") + "-amd64"
+RUNTIME = Path(__file__).resolve().parents[2] / ".runtime"
+# Windows cannot reliably load executables and DLLs from a Linux-hosted share.
+PRIVATE_RUNTIME = (Path(os.environ["LOCALAPPDATA"]) / "Naph" / "MCU Simulator" / TAG
+                   if WINDOWS else RUNTIME / TAG)
+# The ESP32 compiler nests its headers deeply and cannot open paths over 260 characters on Windows, so its folder is short.
+ESP_RUNTIME = Path(os.environ["LOCALAPPDATA"]) / "Naph" / "esp32" if WINDOWS else PRIVATE_RUNTIME / "arduino-cli"
+# Finished sketch builds stay here between runs. Deleting the folder only costs one slower build.
+BUILD_CACHE = (PRIVATE_RUNTIME / "build-cache" if WINDOWS else
+               Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "Naph" / "MCU Simulator")
+_TOOL_ROOTS = tuple(dict.fromkeys((PRIVATE_RUNTIME, RUNTIME / TAG, RUNTIME)))
+
+_PE_AMD64, _PE_I386 = 0x8664, 0x014C
+_ELF_X86_64 = 62
+
+
+# The Python package that Espressif's compiler loads on Linux, where its flash tool is a script.
+PYSERIAL = PRIVATE_RUNTIME / "pyserial"
+
+
+def runs_here(path: str | Path | None) -> bool:
+    """True when ``path`` is a program built for this OS on AMD64, checked without running it."""
+    if not path:
+        return False
+    try:
+        path = Path(path)
+        if not path.is_file():
+            return False
+        with path.open("rb") as stream:
+            head = stream.read(64)
+            if WINDOWS:
+                if len(head) < 64 or head[:2] != b"MZ":
+                    return False
+                stream.seek(int.from_bytes(head[60:64], "little"))
+                pe = stream.read(6)
+                return (len(pe) == 6 and pe[:4] == b"PE\0\0"
+                        and int.from_bytes(pe[4:6], "little") in (_PE_AMD64, _PE_I386))
+        return (len(head) >= 20 and head[:6] == b"\x7fELF\x02\x01"
+                and int.from_bytes(head[18:20], "little") == _ELF_X86_64 and os.access(path, os.X_OK))
+    except (OSError, ValueError):
+        return False
+
+
+def build_cache() -> Path | None:
+    """The folder for finished builds. MCU_SIM_BUILD_CACHE moves it, and an empty value turns it off."""
+    folder = os.environ.get("MCU_SIM_BUILD_CACHE")
+    return BUILD_CACHE if folder is None else Path(folder) if folder else None
+
+
+def private_tool(*parts: str) -> Path | None:
+    """Find a prepared native executable in the local or shared runtime."""
+    *folders, name = parts
+    for base in _TOOL_ROOTS:
+        candidate = base.joinpath(*folders, name + EXE)
+        if runs_here(candidate):
+            return candidate
+    return None
+
+
+def private_folder(*parts: str, probe: tuple[str, ...]) -> Path | None:
+    """A private data folder whose ``probe`` program (glob parts, no extension) runs here."""
+    for base in _TOOL_ROOTS:
+        folder = base.joinpath(*parts)
+        *pattern, name = probe
+        for candidate in sorted(folder.glob("/".join((*pattern, name + EXE)))):
+            if runs_here(candidate):
+                return folder
+    return None
+
+
+def avr_data() -> Path | None:
+    return private_folder("arduino-cli", "data", probe=("packages/arduino/tools/avr-gcc/*/bin", "avr-gcc"))
+
+
+def esp_arduino_data() -> Path | None:
+    default = Path(os.environ["LOCALAPPDATA"]) / "Arduino15" if WINDOWS else Path.home() / ".arduino15"
+    for folder in dict.fromkeys((ESP_RUNTIME / "data", *(base / "arduino-cli" / "data" for base in _TOOL_ROOTS), default)):
+        tools = folder / "packages" / "esp32" / "tools"
+        if not any((folder / "packages" / "esp32" / "hardware" / "esp32").glob("*/platform.txt")):
+            continue
+        if any(runs_here(path) for pattern in ("*/*/bin", "*/*/*/bin")
+               for path in tools.glob(f"{pattern}/xtensa-esp*-g++{EXE}")):
+            return folder
+    return None

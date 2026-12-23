@@ -1,0 +1,549 @@
+"""Side panels: serial monitor, component controls, properties."""
+
+from __future__ import annotations
+
+import codecs
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QTextCursor
+from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
+                               QFrame, QGridLayout, QGroupBox, QHBoxLayout,
+                               QLabel, QLineEdit, QListView, QPlainTextEdit,
+                               QPushButton, QScrollArea, QSlider, QSpinBox,
+                               QVBoxLayout, QWidget)
+
+from gui import theme
+from gui.canvas_items import servo_readout, supply_reading
+from main.qt.combo_popup import install_combo_popup
+from sim.parts.basic import BreadboardPart
+
+
+# ── Serial monitor ───────────────────────────────────────────────────────────
+class SerialPanel(QWidget):
+    """Serial monitor: output from the emulated UART plus a send line."""
+
+    send_requested = Signal(bytes)
+
+    def __init__(self, parent=None, *, channel: str = "Baud —"):
+        super().__init__(parent)
+        theme.no_background(self)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self._baud_label = QLabel(channel)
+        self._baud_label.setProperty("simRole", "section")
+        head.addWidget(self._baud_label)
+        head.addStretch(1)
+        clear = QPushButton("Clear")
+        clear.setObjectName("btn-clear-console")
+        clear.clicked.connect(self.clear)
+        head.addWidget(clear)
+        lay.addLayout(head)
+
+        self.view = QPlainTextEdit()
+        self.view.setObjectName("serial-console")
+        self.view.setReadOnly(True)
+        self.view.setMaximumBlockCount(4000)
+        self.view.setFont(theme.mono_font(10))
+        self.view.setPlaceholderText("Serial output from the sketch appears here…")
+        lay.addWidget(self.view, 1)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.eol = QComboBox()
+        self.eol.addItem("No line ending", "")
+        self.eol.addItem("Newline \\n", "\n")
+        self.eol.addItem("Carriage return \\r", "\r")
+        self.eol.addItem("Both \\r\\n", "\r\n")
+        self.eol.setToolTip("Line ending appended to sent text")
+        row.addWidget(self.eol)
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("Send to the sketch…")
+        self.input.returnPressed.connect(self._send)
+        row.addWidget(self.input, 1)
+        self.send_button = QPushButton("Send")
+        self.send_button.setObjectName("btn-serial-send")
+        self.send_button.clicked.connect(self._send)
+        row.addWidget(self.send_button)
+        lay.addLayout(row)
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._last_cr = False
+
+    def set_send_enabled(self, enabled: bool) -> None:
+        self.input.setEnabled(enabled)
+        self.send_button.setEnabled(enabled)
+
+    def _send(self) -> None:
+        text = self.input.text()
+        if not text:
+            return
+        text += str(self.eol.currentData() or "")
+        self.send_requested.emit(text.encode("utf-8", "replace"))
+        self.input.clear()
+
+    def append_bytes(self, data: bytes) -> None:
+        text = self._decoder.decode(data)
+        if not text:
+            return
+        if self._last_cr and text.startswith("\n"):
+            text = text[1:]
+        self._last_cr = text.endswith("\r")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        bar = self.view.verticalScrollBar()
+        at_bottom = bar.value() >= bar.maximum() - 4
+        cursor = self.view.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText(text)
+        if cursor.position() > 262144:
+            head = QTextCursor(self.view.document())
+            head.setPosition(cursor.position() - 262144, QTextCursor.MoveMode.KeepAnchor)
+            head.removeSelectedText()
+        if at_bottom:
+            self.view.setTextCursor(cursor)
+            self.view.ensureCursorVisible()
+
+    def clear(self) -> None:
+        self.view.clear()
+        self._decoder.reset()
+        self._last_cr = False
+
+    def set_baud(self, baud: int) -> None:
+        self._baud_label.setText(f"Baud {baud}")
+
+
+class SteadyLabel(QLabel):
+    """A wrapped label that keeps the room its longest text needed, so live values never push the layout around."""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+
+    def setText(self, text) -> None:
+        if text != self.text():
+            super().setText(text)
+            self._hold(self.minimumHeight())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self._hold(0)
+
+    def settle(self) -> None:
+        """Give back the held room, for when the text now describes something else."""
+        self._hold(0)
+
+    def _hold(self, floor):
+        if (height := max(floor, self.heightForWidth(self.width()))) != self.minimumHeight():
+            self.setMinimumHeight(height)
+
+
+IDLE = "Off. Press Play to see live values."
+BEYOND_ESP = "Needs an Uno. The ESP32 emulator reads its pins every few milliseconds, too slowly for this part."
+
+
+# ── Component controls ───────────────────────────────────────────────────────
+class PartsPanel(QWidget):
+    """Live controls for groups of components (buttons, sliders, sensor values), under an optional ``top`` widget."""
+
+    interact = Signal(str, bool)              # part_id, pressed
+    prop_changed = Signal(str, str, object)   # part_id, prop name, value
+    property_requested = Signal(str)          # open the full property dialog
+
+    def __init__(self, parent=None, *, top=None):
+        super().__init__(parent)
+        theme.no_background(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        theme.no_background(self.scroll)
+        self.scroll.viewport().setAutoFillBackground(False)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer.addWidget(self.scroll)
+
+        self._holder = QWidget()
+        holder_layout = QVBoxLayout(self._holder)
+        holder_layout.setContentsMargins(10, 8, 10, 10)
+        holder_layout.setSpacing(8)
+        if top is not None:
+            holder_layout.addWidget(top)
+        self._lay = QVBoxLayout()
+        self._lay.setSpacing(8)
+        holder_layout.addLayout(self._lay)
+        holder_layout.addStretch(1)
+        self.groups: tuple = ()
+        self._updaters: list = []
+        self.cards: dict = {}
+        self._marked: tuple = ()
+        self._editable = True
+        self.scroll.setWidget(self._holder)
+        # QScrollArea::setWidget turns autoFillBackground on; keep the glass visible.
+        theme.no_background(self._holder)
+
+    def _clear(self) -> None:
+        while self._lay.count():
+            item = self._lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self._updaters = []
+        self.cards = {}
+
+    @property
+    def parts(self) -> list:
+        """The parts that have a card, from top to bottom."""
+        return [part for _, parts in self.groups for part in parts]
+
+    def sync(self, groups) -> None:
+        """Show ``(heading, parts)`` groups. The cards are rebuilt only when the parts or their places changed."""
+        # Reopening a schematic can reuse the IDs with new component instances.
+        groups = tuple((heading, tuple(parts)) for heading, parts in groups)
+        if groups == self.groups:
+            return
+        self.groups = groups
+        self._clear()
+        for heading, parts in groups:
+            label = QLabel(heading)
+            label.setProperty("simRole", "section")
+            self._lay.addWidget(label)
+            for part in parts:
+                self.cards[part.id] = card = self._make_card(part)
+                self._lay.addWidget(card)
+        marked, self._marked = self._marked, ()
+        self.mark(marked)
+
+    def mark(self, uids) -> None:
+        """Outline the cards of the parts that are selected on the circuit."""
+        uids = tuple(uid for uid in uids if uid in self.cards)
+        for uid in {*uids, *self._marked} & self.cards.keys():
+            card = self.cards[uid]
+            card.setProperty("inspected", uid in uids)
+            card.style().unpolish(card)
+            card.style().polish(card)
+        self._marked = uids
+
+    def reveal(self, uid) -> None:
+        """Scroll until the part's card is in view, its title included."""
+        if (card := self.cards.get(uid)) is None:
+            return
+        self._holder.layout().activate()
+        self._holder.resize(self.scroll.viewport().width(),
+                            max(self._holder.sizeHint().height(), self.scroll.viewport().height()))
+        bar, top = self.scroll.verticalScrollBar(), max(0, card.y() - 8)
+        if not bar.value() <= top <= bar.value() + self.scroll.viewport().height() - card.height() - 16:
+            bar.setValue(top)
+
+    def _make_card(self, part) -> QWidget:
+        box = QGroupBox(f"{part.LABEL}  ·  {part.id}")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(10, 12, 10, 10)
+        lay.setSpacing(6)
+        kind = part.KIND
+
+        if kind == "button":
+            btn = QPushButton("Hold to press")
+            btn.pressed.connect(lambda pid=part.id: self.interact.emit(pid, True))
+            btn.released.connect(lambda pid=part.id: self.interact.emit(pid, False))
+            lay.addWidget(btn)
+            status = SteadyLabel()
+            status.setProperty("simRole", "muted")
+            lay.addWidget(status)
+            self._updaters.append(
+                lambda p=part, s=status: s.setText(
+                    "pressed" if p.state().get("pressed") else "released"))
+            return box
+
+        if kind in ("pot", "ldr"):
+            prop = "percent" if kind == "pot" else "lux"
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(0, 100)
+            slider.setValue(int(round(float(part.props.get(prop, 50.0)))))
+            slider.valueChanged.connect(
+                lambda v, pid=part.id, pr=prop: self.prop_changed.emit(pid, pr, float(v)))
+            lay.addWidget(slider)
+            status = SteadyLabel()
+            status.setProperty("simRole", "muted")
+            lay.addWidget(status)
+
+            def update(p=part, sl=slider, st=status, pr=prop):
+                state = p.state()
+                val = float(state.get(pr if pr == "percent" else "lux", 0.0))
+                if not sl.isSliderDown():
+                    sl.blockSignals(True)
+                    sl.setValue(int(round(val)))
+                    sl.blockSignals(False)
+                if pr == "percent":
+                    text = f"{val:.0f}%"
+                else:
+                    text = f"Light {val:.0f}%"
+                st.setText(f"{text}  →  {state.get('volts', 0.0):.2f} V" if p.live else text)
+            self._updaters.append(update)
+            return box
+
+        if kind == "dht22":
+            form = QFormLayout()
+            form.setContentsMargins(0, 0, 0, 0)
+            form.setSpacing(6)
+            temp = QDoubleSpinBox()
+            temp.setRange(-40.0, 80.0)
+            temp.setDecimals(1)
+            temp.setSingleStep(0.5)
+            temp.setSuffix(" °C")
+            temp.setValue(float(part.props.get("temperature", 24.0)))
+            temp.valueChanged.connect(
+                lambda v, pid=part.id: self.prop_changed.emit(pid, "temperature", float(v)))
+            hum = QDoubleSpinBox()
+            hum.setRange(0.0, 100.0)
+            hum.setDecimals(1)
+            hum.setSingleStep(1.0)
+            hum.setSuffix(" %")
+            hum.setValue(float(part.props.get("humidity", 55.0)))
+            hum.valueChanged.connect(
+                lambda v, pid=part.id: self.prop_changed.emit(pid, "humidity", float(v)))
+            form.addRow("Temperature", temp)
+            form.addRow("Humidity", hum)
+            lay.addLayout(form)
+            status = SteadyLabel()
+            status.setProperty("simRole", "muted")
+            lay.addWidget(status)
+
+            def update(p=part, t=temp, h=hum, s=status):
+                state = p.state()
+                for box_widget, key in ((t, "temperature"), (h, "humidity")):
+                    if not box_widget.hasFocus():
+                        box_widget.blockSignals(True)
+                        box_widget.setValue(float(state.get(key, 0.0)))
+                        box_widget.blockSignals(False)
+                if not p.live:
+                    s.setText(IDLE)
+                elif not state["powered"]:
+                    s.setText("Connect 3.3 V or 5 V and GND")
+                else:
+                    s.setText("responding on the bus" if state["responding"] else "idle")
+            self._updaters.append(update)
+            return box
+
+        if kind == "hcsr04":
+            form = QFormLayout()
+            form.setContentsMargins(0, 0, 0, 0)
+            dist = QDoubleSpinBox()
+            dist.setRange(2.0, 400.0)
+            dist.setDecimals(0)
+            dist.setSingleStep(1.0)
+            dist.setSuffix(" cm")
+            dist.setValue(float(part.props.get("distance", 100.0)))
+            dist.valueChanged.connect(
+                lambda v, pid=part.id: self.prop_changed.emit(pid, "distance", float(v)))
+            form.addRow("Distance", dist)
+            lay.addLayout(form)
+            status = SteadyLabel()
+            status.setProperty("simRole", "muted")
+            lay.addWidget(status)
+
+            def update(p=part, d=dist, s=status):
+                state = p.state()
+                if not d.hasFocus():
+                    d.blockSignals(True)
+                    d.setValue(float(state.get("distance", 0.0)))
+                    d.blockSignals(False)
+                if not p.live:
+                    s.setText(IDLE)
+                elif not state["powered"]:
+                    s.setText("Connect 5 V and GND")
+                else:
+                    s.setText("echo pulse active" if state["echoing"] else "waiting for TRIG")
+            self._updaters.append(update)
+            return box
+
+        # read-only status cards
+        status = SteadyLabel()
+        status.setProperty("simRole", "muted")
+        lay.addWidget(status)
+        if kind == "led":
+            def update(p=part, s=status):
+                state = p.state()
+                if not p.live:
+                    s.setText(IDLE)
+                elif state.get("broken"):
+                    s.setText("Burned out. Add a series resistor, then press Reset.")
+                else:
+                    s.setText("On" if state["display_brightness"] else "Off")
+        elif kind == "rgbled":
+            def update(p=part, s=status):
+                ch = p.state().get("channels", {})
+                active = [name for channel, name in (("R", "Red"), ("G", "Green"), ("B", "Blue"))
+                          if ch.get(channel)]
+                s.setText((", ".join(active) or "Off") if p.live else IDLE)
+        elif kind in ("servo", "servo-360"):
+            def update(p=part, s=status):
+                state = p.state()
+                prefix = "Angle " if p.KIND == "servo" else ""
+                s.setText(IDLE if not p.live else f"{prefix}{servo_readout(state)}" if state["powered"]
+                          else "Connect 5V and GND")
+        elif kind == "buzzer":
+            def update(p=part, s=status):
+                state = p.state()
+                if not p.live:
+                    s.setText(IDLE)
+                elif state.get("active"):
+                    s.setText(f"tone {float(state.get('frequency', 0.0)):.0f} Hz")
+                else:
+                    s.setText("silent")
+        elif kind == "resistor":
+            edit = QPushButton("Set resistance…")
+            edit.setProperty("circuitEdit", True)
+            edit.setEnabled(self._editable)
+            edit.clicked.connect(lambda _checked, pid=part.id: self.property_requested.emit(pid))
+            lay.addWidget(edit)
+
+            def update(p=part, s=status):
+                s.setText(p.resistance_label())
+            update()
+        elif kind == "dc-supply":
+            def update(p=part, s=status):
+                state = p.state()
+                readings = [supply_reading(state[key], unit) for key, unit in (("volts", "V"), ("amps", "A"), ("watts", "W"))]
+                target, current_limit, power_limit = state["settings"]
+                output = " · ".join([*readings, state["mode"]]) if state["enabled"] else "Output off"
+                if not p.live:
+                    output = f"Set to {supply_reading(target, 'V')}" + ("" if state["enabled"] else " · output switched off")
+                s.setText(f"{output}\nLimits {supply_reading(current_limit, 'A')} · {supply_reading(power_limit, 'W')}")
+            update()
+        elif isinstance(part, BreadboardPart):
+            def update(p=part, s=status):
+                s.setText(p.wiring_hint())
+        elif kind == "ldr":
+            def update(p=part, s=status):
+                s.setText(f"light {float(p.state().get('lux', 0.0)):.0f}%")
+        elif kind == "oled":
+            def update(p=part, s=status):
+                s.setText(IDLE if not p.live else "SSD1306 · I²C" if p.powered else "Connect 3.3 V or 5 V and GND")
+        elif kind == "lcd":
+            def update(p=part, s=status):
+                s.setText(IDLE if not p.live else f"HD44780 · {p.cols_n}×{p.rows_n}" if p.powered
+                          else "Connect 5 V and GND")
+        else:
+            def update(p=part, s=status):
+                s.setText("")
+        if part.FAST_SIGNALS:
+            status.setWordWrap(True)
+
+            def limited(p=part, s=status, usual=update):
+                if p.beyond_esp:
+                    s.setText(BEYOND_ESP)
+                else:
+                    usual()
+            update = limited
+        self._updaters.append(update)
+        return box
+
+    def set_editable(self, editable: bool) -> None:
+        if editable != self._editable:
+            self._editable = editable
+            for button in self._holder.findChildren(QPushButton):
+                if button.property("circuitEdit"):
+                    button.setEnabled(editable)
+
+    def refresh(self) -> None:
+        for updater in self._updaters:
+            try:
+                updater()
+            except Exception:
+                pass
+
+
+# ── Properties dialog ────────────────────────────────────────────────────────
+class PropertyDialog(QDialog):
+    """Edits a part's declared properties; writes through to the part."""
+
+    def __init__(self, part, parent=None, *, focus_property=None):
+        super().__init__(parent)
+        self.part = part
+        self.setWindowTitle(f"{part.LABEL} — properties")
+        self.setModal(True)
+        self.setMinimumWidth(340)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
+        form = QFormLayout()
+        form.setSpacing(10)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._editors = {}
+        self.values: dict = {}
+        for name, pd in sorted(part.prop_defs().items(), key=lambda kv: kv[1].label):
+            current = part.props.get(name, pd.default)
+            if pd.ptype == "choice":
+                editor = QComboBox()
+                editor.addItems([str(c) for c in pd.choices])
+                editor.setCurrentText(str(current))
+            elif pd.ptype == "bool":
+                editor = QComboBox()
+                editor.addItems(["False", "True"])
+                editor.setCurrentText("True" if current else "False")
+            elif pd.ptype == "int":
+                editor = QSpinBox()
+                editor.setRange(int(pd.minimum if pd.minimum is not None else -9999),
+                                int(pd.maximum if pd.maximum is not None else 9999))
+                editor.setValue(int(current))
+            elif pd.ptype == "str":
+                editor = QLineEdit(str(current))
+            else:
+                editor = QDoubleSpinBox()
+                editor.setRange(float(pd.minimum if pd.minimum is not None else -1e6),
+                                float(pd.maximum if pd.maximum is not None else 1e6))
+                editor.setSingleStep(float(pd.step or 1.0))
+                editor.setDecimals(3 if pd.step == .001 else 2)
+                editor.setValue(float(current))
+            form.addRow(pd.label, editor)
+            if isinstance(editor, QComboBox):
+                rows = QListView(editor)
+                rows.setUniformItemSizes(True)
+                rows.setSpacing(1)
+                rows.setWordWrap(False)
+                editor.setView(rows)
+                editor.ensurePolished()
+                install_combo_popup(editor)
+            self._editors[name] = (pd, editor)
+        lay.addLayout(form)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        apply_btn = QPushButton("Apply")
+        apply_btn.setDefault(True)
+        apply_btn.clicked.connect(self._apply)
+        buttons.addWidget(cancel)
+        buttons.addWidget(apply_btn)
+        lay.addLayout(buttons)
+        if focus_property in self._editors:
+            editor = self._editors[focus_property][1]
+            editor.setFocus()
+            if isinstance(editor, QDoubleSpinBox):
+                editor.selectAll()
+
+    def _apply(self) -> None:
+        values = {}
+        for name, (pd, editor) in self._editors.items():
+            if pd.ptype == "choice":
+                value = editor.currentText()
+                current = self.part.props.get(name, pd.default)
+                if isinstance(pd.default, int):
+                    value = int(value)
+                elif isinstance(pd.default, float):
+                    value = float(value)
+            elif pd.ptype == "bool":
+                value = editor.currentText() == "True"
+            elif pd.ptype in ("int", "float"):
+                value = editor.value()
+            else:
+                value = editor.text()
+            values[name] = value
+        self.values = values
+        self.accept()

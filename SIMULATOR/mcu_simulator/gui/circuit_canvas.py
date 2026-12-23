@@ -1,0 +1,1727 @@
+"""The circuit canvas: place parts, drag them, draw wires pin-to-pin."""
+
+from __future__ import annotations
+
+from collections import defaultdict, deque
+from dataclasses import dataclass
+from itertools import chain
+from math import ceil, floor
+
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QContextMenuEvent, QCursor, QFont, QPainter, QPainterPath, QPen, QPixmap, QTransform
+from PySide6.QtWidgets import (QApplication, QColorDialog, QFrame, QGraphicsItem, QGraphicsPathItem,
+                               QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView, QHBoxLayout, QToolTip, QWidget)
+
+from gui import theme
+from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, PartItem, ResistorItem,
+                              RgbLedItem, ServoItem, WireItem, make_part_item)
+from gui.canvas_items import PWM_HOLD_SECONDS, pwm_label
+from gui.wire_routes import (GRID as WIRE_GRID, join_routes, move_segment, route_through, route_via,
+                             route_wire, segment_at, snap, snap_along, split_route, wire_paths)
+from main.qt.icons import ActionButton
+from sim.avr.machine import UNO_3V3, UNO_GROUND, UNO_VCC, UNO_VIN
+from sim.esp32 import ESP_BOARDS
+from sim.pinhub import JUNCTION, MCU, board_pin, native_pin, net_roots
+from sim.parts import create_part  # noqa: F401  (re-export convenience)
+from sim.parts.integrated import DCSupply
+
+SUPPLY_TERMINALS = frozenset((UNO_VCC, UNO_3V3, UNO_VIN, "VCC", "V+", "VCCB"))
+MAX_BOARDS = 8
+MAP_REACH = 1_000_000  # how far the open map goes each way, over 500 screens at full size
+
+
+@dataclass(frozen=True)
+class TracePoint:
+    uid: str
+    point: tuple[float, float]
+
+
+@dataclass
+class TraceGesture:
+    uid: str
+    scene_pos: QPointF
+    screen_pos: QPoint
+    route: list
+    index: int
+    bend: bool = False
+    dragging: bool = False
+
+
+@dataclass
+class SupplyGesture:
+    item: DCSupplyItem
+    control: str
+    value: float
+    screen_y: int
+    circular: bool
+    angle: float | None
+
+
+class _StressBadge(QGraphicsSimpleTextItem):
+    def __init__(self, alert):
+        super().__init__()
+        font = QFont()
+        font.setPointSizeF(8.5)
+        font.setWeight(QFont.Weight.DemiBold)
+        self.setFont(font)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setZValue(12)
+        self.alert = None
+        self.set_alert(alert)
+
+    def set_alert(self, alert):
+        if alert == self.alert:
+            return
+        self.alert = alert
+        title, detail, _ = alert
+        self.burning = title.startswith("Burning")
+        self.setText(title)
+        self.setToolTip(detail)
+        self.setBrush(QColor("#ffe3e1" if self.burning else "#fff0c2"))
+
+    def boundingRect(self):
+        return super().boundingRect().adjusted(-6, -3, 6, 3)
+
+    def paint(self, painter, option, widget=None):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#ff9e98" if self.burning else "#f0c76c"), 1))
+        painter.setBrush(QColor("#551f28" if self.burning else "#3f2c13"))
+        painter.drawRoundedRect(self.boundingRect().adjusted(.5, .5, -.5, -.5), 5, 5)
+        painter.restore()
+        super().paint(painter, option, widget)
+
+
+class CircuitScene(QGraphicsScene):
+    part_deleted = Signal(str)                  # part_id
+    part_properties = Signal(str)               # part_id
+    part_interact = Signal(str, bool)           # part_id, pressed (button)
+    supply_changed = Signal(str, str, object)
+    supply_properties = Signal(str, str)
+    part_placed = Signal(str, QPointF, int, bool)
+    placement_changed = Signal(str)
+    board_reset = Signal(str, bool)             # board, on-board RESET button held
+    board_edit = Signal(str)
+    inspected = Signal(str)                     # part or board clicked
+    board_usb_toggled = Signal(str)
+    changed = Signal()
+    edited = Signal()
+
+    GRID = WIRE_GRID
+    BOARD_CLEARANCE = 2 * GRID
+
+    def __init__(self, parent=None, *, board_key="uno"):
+        super().__init__(parent)
+        self.editable = True
+        self.setSceneRect(0, 0, 1600, 1000)
+        self.boards = {}
+        self._board_counter = 0
+        self.part_items: dict[str, object] = {}
+        self._stress_badges = {}
+        self._open_resistors = set()
+        self._animated_parts: dict[str, PartItem] = {}
+        self.wire_items: dict[str, WireItem] = {}
+        self.wire_signatures: dict[str, tuple] = {}
+        self._routes = {}
+        self._manual_routes = {}
+        self._junctions = {}
+        self._junction_counter = 0
+        self._flow_wires = {}
+        self._flow_neighbors = {}
+        self._flow_pins = ()
+        self._flow_servos = ()
+        self._flow_drives = None
+        self._wire_styles_key = None
+        self._power_flows = {}
+        self._clicked = None  # the part or board under a left press, and where on the screen
+        self.schematic_layout = None  # the Schematic tab's hand-made arrangement
+        self._charge_flow = True
+        self._elapsed = 0.0
+        self._pwm_seen: dict = {}  # pin -> time a PWM value was last shown
+        self._placement: PartItem | BoardItem | None = None
+        self._wire_start = None
+        self._wire_pressed = None
+        self._waypoints = []
+        self._preview_key = None
+        self._wire_guides = (None, None)
+        self._draft_pad = None
+        self._trace_gesture = None
+        self._temp_wire: QGraphicsPathItem | None = None
+        self._cursor_pos = QPointF()
+        self._pressed_button: str | None = None
+        self._caption_drag = None
+        self._supply_drag = None
+        self._wire_counter = 0
+        self._route_timer = QTimer(self)
+        self._route_timer.setSingleShot(True)
+        self._route_timer.setInterval(16)
+        self._route_timer.timeout.connect(self._route_scheduled)
+        self._moved_items = set()
+        self._partial_routes = False
+        if board_key is not None:
+            self.add_board(board_key, QPointF(80, 60))
+
+    @property
+    def board(self):
+        return next(iter(self.boards.values()), None)
+
+    def can_add_board(self, key: str) -> bool:
+        return len(self.boards) < MAX_BOARDS and (key == "uno" or key in ESP_BOARDS)
+
+    def add_board(self, key, pos=None, uid=None):
+        if not self.editable or not self.can_add_board(key) or uid in self.boards or uid in self.part_items:
+            return None
+        if uid is None:
+            while True:
+                self._board_counter += 1
+                uid = MCU if self._board_counter == 1 else f"{MCU}-{self._board_counter}"
+                if uid not in self.part_items:
+                    break
+        self._board_counter = max(self._board_counter, 1 if uid == MCU else int(uid.rsplit("-", 1)[-1]))
+        item = BoardItem(board_key=key, uid=uid)
+        if pos is None:
+            pos = self._next_free_pos((item.width(), item.height()))
+        item.setPos(self.snap(pos))
+        self.boards[uid] = item
+        self.addItem(item)
+        self._route_wires()
+        self.changed.emit()
+        return uid
+
+    def remove_board(self, uid):
+        if not self.editable or uid not in self.boards:
+            return
+        self._cancel_wire()
+        if self._route_timer.isActive():
+            self._route_wires()
+        item = self.boards.pop(uid)
+        for wire in [wire for wire, ends in self.wire_signatures.items() if any(end[0] == uid for end in ends)]:
+            self._remove_wire(wire)
+        self.removeItem(item)
+        item.deleteLater()
+        self._route_wires(prune_junctions=True)
+        self.changed.emit()
+
+    # ── part management ──────────────────────────────────────────────────────
+    def set_editable(self, editable: bool) -> None:
+        if editable == self.editable:
+            return
+        self.finish_caption_drag()
+        self.editable = editable
+        if not editable:
+            self.clearSelection()
+            self._cancel_wire()
+            self.cancel_placement()
+        for item in chain(self.boards.values(), self.part_items.values()):
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, editable)
+
+    def add_part(self, part, pos: QPointF | None = None, rotation: int = 0, mirrored: bool = False) -> None:
+        if not self.editable:
+            return
+        item = make_part_item(part)
+        if pos is None:
+            pos = self._next_free_pos(part.SIZE)
+        item.setPos(self.snap(pos))
+        item.setRotation(rotation)
+        item.set_mirrored(mirrored)
+        part.canvas_position = item.pos().toTuple()
+        self.addItem(item)
+        self.part_items[part.id] = item
+        if isinstance(item, (LedItem, RgbLedItem, ServoItem)):
+            self._animated_parts[part.id] = item
+        self._route_wires()
+        self.changed.emit()
+
+    def begin_placement(self, kind: str) -> None:
+        if not self.editable:
+            return
+        if kind.startswith("board:"):
+            key = kind.removeprefix("board:")
+            if not self.can_add_board(key):
+                return
+            preview = BoardItem(board_key=key)
+            preview.setTransformOriginPoint(preview.wire_body().center())
+            name = preview.name
+        else:
+            part = create_part(kind, "")
+            if part is None:
+                return
+            preview, name = make_part_item(part), part.LABEL
+        self._cancel_wire()
+        self.cancel_placement()
+        self._placement = preview
+        preview.setOpacity(0.65)
+        preview.setZValue(20)
+        preview.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        preview.setAcceptHoverEvents(False)
+        preview.hide()
+        self.addItem(preview)
+        self.placement_changed.emit(name)
+
+    def move_placement(self, point: QPointF) -> None:
+        if (item := self._placement) is not None:
+            item.setPos(point - item.transformOriginPoint())
+            item.show()
+
+    def cancel_placement(self) -> bool:
+        item, self._placement = self._placement, None
+        if item is None:
+            return False
+        self.removeItem(item)
+        item.deleteLater()
+        self.placement_changed.emit("")
+        return True
+
+    def remove_part(self, part_id: str) -> None:
+        if not self.editable:
+            return
+        self.finish_caption_drag()
+        if self._supply_drag is not None and self._supply_drag.item.part.id == part_id:
+            self.finish_supply_drag()
+        if self._route_timer.isActive():
+            self._route_wires()
+        item = self.part_items.pop(part_id, None)
+        if item is None:
+            return
+        self._animated_parts.pop(part_id, None)
+        self._cancel_wire()
+        for uid in [u for u, ends in self.wire_signatures.items() if any(end[0] == part_id for end in ends)]:
+            self._remove_wire(uid)
+        self.removeItem(item)
+        self._route_wires(self._routes, prune_junctions=True)
+        self.changed.emit()
+
+    def _next_free_pos(self, size: tuple[int, int]) -> QPointF:
+        """First free slot near the Uno: rows to its right, then rows under it.
+
+        Keeping parts within a compact block leaves them on screen and keeps their
+        wires short, instead of stretching one row across the whole canvas."""
+        w, h = size
+        existing = [item.mapRectToScene(item.footprint())
+                    for item in self.part_items.values()]
+        boards = [item.sceneBoundingRect() for item in self.boards.values()]
+        board = QRectF()
+        for rect in boards:
+            board = board.united(rect)
+        right = snap(board.right() + 50) if boards else 80
+        below = snap(board.bottom() + 60) if boards else 60
+        limit = right + 480
+        for y in range(60, 900, 120):
+            x = right if y < below or not boards else snap(board.left())
+            while x + w <= limit:
+                candidate = QRectF(x - 16, y - 16, w + 32, h + 32)
+                if not any(candidate.intersects(rect) for rect in chain(boards, existing)):
+                    return QPointF(x, y)
+                x += 20
+        n = len(self.part_items)
+        return QPointF(right + (n % 4) * 160, 60 + (n // 4) * 140)
+
+    def wire(self, a: tuple, b: tuple, *, waypoints=(), free: bool = False) -> str | None:
+        """Add a wire between two existing terminals."""
+        if not self.editable:
+            return None
+        a = self._norm_endpoint(a)
+        b = self._norm_endpoint(b)
+        if a is None or b is None or a == b:
+            return None
+        for uid, sig in self.wire_signatures.items():
+            if sig in ((a, b), (b, a)):
+                return uid
+        if self._terminal_point(a) is None or self._terminal_point(b) is None:
+            return None
+        uid = self._insert_wire(a, b, waypoints, free=free)
+        self._route_wires(None if self._route_timer.isActive() else self._routes)
+        self.changed.emit()
+        return uid
+
+    def rewire(self, source, target) -> bool:
+        """Move the ends of all wires on one engine terminal to another, keeping every wire."""
+        if not self.editable:
+            return False
+
+        def schematic_pin(end):
+            if end[0] in self.boards and end[1].startswith("ICSP"):
+                return MCU, board_pin(*end)
+            return self._to_engine(end) if end[0] != JUNCTION else end
+
+        moves = {uid: tuple(end if schematic_pin(end) != source else None for end in ends)
+                 for uid, ends in self.wire_signatures.items()}
+        moves = {uid: ends for uid, ends in moves.items() if ends.count(None) == 1}  # skip a link between twin pads
+        pads = [(uid, pad.name) for uid, item in chain(self.boards.items(), self.part_items.items())
+                for pad in item.pads() if schematic_pin((uid, pad.name)) == target]
+        if not moves or not pads or any(schematic_pin(end) == target for ends in moves.values() for end in ends if end):
+            return False
+        used = {end for ends in self.wire_signatures.values() for end in ends}
+        for uid, ends in moves.items():
+            other = QPointF(*self._terminal_point(next(end for end in ends if end is not None)))
+            # Prefer a free pad, then the nearest one, when a pin has several such as GND.
+            pad = min(pads, key=lambda pad: (pad in used, (QPointF(*self._terminal_point(pad)) - other).manhattanLength()))
+            used.add(pad)
+            color = self.wire_items[uid].color_override
+            self._remove_wire(uid)
+            self._insert_wire(*(pad if end is None else end for end in ends), color=color)
+        self._route_wires(self._routes, prune_junctions=True)
+        self.changed.emit()
+        return True
+
+    def wired_to(self, uid) -> list[str]:
+        """The parts and boards that wires join to this one, also through junctions."""
+        links = {}
+        for a, b in self.wire_signatures.values():
+            for near, far in ((a, b), (b, a)):
+                links.setdefault(near if near[0] == JUNCTION else near[0], []).append(far)
+        found, seen, queue = [], {uid}, list(links.get(uid, ()))
+        while queue:
+            end = queue.pop(0)
+            key = end if end[0] == JUNCTION else end[0]
+            if key not in seen:
+                seen.add(key)
+                if key == end:
+                    queue.extend(links[key])
+                else:
+                    found.append(key)
+        return found
+
+    def _insert_wire(self, a, b, waypoints=(), color: QColor | None = None, *, free=False) -> str:
+        self._wire_styles_key = None
+        self._wire_counter += 1
+        uid = f"w{self._wire_counter:03d}"
+        item = WireItem(uid, f"{self._terminal_label(a)} ↔ {self._terminal_label(b)}")
+        item.color_override = color
+        self.addItem(item)
+        self.wire_items[uid] = item
+        self.wire_signatures[uid] = (a, b)
+        if free:
+            self._manual_routes[uid] = route_through(self._terminal_point(a), self._terminal_point(b), waypoints)
+        elif waypoints:
+            self._manual_routes[uid] = route_via(self._anchor(a), self._anchor(b), waypoints)
+        return uid
+
+    def _norm_endpoint(self, endpoint: tuple) -> tuple | None:
+        kind, key = endpoint
+        if not isinstance(kind, str):
+            return None
+        return (kind, str(key))
+
+    def remove_wire(self, uid: str) -> None:
+        self._delete_wires((uid,))
+
+    def _delete_wires(self, uids) -> None:
+        if not self.editable:
+            return
+        self._cancel_wire()
+        if self._route_timer.isActive():
+            self._route_wires()
+        removed = [self._remove_wire(uid) for uid in uids]
+        if any(removed):
+            self._route_wires(self._routes, prune_junctions=True)
+            self.changed.emit()
+
+    def _remove_wire(self, uid: str) -> bool:
+        self._wire_styles_key = None
+        item = self.wire_items.pop(uid, None)
+        if item is not None:
+            self.removeItem(item)
+        self.wire_signatures.pop(uid, None)
+        self._manual_routes.pop(uid, None)
+        return item is not None
+
+    def _pad_item(self, endpoint):
+        return self.boards.get(endpoint[0]) or self.part_items.get(endpoint[0])
+
+    def _terminal_point(self, endpoint):
+        if endpoint[0] == JUNCTION:
+            return self._junctions.get(endpoint)
+        item = self._pad_item(endpoint)
+        pad = item.pad_named(endpoint[1]) if item is not None else None
+        if pad is not None:
+            point = item.mapToScene(pad.pos)
+            return point.x(), point.y()
+        return None
+
+    def _terminal_label(self, endpoint):
+        if endpoint[0] == JUNCTION:
+            return "Junction"
+        item = self._pad_item(endpoint)
+        pad = item.pad_named(endpoint[1])
+        label = pad.label or pad.name
+        if isinstance(item, BoardItem):
+            return f"{item.reference} · {label}" if len(self.boards) > 1 else label
+        return f"{item.part.LABEL} · {label}"
+
+    def engine_wires(self) -> list[tuple]:
+        """[(endpoint, endpoint), ...] in the hub's format."""
+        out = []
+        for (a, b) in self.wire_signatures.values():
+            out.append((self._to_engine(a), self._to_engine(b)))
+        return out
+
+    def _to_engine(self, endpoint: tuple) -> tuple:
+        kind, key = endpoint
+        if kind in self.boards:
+            return (MCU, board_pin(kind, self.boards[kind].pad_named(key).terminal))
+        return (kind, key)
+
+    def update_power_flows(self) -> None:
+        self._flow_wires = {uid: tuple(map(self._to_engine, ends))
+                            for uid, ends in self.wire_signatures.items()}
+        neighbors = defaultdict(list)
+        for start, end in self._flow_wires.values():
+            neighbors[start].append((end, False))
+            neighbors[end].append((start, False))
+        for item in self.part_items.values():
+            for first, second in item.part.internal_connections():
+                a, b = (item.part.id, first), (item.part.id, second)
+                neighbors[a].append((b, False))
+                neighbors[b].append((a, False))
+            if item.part.KIND == "resistor" and not item.part.broken:
+                a, b = (item.part.id, "1"), (item.part.id, "2")
+                if a in neighbors and b in neighbors:
+                    neighbors[a].append((b, True))
+                    neighbors[b].append((a, True))
+        self._flow_neighbors = neighbors
+        self._flow_pins = tuple(point for point in neighbors if point[0] == MCU or (
+            point[0] in self.part_items and isinstance(self.part_items[point[0]].part, DCSupply)))
+        self._flow_servos = tuple(item.part for item in self.part_items.values()
+                                  if isinstance(item, ServoItem) and (item.part.id, "SIG") in neighbors)
+        self._flow_drives = None
+        self._wire_styles_key = None
+        self._refresh_power_flows()
+
+    def _refresh_power_flows(self, hub=None) -> None:
+        if not self._charge_flow:
+            return
+        if hub is not None and not hub.live:
+            self._power_flows.clear()
+            self._pwm_seen.clear()
+            self._flow_drives = None
+            return
+        pulse_values = {}
+        if hub is not None:
+            for servo in self._flow_servos:
+                duty = servo.signal_duty(self._elapsed)
+                if duty is not None:
+                    pulse_values[hub.term_net[(servo.id, "SIG")]] = pwm_label(duty)
+        drives = []
+        for point in self._flow_pins:
+            pin = point[1]
+            net = hub.term_net.get(point) if hub is not None else None
+            terminal = native_pin(pin)
+            if terminal == "V+":
+                label = "+" if self.part_items[point[0]].part.pin_drive(terminal)[0] else None
+            elif terminal in (UNO_VCC, UNO_3V3):
+                powered = hub is None or (hub.mcu[pin]["mode"] == "out" and hub.mcu[pin]["level"])
+                label = "+" if powered else None
+            elif terminal == UNO_GROUND:
+                label = "−"
+            elif hub is not None and hub.mcu[pin]["mode"] == "out":
+                state = hub.mcu[pin]
+                # A PWM output shows its analogWrite() value, 0 to 255, instead of "+".
+                if state["pwm_value"] is not None:
+                    label = str(state["pwm_value"])
+                    self._pwm_seen[pin] = self._elapsed
+                elif state["duty"] is not None:
+                    label = pwm_label(state["duty"])
+                    self._pwm_seen[pin] = self._elapsed
+                elif net in pulse_values:
+                    label = pulse_values[net]  # Servo pulses: their duty cycle on the same scale
+                elif self._elapsed - self._pwm_seen.get(pin, -1.0) <= PWM_HOLD_SECONDS:
+                    # analogWrite(0) and analogWrite(255) switch the pin to plain LOW and HIGH.
+                    label = "255" if state["level"] else "0"
+                else:
+                    label = "+" if state["level"] else None
+            else:
+                continue
+            if net is not None and hub.nets[net].shorted:
+                label = None
+            drives.append((point, net, label))
+        if drives == self._flow_drives:
+            return
+        self._flow_drives = drives
+
+        driven_nets = {net for _, net, _ in drives if net is not None}
+        closest = {point: (label, 0) for point, _, label in drives if label is not None}
+        remaining = deque(closest)
+        while remaining:
+            start = remaining.popleft()
+            label, distance = closest[start]
+            for end, through_resistor in self._flow_neighbors[start]:
+                if end in closest:
+                    continue
+                if through_resistor and hub is not None and hub.term_net.get(end) in driven_nets:
+                    continue
+                closest[end] = (label, distance + 1)
+                remaining.append(end)
+
+        self._power_flows.clear()
+        for uid, (start, end) in self._flow_wires.items():
+            if start in closest and end in closest:
+                label, a = closest[start]
+                end_label, b = closest[end]
+                if label == end_label:
+                    direction = (b > a) - (b < a)
+                    self._power_flows[uid] = label, -direction if label == "−" else direction
+
+    # ── live updates ─────────────────────────────────────────────────────────
+    def refresh_stress(self, alerts, exposure):
+        """Warn beside a part while it is overloaded. A part that has broken shows burn marks and no label."""
+        open_resistors = set()
+        burning = set()
+        for uid, item in chain(self.part_items.items(), self.boards.items()):
+            title, detail, broken = alerts.get(uid, ("", "", False))
+            item.set_stress(exposure.get(uid, 0.0), broken, detail)
+            if broken:
+                if isinstance(item, ResistorItem):
+                    open_resistors.add(uid)
+                continue
+            if not title:
+                continue
+            burning.add(uid)
+            badge = self._stress_badges.get(uid)
+            if badge is None:
+                badge = self._stress_badges[uid] = _StressBadge(alerts[uid])
+                self.addItem(badge)
+            else:
+                badge.set_alert(alerts[uid])
+            body = item.mapRectToScene(item.wire_body())
+            if uid in self.boards:              # above the board, clear of the parts beside it
+                badge.setPos(body.topLeft())
+                badge.setTransform(QTransform.fromTranslate(6, -badge.boundingRect().bottom() - 4))
+            else:
+                badge.setPos(body.topRight() + QPointF(9, -9))
+        for uid in self._stress_badges.keys() - burning:
+            self.removeItem(self._stress_badges.pop(uid))
+        if open_resistors != self._open_resistors:
+            self._open_resistors = open_resistors
+            self.update_power_flows()
+
+    def refresh_parts(self) -> None:
+        for part_id, item in self.part_items.items():
+            if part_id not in self._animated_parts:
+                item.refresh()
+
+    def refresh_animation(self, cycles: int) -> None:
+        for item in self._animated_parts.values():
+            if isinstance(item, LedItem):
+                item.part.sample_light(cycles)
+            item.refresh()
+
+    def refresh_wires(self, hub, elapsed: float | None = None) -> None:
+        """Keep topology colors and refresh the separate signal markers."""
+        if elapsed is not None:
+            if elapsed < self._elapsed:
+                self._pwm_seen.clear()
+            self._elapsed = elapsed
+        styles_key = (hub, hub.wire_style_revision, theme.Theme.active_theme)
+        if styles_key != self._wire_styles_key:
+            self._refresh_wire_styles(hub)
+            self._wire_styles_key = styles_key
+        if not self._charge_flow:
+            return
+        self._refresh_power_flows(hub)
+        for uid, wire in self.wire_items.items():
+            wire.set_flow(self._power_flows.get(uid), self._elapsed)
+
+    def set_charge_flow(self, enabled: bool) -> None:
+        if enabled != self._charge_flow:
+            self._charge_flow = enabled
+            self._flow_drives = None
+            self._pwm_seen.clear()
+            if not enabled:
+                self._power_flows.clear()
+                for wire in self.wire_items.values():
+                    wire.set_flow(None, self._elapsed)
+            self.update()
+
+    def _refresh_wire_styles(self, hub) -> None:
+        board_colors = defaultdict(dict)
+        net_styles = {}
+        for uid, (a, b) in self.wire_signatures.items():
+            wire = self.wire_items[uid]
+            ea, eb = self._flow_wires.get(uid) or (self._to_engine(a), self._to_engine(b))
+            nid = hub.term_net.get(eb)
+            if nid is None:
+                nid = hub.term_net.get(ea)
+            if nid not in net_styles:
+                net = hub.nets.get(nid)
+                terminals = {native_pin(pin) for _, pin in net.members} if net is not None else set()
+                net_styles[nid] = {"short": bool(net and net.shorted), "ground": UNO_GROUND in terminals,
+                                   "power": bool(terminals & SUPPLY_TERMINALS)}
+            wire.set_net_style(net_styles[nid])
+            for kind, pin in (a, b):
+                if kind in self.boards:
+                    board_colors[kind][pin] = wire.trace_color()
+        for uid, board in self.boards.items():
+            board.update_wired_pins(board_colors[uid])
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
+        super().drawForeground(painter, rect)
+        x, y = self._wire_guides
+        if not self.wire_items and self._draft_pad is None and x is None and y is None:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if x is not None or y is not None:
+            guide_color = QColor(theme.accent())
+            guide_color.setAlphaF(.42)
+            guide_pen = QPen(guide_color, 1)
+            guide_pen.setCosmetic(True)
+            painter.setPen(guide_pen)
+            if x is not None:
+                painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
+            if y is not None:
+                painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
+        if self._draft_pad is not None:
+            part_id, hole = self._draft_pad
+            self.part_items[part_id].paint_strip(painter, hole, QColor(theme.ok_color()))
+        wires = [item for item in self.items(rect, Qt.ItemSelectionMode.IntersectsItemBoundingRect,
+                                            Qt.SortOrder.AscendingOrder) if isinstance(item, WireItem)]
+        for wire in wires:
+            wire.paint_bridges(painter)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self._stress_badges:                 # moving charges must not cover a warning's text
+            view = painter.worldTransform()
+            to_scene, _ = view.inverted()
+            around = QPainterPath()
+            around.addRect(rect)
+            for badge in self._stress_badges.values():
+                label = QPainterPath()
+                label.addRect(to_scene.mapRect(badge.deviceTransform(view).mapRect(badge.boundingRect())))
+                around -= label
+            painter.setClipPath(around, Qt.ClipOperation.IntersectClip)
+        for wire in wires:
+            if self._charge_flow:
+                wire.paint_flow(painter, rect)
+            wire.paint_contacts(painter, self._routes[wire.uid], self.editable and wire.isSelected())
+        painter.restore()
+
+    def _route_wires(self, fixed=None, *, prune_junctions: bool = False) -> None:
+        self._route_timer.stop()
+        self._preview_key = None
+        used = {end for pair in self.wire_signatures.values() for end in pair}
+        self._junctions = {end: point for end, point in self._junctions.items() if end in used}
+        if not self.wire_items:
+            self._routes = {}
+            return
+        routes = {uid: points for uid, points in (fixed or {}).items() if uid in self.wire_items}
+        for uid, saved in self._manual_routes.items():
+            if uid not in routes:
+                a, b = map(self._terminal_point, self.wire_signatures[uid])
+                routes[uid] = saved if saved[0] == a and saved[-1] == b else route_through(a, b, saved[1:-1])
+        pending = []
+        for uid, (start, finish) in self.wire_signatures.items():
+            if uid not in routes:
+                a, b = self._anchor(start), self._anchor(finish)
+                pending.append((abs(a[-1][0] - b[-1][0]) + abs(a[-1][1] - b[-1][1]), uid, a, b))
+        # Short connections claim the direct lanes; long ones detour around them.
+        if pending:
+            earlier = [edge for route in routes.values() for edge in zip(route, route[1:])]
+            obstacles = self._wire_obstacles()
+            for _distance, uid, a, b in sorted(pending, key=lambda entry: entry[0]):
+                route = route_wire(a, b, obstacles, earlier)
+                routes[uid] = route
+                earlier.extend(zip(route, route[1:]))
+        self._routes = routes
+        if prune_junctions:
+            self._collapse_junctions(routes)
+        paths, junctions, bridges = wire_paths(routes, self.wire_signatures, self._junctions,
+                                                wire_nets=self._wire_nets())
+        for uid, wire in self.wire_items.items():
+            wire.setZValue(4.5 if uid in self._manual_routes else 3)
+            wire.set_trace(paths[uid], junctions.get(uid, ()), bridges.get(uid))
+
+    def _wire_nets(self):
+        if len(self.wire_signatures) <= 1:
+            return {}
+        wires = {uid: (self._to_engine(a), self._to_engine(b)) for uid, (a, b) in self.wire_signatures.items()}
+        # A held button joins two circuits only for that moment, so it does not count as one wire route.
+        links = (((pid, a), (pid, b)) for pid, item in self.part_items.items() if item.part.KIND != "button"
+                 for a, b in item.part.internal_connections())
+        roots = net_roots(chain(wires.values(), links))
+        return {uid: roots[a] for uid, (a, _) in wires.items()}
+
+    def _collapse_junctions(self, routes) -> None:
+        if not self._junctions:
+            return
+        incident = defaultdict(dict)
+        for uid, ends in self.wire_signatures.items():
+            for end in ends:
+                if end in self._junctions:
+                    incident[end][uid] = None
+
+        pending = deque(self._junctions)
+        while pending:
+            joint = pending.popleft()
+            if joint not in self._junctions or len(incident[joint]) > 2:
+                continue
+            del self._junctions[joint]
+            ends, arms = [], []
+            manual, color = False, None
+            for uid in incident.pop(joint):
+                a, b = self.wire_signatures[uid]
+                opposite = a if b == joint else b
+                path = routes.pop(uid)
+                ends.append(opposite)
+                arms.append(path if b == joint else path[::-1])
+                manual |= uid in self._manual_routes
+                if color is None:
+                    color = self.wire_items[uid].color_override
+                self._remove_wire(uid)
+                if opposite in self._junctions:
+                    incident[opposite].pop(uid)
+                    pending.append(opposite)
+            if len(ends) == 2 and ends[0] != ends[1]:
+                # Preserve the path through the old splice so an elbow can round again.
+                uid = self._insert_wire(*ends, color=color)
+                routes[uid] = join_routes(arms[0], arms[1][::-1])
+                if manual:
+                    self._manual_routes[uid] = routes[uid]
+                for end in ends:
+                    if end in self._junctions:
+                        incident[end][uid] = None
+
+    def _wire_obstacles(self):
+        margin = self.BOARD_CLEARANCE
+        bodies = [board.mapRectToScene(board.wire_body()).adjusted(-margin, -margin, margin, margin)
+                  for board in self.boards.values()]
+        bodies.extend(item.mapRectToScene(item.routing_body()) for item in self.part_items.values()
+                      if not isinstance(item, BreadboardItem))
+        return [(box.left(), box.top(), box.right(), box.bottom()) for box in bodies]
+
+    def _anchor(self, endpoint):
+        if endpoint[0] == JUNCTION:
+            return (self._junctions[endpoint],)
+        item = self._pad_item(endpoint)
+        point = self._terminal_point(endpoint)
+        if isinstance(item, BreadboardItem):
+            return (point,)
+        x, y = point
+        if isinstance(item, BoardItem):
+            return tuple(item.mapToScene(pos).toTuple() for pos in
+                         item.wire_stub(item.pad_named(endpoint[1]), self.BOARD_CLEARANCE))
+
+        body = item.mapRectToScene(item.routing_body())
+        if not (body.left() < x < body.right() and body.top() < y < body.bottom()):
+            return (point,)
+        exits = ((body.left(), y), (body.right(), y), (x, body.top()), (x, body.bottom()))
+        return point, min(exits, key=lambda exit: abs(x - exit[0]) + abs(y - exit[1]))
+
+    def schedule_wire_layout(self, item=None) -> None:
+        if (item is not None and item is self._placement) or not self.wire_items:
+            return
+        if item is not None:
+            self._moved_items.add(item)
+        if not self._route_timer.isActive():
+            self._route_timer.start()
+
+    def _route_scheduled(self) -> None:
+        moved, self._moved_items = self._moved_items, set()
+        dragging = bool(QApplication.mouseButtons() & Qt.MouseButton.LeftButton)
+        if not (moved and dragging and self._routes):
+            self._partial_routes = False
+            self._route_wires()
+            return
+        # Follow moving contacts during the drag and run the obstacle router on drop.
+        ids = {item.uid if isinstance(item, BoardItem) else item.part.id for item in moved}
+        fixed = {}
+        for uid, ends in self.wire_signatures.items():
+            if any(end[0] in ids for end in ends):
+                if uid in self._manual_routes:
+                    first, last = map(self._terminal_point, ends)
+                    fixed[uid] = route_through(first, last, self._manual_routes[uid][1:-1])
+                else:
+                    first, last = map(self._anchor, ends)
+                    fixed[uid] = route_via(first, last, ())
+            else:
+                fixed[uid] = self._routes[uid]
+        self._partial_routes = True
+        self._route_wires(fixed)
+
+    def snap(self, pos: QPointF) -> QPointF:
+        return QPointF(snap(pos.x()), snap(pos.y()))
+
+    # ── hit-testing ──────────────────────────────────────────────────────────
+    def pad_hit(self, scene_pos: QPointF):
+        for item in self.items(scene_pos):
+            if not isinstance(item, (PartItem, BoardItem)):
+                continue
+            pad = item.pad_at(item.mapFromScene(scene_pos))
+            if pad is not None:
+                return item, pad
+        return None, None
+
+    def item_at_part(self, scene_pos: QPointF):
+        return next((item for item in self.items(scene_pos) if isinstance(item, PartItem)), None)
+
+    def _blocks_wire(self, item, scene_pos):
+        return (item is not None and not isinstance(item, BreadboardItem)
+                and item.wire_body().contains(item.mapFromScene(scene_pos)))
+
+    def _trace_at(self, scene_pos: QPointF, *, include_board_stubs: bool = False):
+        best = None
+        rank = (True, float("inf"))
+        over_board = None if include_board_stubs else next(
+            (board for board in self.boards.values() if self._blocks_wire(board, scene_pos)), None)
+        for item in self.items(scene_pos):
+            if not isinstance(item, WireItem) or (over_board and item.zValue() < over_board.zValue()):
+                continue
+            point, candidate = item.branch_point(scene_pos, self._routes[item.uid])
+            priority = (not item.bridge_contains(scene_pos), candidate)
+            if point is not None and priority < rank:
+                best = TracePoint(item.uid, point)
+                rank = priority
+        return best
+
+    def _snap_trace(self, trace: TracePoint) -> TracePoint:
+        route = self._routes[trace.uid]
+        index = segment_at(route, trace.point)
+        if index is None:
+            return trace
+        start, end = route[index:index + 2]
+        return TracePoint(trace.uid, snap_along(start, end, trace.point))
+
+    def _target_at(self, scene_pos: QPointF, *, snap_trace: bool = True):
+        if self._route_timer.isActive():
+            self._route_wires()
+        item, pad = self.pad_hit(scene_pos)
+        if item is not None:
+            return (item.uid if isinstance(item, BoardItem) else item.part.id, pad.name)
+        part = self.item_at_part(scene_pos)
+        if self._blocks_wire(part, scene_pos):
+            return None
+        for endpoint, point in self._junctions.items():
+            if (scene_pos - QPointF(*point)).manhattanLength() <= 7:
+                return endpoint
+        trace = self._trace_at(scene_pos)
+        return self._snap_trace(trace) if trace is not None and snap_trace else trace
+
+    def _bend_at(self, scene_pos):
+        for wire in self.selectedItems():
+            if isinstance(wire, WireItem):
+                route = self._routes[wire.uid]
+                for index in range(1, len(route) - 1):
+                    if (QPointF(*route[index]) - scene_pos).manhattanLength() <= 6:
+                        return wire.uid, index
+        return None
+
+    # ── input ────────────────────────────────────────────────────────────────
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            scene_pos = event.scenePos()
+            if (item := self._placement) is not None:
+                self.move_placement(scene_pos)
+                if isinstance(item, BoardItem):
+                    kind, rotation, mirrored = f"board:{item.board_key}", 0, False
+                else:
+                    kind, rotation, mirrored = item.part.KIND, int(item.rotation()), item.mirrored
+                position = item.pos()
+                self.cancel_placement()
+                self.part_placed.emit(kind, position, rotation, mirrored)
+                event.accept()
+                return
+            part_item = self.item_at_part(scene_pos)
+            if self._wire_start is None and part_item is None:
+                board = next((board for board in self.boards.values()
+                              if board.usb_hit_rect().contains(board.mapFromScene(scene_pos))), None)
+                if board is not None:
+                    self.board_usb_toggled.emit(board.uid)
+                    event.accept()
+                    return
+            reset = next((board for board in self.boards.values()
+                          if board.reset_button_rect().contains(board.mapFromScene(scene_pos))), None)
+            if self._wire_start is None and part_item is None and reset is not None:
+                reset.set_reset_pressed(True)
+                self.board_reset.emit(reset.uid, True)
+                event.accept()
+                return
+            if (self.editable and self._wire_start is None and part_item is not None
+                    and event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                part_item.setSelected(not part_item.isSelected())
+                event.accept()
+                return
+            if self._wire_start is None and isinstance(part_item, DCSupplyItem):
+                local = part_item.mapFromScene(scene_pos)
+                control = part_item.control_at(local)
+                if control is not None:
+                    angle = None if control == "enabled" else part_item.dial_angle(control, local)
+                    self._supply_drag = SupplyGesture(
+                        part_item, control, part_item.part.props[control], event.screenPos().y(), angle is not None, angle)
+                    part_item.show_setting(control if control != "enabled" else None)
+                    event.accept()
+                    return
+            if self.editable and self._wire_start is None and part_item is not None:
+                local = part_item.mapFromScene(scene_pos)
+                if part_item.caption_bounds().contains(local) and part_item.pad_at(local) is None:
+                    self.clearSelection()
+                    part_item.setSelected(True)
+                    self._caption_drag = part_item, local, QPointF(part_item.caption_offset)
+                    event.accept()
+                    return
+            if self.editable and self._wire_start is None and (bend := self._bend_at(scene_pos)) is not None:
+                uid, index = bend
+                self._trace_gesture = TraceGesture(uid, scene_pos, event.screenPos(), self._routes[uid], index,
+                                                   bend=True)
+                event.accept()
+                return
+            target = self._target_at(scene_pos, snap_trace=self._wire_start is not None) if self.editable else None
+            if self._wire_start is not None:
+                if target is not None:
+                    self._finish_wire(target)
+                else:
+                    self._waypoints.append(self._waypoint(scene_pos))
+                    self._cursor_pos = scene_pos
+                    self._draw_temp_wire()
+                event.accept()
+                return
+            if target is not None:
+                if not isinstance(target, TracePoint) and target[0] != JUNCTION:
+                    pad = QPointF(*self._terminal_point(target))
+                    if (scene_pos - pad).manhattanLength() > 5:
+                        target = self._trace_at(scene_pos, include_board_stubs=True) or target
+                self.clearSelection()
+                if isinstance(target, TracePoint):
+                    self.wire_items[target.uid].setSelected(True)
+                    route = self._routes[target.uid]
+                    index = segment_at(route, target.point)
+                    if index is not None:
+                        self._trace_gesture = TraceGesture(target.uid, scene_pos, event.screenPos(), route, index)
+                elif target[0] == JUNCTION:
+                    if (trace := self._trace_at(scene_pos)) is not None:
+                        self.wire_items[trace.uid].setSelected(True)
+                else:
+                    self._wire_start = target
+                    self._wire_pressed = event.screenPos()
+                    self._cursor_pos = scene_pos
+                    self._draw_temp_wire()
+                event.accept()
+                return
+            if part_item is not None and part_item.part.KIND == "button":
+                self.part_interact.emit(part_item.part.id, True)
+                self._pressed_button = part_item.part.id
+                if not self.editable:  # while stopped, a pushbutton also opens and moves like any other part
+                    event.accept()
+                    return
+            board = next((item for item in self.items(scene_pos) if isinstance(item, BoardItem)), None)
+            if self.editable:
+                super().mousePressEvent(event)
+            else:  # nothing moves now, but a drag from empty space still moves the map
+                event.setAccepted(part_item is not None or board is not None)
+            if part_item is not None or board is not None:
+                self._clicked = part_item.part.id if part_item is not None else board.uid, event.screenPos()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (gesture := self._supply_drag) is not None:
+            if gesture.control != "enabled":
+                self._move_supply_dial(gesture, event)
+            event.accept()
+            return
+        if self._caption_drag is not None:
+            part, start, offset = self._caption_drag
+            part.set_caption_offset(offset + part.mapFromScene(event.scenePos()) - start)
+            event.accept()
+            return
+        if self._placement is not None:
+            self.move_placement(event.scenePos())
+            event.accept()
+            return
+        if (gesture := self._trace_gesture) is not None:
+            if not gesture.dragging:
+                movement = (event.screenPos() - gesture.screen_pos).manhattanLength()
+                gesture.dragging = movement >= QApplication.startDragDistance()
+            if gesture.dragging:
+                index = gesture.index
+                route = gesture.route
+                first, second = route[index:index + 2]
+                if gesture.bend:
+                    previous = route[index - 1]
+                    position = self._aligned_wire_point(event.scenePos(), previous, second)
+                    self._show_wire_alignment(position, previous, second)
+                    moved = route_through(route[0], route[-1], [*route[1:index], position, *route[index + 1:-1]])
+                elif first[0] != second[0] and first[1] != second[1]:
+                    position = self._aligned_wire_point(event.scenePos(), first, second)
+                    self._show_wire_alignment(position, first, second)
+                    moved = route_through(route[0], route[-1], [*route[1:index + 1], position, *route[index + 1:-1]])
+                else:
+                    delta = event.scenePos() - gesture.scene_pos
+                    moved = move_segment(route, index, delta.x(), delta.y())
+                if moved != self._routes[gesture.uid]:
+                    self._route_wires({**self._routes, gesture.uid: moved})
+            event.accept()
+            return
+        if self._wire_start is not None:
+            self._cursor_pos = event.scenePos()
+            self._draw_temp_wire()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._partial_routes:
+            self._partial_routes = False
+            self.schedule_wire_layout()
+        if event.button() == Qt.MouseButton.LeftButton:
+            if (gesture := self._supply_drag) is not None:
+                item, control = gesture.item, gesture.control
+                if control == "enabled":
+                    if item.control_at(item.mapFromScene(event.scenePos())) == control:
+                        self.supply_changed.emit(item.part.id, control, not item.part.props[control])
+                else:
+                    self._move_supply_dial(gesture, event)
+                self.finish_supply_drag(linger=control != "enabled")
+                event.accept()
+                return
+            if self.finish_caption_drag():
+                event.accept()
+                return
+            if (gesture := self._trace_gesture) is not None:
+                self._trace_gesture = None
+                self._show_wire_alignment()
+                if gesture.dragging:
+                    route = self._routes[gesture.uid]
+                    if route != gesture.route:
+                        self._manual_routes[gesture.uid] = route
+                        self.wire_items[gesture.uid].setZValue(4.5)
+                        self.edited.emit()
+                event.accept()
+                return
+            if self._wire_start is not None:
+                pressed, self._wire_pressed = self._wire_pressed, None
+                if (pressed is not None and (event.screenPos() - pressed).manhattanLength()
+                        >= QApplication.startDragDistance()):
+                    target = self._target_at(event.scenePos())
+                    if target is not None and target != self._wire_start:
+                        self._finish_wire(target)
+                event.accept()
+                return
+            if self._pressed_button is not None:
+                self.part_interact.emit(self._pressed_button, False)
+                self._pressed_button = None
+                if self._clicked is None:
+                    event.accept()
+                    return
+            if self.release_board_reset():
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self.editable:
+            self.edited.emit()
+        clicked, self._clicked = self._clicked, None
+        # Dragging a part into place is not a click, so it leaves the panel on the right alone.
+        if clicked is not None and (event.screenPos() - clicked[1]).manhattanLength() < QApplication.startDragDistance():
+            self.inspected.emit(clicked[0])
+
+    def finish_caption_drag(self) -> bool:
+        if self._caption_drag is None:
+            return False
+        part, _, offset = self._caption_drag
+        self._caption_drag = None
+        if part.caption_offset != offset:
+            self.edited.emit()
+        return True
+
+    def finish_supply_drag(self, *, linger=False) -> None:
+        if (gesture := self._supply_drag) is not None:
+            self._supply_drag = None
+            gesture.item.show_setting(gesture.control if linger else None, linger=linger)
+
+    def _move_supply_dial(self, gesture, event):
+        item, control = gesture.item, gesture.control
+        field = getattr(type(item.part), control)
+        if gesture.circular:
+            angle = item.dial_angle(control, item.mapFromScene(event.scenePos()))
+            previous, gesture.angle = gesture.angle, angle
+            if previous is None or angle is None:
+                return
+            degrees = (angle - previous + 180) % 360 - 180
+            delta = degrees * (field.maximum - field.minimum) / item.KNOB_SWEEP
+        else:
+            y = event.screenPos().y()
+            delta = (gesture.screen_y - y) * item.dial_step(control)
+            gesture.screen_y = y
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            delta *= .1
+        gesture.value = min(field.maximum, max(field.minimum, gesture.value + delta))
+        self._set_supply_dial(item, control, gesture.value)
+
+    def _set_supply_dial(self, item, control, value):
+        field = getattr(type(item.part), control)
+        value = round(value, 3 if field.step == .001 else 2)
+        if value != item.part.props[control]:
+            self.supply_changed.emit(item.part.id, control, value)
+            if not item.part.live:  # its screens are off, so name the new setting beside the pointer
+                QToolTip.showText(QCursor.pos(), item.setting_text(control))
+
+    def scroll_supply_dial(self, scene_pos, steps):
+        if self._placement is not None or self._wire_start is not None or self._supply_drag is not None:
+            return False
+        item = self.item_at_part(scene_pos)
+        if not isinstance(item, DCSupplyItem):
+            return False
+        control = item.control_at(item.mapFromScene(scene_pos))
+        if control is None or control == "enabled":
+            return False
+        self._set_supply_dial(item, control, item.scroll_setting(control, steps))
+        return True
+
+    def release_board_reset(self) -> bool:
+        board = next((board for board in self.boards.values() if board.reset_pressed), None)
+        if board is None:
+            return False
+        board.set_reset_pressed(False)
+        self.board_reset.emit(board.uid, False)
+        return True
+
+    def mouseDoubleClickEvent(self, event):
+        item = self.item_at_part(event.scenePos())
+        if self._wire_start is None and isinstance(item, DCSupplyItem):
+            control = item.control_at(item.mapFromScene(event.scenePos()))
+            if control == "enabled":
+                self.mousePressEvent(event)
+                return
+            if control is not None:
+                self.finish_supply_drag()
+                item.show_setting(None)
+                self.supply_properties.emit(item.part.id, control)
+                event.accept()
+                return
+        if item is not None and (self.editable or isinstance(item, ResistorItem) or isinstance(item.part, DCSupply)):
+            self.part_properties.emit(item.part.id)
+            event.accept()
+            return
+        board = next((item for item in self.items(event.scenePos()) if isinstance(item, BoardItem)), None)
+        if board is not None and board.pad_at(board.mapFromScene(event.scenePos())) is None:
+            self.board_edit.emit(board.uid)
+            event.accept()
+            return
+        if not self.editable:
+            self.mousePressEvent(event)
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def contextMenuEvent(self, event):
+        if not self.editable or self.cancel_placement() or self._cancel_wire():
+            event.accept()
+            return
+        from main.qt.combo_popup import GlassMenu
+
+        scene_pos = event.scenePos()
+        item = self.item_at_part(scene_pos)
+        trace = self._trace_at(scene_pos)
+        parent = event.widget()
+        board = next((item for item in self.items(scene_pos) if isinstance(item, BoardItem)), None)
+        if item is None and board is not None and trace is None:
+            menu = GlassMenu(parent)
+            edit = menu.addAction("Edit sketch")
+            usb = menu.addAction(f"{board.usb_action()} (U)")
+            remove = menu.addAction("Delete board")
+            chosen = menu.exec(event.screenPos())
+            menu.deleteLater()
+            if chosen is edit:
+                self.board_edit.emit(board.uid)
+            elif chosen is usb:
+                self.board_usb_toggled.emit(board.uid)
+            elif chosen is remove:
+                self.part_deleted.emit(board.uid)
+            event.accept()
+            return
+        if item is not None and (trace is None or self._blocks_wire(item, scene_pos)):
+            menu = GlassMenu(parent)
+            act_prop = menu.addAction(f"Properties — {item.part.LABEL}") if item.part.prop_defs() else None
+            clockwise = menu.addAction("Rotate clockwise (R)")
+            counterclockwise = menu.addAction("Rotate counterclockwise (Shift+R)")
+            mirror = menu.addAction("Mirror horizontally (M)")
+            menu.addSeparator()
+            act_del = menu.addAction("Delete part")
+            chosen = menu.exec(event.screenPos())
+            menu.deleteLater()
+            if chosen is act_del:
+                self.part_deleted.emit(item.part.id)
+            elif chosen is not None and chosen is act_prop:
+                self.part_properties.emit(item.part.id)
+            elif chosen in (clockwise, counterclockwise):
+                self._rotate_part(item, 90 if chosen is clockwise else -90)
+                self.edited.emit()
+            elif chosen is mirror:
+                item.set_mirrored(not item.mirrored)
+                self.edited.emit()
+            event.accept()
+            return
+        if trace is not None:
+            wire = self.wire_items[trace.uid]
+            start = self._target_at(scene_pos)
+            menu = GlassMenu(parent)
+            act_branch = menu.addAction("Branch from here")
+            act_branch.setEnabled(isinstance(start, TracePoint) or (start is not None and start[0] == JUNCTION))
+            menu.addSeparator()
+            act_color = menu.addAction("Wire color…")
+            act_default = menu.addAction("Use default color")
+            act_default.setEnabled(wire.color_override is not None)
+            menu.addSeparator()
+            act_straighten = menu.addAction("Straighten wire")
+            act_del = menu.addAction("Delete wire")
+            chosen = menu.exec(event.screenPos())
+            menu.deleteLater()
+            if chosen is act_branch:
+                self._wire_start = start
+                self._cursor_pos = scene_pos
+                self._draw_temp_wire()
+            elif chosen is act_del:
+                self.remove_wire(trace.uid)
+            elif chosen is act_straighten:
+                self._manual_routes.pop(trace.uid, None)
+                self._route_wires({uid: route for uid, route in self._routes.items() if uid != trace.uid})
+                self.edited.emit()
+            elif chosen is act_default:
+                wire.color_override = None
+                self._wire_styles_key = None
+                wire.update()
+                self.edited.emit()
+            elif chosen is act_color:
+                color = QColorDialog.getColor(wire.trace_color(), parent, "Wire color",
+                                              QColorDialog.ColorDialogOption.DontUseNativeDialog)
+                if color.isValid() and self.wire_items.get(trace.uid) is wire:
+                    wire.color_override = color
+                    self._wire_styles_key = None
+                    wire.update()
+                    self.edited.emit()
+            event.accept()
+            return
+        super().contextMenuEvent(event)
+
+    def keyPressEvent(self, event):
+        if not self.editable:
+            super().keyPressEvent(event)
+            return
+        if event.key() == Qt.Key.Key_Escape and (self.cancel_placement() or self._cancel_wire()):
+            event.accept()
+            return
+        if self._wire_start is not None and event.key() == Qt.Key.Key_Backspace:
+            if self._waypoints:
+                self._waypoints.pop()
+                self._draw_temp_wire()
+            event.accept()
+            return
+        rotating = event.key() == Qt.Key.Key_R and event.modifiers() in (
+            Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier)
+        mirroring = event.key() == Qt.Key.Key_M and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        if self._wire_start is None and (rotating or mirroring):
+            candidates = [self._placement] if self._placement is not None else self.selectedItems()
+            items = [item for item in candidates if isinstance(item, PartItem)]
+            for item in items:
+                if mirroring:
+                    item.set_mirrored(not item.mirrored)
+                else:
+                    angle = -90 if event.modifiers() == Qt.KeyboardModifier.ShiftModifier else 90
+                    self._rotate_part(item, angle)
+            if items and self._placement is None:
+                self.edited.emit()
+            event.accept()
+            return
+        if self._placement is not None:
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_U and not event.modifiers():
+            for item in self.selectedItems():
+                if isinstance(item, BoardItem):
+                    self.board_usb_toggled.emit(item.uid)
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            selected = self.selectedItems()
+            self._delete_wires(item.uid for item in selected if isinstance(item, WireItem))
+            for item in selected:
+                if isinstance(item, PartItem):
+                    self.part_deleted.emit(item.part.id)
+                elif isinstance(item, BoardItem):
+                    self.part_deleted.emit(item.uid)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _rotate_part(self, item, angle):
+        item.setRotation((item.rotation() + (-angle if item.mirrored else angle)) % 360)
+
+    # ── wire rubber band ─────────────────────────────────────────────────────
+    def _aligned_wire_point(self, cursor, *neighbors):
+        point = []
+        for axis, coordinate in enumerate(cursor.toTuple()):
+            nearby = min((end[axis] for end in neighbors), key=lambda value: abs(coordinate - value))
+            point.append(nearby if abs(coordinate - nearby) < WIRE_GRID else snap(coordinate))
+        return tuple(point)
+
+    def _show_wire_alignment(self, point=None, *neighbors):
+        guides = tuple(point[axis] if point is not None and any(
+            point != end and point[axis] == end[axis] for end in neighbors) else None for axis in (0, 1))
+        if guides != self._wire_guides:
+            self._wire_guides = guides
+            self.update()
+
+    def _waypoint(self, cursor):
+        start = self._wire_start
+        origin = self._waypoints[-1] if self._waypoints else (
+            start.point if isinstance(start, TracePoint) else self._terminal_point(start))
+        return self._aligned_wire_point(cursor, origin)
+
+    def _draw_temp_wire(self) -> None:
+        start = self._wire_start
+        if start is None:
+            return
+        target = self._target_at(self._cursor_pos)
+        cursor = self._waypoint(self._cursor_pos)
+        color = theme.ok_color()
+        key = (target if target is not None else cursor, tuple(self._waypoints), color)
+        if key == self._preview_key:
+            return
+        self._preview_key = key
+        draft_pad = (target if isinstance(target, tuple)
+                     and isinstance(self.part_items.get(target[0]), BreadboardItem) else None)
+        if draft_pad != self._draft_pad:
+            self._draft_pad = draft_pad
+            self.update()
+        if self._temp_wire is None:
+            self._temp_wire = QGraphicsPathItem()
+            self._temp_wire.setZValue(20)
+            self.addItem(self._temp_wire)
+        first = start.point if isinstance(start, TracePoint) else self._terminal_point(start)
+        last = (target.point if isinstance(target, TracePoint) else self._terminal_point(target)) if target else cursor
+        self._show_wire_alignment(last, self._waypoints[-1] if self._waypoints else first)
+        points = route_through(first, last, self._waypoints)
+        uid = "preview"
+        paths, _, _ = wire_paths({uid: points}, {uid: (start, target)}, {})
+        path = paths[uid]
+        if target is not None and target != start:
+            path.addEllipse(QPointF(*last), 4, 4)
+        pen = QPen(QColor(color), 2.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        self._temp_wire.setPath(path)
+        self._temp_wire.setPen(pen)
+        self._temp_wire.show()
+
+    def _finish_wire(self, target) -> None:
+        start, waypoints = self._wire_start, tuple(self._waypoints)
+        self._cancel_wire()
+        if uid := self._connect(start, target, waypoints, free=True):
+            self.clearSelection()
+            self.wire_items[uid].setSelected(True)
+
+    def _connect(self, start, finish, waypoints=(), *, free=False) -> str | None:
+        if start == finish or (isinstance(start, TracePoint) and isinstance(finish, TracePoint)
+                               and start.uid == finish.uid):
+            return
+        fixed = dict(self._routes)
+        endpoints = []
+        cuts = {}
+        for target in (start, finish):
+            if not isinstance(target, TracePoint):
+                if self._terminal_point(target) is None:
+                    return
+                endpoints.append(target)
+                continue
+            halves = split_route(fixed.get(target.uid, ()), target.point)
+            if halves is None:
+                return
+            a, b = self.wire_signatures[target.uid]
+            left, right = halves
+            if len(left) == 1 or len(right) == 1:
+                endpoints.append(a if len(left) == 1 else b)
+            else:
+                endpoints.append(target)
+                cuts[target] = a, b, left, right
+        if endpoints[0] == endpoints[1]:
+            return
+        if not cuts:
+            return self.wire(*endpoints, waypoints=waypoints, free=free)
+        for index, target in enumerate(endpoints):
+            if isinstance(target, TracePoint):
+                a, b, left, right = cuts[target]
+                self._junction_counter += 1
+                junction = (JUNCTION, str(self._junction_counter))
+                self._junctions[junction] = target.point
+                manual = target.uid in self._manual_routes
+                color = self.wire_items[target.uid].color_override
+                self._remove_wire(target.uid)
+                first = self._insert_wire(a, junction, color=color)
+                second = self._insert_wire(junction, b, color=color)
+                fixed[first], fixed[second] = left, right
+                if manual:
+                    self._manual_routes[first], self._manual_routes[second] = left, right
+                endpoints[index] = junction
+        uid = self._insert_wire(*endpoints, waypoints=waypoints, free=free)
+        self._route_wires(fixed)
+        self.changed.emit()
+        return uid
+
+    def _cancel_wire(self) -> bool:
+        active = self._wire_start is not None or self._trace_gesture is not None
+        self._wire_start = None
+        self._wire_pressed = None
+        self._preview_key = None
+        self._show_wire_alignment()
+        if self._draft_pad is not None:
+            self._draft_pad = None
+            self.update()
+        self._waypoints.clear()
+        gesture, self._trace_gesture = self._trace_gesture, None
+        if gesture is not None and gesture.dragging:
+            self._route_wires({**self._routes, gesture.uid: gesture.route})
+        if self._temp_wire is not None:
+            self.removeItem(self._temp_wire)
+            self._temp_wire = None
+        return active
+
+
+class CircuitView(QGraphicsView):
+    """An open map of the circuit without an edge or scrollbar.
+
+    The left button selects: a drag from empty space draws a box around parts. The middle button moves the map
+    from anywhere and the right button from empty space. The pointer is a hand only while the map moves.
+    """
+
+    ZOOM = (0.1, 8.0)  # the smallest and largest scale; Fit goes below it for a circuit that needs more room
+    GRID_GAP = 4       # grid dots closer than this many pixels are thinned out
+
+    def __init__(self, scene: CircuitScene, parent=None):
+        super().__init__(scene, parent)
+        self.setRenderHints(QPainter.RenderHint.Antialiasing |
+                            QPainter.RenderHint.TextAntialiasing)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # The view has its own huge area. The scene keeps a small one, which is what makes finding items fast.
+        self.setSceneRect(-MAP_REACH, -MAP_REACH, 2 * MAP_REACH, 2 * MAP_REACH)
+        self.setBackgroundBrush(Qt.BrushStyle.NoBrush)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.viewport().setAutoFillBackground(False)
+        self.viewport().setMouseTracking(True)
+        self.setObjectName("sim-canvas")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._framed = False
+        self._pan_at = None
+        self._pan_button = Qt.MouseButton.NoButton
+        self._right_panned = False  # Windows asks for the menu when the right button is released
+        self._grid_tile = None
+        self._zoom_delta = 0
+        self._zoom_at = QPoint()
+        self._zoom_timer = QTimer(self)
+        self._zoom_timer.setSingleShot(True)
+        self._zoom_timer.setInterval(16)
+        self._zoom_timer.timeout.connect(self._apply_zoom)
+        self.controls = QWidget(self)
+        row = QHBoxLayout(self.controls)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+        for text, name, action in (("−", "Zoom out", lambda: self.zoom(-1)), ("+", "Zoom in", lambda: self.zoom(1)),
+                                   ("Fit", "Show the whole circuit (0)", self.frame_board)):
+            button = ActionButton(text, self.controls)
+            button.setProperty("wiringZoom", True)
+            button.setAccessibleName(name)
+            button.setToolTip(name)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the canvas keeps its keys
+            button.setFixedSize(30 if text == "Fit" else 24, 25)
+            button.clicked.connect(lambda _checked=False, run=action: run())
+            row.addWidget(button)
+        self.controls.adjustSize()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._framed:
+            self._framed = True
+            QTimer.singleShot(0, self, self.frame_board)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.controls.move(self.width() - self.controls.width() - 10, self.height() - self.controls.height() - 10)
+
+    def circuit_rect(self) -> QRectF:
+        """Everything that is placed: boards, parts and wires."""
+        scene, area = self.scene(), QRectF()
+        for item in chain(scene.boards.values(), scene.part_items.values(), scene.wire_items.values()):
+            area = area.united(item.sceneBoundingRect())
+        return area
+
+    def frame_board(self) -> None:
+        """Show the whole circuit in the middle, at no more than its natural size."""
+        self._zoom_timer.stop()
+        self._zoom_delta = 0
+        self.resetTransform()
+        circuit = self.circuit_rect()
+        if circuit.isEmpty():
+            self.centerOn(400, 280)
+            return
+        area = circuit.adjusted(-24, -24, 24, 24)
+        scale = min(1.0, self.viewport().width() / area.width(), self.viewport().height() / area.height())
+        self.scale(scale, scale)
+        self.centerOn(area.center())
+
+    def _pan_by(self, delta: QPoint) -> None:
+        for bar, step in ((self.horizontalScrollBar(), delta.x()), (self.verticalScrollBar(), delta.y())):
+            bar.setValue(bar.value() - step)
+
+    def mousePressEvent(self, event):
+        point = event.position().toPoint()
+        self._right_panned = False
+        if event.button() == Qt.MouseButton.MiddleButton or (event.button() == Qt.MouseButton.RightButton
+                                                             and self._is_empty(point)):
+            self._pan_at, self._pan_button = point, event.button()
+            event.accept()
+            return
+        # A box can select nothing while the circuit is locked.
+        self.setDragMode(QGraphicsView.DragMode.RubberBandDrag if self.scene().editable
+                         else QGraphicsView.DragMode.NoDrag)
+        super().mousePressEvent(event)
+
+    def _is_empty(self, point: QPoint) -> bool:
+        """Whether nothing is under the pointer or following it, so the right button is free to move the map."""
+        scene = self.scene()
+        return (scene._placement is None and scene._wire_start is None and self.itemAt(point) is None
+                and scene._trace_at(self.mapToScene(point)) is None)
+
+    def mouseMoveEvent(self, event):
+        if self._pan_at is not None and event.buttons() & self._pan_button:
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            self._right_panned = self._pan_button == Qt.MouseButton.RightButton
+            point = event.position().toPoint()
+            self._pan_by(point - self._pan_at)
+            self._pan_at = point
+            scene = self.scene()
+            scene.move_placement(self.mapToScene(point))
+            if scene._wire_start is not None:
+                scene._cursor_pos = self.mapToScene(point)
+                scene._draw_temp_wire()
+            event.accept()
+            return
+        if self._pan_at is not None:
+            self._end_pan()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._pan_at is not None and event.button() == self._pan_button:
+            self._end_pan()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event):
+        if self._right_panned and event.reason() == QContextMenuEvent.Reason.Mouse:
+            event.accept()
+            return
+        super().contextMenuEvent(event)
+
+    def hideEvent(self, event):
+        self._end_pan()
+        self._zoom_timer.stop()
+        self._zoom_delta = 0
+        if self.scene() is not None:
+            self.scene().release_board_reset()
+            self.scene().finish_caption_drag()
+            self.scene().finish_supply_drag()
+        super().hideEvent(event)
+
+    def viewportEvent(self, event):
+        scene = self.scene()
+        if event.type() == QEvent.Type.Leave and scene is not None and scene._placement is not None:
+            scene._placement.hide()
+        elif event.type() == QEvent.Type.UngrabMouse and scene is not None:
+            scene.release_board_reset()
+            scene.finish_caption_drag()
+            scene.finish_supply_drag()
+        return super().viewportEvent(event)
+
+    def _end_pan(self):
+        if self._pan_at is not None:
+            self._pan_at = None
+            self.viewport().unsetCursor()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and (self.scene().cancel_placement() or self.scene()._cancel_wire()):
+            event.accept()
+        elif event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus):
+            self.zoom(-1 if event.key() == Qt.Key.Key_Minus else 1)
+        elif event.key() == Qt.Key.Key_0:
+            self.frame_board()
+        else:
+            super().keyPressEvent(event)
+
+    def wheelEvent(self, event):
+        angle = event.angleDelta().y()
+        delta = angle or event.pixelDelta().y()
+        if not delta:
+            event.ignore()
+            return
+        if not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            scene_pos = self.mapToScene(event.position().toPoint())
+            if self.scene().scroll_supply_dial(scene_pos, delta / (120 if angle else 20)):
+                event.accept()
+                return
+        self._zoom_delta += delta
+        self._zoom_at = event.position().toPoint()
+        if not self._zoom_timer.isActive():
+            self._zoom_timer.start()
+        event.accept()
+
+    def _apply_zoom(self) -> None:
+        delta, self._zoom_delta = self._zoom_delta, 0
+        if delta:
+            self._zoom_by(1.15 ** (delta / 120), self._zoom_at)
+            self.scene().move_placement(self.mapToScene(self._zoom_at))
+
+    def zoom(self, steps) -> None:
+        """Zoom around the middle, in the same steps as the Schematic tab."""
+        self._zoom_by(1.35 ** steps, self.viewport().rect().center())
+
+    def _zoom_by(self, factor, anchor: QPoint) -> None:
+        """Scale the map while the spot under ``anchor`` stays where it is."""
+        scale = self.transform().m11()
+        smallest, largest = self.ZOOM
+        factor = min(max(largest, scale), max(min(smallest, scale), scale * factor)) / scale
+        spot = self.mapToScene(anchor)
+        self.scale(factor, factor)
+        self._pan_by(anchor - self.mapFromScene(spot))
+
+    def _grid(self) -> tuple[QBrush, int, int]:
+        """A tile of grid dots for this zoom, its size in pixels and the length it covers on the map."""
+        scale, lines = self.transform().m11(), 32
+        spread = 1  # zoomed out, every second line of dots goes, again and again, or the grid would be a haze
+        while CircuitScene.GRID * spread * scale < self.GRID_GAP:
+            spread *= 2
+        length = lines * CircuitScene.GRID * spread
+        size = ceil(length * scale - 1e-6)
+        key = theme.glass_is_light(), size, spread
+        if self._grid_tile is None or self._grid_tile[0] != key:
+            tile = QPixmap(size, size)
+            tile.fill(Qt.GlobalColor.transparent)
+            strong = QColor(20, 60, 96, 40) if key[0] else QColor(255, 255, 255, 28)
+            faint = QColor(strong)
+            faint.setAlpha(strong.alpha() // 2)
+            dot = max(1, min(3, round(scale)))
+            with QPainter(tile) as painter:
+                spots = [line * size // lines for line in range(lines)]
+                for row, y in enumerate(spots):
+                    for column, x in enumerate(spots):
+                        painter.fillRect(x, y, dot, dot, faint if row % 2 or column % 2 else strong)
+            self._grid_tile = key, (QBrush(tile), size, length)
+        return self._grid_tile[1]
+
+    def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
+        painter.fillRect(rect, theme.map_color())
+        brush, size, length = self._grid()
+        # Count from the nearest tile, since a texture loses precision far from its origin.
+        left, top = floor(rect.left() / length) * length, floor(rect.top() / length) * length
+        painter.save()
+        painter.translate(left, top)
+        painter.scale(length / size, length / size)
+        painter.setBrushOrigin(QPointF(-.5, -.5))
+        ratio = size / length
+        painter.fillRect(QRectF((rect.left() - left) * ratio, (rect.top() - top) * ratio,
+                                rect.width() * ratio, rect.height() * ratio), brush)
+        painter.restore()

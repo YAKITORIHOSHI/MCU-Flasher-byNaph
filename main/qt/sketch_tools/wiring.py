@@ -53,6 +53,7 @@ class WiringPane(QWidget):
         self._issues = ()
         self._has_wiring_comment = False
         self._drawing_data = None
+        self._scenes = ()
         self._export = None
         self._closed = False
         self._header_mode = None
@@ -151,6 +152,7 @@ class WiringPane(QWidget):
         self.placeholder.setMargin(8)
         self.drawing.addWidget(self.placeholder)
         self.canvas = WiringCanvas(self.drawing)
+        self.canvas.viewport.resized.connect(self._follow_pane)
         self.drawing.addWidget(self.canvas)
         body.addWidget(self.drawing, 4)
 
@@ -284,8 +286,8 @@ class WiringPane(QWidget):
         self.references.addTopLevelItems(items)
 
         self._drawing_data = sketch_diagram(self._references, self.board, self._ground_selection.get(self._ground_key()))
-        scene = WiringScene(self._drawing_data)
-        self.canvas.set_scene(scene, Theme.active_theme)
+        self._scenes = WiringScene(self._drawing_data), WiringScene(self._drawing_data, both_sides=True)
+        self.canvas.set_scene(self._best_scene(), Theme.active_theme)
         self.drawing.setCurrentWidget(self.canvas)
         self.save_button.setEnabled(self._export is None)
         self.ground_button.setEnabled(bool(self._drawing_data["grounds"]))
@@ -302,6 +304,14 @@ class WiringPane(QWidget):
         detail.extend(self._drawing_data["warnings"])
         self._save_message(caption, "\n".join(detail))
 
+    def _best_scene(self):
+        """One column of parts suits a narrow pane, parts on both sides a wide one."""
+        return max(self._scenes, key=self.canvas.viewport.fit_scale)
+
+    def _follow_pane(self):
+        if self._scenes and (scene := self._best_scene()) is not self.canvas.viewport.scene:
+            self.canvas.set_scene(scene, Theme.active_theme)
+
     def set_active(self, active):
         active = active and self.can_open
         if self.active == active:
@@ -311,6 +321,7 @@ class WiringPane(QWidget):
             self._refresh_diagram()
         else:
             self._drawing_data = None
+            self._scenes = ()
             self.canvas.set_scene(None, Theme.active_theme)
             self.references.clear()
             self.drawing.setCurrentWidget(self.placeholder)

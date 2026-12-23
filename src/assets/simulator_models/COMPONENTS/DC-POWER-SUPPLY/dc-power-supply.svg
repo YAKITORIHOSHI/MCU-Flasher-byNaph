@@ -1,0 +1,328 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 650" width="640" height="650">
+  <defs>
+    
+    <linearGradient id="chassisOuter" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#e8e8e6" />
+      <stop offset="3%" stop-color="#d2d4d5" />
+      <stop offset="96%" stop-color="#c4c6c8" />
+      <stop offset="100%" stop-color="#a8abae" />
+    </linearGradient>
+
+    <linearGradient id="chassisFace" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#eceeed" />
+      <stop offset="50%" stop-color="#e0e2e3" />
+      <stop offset="100%" stop-color="#d3d6d8" />
+    </linearGradient>
+
+    <linearGradient id="bottomStrip" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#d6d8da" />
+      <stop offset="8%" stop-color="#dde0e1" />
+      <stop offset="92%" stop-color="#d1d4d6" />
+      <stop offset="100%" stop-color="#c0c3c6" />
+    </linearGradient>
+
+    
+    <pattern id="brushedMetal" width="400" height="4" patternUnits="userSpaceOnUse">
+      <rect width="400" height="4" fill="transparent" />
+      <line x1="0" y1="0.5" x2="400" y2="0.5" stroke="#ffffff" stroke-opacity="0.18" stroke-width="0.6" />
+      <line x1="0" y1="2.0" x2="400" y2="2.0" stroke="#000000" stroke-opacity="0.035" stroke-width="0.8" />
+      <line x1="0" y1="3.5" x2="400" y2="3.5" stroke="#ffffff" stroke-opacity="0.10" stroke-width="0.5" />
+    </pattern>
+
+    
+    <linearGradient id="bezelGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#5c6062" />
+      <stop offset="15%" stop-color="#434749" />
+      <stop offset="85%" stop-color="#35383a" />
+      <stop offset="100%" stop-color="#222426" />
+    </linearGradient>
+
+    <linearGradient id="lcdBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#aebbc0" />
+      <stop offset="12%" stop-color="#c3ced2" />
+      <stop offset="88%" stop-color="#cbd6da" />
+      <stop offset="100%" stop-color="#b8c4c9" />
+    </linearGradient>
+
+    <linearGradient id="lcdGlare" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28" />
+      <stop offset="38%" stop-color="#ffffff" stop-opacity="0.08" />
+      <stop offset="39%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+
+    
+    <linearGradient id="knobOuterRing" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#6c7073" />
+      <stop offset="50%" stop-color="#4c4f52" />
+      <stop offset="100%" stop-color="#2f3133" />
+    </linearGradient>
+
+    <radialGradient id="knobCap" cx="40%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#dedfde" />
+      <stop offset="55%" stop-color="#c3c5c6" />
+      <stop offset="88%" stop-color="#9e9f9f" />
+      <stop offset="100%" stop-color="#87898b" />
+    </radialGradient>
+
+    <radialGradient id="knobDot" cx="35%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#64686b" />
+      <stop offset="65%" stop-color="#3a3d40" />
+      <stop offset="100%" stop-color="#1e2022" />
+    </radialGradient>
+
+    
+    <radialGradient id="ledBezel" cx="50%" cy="50%" r="50%">
+      <stop offset="65%" stop-color="#8d9093" />
+      <stop offset="85%" stop-color="#b6b9bc" />
+      <stop offset="100%" stop-color="#676a6c" />
+    </radialGradient>
+
+    <radialGradient id="ledGlass" cx="35%" cy="32%" r="65%">
+      <stop offset="0%" stop-color="#f2f4f5" />
+      <stop offset="45%" stop-color="#cfd3d5" />
+      <stop offset="100%" stop-color="#9aa0a3" />
+    </radialGradient>
+
+    
+    <linearGradient id="switchTrack" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#a2a5a7" />
+      <stop offset="18%" stop-color="#bcbfc1" />
+      <stop offset="85%" stop-color="#cdd0d2" />
+      <stop offset="100%" stop-color="#dcdfe1" />
+    </linearGradient>
+
+    <linearGradient id="switchThumb" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#696d70" />
+      <stop offset="18%" stop-color="#56595c" />
+      <stop offset="82%" stop-color="#424547" />
+      <stop offset="100%" stop-color="#2e3032" />
+    </linearGradient>
+
+    
+    <radialGradient id="jackRed" cx="38%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#e03a32" />
+      <stop offset="50%" stop-color="#b71e19" />
+      <stop offset="88%" stop-color="#7c110e" />
+      <stop offset="100%" stop-color="#590a08" />
+    </radialGradient>
+
+    <radialGradient id="jackBlack" cx="38%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#6a6e70" />
+      <stop offset="50%" stop-color="#45484a" />
+      <stop offset="88%" stop-color="#2b2d2f" />
+      <stop offset="100%" stop-color="#191b1c" />
+    </radialGradient>
+
+    <radialGradient id="jackHole" cx="50%" cy="60%" r="55%">
+      <stop offset="0%" stop-color="#0d0e0f" />
+      <stop offset="70%" stop-color="#1f2122" />
+      <stop offset="100%" stop-color="#3c3f42" />
+    </radialGradient>
+
+    
+    <filter id="chassisShadow" x="-5%" y="-5%" width="112%" height="115%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.18" />
+    </filter>
+
+    <filter id="knobShadow" x="-20%" y="-20%" width="145%" height="145%">
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#000000" flood-opacity="0.32" />
+    </filter>
+
+    <filter id="switchThumbShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="2" dy="2" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.35" />
+    </filter>
+
+    <filter id="jackShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="2.5" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.35" />
+    </filter>
+
+    
+    <g id="knobTicks" stroke="#d5d7d8" stroke-width="1.9" stroke-linecap="butt">
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(0)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(8)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(16)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(24)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(32)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(40)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(48)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(56)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(64)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(72)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(80)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(88)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(96)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(104)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(112)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(120)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(128)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(136)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(144)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(152)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(160)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(168)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(176)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(184)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(192)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(200)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(208)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(216)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(224)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(232)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(240)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(248)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(256)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(264)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(272)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(280)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(288)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(296)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(304)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(312)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(320)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(328)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(336)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(344)" />
+      <line x1="0" y1="-52" x2="0" y2="-45" transform="rotate(352)" />
+    </g>
+  </defs>
+
+  
+  <g filter="url(#chassisShadow)">
+    <rect x="28" y="20" width="584" height="608" rx="18" ry="18" fill="url(#chassisOuter)" stroke="#b6b9bc" stroke-width="1.5" />
+    
+    <rect x="35" y="27" width="570" height="594" rx="13" ry="13" fill="url(#chassisFace)" stroke="#ffffff" stroke-opacity="0.7" stroke-width="1" />
+    <rect x="35" y="27" width="570" height="594" rx="13" ry="13" fill="url(#brushedMetal)" />
+  </g>
+
+  
+  <path d="M 35 538 L 605 538 L 605 608 Q 605 621 592 621 L 48 621 Q 35 621 35 608 Z" fill="url(#bottomStrip)" />
+  
+  <line x1="35" y1="537.5" x2="605" y2="537.5" stroke="#b3b7ba" stroke-width="1.5" />
+  <line x1="35" y1="539" x2="605" y2="539" stroke="#f5f6f7" stroke-width="1" />
+
+  
+  <g transform="translate(52, 46)">
+    
+    <rect x="0" y="0" width="338" height="140" rx="8" ry="8" fill="url(#bezelGrad)" stroke="#232527" stroke-width="1" />
+    <rect x="2" y="2" width="334" height="136" rx="7" ry="7" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1" />
+    <rect x="12" y="12" width="314" height="116" rx="2" ry="2" fill="url(#lcdBg)" stroke="#1e2022" stroke-width="1.5" />
+    <rect x="12" y="12" width="314" height="9" fill="#000000" fill-opacity="0.14" />
+    <rect x="12" y="12" width="314" height="116" fill="url(#lcdGlare)" />
+  </g>
+  <g transform="translate(486, 116)">
+    
+    <g transform="translate(62, -56)">
+      <circle cx="0" cy="0" r="8.5" fill="url(#ledBezel)" />
+      <circle cx="0" cy="0" r="6.5" fill="url(#ledGlass)" stroke="#7a7e80" stroke-width="0.6" />
+      <ellipse cx="-2" cy="-2.2" rx="2.2" ry="1.4" transform="rotate(-30 -2 -2.2)" fill="#ffffff" fill-opacity="0.8" />
+      <text x="14" y="4.5" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#3a3d40" letter-spacing="0.5">CV</text>
+    </g>
+    
+    <g filter="url(#knobShadow)">
+      <circle cx="0" cy="0" r="55" fill="url(#knobOuterRing)" stroke="#232527" stroke-width="1" />
+      <use href="#knobTicks" />
+      <circle cx="0" cy="0" r="44" fill="url(#knobCap)" stroke="#7c7f82" stroke-width="1" />
+      <circle cx="0" cy="0" r="42.5" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.8" />
+      <circle id="voltage-pointer" cx="-32" cy="0" r="5" fill="url(#knobDot)" stroke="#e5e7e8" stroke-opacity="0.5" stroke-width="0.7" />
+    </g>
+    <text x="-54" y="61" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#383b3e">0</text>
+    <text x="36" y="61" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#383b3e">60 V</text>
+  </g>
+
+  
+  <g transform="translate(52, 204)">
+    
+    <rect x="0" y="0" width="338" height="140" rx="8" ry="8" fill="url(#bezelGrad)" stroke="#232527" stroke-width="1" />
+    <rect x="2" y="2" width="334" height="136" rx="7" ry="7" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1" />
+    <rect x="12" y="12" width="314" height="116" rx="2" ry="2" fill="url(#lcdBg)" stroke="#1e2022" stroke-width="1.5" />
+    <rect x="12" y="12" width="314" height="9" fill="#000000" fill-opacity="0.14" />
+    <rect x="12" y="12" width="314" height="116" fill="url(#lcdGlare)" />
+  </g>
+  <g transform="translate(486, 274)">
+    
+    <g transform="translate(62, -56)">
+      <circle cx="0" cy="0" r="8.5" fill="url(#ledBezel)" />
+      <circle cx="0" cy="0" r="6.5" fill="url(#ledGlass)" stroke="#7a7e80" stroke-width="0.6" />
+      <ellipse cx="-2" cy="-2.2" rx="2.2" ry="1.4" transform="rotate(-30 -2 -2.2)" fill="#ffffff" fill-opacity="0.8" />
+      <text x="14" y="4.5" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#3a3d40" letter-spacing="0.5">CC</text>
+    </g>
+    
+    <g filter="url(#knobShadow)">
+      <circle cx="0" cy="0" r="55" fill="url(#knobOuterRing)" stroke="#232527" stroke-width="1" />
+      <use href="#knobTicks" />
+      <circle cx="0" cy="0" r="44" fill="url(#knobCap)" stroke="#7c7f82" stroke-width="1" />
+      <circle cx="0" cy="0" r="42.5" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.8" />
+      <circle id="current_limit-pointer" cx="22" cy="25" r="5" fill="url(#knobDot)" stroke="#e5e7e8" stroke-opacity="0.5" stroke-width="0.7" />
+    </g>
+    <text x="-54" y="61" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#383b3e">0</text>
+    <text x="36" y="61" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#383b3e">20 A</text>
+  </g>
+
+  
+  <g transform="translate(52, 362)">
+    
+    <rect x="0" y="0" width="338" height="140" rx="8" ry="8" fill="url(#bezelGrad)" stroke="#232527" stroke-width="1" />
+    <rect x="2" y="2" width="334" height="136" rx="7" ry="7" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1" />
+    <rect x="12" y="12" width="314" height="116" rx="2" ry="2" fill="url(#lcdBg)" stroke="#1e2022" stroke-width="1.5" />
+    <rect x="12" y="12" width="314" height="9" fill="#000000" fill-opacity="0.14" />
+    <rect x="12" y="12" width="314" height="116" fill="url(#lcdGlare)" />
+  </g>
+  <g transform="translate(486, 432)">
+    
+    <g transform="translate(62, -56)">
+      <circle cx="0" cy="0" r="8.5" fill="url(#ledBezel)" />
+      <circle cx="0" cy="0" r="6.5" fill="url(#ledGlass)" stroke="#7a7e80" stroke-width="0.6" />
+      <ellipse cx="-2" cy="-2.2" rx="2.2" ry="1.4" transform="rotate(-30 -2 -2.2)" fill="#ffffff" fill-opacity="0.8" />
+      <text x="14" y="4.5" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#3a3d40" letter-spacing="0.5">CP</text>
+    </g>
+    
+    <g filter="url(#knobShadow)">
+      <circle cx="0" cy="0" r="55" fill="url(#knobOuterRing)" stroke="#232527" stroke-width="1" />
+      <use href="#knobTicks" />
+      <circle cx="0" cy="0" r="44" fill="url(#knobCap)" stroke="#7c7f82" stroke-width="1" />
+      <circle cx="0" cy="0" r="42.5" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.8" />
+      <circle id="power_limit-pointer" cx="0" cy="-32" r="5" fill="url(#knobDot)" stroke="#e5e7e8" stroke-opacity="0.5" stroke-width="0.7" />
+    </g>
+    <text x="-54" y="61" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#383b3e">0</text>
+    <text x="27" y="61" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#383b3e">300 W</text>
+  </g>
+
+  
+  
+  <g transform="translate(56, 555)">
+    <rect x="0" y="0" width="132" height="50" rx="25" ry="25" fill="url(#switchTrack)" stroke="#9a9da0" stroke-width="1" />
+    <rect x="1.5" y="1.5" width="129" height="47" rx="23.5" ry="23.5" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1" />
+    <text id="output-state" x="95" y="31" text-anchor="middle" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#3c3f42" letter-spacing="0.8">OFF</text>
+    <g id="output-thumb" filter="url(#switchThumbShadow)">
+      <rect x="2" y="2" width="66" height="46" rx="23" ry="23" fill="url(#switchThumb)" stroke="#232527" stroke-width="0.8" />
+      <rect x="4" y="4" width="62" height="42" rx="21" ry="21" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1" />
+    </g>
+  </g>
+
+  
+  <g transform="translate(289, 580)">
+    <g transform="translate(0, 0)" filter="url(#jackShadow)">
+      <circle cx="0" cy="0" r="24" fill="url(#jackRed)" stroke="#5c0d0b" stroke-width="1" />
+      <circle cx="0" cy="0" r="18.5" fill="none" stroke="#ff7c75" stroke-opacity="0.35" stroke-width="1" />
+      <circle cx="0" cy="0" r="16" fill="none" stroke="#610c0a" stroke-opacity="0.45" stroke-width="1" />
+      <circle cx="0" cy="0" r="7.5" fill="url(#jackHole)" stroke="#3b0706" stroke-width="0.8" />
+    </g>
+    <g transform="translate(53, 0)" filter="url(#jackShadow)">
+      <circle cx="0" cy="0" r="24" fill="url(#jackBlack)" stroke="#202224" stroke-width="1" />
+      <circle cx="0" cy="0" r="18.5" fill="none" stroke="#9ea2a6" stroke-opacity="0.3" stroke-width="1" />
+      <circle cx="0" cy="0" r="16" fill="none" stroke="#18191a" stroke-opacity="0.5" stroke-width="1" />
+      <circle cx="0" cy="0" r="7.5" fill="url(#jackHole)" stroke="#111213" stroke-width="0.8" />
+    </g>
+  </g>
+
+  
+  <g transform="translate(490, 571)" fill="#b2b5b8">
+    <text x="0" y="0" text-anchor="middle" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" letter-spacing="1.2">AUTORANGING</text>
+    <text x="0" y="19" text-anchor="middle" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" letter-spacing="1.1">60V / 20A / 300W</text>
+    <text x="0" y="1" text-anchor="middle" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" letter-spacing="1.2" fill="#ffffff" fill-opacity="0.45">AUTORANGING</text>
+    <text x="0" y="20" text-anchor="middle" font-family="system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" letter-spacing="1.1" fill="#ffffff" fill-opacity="0.45">60V / 20A / 300W</text>
+    <polygon points="82,-12 63,8 74,8 65,26 85,2 74,2" fill="#aeb1b4" />
+    <polygon points="82,-11 63,9 74,9 65,27 85,3 74,3" fill="#ffffff" fill-opacity="0.35" />
+  </g>
+</svg>

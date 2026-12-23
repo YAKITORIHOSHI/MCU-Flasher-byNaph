@@ -34,6 +34,7 @@ SYSTEM_LIBRARIES = (
     ("Xtst", "libxtst6"), ("xkbfile", "libxkbfile1"), ("xkbcommon", "libxkbcommon0"),
     ("dbus-1", "libdbus-1-3"), ("fontconfig", "libfontconfig1"), ("freetype", "libfreetype6"),
     ("glib-2.0", "libglib2.0-0t64"), ("xcb", "libxcb1"),
+    ("gssapi_krb5", "libgssapi-krb5-2"),  # QtNetwork links it, and a minimal install lacks it.
     ("asound", "libasound2t64"), ("xcb-cursor", "libxcb-cursor0"),
     ("xkbcommon-x11", "libxkbcommon-x11-0"), ("xcb-icccm", "libxcb-icccm4"),
     ("xcb-image", "libxcb-image0"), ("xcb-keysyms", "libxcb-keysyms1"),

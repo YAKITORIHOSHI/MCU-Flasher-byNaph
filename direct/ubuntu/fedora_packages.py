@@ -16,7 +16,7 @@ SYSTEM_LIBRARIES = (
     ("Xfixes", "libXfixes"), ("Xrandr", "libXrandr"), ("Xrender", "libXrender"),
     ("Xtst", "libXtst"), ("xkbfile", "libxkbfile"), ("xkbcommon", "libxkbcommon"),
     ("dbus-1", "dbus-libs"), ("fontconfig", "fontconfig"), ("freetype", "freetype"),
-    ("glib-2.0", "glib2"), ("xcb", "libxcb"),
+    ("glib-2.0", "glib2"), ("xcb", "libxcb"), ("gssapi_krb5", "krb5-libs"),
     ("asound", "alsa-lib"), ("xcb-cursor", "xcb-util-cursor"),
     ("xkbcommon-x11", "libxkbcommon-x11"), ("xcb-icccm", "xcb-util-wm"),
     ("xcb-image", "xcb-util-image"), ("xcb-keysyms", "xcb-util-keysyms"),

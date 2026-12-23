@@ -1,0 +1,70 @@
+---
+name: simulator-sketches
+description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause, Stop, Reset, Compile and Upload, stored builds, Arduino CLI, the Uno processor, the ESP32 emulator and its limits, and serial. Read before changing how code is compiled, loaded or run.
+---
+
+# Sketches and running
+
+## What the buttons do
+
+| Action | Result | Code |
+| --- | --- | --- |
+| Play | Builds only the sketches that changed, then runs all boards | `gui/main_window.py::MainWindow._play` |
+| Pause | Freezes boards and circuit, and keeps the picture | `gui/main_window.py::MainWindow._pause` |
+| Stop | Switches the circuit off, resets and repairs it, and unlocks editing | `gui/main_window.py::MainWindow._stop_simulation` |
+| Reset | Restarts all boards with the code they have and repairs damage, without compiling | `gui/main_window.py::MainWindow._reset` |
+| Compile & Upload | Builds one sketch and loads it onto that board only | `gui/main_window.py::MainWindow._upload` |
+| The Uno's red button | Holds that board in reset, repairs nothing | `sim/engine.py::SimulatorEngine.hold_reset_button` |
+
+- A failed build never touches the program that is running.
+- An upload to a stopped simulation waits for Play.
+- A circuit with no board can also be played, for example a supply and an LED.
+- Each board has its own sketch, serial page and state, in `gui/main_window.py::_BoardProgram`.
+
+## Building
+
+- `gui/main_window.py::MainWindow._request_run` first calls `gui/code_editor.py::CodeEditor.sync`, so a build has the last keystrokes. See The sketch editor in `simulator-interface`.
+- `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` runs Arduino CLI in a folder of its own. It never changes the person's Arduino settings or their sketch folder.
+- `gui/build_cache.py::Firmware` keeps finished builds. The name covers the code, board, tools and libraries, and every file the compiler read is checked again before reuse. Anything new that affects a build must become part of that name, or an old program will run.
+- `gui/build_cache.py::Workspace` keeps ESP32 build folders, so a small edit does not rebuild the whole core.
+- Several boards build side by side, in `gui/main_window.py::MainWindow._request_run`.
+- `gui/sketch_project.py::Sketch` is one sketch with its companion files. It checks names, because they can come from someone else's project. `gui/sketch_project.py::Sketch.code` is the part that a compiler sees, so a changed note never makes a build out of date.
+- `gui/uno_sketch.py::_find_arduino_cli` and `gui/uno_sketch.py::_shared_arduino_inputs` find the tools and MCU Flasher's boards and libraries.
+- `windows_compile.py` starts the compiler on Windows.
+
+## The Uno
+
+- `sim/avr/core.py` is the processor and `sim/avr/peripherals.py` the timers, serial, ADC, I2C, SPI and watchdog. `sim/avr/machine.py::ATmega328P` joins them.
+- The processor has two builds from one source: plain Python, and a faster one made by `build_avr.py` and shipped in `prebuilt/`. `sim/avr/__init__.py::native_core_path` names the fast one after the source, so any edit to the core returns the app to the slow one until `build_avr.py` has run again.
+- `sim/firmware.py::load_firmware` reads hex, elf and bin files.
+- Full speed is 16 MHz in real time. `sim/engine.py::EngineThread` keeps the pace and leaves room for the window. Behind real time it still rests after every `sim/engine.py::EngineThread.WORK`. Keep that rest: Python lets only one thread run at a time, and without it Windows draws less than half as often as soon as a sketch drives servos.
+- `delay()` and `micros()` read timer 0 all the time, so `sim/avr/peripherals.py::AVRTimer.sync` decides how fast almost every sketch runs. Measure before and after a change there.
+- `sim/tools/__init__.py::AvrAssembler` writes small test programs, so the processor tests need no compiler.
+
+## ESP32 boards
+
+- `gui/esp_session.py::EspSession` runs one Espressif QEMU process for each board, with its own copy of the flash. `sim/esp32.py::prepare_flash` makes that copy from a sketch build, an MCU Flasher build or a merged image.
+- Pins need our version of QEMU, built with `esp32-gpio.patch` by `build-qemu.sh` and shipped in `prebuilt/`. `bootstrap.py::prepare_qemu` unpacks it and `sim/esp32.py::qemu_executable` finds it. A stock QEMU gives serial only.
+- Pin states arrive in samples, through `gui/esp_session.py::EspSession.poll_gpio` and `sim/engine.py::SimulatorEngine.apply_esp_gpio`. So the circuit sees an ESP32 pin at intervals and not every edge, while the Uno's pins are exact.
+- The link carries digital pins, LEDC PWM and single ADC readings.
+
+Not possible with this emulator today. Say so plainly instead of faking it:
+
+- Wi-Fi and Bluetooth radio.
+- GPIO on ESP32-C3.
+- GPIO interrupts from the circuit, continuous ADC, fades driven by interrupts, and I2C or SPI wiring on ESP32 boards.
+
+## Serial
+
+- Each board has a `gui/panels.py::SerialPanel`. ESP32 boards use UART0.
+- Wired TX and RX with a shared GND link two boards, in `gui/main_window.py::MainWindow._update_uart_links`.
+
+## Libraries
+
+`gui/resources.py::Resources` is MCU Flasher's library browser with only the installed libraries and the library index. It installs into the same folders, so a build finds a new library at once. It never shows boards.
+
+## Checks
+
+- `selftest/test_cpu.py` and `selftest/test_alu_flags.py` for the processor.
+- `selftest/test_builds.py` for Play, uploads and stored builds, with a stand-in compiler.
+- `selftest/test_uno_sketch.py --compile` for the real compiler, and `selftest/test_esp32.py --qemu` for the real emulator.

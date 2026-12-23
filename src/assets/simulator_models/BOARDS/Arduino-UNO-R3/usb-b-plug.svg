@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 64" width="210" height="64">
+  <defs>
+    <linearGradient id="rubber" x2="0" y2="1">
+      <stop offset="0" stop-color="#46494e"/>
+      <stop offset=".26" stop-color="#34363a"/>
+      <stop offset="1" stop-color="#25272a"/>
+    </linearGradient>
+    <linearGradient id="metal" x2="0" y2="1">
+      <stop offset="0" stop-color="#d9dde0"/>
+      <stop offset=".23" stop-color="#babfc4"/>
+      <stop offset=".76" stop-color="#a4abb2"/>
+      <stop offset="1" stop-color="#c4c9ce"/>
+    </linearGradient>
+  </defs>
+  <rect x="154" y="12" width="55" height="40" rx="2" fill="url(#metal)" stroke="#878e95"/>
+  <path d="M157 32h20v3h7v-3h24" fill="none" stroke="#8f969d"/>
+  <rect x="1" y="21" width="80" height="22" rx="11" fill="url(#rubber)"/>
+  <path d="M26 17h12v5h7v-5h15v30H45v-5h-7v5H26z" fill="#303236"/>
+  <path d="M32 22v20m19-20v20" stroke="#1f2123" stroke-width="5" stroke-linecap="round"/>
+  <path d="M62 9h4l6-8h85v62H72l-6-8h-4q-4 0-4-4V13q0-4 4-4z"
+        fill="url(#rubber)" stroke="#202225"/>
+  <path d="M89 1v3m8-3v3m8-3v3m8-3v3m8-3v3m8-3v3m8-3v3M89 63v-3m8 3v-3m8 3v-3m8 3v-3m8 3v-3m8 3v-3m8 3v-3"
+        stroke="#5a5d61" stroke-width="2"/>
+  <rect x="91" y="13" width="54" height="38" rx="2" fill="#2a2c2f" stroke="#222427"/>
+  <path d="M133 32h-34m26 0c-10 0-9-8-16-8m21 8c-8 0-8 7-14 7h-3"
+        fill="none" stroke="#17191b" stroke-width="2"/>
+  <path d="m97 32 6-3v6zM106 21h6v6h-6z" fill="#17191b"/>
+  <circle cx="135" cy="32" r="4" fill="#17191b"/>
+  <circle cx="113" cy="39" r="3" fill="#17191b"/>
+</svg>

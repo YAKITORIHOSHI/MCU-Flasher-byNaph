@@ -23,7 +23,7 @@ from src.modules.application_sources import source_inventory
 
 RECEIPT = ".mcu-flasher-install.json"
 ROOT_FILES = ("mcu_flash_gui.py", "README.md", "RELEASE_NOTES.md", "LICENSE")
-SOURCE_FOLDERS = ("main", "src", "direct", "LAUNCHER", "cleaner", "index_json", ".agents/skills", "LITE-MODE")
+SOURCE_FOLDERS = ("main", "src", "direct", "LAUNCHER", "cleaner", "index_json", ".agents/skills", "LITE-MODE", "SIMULATOR")
 EXCLUDED = frozenset(("__pycache__", "_python", "env", "node_modules", ".git",
     "temp", "logs", "test", "tests", ".venv-linux", ".mcu_flasher_build_cache",
     ".mcu_ai_edits", ".pio", ".vscode", ".clangd", ".opencode"))
@@ -97,6 +97,8 @@ def _inventory(root):
         _plain(base, directory=True)
         for current, directories, names in os.walk(base, followlinks=False):
             private = {"target", "bin", ".tools", ".local", ".venv", "evidence"} if folder == "LITE-MODE" else set()
+            if folder == "SIMULATOR":
+                private = {".runtime"}
             if Path(current) == root / "src":
                 private.update({"micropython", ".micropython", ".user-data",
                                 *(name for name in directories if name.startswith("micropython-"))})
@@ -239,8 +241,8 @@ def ensure_user_installation(source, *, data_home=None, report=print):
 
 
 def register_completed_installation(root, *, data_home=None, report=print):
-    from direct.ubuntu.install_desktop import (desktop_entry, install_icon, register_lite, remove_bootstrap_entry,
-                                               write_if_changed)
+    from direct.ubuntu.install_desktop import (desktop_entry, install_icon, register_lite, register_simulator,
+                                               remove_bootstrap_entry, write_if_changed)
     root = Path(root).absolute()
     if root != installation_directory(data_home) or not is_owned_installation(root):
         return False
@@ -252,18 +254,19 @@ def register_completed_installation(root, *, data_home=None, report=print):
                      desktop_entry(root).encode("utf-8"), 0o755)
     remove_bootstrap_entry(data_home)
     lite = register_lite(root, data_home)
+    register_simulator(root, data_home)
     report("MCU Flasher and MCU Lite are installed and available in All Apps." if lite
            else "MCU Flasher is installed and available in All Apps.")
     return True
 
 
 def refresh_registered_lite(root, *, data_home=None):
-    """Add Lite to All Apps for an installation that completed setup earlier.
+    """Add Lite and the Simulator to All Apps for an installation that completed setup earlier.
 
     Setup registers both entries; installations registered before Lite had an
     entry gain it on their next normal launch. Only the owned installation
     whose main entry exists is touched, and a failure never blocks launching."""
-    from direct.ubuntu.install_desktop import register_lite, remove_bootstrap_entry
+    from direct.ubuntu.install_desktop import register_lite, register_simulator, remove_bootstrap_entry
     root = Path(root).absolute()
     try:
         data_home = data_directory(data_home)
@@ -275,6 +278,7 @@ def refresh_registered_lite(root, *, data_home=None):
             remove_bootstrap_entry(data_home)
         except OSError:
             pass
+        register_simulator(root, data_home)
         return register_lite(root, data_home)
     except (OSError, ValueError, RuntimeError):
         return False

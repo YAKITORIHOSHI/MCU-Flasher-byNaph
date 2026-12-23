@@ -588,6 +588,27 @@ class MonacoFileChecks(unittest.TestCase):
             f.original.slice(0,2).every(file=>!file.model.isDisposed()&&file.model.canUndo());
         """))
 
+    def test_a_save_in_the_simulator_shows_in_its_tab_and_never_replaces_unsaved_text(self):
+        result = self.async_js(r"""
+          const f=__filesFixture,s=__mcuProjectFileStore,e=editorInstance,file=s.active();
+          file.model.setEOL(monaco.editor.EndOfLineSequence.CRLF);
+          file.isDirty=false;s.refresh(file);
+          const old=file.model.getValue(monaco.editor.EndOfLinePreference.LF);
+          e.setPosition({lineNumber:1,column:3});
+          const text=old+'// from the simulator\n';
+          const ok=await reconcileProjectFiles(f.change('change',file.path,{revision:1,content:text}));
+          const shown=file.model.getValue(monaco.editor.EndOfLinePreference.LF)===text;
+          const clean=!file.isDirty, position=e.getPosition(), eol=file.model.getEOL();
+          file.model.undo();
+          const undone=file.model.getValue(monaco.editor.EndOfLinePreference.LF)===old;
+          const dirty=file.isDirty;
+          const refused=await reconcileProjectFiles(f.change('change',file.path,{revision:2,content:'// lost?\n'}));
+          return {ok,shown,clean,column:position.column,line:position.lineNumber,eol,undone,dirty,refused,
+                  kept:file.model.getValue(monaco.editor.EndOfLinePreference.LF)===old};
+        """)
+        self.assertEqual(result, {"ok": True, "shown": True, "clean": True, "column": 3, "line": 1, "eol": "\r\n",
+                                  "undone": True, "dirty": True, "refused": False, "kept": True})
+
     def test_rapid_add_rename_and_delete_use_known_bytes_and_drop_duplicate_events(self):
         result = self.async_js(r"""
           const f=__filesFixture,a=f.root+'/A.h',b=f.root+'/B.h',c=f.root+'/C.h';

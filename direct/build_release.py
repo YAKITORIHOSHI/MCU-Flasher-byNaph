@@ -64,6 +64,10 @@ REQUIRED_LAUNCHERS = ('LAUNCHER/WINDOWS.exe', 'LAUNCHER/UBUNTU', 'LAUNCHER/UBUNT
                       'LAUNCHER/FEDORA', 'LAUNCHER/FEDORA_ARM64',
                       'LAUNCHER/LINUX_MINT', 'LAUNCHER/README.md')
 REQUIRED_LITE_ENTRIES = ('LITE-MODE/UBUNTU', 'LITE-MODE/UBUNTU_ARM64', 'LITE-MODE/run.sh')
+# The Simulator's programs, and what its setup unpacks instead of downloading.
+SIMULATOR_LAUNCHERS = ('SIMULATOR/UBUNTU', 'SIMULATOR/LINUX_MINT', 'SIMULATOR/FEDORA', 'SIMULATOR/run.sh')
+REQUIRED_SIMULATOR_ENTRIES = (*SIMULATOR_LAUNCHERS, 'SIMULATOR/WINDOWS.exe', 'SIMULATOR/prebuilt/qemu-linux-amd64.zip',
+                              'SIMULATOR/prebuilt/qemu-windows-amd64.zip')
 
 
 def validate_launcher_entries(entries):
@@ -110,6 +114,24 @@ def validate_lite_entries(entries):
             raise RuntimeError(f'Invalid native Lite launcher: {name}')
     if entries['LITE-MODE/run.sh'][1] & 0o111 != 0o111:
         raise RuntimeError('Lite runner must remain executable: LITE-MODE/run.sh')
+
+
+def validate_simulator_entries(entries):
+    """Check the Simulator's programs (AMD64 only) and its bundled emulators in the release archive."""
+    missing = set(REQUIRED_SIMULATOR_ENTRIES) - set(entries)
+    if missing:
+        raise RuntimeError(f'Missing Simulator entry: {sorted(missing)[0]}')
+    for name in SIMULATOR_LAUNCHERS:
+        raw, mode = entries[name]
+        if mode & 0o111 != 0o111:
+            raise RuntimeError(f'Simulator launcher must remain executable: {name}')
+        if not name.endswith('.sh') and (raw[:7] != b'\x7fELF\x02\x01\x01' or int.from_bytes(raw[18:20], 'little') != 62):
+            raise RuntimeError(f'Invalid native Simulator launcher: {name}')
+    windows = entries['SIMULATOR/WINDOWS.exe'][0]
+    offset = int.from_bytes(windows[60:64], 'little')
+    if (windows[:2] != b'MZ' or windows[offset:offset + 6] != b'PE\0\0\x64\x86'
+            or int.from_bytes(windows[offset + 92:offset + 94], 'little') != 2):
+        raise RuntimeError('Invalid Simulator launcher for Windows.')
 
 
 def bundled_revision_entry(commit, committed_at=''):
@@ -346,13 +368,17 @@ def build(output, report_dir):
                     raise RuntimeError(f"Archive bytes changed: {entry['path']}")
             launcher_entries = {}
             lite_entries = {}
+            simulator_entries = {}
             for item in inventory:
                 if item.filename.startswith('LAUNCHER/'):
                     launcher_entries[item.filename] = bundle.read(item), (item.external_attr >> 16) & 0o777
                 elif item.filename in REQUIRED_LITE_ENTRIES:
                     lite_entries[item.filename] = bundle.read(item), (item.external_attr >> 16) & 0o777
+                elif item.filename in REQUIRED_SIMULATOR_ENTRIES:
+                    simulator_entries[item.filename] = bundle.read(item), (item.external_attr >> 16) & 0o777
             validate_launcher_entries(launcher_entries)
             validate_lite_entries(lite_entries)
+            validate_simulator_entries(simulator_entries)
             # Updates are always on; the key stays false for older Bootstraps that still read it.
             if json.loads(bundle.read('src/dbs/bootstrap_config.json')) != {'skip_updates': False}:
                 raise RuntimeError('The committed Bootstrap defaults are not fresh.')

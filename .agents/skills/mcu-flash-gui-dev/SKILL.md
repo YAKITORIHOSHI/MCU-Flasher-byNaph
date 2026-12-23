@@ -876,7 +876,10 @@ startup card to Qt. Restart covers the terminal with the same card.
 
 Workbench reuses exact source analysis for unchanged root files, invalidating
 GPIO resolution when declarations or include relationships change. HTML Reload
-waits for a fresh snapshot. Schematic builds only while selected, paints pointer
+waits for a fresh snapshot. Schematic builds only while selected: `WiringPane` lays
+the parts out in one column and on both sides of the board (`WiringScene(both_sides=True)`)
+and shows the one that fits the pane larger. Terminal rows stay halfway between board pin rows.
+`drawing_theme()["wires"]` colors the signals; the ground color is never a signal's. It paints pointer
 updates once per frame and releases its browser when hidden and any PNG export
 has completed. Load the bundled Wokwi elements only for its two board drawings.
 

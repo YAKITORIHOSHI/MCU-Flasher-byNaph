@@ -10,7 +10,8 @@ optional AI assistant in one window.
 
 [Release notes](RELEASE_NOTES.md) (what it does and contains) ·
 [Launcher guide](LAUNCHER/README.md) · [Ubuntu guide](direct/UBUNTU.md) ·
-[Mint and Fedora](direct/OTHER_PLATFORMS.md) · [Lite](LITE-MODE/README.md)
+[Mint and Fedora](direct/OTHER_PLATFORMS.md) · [Lite](LITE-MODE/README.md) ·
+[Simulator](SIMULATOR/README.md)
 
 ---
 
@@ -268,8 +269,8 @@ has a wiring comment. Its guide shows comment examples and supported component
 types for Standard Arduino and MicroPython. For ESP32 and ESP32-S3 Dev Modules, choose the pin count beside **Ground
 sockets**. The 38- and 44-pin layouts use documented DevKitC headers. The 32-
 and 36-pin layouts show logical GPIO directly on the board, with illustrative pad positions. **Save diagram**
-writes the full PNG to **MCU Flasher Snapshots** in your Pictures folder. Hover
-a wire to see its GPIO or use **Ctrl+wheel** to zoom. Check the full circuit before
+writes the full PNG to **MCU Flasher Snapshots** in your Pictures folder. Each
+terminal names its board pin. Hover a wire to trace it or use **Ctrl+wheel** to zoom. Check the full circuit before
 wiring it.
 
 Sketches can stay in writable SMB/network folders. Save, Save All and Auto-Save
@@ -305,6 +306,17 @@ then uses local packages only.
 `LITE-MODE/UBUNTU` or `LITE-MODE/WINDOWS.exe`. Use **Open sketch** to choose a
 folder, then choose its exact board in **Connection**. Lite uses the
 tools the main app prepared. See [Lite's guide](LITE-MODE/README.md).
+
+### MCU Simulator (beta)
+
+**MCU Simulator** runs Arduino sketches on a circuit you draw, without a board.
+Open `SIMULATOR/WINDOWS.exe`, `SIMULATOR/UBUNTU`, `SIMULATOR/LINUX_MINT` or
+`SIMULATOR/FEDORA` (AMD64 only). Its own setup installs what it needs. Choose any
+standard Arduino sketch folder: the circuit is saved beside the sketch as
+`<sketch>.mcusim`, and Cloud uploads it with the sketch. **Simulate** in the main app
+and **Flash** in the Simulator open the same sketch in the other one, and each shows
+what the other saves. See the
+[Simulator's guide](SIMULATOR/README.md).
 
 ### Android app
 
@@ -355,6 +367,7 @@ src/         Runtime modules, offline editor assets, fonts and icons
 direct/      Platform launchers, setup scripts and hardware-free verifiers
 LAUNCHER/    Native launcher entries
 LITE-MODE/   Lite mode launcher entries
+SIMULATOR/   MCU Simulator (beta), with its own setup, launchers and skills
 MCU_Flasher_APK/  Android app (Kotlin, Jetpack Compose)
 ```
 

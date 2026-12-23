@@ -1,0 +1,493 @@
+"""Circuit traces, with jumps at insulated crossings and dots at junctions."""
+
+from bisect import bisect_right
+from collections import defaultdict
+from heapq import heappop, heappush
+from math import ceil, floor, hypot
+
+from PySide6.QtGui import QPainterPath
+
+from sim.pinhub import net_roots
+
+SPACING = 12
+GRID = 5
+CROSSING_COST = 8
+OVERLAP_COST = 44
+BEND_COST = 6
+
+
+def snap(value):
+    return round(value / GRID) * GRID
+
+
+def _segments(points):
+    return zip(points, points[1:])
+
+
+def _simplify(points):
+    route = []
+    for point in points:
+        while len(route) >= 2:
+            a, b = route[-2:]
+            if not (a[0] == b[0] == point[0] or a[1] == b[1] == point[1]):
+                break
+            route.pop()
+        if not route or point != route[-1]:
+            route.append(point)
+    return route
+
+
+def _continuation(stub, point):
+    if len(stub) < 2:
+        return 0
+    (ax, ay), (bx, by) = stub[-2:]
+    return (bx - ax) * (point[0] - bx) + (by - ay) * (point[1] - by)
+
+
+def route_via(first, second, waypoints):
+    """Keep the user's waypoints and join them with horizontal and vertical runs."""
+    route = list(first)
+    for x, y in waypoints:
+        elbows = ((x, route[-1][1]), (route[-1][0], y))
+        route.extend((max(elbows, key=lambda point: _continuation(route, point)), (x, y)))
+    x, y = route[-1]
+    bx, by = second[-1]
+
+    def score(point):
+        directions = (_continuation(route, point), _continuation(second, point))
+        return sum(direction < 0 for direction in directions), -sum(direction > 0 for direction in directions)
+
+    elbows = ((bx, y), (x, by))
+    if abs(x - bx) < abs(y - by):
+        elbows = elbows[::-1]
+    elbow = min(elbows, key=score)
+    return _simplify([*route, elbow, *reversed(second)])
+
+
+def route_through(start, finish, waypoints):
+    return _simplify([start, *waypoints, finish])
+
+
+def route_wire(first, second, bodies, earlier, *, separate_tracks=False):
+    """Choose a clear route between the two pad exits while keeping parallel traces apart."""
+    ax, ay = first[-1]
+    bx, by = second[-1]
+    xs = {ax, bx, (ax + bx) / 2, ax - SPACING, ax + SPACING, bx - SPACING, bx + SPACING}
+    ys = {ay, by, (ay + by) / 2, ay - SPACING, ay + SPACING, by - SPACING, by + SPACING}
+    vertical, horizontal = [], []
+    for a, b in earlier:
+        if a[0] == b[0]:
+            vertical.append((a[0], *sorted((a[1], b[1]))))
+            xs.update((a[0] - SPACING, a[0] + SPACING))
+        elif a[1] == b[1]:
+            horizontal.append((a[1], *sorted((a[0], b[0]))))
+            ys.update((a[1] - SPACING, a[1] + SPACING))
+    for left, top, right, bottom in bodies:
+        xs.update((floor(left / GRID) * GRID, ceil(right / GRID) * GRID))
+        ys.update((floor(top / GRID) * GRID, ceil(bottom / GRID) * GRID))
+
+    block_cache, cost_cache = {}, {}
+    # A schematic has room to space its tracks out and to go around instead of across.
+    near, crossing_cost = (SPACING - 1, 3 * CROSSING_COST) if separate_tracks else (4, CROSSING_COST)
+
+    def segment_block(a, b):
+        key = (a, b)
+        value = block_cache.get(key)
+        if value is None:
+            value = 0
+            if a[0] == b[0]:
+                x = a[0]
+                lo, hi = (a[1], b[1]) if a[1] < b[1] else (b[1], a[1])
+                for left, top, right, bottom in bodies:
+                    if left < x < right and lo < bottom and hi > top:
+                        value += 1
+            else:
+                y = a[1]
+                lo, hi = (a[0], b[0]) if a[0] < b[0] else (b[0], a[0])
+                for left, top, right, bottom in bodies:
+                    if top < y < bottom and lo < right and hi > left:
+                        value += 1
+            block_cache[key] = value
+        return value
+
+    def segment_cost(a, b):
+        # Overlapping another trace hides which pin it belongs to, so it costs far more than a
+        # detour of the same length, but a long detour still loses to one short shared run.
+        key = (a, b)
+        value = cost_cache.get(key)
+        if value is None:
+            crowding = crossings = overlap = 0
+            if a[0] == b[0]:
+                coordinate = a[0]
+                lo, hi = (a[1], b[1]) if a[1] < b[1] else (b[1], a[1])
+                rails, across = vertical, horizontal
+            else:
+                coordinate = a[1]
+                lo, hi = (a[0], b[0]) if a[0] < b[0] else (b[0], a[0])
+                rails, across = horizontal, vertical
+            for track, start, end in rails:
+                shared = min(end, hi) - max(start, lo)
+                if shared > 0 and abs(track - coordinate) < near:
+                    crowding += min(shared, OVERLAP_COST)
+                    if separate_tracks and track == coordinate:
+                        overlap += shared
+            for track, start, end in across:
+                if lo < track < hi and start < coordinate < end:
+                    crossings += 1
+            value = crossing_cost * crossings + crowding, overlap
+            cost_cache[key] = value
+        return value
+
+    def score(points):
+        blocked = sum(segment_block(a, b) for a, b in _segments(points))
+        full = _simplify([*first, *points, *reversed(second)])
+        length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in _segments(full))
+        reversals = (len(points) > 1 and
+                     (int(_continuation(first, points[1]) < 0) + int(_continuation(second, points[-2]) < 0)))
+        if separate_tracks:
+            blocked += reversals  # a schematic wire never runs back through its own symbol
+        cost = length + BEND_COST * (len(full) + 2 * reversals)
+        overlap = 0
+        for a, b in _segments(full if separate_tracks else points):
+            extra, shared = segment_cost(a, b)
+            cost += extra
+            overlap += shared
+        return blocked, overlap, cost
+
+    lanes_x = sorted({ax, bx, *map(snap, xs)})
+    lanes_y = sorted({ay, by, *map(snap, ys)})
+    candidates = [((ax, ay), (x, ay), (x, by), (bx, by)) for x in lanes_x]
+    candidates.extend(((ax, ay), (ax, y), (bx, y), (bx, by)) for y in lanes_y)
+    interior = min(map(_simplify, candidates), key=score)
+    blocked, overlap, _ = score(interior)
+    if blocked or overlap:
+        options = {"lanes": (lanes_x, lanes_y), "trace_cost": segment_cost} if separate_tracks else {}
+        detour = _clear_detour((ax, ay), (bx, by), bodies, segment_block, **options)
+        if detour and score(detour) < score(interior):
+            interior = detour
+    return _simplify([*first, *interior, *reversed(second)])
+
+
+def _clear_detour(start, finish, bodies, blocked, *, lanes=((), ()), trace_cost=None):
+    """Search body edges when every direct or two-bend route is blocked."""
+    xs = sorted({start[0], finish[0], *lanes[0], *(lane for left, _, right, _ in bodies
+                                      for lane in (floor(left / GRID) * GRID, ceil(right / GRID) * GRID))})
+    ys = sorted({start[1], finish[1], *lanes[1], *(lane for _, top, _, bottom in bodies
+                                      for lane in (floor(top / GRID) * GRID, ceil(bottom / GRID) * GRID))})
+    first = (xs.index(start[0]), ys.index(start[1]), 0)
+    last = (xs.index(finish[0]), ys.index(finish[1]))
+    queue, costs, previous = [(0, 0, 0, first)], {first: (0, 0)}, {}
+    while queue:
+        overlap, _, cost, state = heappop(queue)
+        if costs[state] != (overlap, cost):
+            continue
+        i, j, heading = state
+        if (i, j) == last:
+            route = []
+            while state is not None:
+                i, j, _ = state
+                route.append((xs[i], ys[j]))
+                state = previous.get(state)
+            return route[::-1]
+        a = (xs[i], ys[j])
+        for x, y, axis in ((i - 1, j, 1), (i + 1, j, 1), (i, j - 1, 2), (i, j + 1, 2)):
+            if not (0 <= x < len(xs) and 0 <= y < len(ys)):
+                continue
+            b = (xs[x], ys[y])
+            if blocked(a, b):
+                continue
+            distance = abs(a[0] - b[0]) + abs(a[1] - b[1])
+            extra, shared = trace_cost(a, b) if trace_cost else (0, 0)
+            total = (overlap + shared, cost + extra + distance + (BEND_COST if heading and axis != heading else 0))
+            neighbor = (x, y, axis)
+            if neighbor not in costs or total < costs[neighbor]:
+                costs[neighbor] = total
+                previous[neighbor] = state
+                estimate = abs(b[0] - finish[0]) + abs(b[1] - finish[1])
+                heappush(queue, (total[0], total[1] + estimate, total[1], neighbor))
+
+
+def project_on_segment(a, b, point):
+    ax, ay = a
+    dx, dy = b[0] - ax, b[1] - ay
+    length_squared = dx * dx + dy * dy
+    if not length_squared:
+        return a
+    fraction = ((point[0] - ax) * dx + (point[1] - ay) * dy) / length_squared
+    if fraction <= 0:
+        return a
+    if fraction >= 1:
+        return b
+    return ax + dx * fraction, ay + dy * fraction
+
+
+def segment_at(route, point):
+    x, y = point
+    for index, (a, b) in enumerate(_segments(route)):
+        px, py = project_on_segment(a, b, point)
+        if abs(x - px) < 1e-6 and abs(y - py) < 1e-6:
+            return index
+    return None
+
+
+def split_route(route, point):
+    index = segment_at(route, point)
+    if index is not None:
+        return _simplify([*route[:index + 1], point]), _simplify([point, *route[index + 1:]])
+    return None
+
+
+def join_routes(first, second):
+    return _simplify([*first, *second[1:]])
+
+
+def snap_along(a, b, point):
+    """Snap along a straight segment without leaving it."""
+    axis = int(abs(b[1] - a[1]) > abs(b[0] - a[0]))
+    low, high = sorted((a[axis], b[axis]))
+    first, last = ceil(low / GRID) * GRID, floor(high / GRID) * GRID
+    if first > last or low == high:
+        return point
+    coordinate = min(max(snap(point[axis]), first), last)
+    fraction = (coordinate - a[axis]) / (b[axis] - a[axis])
+    other = a[1 - axis] + (b[1 - axis] - a[1 - axis]) * fraction
+    return (other, coordinate) if axis else (coordinate, other)
+
+
+def move_segment(route, index, dx, dy):
+    """Shift one run perpendicular to itself, keeping the terminals attached."""
+    a, b = route[index:index + 2]
+    vertical = a[0] == b[0]
+    axis = 0 if vertical else 1
+    delta = dx if vertical else dy
+    if not delta:
+        return route
+    target = a[axis] + delta
+    grid_line = snap(target)
+    neighbors = route[max(0, index - 1):index] + route[index + 2:index + 3]
+    matching = (point[axis] for point in neighbors if snap(point[axis]) == grid_line)
+    fallback = a[axis] if snap(a[axis]) == grid_line else grid_line
+    offset = min(matching, key=lambda coordinate: abs(coordinate - target), default=fallback) - a[axis]
+    if not offset:
+        return route
+
+    length = abs(b[1] - a[1]) if vertical else abs(b[0] - a[0])
+    fraction = min(1 / 3, SPACING / length)
+    before = route[:index]
+    after = route[index + 2:]
+    start, end = a, b
+    if not before:
+        start = snap_along(a, b, tuple(x + (y - x) * fraction for x, y in zip(a, b)))
+        before = [a, start]
+    if not after:
+        end = snap_along(a, b, tuple(y + (x - y) * fraction for x, y in zip(a, b)))
+        after = [end, b]
+
+    def move(point):
+        x, y = point
+        return (x + offset, y) if vertical else (x, y + offset)
+
+    moved_start, moved_end = move(start), move(end)
+    if before:
+        before = [*before, (moved_start[0], before[-1][1])]
+    if after:
+        after = [(moved_end[0], after[0][1]), *after]
+    return _simplify([*before, moved_start, moved_end, *after])
+
+
+def _junctions(routes, signatures, positions):
+    incident = defaultdict(list)
+    for wire, (a, b) in signatures.items():
+        incident[a].append(wire)
+        incident[b].append(wire)
+
+    junctions = defaultdict(list)
+    marked = set()
+    for endpoint, wires in incident.items():
+        if len(wires) < 2:
+            continue
+        if endpoint in positions:
+            if len(wires) >= 3:
+                point = positions[endpoint]
+                junctions[wires[-1]].append(point)
+                marked.add(point)
+            continue
+        vertices = {point for wire in wires for point in routes[wire]}
+        for x, y in sorted(vertices - marked):
+            directions = set()
+            owners = set()
+            for wire in wires:
+                for (ax, ay), (bx, by) in _segments(routes[wire]):
+                    if ax == bx == x and min(ay, by) <= y <= max(ay, by):
+                        directions.update((0, (edge > y) - (edge < y)) for edge in (ay, by) if edge != y)
+                        owners.add(wire)
+                    elif ay == by == y and min(ax, bx) <= x <= max(ax, bx):
+                        directions.update(((edge > x) - (edge < x), 0) for edge in (ax, bx) if edge != x)
+                        owners.add(wire)
+            if len(directions) >= 3 and len(owners) >= 2:
+                junctions[max(owners)].append((x, y))
+                marked.add((x, y))
+    return junctions
+
+
+def _draw_corner(path, a, b, c):
+    ax, ay = a
+    bx, by = b
+    cx, cy = c
+    if abs((bx - ax) * (cy - by) - (by - ay) * (cx - bx)) < 1e-6:
+        return False
+    incoming = hypot(ax - bx, ay - by)
+    outgoing = hypot(cx - bx, cy - by)
+    radius = min(5, incoming / 2, outgoing / 2)
+    if not radius:
+        return False
+    path.lineTo(bx + (ax - bx) * radius / incoming, by + (ay - by) * radius / incoming)
+    path.quadTo(bx, by, bx + (cx - bx) * radius / outgoing, by + (cy - by) * radius / outgoing)
+    return True
+
+
+def _draw_short_jog(path, a, b, c, d):
+    """Blend the tiny offset between nearly aligned terminals into one bend."""
+    if any(x1 != x2 and y1 != y2 for (x1, y1), (x2, y2) in _segments((a, b, c, d))):
+        return False
+    axis = int(b[1] == c[1])
+    shift = abs(b[1 - axis] - c[1 - axis])
+    incoming, outgoing = b[axis] - a[axis], d[axis] - c[axis]
+    if not 0 < shift <= 3 or incoming * outgoing <= 0:
+        return False
+    distance = min(10, abs(incoming) / 2, abs(outgoing) / 2)
+    offset = distance if incoming > 0 else -distance
+    start, finish = list(b), list(c)
+    start[axis] -= offset
+    finish[axis] += offset
+    path.lineTo(*start)
+    path.cubicTo(*b, *c, *finish)
+    return True
+
+
+def _crosses_at_bend(route, vertex, dx, dy):
+    if not 0 < vertex < len(route) - 1:
+        return False
+    x, y = route[vertex]
+    before, after = (dx * (py - y) - dy * (px - x) for px, py in (route[vertex - 1], route[vertex + 1]))
+    return min(before, after) < -1e-6 and max(before, after) > 1e-6
+
+
+def _crossing_jumps(routes, wire_nets):
+    if len(set(wire_nets.values())) < 2:
+        return {}
+    runs = {}
+    bounds = []
+    for wire, points in routes.items():
+        for index, ((ax, ay), (bx, by)) in enumerate(_segments(points)):
+            dx, dy = bx - ax, by - ay
+            if dx or dy:
+                key = wire, index
+                runs[key] = ax, ay, dx, dy, hypot(dx, dy)
+                bounds.append((*sorted((ax, bx)), *sorted((ay, by)), key))
+
+    # Sweep the axis with the smaller projected spans, then test only overlapping boxes.
+    width = sum(right - left for left, right, _, _, _ in bounds)
+    height = sum(bottom - top for _, _, top, bottom, _ in bounds)
+    if height < width:
+        bounds = [(top, bottom, left, right, key) for left, right, top, bottom, key in bounds]
+    bounds.sort()
+    starts = [entry[0] for entry in bounds]
+    crossings = defaultdict(set)
+    for index, (_, end, side_start, side_end, key) in enumerate(bounds):
+        ax, ay, dx, dy, length = runs[key]
+        wire = key[0]
+        for other_index in range(index + 1, bisect_right(starts, end, index + 1)):
+            _, _, other_start, other_end, other = bounds[other_index]
+            if other_start > side_end or other_end < side_start or wire_nets[wire] == wire_nets[other[0]]:
+                continue
+            bx, by, ex, ey, other_length = runs[other]
+            determinant = dx * ey - dy * ex
+            if abs(determinant) <= 1e-9 * length * other_length:
+                continue
+            qx, qy = bx - ax, by - ay
+            t = (qx * ey - qy * ex) / determinant
+            u = (qx * dy - qy * dx) / determinant
+            if not (0 <= t <= 1 and 0 <= u <= 1):
+                continue
+            first_room = min(t, 1 - t) * length > 1e-6
+            other_room = min(u, 1 - u) * other_length > 1e-6
+            # A bend can touch or follow the through run without crossing it.
+            if not first_room:
+                if not other_room or not _crosses_at_bend(routes[wire], key[1] + (t > .5), ex, ey):
+                    continue
+            elif not other_room and not _crosses_at_bend(routes[other[0]], other[1] + (u > .5), dx, dy):
+                continue
+            # Prefer crossing over on the flatter run. At a bend only the through run has room.
+            if (first_room, abs(dx) / length, key) >= (other_room, abs(ex) / other_length, other):
+                crossings[key].add(round(t * length, 8))
+            else:
+                crossings[other].add(round(u * other_length, 8))
+
+    humps = defaultdict(list)
+    for key, crossed_at in crossings.items():
+        length = runs[key][4]
+        centers = sorted(crossed_at)
+        edges = [0, *centers, length]
+        for previous, center, following in zip(edges, centers, edges[2:]):
+            radius = min(6, (center - previous) * .44, (following - center) * .44)
+            humps[key].append((center, radius))
+    return humps
+
+
+def _draw_crossings(path, bridges, a, b, jumps):
+    ax, ay = a
+    dx, dy = b[0] - ax, b[1] - ay
+    length = hypot(dx, dy)
+    ux, uy = dx / length, dy / length
+    orientation = -1 if (dx, dy) < (0, 0) else 1
+
+    def point(distance):
+        return ax + ux * distance, ay + uy * distance
+
+    for center, radius in jumps:
+        start = point(center - radius)
+        x, y = point(center)
+        control = x + 2 * radius * uy * orientation, y - 2 * radius * ux * orientation
+        end = point(center + radius)
+        path.lineTo(*start)
+        path.quadTo(*control, *end)
+        bridges.moveTo(*start)
+        bridges.quadTo(*control, *end)
+
+
+def wire_paths(routes, signatures, positions, *, wire_nets=None):
+    """Return complete wire paths, junctions and the bridge strokes drawn on top."""
+    junctions = _junctions(routes, signatures, positions)
+    joint_points = {point for points in junctions.values() for point in points}
+    if wire_nets is None and len(routes) > 1:
+        roots = net_roots(signatures.values())
+        wire_nets = {wire: roots[a] for wire, (a, _) in signatures.items()}
+    humps = _crossing_jumps(routes, wire_nets or {})
+
+    paths = {}
+    bridges = defaultdict(QPainterPath)
+    for wire, points in routes.items():
+        path = QPainterPath()
+        path.moveTo(*points[0])
+        skip = False
+        for index, ((ax, ay), (bx, by)) in enumerate(_segments(points)):
+            if skip:
+                skip = False
+                continue
+            segment = (wire, index)
+            following = (wire, index + 1)
+            if (index + 2 < len(points) and (bx, by) not in joint_points
+                    and segment not in humps and following not in humps):
+                if (index + 3 < len(points) and points[index + 2] not in joint_points
+                        and (wire, index + 2) not in humps
+                        and _draw_short_jog(path, (ax, ay), (bx, by), points[index + 2], points[index + 3])):
+                    skip = True
+                    continue
+                if _draw_corner(path, (ax, ay), (bx, by), points[index + 2]):
+                    continue
+            if segment in humps:
+                _draw_crossings(path, bridges[wire], (ax, ay), (bx, by), humps[segment])
+            path.lineTo(bx, by)
+        paths[wire] = path
+    return paths, junctions, bridges

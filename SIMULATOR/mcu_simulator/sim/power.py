@@ -1,0 +1,182 @@
+"""Resolve the supported board supplies from the circuit's wired nets."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+
+from .pinhub import MCU, board_pin
+
+USB_VOLTS = 5.0
+USB_AMPS = {"uno": .5}  # what a board's USB plug can deliver for as long as it takes
+ESP_USB_AMPS = 2.0
+REGULATED_5V = (4.75, 5.25)
+ESP_MODULE_VDD = (3.0, 3.6)
+UNO_VIN = (7.0, 12.0)
+NOMINAL_INPUT = {"VIN": 9.0, "5V": USB_VOLTS, "3V3": 3.3}
+BOARD_AMPS = {"uno": .045, "esp32": .055, "esp32-devkit-v4": .055, "esp32s3": .055, "esp32c3": .035}
+SERVO_KINDS = ("servo", "servo-360")
+
+
+def usb_amps(key):
+    return USB_AMPS.get(key, ESP_USB_AMPS)
+
+
+def input_limits(key):
+    return {"VIN": UNO_VIN, "5V": REGULATED_5V} if key == "uno" else {"5V": REGULATED_5V, "3V3": ESP_MODULE_VDD}
+
+
+def input_label(key, pin):
+    if pin == "5V":
+        return "VIN" if key in ("esp32", "esp32s3") else "5V"
+    return pin
+
+
+@dataclass(frozen=True)
+class BoardPower:
+    source: str = ""
+    volts: float = 0.0
+    issue: str = ""
+    supply_id: str | None = None
+    excess: float = 0.0  # the rated maximum, while the input is above it
+    brownout: bool = False  # the board is held in reset, while its supply still reaches the rails
+
+    @property
+    def ready(self):
+        return bool(self.source) and not self.issue
+
+    def describe(self, key):
+        if self.excess:
+            return (f"{input_label(key, self.source)} · {self.volts:g} V. "
+                    f"This is above the {self.excess:g} V rating and can break the board.")
+        if self.ready:
+            limit = f", up to {usb_amps(key):g} A" if self.source == "USB" else ""
+            return f"{input_label(key, self.source)} · {self.volts:g} V{limit}"
+        if self.issue:
+            return self.issue
+        options = " or ".join(f"{low:g}–{high:g} V at {input_label(key, pin)}"
+                              for pin, (low, high) in input_limits(key).items())
+        return f"Use USB or wire {options} and GND."
+
+    def outputs(self):
+        if not (self.ready or self.brownout):
+            return {}
+        if self.source in ("VIN", "USB"):
+            return {"5V": USB_VOLTS, "3V3": 3.3}
+        return {"3V3": 3.3} if self.source == "5V" else {}
+
+
+def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False):
+    """Start from USB and enabled supplies, so an unpowered rail cannot sustain itself."""
+    supplies = defaultdict(lambda: defaultdict(set))
+    wired_supplies = defaultdict(list)
+    for part in dc_supplies.values():
+        pos = hub.term_net.get((part.id, "V+"))
+        ground = hub.term_net.get((part.id, "GND"))
+        if pos is not None and ground is not None:
+            pair = pos, ground
+            wired_supplies[pair].append(part)
+            if part.props["enabled"]:
+                volts = part.props["voltage"] if use_setpoints else part.output_voltage
+                supplies[pair][volts].add(part.id)
+
+    def net(uid, pin):
+        return hub.term_net.get((MCU, board_pin(uid, pin)))
+
+    def inspect(uid, key, *, usb=False):
+        ground = net(uid, "GND")
+        inputs = {}
+        excess = None
+        disabled_supply = None
+        for pin, (low, high) in input_limits(key).items():
+            positive = net(uid, pin)
+            values = supplies.get((positive, ground), {})
+            wired = wired_supplies.get((positive, ground), ())
+            label = input_label(key, pin)
+            if not values:
+                if len(wired) == 1 and positive != ground and not wired[0].props["enabled"]:
+                    disabled_supply = BoardPower(issue=f"The DC supply wired to {label} is off.")
+                continue
+            if positive == ground or len(values) > 1:
+                return BoardPower(issue=f"Conflicting supplies at {label}.")
+            (volts, sources), = values.items()
+            if volts > high:
+                # The board keeps running on an excessive input until the stress model breaks it.
+                supply_id = next(iter(sources)) if len(sources) == 1 else None
+                if excess is None or volts / high > excess.volts / excess.excess:
+                    excess = BoardPower(pin, volts, supply_id=supply_id, excess=high)
+                continue
+            if volts < low:
+                if usb and pin == "VIN" and volts < low:
+                    continue
+                issue = f"{label} reads {volts:g} V and needs {low:g}–{high:g} V."
+                if len(wired) == 1 and wired[0].output_voltage == volts:
+                    supply = wired[0]
+                    if volts < low and low <= supply.props["voltage"] <= high and supply.mode in ("CC", "CP"):
+                        field = "current" if supply.mode == "CC" else "power"
+                        return BoardPower(issue=f"{issue} The DC supply is at its {field} limit.")
+                if pin == "VIN" and REGULATED_5V[0] <= volts <= REGULATED_5V[1]:
+                    issue += " For a regulated 5 V supply, move the lead to 5V and unplug USB."
+                supply_id = next(iter(sources)) if len(sources) == 1 else None
+                return BoardPower(pin, volts, issue, supply_id)
+            inputs[pin] = volts, next(iter(sources)) if len(sources) == 1 else None
+        if excess is not None:
+            return excess
+        if len(inputs) > 1 or (usb and inputs and "VIN" not in inputs):
+            return BoardPower(issue="Use one power source at a time.")
+        if inputs:
+            source, (volts, supply_id) = next(iter(inputs.items()))
+            return BoardPower(source, volts, supply_id=supply_id)
+        return BoardPower("USB", USB_VOLTS) if usb else disabled_supply or BoardPower()
+
+    def publish(uid, state):
+        ground = net(uid, "GND")
+        if ground is None:
+            return
+        for pin, volts in state.outputs().items():
+            if (positive := net(uid, pin)) is not None:
+                supplies[positive, ground][volts].add(state.supply_id)
+
+    power = {uid: inspect(uid, key, usb=True) for uid, key in boards.items() if uid in usb_boards}
+    for uid, state in power.items():
+        publish(uid, state)
+    pending = {uid: key for uid, key in boards.items() if uid not in power}
+    while pending:
+        results = {uid: inspect(uid, key) for uid, key in pending.items()}
+        ready = {uid: state for uid, state in results.items() if state.ready}
+        if not ready:
+            power.update(results)
+            break
+        for uid, state in ready.items():
+            power[uid] = state
+            publish(uid, state)
+            del pending[uid]
+    return power, supplies
+
+
+def supply_loads(boards, usb_boards, hub, dc_supplies, parts):
+    # Solve the requested feed first so a current limit can hold a board in brownout.
+    power, rails = resolve_power(boards, usb_boards, hub, dc_supplies, use_setpoints=True)
+    amps = defaultdict(float)
+    reference = {}
+    nets = hub.term_net
+    for uid, state in power.items():
+        if state.supply_id is None:
+            continue
+        amps[state.supply_id] += BOARD_AMPS[boards[uid]]
+        if nets.get((MCU, board_pin(uid, state.source))) == nets.get((state.supply_id, "V+")):
+            reference[state.supply_id] = NOMINAL_INPUT[state.source]
+    for part in parts:
+        if part.KIND not in SERVO_KINDS or part.broken:
+            continue
+        pair = nets.get((part.id, "VCC")), nets.get((part.id, "GND"))
+        sources = rails.get(pair, {})
+        if len(sources) == 1 and pair[0] != pair[1]:
+            (volts, owners), = sources.items()
+            if volts > 0 and len(owners) == 1:
+                owner, = owners
+                if owner is not None:
+                    amps[owner] += part.load_amps(volts)
+                    if pair[0] == nets.get((owner, "V+")):
+                        reference.setdefault(owner, volts)
+
+    # shortcut: board and servo currents as equivalent loads at the set voltage, use device models for exact curves.
+    return {uid: current / reference.get(uid, USB_VOLTS) for uid, current in amps.items()}

@@ -1,0 +1,74 @@
+---
+name: simulator-testing
+description: Every selftest of MCU Simulator, what it covers, what it needs and how to run it, plus how to write a new check. Read before running tests or saying that a change works.
+---
+
+# Testing
+
+Each file in `selftest` is a program of its own. There is no test runner and pytest is not used. A file ends with an error code when something fails.
+
+## Which Python
+
+- Checks without a window: any Python 3.10 or newer.
+- Checks with a window: the Python and the Qt folder that setup names in `setup.log`. See `simulator-platforms`. These also need the MCU Flasher checkout around this folder.
+
+Run from the `mcu_simulator` folder:
+
+```bash
+python3 selftest/test_skills.py
+python3 selftest/test_parts.py
+QT_QPA_PLATFORM=offscreen "$PYTHON" selftest/test_gui.py     # PYTHON is the one with PySide6
+```
+
+On Windows the Python is `python.exe` in the local runtime named by `sim/host.py::PRIVATE_RUNTIME`. It does not read PYTHONPATH, so start a test through `-c "import runpy, sys; sys.path.insert(0, SITE); runpy.run_path(TEST, run_name='__main__')"`, where SITE is the `site` folder beside it. Add `-B -X utf8`, and set `QT_QPA_FONTDIR` to `C:\Windows\Fonts` for off-screen tests, or text has no width. Copy the checkout to a local folder first when it is on a network share. Measure speed inside a running QEventLoop, because QTest.qWait keeps Python's lock and slows the simulation down.
+
+## What there is
+
+| File | Covers | Needs |
+| --- | --- | --- |
+| `selftest/test_skills.py` | These skills still match the app | Python only |
+| `selftest/test_cpu.py` | Uno processor, timers, serial, ADC, firmware files | Python only |
+| `selftest/test_alu_flags.py` | Every arithmetic flag result | Python only, slow without the fast core |
+| `selftest/test_parts.py` | Nets, power, undervolt, damage, every part | Python only |
+| `selftest/test_components.py` | Every part, driven by a real Uno program | Python only, slow without the fast core |
+| `selftest/test_bootstrap.py` | Setup: checksums, repair, refused systems, shipped files | Python only |
+| `selftest/test_projects.py` | Sketch folders, the project window, file tabs, Resources | PySide6 |
+| `selftest/test_gui.py` | The whole window: Play, damage, reset, themes, saving | PySide6 |
+| `selftest/test_wiring.py` | Canvas, routing, schematic, projects, tabs, Pins page | PySide6 |
+| `selftest/test_builds.py` | Play, uploads, stored builds, with a stand-in compiler | PySide6 |
+| `selftest/test_uno_sketch.py` | Board and part pictures, editor, Properties | PySide6. `--compile`, `--pwm`, `--fade`, `--servo` and `--servo-360` also need Arduino CLI |
+| `selftest/test_editor.py` | Sketch editor: typing, brackets, indents, suggestions, undo, saving, several boards | PySide6. Monaco is skipped where Qt WebEngine is missing, and `--monaco` makes that a failure |
+| `selftest/test_esp32.py` | Flash images | `--qemu` needs the emulator, `--sketches` also the ESP32 compiler |
+| `selftest/screenshot.py` | Makes pictures of the window to look at | PySide6 |
+
+## What to run
+
+| You changed | Run |
+| --- | --- |
+| Anything | `selftest/test_skills.py` |
+| `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/stress.py`, `sim/dc_load.py`, `sim/parts/` | `selftest/test_parts.py`, then `selftest/test_gui.py` and `selftest/test_wiring.py` |
+| `sim/avr/` | `selftest/test_cpu.py`, `selftest/test_alu_flags.py`, `selftest/test_parts.py`, once with the plain core and once with the fast one |
+| `sim/engine.py`, `gui/main_window.py` | All of them |
+| `sim/esp32.py`, `gui/esp_session.py` | `selftest/test_esp32.py` with `--qemu` |
+| Compiling or stored builds | `selftest/test_builds.py`, and `selftest/test_uno_sketch.py` with `--compile` |
+| `gui/code_editor.py`, `gui/code_editor.html`, `gui/arduino_syntax.py` | `selftest/test_editor.py --monaco`, `selftest/test_uno_sketch.py` |
+| Drawings and canvas | `selftest/test_wiring.py`, `selftest/test_uno_sketch.py`, and look at a screenshot |
+| Launchers and setup | `selftest/test_bootstrap.py`, then start the app on that system, once with nothing installed |
+| Files and projects | `selftest/test_projects.py` |
+
+## Do not disturb the owner
+
+- Always use the offscreen setting for window tests, and take `DISPLAY` and `WAYLAND_DISPLAY` out of the environment, so that no window appears on their desktop.
+- Run window tests one at a time. They check timing, and two at once can fail for that reason alone.
+- Never use the owner's open window or their projects for a test. Use a temporary folder.
+
+## Writing a check
+
+- The other window tests set MCU_SIM_EDITOR to `plain`, so they start faster and need no WebEngine. Only `selftest/test_editor.py` runs Monaco.
+- Behavior of a part or of power goes in `selftest/test_parts.py`, where it runs in a second and needs no window.
+- What a person sees or drags goes in `selftest/test_wiring.py` or `selftest/test_gui.py`. Send real mouse and key events to the widget, not calls to private methods.
+- Test the rule and not the number of pixels, unless the pixels are the rule.
+- Check that the new check fails without your change.
+- Name it in the Guard line of the rule it holds, in `simulator-user-rules`.
+
+Passing tests do not show that something looks right. For a visible change, look at a picture as well. In your report, say what you ran and what you did not.
