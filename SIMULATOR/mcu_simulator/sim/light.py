@@ -1,7 +1,29 @@
 """Convert fast signal changes into a stable light level for the canvas."""
 
+import random
 from collections import deque
 from itertools import pairwise
+
+
+class DataLight:
+    """A board's TX or RX lamp. It flickers at uneven intervals while data moves, and goes dark after it."""
+
+    def __init__(self):
+        self._until = self._next = 0.0
+        self._lit = False
+
+    def note(self, now: float) -> None:
+        """Data moved just now."""
+        if now >= self._until:
+            self._lit, self._next = True, now + random.uniform(.04, .1)
+        self._until = now + .15
+
+    def level_at(self, now: float) -> float:
+        if now >= self._until:
+            return 0.0
+        if now >= self._next:
+            self._lit, self._next = not self._lit, now + random.uniform(.02, .12)
+        return float(self._lit)
 
 
 class LightOutput:

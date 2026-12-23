@@ -185,14 +185,14 @@ def check_board_art(window) -> None:
 
     warnings = []
     previous = qInstallMessageHandler(lambda _kind, _context, message: warnings.append(message))
-    level = board.builtin_led
+    level = board.lamps["l"]
     try:
-        board.update_builtin_led(0)
+        board.set_lamps(l=0)
         off = render()
-        board.update_builtin_led(1)
+        board.set_lamps(l=1)
         on = render()
     finally:
-        board.update_builtin_led(level)
+        board.set_lamps(l=level)
         qInstallMessageHandler(previous)
     for pad in board.pads():
         x, y = (round(2 * value) for value in pad.pos.toTuple())
@@ -205,7 +205,7 @@ def check_board_art(window) -> None:
     assert pcb.blue() > pcb.green() > pcb.red(), pcb.name()
     assert any(off.pixelColor(x, y).red() > 205
                for x in range(376, 508) for y in range(230, 248)), "Uno lettering was not drawn"
-    x, y = round(2 * 1092 * board.ART_SCALE), round(2 * (432 * board.ART_SCALE - 9))
+    x, y = round(2 * 1092 * board.ART_SCALE), round(2 * (432 * board.ART_SCALE - 7))
     assert on.pixelColor(x, y).red() > off.pixelColor(x, y).red() + 40, "The L LED glow is misplaced"
 
 
@@ -242,9 +242,9 @@ def check_blink(window) -> None:
     window._play_btn.click()
     assert window.engine.machine is not None
     transitions = []
-    until(window, lambda: board.builtin_led == external_led.brightness == 0, 10)
+    until(window, lambda: board.lamps["l"] == external_led.brightness == 0, 10)
     for level in (1, 0, 1, 0):
-        until(window, lambda: board.builtin_led == external_led.brightness == level, 10)
+        until(window, lambda: board.lamps["l"] == external_led.brightness == level, 10)
         transitions.append(time.monotonic())
         for uid in (drive, load):
             flow = scene.wire_items[uid]._flow
@@ -453,7 +453,7 @@ def run_fade(window) -> None:
     deadline = time.monotonic() + 30
     while window.engine.cpu_cycles() < window.engine.freq * 2.4 and time.monotonic() < deadline:
         QTest.qWait(25)
-        frames.append(tuple(led.state()["display_brightness"] for led in leds) + (scene.board.builtin_led,))
+        frames.append(tuple(led.state()["display_brightness"] for led in leds) + (scene.board.lamps["l"],))
     assert frames and window.engine.cpu_cycles() >= window.engine.freq * 2.4
     for name, values in zip(("D6 hardware PWM", "D13 software PWM", "built-in LED"), zip(*frames)):
         assert min(values) < 0.12 and max(values) > 0.88, (name, values)

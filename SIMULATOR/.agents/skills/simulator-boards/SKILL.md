@@ -32,6 +32,10 @@ The terminals must sit on the drawn holes, for every board. This is an owner's r
 
 If you replace a drawing, keep or redraw the sim-pins group, then run the guard below. Old projects follow the new positions through `gui/schematic.py::_reattach`.
 
+## Lights
+
+`gui/canvas_items.py::BOARD_LAMPS` holds each board's lights, measured in the drawing's own units after any group transform, with the colour each one shows when lit. The names say what drives them: "on" is power, "tx" and "rx" are the serial lines, "data" is both of them on a board with one light for it, and "l" is the Uno's D13. A drawing shows its lights unlit. `gui/canvas_items.py::BoardItem.set_lamps` gives the levels, and names a board lacks are skipped. On the DevKitC V4 the two unnamed parts above the USB socket serve as the red and the blue light. The ESP32-C3 has a power light only. The power light dims with an overloaded USB supply.
+
 ## USB plug
 
 `gui/canvas_items.py::BoardItem.usb_enabled` is the person's choice and is saved. `gui/canvas_items.py::BoardItem.set_usb_connected` is what the plug does now. A click on the plug changes the person's choice, also while the simulation runs. There is no other switch for it. The plug goes in on Play and comes out on Stop. `gui/main_window.py::MainWindow._sync_board_power` joins the two. What the plug can deliver is in `simulator-electrical`.
@@ -44,6 +48,7 @@ If you replace a drawing, keep or redraw the sim-pins group, then run the guard 
 
 - `selftest/test_wiring.py::check_board_artwork`: terminals on the holes, for every ESP32 board.
 - `selftest/test_uno_sketch.py::check_board_art` and `selftest/test_uno_sketch.py::check_board_library`: the Uno's drawing and the library cards.
+- `selftest/test_lamps.py`: every light sits on its drawn LED, in its colour, and follows power and serial data.
 - `selftest/test_parts.py::test_board_power`: accepted voltages.
 - `selftest/test_esp32.py`: flash images, and the real emulator with `--qemu`.
 

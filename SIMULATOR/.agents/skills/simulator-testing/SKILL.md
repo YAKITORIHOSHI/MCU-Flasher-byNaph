@@ -34,6 +34,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_bootstrap.py` | Setup: checksums, repair, refused systems, shipped files | Python only |
 | `selftest/test_projects.py` | Sketch folders, the project window, file tabs, Resources | PySide6 |
 | `selftest/test_gui.py` | The whole window: Play, damage, reset, themes, saving | PySide6 |
+| `selftest/test_lamps.py` | The boards' power, TX, RX and L lights | PySide6 |
 | `selftest/test_wiring.py` | Canvas, routing, schematic, projects, tabs, Pins page | PySide6 |
 | `selftest/test_builds.py` | Play, uploads, stored builds, with a stand-in compiler | PySide6 |
 | `selftest/test_uno_sketch.py` | Board and part pictures, editor, Properties | PySide6. `--compile`, `--pwm`, `--fade`, `--servo` and `--servo-360` also need Arduino CLI |
@@ -52,7 +53,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `sim/esp32.py`, `gui/esp_session.py` | `selftest/test_esp32.py` with `--qemu` |
 | Compiling or stored builds | `selftest/test_builds.py`, and `selftest/test_uno_sketch.py` with `--compile` |
 | `gui/code_editor.py`, `gui/code_editor.html`, `gui/arduino_syntax.py` | `selftest/test_editor.py --monaco`, `selftest/test_uno_sketch.py` |
-| Drawings and canvas | `selftest/test_wiring.py`, `selftest/test_uno_sketch.py`, and look at a screenshot |
+| Drawings and canvas | `selftest/test_wiring.py`, `selftest/test_uno_sketch.py`, `selftest/test_lamps.py`, and look at a screenshot |
 | Launchers and setup | `selftest/test_bootstrap.py`, then start the app on that system, once with nothing installed |
 | Files and projects | `selftest/test_projects.py` |
 

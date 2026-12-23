@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from collections import defaultdict, deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, QSignalBlocker, QThreadPool, QTimer,
@@ -32,10 +32,11 @@ from gui.sketch_project import Sketch, SketchFolder
 from gui.uno_sketch import EMPTY_SKETCH, ArduinoSketchPanel, BuiltSketch
 from main.core.simulator_link import listen_for_flasher, open_in_flasher
 from main.qt.sketch_tools.wiring_theme import drawing_theme
-from sim.avr.machine import BOARD_PINS
+from sim.avr.machine import BOARD_PINS, UNO_VCC
 from sim.engine import EngineThread, SimulatorEngine
 from sim.esp32 import ESP_BOARDS
 from sim.firmware import FirmwareError
+from sim.light import DataLight
 from sim.parts import create_part
 from sim.parts.basic import ResistorPart
 from sim.parts.integrated import DCSupply
@@ -60,6 +61,8 @@ class _BoardProgram:
     running_source: Sketch | None = None
     active: bool = False
     paused: bool = False
+    tx_light: DataLight = field(default_factory=DataLight)
+    rx_light: DataLight = field(default_factory=DataLight)
 
 
 class EngineBridge(QObject):
@@ -1587,6 +1590,8 @@ class MainWindow(QMainWindow):
         if not self.engine.powered(uid):
             return
         program = self._programs.get(uid)
+        if program is not None:
+            program.rx_light.note(time.monotonic())
         if program is not None and program.esp:
             program.esp.send(data)
         elif self.engine.runs(uid):
@@ -1610,6 +1615,7 @@ class MainWindow(QMainWindow):
     def _receive_serial(self, uid, data):
         if (program := self._programs.get(uid)) is not None:
             program.serial.append_bytes(data)
+            program.tx_light.note(time.monotonic())
             if program.esp.can_send and self.engine.powered(uid) if program.esp else self.engine.runs(uid):
                 for peer in self._uart_links.get(uid, ()):
                     self._send_serial(peer, data)
@@ -1695,9 +1701,15 @@ class MainWindow(QMainWindow):
     def _refresh_canvas(self, cycles: int) -> None:
         elapsed = self.engine.circuit_seconds if self._bench_state != "stopped" else cycles / self.engine.freq
         self.scene.refresh_wires(self.engine.hub, elapsed)
-        for uid, uno in self.engine.unos.items():
-            if (board := self.scene.boards.get(uid)) is not None:
-                board.update_builtin_led(uno.light.brightness_at(uno.machine.cpu.cycles) if uno.machine else 0)
+        now = time.monotonic()
+        for uid, board in self.scene.boards.items():
+            uno, program = self.engine.unos.get(uid), self._programs.get(uid)
+            state = self.engine.board_power.get(uid, BoardPower())
+            fed = state.ready or state.brownout
+            tx, rx = ((program.tx_light.level_at(now), program.rx_light.level_at(now)) if fed and program else (0.0, 0.0))
+            rail = self.engine.hub.mcu.get(board_pin(uid, UNO_VCC), {})
+            board.set_lamps(on=rail.get("strength", 1.0) if fed else 0.0, tx=tx, rx=rx, data=max(tx, rx),
+                            l=uno.light.brightness_at(uno.machine.cpu.cycles) if uno and uno.machine else 0.0)
         self.scene.refresh_animation(cycles)
 
     def _refresh_live(self) -> None:

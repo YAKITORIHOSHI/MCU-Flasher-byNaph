@@ -64,5 +64,5 @@ These files are part of the app. The change that alters a behavior also alters i
 - Say what must stay true and why, not how each line works.
 - A new module must be named in the skill for its area, or the check fails.
 - Keep each skill about one subject. Split it when it grows past a few screens.
-- Skills live in `.agents/skills`. The files in `.claude/skills` only lead there and are written by `selftest/test_skills.py --sync`.
+- Skills live in `.agents/skills`. Claude Code's own folder only leads there. `selftest/test_skills.py --sync` writes it on your computer, and Git and the release leave it out.
 - A new skill also needs a line in `AGENTS.md`.

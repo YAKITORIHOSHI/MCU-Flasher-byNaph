@@ -206,7 +206,7 @@ def main() -> int:
     window._stop_btn.click()
     check("Stop resets while retaining firmware",
           window.engine.machine is not None and not window.engine.running
-          and window.engine.cpu_cycles() == 0 and not window.scene.board.builtin_led
+          and window.engine.cpu_cycles() == 0 and not window.scene.board.lamps["l"]
           and window._play_btn.isEnabled() and not window._stop_btn.isEnabled())
     check("Stop disconnects USB", not window.scene.board.usb_connected)
     window._play_btn.click()

@@ -205,7 +205,13 @@ def check_qemu() -> None:
                     assert reopened.board.esp == board and schematic.snapshot(reopened, saved) == original
                 serial.eol.setCurrentIndex(serial.eol.findData("\n"))
                 serial.input.setText("Built-in example")
+                lamps = window.scene.board.lamps
+                assert lamps["on"] == 1
+                quiet = [lamp for lamp in lamps if lamp != "on"]
+                until(lambda: not any(lamps[lamp] for lamp in quiet))
                 serial.send_button.click()
+                for lamp in reversed(quiet):  # it receives the line, then sends the echo
+                    until(lambda: lamps[lamp])
                 until(lambda: "Echo: Built-in example" in serial.view.toPlainText())
 
             firmware = example if board.machine == "esp32s3" else fixtures / f"micropython-{board.machine}.bin"
