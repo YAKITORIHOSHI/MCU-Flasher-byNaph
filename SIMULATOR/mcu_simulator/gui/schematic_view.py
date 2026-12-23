@@ -1,0 +1,874 @@
+"""Draw the circuit's electrical nets in the native schematic viewport."""
+
+from collections import Counter, defaultdict
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from functools import lru_cache
+from math import hypot
+from statistics import median
+
+from PySide6.QtCore import QIODevice, QPointF, QRectF, QSaveFile, Qt
+from PySide6.QtGui import QColor, QFontMetricsF, QPageLayout, QPainter, QPainterPath, QPdfWriter, QPen, QTransform
+from PySide6.QtSvg import QSvgRenderer
+
+from gui.canvas_items import MODEL_ART
+from gui.schematic_routes import CHOICES, LEAD, Link, Tree, attach, blocked, dots, follow, join, on_tree, overlaps, shift
+from gui.wire_routes import project_on_segment, route_wire
+from main.qt.sketch_tools.wiring_scene import Segment, _label, _trace_paths
+from main.qt.sketch_tools.wiring_theme import drawing_theme
+from sim.avr.machine import BOARD_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
+from sim.parts.basic import BreadboardPart, ResistorPart
+from sim.parts.integrated import DCSupply, LogicIC
+from sim.pinhub import MCU, board_pin
+
+PITCH = 14
+HEADER = 25
+PIN_LENGTH = 16
+SNAP = PITCH / 2
+GROUND_SIZE = 20
+SYMBOL_SIZE = 38
+SERVO_SIZE = 20
+SERVO_KINDS = ("servo", "servo-360")
+
+_SYMBOL_ART = MODEL_ART / "ELECTRONIC-SYMBOLS" / "SVG"
+_LEAD_ART = {
+    "resistor": "Resistor-IEEE-Standard",
+    "led": "Diode-COM-LED",
+    "button": "Switch-COM-Pushbutton-NO",
+    "pot": "Resistor-IEEE-Potentiometer",
+    "buzzer": "Audio-COM-Buzzer",
+    DCSupply.KIND: "Source-COM-DC",
+}
+_MODULE_ART = {"ldr": "Resistor-IEEE-Photoresistor", "rgbled": "Diode-COM-LED"}
+
+_PIN_LABELS = {
+    UNO_3V3: "3.3V", UNO_RESET: "RESET", 0: "D0 / RX", 1: "D1 / TX",
+    11: "D11 / MOSI", 12: "D12 / MISO", 13: "D13 / SCK", 18: "A4 / SDA", 19: "A5 / SCL",
+}
+_UNO_PINS = (UNO_VIN, UNO_VCC, UNO_3V3, UNO_RESET, UNO_GROUND, *BOARD_PINS)
+_REFERENCES = {"resistor": "R", "ldr": "R", "pot": "R", "led": "D", "rgbled": "D",
+               "button": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ", DCSupply.KIND: "V"}
+
+
+@lru_cache(maxsize=64)
+def _symbol_svg(name, ink):
+    try:
+        svg = (_SYMBOL_ART / f"{name}.svg").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    # Recolor black strokes and inherited fills while keeping the artwork vector in PDFs.
+    svg = svg.replace("<svg ", f'<svg fill="{ink}" ', 1).replace('stroke="#000"', f'stroke="{ink}"')
+    renderer = QSvgRenderer(svg.encode("utf-8"))
+    return renderer if renderer.isValid() else None
+
+
+def _paint_ground(painter, x, y, ink):
+    if (svg := _symbol_svg("Ground-COM-General", ink.name())) is not None:
+        svg.render(painter, QRectF(x - GROUND_SIZE / 2, y, GROUND_SIZE, GROUND_SIZE))
+        return
+    painter.setPen(QPen(ink, 1.5))
+    for row, width in enumerate((7, 4, 1)):
+        painter.drawLine(QPointF(x - width, y + 3 * row), QPointF(x + width, y + 3 * row))
+
+
+_ALIGN = {1: Qt.AlignmentFlag.AlignLeft, -1: Qt.AlignmentFlag.AlignRight}
+
+
+@contextmanager
+def _along(painter, origin, toward):
+    """Draw text along the line from `origin` toward a point, turned to read upward on vertical lines.
+
+    Yields 1 when that direction runs with the text and -1 when it runs against it."""
+    painter.save()
+    painter.translate(origin)
+    way = toward - origin
+    vertical = abs(way.y()) > abs(way.x())
+    if vertical:
+        painter.rotate(-90)
+    try:
+        yield (1 if way.y() < 0 else -1) if vertical else (1 if way.x() > 0 else -1)
+    finally:
+        painter.restore()
+
+
+def _beside(ahead, gap, width, top, height):
+    return QRectF(gap if ahead > 0 else -gap - width, top, width, height)
+
+
+@dataclass(frozen=True)
+class _Pin:
+    key: tuple
+    label: str
+    edge: QPointF
+    direction: QPointF
+    number: str = ""
+
+
+@dataclass
+class _Symbol:
+    title: str
+    kind: str
+    body: QRectF
+    pins: list[_Pin]
+    position: QPointF = field(default_factory=QPointF)
+    rotation: int = 0
+    mirror: int = 1
+    icsp_y: float | None = None
+    uid: str = ""
+
+    @property
+    def ic(self):
+        return self.kind.startswith("ic-")
+
+    @property
+    def boxed(self):
+        return self.kind not in _LEAD_ART and self.kind not in SERVO_KINDS
+
+    @property
+    def headed(self):
+        """Whether the title sits in a header strip inside the box."""
+        return self.boxed and not self.ic and self.rotation == 0
+
+    def title_align(self):
+        if self.headed:
+            return Qt.AlignmentFlag.AlignLeft
+        if self.rotation % 180:
+            return Qt.AlignmentFlag.AlignRight if self.position.x() < 0 else Qt.AlignmentFlag.AlignLeft
+        return Qt.AlignmentFlag.AlignHCenter
+
+    def transform(self):
+        return QTransform().translate(self.position.x(), self.position.y()).rotate(self.rotation).scale(self.mirror, 1)
+
+    @property
+    def rect(self):
+        return self.transform().mapRect(self.body)
+
+    def title_rect(self):
+        rect = self.rect
+        if self.headed:
+            return QRectF(rect.left() + 7, rect.top(), rect.width() - 14, HEADER)
+        width = max(rect.width(), 142)
+        if self.rotation % 180:
+            width = 142
+            x = rect.left() - width - 8 if self.position.x() < 0 else rect.right() + 8
+            return QRectF(x, rect.center().y() - 9, width, 18)
+        return QRectF(rect.center().x() - width / 2, rect.top() - 21, width, 18)
+
+    def terminal(self, pin):
+        transform = self.transform()
+        length = 57 + pin.edge.x() if self.kind in SERVO_KINDS else PIN_LENGTH
+        edge = transform.map(pin.edge)
+        point = transform.map(pin.edge + pin.direction * length)
+        return edge, point
+
+
+def _boxed_symbol(title, kind, left, right, width, *, icsp_start=None):
+    header = 0 if kind.startswith("ic-") else HEADER
+    height = header + max(len(left), len(right)) * PITCH + 8
+    rect = QRectF(-width / 2, -height / 2, width, height)
+    pins = []
+    for side, rows in ((-1, left), (1, right)):
+        for row, record in enumerate(rows):
+            if record is not None:
+                key, label, number = record
+                edge = QPointF(side * width / 2, rect.top() + header + (row + .8) * PITCH)
+                pins.append(_Pin(key, label, edge, QPointF(side, 0), number))
+    icsp_y = rect.top() + header + (icsp_start - .2) * PITCH if icsp_start is not None else None
+    return _Symbol(title, kind, rect, pins, icsp_y=icsp_y)
+
+
+def _board_symbol(board):
+    uid = board.uid
+    if board.esp:
+        seen = set()
+        rows = ([], [])
+        for pad in board.pads():
+            if pad.terminal in seen:
+                continue
+            seen.add(pad.terminal)
+            rows[pad.pos.x() > board.width() / 2].append(((MCU, board_pin(uid, pad.terminal)), pad.label, ""))
+        return _boxed_symbol(board.title, "board", *rows, 172)
+
+    def header(pins):
+        return [((MCU, board_pin(uid, pin)), _PIN_LABELS.get(pin, BOARD_PINS[pin].name if pin in BOARD_PINS else pin), "")
+                for pin in pins]
+
+    icsp = [((MCU, board_pin(uid, f"ICSP{number}")), label, str(number))
+            for number, (label, _) in enumerate(board.ICSP_PINS, 1)]
+    return _boxed_symbol(board.title, "uno", [None] + icsp, header(_UNO_PINS), 156, icsp_start=1)
+
+
+def _device_symbol(part, reference):
+    kind = part.KIND
+    if isinstance(part, LogicIC):
+        pads = [((part.id, f"NC{number}" if label == "NC" else part.terminal_name(number)), label, str(number))
+                for number, label in enumerate(part.MODEL.pins, 1)]
+        half = len(pads) // 2
+        model = part.MODEL.asset.rsplit("_", 1)[-1]
+        return _boxed_symbol(f"{reference} · {model}", kind, pads[:half], pads[half:][::-1], 116)
+    name = part.resistance_label() if isinstance(part, ResistorPart) else part.LABEL
+    title = f"{reference} · {name}"
+    if kind in SERVO_KINDS:
+        pins = []
+        for pin, y in zip(("SIG", "VCC", "GND"), (-12, 0, 12)):
+            x = -(SERVO_SIZE ** 2 - y ** 2) ** .5
+            pins.append(_Pin((part.id, pin), pin, QPointF(x, y), QPointF(-1, 0)))
+        size = SERVO_SIZE
+        return _Symbol(title, kind, QRectF(-size, -size, size * 2, size * 2), pins)
+    if kind in _LEAD_ART:
+        half = SYMBOL_SIZE / 2
+        keys = part.terminals()
+        if kind == "pot":
+            keys = ("VCC", "GND", "W")
+        elif kind == DCSupply.KIND:
+            keys = ("GND", "V+")
+        elif kind == "button" and part.grounded:
+            keys = ("P",)
+        pins = [_Pin((part.id, key), key, direction * half, direction)
+                for key, direction in zip(keys, (QPointF(-1, 0), QPointF(1, 0), QPointF(0, 1)))]
+        return _Symbol(title, kind, QRectF(-half, -half, SYMBOL_SIZE, SYMBOL_SIZE), pins,
+                       rotation=90 if kind == "button" else 0)
+    return _boxed_symbol(title, kind, [((part.id, key), key, "") for key in part.terminals()], [], 138)
+
+
+def _layout_devices(boards, devices, pin_nets, supply_nets, direct):
+    contacts = defaultdict(list)
+    columns = defaultdict(list)
+    occupied = defaultdict(list)
+
+    def register(symbol, column):
+        columns[column].append(symbol)
+        for pin in symbol.pins:
+            if (net := pin_nets.get(pin.key)) is not None:
+                contacts[net].append((column, symbol, pin))
+
+    top = 0
+    for board in boards:
+        board.position.setY(top + board.body.height() / 2)
+        top += board.body.height() + 60
+        register(board, 0)
+
+    def links(symbol):
+        matches = []
+        for pin in symbol.pins:
+            net = pin_nets.get(pin.key)
+            if contacts.get(net):
+                column, parent, other = min(
+                    contacts[net], key=lambda contact: (contact[2].key not in direct.get(pin.key, ()), abs(contact[0])))
+                side = column + (1 if column > 0 or column == 0 and other.direction.x() > 0 else -1)
+                # Level the two pins, not the two components, so their wire can run straight.
+                matches.append((net, side, parent.position.y() + other.edge.y() - pin.edge.y() * (pin.direction.x() != 0)))
+        return matches
+
+    pending = list(devices)
+    while pending:
+        matches = [(symbol, links(symbol)) for symbol in pending]
+        candidates = []
+        for symbol, tied in matches:
+            signals = [link for link in tied if link[0] not in supply_nets]
+            if signals:
+                candidates.append((symbol, signals))
+            elif not any(pin.key in pin_nets and pin_nets[pin.key] not in supply_nets for pin in symbol.pins):
+                candidates.append((symbol, tied))
+        if not candidates:
+            candidates = [next(((symbol, tied) for symbol, tied in matches if tied), matches[0])]
+
+        for symbol, tied in sorted(candidates, key=lambda entry: not entry[1]):
+            if tied:
+                column = Counter(side for _, side, _ in tied).most_common(1)[0][0]
+                preferred = median(y for _, side, y in tied if side == column)
+            else:
+                column, preferred = 1, top / 2
+            half = max(44, symbol.body.height() / 2 + 16)
+            if symbol.kind == "button":
+                half += GROUND_SIZE / 2
+            intervals = occupied[column]
+            gaps = zip([float("-inf"), *(bottom for _, bottom in intervals)],
+                       [*(top for top, _ in intervals), float("inf")])
+            center = min((min(max(preferred, low + half), high - half)
+                          for low, high in gaps if high - low >= 2 * half), key=lambda y: abs(y - preferred))
+            symbol.position.setY(center)
+            intervals.append((center - half, center + half))
+            intervals.sort()
+            register(symbol, column)
+        placed = {id(symbol) for symbol, _ in candidates}
+        pending = [symbol for symbol in pending if id(symbol) not in placed]
+
+    widths = {column: max(max(symbol.body.width(), 142) for symbol in symbols)
+              for column, symbols in columns.items()}
+    for side in (-1, 1):
+        x = 0.0
+        for column in range(side, (min(widths, default=0) if side < 0 else max(widths, default=0)) + side, side):
+            tracks = sum(any(abs(entry[0]) >= abs(column) and entry[0] * side > 0 for entry in entries)
+                         and any(abs(entry[0]) < abs(column) or entry[0] * side <= 0 for entry in entries)
+                         for entries in contacts.values())
+            x += side * ((widths.get(column, 142) + widths.get(column - side, 142)) / 2 + 44 + 10 * min(tracks, 6))
+            for symbol in columns.get(column, ()):
+                symbol.position.setX(x)
+
+    for symbol in devices:
+        if symbol.ic or symbol.kind == "button":
+            continue
+        orientations = ((angle, 1) for angle in (0, 180, 90, 270)) if symbol.kind in _LEAD_ART else ((0, 1), (0, -1))
+        neighbors = []
+        for pin in symbol.pins:
+            candidates = [(parent, other) for _, parent, other in contacts.get(pin_nets.get(pin.key), ())
+                          if parent is not symbol]
+            local = [(parent, other) for parent, other in candidates if other.key in direct.get(pin.key, ())]
+            peers = [parent.terminal(other)[1] for parent, other in local or candidates]
+            if peers:
+                neighbors.append((pin, peers, .4 if pin_nets[pin.key] in supply_nets else 1))
+        if not neighbors:
+            continue
+        obstacles = [other.rect.united(other.title_rect()) for other in (*boards, *devices) if other is not symbol]
+
+        def score(orientation):
+            symbol.rotation, symbol.mirror = orientation
+            title = symbol.title_rect()
+            cost = 200 * sum(title.intersects(rect) for rect in obstacles)
+            for pin, peers, weight in neighbors:
+                edge, point = symbol.terminal(pin)
+                inward = edge - point
+                cost += weight * min((point - peer).manhattanLength()
+                                     + 32 * (QPointF.dotProduct(inward, peer - point) > 0) for peer in peers)
+            return cost
+
+        symbol.rotation, symbol.mirror = min(orientations, key=score)
+
+
+class CircuitSchematic:
+    def __init__(self, circuit, terminal_nets, layout=None):
+        boards = [_board_symbol(board) for board in circuit.boards.values()]
+        for uid, symbol in zip(circuit.boards, boards):
+            symbol.uid = uid
+        parts = [item.part for item in circuit.part_items.values() if not isinstance(item.part, BreadboardPart)]
+        devices = []
+        counts = Counter({"U": max((int(board.reference[1:]) for board in circuit.boards.values()), default=0)})
+        for part in parts:
+            prefix = _REFERENCES.get(part.KIND, "U")
+            counts[prefix] += 1
+            devices.append(_device_symbol(part, f"{prefix}{counts[prefix]}"))
+            devices[-1].uid = part.id
+        self.symbols = boards + devices
+        visible_pins = {pin.key for symbol in self.symbols for pin in symbol.pins}
+        grouped = defaultdict(set)
+        colors = defaultdict(set)
+        direct = defaultdict(set)
+        for uid, ends in circuit.wire_signatures.items():
+            attachments = []
+            for end in ends:
+                engine_pin = circuit._to_engine(end)
+                endpoint = (MCU, board_pin(*end)) if end[0] in circuit.boards and end[1].startswith("ICSP") else engine_pin
+                if (net := terminal_nets.get(engine_pin)) is None:
+                    continue
+                if endpoint in visible_pins:
+                    grouped[str(net)].add(endpoint)
+                    attachments.append(endpoint)
+                if (color := circuit.wire_items[uid].color_override) is not None:
+                    colors[str(net)].add(color.name())
+            if len(attachments) == 2:
+                a, b = attachments
+                direct[a].add(b)
+                direct[b].add(a)
+
+        # Visit pins in symbol order so a rebuild has the same layout and routes.
+        self.nets = {net: [] for net, ends in grouped.items() if len(ends) > 1}
+        self.pin_nets = {key: net for net, ends in grouped.items() if net in self.nets for key in ends}
+        ground_pins = [(MCU, board_pin(uid, UNO_GROUND)) for uid in circuit.boards]
+        ground_pins.extend((part.id, "GND") for part in parts if isinstance(part, DCSupply))
+        self.ground_nets = {str(terminal_nets[pin]) for pin in ground_pins if pin in terminal_nets} & self.nets.keys()
+        supply_pins = [(MCU, board_pin(uid, pin)) for uid in circuit.boards for pin in (UNO_VIN, UNO_VCC, UNO_3V3)]
+        supply_pins.extend((part.id, "V+") for part in parts if isinstance(part, DCSupply))
+        supply_nets = self.ground_nets | {str(terminal_nets[pin]) for pin in supply_pins if pin in terminal_nets}
+        self._supply_nets = supply_nets
+        _layout_devices(boards, devices, self.pin_nets, supply_nets, direct)
+        self._by_uid = {symbol.uid: symbol for symbol in self.symbols}
+        for symbol in self.symbols:
+            for pin in symbol.pins:
+                if (net := self.pin_nets.get(pin.key)) is not None:
+                    self.nets[net].append(pin.key)
+        self.names = {}
+        self.colors = {net: values.pop() for net, values in colors.items() if len(values) == 1}
+        self.trees = {}
+        self._live = False  # a drag in progress compares fewer routes to keep up with the pointer
+        self.arranged = layout is not None
+        if layout is not None:
+            self._place_saved(layout["symbols"])
+        self._measure()
+        for index, (net, ends) in enumerate(self.nets.items()):
+            board_labels = [self.pins[endpoint][1] for endpoint in ends if endpoint[0] == MCU]
+            self.names[net] = "GND" if net in self.ground_nets else " / ".join(board_labels) or f"Net {index + 1}"
+        if layout is not None:
+            self._restore_trees(layout["nets"])
+        self._route_order = sorted(self.nets, key=lambda net: (net in supply_nets, len(self.nets[net])))
+        for net in self._route_order:
+            if net not in self.trees:
+                self.trees[net] = self._route(net)
+        self._finish()
+        self.status = f"{len(self.symbols)} components · {len(self.nets)} nets"
+        self.notes = ()
+
+    # ── geometry ─────────────────────────────────────────────────────────────
+    def _measure(self):
+        """Refresh pin positions and obstacles after symbols move."""
+        self.pins = {}
+        self._anchors = {}
+        self._stubs = {}
+        self._bodies = []
+        for symbol in self.symbols:
+            left, top, right, bottom = symbol.rect.getCoords()
+            for pin in symbol.pins:
+                edge, point = symbol.terminal(pin)
+                # Leave room for unconnected pin circles and pin numbers beside routed traces.
+                lead = point - edge
+                exit = point + lead * (LEAD / lead.manhattanLength())
+                label = f"{pin.number} · {pin.label}" if pin.number else pin.label
+                self.pins[pin.key] = point.toTuple(), label
+                self._anchors[pin.key] = point.toTuple(), exit.toTuple()
+                self._stubs[pin.key] = edge.toTuple(), point.toTuple()
+                left, top = min(left, exit.x() + 4), min(top, exit.y() + 4)
+                right, bottom = max(right, exit.x() - 4), max(bottom, exit.y() - 4)
+            self._bodies.append((left, top, right, bottom))
+            if not symbol.headed:
+                self._bodies.append(symbol.title_rect().getCoords())
+
+    def _finish(self):
+        """Rebuild everything that is painted from the current symbols and wire trees."""
+        self.bounds = QRectF()
+        for symbol in self.symbols:
+            self.bounds = self.bounds.united(symbol.rect).united(symbol.title_rect())
+            if symbol.kind == "button":
+                self.bounds = self.bounds.united(symbol.rect.adjusted(-GROUND_SIZE, -GROUND_SIZE, GROUND_SIZE, GROUND_SIZE))
+        for (x, y), _ in self.pins.values():
+            self.bounds = self.bounds.united(QRectF(x - 3, y - 3, 6, 6))
+        self.segments = []
+        self.handles = []
+        self.junctions = []
+        self.grounds = []
+        for net, tree in self.trees.items():
+            for index, link in enumerate(tree.links):
+                for row, (a, b) in enumerate(zip(link.points, link.points[1:])):
+                    self.segments.append(Segment(a, b, net, link.pin if not row else None))
+                    self.handles.append((net, index, row))
+            runs = tree.segments()
+            if net in self.ground_nets:
+                tree.ground = self._ground_spot(tree, runs)
+                if tree.ground is not None:
+                    x, y = tree.ground
+                    self.grounds.append((x, y + 12, net))
+                    self.segments.append(Segment((x, y), (x, y + 12), net, None))
+                    self.handles.append(None)
+                    self.bounds = self.bounds.united(QRectF(x - GROUND_SIZE / 2, y + 12, GROUND_SIZE, GROUND_SIZE))
+                    runs = [*runs, ((x, y), (x, y + 12))]
+            stubs = [self._stubs[pin] for pin in self.nets[net]]
+            self.junctions.extend((x, y, net) for x, y in dots([*runs, *stubs]))
+        for edge in self.segments:
+            for x, y in (edge.start, edge.end):
+                self.bounds = self.bounds.united(QRectF(x - 4, y - 6, 8, 12))
+        self.bounds.adjust(-14, -12, 14, 12)
+        self.upright, _, self.across = _trace_paths(self.segments)
+
+    def _others(self, net):
+        return [pair for other, tree in self.trees.items() if other != net for pair in tree.segments()]
+
+    def _route(self, net):
+        """Lay out one net from scratch, joining the nearest pin first."""
+        first, *pending = self.nets[net]
+        tree = Tree(first)
+        others = self._others(net)
+        self._extend(tree, pending, others)
+        return tree
+
+    def _extend(self, tree, pending, others):
+        def gap(pin):
+            x, y = self._anchors[pin][-1]
+            runs = tree.segments() or [(self._anchors[tree.root][-1],) * 2]
+            return min(abs(px - x) + abs(py - y) for px, py in (project_on_segment(a, b, (x, y)) for a, b in runs))
+
+        pending = list(pending)
+        while pending:
+            pin = min(pending, key=gap)
+            pending.remove(pin)
+            tree.links.append(Link(pin, self._auto_link(pin, tree, tree.segments(), others)))
+
+    def _auto_link(self, pin, tree, runs, others):
+        if runs:
+            return join(self._anchors[pin], runs, self._bodies, others, 2 if self._live else CHOICES)
+        return route_wire(self._anchors[pin], self._anchors[tree.root], self._bodies, others, separate_tracks=True)
+
+    def _ground_spot(self, tree, runs):
+        """Keep the ground mark where it was while its wire is still there, or find it a free place."""
+        def free(x, y):
+            bottom = y + 12
+            return not any(left < x + GROUND_SIZE / 2 and right > x - GROUND_SIZE / 2
+                           and top < bottom + GROUND_SIZE and low > y for left, top, right, low in self._bodies)
+
+        def crossings(x, y):
+            return sum(a != b and min(a[0], b[0]) - 9 < x < max(a[0], b[0]) + 9 and y + 1 < max(a[1], b[1])
+                       and min(a[1], b[1]) < y + 12 + GROUND_SIZE for a, b in everything)
+
+        if tree.ground is not None and on_tree(runs, tree.ground) and free(*tree.ground):
+            return tree.ground
+        everything = [pair for other in self.trees.values() for pair in other.segments()]
+        spots = {point for link in tree.links for point in link.points[1:-1]}
+        spots.update(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for link in tree.links
+                     for a, b in zip(link.points[1:-1], link.points[2:]))
+        spots = [spot for spot in spots if free(*spot)]
+        return min(spots, key=lambda spot: (crossings(*spot), -spot[1], spot[0]), default=None)
+
+    # ── editing ──────────────────────────────────────────────────────────────
+    def symbol(self, uid):
+        return self._by_uid.get(uid)
+
+    def state(self):
+        """A copy of the arrangement, used to preview and cancel a drag."""
+        return ({uid: (QPointF(symbol.position), symbol.rotation, symbol.mirror) for uid, symbol in self._by_uid.items()},
+                {net: tree.copy() for net, tree in self.trees.items()})
+
+    def restore(self, state, *, finish=True):
+        symbols, trees = state
+        for uid, (position, rotation, mirror) in symbols.items():
+            symbol = self._by_uid[uid]
+            symbol.position, symbol.rotation, symbol.mirror = QPointF(position), rotation, mirror
+        self.trees = {net: tree.copy() for net, tree in trees.items()}
+        self._measure()
+        if finish:
+            self._finish()
+
+    def _touching(self, uids):
+        return {net for uid in uids for pin in self._by_uid[uid].pins if (net := self.pin_nets.get(pin.key)) is not None}
+
+    def settle(self, uids, *, clear=False, live=False):
+        """Reconnect the wires of symbols that moved. `clear` also moves other automatic wires out from under them."""
+        self._live = live
+        self._measure()
+        nets = self._touching(uids)
+        if clear:
+            nets |= {net for net, tree in self.trees.items() if not tree.manual and self._collides(tree, uids)}
+        for net in self._route_order:
+            if net in nets:
+                tree = self.trees[net]
+                if tree.manual:
+                    self._adapt(net, tree)
+                else:
+                    ground = tree.ground
+                    self.trees[net] = self._route(net)
+                    self.trees[net].ground = ground
+        self.arranged = True
+        self._finish()
+
+    def _collides(self, tree, uids):
+        bodies = []
+        for uid in uids:
+            symbol = self._by_uid[uid]
+            bodies.append(symbol.rect.getCoords())
+            if not symbol.headed:
+                bodies.append(symbol.title_rect().getCoords())
+        return any(blocked(a, b, bodies) for a, b in tree.segments())
+
+    def _adapt(self, net, tree):
+        """Keep hand-placed runs while their pins move, and route a link again only when it can no longer reach."""
+        others = None
+        for index, link in enumerate(tree.links):
+            points = follow(link.points, self._anchors[link.pin])
+            if points is not None and not index:
+                points = follow(points[::-1], self._anchors[tree.root])
+                points = points and points[::-1]
+            elif points is not None:
+                points = attach(points, tree.segments(index))
+            if points is None or len(points) < 2:
+                others = self._others(net) if others is None else others
+                points = self._auto_link(link.pin, tree, tree.segments(index), others)
+                link.manual = False
+            link.points = points
+
+    def aligned(self, uid, position):
+        """Snap a dragged symbol to the grid, or level with the pin it connects to when that is close."""
+        symbol = self._by_uid[uid]
+        x, y = (round(value / SNAP) * SNAP for value in position.toTuple())
+        best = [SNAP - 1, SNAP - 1]
+        symbol.position = QPointF(position)
+        for pin in symbol.pins:
+            if (net := self.pin_nets.get(pin.key)) is None:
+                continue
+            edge, point = symbol.terminal(pin)
+            for other in self.nets[net]:
+                if any(own.key == other for own in symbol.pins):
+                    continue
+                (tx, ty), (ex, ey) = self._anchors[other]
+                for axis, gap in ((0, tx - point.x()), (1, ty - point.y())):
+                    # Level pins only help when both leads run along the same direction.
+                    straight = (point.y() == edge.y() and ty == ey) if axis else (point.x() == edge.x() and tx == ex)
+                    if straight and abs(gap) < best[axis]:
+                        best[axis] = abs(gap)
+                        if axis:
+                            y = position.y() + gap
+                        else:
+                            x = position.x() + gap
+        symbol.position = QPointF(x, y)
+
+    def turn(self, uid, *, rotation=0, mirror=False):
+        symbol = self._by_uid[uid]
+        if mirror:
+            symbol.mirror = -symbol.mirror
+        symbol.rotation = (symbol.rotation + rotation) % 360
+        self.settle((uid,), clear=True)
+
+    def drag_wire(self, net, index, row, delta):
+        tree = self.trees[net]
+        link = tree.links[index]
+        others = self._others(net)
+        routes = [shift(link.points, row, (delta[0] + step, delta[1] + step), tree.segments(index),
+                        self._anchors[link.pin], self._anchors[tree.root] if not index else None)
+                  for step in (0, 5, -5, 10, -10, 15, -15)]
+        link.points = next((route for route in routes if not overlaps(route[1:-1], others)), routes[0])
+        link.manual = True
+        self._adapt(net, tree)
+        self.arranged = True
+        self._finish()
+
+    def reroute(self, net):
+        self.trees[net] = self._route(net)
+        self.arranged = True
+        self._finish()
+
+    # ── saved arrangement ────────────────────────────────────────────────────
+    def _reference(self, key):
+        owner, pin = key
+        if owner != MCU:
+            return [owner, pin]
+        return list(pin) if isinstance(pin, tuple) else [MCU, pin]
+
+    def _key(self, reference):
+        uid, pin = reference
+        symbol = self._by_uid.get(uid)
+        if symbol is None:
+            return None
+        return (MCU, board_pin(uid, pin)) if symbol.kind in ("uno", "board") else (uid, pin)
+
+    def layout(self):
+        nets = []
+        for tree in self.trees.values():
+            entry = {"root": self._reference(tree.root),
+                     "links": [{"pin": self._reference(link.pin), "route": [list(point) for point in link.points],
+                                "manual": link.manual} for link in tree.links]}
+            if tree.ground is not None:
+                entry["ground"] = list(tree.ground)
+            nets.append(entry)
+        return {"symbols": {uid: {"position": list(symbol.position.toTuple()), "rotation": symbol.rotation,
+                                  "mirrored": symbol.mirror < 0} for uid, symbol in self._by_uid.items()},
+                "nets": nets}
+
+    def _place_saved(self, saved):
+        placed, added = [], []
+        for symbol in self.symbols:
+            if (entry := saved.get(symbol.uid)) is not None:
+                symbol.position = QPointF(*entry["position"])
+                symbol.rotation, symbol.mirror = entry["rotation"], -1 if entry["mirrored"] else 1
+                placed.append(symbol)
+            else:
+                added.append(symbol)
+
+        def area(symbol):
+            return symbol.rect.united(symbol.title_rect()).adjusted(-24, -12, 24, 12)
+
+        # Put a new component below whatever already occupies its automatic place.
+        for symbol in added:
+            while (other := next((other for other in placed if area(other).intersects(area(symbol))), None)) is not None:
+                symbol.position.setY(symbol.position.y() + area(other).bottom() - area(symbol).top() + 1)
+            placed.append(symbol)
+
+    def _restore_trees(self, saved):
+        for entry in saved:
+            root = self._key(entry["root"])
+            net = self.pin_nets.get(root)
+            if net is None or net in self.trees:
+                continue
+            tree = Tree(root, ground=tuple(entry["ground"]) if "ground" in entry else None)
+            joined = {root}
+            for row in entry["links"]:
+                pin = self._key(row["pin"])
+                if self.pin_nets.get(pin) == net and pin not in joined:
+                    joined.add(pin)
+                    tree.links.append(Link(pin, [tuple(point) for point in row["route"]], row["manual"]))
+            self.trees[net] = tree
+            self._adapt(net, tree)
+            if missing := [pin for pin in self.nets[net] if pin not in joined]:
+                self._extend(tree, missing, self._others(net))
+
+    # ── reading and painting ─────────────────────────────────────────────────
+    def grab(self, point, tolerance):
+        """What the pointer would pick up: a wired pin, a component or a wire run."""
+        x, y = point.toTuple()
+        for key, ((px, py), _) in self.pins.items():
+            if key in self.pin_nets and max(abs(x - px), abs(y - py)) <= tolerance:
+                return "pin", key
+        for symbol in reversed(self.symbols):
+            if symbol.rect.contains(point) or symbol.title_rect().contains(point):
+                return "symbol", symbol.uid
+        best = None
+        for wire, handle in zip(self.segments, self.handles):
+            px, py = project_on_segment(wire.start, wire.end, (x, y))
+            if handle is not None and (distance := hypot(px - x, py - y)) < tolerance:
+                best, tolerance = ("wire", handle), distance
+        return best
+
+    def pin_near(self, point, tolerance):
+        x, y = point.toTuple()
+        gaps = ((hypot(px - x, py - y), key) for key, ((px, py), _) in self.pins.items())
+        gap, key = min(gaps, key=lambda entry: entry[0])
+        return key if gap <= tolerance else None
+
+    def describe(self, net, endpoint):
+        if endpoint is not None:
+            label = self.pins[endpoint][1]
+            if net is not None:
+                return f"{label} · {self.names[net]}"
+            return f"{label} · Unwired"
+        return self.names.get(net, self.status)
+
+    def wire_label(self, net):
+        return self.names.get(net, "")
+
+    def hit(self, point, tolerance):
+        x, y = point.toTuple()
+        for endpoint, ((px, py), _) in self.pins.items():
+            if max(abs(x - px), abs(y - py)) <= tolerance:
+                return self.pin_nets.get(endpoint), endpoint
+        best = (None, None)
+        for wire in self.segments:
+            px, py = project_on_segment(wire.start, wire.end, (x, y))
+            if (distance := hypot(px - x, py - y)) < tolerance:
+                best, tolerance = (wire.net, wire.target), distance
+        return best
+
+    def paint(self, painter, colors, visible, active=None, target=None):
+        def ink(net):
+            return QColor(self.colors.get(net, colors["ground"] if net in self.ground_nets else colors["positive"]))
+
+        for paths in (self.upright, self.across):
+            for net, path in paths.items():
+                painter.setPen(QPen(ink(net), 2.4 if active == net else 1.5))
+                painter.drawPath(path)
+        for x, y, net in self.junctions:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(ink(net))
+            painter.drawEllipse(QPointF(x, y), 2.6, 2.6)
+        for x, y, net in self.grounds:
+            _paint_ground(painter, x, y, ink(net))
+
+        for symbol in self.symbols:
+            rect = symbol.rect
+            title = symbol.title_rect()
+            if not visible.intersects(rect.united(title).adjusted(-42, -PIN_LENGTH, 42, 32)):
+                continue
+            svg_name = _LEAD_ART.get(symbol.kind)
+            svg = _symbol_svg(svg_name, colors["ink"]) if svg_name else None
+            servo = symbol.kind in SERVO_KINDS
+            outline = colors["accent"] if symbol.kind == "board" else colors["ink"]
+            fill = colors["body"]
+            if symbol.kind == "uno":
+                fill, outline = ("#d9eaff", "#305b9a") if colors["scheme"] == "light" else ("#245795", "#a4caff")
+            painter.setPen(QPen(QColor(outline), 1.35))
+            painter.setBrush(QColor(fill))
+            if svg is not None:
+                painter.save()
+                painter.setTransform(symbol.transform(), combine=True)
+                svg.render(painter, symbol.body)
+                if symbol.kind == "button" and len(symbol.pins) == 1:
+                    # The grounded contact is opposite the pin, so its mark turns with the symbol.
+                    painter.translate(symbol.body.right(), 0)
+                    painter.rotate(-90)
+                    _paint_ground(painter, 0, 0, QColor(colors["ink"]))
+                painter.restore()
+            elif servo:
+                painter.save()
+                painter.setTransform(symbol.transform(), combine=True)
+                motor = QPointF()
+                painter.drawEllipse(motor, SERVO_SIZE, SERVO_SIZE)
+                horn = QPainterPath(QPointF(-2, 5))
+                horn.lineTo(20, -12)
+                horn.quadTo(25, -20, 17, -18)
+                horn.lineTo(-5, -4)
+                horn.closeSubpath()
+                painter.drawPath(horn)
+                painter.drawEllipse(motor, 5, 5)
+                painter.restore()
+            elif symbol.boxed:
+                if symbol.ic:
+                    painter.setBrush(QColor(colors["surface"]))
+                    painter.drawRect(rect)
+                else:
+                    painter.drawRoundedRect(rect, 4, 4)
+                    if symbol.headed:
+                        painter.setPen(QPen(QColor(colors["edge"]), 1))
+                        painter.drawLine(QPointF(rect.left(), rect.top() + HEADER),
+                                         QPointF(rect.right(), rect.top() + HEADER))
+                module_artwork = _MODULE_ART.get(symbol.kind)
+                if module_artwork and (icon := _symbol_svg(module_artwork, colors["ink"])) is not None:
+                    middle = symbol.transform().map(QPointF(symbol.body.right() - 31,
+                                                            (symbol.body.top() + HEADER + symbol.body.bottom()) / 2))
+                    icon.render(painter, QRectF(middle.x() - 19, middle.y() - 19, 38, 38))
+            _label(painter, title, symbol.title, colors["ink"], size=12, bold=True, align=symbol.title_align())
+            if symbol.icsp_y is not None:
+                transform = symbol.transform()
+                corner = QPointF(symbol.body.left(), symbol.icsp_y)
+                with _along(painter, transform.map(corner), transform.map(corner + QPointF(1, 0))) as ahead:
+                    _label(painter, _beside(ahead, 7, symbol.body.width() / 2 - 10, -PITCH / 2, PITCH), "ICSP",
+                           outline, size=10, bold=True, align=_ALIGN[ahead])
+            for pin in symbol.pins:
+                edge, point = symbol.terminal(pin)
+                net = self.pin_nets.get(pin.key)
+                painter.setPen(QPen(ink(net) if net is not None else QColor(colors["muted"]), 1.3))
+                painter.drawLine(edge, point)
+                if net is None:
+                    painter.setBrush(QColor(colors["paper"]))
+                    painter.drawEllipse(point, 1.7, 1.7)
+                highlight = outline if symbol.kind == "uno" else colors["accent"]
+                label_ink = highlight if pin.key == target else colors["ink"]
+                if servo:
+                    with _along(painter, point, edge) as ahead:
+                        _label(painter, _beside(ahead, 3, 31, -13, 11), pin.label, label_ink, size=9,
+                               align=Qt.AlignmentFlag.AlignHCenter)
+                elif symbol.boxed:
+                    span = symbol.body.width()
+                    width = span - 14 if symbol.kind in _MODULE_ART or len(symbol.pins) <= 1 else span / 2 - 7
+                    label = pin.label.removeprefix("/")
+                    if pin.number and not symbol.ic:
+                        label = f"{pin.number}  {label}"
+                    with _along(painter, edge, edge * 2 - point) as ahead:
+                        area = _beside(ahead, 7, width, -PITCH / 2, PITCH)
+                        _label(painter, area, label, label_ink, size=10, align=_ALIGN[ahead])
+                        if pin.label.startswith("/"):
+                            extent = QFontMetricsF(painter.font()).horizontalAdvance(label)
+                            x = area.left() if ahead > 0 else area.right() - extent
+                            painter.drawLine(QPointF(x, -5.5), QPointF(x + extent, -5.5))
+                        if symbol.ic:
+                            _label(painter, _beside(-ahead, 0, PIN_LENGTH, -12, 11), pin.number, colors["muted"],
+                                   size=9, align=Qt.AlignmentFlag.AlignHCenter)
+
+
+def save_pdf(path, diagram, font):
+    output = QSaveFile(str(path))
+    if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+        raise OSError(output.errorString())
+    writer = QPdfWriter(output)
+    writer.setTitle("MCU Simulator Schematic")
+    if diagram.bounds.width() > diagram.bounds.height():
+        writer.setPageOrientation(QPageLayout.Orientation.Landscape)
+    with QPainter(writer) as painter:
+        if not painter.isActive():
+            raise OSError("Could not draw the PDF.")
+        paper = QRectF(painter.viewport())
+        colors = drawing_theme("light")
+        painter.fillRect(paper, QColor(colors["paper"]))
+        painter.setFont(font)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        scale = min(paper.width() / diagram.bounds.width(), paper.height() / diagram.bounds.height())
+        painter.translate(paper.center())
+        painter.scale(scale, scale)
+        painter.translate(-diagram.bounds.center())
+        diagram.paint(painter, colors, diagram.bounds)
+    del writer
+    if not output.commit():
+        raise OSError(output.errorString())

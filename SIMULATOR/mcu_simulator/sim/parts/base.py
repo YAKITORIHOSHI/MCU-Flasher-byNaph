@@ -1,0 +1,147 @@
+"""Part base class + catalog metadata."""
+
+from __future__ import annotations
+
+from sim.pinhub import MCU
+
+# Filled in by basic/sensors/displays imports at the bottom of this file.
+CATALOG: dict[str, type] = {}
+
+
+class PropDef:
+    __slots__ = ("ptype", "default", "label", "minimum", "maximum", "choices", "step")
+
+    def __init__(self, ptype: str, default, label: str, minimum=None, maximum=None,
+                 choices: list | None = None, step=None):
+        self.ptype = ptype  # int | float | bool | choice | str
+        self.default = default
+        self.label = label
+        self.minimum = minimum
+        self.maximum = maximum
+        self.choices = choices or []
+        self.step = step
+
+
+class Part:
+    KIND = "part"
+    LABEL = "Part"
+    SIZE = (80, 60)  # default canvas footprint in px
+    FAST_SIGNALS = False  # talks in microseconds, which the ESP32 emulator does not pass on
+
+    def __init__(self, pid: str, props: dict | None = None):
+        self.id = pid
+        self.props: dict = {}
+        self.props.update(self._defaults())
+        if props:
+            for key, value in props.items():
+                if key in self.props or key.startswith("_"):
+                    self.props[key] = value
+        # electrical state used by the hub
+        self.broken = False
+        self._drive_level: int | None = None
+        self._pull: bool | None = None
+        self._analog_volts: float | None = None
+        self.hub = None
+        self.emit = None  # set by the engine: fn(event, **data)
+
+    def _defaults(self) -> dict:
+        out = {}
+        for name in dir(type(self)):
+            pd = getattr(type(self), name, None)
+            if isinstance(pd, PropDef):
+                out[name] = pd.default
+        return out
+
+    def prop_defs(self) -> dict[str, PropDef]:
+        out = {}
+        for name in dir(type(self)):
+            pd = getattr(type(self), name, None)
+            if isinstance(pd, PropDef):
+                out[name] = pd
+        return out
+
+    def set_prop(self, name: str, value) -> None:
+        if name in self.props:
+            self.props[name] = value
+            self.on_prop(name, value)
+
+    def on_prop(self, name: str, value) -> None:  # noqa: B027
+        pass
+
+    @property
+    def live(self) -> bool:
+        """Whether the part sits in a circuit that is switched on."""
+        return self.hub is not None and self.hub.live
+
+    # ── electrical interface ─────────────────────────────────────────────────
+    def terminals(self) -> dict[str, dict]:
+        """{pin_name: {"kind": "digital"|"analog"|"i2c", "label": str, "hint": str}}"""
+        return {}
+
+    @property
+    def beyond_esp(self) -> bool:
+        """Whether an ESP32 is wired to a signal of this part that its emulator samples too slowly."""
+        if not self.FAST_SIGNALS or self.hub is None:
+            return False
+        nets = (self.hub.nets.get(self.hub.term_net.get((self.id, pin))) for pin in self.terminals()
+                if pin not in ("VCC", "GND"))
+        return any(kind == MCU and isinstance(key, tuple) and key[0] in self.hub.logic_volts and isinstance(key[1], int)
+                   for net in nets if net is not None for kind, key in net.members)
+
+    def internal_connections(self):
+        """Pairs of directly connected terminals within a passive part."""
+        return ()
+
+    def pin_drive(self, pin):
+        return self._drive_level, None
+
+    def on_attached(self, engine) -> None:  # noqa: B027
+        """Called by the engine after hub registration."""
+        pass
+
+    def on_net(self, pin_name: str, net, cycles: int) -> None:  # noqa: B027
+        pass
+
+    def on_clock_reset(self) -> None:  # noqa: B027
+        """Called before the MCU clock returns to cycle zero."""
+
+    def tick(self, dt: float, cycles: int) -> None:  # noqa: B027
+        pass
+
+    def state(self) -> dict:
+        """GUI-facing snapshot for drawing."""
+        return {}
+
+    def destroy(self) -> None:  # noqa: B027
+        pass
+
+    def serialize(self) -> dict:
+        return {"kind": self.KIND, "props": dict(self.props)}
+
+    @staticmethod
+    def load_props(cls, data: dict) -> dict:
+        return {k: v for k, v in (data or {}).items()}
+
+
+class PoweredPart(Part):
+    """A module with distinct VCC and ground terminals."""
+
+    SUPPLY_MIN = 3.0
+    SUPPLY_MAX = 5.5
+
+    def terminals(self) -> dict[str, dict]:
+        voltage = "5 V" if self.SUPPLY_MIN >= 4.5 else "3.3 V or 5 V"
+        return {"VCC": {"kind": "power", "label": f"VCC ({voltage})"},
+                "GND": {"kind": "power", "label": "GND"}}
+
+    @property
+    def supply_voltage(self) -> float:
+        if self.broken:
+            return 0.0
+        voltage = self.hub.supply_voltage(self.id) if self.hub else 5.0
+        # Above its rating a module keeps working until the stress model breaks it.
+        return min(voltage, self.SUPPLY_MAX) if voltage >= self.SUPPLY_MIN else 0.0
+
+    @property
+    def powered(self) -> bool:
+        return self.supply_voltage > 0

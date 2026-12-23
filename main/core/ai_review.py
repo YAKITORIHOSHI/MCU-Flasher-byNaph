@@ -46,6 +46,7 @@ from main.core.file_utils import (
 )
 from main.core import ai_revert
 from main.core.ghost_sketch import has_ghost_recovery_history, is_ghost_project
+from main.core.simulator_link import saved_by_simulator
 
 # A restored review whose file no longer holds the AI content it recorded was
 # changed while MCU Flasher was not watching this project (the app was closed
@@ -1493,6 +1494,7 @@ class AIEditWatcher(QObject):
     on the GUI thread. Scan completions belong to the captured project only.
     """
     ai_edit_detected = Signal(str, str, str, bool, bool)  # (path, before, after, before_exists, after_exists)
+    simulator_saved = Signal(str, str, bool, bool)        # (path, after, before_exists, after_exists)
     _scan_finished = Signal(object)
 
     SKETCH_EXTS = {".ino", ".cpp", ".c", ".h", ".hpp", ".s", ".py", ".txt", ".md"}
@@ -1508,6 +1510,7 @@ class AIEditWatcher(QObject):
             Path(project_dir).resolve(strict=False) if project_dir else None
         )
         self.review_manager = review_manager
+        self.has_unsaved_changes: Callable[[Path], bool] = lambda _path: False  # asked from the scan's thread
         self._baseline_contents: dict[str, str] = {}
         self._baseline_mtimes: dict[str, tuple] = {}
         self._pending_settle: dict[str, dict] = {}
@@ -1832,6 +1835,19 @@ class AIEditWatcher(QObject):
             eligible = [event for event in events
                         if versions.get(event[0], 0) == self._save_versions.get(event[0], 0)
                         and event[0] not in self._user_operations]
+        # The MCU Simulator works in the same folder: what it saves is the user's own edit. A file with
+        # unsaved changes here, or one already in review, still goes through the review.
+        simulator = []
+        for event in list(eligible):
+            key, path, _before, after, _existed, exists = event
+            relative = os.path.relpath(path, project).replace(os.sep, "/")
+            if not saved_by_simulator(project, relative, after if exists else None):
+                continue
+            if self.has_unsaved_changes(Path(path)) or self.review_manager.has_pending_ai_edit(path):
+                event_contexts[key] = {"id": f"simulator:{time.time_ns()}", "prompt": "Saved in MCU Simulator"}
+            else:
+                eligible.remove(event)
+                simulator.append(event)
         # Journal I/O is rare, but must also stay off the GUI thread. The
         # manager checks the captured project atomically with journal mutation.
         for key, *event in eligible:
@@ -1851,7 +1867,7 @@ class AIEditWatcher(QObject):
                 prompt_context=event_contexts.get(key))
             if result and result != "cancelled":
                 published.append((key, *event))
-        return {"generation": generation, "events": published,
+        return {"generation": generation, "events": published, "simulator": simulator,
                 "files": [str(path) for path in watched], "save_versions": versions}
 
     def _finish_scan(self, result) -> None:
@@ -1877,6 +1893,8 @@ class AIEditWatcher(QObject):
                                         != self._save_versions.get(key, 0))
                 if not saved_since_scan:
                     self.ai_edit_detected.emit(*event)
+            for key, path, _before, after, existed, exists in result.get("simulator", []):
+                self.simulator_saved.emit(path, after, existed, exists)
             self._timer.setInterval(self._settle_interval if settling else self._idle_interval)
         if not self._closed and (again or not valid):
             self._wake_timer.start()

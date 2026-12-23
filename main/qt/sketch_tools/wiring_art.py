@@ -115,13 +115,19 @@ def _capacitor(art, kind):
         art.line((30, 11), (41, 11), color="#e2a967", width=2)
 
 
-def _led(art, kind):
-    color = "#326c88" if "IR" in kind or "RGB" in kind else "#a53d40"
+_LED_COLORS = {"RED": ("#a53d40", "#f58a78"), "GREEN": ("#2f7d4a", "#92e0a4"), "BLUE": ("#2f62b0", "#9cc4ff"),
+               "YELLOW": ("#a97c14", "#ffe07a"), "ORANGE": ("#b0591d", "#ffb877"), "WHITE": ("#8f9ba1", "#ffffff")}
+
+
+def _led(art, kind, name=""):
+    color, glow = next((pair for word, pair in _LED_COLORS.items() if word in name.upper()), _LED_COLORS["RED"])
+    if "IR" in kind or "RGB" in kind:
+        color, glow = "#326c88", "#8cc8e0"
     for x, bottom in ((31, 39), (41, 43)):
         art.line((x, 29), (x, bottom), width=2)
     art.box(24, 6, 24, 28, color, 10)
     art.box(21, 26, 30, 8, color, 3)
-    art.circle(36, 15, 5, "#8cc8e0" if color == "#326c88" else "#f58a78", None)
+    art.circle(36, 15, 5, glow, None)
     if "RGB" in kind:
         for x, color in ((30, "#f27f81"), (36, "#81e1a8"), (42, "#9cc8ff")):
             art.circle(x, 22, 2, color, None)
@@ -311,7 +317,94 @@ def _rgb_strip(art, _kind):
             art.circle(x + offset, 22, .85, color, None)
 
 
+def _servo(art, _kind):
+    art.box(8, 13, 56, 20, "#2f6fae", 2)
+    for x in (11, 61):
+        art.circle(x, 23, 2, "#e9eff1")
+    art.box(16, 8, 40, 30, "#3b82c8", 3)
+    art.circle(44, 23, 9, "#e9eff1")
+    art.box(22, 20, 25, 6, "#e9eff1", 3)
+    art.circle(44, 23, 2.4, _STEEL)
+
+
+def _oled(art, _kind):
+    art.box(9, 2, 54, 40, "#24507a", 3)
+    for x in (27, 33, 39, 45):
+        art.circle(x, 6, 1.6, _GOLD, None)
+    art.box(12, 10, 48, 26, "#11181d", 2)
+    art.line((17, 16), (38, 16), color="#8fd6ff", width=2)
+    art.line((17, 22), (50, 22), color="#e9f5fb", width=1.5)
+    art.line((17, 30), (24, 26), (31, 31), (39, 25), (48, 29), color="#8fd6ff", width=1.3)
+
+
+def _seven_segment(art, _kind):
+    art.box(6, 9, 60, 26, "#1d262c", 3)
+    for x in (12, 25, 40, 53):
+        art.line((x, 14), (x + 7, 14), (x + 7, 30), (x, 30), (x, 14), color="#f0564f", width=1.8)
+        art.line((x, 22), (x + 7, 22), color="#f0564f", width=1.8)
+    for y in (18, 26):
+        art.circle(36, y, 1.2, "#f0564f", None)
+
+
+def _ldr(art, _kind):
+    art.line((30, 32), (30, 43), width=2)
+    art.line((42, 32), (42, 43), width=2)
+    art.circle(36, 19, 15, "#e2c791")
+    art.line((26, 13), (46, 13), (46, 17), (26, 17), (26, 21), (46, 21), (46, 25), (28, 25), color="#a2453c", width=1.8)
+
+
+def _pir(art, _kind):
+    art.box(10, 5, 52, 34, _PCB, 3)
+    art.circle(36, 22, 16, "#eef1ee")
+    for radius in (11, 6):
+        art.circle(36, 22, radius, None, "#b7c3c1")
+    art.line((20, 22), (52, 22), color="#b7c3c1")
+    art.line((36, 6), (36, 38), color="#b7c3c1")
+
+
+def _gas(art, _kind):
+    art.box(10, 5, 52, 34, _BLUE, 3)
+    art.circle(36, 22, 15, _STEEL)
+    art.circle(36, 22, 11, "#8d9da3")
+    for offset in range(-8, 9, 4):
+        art.line((36 + offset, 14), (36 + offset, 30), color="#5b6b72")
+        art.line((28, 22 + offset), (44, 22 + offset), color="#5b6b72")
+
+
+def _encoder(art, _kind):
+    art.box(12, 3, 48, 38, _PCB, 3)
+    art.box(20, 6, 32, 32, _STEEL, 3)
+    art.circle(36, 22, 12, "#3a4a53")
+    art.line((36, 22), (43, 14), color="#eef4f5", width=2.4)
+
+
+def _keypad(art, _kind):
+    art.box(13, 1, 46, 42, "#27313a", 3)
+    for row in range(4):
+        for column in range(4):
+            art.box(17 + column * 10, 4 + row * 9.5, 8, 7.5, "#b8474a" if column == 3 else "#3f7fb4", 1.5, None)
+
+
+def _motor_driver(art, _kind):
+    art.box(6, 3, 60, 38, "#a3323a", 3)
+    art.box(22, 6, 28, 17, "#26323a", 1)
+    for x in range(25, 49, 5):
+        art.line((x, 7), (x, 22), color="#70818a", width=1.6)
+    for x in (8, 54):
+        art.box(x, 12, 10, 20, "#3283b8", 1)
+        for y in (17, 27):
+            art.circle(x + 5, y, 2.6, _STEEL)
+    art.box(25, 31, 22, 7, "#3283b8", 1)
+    for x in (30, 36, 42):
+        art.circle(x, 34.5, 1.8, _STEEL)
+
+
 _ART = {
+    "SERVO": _servo, "WOKWI_SERVO": _servo, "OLED": _oled, "SSD1306": _oled, "CHIP_SSD1306": _oled,
+    "TM1637": _seven_segment, "7SEGMENT": _seven_segment, "LDR": _ldr, "PHOTORESISTOR": _ldr, "PIR": _pir,
+    "GAS_SENSOR": _gas, "ROTARY_ENCODER": _encoder, "ENCODER": _encoder, "KEYPAD": _keypad,
+    "MOTOR_DRIVER": _motor_driver, "L298N": _motor_driver, "DS18B20": _transistor, "IR_RECEIVER": _transistor,
+    "LCD": _display, "LCD1602": _display, "WOKWI_LCD1602": _display,
     "RESISTOR": _resistor, "BRIDGE_RECTIFIER": _diode, "LED": _led, "IR_LED": _led, "RGB_LED": _led,
     "LED_STRIP": _rgb_strip, "NEOPIXEL": _rgb_strip, "WOKWI_NEOPIXEL": _rgb_strip,
     "DHT11": _dht, "DHT22": _dht, "DHT": _dht, "CHIP_DHT": _dht,
@@ -343,9 +436,11 @@ def component_art(kind, group):
     return _GROUP_ART.get(group, _module)
 
 
-def paint_component(painter, rect, kind, group):
+def paint_component(painter, rect, kind, group, name=""):
+    """``name`` is the sketch's own name for the part: RED_LED is drawn red, GREEN_LED green."""
     painter.save()
     painter.translate(rect.x(), rect.y())
     painter.scale(rect.width() / 72, rect.height() / 44)
-    component_art(kind, group)(_Art(painter), normalize_type(kind))
+    draw = component_art(kind, group)
+    draw(_Art(painter), normalize_type(kind), *((name,) if draw is _led else ()))
     painter.restore()

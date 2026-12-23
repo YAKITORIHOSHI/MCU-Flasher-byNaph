@@ -72,6 +72,21 @@ class ReleaseSourceChecks(unittest.TestCase):
             with self.subTest(cpu=name), self.assertRaisesRegex(RuntimeError, 'Lite'):
                 build_release.validate_lite_entries({**entries, name: (wrong_cpu, mode)})
 
+    def test_release_preserves_simulator_programs_and_emulators(self):
+        entries = {name: ((ROOT / name).read_bytes(), 0o755) for name in build_release.REQUIRED_SIMULATOR_ENTRIES}
+        build_release.validate_simulator_entries(entries)
+        for name in entries:
+            with self.subTest(missing=name), self.assertRaisesRegex(RuntimeError, 'Simulator'):
+                build_release.validate_simulator_entries({key: value for key, value in entries.items() if key != name})
+        for name in build_release.SIMULATOR_LAUNCHERS:
+            with self.subTest(mode=name), self.assertRaisesRegex(RuntimeError, 'executable'):
+                build_release.validate_simulator_entries({**entries, name: (entries[name][0], 0o644)})
+        # The Simulator runs on AMD64 only: an ARM64 or 32-bit program must never reach a release.
+        for name, wrong in (('SIMULATOR/UBUNTU', lite_elf(183)),
+                            ('SIMULATOR/WINDOWS.exe', (ROOT / 'LAUNCHER/WINDOWS.exe').read_bytes())):
+            with self.subTest(cpu=name), self.assertRaisesRegex(RuntimeError, 'Simulator'):
+                build_release.validate_simulator_entries({**entries, name: (wrong, 0o755)})
+
     def test_release_refuses_damaged_windows_executable(self):
         entries = self.launcher_entries()
         name = 'LAUNCHER/WINDOWS.exe'
@@ -198,6 +213,10 @@ class ReleaseArchiveChecks(unittest.TestCase):
             'LITE-MODE/UBUNTU': lite_elf(62),
             'LITE-MODE/UBUNTU_ARM64': lite_elf(183),
             'LITE-MODE/run.sh': b'#!/bin/sh\n',
+            'SIMULATOR/run.sh': b'#!/bin/sh\n',
+            'SIMULATOR/WINDOWS.exe': (ROOT / 'SIMULATOR/WINDOWS.exe').read_bytes(),
+            **{f'SIMULATOR/{name}': lite_elf(62) for name in ('UBUNTU', 'LINUX_MINT', 'FEDORA')},
+            **{f'SIMULATOR/prebuilt/qemu-{name}-amd64.zip': b'emulator fixture\n' for name in ('linux', 'windows')},
             # Python's embeddable package as committed, sourceless .pyc and all; run.vbs copies it to src/_python.
             'src/python-runtime/Lib/os.pyc': b'committed runtime fixture\n',
         }
@@ -231,7 +250,8 @@ class ReleaseArchiveChecks(unittest.TestCase):
         # Record every archived mode in Git: Windows and SMB may expose
         # synthetic working modes, including executable data files.
         for name in committed:
-            executable = ((name in build_release.REQUIRED_LAUNCHERS or name in build_release.REQUIRED_LITE_ENTRIES)
+            executable = ((name in build_release.REQUIRED_LAUNCHERS or name in build_release.REQUIRED_LITE_ENTRIES
+                           or name in build_release.SIMULATOR_LAUNCHERS)
                           and not name.endswith(('.exe', '.md')))
             self.git('update-index', '--chmod=+x' if executable else '--chmod=-x', '--', name)
         hooks = self.fixture / 'empty-hooks'

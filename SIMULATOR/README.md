@@ -1,0 +1,124 @@
+# MCU Simulator BETA
+
+Draw a circuit, write the Arduino sketch for each board in it, and press **Play**. The simulator runs the sketch on an emulated **Arduino Uno**, **ESP32 DevKit V1**, **ESP32 DevKitC V4**, **ESP32-S3** or **ESP32-C3**, and the parts behave as they would on a bench: they dim, stall or burn out when they are wired or powered wrongly.
+
+It comes with MCU Flasher and opens the same sketch folders.
+
+![MCU Simulator](mcu_simulator/selftest/window_light.png)
+
+## What it needs
+
+- A 64-bit AMD or Intel computer (AMD64). ARM is not supported.
+- Windows 10 or 11, Ubuntu 24.04 LTS or newer, Linux Mint 22 or newer, or Fedora 44 or newer.
+- About 1 GB of free disk space, and about 5 GB more while the optional ESP32 compiler installs.
+- The complete MCU Flasher folder around this one. Get it as described in the [main README](../README.md).
+
+## Start
+
+| System | Open this file in `SIMULATOR` |
+| --- | --- |
+| Windows | `WINDOWS.exe` |
+| Ubuntu | `UBUNTU` |
+| Linux Mint | `LINUX_MINT` |
+| Fedora | `FEDORA` |
+
+Every start checks what the simulator needs and installs what is missing: Qt, the Uno processor, the ESP32 emulators, Arduino CLI and the Uno compiler. The first start needs the internet and takes a few minutes. On Linux it may ask for your password to install system libraries. Setup also adds **MCU Simulator** to the Start menu or applications menu.
+
+The **ESP32 compiler** is optional, because it is about 1 GB to download and uses about 3.3 GB. Setup offers it until it is installed, except when it opens a circuit without an ESP32 board.
+
+From a terminal on Linux:
+
+```bash
+SIMULATOR/run.sh                                        # set up what is missing, then open the simulator
+SIMULATOR/run.sh path/to/firmware.hex                   # run a finished Uno build (.hex, .elf or .bin)
+SIMULATOR/run.sh --board esp32-devkit-v1 path/to/flash.bin
+SIMULATOR/run.sh --setup esp32                          # only set up, with the ESP32 compiler
+```
+
+`WINDOWS.exe` takes the same firmware and `--board` options.
+
+## Projects
+
+The simulator works on **Standard Arduino C++** sketch folders, the same ones that MCU Flasher uses.
+
+- **Existing** opens a sketch folder, its main `.ino` file or a `.mcusim` file. The circuit is saved beside the sketch under the same name: `OTA_TEST.ino` gets `OTA_TEST.mcusim`. MCU Flasher uploads that file to the cloud with the sketch.
+- **New** creates a sketch folder with a Blink sketch.
+- **Ghost Sketch** is a temporary project. Saving it asks for a folder.
+
+**Flash** opens the sketch in MCU Flasher for a real board, and **Simulate** there comes back here. Both can stay open: each saves before it switches, and shows what the other one saved.
+
+## Build a circuit
+
+1. Choose a board or part in **Components** and click the map to place it. A circuit can hold up to eight boards, also several of the same kind.
+2. Click a pin and then another pin to wire them. Click the map in between to place bends.
+3. Write the sketch in **MCU → Sketch**, and press **Play**.
+
+| To do this | Use |
+| --- | --- |
+| Move around the map | Hold the middle mouse button, or the right button on an empty spot, and drag |
+| Select several things | Drag with the left button on an empty spot, or `Ctrl`+click |
+| Zoom | Scroll, or `+`, `-` and `0` |
+| Rotate or mirror a part | `R`, `Shift+R`, `M` |
+| Change a part's settings | Double-click it |
+| Plug USB in or out | Click the board's USB plug |
+| Undo, redo, copy, paste, delete | `Ctrl+Z`, `Ctrl+Y`, `Ctrl+C`, `Ctrl+V`, `Delete` |
+| Play or pause, reset, save | `F5`, `Ctrl+R`, `Ctrl+S` |
+
+- **Play** first compiles only the sketches that changed. **Compile & Upload** loads one board and leaves the others running.
+- **Stop** ends the simulation, so that you can change the circuit. **Reset** repairs broken parts and boards and restarts them with the code they have.
+- **Sketch** opens every file of the project: `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.md` with a preview, `.txt`, `.html`, `.css` and `.js`.
+- **Schematic** draws the same circuit as a diagram. You can rearrange and rewire it, and export it as a PDF.
+- **Resources** shows the installed Arduino libraries and the library index, and installs more.
+
+## Parts
+
+| Component | Pads | Typical wiring | Interaction |
+| --- | --- | --- | --- |
+| **LED** | `A` (anode), `K` (cathode) | Digital or PWM output → series resistor → `A`. Connect `K` to `GND`. | Brightness follows the output or PWM duty when both leads are wired, and drops with the voltage of an overloaded board. Sustained overcurrent or excessive reverse voltage can burn it out. |
+| **RGB LED** | `R`, `G`, `B`, `COM` | `R`/`G`/`B` → three PWM pins (e.g. D9/D10/D11) | Per-channel brightness; **Common** cathode/anode in properties. |
+| **Pushbutton** | `P` | `P` → D2 (enable `INPUT_PULLUP` in firmware) | Hold the body on the canvas or the **Hold to press** button in Inspector; pulls the pin low while held. |
+| **Potentiometer** | `W`, `VCC`, `GND` | `W` → A0–A5, `VCC` → 3.3 V or 5 V, `GND` → GND | The 0–100% slider scales the wiper voltage to the selected supply. |
+| **Photoresistor (LDR)** | `S`, `VCC`, `GND` | `S` → an analog pin, `VCC` → 3.3 V or 5 V, `GND` → GND | The light slider changes the analog output within the selected supply. |
+| **Resistor** | `1`, `2` | Any net | Set resistance in **Properties**. The resistor opens if its modeled dissipation stays above ¼ W. |
+| **Breadboards** | Rows `A`–`J` with 17, 30, or 63 columns. Small and full-size boards include `T+`, `T-`, `B+`, and `B-` rails. | Feed each rail with the required supply or ground. Attach signal and component leads to the strip holes. | Groups `A`–`E` and `F`–`J` each connect five holes per column. The full-size split model disconnects rail holes 25 and 26. |
+| **Piezo buzzer** | `S`, `GND` | `S` → a digital/PWM pin, `GND` → GND | Passive or Active type in Properties. Shows tone frequency on the canvas and in Inspector. |
+| **Servo motor** | `SIG`, `VCC`, `GND` | `SIG` → D9 (or another GPIO), `VCC` → 5V, `GND` → GND | Measures the command pulse (544–2400 µs) and turns the horn toward the resulting angle at up to 360°/s. Slows down below 5 V and shows **no power** below 3.5 V, or when `VCC` or `GND` is missing. |
+| **Servo 360°** | `SIG`, `VCC`, `GND` | `SIG` → D9 (or another GPIO), `VCC` → 5V, `GND` → GND | Uses pulse width to set continuous speed and direction. Slows down below 5 V. Stops near 1,500 µs or when the signal or power drops. |
+| **DHT22** | `DATA`, `VCC`, `GND` | `DATA` → a digital pin with pull-up, `VCC` → 3.3 V or 5 V, `GND` → GND | Temperature and humidity controls drive the single-wire protocol. |
+| **HC-SR04** | `TRIG`, `ECHO`, `VCC`, `GND` | `TRIG` and `ECHO` → two digital pins, `VCC` → 5 V, `GND` → GND | Set distance from 2–400 cm. ECHO pulse width follows the distance. |
+| **OLED SSD1306** | `SDA`, `SCL`, `VCC`, `GND` | `SDA` → A4, `SCL` → A5, `VCC` → 3.3 V or 5 V, `GND` → GND | I²C breakout with default address `0x3C` and optional `0x3D`. The canvas shows its framebuffer. |
+| **LCD 16×2 (HD44780)** | `RS`, `E`, `D0`–`D7`, `VCC`, `GND` | `VCC` → 5 V, `GND` → GND. In 4-bit mode use `RS`, `E`, and `D4`–`D7`. | The canvas displays character glyphs. Set the row and column count in Properties. |
+
+The library also has digital ICs such as gates, shift registers and level shifters.
+
+## Power
+
+| Board | USB gives | Other power inputs |
+| --- | --- | --- |
+| Arduino Uno | 5 V at 0.5 A | **VIN** at 7–12 V, or **5V** at 4.75–5.25 V with USB unplugged |
+| ESP32 DevKit V1, ESP32-S3 | 5 V at 2 A | **VIN** at 4.75–5.25 V, or **3V3** at 3.0–3.6 V |
+| ESP32 DevKitC V4, ESP32-C3 | 5 V at 2 A | **5V** at 4.75–5.25 V, or **3V3** at 3.0–3.6 V |
+
+- When the parts ask for more than USB can give, the voltage falls: LEDs dim, servos slow down and boards restart. Give the servos a **DC supply** and join its GND with the board's GND.
+- A part over its limits shows a warning, heats up and then breaks. It stays broken until **Reset** or **Stop**.
+- Scroll over a knob of the DC supply to change it by 0.1.
+
+## ESP32 limits
+
+The ESP32 boards run in Espressif's QEMU emulator. DevKit V1, DevKitC V4 and ESP32-S3 have digital pins, PWM and single ADC readings. ESP32-C3 has its serial monitor only. The emulator has no Wi-Fi or Bluetooth, no pin interrupts, and no I²C or SPI on the pins.
+
+To let two boards talk, join their GND pins and connect each TX to the other's RX: D1 and D0 on the Uno, GPIO 1 and 3 on the ESP32, GPIO 43 and 44 on the ESP32-S3. On an ESP32-S3, compile with **USB CDC On Boot** disabled.
+
+[examples](examples/) has sketches and ESP32 images to try.
+
+## When something goes wrong
+
+- Setup writes `setup.log` in `SIMULATOR/.runtime/linux-amd64` on Linux and in `%LOCALAPPDATA%\Naph\MCU Simulator\windows-amd64` on Windows. **Show log** in the setup window shows the same.
+- Deleting that folder makes the next start install everything again. Your projects are not in it.
+- `MCU_SIM_EDITOR=plain` replaces the code editor with a simple one, for a computer with little memory.
+
+## Changing the simulator
+
+Start with [AGENTS.md](AGENTS.md). It leads to a map of the code, the rules the simulator follows and the tests.
+
+The component drawings come from [Wokwi Elements](https://github.com/wokwi/wokwi-elements) under the [MIT license](mcu_simulator/gui/WOKWI-LICENSE). The ESP32 emulators are [Espressif's QEMU](https://github.com/espressif/qemu) under the GPL, built by [build-qemu.sh](build-qemu.sh) with [this change](esp32-gpio.patch).

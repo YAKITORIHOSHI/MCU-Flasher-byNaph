@@ -1,0 +1,36 @@
+# MCU Simulator: start here
+
+This folder is MCU Simulator, a PySide6 desktop app that runs Arduino sketches on a drawn circuit with an Arduino Uno and ESP32 boards. It has its own skills, which say how the app must behave and where that lives in the code. They are plain Markdown, so any AI tool can read them, with or without skill support.
+
+## Before you change anything
+
+1. Read `.agents/skills/simulator-start-here/SKILL.md`. It has the map of the code, how to run the app and how to work safely.
+2. Read `.agents/skills/simulator-user-rules/SKILL.md`. These are the owner's own decisions. Keep every one of them unless the owner asks for something else.
+3. Read the skill for the area you touch, from the list below.
+
+## The skills
+
+| Read this | When the work is about |
+| --- | --- |
+| `.agents/skills/simulator-start-here/SKILL.md` | Anything. The map, running the app, safe working |
+| `.agents/skills/simulator-user-rules/SKILL.md` | Anything a person can see or do. What the owner asked for and which test holds it |
+| `.agents/skills/simulator-electrical/SKILL.md` | Nets, supplies, USB power and undervolt, current, overload, damage, warnings |
+| `.agents/skills/simulator-boards/SKILL.md` | Boards, pin headers, board drawings, USB plugs |
+| `.agents/skills/simulator-components/SKILL.md` | Parts such as LEDs, servos, sensors, displays, ICs and the DC supply |
+| `.agents/skills/simulator-wiring/SKILL.md` | The circuit canvas, wires, breadboards and the Schematic tab |
+| `.agents/skills/simulator-sketches/SKILL.md` | Sketches, compiling, Play, uploads, the Uno processor, the ESP32 emulator, serial |
+| `.agents/skills/simulator-projects/SKILL.md` | Saved projects, the file format, opening older files, undo |
+| `.agents/skills/simulator-interface/SKILL.md` | The window, tabs, panels, themes, timers, threads |
+| `.agents/skills/simulator-platforms/SKILL.md` | Windows, Linux, launchers, runtimes, setup, prebuilt tools, settings |
+| `.agents/skills/simulator-testing/SKILL.md` | Which selftest to run and how |
+| `.agents/skills/simulator-add-board/SKILL.md` | Adding a board, step by step |
+| `.agents/skills/simulator-add-component/SKILL.md` | Adding a part, step by step |
+| `.agents/skills/simulator-add-behavior/SKILL.md` | Changing or adding a behavior, step by step |
+
+## Always
+
+- Change the skill in the same change as the behavior it describes. Then run `selftest/test_skills.py` with any Python 3.10 or newer. It fails when a skill names something that no longer exists.
+- When the owner decides something new, add it to `simulator-user-rules` with their own words, the code and the test.
+- Where a skill and the code disagree, the owner's rule wins over the code, and the code wins over any other description. Say which one was wrong and fix it.
+- Work inside this folder. The rest of the checkout is MCU Flasher, a separate app that shares some code with this one.
+- Commit or push only when the owner asks. This folder is part of a public repository.

@@ -1,0 +1,73 @@
+---
+name: simulator-electrical
+description: How MCU Simulator models electricity. Covers nets, resistors, supplies, the USB limit and undervolt, the DC supply, current draw, overload, burning, damage and reset. Read before touching sim/pinhub.py, sim/power.py, sim/usb_rail.py, sim/dc_load.py, sim/stress.py or sim/light.py.
+---
+
+# The electrical model
+
+The model aims for results a person would recognise from a bench. It is not a full circuit solver. Simplifications are marked in the code with a comment that starts with "shortcut:" and says what a better model would need. Keep that habit, so nobody mistakes an estimate for a fact.
+
+## Nets
+
+- `sim/pinhub.py::PinHub` joins wired terminals into nets and works out one state for each: level, pull, PWM, analog voltage, rail voltage or short. `sim/pinhub.py::PinHub.recompute` holds those rules.
+- Two different rails on one net, or a high and a low output together, are a short. A shorted net has no level.
+- **A resistor does not join its two nets.** A part that can be driven through a resistor must follow `sim/pinhub.py::PinHub.resistor_path`. Reading only its own net makes the part look dead behind a resistor. Test every new part both with and without one.
+- A terminal is written as an owner and a pin. The first board's pins keep plain names and every later board's pins carry the board's id. Always build the key with `sim/pinhub.py::board_pin`, never by hand.
+- Breadboard strips and other fixed joints come from `sim/parts/base.py::Part.internal_connections`.
+- Feedback between ICs is settled a limited number of times by `sim/pinhub.py::PinHub.outputs_changed`, so an oscillating circuit cannot freeze the app.
+
+## The circuit is off until Play
+
+`sim/engine.py::SimulatorEngine.set_live` switches the whole circuit. While it is off, every net floats, supplies give nothing and parts rest. The engine starts switched on so that tests can use it directly, and the window switches it off at launch. A part that shows anything must follow `sim/parts/base.py::Part.live`.
+
+## Where power comes from
+
+- `sim/power.py::resolve_power` finds each board's source from USB, enabled DC supplies and the outputs of boards that already have power. A board can feed another board, but a loop cannot start itself.
+- `sim/power.py::input_limits` holds the accepted voltage for each input pin, and `sim/power.py::BoardPower` the result, including the sentence that the person reads.
+- Too little voltage leaves a board off with a reason. Too much keeps it running while it burns. See `simulator-user-rules`.
+- `sim/engine.py::SimulatorEngine.planned_power` says what a board would run from after Play, so the window can explain a stopped circuit.
+- A part with VCC and GND both unwired gets the simulator's own supply. Old projects with only a signal wire depend on it. See `sim/pinhub.py::PinHub.supply_voltage`.
+
+## Current
+
+- `sim/dc_load.py::DCLoad` solves resistors and LEDs that hang on one DC supply. `sim/power.py::supply_loads` adds the boards as typical loads and each servo's present current.
+- The supply obeys its voltage, current and power limits, and reports which one is in charge. See `sim/dc_load.py::DCLoad.limit` and `sim/parts/integrated.py::DCSupply`.
+- Board currents are in `sim/power.py::BOARD_AMPS`. Servo currents are constants in `sim/parts/sensors.py::_ServoMotor`, and `sim/parts/sensors.py::_ServoMotor.load_amps` gives the current of the moment: resting, moving, or much more as it starts or turns around. When you change a value, use a datasheet and list it in `README.md`.
+
+## USB limit and undervolt
+
+The owner set the limits: 0.5 A for the Uno, as its real fuse allows, and 2 A for every ESP32 board. `sim/power.py::usb_amps` holds them.
+
+- `sim/usb_rail.py::UsbRail` is one 5 V net fed by USB. Boards with joined 5 V pins add up their plugs, each with its own limit. Boards that share only GND each have their own supply. `sim/usb_rail.py::usb_rails` finds the groups after each change of wiring.
+- **ESP32 boards:** the voltage holds up to the limit. Past it, `sim/usb_rail.py::UsbRail.solve` lowers the voltage until the parts draw no more.
+- **The Uno:** its supply is a little soft, so every load costs some voltage. It gives more than its limit for a moment, so one servo can start. A lasting overload heats `sim/usb_rail.py::Fuse`, which cuts the power until it cools.
+- One servo starting on an Uno must not raise the warning, because that is normal on a real one. Several starting together must.
+- `sim/engine.py::SimulatorEngine._power_step` works this out in small steps, because a servo's start lasts only some hundredths of a second.
+- **LEDs** dim with the voltage. The canvas shows the lowest moment, so a short dip is visible as a flicker. See `sim/light.py::LightOutput.lowest_at`.
+- **Servos** slow down, then stop, and start again when the voltage is back. See `sim/parts/sensors.py::_ServoMotor.run_motor`.
+- **All boards** restart when the voltage falls under `sim/usb_rail.py::UsbRail.reset_volts`, and boot after it has been steady for a moment. Until then they are in `sim/engine.py::SimulatorEngine.browned_out`.
+- **Analog readings** of a divider on the same rail stay correct, because the Uno measures against its own supply.
+- The warning from `sim/usb_rail.py::UsbRail.alert` stays a little after each dip, so it can be read. It tells the person to use an external supply.
+
+**Undervolt never damages anything**, and it ends by itself when the load is gone. A reset also gives the Uno a cold fuse. Do not mix it with the burning warnings. `sim/engine.py::SimulatorEngine.alerts` joins both only to show them.
+
+A part with its power pins on a DC supply takes nothing from USB. That is the fix the person is led to, with GND joined.
+
+Not counted today, because they draw little: OLED, LCD, buzzer and sensors. Servos carry no mechanical load. Some timings are estimates and are marked so in the code.
+
+## Overload and damage
+
+1. `sim/stress.py::stress_readings` measures every part and board against two levels, warning and damage.
+2. `sim/engine.py::SimulatorEngine.advance_stress` adds up how long a part stays above the damage level. A larger overload breaks it sooner, and it cools when the overload ends.
+3. At the end the part's `broken` flag is set, or the board joins `sim/engine.py::SimulatorEngine.damaged_boards`. A broken part conducts nothing and drives nothing. Everything else carries on.
+4. Only a reset repairs. See `sim/engine.py::SimulatorEngine._reset_parts`.
+
+Every part that has a rating needs a reading here. If it has none, it can never burn, and the owner asked for damage "on every component".
+
+## Light
+
+LED brightness is an average over a short window, so PWM looks steady and slow blinking stays sharp. See `sim/light.py::LightOutput`. The part gives a level, and the canvas only draws it.
+
+## Checks
+
+`selftest/test_parts.py` covers all of this without a window. Start with `selftest/test_parts.py::test_board_power`, `selftest/test_parts.py::test_dc_supply_meter`, `selftest/test_parts.py::test_board_load_meter`, `selftest/test_parts.py::test_usb_undervolt`, `selftest/test_parts.py::test_passive_stress`, `selftest/test_parts.py::test_supply_stress` and `selftest/test_parts.py::test_damage_isolation`. Then run `selftest/test_gui.py` and `selftest/test_wiring.py::check_undervolt` for what the person sees.

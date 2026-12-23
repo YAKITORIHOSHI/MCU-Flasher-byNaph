@@ -41,10 +41,12 @@ def diagram_png(scene, colors, font):
 class _Viewport(QWidget):
     trace_changed = Signal(str)
     zoom_changed = Signal(bool, bool)
+    resized = Signal()
 
-    def __init__(self, parent):
+    def __init__(self, parent, *, wheel_zoom=False):
         super().__init__(parent)
         self.scene = None
+        self._wheel_zoom = wheel_zoom
         self.colors = drawing_theme("light")
         self._zoom = 1.0
         self._pan = QPointF()
@@ -64,7 +66,8 @@ class _Viewport(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Sketch wiring")
-        self.setAccessibleDescription("Use Control and the wheel to zoom. Drag to pan after zooming in.")
+        zoom_input = "the wheel" if wheel_zoom else "Control and the wheel"
+        self.setAccessibleDescription(f"Use {zoom_input} to zoom. Drag to pan after zooming in.")
 
     def set_scene(self, scene):
         self.scene = scene
@@ -82,12 +85,12 @@ class _Viewport(QWidget):
         self._wire_card.adjustSize()
         self.update()
 
-    def _fit_scale(self):
-        bounds = self.scene.bounds
+    def fit_scale(self, scene=None):
+        bounds = (scene or self.scene).bounds
         return max(.001, min(1.8, (self.width() - 10) / bounds.width(), (self.height() - 10) / bounds.height()))
 
     def view_transform(self):
-        scale = self._fit_scale() * self._zoom
+        scale = self.fit_scale() * self._zoom
         center = QPointF(self.width() / 2, self.height() / 2) + self._pan - self.scene.bounds.center() * scale
         return QTransform(scale, 0, 0, scale, center.x(), center.y())
 
@@ -101,7 +104,7 @@ class _Viewport(QWidget):
         self.update()
 
     def _max_zoom(self):
-        return max(5, 2.5 / self._fit_scale())
+        return max(5, 2.5 / self.fit_scale())
 
     def _zoom_limits(self):
         ready = self.scene is not None
@@ -137,12 +140,15 @@ class _Viewport(QWidget):
         super().resizeEvent(event)
         self._clear_trace()
         self._zoom_limits()
+        self.resized.emit()
 
     def wheelEvent(self, event):
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            delta = event.angleDelta().y() or event.pixelDelta().y()
+        if self._wheel_zoom or event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            angle = event.angleDelta().y()
+            delta = angle or event.pixelDelta().y()
             if delta:
-                self.zoom(1 if delta > 0 else -1, event.position())
+                steps = delta / (120 if angle else 50) if self._wheel_zoom else (1 if delta > 0 else -1)
+                self.zoom(steps, event.position())
             event.accept()
         else:
             event.ignore()
@@ -219,9 +225,9 @@ class _Viewport(QWidget):
 
 
 class WiringCanvas(QWidget):
-    def __init__(self, parent):
+    def __init__(self, parent, *, wheel_zoom=False):
         super().__init__(parent)
-        self.viewport = _Viewport(self)
+        self.viewport = _Viewport(self, wheel_zoom=wheel_zoom)
         self.status = QLabel(self)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)

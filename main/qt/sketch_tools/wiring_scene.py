@@ -4,7 +4,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
-from math import ceil, hypot
+from math import ceil, hypot, inf
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainterPath, QPen
@@ -13,7 +13,8 @@ from .wiring_art import _Art, paint_component, paint_series_resistor
 
 
 _PITCH = 18
-_FIRST_DEVICE_PIN = 99
+_FIRST_DEVICE_PIN = 45  # Halfway between two board rows, so a part's wire never lies on a board pin's.
+_DEVICE_ART = QRectF(0, 0, 72, 44)
 _CLEARANCE = 16
 _BOARD_PAD_INSET = 9
 _ESP_LOGICAL_LABEL_WIDTH = 55
@@ -76,29 +77,48 @@ def _board(data):
     return Part(data, QRectF(0, 0, width, height), pads)
 
 
-def _size_device(data):
-    width = min(272, max(182, 100 + 6 * max(map(len, data["pins"]), default=0)))
-    rows = max(1, len(data["pins"]))
-    height = _FIRST_DEVICE_PIN + (rows - 1) * _PITCH + 12
+def _size_device(data, sources):
+    """A card is its name over its terminals, with the picture beside them."""
+    text = max((len(_terminal_text(data, name, sources)) for name in data["pins"]), default=0)
+    width = min(290, max(182, 40 + _DEVICE_ART.width() + 7 * text))
+    height = max(88, _FIRST_DEVICE_PIN + (len(data["pins"]) - 1) * _PITCH + 13)
     return width, height
 
 
-def _place_device(data, x, y, width, height):
+def _place_device(data, x, y, width, height, side):
     # Every terminal faces the board: the signals, then the ground return below them.
     ground = data["groundPin"]
     names = [name for name in data["pins"] if name != ground] + ([ground] if ground in data["pins"] else [])
-    pads = {name: Pad(1, _FIRST_DEVICE_PIN + row * _PITCH, "left") for row, name in enumerate(names)}
+    edge = 1 if side == "right" else width - 1
+    pads = {name: Pad(edge, _FIRST_DEVICE_PIN + row * _PITCH, "left" if side == "right" else "right")
+            for row, name in enumerate(names)}
     return Part(data, QRectF(x, y, width, height), pads)
+
+
+def _terminal_text(data, name, sources):
+    """A terminal with the board pin it goes to, so nobody has to follow the wire to read it."""
+    source = "GND" if name == data["groundPin"] else sources.get(f"{data['id']}:{name}")
+    return name if source in (None, name) else f"{name} · {source}"
+
+
+def _reach(pad, board, side, ground):
+    """How far down a column the wire of a board pin arrives: over the board, beside it or under it."""
+    near = pad.x if side == "right" else board.width() - pad.x  # Pins nearest the column take the inner shelves.
+    if pad.side == side:
+        return pad.y
+    if pad.side == "bottom" or (pad.side != "top" and ground):
+        return board.height() + board.width() - near
+    return near - board.width() if pad.side == "top" else -board.width() - pad.y
 
 
 def _trunk_order(routes):
     """The nets' trunk columns, nearest the board first. Each net goes where it crosses the fewest
-    wires already placed: its entry from the board crosses the trunks left of it that span that row,
-    and its branches to the parts cross the trunks right of it that span theirs."""
-    def crossings(left, right):
-        _, ends, low, high = routes[left]
-        lead, _, right_low, right_high = routes[right]
-        return (low < lead[-1][1] < high) + sum(right_low < row < right_high for _, row in ends.values())
+    wires already placed: its entries from the board cross the trunks inside it that span those rows,
+    and its branches to the parts cross the trunks outside it that span theirs."""
+    def crossings(inner, outer):
+        _, ends, low, high = routes[inner]
+        entries, _, outer_low, outer_high = routes[outer]
+        return sum(low < row < high for row in entries) + sum(outer_low < row < outer_high for row in ends)
 
     order = []
     for net in routes:
@@ -179,8 +199,8 @@ def _paint_board(painter, part, colors):
         _esp_pcb(painter, part)
     elif is_uno:
         art.box(0, 0, width, height, "#215b72", 9, "#75a2ad")
-        art.box(0, 61, 51, 52, "#b7c9ce", 5, "#e1e8e9")
-        art.box(9, 122, 47, 24, "#293742", 3)
+        art.box(0, 66, 51, 26, "#b7c9ce", 4, "#e1e8e9")
+        art.box(0, 96, 40, 19, "#293742", 3)
         art.box(190, 65, 120, 35, "#253138", 4, "#7f9ba1")
         for x in range(194, 310, 9):
             for y in (64, 101):
@@ -217,19 +237,23 @@ def _paint_board(painter, part, colors):
                    align=Qt.AlignmentFlag.AlignLeft if left else Qt.AlignmentFlag.AlignRight)
 
 
-def _paint_device(painter, part, colors):
+def _paint_device(painter, part, colors, sources):
     data, width, height = part.data, part.rect.width(), part.rect.height()
     art = _Art(painter)
     art.box(0, 0, width, height, colors["body"], 8, colors["edge"])
     _label(painter, QRectF(9, 5, width - 18, 16), data["label"], colors["ink"], size=12, bold=True)
     subtitle = f"{data['groupLabel']} · {data['caption']}"
     _label(painter, QRectF(9, 22, width - 18, 13), subtitle, colors["muted"], size=10)
-    paint_component(painter, QRectF((width - 72) / 2, 39, 72, 44), data["type"], data["style"])
+    mirrored = any(pad.side == "right" for pad in part.pads.values())
+    picture = QRectF(_DEVICE_ART)
+    picture.moveCenter(QPointF(46 if mirrored else width - 46, (36 + height - 5) / 2))
+    paint_component(painter, picture, data["type"], data["style"], data["caption"])
+    room = QRectF(picture.right() + 4 if mirrored else 11, 0, width - 15 - picture.width() - 14, 16)
     for name, pad in part.pads.items():
-        ground = name == data["groundPin"]
-        text = f"{name} · GND" if ground and name != "GND" else name
-        _label(painter, QRectF(9, pad.y - 8, width - 18, 16), text, colors["ground"] if ground else colors["ink"],
-               bold=True)
+        room.moveTop(pad.y - 8)
+        _label(painter, room, _terminal_text(data, name, sources),
+               colors["ground"] if name == data["groundPin"] else colors["ink"], bold=True,
+               align=Qt.AlignmentFlag.AlignRight if mirrored else Qt.AlignmentFlag.AlignLeft)
 
 
 def _ohms(value):
@@ -276,7 +300,8 @@ def _trace_paths(segments):
 
 
 class WiringScene:
-    def __init__(self, diagram):
+    def __init__(self, diagram, *, both_sides=False):
+        """Parts stand in one column right of the board, or on both sides of it, each near its own pins."""
         self.board = _board(diagram["parts"][0])
         connections = defaultdict(list)
         for source, target in diagram["connections"]:
@@ -288,77 +313,153 @@ class WiringScene:
         self.resistors = []
         self.connected = set(connections) | set(grounds)
         self.nets = {**connections, **grounds}
+        self.colors = {net: index for index, net in enumerate(connections)}
+        labels = self.board.data["pinLabels"]
+        self.sources = {target: labels[net.split(":", 1)[1]] for net, targets in connections.items() for target in targets}
         board = self.board.rect
-        # Every net, ground returns too, runs its trunk in the channel between the board and the parts.
-        track_start = board.right() + _PITCH
-        device_left = track_start + len(self.nets) * _PITCH + (64 if diagram["series"] else 18)
-        definitions = diagram["parts"][1:]
-        sizes = [_size_device(data) for data in definitions]
-        heights = [ceil((height + _CLEARANCE) / _PITCH) * _PITCH for _, height in sizes]
-        # Horizontal board exits and bypass shelves are on the pitch. Peripheral
-        # terminals are halfway between those rows, including ground returns.
-        top = round((board.height() - sum(heights)) / (2 * _PITCH)) * _PITCH
-        devices = []
-        for data, (width, height), step in zip(definitions, sizes, heights):
-            devices.append(_place_device(data, device_left, top, width, height))
-            top += step
+        columns = self._columns(diagram, connections, both_sides)
+        side_of = {f"{data['id']}:{name}": side for side, column in columns.items()
+                   for data in column for name in data["pins"]}
+        placed = {}
+        for side, column in columns.items():
+            sizes = [_size_device(data, self.sources) for data in column]
+            steps = [ceil((height + _CLEARANCE) / _PITCH) * _PITCH for _, height in sizes]
+            # Horizontal board exits and bypass shelves are on the pitch. Peripheral
+            # terminals are halfway between those rows, including ground returns.
+            top = round((board.height() - sum(steps)) / (2 * _PITCH)) * _PITCH
+            for data, (width, height), step in zip(column, sizes, steps):
+                placed[data["id"]] = _place_device(data, 0, top, width, height, side)
+                top += step
+        devices = [placed[data["id"]] for data in diagram["parts"][1:]]
         self.parts = (self.board, *devices)
         self.endpoints = {f"{part.data['id']}:{name}": (part, pad)
                           for part in self.parts for name, pad in part.pads.items()}
-        right = max(part.rect.right() for part in self.parts)
-        bottom = max(part.rect.bottom() for part in self.parts)
-        upper_shelf = board.top()
-        lower_shelf = ceil(board.bottom() / _PITCH) * _PITCH
-        left_exit = board.left()
-        routes = {}
+
+        shelves = self._shelves(side_of)
+        routes = {"right": {}, "left": {}}
         for source, targets in self.nets.items():
-            part, pad = self.endpoints[source]
-            lead = [_point(pad, part.rect)]
-            if pad.side == "left":
-                left_exit -= _PITCH
-                lead.append((left_exit, lead[0][1]))
-            # Signals from the far header or the top pass over the board; grounds there and the bottom, under it.
-            if pad.side == "top" or (pad.side == "left" and source not in grounds):
-                upper_shelf -= _PITCH
-                lead.append((lead[-1][0], upper_shelf))
-            elif pad.side in ("bottom", "left"):
-                lower_shelf += _PITCH
-                lead.append((lead[-1][0], lower_shelf))
-            ends = {}
+            pad = self.board.pads[source.split(":", 1)[1]]
+            ends = {side: [target for target in targets if side_of[target] == side] for side in routes}
+            for side, column in routes.items():
+                entries = [pad.y] if pad.side == side else []
+                if source in shelves and (ends[side] or entries):
+                    entries.append(shelves[source])
+                if entries:
+                    rows = [_point(self.endpoints[target][1], self.endpoints[target][0].rect)[1] for target in ends[side]]
+                    column[source] = entries, rows, min(entries + rows), max(entries + rows)
+        gap = 64 if diagram["series"] else 18
+        trunks = {}
+        for side, column in routes.items():
+            # Every net, ground returns too, runs its trunk in the channel between the board and the parts.
+            outward = _PITCH if side == "right" else -_PITCH
+            start = (board.right() if side == "right" else board.left()) + outward
+            for index, source in enumerate(_trunk_order(column)):
+                trunks[side, source] = start + index * outward
+            edge = start + len(column) * outward + (gap if side == "right" else -gap)
+            for data in columns[side]:
+                rect = placed[data["id"]].rect
+                rect.moveLeft(edge if side == "right" else edge - rect.width())
+        for source, targets in self.nets.items():
+            pad = self.board.pads[source.split(":", 1)[1]]
+            start, shelf = _point(pad, board), shelves.get(source)
+            crossing = [trunks[side, source] for side in routes if (side, source) in trunks]
+            if pad.side in routes:
+                own = trunks[pad.side, source]
+                self._wire(source, None, start, (own, start[1]))
+                if shelf is not None:
+                    other = next(trunk for trunk in crossing if trunk != own)
+                    self._wire(source, None, (own, shelf), (other, shelf))
+            else:
+                self._wire(source, None, start, (start[0], shelf))
+                for trunk in crossing:
+                    self._wire(source, None, (start[0], shelf), (trunk, shelf))
+                if len(crossing) > 1:
+                    self.junctions.append((start[0], shelf, source))
+            for side, column in routes.items():
+                if source not in column:
+                    continue
+                entries, rows, low, high = column[source]
+                trunk = trunks[side, source]
+                self._wire(source, None, (trunk, low), (trunk, high))
+                self.junctions.extend((trunk, row, source) for row in dict.fromkeys(entries + rows) if low < row < high)
             for target in targets:
-                device, terminal = self.endpoints[target]
-                ends[target] = _point(terminal, device.rect)
-            ys = [lead[-1][1], *(end[1] for end in ends.values())]
-            routes[source] = (lead, ends, min(ys), max(ys))
-        for column, source in enumerate(_trunk_order(routes)):
-            lead, ends, low, high = routes[source]
-            trunk, y = track_start + column * _PITCH, lead[-1][1]
-            self._wire(source, None, *lead, (trunk, y))
-            ys = [y, *(end[1] for end in ends.values())]
-            self._wire(source, None, (trunk, low), (trunk, high))
-            self.junctions.extend((trunk, row, source) for row in dict.fromkeys(ys) if low < row < high)
-            for target, (pin_x, pin_y) in ends.items():
                 self.connected.add(target)
-                value = diagram["series"].get(target)
+                part, terminal = self.endpoints[target]
+                pin_x, pin_y = _point(terminal, part.rect)
+                trunk, value = trunks[side_of[target], source], diagram["series"].get(target)
                 if value is None:
                     self._wire(source, target, (trunk, pin_y), (pin_x, pin_y))
                 else:
-                    center = pin_x - 36
-                    self._wire(source, target, (trunk, pin_y), (center - 18, pin_y))
-                    self._wire(source, target, (center + 18, pin_y), (pin_x, pin_y))
+                    outward = 1 if side_of[target] == "right" else -1
+                    center = pin_x - 36 * outward
+                    self._wire(source, target, (trunk, pin_y), (center - 18 * outward, pin_y))
+                    self._wire(source, target, (center + 18 * outward, pin_y), (pin_x, pin_y))
                     self.resistors.append((center, pin_y, _ohms(value), source, target))
         self.upright, self.bridges, self.across = _trace_paths(self.segments)
         self.pad_nets = {target: net for net, targets in self.nets.items() for target in (net, *targets)}
-        left = min(board.left(), left_exit)
-        top = min(upper_shelf, *(part.rect.top() for part in self.parts))
-        right = max(right, max((max(wire.start[0], wire.end[0]) for wire in self.segments), default=right))
-        bottom = max(bottom, max((max(wire.start[1], wire.end[1]) for wire in self.segments), default=bottom))
+        ends = [point for wire in self.segments for point in (wire.start, wire.end)]
+        left, top, right, bottom = (
+            pick([edge, *(point[axis] for point in ends)]) for pick, axis, edge in (
+                (min, 0, min(part.rect.left() for part in self.parts)), (min, 1, min(part.rect.top() for part in self.parts)),
+                (max, 0, max(part.rect.right() for part in self.parts)), (max, 1, max(part.rect.bottom() for part in self.parts))))
         self.bounds = QRectF(left, top, right - left, bottom - top).adjusted(-12, -12, 12, 12)
         signals, returns = len(diagram["connections"]), sum(map(len, grounds.values()))
         signal_label = "signal" if signals == 1 else "signals"
         ground_label = "ground return" if returns == 1 else "ground returns"
         self.status = f"{signals} {signal_label} · {returns} {ground_label}"
         self.notes = tuple(diagram["warnings"])
+
+    def _columns(self, diagram, connections, both_sides):
+        """Each part's column, top to bottom in the order its wires arrive, which keeps them from crossing."""
+        board, devices = self.board, diagram["parts"][1:]
+        pads = defaultdict(list)
+        for source, targets in connections.items():
+            for target in targets:
+                pads[target.split(":", 1)[0]].append(board.pads[source.split(":", 1)[1]])
+        columns = {"right": devices, "left": []}
+        if both_sides and board.data["type"] == "uno-board":
+            # Its headers run along the top and bottom: the parts on the leftmost pins go left, half of them in all.
+            across = sorted(devices, key=lambda data: sum(pad.x for pad in pads[data["id"]]) / len(pads[data["id"]])
+                            if pads[data["id"]] else inf)
+            columns = {"left": across[:len(across) // 2], "right": across[len(across) // 2:]}
+        elif both_sides:
+            columns = {"right": [], "left": []}
+            for data in devices:
+                left = sum(1 if pad.side == "left" else -1 for pad in pads[data["id"]])
+                columns["left" if left > 0 else "right"].append(data)
+
+        def arrival(data, side):
+            rows = [_reach(pad, board.rect, side, False) for pad in pads[data["id"]]]
+            return sum(rows) / len(rows) if rows else inf
+
+        return {side: sorted(column, key=lambda data: arrival(data, side)) for side, column in columns.items()}
+
+    def _shelves(self, side_of):
+        """The rows that carry nets over the board (signals) or under it (its lower header, the grounds).
+        Wires that leave to different sides share a row."""
+        board, wanted = self.board.rect, []
+        for source, targets in self.nets.items():
+            pad = self.board.pads[source.split(":", 1)[1]]
+            sides = {side_of[target] for target in targets}
+            if sides <= {pad.side}:
+                continue
+            x = pad.x + board.left()
+            reaches_left = "left" in sides or pad.side == "left"
+            reaches_right = "right" in sides or pad.side == "right"
+            span = (-inf if reaches_left else x, inf if reaches_right else x)
+            under = pad.side == "bottom" or (pad.side != "top" and source in self.grounds)
+            inner = pad.y if pad.side in ("left", "right") else min(
+                board.right() - x if reaches_right else inf, x - board.left() if reaches_left else inf)
+            wanted.append((under, inner, source, span))
+        rows, taken = {}, defaultdict(list)
+        for under, _, source, (low, high) in sorted(wanted, key=lambda item: item[:2]):
+            step = 1
+            while any(low < other_high and other_low < high for other_low, other_high in taken[under, step]):
+                step += 1
+            taken[under, step].append((low, high))
+            edge = ceil(board.bottom() / _PITCH) * _PITCH if under else board.top()
+            rows[source] = edge + (step if under else -step) * _PITCH
+        return rows
 
     def _wire(self, net, target, *points):
         self.segments.extend(Segment(start, end, net, target) for start, end in zip(points, points[1:]) if start != end)
@@ -405,9 +506,12 @@ class WiringScene:
                 return net, target
         return best
 
+    def ink(self, net, colors):
+        return colors["ground"] if net in self.grounds else colors["wires"][self.colors[net] % len(colors["wires"])]
+
     def paint(self, painter, colors, visible, active=None, target=None):
         def ink(net):
-            return colors["ground"] if net in self.grounds else colors["positive"]
+            return self.ink(net, colors)
 
         def opacity(net):
             return 1 if active is None or active == net else .23
@@ -440,7 +544,7 @@ class WiringScene:
             if part is self.board:
                 _paint_board(painter, part, colors)
             else:
-                _paint_device(painter, part, colors)
+                _paint_device(painter, part, colors, self.sources)
             self._paint_pads(painter, part, colors, active, target)
             painter.restore()
 
@@ -454,7 +558,8 @@ class WiringScene:
             endpoint = f"{data['id']}:{name}"
             ground = name in data.get("groundPins", ()) or name == data.get("groundPin")
             used = endpoint in self.connected or name in data.get("usedPins", ())
-            ink = colors["ground"] if ground else colors["positive"]
+            ink = (self.ink(self.pad_nets[endpoint], colors) if endpoint in self.pad_nets
+                   else colors["ground"] if ground else colors["positive"])
             x, y = pad.x, pad.y
             if endpoint in self.connected:
                 edge = {"left": (0, y), "right": (width, y), "top": (x, 0), "bottom": (x, height)}[pad.side]

@@ -1,0 +1,629 @@
+"""Verify the Uno board, Servo readout, Sketch colors, and optional Arduino CLI builds."""
+
+import json
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, qInstallMessageHandler
+from PySide6.QtGui import QImage, QPainter, QTextCursor
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QMessageBox
+
+from gui import schematic, theme
+from gui.canvas_items import (UNO_ART, WOKWI_ART, BreadboardItem, LedItem, ServoItem,
+                              _breadboard_svg, _servo_art, _wokwi_svg)
+from gui.circuit_canvas import CircuitScene
+from gui.main_window import MainWindow
+from gui.panels import IDLE, PropertyDialog
+from gui.sketch_project import Sketch
+from gui.uno_sketch import _shared_arduino_inputs
+from sim import host
+from sim.avr import core, native_core_path
+from sim.pinhub import MCU, PinHub
+from sim.parts import create_part
+
+
+def check_sketch_syntax(window) -> None:
+    editor = window.sketch_panel.editor
+    combo = window._theme_combo
+    original_theme, original_source = combo.currentIndex(), editor.toPlainText()
+    source = ('#include <Servo.h>\n/* Sweep\n😀 comment */ void setup() {\n'
+              '    if (HIGH) delay(500);\n    Serial.print(R"msg(// part of the string\n'
+              'more)msg"); // done\n}')
+    editor.setPlainText(source)
+    editor.moveCursor(QTextCursor.MoveOperation.End)
+    editor.insertPlainText("\n")
+    position = editor.textCursor().position()
+    samples = (
+        (0, "#include", "#7b6654", "#65a2d8"),
+        (0, "<Servo.h>", "#005c5f", "#7fcbcd"),
+        (2, "comment", "#606d6f", "#959fa0"),
+        (2, "void", "#00767b", "#22b0b5"),
+        (3, "if", "#5d7300", "#c688c1"),
+        (3, "delay", "#b74700", "#f39c12"),
+        (3, "500", "#005c5f", "#7fcbcd"),
+        (5, "more", "#005c5f", "#7fcbcd"),
+        (5, "// done", "#606d6f", "#959fa0"),
+    )
+    try:
+        for mode in ("default", "solarized_dark", "light"):
+            combo.setCurrentIndex(combo.findData(mode))
+            QApplication.processEvents()
+            for line, token, light, dark in samples:
+                block = editor.document().findBlockByNumber(line)
+                prefix = block.text().split(token, 1)[0]
+                offset = len(prefix.encode("utf-16-le")) // 2
+                run = next(run for run in block.layout().formats() if run.start <= offset < run.start + run.length)
+                expected = light if mode == "light" else dark
+                assert run.format.foreground().color().name() == expected, (mode, token, expected)
+            assert editor.textCursor().position() == position and editor.toPlainText() == source + "\n"
+        editor.undo()
+        assert editor.toPlainText() == source
+    finally:
+        combo.setCurrentIndex(original_theme)
+        editor.setPlainText(original_source)
+
+
+def check_servo_readout() -> None:
+    servo = create_part("servo", "servo")
+    servo.hub = PinHub({})
+    servo.hub.live = False
+    item = ServoItem(servo)
+    readouts = []
+
+    class ReadoutPainter(QPainter):
+        def drawText(self, rect, flags, text):
+            transform = self.worldTransform()
+            assert (transform.m11(), transform.m12(), transform.m21(), transform.m22()) == (1, 0, 0, 1), text
+            readouts.append((QRectF(rect), text))
+            return super().drawText(rect, flags, text)
+
+    image = QImage(160, 160, QImage.Format.Format_ARGB32_Premultiplied)
+    painter = ReadoutPainter(image)
+    try:
+        painter.translate(40, 40)
+        item.draw_body(painter, item.wire_body())
+        assert not readouts, "A servo shows nothing until the circuit is on"
+        servo.hub.live = True
+        for angle in (0, 20, 90, 180):
+            servo.angle = angle
+            item.draw_body(painter, item.wire_body())
+    finally:
+        painter.end()
+    assert [text for _, text in readouts] == ["0°", "20°", "90°", "180°"]
+    first = readouts[0][0]
+    assert all(rect == first for rect, _ in readouts)
+    assert item.keepout().contains(first) and first.bottom() < item.wire_body().top()
+
+    readouts.clear()
+    painter = ReadoutPainter(image)
+    try:
+        for angle in (0, 90, 180, 270):
+            item.setRotation(angle)
+            for mirrored in (False, True):
+                item.set_mirrored(mirrored)
+                painter.save()
+                painter.setTransform(item.sceneTransform(), combine=True)
+                item.paint(painter, None)
+                painter.restore()
+    finally:
+        painter.end()
+    assert [text for _, text in readouts] == ["180°", "Servo motor"] * 8
+    from gui.canvas_items import make_part_item
+    for kind in ("servo", "servo-360", "dht22", "hcsr04"):
+        item = make_part_item(create_part(kind, kind))
+        for rotation in (0, 90, 180, 270):
+            item.setRotation(rotation)
+            for mirrored in (False, True):
+                item.set_mirrored(mirrored)
+                rect, alignment = item._readout()
+                value = item._upright_transform(rect.center()).mapRect(rect)
+                body = item.wire_body()
+                gap = max(body.left() - value.right(), value.left() - body.right(),
+                          body.top() - value.bottom(), value.top() - body.bottom())
+                expected = 10 if kind.startswith("servo") else 6
+                assert abs(gap - expected) < 1e-6 and item.boundingRect().contains(value)
+                assert bool(alignment & Qt.AlignmentFlag.AlignHCenter) == (rotation % 180 == 0)
+
+
+def check_property_menus(app) -> None:
+    from PySide6.QtWidgets import QComboBox
+    from gui.panels import PropertyDialog
+    for kind in ("led", "rgbled", "button", "buzzer", "servo", "servo-360", "oled", "lcd"):
+        dialog = PropertyDialog(create_part(kind, "fixture"))
+        dialog.show()
+        app.processEvents()
+        try:
+            for combo in dialog.findChildren(QComboBox):
+                combo.showPopup()
+                app.processEvents()
+                QTest.qWait(180)
+                view = combo.view()
+                rows = [view.visualRect(view.model().index(row, 0)) for row in range(combo.count())]
+                assert all(row.isValid() and view.viewport().rect().contains(row) for row in rows), (kind, rows)
+                assert all(a.bottom() < b.top() for a, b in zip(rows, rows[1:])), (kind, rows)
+                QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=rows[-1].center())
+                assert combo.currentIndex() == combo.count() - 1 and not view.isVisible(), kind
+        finally:
+            dialog.close()
+
+
+def check_board_library(window) -> None:
+    from sim.esp32 import ESP_BOARDS
+
+    window.palette._filter("Boards")
+    cards = window.palette.cards
+    assert cards.count() == 1 + len(ESP_BOARDS)
+    assert all(not cards.item(index).icon().isNull() for index in range(cards.count()))
+    assert all(cards.item(index).flags() & Qt.ItemFlag.ItemIsEnabled for index in range(cards.count())), "A second Uno fits too"
+
+
+def check_board_art(window) -> None:
+    assert UNO_ART.is_file()
+    board = window.scene.board
+    assert board._art is not None
+
+    def render():
+        image = QImage(830, 640, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        try:
+            painter.scale(2, 2)
+            board.paint(painter, None)
+        finally:
+            painter.end()
+        return image
+
+    warnings = []
+    previous = qInstallMessageHandler(lambda _kind, _context, message: warnings.append(message))
+    level = board.builtin_led
+    try:
+        board.update_builtin_led(0)
+        off = render()
+        board.update_builtin_led(1)
+        on = render()
+    finally:
+        board.update_builtin_led(level)
+        qInstallMessageHandler(previous)
+    for pad in board.pads():
+        x, y = (round(2 * value) for value in pad.pos.toTuple())
+        assert board.pad_at(pad.pos) is pad, pad.name
+        center = off.pixelColor(x, y)
+        assert off.pixelColor(x - 2, y) == center == off.pixelColor(x + 1, y), pad.name
+        assert off.pixelColor(x - 5, y) != center != off.pixelColor(x + 4, y), pad.name
+    assert not any("render glyph failed" in warning for warning in warnings), warnings
+    pcb = off.pixelColor(round(2 * 1410 * board.ART_SCALE), round(2 * 460 * board.ART_SCALE))
+    assert pcb.blue() > pcb.green() > pcb.red(), pcb.name()
+    assert any(off.pixelColor(x, y).red() > 205
+               for x in range(376, 508) for y in range(230, 248)), "Uno lettering was not drawn"
+    x, y = round(2 * 1092 * board.ART_SCALE), round(2 * (432 * board.ART_SCALE - 9))
+    assert on.pixelColor(x, y).red() > off.pixelColor(x, y).red() + 40, "The L LED glow is misplaced"
+
+
+def until(window, predicate, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if predicate():
+            return
+        time.sleep(0.015)
+    raise AssertionError(window.sketch_panel.console.toPlainText())
+
+
+def check_blink(window) -> None:
+    panel = window.sketch_panel
+    scene = window.scene
+    board = scene.board
+
+    assert window._sketch_pages.isVisible()
+    resistor = window._add_part("resistor")
+    led_id = window._add_part("led")
+    external_led = window.engine.part(led_id)
+    drive = scene.wire((MCU, 13), (resistor, "1"))
+    load = scene.wire((resistor, "2"), (led_id, "A"))
+    ground = scene.wire((led_id, "K"), (MCU, "GND2"))
+    assert all((drive, load, ground))
+    panel.compile_button.click()
+    combo = window._theme_combo
+    original_theme = combo.currentIndex()
+    combo.setCurrentIndex(combo.findData("default"))
+    until(window, panel.compile_button.isEnabled, 30)
+    combo.setCurrentIndex(original_theme)
+    assert "Compilation succeeded" in panel.console.toPlainText(), panel.console.toPlainText()
+    window._play_btn.click()
+    assert window.engine.machine is not None
+    transitions = []
+    until(window, lambda: board.builtin_led == external_led.brightness == 0, 10)
+    for level in (1, 0, 1, 0):
+        until(window, lambda: board.builtin_led == external_led.brightness == level, 10)
+        transitions.append(time.monotonic())
+        for uid in (drive, load):
+            flow = scene.wire_items[uid]._flow
+            assert (flow is not None and flow[0] == "+") if level else flow is None, (uid, flow)
+        assert scene.wire_items[ground]._flow[0] == "−"
+    if Path(core.__file__) == native_core_path():
+        intervals = [b - a for a, b in zip(transitions, transitions[1:])]
+        assert all(0.36 <= interval <= 0.66 for interval in intervals), intervals
+        print("Visible Blink intervals:", ", ".join(f"{interval:.3f}s" for interval in intervals))
+    print("Arduino CLI Blink toggled the Uno's L LED and the wired LED through a series resistor")
+
+    panel.editor.setPlainText("void setup() { invalid_test_function(); }\nvoid loop() {}\n")
+    panel.compile_button.click()
+    until(window, panel.compile_button.isEnabled, 30)
+    assert "invalid_test_function" in panel.console.toPlainText(), panel.console.toPlainText()
+    assert window.engine.machine is not None and window.engine.running, "The uploaded code must keep running"
+    window._stop_btn.click()
+    assert window.scene.editable and window._play_btn.isEnabled()
+
+
+def render_part(item, background: int) -> QImage:
+    image = QImage(160, 160, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(background)
+    painter = QPainter(image)
+    try:
+        painter.translate(45, 45)
+        item.draw_body(painter, item.wire_body())
+    finally:
+        painter.end()
+    return image
+
+
+def lens_light(item) -> int:
+    image = render_part(item, 0xFF18242F)
+    return sum(image.pixelColor(x, y).lightness() for x in range(57, 89) for y in range(65, 88))
+
+
+def check_low_duty_glow() -> None:
+    for color in ("red", "white", "orange"):
+        led = create_part("led", "glow", {"color": color})
+        item = LedItem(led)
+        centers, halos = [], []
+        for level in (0.0, 0.031, 0.112, 1.0):
+            led._display_brightness = level
+            centers.append([render_part(item, bg).pixelColor(74, 73).lightness()
+                            for bg in (0xFF18242F, 0xFFE3EAF4)])
+            halos.append(render_part(item, 0).pixelColor(106, 81).alpha())
+        for off, low, high, full in zip(*centers):
+            assert 10 <= low - off < high - low and high < full, (color, off, low, high, full)
+            assert low < 0.60 * full, (color, low, full)
+        assert halos[0] == 0 < halos[1] < halos[2] < halos[3], (color, halos)
+
+
+def check_wokwi_components() -> None:
+    from gui.canvas_items import DCSupplyItem, ICItem, _component_svg
+    from sim.parts import CATALOG
+
+    assert "uno" not in WOKWI_ART
+    scene = CircuitScene()
+    for kind in CATALOG:
+        part = create_part(kind, kind)
+        scene.add_part(part)
+        item = scene.part_items[kind]
+        assert {pad.name for pad in item.pads()} == set(part.terminals())
+        assert len({pad.pos.toTuple() for pad in item.pads()}) == len(item.pads()), kind
+        if isinstance(item, BreadboardItem):
+            if kind != "breadboard":
+                assert _breadboard_svg(kind)[0].isValid(), kind
+        elif isinstance(item, ICItem):
+            assert _component_svg(f"INTEGRATED-CIRCUITS/{part.MODEL.asset}.svg").isValid(), kind
+        elif isinstance(item, DCSupplyItem):
+            assert _component_svg("DC-POWER-SUPPLY/dc-power-supply.svg").isValid()
+        elif not isinstance(item, ServoItem):
+            assert _wokwi_svg(item.art_key()).isValid(), kind
+    assert _wokwi_svg("socket").isValid()
+    assert _wokwi_svg("servo-connector").isValid()
+
+
+def check_servo_horns(window) -> None:
+    window.palette._filter("Motors")
+    assert any(window.palette.cards.item(index).data(Qt.ItemDataRole.UserRole) == "servo-360"
+               for index in range(window.palette.cards.count()))
+    scene = CircuitScene()
+    for kind, choices in (("servo", ["1 arm", "2 arms", "4 arms"]),
+                          ("servo-360", ["2 arms", "4 arms", "6 arms", "Disc"])):
+        part = create_part(kind, kind)
+        scene.add_part(part)
+        item = scene.part_items[kind]
+        dialog = PropertyDialog(part)
+        _, combo = dialog._editors["horn"]
+        assert [combo.itemText(i) for i in range(combo.count())] == choices
+        images = []
+        for horn in choices:
+            combo.setCurrentText(horn)
+            dialog._apply()
+            part.set_prop("horn", dialog.values["horn"])
+            assert _servo_art(kind, horn), (kind, horn)
+            part.angle = 90
+            image = render_part(item, 0)
+            part.angle = 107
+            assert image != render_part(item, 0) and all(image != previous for previous in images), (kind, horn)
+            images.append(image)
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "Servo horns.mcusim"
+        schematic.save(path, schematic.snapshot(scene, Sketch("void setup() {}\nvoid loop() {}")))
+        loaded, _ = schematic.load(path)
+        assert [item.part.props["horn"] for item in loaded.part_items.values()] == ["4 arms", "Disc"]
+
+
+def check_pwm(window) -> None:
+    panel, scene = window.sketch_panel, window.scene
+    fast = scene.wire((MCU, 6), (MCU, 14))
+    phase = scene.wire((MCU, 15), (MCU, 9))
+    led_id = window._add_part("led")
+    resistor_id = window._add_part("resistor")
+    led = window.engine.part(led_id)
+    window.engine.part(resistor_id).set_prop("ohms", 440)
+    scene.wire((MCU, 6), (resistor_id, "1"))
+    scene.wire((resistor_id, "2"), (led_id, "A"))
+    scene.wire((led_id, "K"), (MCU, "GND2"))
+    window._open_page(window._inspector_page)
+    panel.editor.setPlainText("""void setup() {
+    pinMode(A0, INPUT);
+    pinMode(A1, INPUT);
+}
+void loop() {
+    const uint8_t levels[] = {0, 8, 64, 200, 255};
+    for (uint8_t level : levels) {
+        analogWrite(6, level);
+        analogWrite(9, level);
+        delay(500);
+    }
+}
+""")
+    panel.compile_button.click()
+    until(window, panel.compile_button.isEnabled, 30)
+    assert "Compilation succeeded" in panel.console.toPlainText(), panel.console.toPlainText()
+    window._play_btn.click()
+
+    def flows():
+        return tuple(scene._power_flows.get(uid) for uid in (fast, phase))
+
+    def readout():
+        card = next(card for card in window.parts_panel.findChildren(QGroupBox)
+                    if card.title().endswith(led_id))
+        return card.findChild(QLabel).text()
+
+    item = scene.part_items[led_id]
+    samples = []
+    for value in (0, 8, 64, 200, 255):
+        duty = (value + 1) / 256 if 0 < value < 255 else value / 255
+        brightness = duty / 2
+        pwm = value if 0 < value < 255 else None
+        until(window, lambda: led.brightness == led.state()["display_brightness"] == brightness
+              and tuple(window.engine.hub.mcu[pin]["pwm_value"] for pin in (6, 9)) == (pwm, pwm)
+              and readout() == ("On" if value else "Off"), 10)
+        if pwm is not None:
+            assert flows() == ((str(value), 1), (str(value), -1)), flows()
+        assert item.caption() == "LED"
+        samples.append(lens_light(item))
+    assert all(a < b for a, b in zip(samples, samples[1:])), samples
+    assert all(window.engine.hub.mcu[pin]["mode"] == "in" for pin in (14, 15))
+    window._pause_btn.click()
+    QTest.qWait(80)
+    paused = [scene.wire_items[uid]._flow for uid in (fast, phase)]
+    QTest.qWait(150)
+    assert [scene.wire_items[uid]._flow for uid in (fast, phase)] == paused
+    print("PWM values (0 to 255) moved from each output toward its input in both wire orientations")
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "PWM.mcusim"
+        window._save_schematic(path)
+        window._open_project(path)
+        window._open_page(window._inspector_page)
+        until(window, lambda: readout() == IDLE, 2)
+    print("Compiled PWM rendered five increasing light levels and preserved resistor attenuation")
+
+
+def check_fade(window) -> None:
+    example = Path(__file__).resolve().parents[2] / "examples" / "LedFade" / "LedFade.ino"
+    with TemporaryDirectory() as folder:  # opening a sketch puts its .mcusim beside it
+        copy = Path(folder) / "LedFade"
+        shutil.copytree(example.parent, copy)
+        window._open_project(copy)
+        assert (copy / "LedFade.mcusim").is_file()
+        run_fade(window)
+        window._new_project()
+
+
+def run_fade(window) -> None:
+    scene, panel = window.scene, window.sketch_panel
+    leds = []
+    for pin in (6, 13):
+        led = window._add_part("led")
+        resistor = window._add_part("resistor")
+        scene.wire((MCU, pin), (resistor, "1"))
+        scene.wire((resistor, "2"), (led, "A"))
+        scene.wire((led, "K"), (MCU, "GND2"))
+        leds.append(window.engine.part(led))
+
+    panel.compile_button.click()
+    until(window, panel.compile_button.isEnabled, 30)
+    assert "Compilation succeeded" in panel.console.toPlainText(), panel.console.toPlainText()
+    window._play_btn.click()
+
+    frames = []
+    deadline = time.monotonic() + 30
+    while window.engine.cpu_cycles() < window.engine.freq * 2.4 and time.monotonic() < deadline:
+        QTest.qWait(25)
+        frames.append(tuple(led.state()["display_brightness"] for led in leds) + (scene.board.builtin_led,))
+    assert frames and window.engine.cpu_cycles() >= window.engine.freq * 2.4
+    for name, values in zip(("D6 hardware PWM", "D13 software PWM", "built-in LED"), zip(*frames)):
+        assert min(values) < 0.12 and max(values) > 0.88, (name, values)
+        differences = [b - a for a, b in zip(values, values[1:])]
+        assert sum(0.006 < change < 0.2 for change in differences) >= 10, (name, values)
+        assert sum(-0.2 < change < -0.006 for change in differences) >= 10, (name, values)
+    print("Compiled LED Fade rose and fell progressively on hardware PWM, software PWM, and the Uno L LED")
+
+
+def check_servo(window) -> None:
+    example = Path(__file__).resolve().parents[2] / "examples" / "ServoSweep" / "ServoSweep.ino"
+    with TemporaryDirectory() as folder:
+        project = Path(folder) / "SweepProject"
+        sources = project / "src"
+        sources.mkdir(parents=True)
+        sketch = project / "SweepProject.ino"
+        sketch.write_text(example.read_text(encoding="utf-8").replace(
+            "motor.attach(9)", "motor.attach(signalPin())"), encoding="utf-8")
+        (project / "Pins.ino").write_text('#include "src/pin.h"\nint signalPin() { return servoPin(); }\n',
+                                          encoding="utf-8")
+        (sources / "pin.h").write_text("int servoPin();\n", encoding="utf-8")
+        (sources / "pin.cpp").write_text("int servoPin() { return 9; }\n", encoding="utf-8")
+        original = sketch.read_bytes()
+        window._open_project(project)
+        assert window._save_schematic(project / "SweepProject.mcusim")
+        window._open_project(project / "SweepProject.mcusim")
+        assert sketch.read_bytes() == original
+        assert window.sketch_panel.current_sketch().name == sketch.name
+    panel, scene = window.sketch_panel, window.scene
+    part_id = window._add_part("servo")
+    servo = window.engine.part(part_id)
+    signal = scene.wire((MCU, 9), (part_id, "SIG"))
+    supply = scene.wire((MCU, "5V"), (part_id, "VCC"))
+    ground = scene.wire((part_id, "GND"), (MCU, "GND2"))
+    assert all((signal, supply, ground))
+    resistor, led_id = map(window._add_part, ("resistor", "led"))
+    assert window.engine.part(resistor).resistance == 220.0
+    scene.wire((MCU, 9), (resistor, "1"))
+    scene.wire((resistor, "2"), (led_id, "A"))
+    scene.wire((led_id, "K"), (MCU, "GND2"))
+    led_item = scene.part_items[led_id]
+    unlit_lens = lens_light(led_item)
+    brightness = lambda: led_item.part.state()["display_brightness"]
+    receipts = []
+
+    def compilation_receipt(path):
+        firmware = Path(path)
+        commands = json.loads((firmware.parent / "compile_commands.json").read_text(encoding="utf-8"))
+        receipts.append((firmware.name, [Path(command["file"]).resolve() for command in commands]))
+
+    panel.firmware_ready.connect(compilation_receipt)
+    try:
+        panel.compile_button.click()
+        until(window, panel.compile_button.isEnabled, 30)
+    finally:
+        panel.firmware_ready.disconnect(compilation_receipt)
+    window._play_btn.click()
+    console = panel.console.toPlainText()
+    assert all(line in console for line in ("Compilation succeeded", "Sketch uses", "Global variables use")), console
+    [(filename, sources)] = receipts
+    core_source, libraries = _shared_arduino_inputs()
+    library_roots = [libraries.resolve()]
+    if data := host.avr_data():
+        core_source = core_source or data / "packages/arduino/hardware/avr"
+        library_roots.append((data.parent / "user/libraries").resolve())
+    assert filename == "SweepProject.ino.hex"
+    assert core_source is not None
+    assert any(path.name == "wiring.c" and path.is_relative_to(core_source.resolve()) for path in sources)
+    assert any(path.name == "Servo.cpp" and any(path.is_relative_to(root) for root in library_roots)
+               for path in sources)
+    assert any(path.name == "pin.cpp" for path in sources)
+    assert window._frame_timer.isActive() and window._frame_timer.interval() == 16
+    print(console.rstrip())
+    until(window, lambda: 5 <= servo.angle <= 12 and 0.015 < brightness() < 0.040, 15)
+    low_angle = round(servo.angle)
+    low, dim_lens = brightness(), lens_light(led_item)
+    until(window, lambda: servo.angle > 170 and 0.09 < brightness() < 0.15, 20)
+    high, bright_lens = brightness(), lens_light(led_item)
+    assert 0 < dim_lens - unlit_lens < bright_lens - dim_lens, (unlit_lens, dim_lens, bright_lens)
+    until(window, lambda: 90 < servo.angle < 140 and low < brightness() < high, 15)
+    assert dim_lens < lens_light(led_item) < bright_lens
+    signal_value = scene.wire_items[signal]._flow[0]
+    # Servo pulses of 0.5 to 2.5 ms every 20 ms are 6 to 32 on analogWrite()'s scale.
+    assert signal_value.isdigit() and 6 <= int(signal_value) <= 32, signal_value
+    assert scene.wire_items[supply]._flow[0] == "+"
+    assert scene.wire_items[ground]._flow[0] == "−"
+
+    window._pause_btn.click()
+    QTest.qWait(80)
+    angle = servo.angle
+    drawn_angle = scene.part_items[part_id]._last_state["angle"]
+    phases = [scene.wire_items[uid]._flow for uid in (signal, supply, ground)]
+    QTest.qWait(200)
+    assert not window._frame_timer.isActive() and servo.angle == drawn_angle == angle
+    assert [scene.wire_items[uid]._flow for uid in (signal, supply, ground)] == phases
+    window._play_btn.click()
+    until(window, lambda: servo.angle < 15 and brightness() < 0.045, 15)
+    print(f"Servo Sweep kept the D9 LED dim near {low_angle}°, then brightened and dimmed again "
+          f"through 220 ohms ({low:.3f} to {high:.3f})")
+
+
+def check_continuous_servo(window) -> None:
+    panel = window.sketch_panel
+    panel.set_sketch(Sketch('''#include <Servo.h>
+Servo motor;
+void setup() {
+    motor.attach(9);
+    motor.writeMicroseconds(700);
+    delay(850);
+    motor.writeMicroseconds(2300);
+    delay(850);
+    motor.writeMicroseconds(1500);
+    delay(400);
+    motor.writeMicroseconds(1200);
+    delay(400);
+    motor.detach();
+}
+void loop() {}
+''', "Servo360.ino"))
+    part_id = window._add_part("servo-360")
+    scene = window.scene
+    item = scene.part_items[part_id]
+    assert scene.wire((MCU, 9), (part_id, "SIG"))
+    assert scene.wire((MCU, "5V"), (part_id, "VCC"))
+    assert scene.wire((part_id, "GND"), (MCU, "GND2"))
+    panel.compile_button.click()
+    until(window, panel.compile_button.isEnabled, 30)
+    assert "Compilation succeeded" in panel.console.toPlainText()
+    window._play_btn.click()
+    # The USB voltage sags a little under the motor, so it runs just below its 100 RPM.
+    for predicate in (lambda rpm: rpm > 95, lambda rpm: rpm < -95, lambda rpm: rpm == 0,
+                      lambda rpm: 20 < rpm < 60, lambda rpm: rpm == 0):
+        until(window, lambda: predicate(item._last_state["rpm"]), 10)
+    angle = item._last_state["angle"]
+    QTest.qWait(160)
+    assert item._last_state["angle"] == angle
+    print("Compiled Servo library controlled clockwise, counterclockwise, neutral, slow speed and detach")
+
+
+if __name__ == "__main__":
+    settings = TemporaryDirectory()
+    os.environ["MCU_SIM_BUILD_CACHE"] = str(Path(settings.name) / "builds")
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, settings.name)
+    app = QApplication([])
+    app.setStyle("Fusion")
+    theme.apply_application_theme(app)
+    window = MainWindow()
+    window.resize(1120, 660)
+    window._new_project()
+    window.show()
+    app.processEvents()
+    try:
+        check_low_duty_glow()
+        check_board_art(window)
+        check_board_library(window)
+        print("The Uno artwork renders at 2× and the board library shows uniform previews")
+        check_wokwi_components()
+        check_servo_readout()
+        check_property_menus(app)
+        check_servo_horns(window)
+        check_sketch_syntax(window)
+        print("Servo readouts stay fixed, all horn choices render and save, and Arduino colors follow the theme")
+        for flag, check in (("--compile", check_blink), ("--pwm", check_pwm),
+                            ("--fade", check_fade), ("--servo", check_servo),
+                            ("--servo-360", check_continuous_servo)):
+            if flag in sys.argv:
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
+                    window._start_ghost()
+                check(window)
+    finally:
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
+            window.close()
+        settings.cleanup()

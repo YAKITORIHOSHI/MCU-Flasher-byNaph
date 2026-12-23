@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.DS_Store
+/.runtime
+# The checkout's own .gitignore leaves out every archive, firmware image and native module.
+!/examples/**/*.bin
+!/prebuilt/*.zip
+!/prebuilt/avr-native/**

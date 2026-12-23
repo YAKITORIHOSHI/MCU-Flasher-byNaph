@@ -655,6 +655,8 @@ class MCUWebBackendAPI:
         self.ai_review_manager.history_changed_callback = self._on_ai_changes_updated
         self.ai_watcher = AIEditWatcher(self.sketch_dir_path, self.ai_review_manager)
         self.ai_watcher.ai_edit_detected.connect(self._on_ai_edit_detected)
+        self.ai_watcher.has_unsaved_changes = self._file_has_unsaved_changes
+        self.ai_watcher.simulator_saved.connect(self._on_simulator_saved)
 
     def _on_ai_changes_updated(self) -> None:
         bus = self._get_qt_signals()
@@ -685,6 +687,22 @@ class MCUWebBackendAPI:
             "message": f"AI edit detected: {file_name}. Review changes in editor.",
             "type": "info",
         })
+
+    def open_in_simulator(self) -> None:
+        """Show the saved sketch in MCU Simulator: its window comes to the front, or it starts."""
+        from main.core.simulator_link import open_in_simulator
+        project = Path(self.sketch_dir_path)
+        if any((project / f"{project.name}{suffix}").is_file() for suffix in (".ino", ".pde")):
+            problem = open_in_simulator(project)
+        else:
+            problem = f"MCU Simulator needs a Standard Arduino sketch named {project.name}.ino in this folder."
+        if problem:
+            self.emit("notification", {"title": "MCU Simulator", "message": problem, "type": "warning"})
+
+    def _on_simulator_saved(self, path: str, after: str, before_exists: bool, after_exists: bool) -> None:
+        """Show what the user saved in MCU Simulator in this window's tabs, without a review."""
+        operation = "delete" if not after_exists else "change" if before_exists else "add"
+        self._project_files_changed(operation, Path(path), content=after if after_exists else None)
 
     def revert_ai_edits(self, plan: dict) -> dict:
         """Apply one previewed revert without proposing it as a new AI edit. Use a worker."""
@@ -2864,7 +2882,7 @@ class MCUWebBackendAPI:
     def _file_has_unsaved_changes(self, target: Path) -> bool:
         wanted = os.path.normcase(os.path.abspath(target))
         return any(dirty and os.path.normcase(os.path.abspath(path)) == wanted
-                   for path, dirty in getattr(self, "modified_files", {}).items())
+                   for path, dirty in list(getattr(self, "modified_files", {}).items()))
 
     def add_project_file(self, filename: str, *, activate: bool = False) -> dict[str, Any]:
         """Create a new source/header file in the sketch folder; ``activate`` opens its tab."""
@@ -3142,6 +3160,7 @@ class MCUWebBackendAPI:
         it first. A sketch open in another window is refused."""
         from main.core import config
         from main.core.config_store import config_lock
+        from main.core.simulator_link import find_simulator
 
         if (self.is_busy or getattr(self, "active_operation", None) is not None
                 or getattr(self, "_current_op_phase", None) is not None):
@@ -3174,6 +3193,8 @@ class MCUWebBackendAPI:
         with config_lock(config.LOCAL_GUI_CONFIG):
             if find_project_window(folder, exclude_self=current) or find_project_window(destination):
                 return {"success": False, "error": "Close the sketch's other MCU Flasher window before renaming it."}
+            if find_simulator(folder):
+                return {"success": False, "error": "Close the sketch in MCU Simulator before renaming it."}
             taken = [path for path in (destination, main) if path is not None and path.exists()
                      and not (path.name.casefold() == (folder if path == destination else source).name.casefold())]
             if taken:
@@ -3185,6 +3206,11 @@ class MCUWebBackendAPI:
                 if main is not None and source.name != main.name:
                     _rename_entry(source, main)
                     renamed.append((main, source))
+                    # The MCU Simulator's circuit carries the main sketch's name.
+                    circuit, named = source.with_suffix(".mcusim"), main.with_suffix(".mcusim")
+                    if circuit.is_file() and (not named.exists() or named.name.casefold() == circuit.name.casefold()):
+                        _rename_entry(circuit, named)
+                        renamed.append((named, circuit))
                 _rename_entry(folder, destination)
             except OSError as error:
                 for now, before in reversed(renamed):

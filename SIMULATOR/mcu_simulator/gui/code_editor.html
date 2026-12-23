@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Sketch editor</title>
+<style>
+  html, body, #editor-container, #monaco-anchor { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
+  *:focus { outline: none; }
+  #editor-tab-row { display: none; }
+  body.md-previewing #monaco-anchor { visibility: hidden; }
+  /* A formatted note, laid out like MCU Flasher's own preview (src/editor/index.html). */
+  #md-preview { position: absolute; inset: 0; overflow: auto; padding: 14px 20px 24px; box-sizing: border-box;
+    color: var(--text); font: 14px/1.6 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif; word-wrap: break-word; }
+  #md-preview[hidden] { display: none; }
+  #md-preview > :first-child { margin-top: 0; }
+  #md-preview :is(h1, h2, h3, h4, h5, h6) { margin: 22px 0 12px; font-weight: 600; line-height: 1.25; }
+  #md-preview h1 { font-size: 2em; } #md-preview h2 { font-size: 1.5em; } #md-preview h3 { font-size: 1.25em; }
+  #md-preview h4 { font-size: 1em; } #md-preview h5 { font-size: .875em; } #md-preview h6 { font-size: .85em; opacity: .75; }
+  #md-preview :is(h1, h2) { padding-bottom: .3em; border-bottom: 1px solid var(--rim); }
+  #md-preview :is(p, ul, ol, blockquote, table, pre) { margin: 0 0 14px; }
+  #md-preview :is(ul, ol) { padding-left: 2em; }
+  #md-preview li + li { margin-top: .25em; }
+  #md-preview a { color: var(--accent); text-decoration: none; cursor: pointer; }
+  #md-preview a:hover { text-decoration: underline; }
+  #md-preview code { padding: .15em .4em; border-radius: 6px; font: 85% 'JetBrains Mono', Consolas, monospace;
+    background: rgba(127, 127, 127, .18); }
+  #md-preview pre { padding: 14px 16px; overflow: auto; border-radius: 6px; background: rgba(127, 127, 127, .14); line-height: 1.45; }
+  #md-preview pre code { padding: 0; background: none; }
+  #md-preview blockquote { padding: 0 1em; border-left: .25em solid var(--rim); opacity: .8; }
+  #md-preview hr { height: 2px; margin: 22px 0; border: 0; background: var(--rim); }
+  #md-preview table { border-collapse: collapse; display: block; overflow: auto; }
+  #md-preview :is(th, td) { padding: 6px 13px; border: 1px solid var(--rim); }
+  #md-preview tr:nth-child(2n) td { background: rgba(127, 127, 127, .07); }
+  #md-preview img { max-width: 100%; }
+  #md-preview input[type="checkbox"] { margin: 0 .3em 0 -1.3em; vertical-align: middle; }
+  #md-preview li:has(> input[type="checkbox"]) { list-style: none; }
+</style>
+</head>
+<body>
+<div id="editor-tab-row"></div>
+<div id="editor-container"><div id="monaco-anchor"></div></div>
+<!-- MCU Flasher's own offline Monaco. The page is given to Qt with src/editor as its folder. -->
+<script>window.MonacoEnvironment = { globalAPI: true };</script>
+<script src="qwebchannel.js"></script>
+<script src="bundle.js"></script>
+<script src="web_languages.js"></script>
+<script>
+"use strict";
+(() => {
+  const models = new Map();  // sketch id -> {model, revision, view}
+  let editor, bridge, shown = null, loading = false;
+
+  const API = {
+    "pinMode": "pin, mode", "digitalWrite": "pin, value", "digitalRead": "pin", "analogRead": "pin",
+    "analogWrite": "pin, value", "analogReference": "type", "delay": "ms", "delayMicroseconds": "us",
+    "millis": "", "micros": "", "map": "value, fromLow, fromHigh, toLow, toHigh", "constrain": "value, low, high",
+    "min": "a, b", "max": "a, b", "abs": "value", "pow": "base, exponent", "sqrt": "value", "sin": "radians",
+    "cos": "radians", "tan": "radians", "random": "max", "randomSeed": "seed", "tone": "pin, frequency",
+    "noTone": "pin", "pulseIn": "pin, value", "shiftOut": "dataPin, clockPin, bitOrder, value",
+    "shiftIn": "dataPin, clockPin, bitOrder", "attachInterrupt": "digitalPinToInterrupt(pin), handler, mode",
+    "detachInterrupt": "interrupt", "digitalPinToInterrupt": "pin", "bitRead": "value, bit", "bitSet": "value, bit",
+    "bitClear": "value, bit", "bitWrite": "value, bit, state", "highByte": "value", "lowByte": "value",
+    "Serial.begin": "115200", "Serial.print": "value", "Serial.println": "value", "Serial.printf": "format, value",
+    "Serial.available": "", "Serial.read": "", "Serial.write": "value", "Serial.readString": "",
+    "Serial.readStringUntil": "'\\n'", "Serial.parseInt": "", "Serial.setTimeout": "ms"
+  };
+  const CONSTANTS = ["HIGH", "LOW", "INPUT", "OUTPUT", "INPUT_PULLUP", "LED_BUILTIN", "CHANGE", "RISING", "FALLING",
+                     "PI", "TWO_PI", "HALF_PI", "LSBFIRST", "MSBFIRST", "A0", "A1", "A2", "A3", "A4", "A5"];
+  const SNIPPETS = {
+    "setup": "void setup() {\n\t$0\n}", "loop": "void loop() {\n\t$0\n}",
+    "if": "if (${1:condition}) {\n\t$0\n}", "else": "else {\n\t$0\n}", "while": "while (${1:condition}) {\n\t$0\n}",
+    "for": "for (int ${1:i} = 0; ${1:i} < ${2:count}; ${1:i}++) {\n\t$0\n}",
+    "switch": "switch (${1:value}) {\n\tcase ${2:0}:\n\t\t$0\n\t\tbreak;\n\tdefault:\n\t\tbreak;\n}",
+    "function": "${1:void} ${2:name}(${3}) {\n\t$0\n}"
+  };
+
+  function completions(model, position) {
+    const before = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+    if (/^\s*#|\/\/|"[^"]*$/.test(before.replace(/"(?:\\.|[^"\\])*"/g, ""))) return {suggestions: []};
+    const typed = before.match(/(?:Serial\.)?\w*$/)[0];
+    const range = new monaco.Range(position.lineNumber, position.column - typed.length,
+                                   position.lineNumber, position.column);
+    const kinds = monaco.languages.CompletionItemKind;
+    const snippet = monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet;
+    const suggestions = [], known = new Set();
+    const add = (label, kind, insertText, detail, rules) => {
+      known.add(label);
+      suggestions.push({label, kind, insertText, detail, range, insertTextRules: rules, sortText: String(1000 + suggestions.length)});
+    };
+    if (!typed.startsWith("Serial.") && /\.\w*$/.test(before)) return {suggestions};  // a member of something else
+    for (const [name, inputs] of Object.entries(API)) {
+      add(name, kinds.Function, inputs ? name + "($0)" : name + "()", `${name}(${inputs})`, snippet);
+    }
+    if (typed.startsWith("Serial.")) return {suggestions};
+    for (const [name, body] of Object.entries(SNIPPETS)) add(name, kinds.Snippet, body, "block", snippet);
+    for (const name of CONSTANTS) add(name, kinds.Constant, name);
+    for (const name of sim.words.type) add(name, kinds.Keyword, name);
+    for (const name of new Set(model.getValue().match(/[A-Za-z_]\w{2,}/g))) {
+      if (!known.has(name) && name !== typed) add(name, kinds.Text, name);
+    }
+    return {suggestions};
+  }
+
+  async function arduino(words) {
+    // The bundled C++ grammar, with the simulator's own word groups so both of its editors color alike.
+    const cpp = await monaco.languages.getLanguages().find(language => language.id === "cpp").loader();
+    const named = other => ({cases: {
+      "@simControl": "sim.control", "@simType": "sim.type", "@simLiteral": "sim.literal",
+      "[A-Z][A-Z0-9_]+": "sim.literal", "@default": other}});
+    const root = cpp.language.tokenizer.root.flatMap(rule =>
+      Array.isArray(rule) && rule[0] instanceof RegExp && rule[0].source === "[a-zA-Z_]\\w*"
+        ? [[/[a-zA-Z_]\w*(?=\s*\()/, named("sim.function")], [/[a-zA-Z_]\w*/, named("identifier")]] : [rule]);
+    const opens = /^((?!\/\/).)*\{[^}"']*$/, indent = monaco.languages.IndentAction;
+    monaco.languages.register({id: "arduino"});
+    monaco.languages.setMonarchTokensProvider("arduino", {
+      ...cpp.language, tokenizer: {...cpp.language.tokenizer, root},
+      simControl: words.control, simType: words.type, simLiteral: words.literal});
+    monaco.languages.setLanguageConfiguration("arduino", {
+      ...cpp.conf,
+      indentationRules: {increaseIndentPattern: opens, decreaseIndentPattern: /^\s*\}/},
+      onEnterRules: [{beforeText: opens, afterText: /^\s*\}/, action: {indentAction: indent.IndentOutdent}},
+                     {beforeText: opens, action: {indentAction: indent.Indent}}]});
+    monaco.languages.registerCompletionItemProvider("arduino", {triggerCharacters: ["."], provideCompletionItems: completions});
+  }
+
+  const sim = window.sim = {
+    words: null,
+    note: "",  // the Markdown note that is open, as markdown_preview.js names it
+    async start(words) {
+      sim.words = words;
+      await arduino(words);
+      window.editorInstance.dispose();  // the bundle makes one for MCU Flasher's window
+      editor = window.editorInstance = monaco.editor.create(document.getElementById("monaco-anchor"), {
+        model: null, automaticLayout: true, minimap: {enabled: false}, scrollBeyondLastLine: false,
+        tabSize: 4, insertSpaces: true, detectIndentation: true, autoIndent: "full", formatOnPaste: false,
+        autoClosingBrackets: "languageDefined", autoClosingQuotes: "languageDefined", autoSurround: "languageDefined",
+        autoClosingDelete: "auto", autoClosingOvertype: "auto", matchBrackets: "always",
+        bracketPairColorization: {enabled: false}, guides: {indentation: true}, folding: true, glyphMargin: false,
+        lineNumbersMinChars: 3, lineDecorationsWidth: 12, padding: {top: 6, bottom: 6}, stickyScroll: {enabled: false},
+        renderLineHighlight: "line", wordBasedSuggestions: "off", hover: {enabled: false}, links: false,
+        unicodeHighlight: {ambiguousCharacters: false, invisibleCharacters: false, nonBasicASCII: false},
+        unusualLineTerminators: "off", mouseWheelZoom: true, fixedOverflowWidgets: true, overviewRulerLanes: 0,
+        scrollbar: {verticalScrollbarSize: 10, horizontalScrollbarSize: 10}});
+      editor.onDidChangeModelContent(() => {
+        if (!loading && shown) bridge.edited(shown, models.get(shown).revision, editor.getValue());
+      });
+      window.addEventListener("focus", () => editor.focus());
+    },
+    // Show one sketch. Its undo steps, cursor and scroll position wait here while another one shows.
+    open(id, revision, text, caret, language, preview) {
+      if (shown && models.has(shown)) models.get(shown).view = editor.saveViewState();
+      let entry = models.get(id);
+      if (!entry) {
+        entry = {model: monaco.editor.createModel("", language), view: null};
+        models.set(id, entry);
+      }
+      loading = true;
+      if (entry.revision !== revision) {
+        entry.model.setValue(text);
+        entry.model.setEOL(monaco.editor.EndOfLineSequence.LF);  // an empty sketch would get Windows line ends
+        entry.model.detectIndentation(true, 4);
+        entry.revision = revision;
+        entry.view = null;
+      }
+      shown = id;
+      editor.setModel(entry.model);
+      loading = false;
+      if (entry.view) editor.restoreViewState(entry.view);
+      else editor.setPosition(entry.model.getPositionAt(caret));
+      editor.layout();
+      sim.note = language === "markdown" ? id + ".md" : "";
+      const toggle = document.getElementById("md-preview-toggle");
+      window.refreshMarkdownPreview();
+      if (toggle && sim.note && (toggle.getAttribute("aria-pressed") === "true") !== preview) toggle.click();
+    },
+    drop(id) {
+      models.get(id)?.model.dispose();
+      models.delete(id);
+      if (shown === id) shown = null;
+    },
+    // Answer once the keys that are still on their way have been typed. Their text goes out first, on the same channel.
+    settle: () => { setTimeout(() => setTimeout(() => bridge.settled(), 15), 15); },
+    look({dark, inks, font, size, colors}) {
+      const rules = Object.entries({
+        "": "text", "identifier": "text", "delimiter": "text", "comment": "comment", "string": "literal", "number": "literal",
+        "keyword.directive": "directive", "string.include.identifier": "literal", "keyword": "type",
+        "tag": "type", "attribute.name": "function", "attribute.value": "literal", "metatag": "directive",
+        "sim.type": "type", "sim.control": "control", "sim.literal": "literal", "sim.function": "function"
+      }).map(([token, ink]) => ({token, foreground: inks[ink].slice(1)}));
+      monaco.editor.defineTheme("simulator", {base: dark ? "vs-dark" : "vs", inherit: true, rules, colors});
+      monaco.editor.setTheme("simulator");
+      const page = document.documentElement.style;
+      page.setProperty("--text", inks.text);
+      page.setProperty("--rim", inks.text + "33");
+      page.setProperty("--accent", colors["textLink.foreground"]);
+      editor.updateOptions({fontFamily: font, fontSize: size});
+      monaco.editor.remeasureFonts();
+    }
+  };
+
+  window.__mcuProjectFileStore = {active: () => ({name: sim.note})};
+  document.addEventListener("click", event => {
+    const link = event.target.closest("#md-preview a[data-href]");
+    if (link) bridge.open_link(link.dataset.href);
+  });
+  document.addEventListener("DOMContentLoaded", () => {
+    new QWebChannel(qt.webChannelTransport, channel => {
+      bridge = channel.objects.bridge;
+      bridge.hello(async words => { await sim.start(JSON.parse(words)); bridge.started(); });
+    });
+  });
+})();
+</script>
+<script src="markdown_preview.js"></script>
+</body>
+</html>

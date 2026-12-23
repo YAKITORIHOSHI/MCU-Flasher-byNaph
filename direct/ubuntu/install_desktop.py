@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -142,6 +144,36 @@ def register_lite(root: Path, data_home: Path) -> bool:
     write_if_changed(data_home / "applications" / LITE_ENTRY,
                      lite_desktop_entry(root).encode("utf-8"), 0o755)
     return True
+
+
+# The Simulator names its windows after this entry (SIMULATOR/mcu_simulator/sim/host.py).
+SIMULATOR_ENTRY = "mcu-simulator"
+
+
+def register_simulator(root: Path, data_home: Path) -> str:
+    """List the Simulator in All Apps. Returns the folder that the entry opens, or "" when there is none.
+
+    Another copy that still exists keeps its entry, so two copies do not take it from each other."""
+    folder, artwork = root / "SIMULATOR", root / "src/assets/simulator_icon.png"
+    if platform.machine().lower() not in ("x86_64", "amd64") or not (folder / "run.sh").is_file() or not artwork.is_file():
+        return ""
+    entry = data_home / "applications" / f"{SIMULATOR_ENTRY}.desktop"
+    if entry.is_file():
+        used = re.search(r"^Path=(.+)$", entry.read_text(encoding="utf-8"), re.M)
+        if used and used[1] != string_value(str(folder)) and Path(used[1], "run.sh").is_file():
+            return used[1]
+    install_icon(data_home, SIMULATOR_ENTRY, artwork.read_bytes())
+    write_if_changed(entry, "\n".join((
+        "[Desktop Entry]", "Version=1.0", "Type=Application",
+        "Name=MCU Simulator", "GenericName=Circuit Simulator",
+        "Comment=Build Arduino sketches and simulate the circuit",
+        "Exec=/bin/bash " + exec_argument(str(folder / "run.sh")),
+        "Path=" + string_value(str(folder)), "Icon=" + SIMULATOR_ENTRY,
+        "Terminal=false", "Categories=Development;Electronics;",
+        "Keywords=MCU;Arduino;ESP32;Circuit;Simulator;",
+        "StartupNotify=true", "StartupWMClass=MCU Simulator", "",
+    )).encode("utf-8"), 0o755)
+    return str(folder)
 
 
 def install_icon(data_home: Path, name: str, contents: bytes) -> bool:

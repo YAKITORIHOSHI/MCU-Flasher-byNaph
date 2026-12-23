@@ -1,0 +1,50 @@
+---
+name: simulator-boards
+description: The Arduino Uno and ESP32 boards in MCU Simulator. Covers board data, pin names, header positions, drawings, the USB plug, the board limit and what each board can do. Read before changing a board, its pins or its SVG.
+---
+
+# Boards
+
+## Where a board is defined
+
+- ESP32 boards are rows in `sim/esp32.py::ESP_BOARDS`. Each `sim/esp32.py::EspBoard` holds the emulator machine, chip, drawing and header pins in their physical order. Other names for the same board go in `sim/esp32.py::ESP_BOARD_ALIASES`. This table feeds the library card, the canvas, the command line and the compiler target.
+- The Uno's pins are in `sim/avr/machine.py::BOARD_PINS`, and its headers in `gui/canvas_items.py::BoardItem`.
+- Voltage limits and typical current are in `sim/power.py`, with one row for each board key.
+
+A board key such as `esp32` or `uno` is written into saved projects. Never rename one. Add an alias instead.
+
+## Pins
+
+- `sim/esp32.py::EspBoard.gpio_pins` lists what can be wired as GPIO. It comes from the header rows, so a pin that is None there exists on the drawing but cannot be wired.
+- `sim/esp32.py::EspBoard.uart_pins` gives TX0 and RX0.
+- ESP32-C3 has power pins only. The stock emulator has no GPIO link for it, so its header holds no GPIO numbers and it is left out of board to board serial.
+- The label a person reads can differ from the key. `sim/power.py::input_label` writes VIN for the 5 V input of boards whose print says VIN.
+
+## The drawing and the terminals
+
+The terminals must sit on the drawn holes, for every board. This is an owner's rule.
+
+- Drawings are in `../src/assets/simulator_models/BOARDS`, one folder for each board.
+- An ESP32 drawing has a group with the id sim-pins, with one marker on the centre of each hole. `gui/canvas_items.py::_marked_pins` reads it. Without the group, the x and y values of the header rows are used.
+- `gui/canvas_items.py::BoardItem._load_esp_pads` stretches the drawing so that both pin columns land on the wiring grid. The drawing follows the terminals, so they cannot drift apart.
+- The USB socket is placed by `gui/canvas_items.py::BoardItem.ESP_USB_SOCKETS`, measured in pin steps from the first pin.
+- The Uno has its own drawing and layout, which the owner likes as they are. Leave them alone.
+
+If you replace a drawing, keep or redraw the sim-pins group, then run the guard below. Old projects follow the new positions through `gui/schematic.py::_reattach`.
+
+## USB plug
+
+`gui/canvas_items.py::BoardItem.usb_enabled` is the person's choice and is saved. `gui/canvas_items.py::BoardItem.set_usb_connected` is what the plug does now. A click on the plug changes the person's choice, also while the simulation runs. There is no other switch for it. The plug goes in on Play and comes out on Stop. `gui/main_window.py::MainWindow._sync_board_power` joins the two. What the plug can deliver is in `simulator-electrical`.
+
+## How many
+
+`gui/circuit_canvas.py::MAX_BOARDS` limits the boards in one circuit, also of the same kind. Each Uno has an ATmega328P of its own in the engine. `gui/circuit_canvas.py::CircuitScene.can_add_board` is the only place that decides.
+
+## Checks
+
+- `selftest/test_wiring.py::check_board_artwork`: terminals on the holes, for every ESP32 board.
+- `selftest/test_uno_sketch.py::check_board_art` and `selftest/test_uno_sketch.py::check_board_library`: the Uno's drawing and the library cards.
+- `selftest/test_parts.py::test_board_power`: accepted voltages.
+- `selftest/test_esp32.py`: flash images, and the real emulator with `--qemu`.
+
+To add a board, follow `simulator-add-board`.

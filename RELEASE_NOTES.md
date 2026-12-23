@@ -291,9 +291,9 @@ them, see the [README](README.md).
   unchanged source files, and Reload reads the latest HTML before rendering.
 - **Schematic (Beta).** Select a board and configure GPIO to generate a 2D
   wiring diagram from the sketch. Pin comments identify components and series
-  resistors. Every terminal faces the board, ground returns run beside the
-  signals from the ground socket nearest the parts, and the wires are ordered to
-  cross as little as possible. Choose another ground socket for any component,
+  resistors. Parts stand on both sides of the board, or in one column when the
+  panel is narrow. Each signal wire has its own color, every terminal names the
+  board pin it goes to, and the wires are ordered to cross as little as possible. Choose another ground socket for any component,
   hover to trace a wire, and save a PNG to MCU Flasher Snapshots in Pictures. Documented board layouts
   include the 38-pin ESP32-DevKitC V4 and the 32-pin ESP32-C6-DevKitC-1.
   Standard Arduino and MicroPython draw the same board for the same chip (ESP32S3 Dev
@@ -613,6 +613,16 @@ them, see the [README](README.md).
   password, and a save puts the cursor back in Variable.
 - **Developer Access.** Private issue tickets shared across your signed-in
   devices, with aligned search and filter fields and evenly spaced count tiles.
+- **MCU Simulator (beta).** Runs Arduino sketches on a drawn circuit, without a
+  board: an Arduino Uno with a built-in processor emulator, and ESP32, ESP32-S3 and
+  ESP32-C3 boards in Espressif's emulator. LEDs, buttons, servos, sensors, displays,
+  logic chips and a DC supply follow Ohm's law, so a part over its limits heats up and
+  breaks until **Reset**. Several boards, two of the same kind included, run together
+  and can talk over their TX and RX pins. It opens standard Arduino sketch folders with
+  the main app's project window and code editor, compiles only what changed, and saves the
+  circuit as `<sketch>.mcusim`, which Cloud uploads with the sketch. **Simulate** in the
+  main app and **Flash** in the Simulator switch between the two on one sketch, and each
+  shows what the other saves. Its own setup window installs what it needs. Windows 10/11, Ubuntu, Linux Mint and Fedora, AMD64 only.
 - **Android app.** Edits Arduino sketches and compiles them on the phone for
   ESP32 boards (ESP32, C2, C3, C5, C6, H2, P4, S2, S3), ESP8266 NodeMCU and
   Arduino AVR boards, then uploads them over a USB OTG adapter or data cable,

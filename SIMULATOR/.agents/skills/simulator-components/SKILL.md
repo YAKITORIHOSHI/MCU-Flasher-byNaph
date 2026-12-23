@@ -1,0 +1,69 @@
+---
+name: simulator-components
+description: The parts of MCU Simulator, such as LEDs, resistors, buttons, servos, sensors, displays, buzzers, logic ICs, breadboards and the DC supply. Covers how a part is built, its properties, drawing, Inspector card and library card. Read before changing any part.
+---
+
+# Components
+
+Each part has one class for how it behaves and one for how it looks. They meet only in `sim/parts/base.py::Part.state`.
+
+## Behavior
+
+`sim/parts/base.py::Part` is the base, and `sim/parts/base.py::CATALOG` lists every kind. `sim/parts/__init__.py::create_part` makes one from its kind.
+
+| Parts | File |
+| --- | --- |
+| LED, RGB LED, button, potentiometer, resistor, breadboards, buzzer, photoresistor | `sim/parts/basic.py` |
+| Servo, 360° servo, DHT22, HC-SR04 | `sim/parts/sensors.py` |
+| OLED, LCD | `sim/parts/displays.py` |
+| DC supply, logic ICs | `sim/parts/integrated.py` |
+
+What a part can use:
+
+- `KIND` is written into saved projects. Never rename or reuse it.
+- `sim/parts/base.py::PropDef` declares a property. It gives the default for old files, the limits for checking a file and the field in Properties, all from one line.
+- `sim/parts/base.py::Part.terminals` names the pins. Pin names are saved in projects too.
+- `sim/parts/base.py::Part.on_net` runs when a wired net changes, with the time in Uno clock cycles. `on_rewire` runs when wiring changes. `sim/parts/base.py::Part.tick` runs as time passes.
+- `sim/parts/base.py::Part.on_clock_reset` must return every time and reading to its start. It runs on Stop, on Reset and when the part breaks. A timer that is left out here causes odd values after the second Play.
+- `sim/parts/base.py::PoweredPart` adds VCC and GND, with the lowest and highest supply voltage.
+
+Three rules for a part:
+
+- It rests while the circuit is off and while it is broken.
+- It works through a series resistor where a real one would. See `simulator-electrical`.
+- **Errors inside a part are swallowed.** The engine and the hub catch them, so a part with a mistake simply does nothing. Test the class without a window first.
+
+## Looks
+
+- `gui/canvas_items.py::PartItem` is the base item. `gui/canvas_items.py::PART_ITEM_CLASSES` and `gui/canvas_items.py::make_part_item` choose the class.
+- Pictures come from `gui/wokwi_art.json` or from `../src/assets/simulator_models/COMPONENTS`. Reuse the bundled pictures before you draw a new one.
+- The library card is painted from the same item, so card and canvas always match. The categories are in `gui/component_library.py::CATEGORIES`.
+- Values, captions and pin names stay upright when a part is rotated or mirrored.
+- `gui/canvas_items.py::PartItem.stress_area` says where heat and scorch marks go.
+- Parts that move or glow between refreshes must be in the animated list that `gui/circuit_canvas.py::CircuitScene.add_part` fills.
+
+## Controls
+
+- `gui/panels.py::PartsPanel._make_card` builds the Inspector card. When the circuit is off it shows `gui/panels.py::IDLE`, and changing text goes in a `gui/panels.py::SteadyLabel`. The card shows in the Inspector of each board that the part is wired to.
+- `gui/panels.py::PropertyDialog` builds itself from the property list.
+- Live controls such as a slider, a button or the supply's knobs work while the simulation runs. The wiring does not change then.
+- Changes from the window reach a part through `sim/engine.py::SimulatorEngine.set_slider` and `sim/engine.py::SimulatorEngine.press`, which hand them to the engine's own thread.
+
+## Facts about single parts
+
+- **Servos:** `sim/parts/sensors.py::ServoPart` turns pulse width into an angle and `sim/parts/sensors.py::ContinuousServoPart` into a speed. The pulse limits are constants in each class. The positional servo always has 0° to 180°, and older range settings are ignored. Their current and what a low voltage does to them are in `simulator-electrical`.
+- **Resistor:** any value inside the limits of the class, with colour bands to three digits. Older names such as 2k2 still open.
+- **DC supply:** `gui/canvas_items.py::DCSupplyItem` draws the knobs. Dragging, scrolling and Properties all set the same property.
+- **Logic ICs:** each one is a row in `sim/parts/integrated.py::MODELS`. A new gate chip often needs a row and a picture only.
+- **OLED and LCD:** they speak the real protocols, SSD1306 over I2C and HD44780 in 4 or 8 bit mode. I2C needs both lines on the Uno's SDA and SCL.
+- **Breadboards:** each layout is a subclass of `sim/parts/basic.py::BreadboardPart` that changes columns and rails.
+
+## Known gaps
+
+- **RGB LED:** `sim/parts/basic.py::RgbLedPart` reads only its own nets. It stays dark behind a series resistor, lights with COM unwired and never lights as common anode, although its current is counted. The plain LED shows the right way, in `sim/parts/basic.py::LedPart._refresh_brightness`.
+
+## Checks
+
+`selftest/test_parts.py` for behavior, `selftest/test_uno_sketch.py::check_wokwi_components` for pictures, `selftest/test_uno_sketch.py::check_property_menus` for Properties, `selftest/test_wiring.py::check_component_library` for the library.
+
+To add a part, follow `simulator-add-component`.

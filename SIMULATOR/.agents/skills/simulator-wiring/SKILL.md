@@ -1,0 +1,49 @@
+---
+name: simulator-wiring
+description: The circuit canvas and the Schematic tab of MCU Simulator. Covers placing, moving, wire routing, junctions, breadboards, colors, charge markers, schematic symbols, rearranging and rewiring. Read before changing anything drawn or dragged.
+---
+
+# Canvas and schematic
+
+Both views show one circuit. The canvas owns the parts and wires. The schematic is drawn from the same nets and keeps only its own arrangement.
+
+## The canvas
+
+- `gui/circuit_canvas.py::CircuitScene` holds boards, parts, wires and junctions. `gui/circuit_canvas.py::CircuitView` moves and zooms the map.
+- Everything snaps to the grid in `gui/wire_routes.py::GRID`. Terminals must be on it, or straight wires get a kink.
+- `gui/circuit_canvas.py::CircuitScene.wire` makes a connection and `gui/circuit_canvas.py::CircuitScene.rewire` moves one. `gui/circuit_canvas.py::CircuitScene.engine_wires` gives the engine its list. Change the circuit through these, so undo, saving and the engine stay in step.
+- The circuit can be edited only while the simulation is stopped. See `gui/circuit_canvas.py::CircuitScene.set_editable`.
+
+The canvas is an open map. This is an owner's rule, so never bring back a scrollbar or an edge.
+
+- The view has a huge fixed area, `gui/circuit_canvas.py::MAP_REACH`, and hides its scrollbars. The loader in `gui/schematic.py` accepts positions a little beyond it, so whatever can be placed can also be saved and opened. Change both together.
+- The middle button moves the map from anywhere, and the right button moves it from an empty spot. The left button on an empty spot selects. A right click without a drag opens the menu. See `gui/circuit_canvas.py::CircuitView.mousePressEvent`.
+- The hand shows only while the map moves. Everywhere else the pointer is an arrow, or what the thing under it needs.
+- `gui/circuit_canvas.py::CircuitView.drawBackground` draws the grid for the zoom of the moment. It runs for every small repaint, so keep it cheap.
+- `gui/circuit_canvas.py::CircuitView.frame_board` is Fit. It looks at boards, parts and wires, wherever they are.
+
+What a person can count on:
+
+- A wire stays attached when its part moves, turns or is mirrored.
+- Bends placed by hand stay. Automatic wires find a new way around parts after a drop.
+- A crossing is not a connection. It is drawn as a bridge. A junction is a connection and has a dot.
+- Supply nets are red and ground nets are black unless the person picks a color. Signals never change a wire's color.
+- Charge markers follow the wire and show the PWM value. The person can hide them.
+
+Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the path and the cost constants above it decide between short, straight and uncrossed. It runs after each drop, so keep it fast.
+
+## The schematic
+
+- `gui/schematic_view.py::CircuitSchematic` turns nets into symbols and wires. `gui/schematic_editor.py::SchematicViewport` handles the mouse. `gui/schematic_routes.py` keeps the lines square and attached.
+- Moving, turning, mirroring and shifting lines change only the drawing. They work at any time, can be undone and are saved with the project.
+- Dragging a wire's end to another pin changes the real circuit through `gui/main_window.py::MainWindow._rewire_schematic`, and only while stopped.
+- **Nothing in the schematic deletes a part or a wire.** This is an owner's rule, so add no delete key or menu entry there.
+- Symbols come from the electronic symbol set in `../src/assets/simulator_models`. `gui/schematic_view.py::_device_symbol` picks the shape, and a part without one gets a box with its pins.
+- References such as R1 or D2 come from `gui/schematic_view.py::_REFERENCES`.
+- `gui/schematic_view.py::save_pdf` exports the page as vectors.
+- The Schematic tab moves and zooms like the canvas, also when everything is in view. `gui/schematic_editor.py::SchematicViewport.zoom` does that.
+- The base class of the drawing area is in MCU Flasher, in `../main/qt/sketch_tools/wiring_canvas.py`. Change our subclass, not that file.
+
+## Checks
+
+`selftest/test_wiring.py` holds nearly all of it. For moving around see `selftest/test_wiring.py::check_open_map`. For routing see `selftest/test_wiring.py::check_short_routes` and `selftest/test_wiring.py::check_manual_routing`, for connections `selftest/test_wiring.py::check_connections`, for colors `selftest/test_wiring.py::check_rail_colors`, and for the schematic `selftest/test_wiring.py::check_schematic_view`, `selftest/test_wiring.py::check_schematic_editing` and `selftest/test_wiring.py::check_schematic_file`.

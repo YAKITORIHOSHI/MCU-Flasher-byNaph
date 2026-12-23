@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 # ─────────────────────────────────────────────────────────────────────────────
 from main.core.constants import ESP_UPLOAD_SPEEDS, MONITOR_BAUD_RATES
 from main.core.ghost_sketch import ghost_sketch_title
+from main.core.simulator_link import unsupported
 from main.core.theme import Theme, is_light_theme
 from main.qt.icons import ActionButton as QPushButton, SketchStatusIcon, icon
 from main.qt.theme import shortcut_tip
@@ -566,6 +567,11 @@ class PrimaryToolbar(QToolBar):
         self.btn_reload.clicked.connect(self._do_reload)
         ac_layout.addWidget(self.btn_reload)
 
+        self.btn_simulate = _make_action_btn("Simulate", "", "btn-simulate")
+        self.btn_simulate.set_icon("resume")
+        self.btn_simulate.clicked.connect(self._do_simulate)
+        ac_layout.addWidget(self.btn_simulate)
+
         self.btn_export_android = _make_action_btn(
             "Export for Android", "Export a verified ESP32 build", "btn-export-android", "#2d3748", "#3a4a60",
         )
@@ -581,7 +587,7 @@ class PrimaryToolbar(QToolBar):
         # Secondary actions collapse only when their measured content cannot fit.
         self.btn_actions_dropdown = _make_action_btn(
             "Actions ",
-            "More actions (Stop, Clean, Save, Reload" + (", Export for Android)" if ANDROID_EXPORT_VISIBLE else ")"),
+            "More actions (Stop, Clean, Save, Reload, Simulate" + (", Export for Android)" if ANDROID_EXPORT_VISIBLE else ")"),
             "btn-actions-dropdown",
             "#2d3748", "#3a4a60"
         )
@@ -703,6 +709,16 @@ class PrimaryToolbar(QToolBar):
 
     def _do_upload(self) -> None:
         self._save_and_build(upload=True)
+
+    def _do_simulate(self) -> None:
+        """Save, then show the sketch in MCU Simulator. A Ghost Sketch is saved to a folder first."""
+        backend, workspace = self._backend, self._workspace()
+        if not backend or self._is_busy():
+            return
+        if getattr(backend, "is_ghost_sketch", False) is True:
+            workspace._ghost_sketch.request_save(callback=backend.open_in_simulator)
+        else:
+            workspace._editor_panel.trigger_save_all(callback=backend.open_in_simulator)
 
     def _android_export_ready(self) -> bool:
         ready = getattr(self._backend, "android_export_available", None)
@@ -1317,6 +1333,11 @@ class PrimaryToolbar(QToolBar):
             self.btn_download.setVisible(not self._micropython_project())
             QTimer.singleShot(0, lambda: self.set_responsive_width(self.width()))
         reason = self._action_block_reason()
+        simulate = reason or unsupported() or ("MCU Simulator runs Standard Arduino sketches."
+                                               if self._micropython_project() else "")
+        self.btn_simulate.setEnabled(not simulate)
+        self.btn_simulate.setCursor(Qt.CursorShape.ArrowCursor if simulate else Qt.CursorShape.PointingHandCursor)
+        self.btn_simulate.setToolTip(simulate or "Save, then try this sketch on a drawn circuit in MCU Simulator (beta)")
         # Resources changes the boards and libraries a build uses: closed to builds, and no
         # build while it downloads or prepares one or while its window is open. Its own button
         # stays usable, so a click brings that window to the front.
@@ -1489,7 +1510,7 @@ class PrimaryToolbar(QToolBar):
             build = (self.btn_compile, self.btn_upload)
             saves = () if self._saves_hidden else (self.btn_save, self.btn_save_all)
             export = (self.btn_export_android,) if ANDROID_EXPORT_VISIBLE else ()
-            secondary = (self.btn_stop, self.btn_clean, *saves, self.btn_reload, *export)
+            secondary = (self.btn_stop, self.btn_clean, *saves, self.btn_reload, self.btn_simulate, *export)
             named = (*build, self.btn_project, self.btn_cloud)
             # Busy captions come from the operation state machine. A tiny layout
             # may hide them, but restoring width must restore that same caption.
@@ -1657,6 +1678,13 @@ class PrimaryToolbar(QToolBar):
             Theme.BTN_CLEAR_H,
             enabled=self.btn_reload.isEnabled(),
         )
+        popup.add_button(
+            "Simulate",
+            self.btn_simulate.click,
+            Theme.BTN_CLEAR,
+            Theme.BTN_CLEAR_H,
+            enabled=self.btn_simulate.isEnabled(),
+        ).setToolTip(self.btn_simulate.toolTip())
         if ANDROID_EXPORT_VISIBLE:
             popup.add_button(
                 "Export for Android",

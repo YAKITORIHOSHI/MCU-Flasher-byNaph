@@ -215,6 +215,33 @@ class UserInstallChecks(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in (self.data / 'applications').glob('*.desktop')),
                          sorted([LITE_ENTRY, 'mcu-flasher.desktop']))
 
+    def test_installation_lists_the_simulator_and_leaves_another_copys_entry(self):
+        from direct.ubuntu.install_desktop import exec_argument
+        destination = self.stage()
+        simulator = destination / 'SIMULATOR'
+        simulator.mkdir(exist_ok=True)
+        (simulator / 'run.sh').write_text('#!/usr/bin/env bash\n')
+        (destination / 'src/assets/simulator_icon.png').write_bytes(b'simulator icon')
+        entry = self.data / 'applications/mcu-simulator.desktop'
+        with patch('direct.ubuntu.install_desktop.platform.machine', return_value='aarch64'):
+            install.register_completed_installation(destination, data_home=self.data, report=lambda _text: None)
+            self.assertFalse(entry.exists(), 'The Simulator does not run on ARM')
+        with patch('direct.ubuntu.install_desktop.platform.machine', return_value='x86_64'):
+            install.register_completed_installation(destination, data_home=self.data, report=lambda _text: None)
+            text = entry.read_text()
+            self.assertIn('Name=MCU Simulator', text)
+            self.assertIn(exec_argument(str(simulator / 'run.sh')), text)
+            self.assertEqual((self.data / 'icons/hicolor/256x256/apps/mcu-simulator.png').read_bytes(), b'simulator icon')
+            other = self.data / 'other copy'
+            other.mkdir()
+            (other / 'run.sh').write_text('#!/usr/bin/env bash\n')
+            entry.write_text(text.replace(f'Path={simulator}', f'Path={other}'))
+            install.register_completed_installation(destination, data_home=self.data, report=lambda _text: None)
+            self.assertIn(f'Path={other}', entry.read_text(), 'A copy that still exists keeps its entry')
+            (other / 'run.sh').unlink()
+            install.register_completed_installation(destination, data_home=self.data, report=lambda _text: None)
+            self.assertIn(f'Path={simulator}', entry.read_text())
+
     def test_repeated_portable_setup_reuses_installed_copy_without_downgrading_or_copying_venv(self):
         destination = self.stage()
         installed = destination / 'main/web_bridge.py'

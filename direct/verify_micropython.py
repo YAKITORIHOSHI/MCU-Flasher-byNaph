@@ -474,6 +474,7 @@ class SketchChecks(unittest.TestCase):
         project.mkdir()
         (project / "blink.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
         (project / "notes.h").write_text("// notes\n", encoding="utf-8")
+        (project / "blink.mcusim").write_text("{}", encoding="utf-8")
         (self.root / "taken").mkdir()
         python = create_project_scaffold(str(self.root), "pysketch", language="micropython")
         backend = web_bridge.MCUWebBackendAPI.__new__(web_bridge.MCUWebBackendAPI)
@@ -490,7 +491,7 @@ class SketchChecks(unittest.TestCase):
             result = backend.rename_sketch_project(str(project), "blink two")
             renamed = self.root / "blink two"
             self.assertEqual((result["success"], result["path"]), (True, str(renamed.resolve())))
-            self.assertEqual(sorted(path.name for path in renamed.iterdir()), ["blink two.ino", "notes.h"])
+            self.assertEqual(sorted(path.name for path in renamed.iterdir()), ["blink two.ino", "blink two.mcusim", "notes.h"])
             self.assertFalse(project.exists())
             recent.assert_called_once_with(str(project.resolve()), str(renamed.resolve()))
             # MicroPython renames only the folder: main.py keeps its name.
@@ -500,7 +501,7 @@ class SketchChecks(unittest.TestCase):
             # A case-only rename goes through its intermediate name.
             result = backend.rename_sketch_project(str(renamed), "Blink Two")
             self.assertTrue(result["success"], result)
-            self.assertEqual(sorted(path.name for path in (self.root / "Blink Two").iterdir()), ["Blink Two.ino", "notes.h"])
+            self.assertEqual(sorted(path.name for path in (self.root / "Blink Two").iterdir()), ["Blink Two.ino", "Blink Two.mcusim", "notes.h"])
 
     def test_idf_environment_keeps_downloads_and_temporary_files_in_the_installation(self):
         store = self.real_tool_store()

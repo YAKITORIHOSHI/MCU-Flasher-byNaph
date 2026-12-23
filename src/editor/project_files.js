@@ -85,6 +85,31 @@
       } else if (change.activate === true) {
         store.activate(target);
       }
+    } else if (change.operation === 'change') {
+      // Saved in MCU Simulator. Undo steps, cursor and scroll position stay.
+      if (!target || target.isDirty) return false;
+      const model = target.model;
+      const old = model.getValue();
+      const text = change.content.replace(/\r\n/g, '\n').replaceAll('\n', model.getEOL());
+      if (old !== text) {
+        // Replace only what differs, so a cursor outside it does not move.
+        let start = 0, oldEnd = old.length, textEnd = text.length;
+        while (start < oldEnd && start < textEnd && old[start] === text[start]) start++;
+        while (oldEnd > start && textEnd > start && old[oldEnd - 1] === text[textEnd - 1]) { oldEnd--; textEnd--; }
+        const range = monaco.Range.fromPositions(model.getPositionAt(start), model.getPositionAt(oldEnd));
+        window._applyingAiReviewModelUpdate = true;  // no recovery copy: this text is on the disk
+        try {
+          model.pushStackElement();
+          model.pushEditOperations([], [{range, text: text.slice(start, textEnd)}], () => null);
+          model.pushStackElement();
+        } finally {
+          window._applyingAiReviewModelUpdate = false;
+        }
+        target.isDirty = false;
+        store.refresh(target);
+        await api.mark_modified?.(target.path, false);
+        if (!current()) return true;
+      }
     } else if (change.operation === 'rename') {
       if (original && original !== target) {
         if (original.isDirty) return false;

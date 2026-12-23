@@ -1,0 +1,1018 @@
+"""Simulator engine: wires the CPU machine, pin hub, parts and firmware.
+
+Threading model: the engine itself is thread-affine — whoever calls
+`run_slice` owns it (the GUI runs a dedicated engine thread and posts events
+via `post()`, which are drained between execution chunks).
+"""
+
+from __future__ import annotations
+
+import os
+from collections import deque
+from dataclasses import replace
+from heapq import heappop
+from pathlib import Path
+
+from .avr.machine import (ATmega328P, BOARD_PINS, FLASH_BYTES, I2C_PINS,
+                          UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN)
+from .esp32 import ESP_BOARDS
+from .firmware import load_firmware, FirmwareError
+from .light import LightOutput
+from .parts import Part
+from .parts.integrated import DCSupply
+from .pinhub import PinHub, I2CBus, MCU, board_pin, native_pin
+from .power import SERVO_KINDS, BoardPower, resolve_power, supply_loads
+from .stress import stress_readings
+from .usb_rail import (ESP_RESTART_SECONDS, RESTART_SECONDS, STEP, USB_VOLTS, led_drive, logic_volts,
+                       usb_rails)
+
+TIMER_OUTPUT_PINS = {(pin.port, pin.bit): (num,) for num, pin in BOARD_PINS.items()}
+
+
+class _PartClockEvent:
+    def __init__(self, callback):
+        self.callback = callback
+
+    def __call__(self):
+        self.callback()
+
+
+class UnoState:
+    """One Arduino Uno on the canvas: its processor once a sketch is loaded, and its own light and reset line."""
+
+    def __init__(self, uid, freq):
+        self.uid = uid
+        self.machine: ATmega328P | None = None
+        self.light = LightOutput(freq)
+        self.firmware_path: str | None = None
+        self.firmware_format: str | None = None
+        self.started = True  # whether its sketch may run while the simulation does
+        self.reset_held = False
+        self.reset_pin_low = False      # RES header pulled to GND or driven low
+        self.reset_button_down = False  # on-board RESET button held on the canvas
+
+
+class SimulatorEngine:
+    CHUNK = 4096  # cycles per execution chunk
+    LINKED_STEP = 256  # Unos that share a signal wire take turns this often, so edges arrive 16 µs late at most
+
+    def __init__(self, freq_hz: int = 16_000_000, *, usb_power=True):
+        self.freq = freq_hz
+        self.board_keys = {MCU: "uno"}
+        self._usb_boards = None if usb_power else frozenset()
+        self.listeners: dict[str, list] = {}
+        self.live = True
+        self._empty_circuit()
+
+    def _empty_circuit(self) -> None:
+        self._esp_cycles = 0
+        self._esp_clocks = {}
+        self.hub = PinHub({})
+        self.hub.live = self.live
+        self.board_power = {}
+        self.power_rails = {}
+        self.usb_rails = []
+        self.browned_out = {}  # board: seconds of steady supply it still needs before it boots again
+        self._sag = {}  # board header: its voltage while the USB supply is overloaded
+        self._usb_cycles = 0
+        self._free_servos = ()
+        self._servo_amps = 0.0
+        self.damaged_boards = set()
+        self.stress_alerts = {}
+        self._stress_exposure = {}
+        self._stress_elapsed = 0.0
+        self.circuit_seconds = 0.0
+        self.unos: dict[object, UnoState] = {}
+        self._cpu = None  # the processor whose clock is the present time while it runs
+        self._step = self.CHUNK
+        self.running = False
+        self.configure_boards(self.board_keys)
+        self.hub._now = lambda: self.cpu_cycles()
+        self.hub.on_mcu_input = self._on_hub_input
+        self.hub.on_load_changed = self._refresh_supply_loads
+        self.parts: dict[str, object] = {}
+        self.part_order: list[str] = []
+        self.wires: list[tuple] = []
+        self._part_ticks = {}
+        self.inbox: deque = deque()
+        self._wiring_dirty = True
+        self.refresh_power()
+
+    @property
+    def uno_id(self):
+        """The first Uno, which every call without a board means."""
+        return next(iter(self.unos), None)
+
+    @property
+    def machine(self) -> ATmega328P | None:
+        return next((uno.machine for uno in self.unos.values()), None)
+
+    @property
+    def builtin_light(self) -> LightOutput:
+        return self.unos[self.uno_id].light
+
+    @property
+    def firmware_path(self) -> str | None:
+        return next((uno.firmware_path for uno in self.unos.values()), None)
+
+    def _loaded(self):
+        return [uno for uno in self.unos.values() if uno.machine is not None]
+
+    def runs(self, uid) -> bool:
+        """Whether this Uno executes its sketch right now."""
+        return self.running and uid in self.unos and self._executes(self.unos[uid])
+
+    def _executes(self, uno) -> bool:
+        return uno.machine is not None and uno.started and self.powered(uno.uid)
+
+    def configure_boards(self, keys):
+        previous = self.board_keys
+        for uid, key in previous.items():
+            if keys.get(uid) != key:
+                self.damaged_boards.discard(uid)
+                self.stress_alerts.pop(uid, None)
+                self._stress_exposure.pop(uid, None)
+        now = self.cpu_cycles()
+        self.unos = {uid: self.unos.get(uid) or UnoState(uid, self.freq) for uid, key in keys.items() if key == "uno"}
+        if not self._loaded():
+            self._esp_cycles = now  # the time goes on when the board that kept it is gone
+        self.board_keys = dict(keys)
+        self.board_power = {uid: state for uid, state in self.board_power.items()
+                            if uid in keys and previous.get(uid) == keys[uid]}
+        self.esp_boards = {uid: ESP_BOARDS[key] for uid, key in keys.items() if key in ESP_BOARDS}
+        self.esp_board = next(iter(self.esp_boards.values()), None)
+        self.hub.logic_volts = dict.fromkeys(self.esp_boards, 3.3)
+        modes, retained = {}, set()
+        for uid, key in keys.items():
+            pins = BOARD_PINS if key == "uno" else self.esp_boards[uid].gpio_pins
+            headers = {UNO_GROUND: "out", UNO_VCC: "in", UNO_3V3: "in"}
+            if key == "uno":
+                headers.update({UNO_RESET: "pullup", UNO_VIN: "in"})
+            for pin, mode in (dict.fromkeys(pins, "in") | headers).items():
+                terminal = board_pin(uid, pin)
+                modes[terminal] = mode
+                if previous.get(uid) == key:
+                    retained.add(terminal)
+        self.running = self.running and any(map(self._executes, self.unos.values()))
+        self._wiring_dirty = True
+        self.hub.configure_pins(modes, retained)
+        self._esp_clocks = {uid: clock for uid, clock in self._esp_clocks.items() if uid in self.esp_boards}
+
+    def set_usb_power(self, boards):
+        boards = frozenset(boards)
+        if boards != self._usb_boards:
+            self._usb_boards = boards
+            self.refresh_power()
+
+    def set_live(self, live):
+        """Switch the whole circuit on or off. While it is off no supply delivers anything and every part rests."""
+        if live == self.live:
+            return
+        self.live = self.hub.live = live
+        self.set_wires(self.wires)
+        if not live:
+            self._reset_parts()
+
+    def planned_power(self, usb_boards):
+        """What each board would run from once the circuit is on, going by the wiring and the set voltages."""
+        supplies = {part.id: part for part in self.parts.values() if isinstance(part, DCSupply)}
+        return resolve_power(self.board_keys, usb_boards, self.hub, supplies, use_setpoints=True)[0]
+
+    def powered(self, uid):
+        state = self.board_power.get(uid)
+        return state is not None and state.ready
+
+    def refresh_power(self, *, regroup=True):
+        """Work out what every board runs from. ``regroup`` also follows changed wiring behind the USB plugs."""
+        usb = () if not self.live else self.board_keys if self._usb_boards is None else self._usb_boards
+        live_boards = {uid: key for uid, key in self.board_keys.items() if uid not in self.damaged_boards}
+        parts = self.parts.values()
+        supplies = {part.id: part for part in parts if isinstance(part, DCSupply)} if self.live else {}
+        if supplies:
+            loads = supply_loads(live_boards, usb, self.hub, supplies, parts)
+            for uid, supply in supplies.items():
+                supply.set_load_conductance(loads.get(uid, 0.0))
+        power, self.power_rails = resolve_power(live_boards, usb, self.hub, supplies)
+        power.update({uid: BoardPower(issue="Board damaged. Correct the circuit and reset the simulation.")
+                      for uid in self.damaged_boards})
+        power.update({uid: replace(power[uid], brownout=True, issue=(
+            "USB power dropped too low, so the board is restarting. Give the servos their own supply."))
+            for uid in self.browned_out if uid in power and power[uid].ready})
+        if power == self.board_power:
+            if regroup:
+                self._group_usb_loads(usb)
+            if not self.live:
+                self.emit("power_changed")  # what the boards would run from may still differ
+            return
+        previous, self.board_power = self.board_power, power
+        for uid, state in power.items():
+            if state == previous.get(uid):
+                continue
+            key = self.board_keys[uid]
+            outputs = state.outputs()
+            for pin in (UNO_VCC, UNO_3V3):
+                voltage = outputs.get(pin)
+                if voltage is not None:
+                    voltage = self._sag.get(board_pin(uid, pin), voltage)
+                self.hub.mcu_update(board_pin(uid, pin), mode="out" if voltage is not None else "in",
+                                    level=int(voltage is not None), rail_voltage=voltage)
+            if not state.ready:
+                pins = BOARD_PINS if key == "uno" else self.esp_boards[uid].gpio_pins
+                for pin in pins:
+                    self.hub.mcu_update(board_pin(uid, pin), mode="in", level=0, pull=False,
+                                        duty=None, freq=None, pwm_value=None)
+                if uid in self.unos and uid in previous and previous[uid].ready:
+                    self._esp_clocks.clear()  # remaining boards carry the circuit time on from here
+                    self.reset(preserve_circuit=True, board_id=uid)
+        self.running = self.running and any(map(self._executes, self.unos.values()))
+        if regroup:
+            self._group_usb_loads(usb)
+        self.emit("power_changed")
+
+    # ── USB supply ───────────────────────────────────────────────────────────
+    def _group_usb_loads(self, usb):
+        previous = {rail.uids: rail for rail in self.usb_rails}
+        self.usb_rails = usb_rails(self, [uid for uid in usb if uid in self.board_power])
+        fed = {uid for rail in self.usb_rails for uid in rail.boards}
+        for rail in self.usb_rails:
+            if (old := previous.get(rail.uids)) is not None:
+                rail.volts, rail.reading, rail.fuses = old.volts, old.reading, old.fuses
+        loose = {key for key in self._sag if (key[0] if isinstance(key, tuple) else MCU) not in fed}
+        for key in loose:
+            del self._sag[key]
+        self._set_rail_volts({uid: (USB_VOLTS, USB_VOLTS) for uid in self.board_keys if uid not in fed})
+        for rail in self.usb_rails:
+            self._publish(rail)
+        served = {part.id for rail in self.usb_rails for part in rail.servos}
+        self._free_servos = tuple(part for part in self.parts.values()
+                                  if part.KIND in SERVO_KINDS and part.id not in served)
+        if self.browned_out.keys() - fed:
+            self.browned_out = {uid: left for uid, left in self.browned_out.items() if uid in fed}
+            self.refresh_power(regroup=False)
+
+    def _publish(self, rail):
+        for uid, key in rail.boards.items():
+            volts = rail.volts, logic_volts(key, rail.volts)
+            if uid in rail.uids:
+                self._sag[board_pin(uid, UNO_VCC)] = volts[0]
+            if rail.inputs[uid] == UNO_VCC:
+                self._sag[board_pin(uid, UNO_3V3)] = volts[1]
+        self._set_rail_volts({uid: (rail.volts, logic_volts(key, rail.volts)) for uid, key in rail.boards.items()})
+
+    def _set_rail_volts(self, boards):
+        """Show the present supply voltages on the headers and in what the pins can still drive."""
+        changed = set()
+        for uid, (five, three) in boards.items():
+            key = self.board_keys[uid]
+            uno = key == "uno"
+            strengths = {UNO_VCC: led_drive(five, USB_VOLTS), UNO_3V3: led_drive(three, 3.3)}
+            pin_strength = strengths[UNO_VCC if uno else UNO_3V3]
+            for pin in (*(BOARD_PINS if uno else self.esp_boards[uid].gpio_pins), UNO_VCC, UNO_3V3):
+                terminal = board_pin(uid, pin)
+                state = self.hub.mcu[terminal]
+                strength = strengths.get(pin, pin_strength)
+                volts = self._sag.get(terminal, state.get("rail_voltage")) if pin in strengths else None
+                sagged = volts is not None and state.get("rail_voltage") is not None and volts != state["rail_voltage"]
+                if strength == state.get("strength", 1.0) and not sagged:
+                    continue
+                state["strength"] = strength
+                if sagged:
+                    state["rail_voltage"] = volts
+                if state["mode"] == "out":
+                    changed.add(self.hub.term_net.get((MCU, terminal)))
+        # Joined headers change together, so they never read as two supplies that fight.
+        for nid in changed - {None}:
+            self.hub.recompute(self.hub.nets[nid])
+        for uno in self.unos.values() if changed else ():
+            if uno.uid in boards:
+                self._refresh_mcu_pin_states(uno, (13,))
+
+    def _uno_volts(self, uid):
+        return next((rail.volts for rail in self.usb_rails if uid in rail.boards), USB_VOLTS)
+
+    def _read_analog(self, uid, channel):
+        # The ADC compares against the Uno's own 5 V, so a divider on the same rail keeps its reading.
+        volts = max(self._uno_volts(uid), .1)
+        return min(5.0, self.hub.pin_voltage(board_pin(uid, 14 + channel), logic_high=volts) * 5.0 / volts)
+
+    def _advance_power(self):
+        """Move the servo motors on and let the USB voltage follow what the parts draw."""
+        cycles = self.cpu_cycles()
+        elapsed = (cycles - self._usb_cycles) / self.freq
+        if 0 <= elapsed < STEP:
+            return
+        self._usb_cycles = cycles
+        if elapsed < 0 or not self.live:
+            return
+        steps = min(25, int(elapsed / STEP))
+        for _ in range(steps):
+            self._power_step(elapsed / steps)
+
+    def _power_step(self, seconds):
+        restarted = False
+        for rail in self.usb_rails:
+            volts = rail.volts
+            rail.step(seconds)
+            if rail.volts != volts:
+                self._publish(rail)
+            for uid, key in rail.boards.items():
+                if uid in self.damaged_boards:
+                    continue
+                limit = rail.reset_volts(uid)
+                if rail.volts < limit:
+                    if uid not in self.browned_out:
+                        rail.reading.resets += 1
+                        restarted = True
+                        self.emit("brownout", board_id=uid)
+                    self.browned_out[uid] = RESTART_SECONDS.get(key, ESP_RESTART_SECONDS)
+                elif uid in self.browned_out and rail.volts > limit + .1:
+                    self.browned_out[uid] -= seconds
+                    if self.browned_out[uid] <= 0:
+                        del self.browned_out[uid]
+                        restarted = True
+        if self._free_servos:
+            amps = 0.0
+            for servo in self._free_servos:
+                servo.follow_command()
+                volts = servo.hub.supply_voltage(servo.id)
+                servo.run_motor(volts, seconds)
+                amps += servo.load_amps(volts)
+            if abs(amps - self._servo_amps) > .005:
+                self._servo_amps = amps
+                self.refresh_power(regroup=False)  # an external supply shows and limits this current
+        if restarted:
+            self.refresh_power(regroup=False)
+
+    @property
+    def undervolt(self):
+        """The warning of every board whose USB supply is, or was a moment ago, overloaded."""
+        return {uid: rail.alert() for rail in self.usb_rails if rail.reading.warning for uid in rail.uids}
+
+    @property
+    def alerts(self):
+        """Every warning to show beside a board or part, by its id."""
+        return self.undervolt | self.stress_alerts
+
+    def usb_reading(self, uid):
+        """The live voltage and current of the board's USB supply, in a text of constant length."""
+        rail = next((rail for rail in self.usb_rails if uid in rail.uids), None)
+        if rail is None:
+            return ""
+        return f"USB · {rail.reading.volts:.1f} V · {rail.reading.amps:.2f} A of {rail.limit:g} A"
+
+    @property
+    def stress_exposure(self):
+        """How close each overloaded part is to breaking, from 0 to 1."""
+        return self._stress_exposure
+
+    def advance_stress(self, seconds):
+        self.circuit_seconds += seconds
+        self._stress_elapsed += seconds
+        if self._stress_elapsed < .1:
+            return
+        elapsed, self._stress_elapsed = self._stress_elapsed, 0.0
+        readings = stress_readings(self)
+        alerts = {uid: alert for uid, alert in self.stress_alerts.items() if alert[2]}
+        exposure = {}
+        changed = []
+        board_failed = False
+        for uid in readings.keys() | self._stress_exposure.keys():
+            previous = self._stress_exposure.get(uid, 0.0)
+            sample = readings.get(uid)
+            if sample is not None and sample.reading > sample.limit + 1e-6:
+                # shortcut: progressively faster failure under higher overload, use thermal data for exact timing.
+                overload = sample.severity - 1
+                amount = previous + elapsed / max(.75, 2 / (overload + .15))
+                if amount >= 1:
+                    alerts[uid] = sample.alert(broken=True)
+                    if (part := self.parts.get(uid)) is not None:
+                        part.broken = True
+                        part.on_clock_reset()
+                        changed.append(part)
+                    else:
+                        self.damaged_boards.add(uid)
+                        board_failed = True
+                    continue
+            else:
+                amount = max(0.0, previous - elapsed / 2)
+            if amount:
+                exposure[uid] = amount
+            if sample is not None:
+                alerts[uid] = sample.alert()
+        self.stress_alerts, self._stress_exposure = alerts, exposure
+        if changed or board_failed:
+            self._update_after_damage(changed)
+
+    def _update_after_damage(self, changed):
+        if any(part.KIND == "resistor" for part in changed):
+            self.set_wires(self.wires)
+            return
+        for part in changed:
+            if hasattr(part, "on_rewire"):
+                part.on_rewire()
+        self.hub.recompute_all()
+        self._refresh_supply_loads()
+
+    def _reset_parts(self):
+        repaired = [part for part in self.parts.values() if part.broken]
+        boards_repaired = bool(self.damaged_boards)
+        self.damaged_boards.clear()
+        self.stress_alerts.clear()
+        self._stress_exposure.clear()
+        self._stress_elapsed = 0.0
+        self.circuit_seconds = 0.0
+        for part in self.parts.values():
+            part.broken = False
+            part.on_clock_reset()
+        for rail in self.usb_rails:
+            rail.clear()
+            self._publish(rail)
+        if self.browned_out:
+            self.browned_out.clear()
+            self.refresh_power(regroup=False)
+        if repaired or boards_repaired:
+            self._update_after_damage(repaired)
+
+    # ── events ───────────────────────────────────────────────────────────────
+    def on(self, event: str, fn) -> None:
+        self.listeners.setdefault(event, []).append(fn)
+
+    def emit(self, event: str, **data) -> None:
+        for fn in self.listeners.get(event, ()):
+            try:
+                fn(**data)
+            except Exception:
+                pass
+
+    def post(self, fn) -> None:
+        """Queue a callable to run on the engine thread between chunks."""
+        self.inbox.append(fn)
+
+    # ── firmware ─────────────────────────────────────────────────────────────
+    def load_firmware(self, path: str | Path, *, start=True, keep_clock=False, board_id=None) -> dict:
+        """Put a program on an Uno. ``keep_clock`` leaves the rest of a running circuit undisturbed."""
+        uno = self.unos.get(self.uno_id if board_id is None else board_id)
+        if uno is None:
+            raise FirmwareError("Place an Arduino Uno before loading its sketch.")
+        try:
+            image, fmt = load_firmware(path, FLASH_BYTES)
+        except FirmwareError as exc:
+            raise FirmwareError(str(exc)) from exc
+        self._build_machine(uno, image, keep_clock=keep_clock)
+        uno.firmware_path = str(path)
+        uno.firmware_format = fmt
+        uno.started = start
+        self.running = (start or self.running) and any(map(self._executes, self.unos.values()))
+        return {"format": fmt, "bytes": FLASH_BYTES}
+
+    def unload_firmware(self, board_id=None) -> None:
+        uno = self.unos.get(self.uno_id if board_id is None else board_id)
+        if uno is None:
+            return
+        self.reset(preserve_circuit=True, board_id=uno.uid)
+        now = self.cpu_cycles()
+        uno.machine = uno.firmware_path = uno.firmware_format = None
+        if not self._loaded():
+            self._esp_cycles = now
+        self.running = self.running and any(map(self._executes, self.unos.values()))
+
+    def _build_machine(self, uno, image: bytearray, *, keep_clock=False) -> None:
+        machine = ATmega328P(image)
+        machine.on_watchdog_reset = lambda reason: self._on_watchdog_reset(uno.uid, reason)
+        if not keep_clock:
+            for part in self.parts.values():
+                part.on_clock_reset()
+        if keep_clock or any(other is not uno for other in self._loaded()):
+            events = self._part_events(uno)
+            machine.cpu.cycles = self.cpu_cycles()
+            machine.reset(preserve_clock=True)
+            self._restore_part_events(machine.cpu, events if keep_clock else ())
+        else:
+            self._restart_clock()
+        uno.machine = machine
+        uno.light.clear()
+        machine.usart.on_byte_tx = lambda byte: self.emit("serial_tx", byte=byte, board_id=uno.uid)
+        machine.usart.on_config = lambda baud: baud and self.emit("baud", baud=baud, board_id=uno.uid)
+        machine.adc.read_analog = lambda channel: self._read_analog(uno.uid, channel)
+        for timer in machine.timers:
+            timer.on_output = lambda timer, channel: self._on_timer_output(uno, timer, channel)
+        # GPIO port writes → pin hub
+        for cfg, port in machine.ports.items():
+            port.listeners.append(self._make_port_listener(uno, cfg, port))
+        self._refresh_mcu_pin_states(uno)
+        self._rewire_i2c()
+
+    def _on_watchdog_reset(self, uid, reason: str) -> None:
+        def reset_board():
+            self.reset(preserve_circuit=True, board_id=uid)
+            self.emit("reset", reason=reason, board_id=uid)
+        self.post(reset_board)
+
+    # ── parts ────────────────────────────────────────────────────────────────
+    def add_part(self, part) -> None:
+        self._register_part(part)
+        self.hub.rebuild(self.wires)
+        self._refresh_supply_loads()
+
+    def _register_part(self, part) -> None:
+        part.hub = self.hub
+        part.emit = self.emit
+        self.parts[part.id] = part
+        self.part_order.append(part.id)
+        if getattr(type(part), "tick", Part.tick) is not Part.tick:
+            self._part_ticks[part.id] = part.tick
+        self.hub.register_part(part)
+        self._wiring_dirty = True
+        if hasattr(part, "on_attached"):
+            try:
+                part.on_attached(self)
+            except Exception:
+                pass
+
+    def replace_circuit(self, parts, wires: list[tuple], *, keep_firmware=False, board_key=None,
+                        board_keys=None) -> None:
+        for part in self.parts.values():
+            part.destroy()
+            if keep_firmware:
+                self.hub.unregister_part(part.id)
+        if keep_firmware:
+            for uid in self.parts:
+                self.stress_alerts.pop(uid, None)
+                self._stress_exposure.pop(uid, None)
+            self.parts.clear()
+            self.part_order.clear()
+            self._part_ticks.clear()
+            if board_keys is not None:
+                self.configure_boards(board_keys)
+        else:
+            if board_keys is not None:
+                self.board_keys = dict(board_keys)
+            elif board_key is not None:
+                self.board_keys = {MCU: board_key}
+            self._empty_circuit()
+        for part in parts:
+            self._register_part(part)
+        self.set_wires(wires)
+
+    def remove_part(self, part_id: str) -> None:
+        part = self.parts.pop(part_id, None)
+        if part is None:
+            return
+        if part_id in self.part_order:
+            self.part_order.remove(part_id)
+        self._part_ticks.pop(part_id, None)
+        self.stress_alerts.pop(part_id, None)
+        self._stress_exposure.pop(part_id, None)
+        self.wires = [w for w in self.wires
+                      if w[0][0] != part_id and w[1][0] != part_id]
+        try:
+            part.destroy()
+        except Exception:
+            pass
+        self.hub.unregister_part(part_id)
+        self.set_wires(self.wires)
+
+    def set_wires(self, wires: list[tuple]) -> None:
+        self.wires = list(wires)
+        self.hub.rebuild(self.wires)
+        self._refresh_supply_loads()
+        self._wiring_dirty = True
+
+    def contact_changed(self) -> None:
+        """A button joined or parted two circuits. Everything else keeps the state it is in."""
+        self.hub.rebuild(self.wires, keep=True)
+        self._refresh_supply_loads()
+
+    def _refresh_supply_loads(self):
+        for part in self.parts.values():
+            if isinstance(part, DCSupply):
+                part.refresh_load(self.parts.values())
+        self.refresh_power()
+
+    def part(self, part_id: str):
+        return self.parts.get(part_id)
+
+    def add_scheduled(self, part_id: str, at_cycles: int, fn) -> None:
+        """Parts schedule waveform events on the CPU clock. `at_cycles` is an
+        absolute simulation-cycle timestamp."""
+        cpu = self._cpu or (self.machine.cpu if self.machine else next((uno.machine.cpu for uno in self._loaded()), None))
+        if cpu is not None:
+            delay = max(1, at_cycles - self.cpu_cycles())
+            cpu.add_clock_event(_PartClockEvent(fn), delay)
+
+    # ── I2C wiring ───────────────────────────────────────────────────────────
+    def _rewire_i2c(self) -> None:
+        """Give each Uno the bus of the I2C parts that share its SDA and SCL nets."""
+        term_net = self.hub.term_net
+        for uno in self._loaded():
+            bus = I2CBus()
+            sda, scl = (term_net.get((MCU, board_pin(uno.uid, I2C_PINS[name]))) for name in ("SDA", "SCL"))
+            for part in self.parts.values():
+                address = getattr(part, "i2c_address", None)
+                if (address is not None and None not in (sda, scl) and sda != scl
+                        and term_net.get((part.id, "SDA")) == sda and term_net.get((part.id, "SCL")) == scl):
+                    bus.attach(address, part)
+            uno.machine.bus_lookup = lambda bus=bus: bus if bus.devices else None
+
+    # ── MCU ↔ hub plumbing ───────────────────────────────────────────────────
+    def _make_port_listener(self, uno, cfg, port):
+        pins = [(num, 1 << pin.bit, board_pin(uno.uid, num)) for num, pin in BOARD_PINS.items() if pin.port is cfg]
+
+        def listener(value, old):
+            diffs = value ^ old
+            ddr = port.last_ddr
+            for num, mask, key in pins:
+                if diffs & mask or bool(ddr & mask) != (self.hub.mcu[key]["mode"] == "out"):
+                    self._refresh_mcu_pin_states(uno, (num,))
+        return listener
+
+    def _refresh_mcu_pin_states(self, uno, pins=BOARD_PINS) -> None:
+        machine = uno.machine
+        if machine is None or not self.powered(uno.uid):
+            return
+        for num in pins:
+            info = machine.pin_info(num)
+            duty, level = info["duty"], info["level"]
+            if duty is not None and duty <= 0.0:
+                duty, level = None, 0
+            key = board_pin(uno.uid, num)
+            self.hub.mcu_update(key, mode=info["mode"], level=level,
+                                pull=info["mode"] == "pullup",
+                                duty=duty, freq=info["freq"], pwm_value=info["pwm_value"])
+            if num == 13:
+                light = level * self.hub.mcu[key].get("strength", 1.0) if info["mode"] == "out" else 0
+                uno.light.record(machine.cpu.cycles, light)
+
+    def _on_hub_input(self, key: int | str | tuple, level: int) -> None:
+        uno = self.unos.get(key[0] if isinstance(key, tuple) else MCU)
+        if uno is None:
+            return
+        pin = native_pin(key)
+        if pin == UNO_RESET:
+            uno.reset_pin_low = not level
+            self._update_reset_hold(uno)
+        elif isinstance(pin, int) and uno.machine is not None:
+            uno.machine.set_external_input(pin, bool(level))
+
+    def _on_timer_output(self, uno, timer, channel: str) -> None:
+        output = timer.pin_a if channel == "a" else timer.pin_b
+        if pins := TIMER_OUTPUT_PINS.get(output):
+            self._refresh_mcu_pin_states(uno, pins)
+
+    def feed_serial(self, data: bytes, board_id=None) -> None:
+        uno = self.unos.get(self.uno_id if board_id is None else board_id)
+        if uno is not None and uno.machine is not None:
+            for b in data:
+                uno.machine.usart.feed(b)
+
+    def cpu_cycles(self) -> int:
+        if self._cpu is not None:
+            return max(self._cpu.cycles, self._esp_cycles)
+        return max([self._esp_cycles, *(uno.machine.cpu.cycles for uno in self._loaded())])
+
+    def _restart_clock(self) -> None:
+        if not self._esp_clocks:
+            self._esp_cycles = 0
+
+    def apply_esp_gpio(self, clock_ns: int, output: int, high: int, up: int, down: int, pwm: dict,
+                       *, board_id=MCU) -> None:
+        board = self.esp_boards.get(board_id)
+        if board is None or not self.powered(board_id):
+            return
+        previous = self.cpu_cycles()
+        cycles = clock_ns * self.freq // 1_000_000_000
+        last, offset = self._esp_clocks.get(board_id, (cycles, previous - cycles))
+        if cycles < last:
+            offset = previous - cycles
+        self._esp_clocks[board_id] = cycles, offset
+        self._esp_cycles = max(self._esp_cycles, cycles + offset)
+        for pin in board.gpio_pins:
+            bit = 1 << pin
+            mode = "out" if output & bit else "pullup" if up & bit else "pulldown" if down & bit else "in"
+            duty, frequency = pwm.get(pin, (None, None))
+            self.hub.mcu_update(board_pin(board_id, pin), mode=mode, level=int(bool(high & bit)), pull=mode == "pullup",
+                                duty=duty, freq=frequency, pwm_value=round(duty * 255) if duty is not None else None)
+        self._tick_parts(previous)
+
+    def esp_inputs(self, board_id=MCU) -> tuple[int, int, tuple]:
+        high = low = 0
+        analog = []
+        for pin in self.esp_boards[board_id].gpio_pins:
+            key = board_pin(board_id, pin)
+            net = self.hub.nets.get(self.hub.term_net.get((MCU, key)))
+            if net is not None and len(net.members) > 1 and not net.shorted:
+                if self.hub.mcu[key]["mode"] != "out":
+                    if net.level == 1:
+                        high |= 1 << pin
+                    elif net.level == 0:
+                        low |= 1 << pin
+                millivolts = round(self.hub.pin_voltage(key, logic_high=3.3) * 1000)
+                if millivolts:
+                    analog.append((pin, millivolts))
+        return high, low, tuple(analog)
+
+    def reset_esp_circuit(self, board_id=MCU, *, preserve_parts=False) -> None:
+        for pin in self.esp_boards[board_id].gpio_pins:
+            self.hub.mcu_update(board_pin(board_id, pin), mode="in", level=0, pull=False,
+                                duty=None, freq=None, pwm_value=None)
+        if not preserve_parts:
+            self._reset_parts()
+        self._esp_clocks.pop(board_id, None)
+        # Parts that keep moving through a board's restart need their clock to go on.
+        if not preserve_parts and len(self.esp_boards) == 1 and not self._loaded():
+            self._esp_cycles = 0
+        self.hub.recompute_all()
+
+    # ── interaction API (thread-safe via post) ───────────────────────────────
+    def press(self, part_id: str, down: bool) -> None:
+        def apply():
+            part = self.parts.get(part_id)
+            if part is not None:
+                part.set_pressed(down)
+        self.post(apply)
+
+    def hold_reset_button(self, down: bool, board_id=None) -> None:
+        """An Uno's RESET push button: the board stays in reset while it is held."""
+        def apply():
+            uno = self.unos.get(self.uno_id if board_id is None else board_id)
+            if uno is not None:
+                uno.reset_button_down = down
+                self._update_reset_hold(uno)
+        self.post(apply)
+
+    def _update_reset_hold(self, uno) -> None:
+        held = uno.reset_pin_low or uno.reset_button_down
+        if held and not uno.reset_held:
+            self.post(lambda: self.reset(preserve_circuit=True, board_id=uno.uid))
+        uno.reset_held = held
+
+    @property
+    def reset_held(self) -> bool:
+        return any(uno.reset_held for uno in self.unos.values())
+
+    def set_slider(self, part_id: str, prop: str, value) -> None:
+        def apply():
+            part = self.parts.get(part_id)
+            if part is not None and hasattr(part, "set_" + prop):
+                getattr(part, "set_" + prop)(value)
+            elif part is not None:
+                part.set_prop(prop, value)
+                if isinstance(part, DCSupply):
+                    self.refresh_power()
+        self.post(apply)
+
+    # ── run control ──────────────────────────────────────────────────────────
+    def start(self, boards=None) -> bool:
+        """Let the Unos run, or only those in ``boards``. The others keep still while the circuit goes on."""
+        for uid, uno in self.unos.items():
+            uno.started = boards is None or uid in boards
+        self.running = any(map(self._executes, self.unos.values()))
+        return self.running
+
+    def stop(self) -> None:
+        self.running = False
+
+    @staticmethod
+    def _part_events(uno) -> list:
+        """What the parts have scheduled on this Uno's clock."""
+        events = uno.machine.cpu._events if uno.machine else ()
+        return sorted(event for event in events if isinstance(event[2], _PartClockEvent))
+
+    @staticmethod
+    def _restore_part_events(cpu, events) -> None:
+        for when, _, event in events:
+            cpu.add_clock_event(event, max(0, when - cpu.cycles))
+
+    def reset(self, *, preserve_circuit: bool = False, board_id=None) -> None:
+        """Restart every Uno, or the one named by ``board_id``."""
+        if not preserve_circuit:
+            self._reset_parts()
+            self._restart_clock()
+        loaded = [uno for uno in self._loaded() if board_id is None or uno.uid == board_id]
+        for uno in loaded:
+            cpu = uno.machine.cpu
+            part_events = self._part_events(uno) if preserve_circuit else []
+            uno.machine.reset(preserve_clock=preserve_circuit)
+            self._restore_part_events(cpu, part_events)
+            uno.light.clear()
+        if loaded:
+            self.hub.recompute_all()
+        for uno in loaded:
+            self._refresh_mcu_pin_states(uno)
+            for pin in BOARD_PINS:
+                key = board_pin(uno.uid, pin)
+                self._on_hub_input(key, self.hub.mcu_input_level(key))
+
+    def run_slice(self, cycles: int, *, track_stress=True) -> int:
+        """Advance the simulation by up to `cycles`. Returns cycles executed."""
+        executed = 0
+        while executed < cycles:
+            # drain inbox (GUI/part interactions)
+            while self.inbox:
+                try:
+                    self.inbox.popleft()()
+                except Exception:
+                    pass
+            unos = self._loaded()
+            if not any(map(self._executes, unos)):
+                break
+            self._rewire_if_dirty()
+            began = max(uno.machine.cpu.cycles for uno in unos)
+            target = began + min(self.CHUNK, cycles - executed)
+            part_cycles = self.cpu_cycles()
+            for step in (*range(began + self._step, target, self._step), target):
+                for uno in unos:
+                    self._run_to(uno, step)
+            # peripherals tick with the exact elapsed cycles
+            for uno in unos:
+                self._cpu = uno.machine.cpu
+                for timer in uno.machine.timers:
+                    timer.sync()
+            self._cpu = None
+            delta = max(uno.machine.cpu.cycles for uno in unos) - began
+            executed += delta
+            self._tick_parts(part_cycles)
+            if track_stress:
+                self.advance_stress(delta / self.freq)
+        return executed
+
+    def _run_to(self, uno, target) -> None:
+        """Bring one Uno to ``target``. Pending device pulses go on while it is held, stopped or asleep for good."""
+        cpu = self._cpu = uno.machine.cpu
+        try:
+            if self._executes(uno) and not uno.reset_held and cpu.cycles < target:
+                cpu.run(target - cpu.cycles)
+            if cpu.cycles < target:
+                self._pass_cycles(cpu, target - cpu.cycles)
+        finally:
+            self._cpu = None
+
+    @staticmethod
+    def _pass_cycles(cpu, cycles):
+        """Move time and pending device pulses on without executing the sketch."""
+        end = cpu.cycles + cycles
+        while cpu._events and cpu._events[0][0] <= end:
+            when, _, event = heappop(cpu._events)
+            cpu.cycles = max(cpu.cycles, when)
+            event()
+        cpu.cycles = end
+
+    def run_idle(self, seconds) -> None:
+        """Keep the rest of the circuit moving while no board can run, such as after the Uno burns out."""
+        if any(self.powered(uid) for uid in self.esp_boards):
+            return  # its GPIO samples already advance the circuit
+        previous = self.cpu_cycles()
+        cycles = int(seconds * self.freq)
+        if not (unos := self._loaded()):
+            self._esp_cycles += cycles
+        target = max((uno.machine.cpu.cycles for uno in unos), default=0) + cycles
+        for uno in unos:
+            self._pass_cycles(uno.machine.cpu, target - uno.machine.cpu.cycles)
+            for timer in uno.machine.timers:
+                timer.sync()
+        self._tick_parts(previous)
+
+    def _tick_parts(self, previous):
+        self._advance_power()
+        if not self._part_ticks:
+            return
+        cycles = self.cpu_cycles()
+        if cycles <= previous:
+            return
+        dt = (cycles - previous) / self.freq
+        for tick in self._part_ticks.values():
+            try:
+                tick(dt, cycles)
+            except Exception:
+                pass
+
+    def _rewire_if_dirty(self) -> None:
+        if self._wiring_dirty:
+            self._wiring_dirty = False
+            self._rewire_i2c()
+            signals = [{self.hub.term_net.get((MCU, board_pin(uid, pin))) for pin in BOARD_PINS} for uid in self.unos]
+            self._step = self.LINKED_STEP if len(set().union(*signals)) < sum(map(len, signals)) else self.CHUNK
+
+    def run_realtime(self, seconds: float, speed: float = 1.0) -> None:
+        """Wall-paced run (used by tests and by the GUI's engine thread)."""
+        import time
+        target_cycles = int(seconds * self.freq * speed)
+        deadline = time.monotonic() + seconds * speed
+        remaining = target_cycles
+        while remaining > 0 and self.running:
+            wall_left = deadline - time.monotonic()
+            if wall_left <= 0:
+                break
+            chunk = min(int(self.freq * 0.002 * speed), remaining)
+            done = self.run_slice(chunk)
+            remaining -= done
+
+    # ── persistence ──────────────────────────────────────────────────────────
+    def snapshot(self) -> dict:
+        return {
+            "parts": [self.parts[pid].serialize() for pid in self.part_order
+                      if pid in self.parts],
+            "wires": [list(w) for w in self.wires],
+            "firmware": self.firmware_path,
+        }
+
+    def restore(self, data: dict) -> None:
+        from .parts import create_part
+        for p_data in data.get("parts", []):
+            part = create_part(p_data.get("kind", ""), f"p{len(self.parts):04d}",
+                               p_data.get("props"))
+            if part is not None:
+                self.add_part(part)
+        self.set_wires([tuple(w) for w in data.get("wires", [])])
+
+
+class EngineThread:
+    """GUI-side worker: owns the engine and paces it to wall time.
+
+    `lock` is an RLock the GUI takes around every engine mutation or read so
+    the worker never runs a slice on half-edited state (parts, wires, firmware).
+    """
+
+    WORK = 0.005  # seconds of simulating between two pauses while the engine is behind
+    REST = 0.001
+
+    def __init__(self, engine: SimulatorEngine, speed: float = 1.0):
+        import threading
+        self.engine = engine
+        self.speed = speed
+        self.circuit_active = False
+        self.lock = threading.RLock()
+        self._stop = False
+        self._thread = None
+        self._import_error = None
+
+    def start(self) -> None:
+        self._stop = False
+        import threading
+        self._thread = threading.Thread(target=self._run, name="sim-engine", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop = True
+        self.engine.stop()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            import threading
+            if threading.current_thread() is not thread:
+                thread.join(timeout=1.5)
+
+    def _run(self) -> None:
+        import time
+        if hasattr(os, "sched_setaffinity"):
+            try:
+                os.sched_setaffinity(0, {max(os.sched_getaffinity(0))})
+            except OSError:
+                pass
+
+        engine = self.engine
+        last = time.monotonic()
+        budget = 0.0
+        speed = self.speed
+        # Yield between bounded slices so the GUI can draw and apply input.
+        max_slice = 60_000
+        limit = max_slice
+        rested = last
+        while not self._stop:
+            now = time.monotonic()
+            dt = min(0.05, now - last)
+            last = now
+            delay = 0.001
+            with self.lock:
+                if engine.running:
+                    if self.speed != speed:
+                        speed = self.speed
+                        budget = 0.0
+                    rate = engine.freq * speed
+                    minimum = min(max_slice, max(1, int(rate / 1000)))
+                    budget = min(budget + dt * rate, max_slice * 4)
+                    if budget >= minimum:
+                        cycles = int(min(budget, limit))
+                        budget -= max(cycles, engine.run_slice(cycles, track_stress=False))
+                        done = time.monotonic()
+                        # Circuits differ a lot in work per cycle, so the next slice follows this one's time.
+                        limit = max(engine.CHUNK, min(max_slice, int(cycles * self.WORK / max(done - now, 1e-6))))
+                        # A real pause, because the window needs Python's lock many times for each frame
+                        # and gets it only while this thread rests. Without one, Windows draws less than half as often.
+                        delay = self.REST if done - rested >= self.WORK else 0.0
+                    elif rate > 0:
+                        delay = min(0.005, (minimum - budget) / rate)
+                else:
+                    budget = 0.0
+                    while engine.inbox:
+                        try:
+                            engine.inbox.popleft()()
+                        except Exception:
+                            pass
+                    delay = 0.005
+                    if self.circuit_active and engine.board_keys:
+                        engine.run_idle(dt * self.speed)
+                if self.circuit_active:
+                    engine.advance_stress(dt * (self.speed if engine.uno_id is not None else 1.0))
+            time.sleep(delay)
+            if delay:
+                rested = time.monotonic()

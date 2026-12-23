@@ -220,6 +220,12 @@ class SourceChecks(OwnedSketch):
                 self.assertEqual(diagram["connections"], [[f"mcu:{right[row - 1]}", f"{led['id']}:A"]])
                 self.assertEqual(board["pinNumbers"][right[row - 1]], 21)
                 self.assertEqual(diagram["grounds"][0]["source"], f"mcu:gnd-right-{right_ground}")
+                left_pin = next(pin for pin in board["pins"]
+                                if board["pinSides"][pin] == "left" and pin in board["pinNumbers"])
+                _, facing, _ = _SketchReader().read(self.project, {str(self.main_source): (
+                    f"#define LED_PIN {board['pinNumbers'][left_pin]} //<start-%LED%OUTPUT%-end>\n")}, "")
+                self.assertEqual(sketch_diagram(facing.references, model)["grounds"][0]["source"],
+                                 f"mcu:gnd-left-{left_ground}", "A part on the left header uses that header's ground")
                 rerouted = sketch_diagram(analysis.references, model, {led["id"]: f"gnd-left-{left_ground}"})
                 self.assertEqual(rerouted["grounds"][0]["source"], f"mcu:gnd-left-{left_ground}")
         for model, count in ((generic, 32), (board_choice("ESP32-S3", S3), 36)):
@@ -375,9 +381,39 @@ class SourceChecks(OwnedSketch):
         uno = board_choice("Arduino Uno R3", UNO)
         parts = sketch_diagram(analysis.references, uno)["parts"][1:]
         assigned = {part["id"]: f"GND.{i % 3 + 1}" for i, part in enumerate(parts)}
-        scene = WiringScene(sketch_diagram(analysis.references, uno, assigned))
-        self.assertEqual(len(scene.resistors), 36)
-        self.assertFalse(scene.bridges.isEmpty())
+        dense = sketch_diagram(analysis.references, uno, assigned)
+        self.main_source.write_text("".join(
+            f"#define SIGNAL_{pin} {pin} //<start-%OLED%OUTPUT%ID#oled{i // 2}%PIN#S{i % 2}%-end>\n"
+            for i, pin in enumerate((23, 32, 22, 33, 34, 35, 21, 19, 25, 26, 18, 5))), encoding="utf-8")
+        _, analysis, _ = _SketchReader().read(self.project, {}, str(self.main_source))
+        headers = sketch_diagram(analysis.references, replace(board_choice("ESP32 Dev Module", ESP32), pin_count=38))
+        for diagram, both_sides in ((dense, False), (dense, True), (headers, False), (headers, True)):
+            with self.subTest(board=diagram["parts"][0]["label"], both_sides=both_sides):
+                scene = WiringScene(diagram, both_sides=both_sides)
+                self.assertEqual(len(scene.resistors), len(diagram["series"]))
+                self.assertFalse(scene.bridges.isEmpty())
+                self._check_routes(scene)
+                board = scene.board.rect
+                self.assertEqual(any(part.rect.right() < board.left() for part in scene.parts), both_sides)
+                for net, targets in scene.nets.items():
+                    # Walk the net from its board pin, through any series resistor, to every terminal.
+                    lines = [(wire.start, wire.end) for wire in scene.segments if wire.net == net]
+                    lines += [((x - 18, y), (x + 18, y)) for x, y, _, owner, _ in scene.resistors if owner == net]
+                    part, pad = scene.endpoints[net]
+                    reached = [((part.rect.left() + pad.x, part.rect.top() + pad.y),) * 2]
+                    for line in reached:
+                        joined = [other for other in lines if any(
+                            min(a[0], b[0]) <= x <= max(a[0], b[0]) and min(a[1], b[1]) <= y <= max(a[1], b[1])
+                            for (a, b), ends in ((line, other), (other, line)) for x, y in ends)]
+                        reached += joined
+                        lines = [other for other in lines if other not in joined]
+                    ends = {end for line in reached for end in line}
+                    for target in targets:
+                        part, pad = scene.endpoints[target]
+                        self.assertIn((part.rect.left() + pad.x, part.rect.top() + pad.y), ends, (net, target))
+
+    def _check_routes(self, scene):
+        """No two nets share a line, and no wire runs through a part."""
         tracks = {}
         for wire in scene.segments:
             axis = int(wire.start[0] != wire.end[0])
@@ -393,6 +429,16 @@ class SourceChecks(OwnedSketch):
                 inner_low, inner_high = (inside.top(), inside.bottom()) if axis else (inside.left(), inside.right())
                 if inner_low < fixed < inner_high:
                     self.assertLessEqual(min(cross_end, end), max(cross_start, start), (wire, part.data["label"]))
+
+    def test_wire_colors_read_on_every_theme(self):
+        from main.core.log_colors import contrast_ratio
+        from main.core.theme import Theme
+        from main.qt.sketch_tools.wiring_theme import drawing_theme
+        for mode in Theme.PALETTES:
+            colors = drawing_theme(mode)
+            self.assertEqual(len({*colors["wires"], colors["ground"]}), 7, mode)
+            for ink in colors["wires"]:
+                self.assertGreaterEqual(contrast_ratio(ink, colors["paper"]), 3, (mode, ink))
 
 
 class _SketchBackend(PreviewBackend):
@@ -780,6 +826,15 @@ class WorkspaceChecks(OwnedSketch):
         signals.theme_changed.emit("light")
         self.assertEqual(viewport.colors["mode"], "light")
         capture(self.window, "workspace-schematic-light")
+        # A wide pane spreads the parts around the board, a narrow one stacks them.
+        parts = "".join(f"#define PART_{pin} {pin} //<start-%LED%OUTPUT%-end>\n" for pin in (4, 5, 6, 7, 1, 2, 42, 41))
+        _, analysis, _ = _SketchReader().read(self.project, {str(self.main_source): parts}, "")
+        wiring.set_source(self.main_source, analysis.references)
+        tall, wide = wiring._scenes
+        viewport.resize(300, 900)
+        self.assertIs(viewport.scene, tall)
+        viewport.resize(900, 260)
+        self.assertIs(viewport.scene, wide)
 
         dialog = open_wiring_notice(wiring)
         self._check_fixed_dialog(dialog)

@@ -22,9 +22,10 @@ MICROPYTHON_EXTENSIONS = (".py", ".txt", ".md")
 FILE_TYPES = {
     ".ino": "Arduino tab", ".c": "C source", ".cpp": "C++ source", ".h": "Header",
     ".hpp": "C++ header", ".S": "Assembly", ".md": "Markdown note", ".txt": "Text note", ".py": "Python module",
+    ".html": "Web page", ".css": "Page style", ".js": "Page script",
 }
 # The tiles' order: sources first, then headers, then notes.
-_TILE_ORDER = (".ino", ".c", ".cpp", ".S", ".h", ".hpp", ".md", ".txt", ".py")
+_TILE_ORDER = (".ino", ".c", ".cpp", ".S", ".h", ".hpp", ".html", ".css", ".js", ".md", ".txt", ".py")
 _INVALID_NAME_CHARACTERS = set('<>:"/\\|?*')
 
 
@@ -62,11 +63,11 @@ def _tile_sheet() -> str:
 class NewFileDialog(GlassDialog):
     """A type, then a name, for a new sketch file. The type is always chosen explicitly."""
 
-    def __init__(self, backend, parent=None, *, default_extension: str = ".h"):
+    def __init__(self, backend, parent=None, *, default_extension: str = ".h", extensions=ALLOWED_EXTENSIONS):
         super().__init__(parent)
         self._backend = backend
         python = getattr(backend, "is_micropython", False) is True
-        self._extensions = MICROPYTHON_EXTENSIONS if python else ALLOWED_EXTENSIONS
+        self._extensions = MICROPYTHON_EXTENSIONS if python else extensions
         self.created_path = ""
         self.setObjectName("new-file-dialog")
         self.setWindowTitle("New file")
@@ -170,8 +171,9 @@ class NewFileDialog(GlassDialog):
         name = self.requested_name() if self.name_edit.text().strip() else f"name{self.selected_extension()}"
         folder = ""
         if getattr(self._backend, "is_micropython", False) is not True:
-            from main.core.file_utils import ORGANIZED_FOLDERS
-            folder = ORGANIZED_FOLDERS.get(Path(name).suffix.lower(), "")
+            from main.core.file_utils import ORGANIZED_FOLDERS, WEB_FOLDER
+            suffix = Path(name).suffix.lower()
+            folder = WEB_FOLDER if suffix in (".html", ".css", ".js") else ORGANIZED_FOLDERS.get(suffix, "")
         where = f"{folder}/{name}" if folder else name
         note = " It is a note: it is never compiled or uploaded." if Path(name).suffix.lower() in (".md", ".txt") else ""
         self.destination.setText(f"Creates {where} in the sketch folder.{note}")

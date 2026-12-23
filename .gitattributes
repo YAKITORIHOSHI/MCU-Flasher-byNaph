@@ -26,6 +26,11 @@
 # Native Ubuntu launchers must survive Windows checkouts byte-for-byte.
 MCU_Flasher binary
 MCU_Flasher-arm64 binary
+# MCU Simulator's Linux programs and the tools its setup unpacks.
+/SIMULATOR/UBUNTU binary
+/SIMULATOR/LINUX_MINT binary
+/SIMULATOR/FEDORA binary
+/SIMULATOR/prebuilt/** -text
 
 # Driver catalogs (.cat) sign these exact bytes: a converted line ending fails the driver's signature.
 installers/**/*.inf -text

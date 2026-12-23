@@ -1693,6 +1693,33 @@ class SketchFolderChecks(unittest.TestCase):
         self.assertNotIn("note~AGENTS.md.txt", names("r3"))
         self.assertIn("note~README.md.txt", names("r3"))
 
+    def test_the_simulator_circuit_travels_with_its_sketch(self):
+        circuit = self.local / f"{self.local.name}.mcusim"
+        circuit.write_text('{"version": 4}\n', encoding="utf-8")
+        meta = self.upload()
+        record = lambda revision: self.http.data["users"]["fixture-user"]["cloud_sketches"][meta["id"]]["versions"][
+            revision]["files"]
+        stored = {entry["name"]: entry["content"] for entry in record("r1").values()}
+        self.assertEqual(stored[f"circuit~{circuit.name}.txt"], circuit.read_text(encoding="utf-8"))
+        # An app from before the simulator does not know the word "circuit": it keeps a text file and returns it.
+        older = {token: value for token, value in cloud._FOLDER_TOKENS.items() if not token.startswith("circuit")}
+        with patch.object(cloud, "_FOLDER_TOKENS", older):
+            self.assertIsNone(cloud.folder_entry(f"circuit~{circuit.name}.txt"))
+        cloud._source_name(f"circuit~{circuit.name}.txt")
+        fresh = self.service.pull_project(meta["id"], self.folder / "fresh-circuit")
+        self.assertEqual((fresh / circuit.name).read_bytes(), circuit.read_bytes())
+        self.assertFalse(list(fresh.glob("circuit~*")))
+        (fresh / circuit.name).write_text('{"version": 4, "parts": []}\n', encoding="utf-8")
+        self.assertEqual(self.service.push_project(fresh, meta["id"], 1)["revision"], 2)
+        old = record("r2")
+        name = next(entry["name"] for entry in old.values() if entry["name"].endswith(".ino"))[:-4]
+        moved = {entry["name"] for entry in cloud._renamed_main(old, name, "Rover").values()}
+        self.assertIn("Rover.ino", moved)
+        self.assertEqual("circuit~Rover.mcusim.txt" in moved, name == circuit.stem)
+        for unsafe in ("circuit~README.md.txt", "note~Robot.mcusim.txt", "circuit~..~Robot.mcusim.txt"):
+            with self.assertRaises(cloud.CloudError):
+                cloud.folder_entry(unsafe)
+
     def test_a_sketch_linked_before_folders_pulls_over_matching_hand_copies(self):
         self.add_folders(self.local)
         meta = self.upload()
