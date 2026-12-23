@@ -349,7 +349,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
     fun open(name: SketchName) = work("Could not open the sketch.", { it.open(name) }) { opened ->
         updateEntry(opened.entry)
         document = SketchDocument(opened, store.buildFolder(opened.entry.name))
-        notice = movedNotice(opened)
+        notice = null
     }
 
     /** Opens [name] at a search result: its tab [fileName] selected, the cursor on [line] when one is given. */
@@ -364,7 +364,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
             }
             document = opening
             notice = if (fileName != null && index < 0) "$fileName is not a tab in the editor, so the sketch opened at its main file."
-            else movedNotice(opened)
+            else null
         }
 
     fun refreshCloud() {
@@ -390,15 +390,8 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         }, { cloudError = it }) { (opened, list, kept) ->
             entries = list
             document = SketchDocument(opened, store.buildFolder(opened.entry.name))
-            notice = kept ?: movedNotice(opened)
+            notice = kept
         }
-    }
-
-    /** What opening moved into the src folders, as the desktop's layout keeps the root for the main file and notes. */
-    private fun movedNotice(opened: StoredSketch): String? {
-        if (opened.moved.isEmpty()) return null
-        val list = opened.moved.entries.joinToString(", ") { (from, to) -> "$from to ${to.substringBeforeLast('/')}" }
-        return "Moved $list. Quoted includes of them now point at the new place."
     }
 
     /** Opens the Files & Cloud card: reads whether the sketch is linked to a Cloud sketch. */

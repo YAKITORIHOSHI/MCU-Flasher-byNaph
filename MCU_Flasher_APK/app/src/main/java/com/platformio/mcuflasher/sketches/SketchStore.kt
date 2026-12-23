@@ -95,13 +95,11 @@ internal data class SketchEntry(
 internal data class SketchFile(val name: String, val source: String, val binary: Boolean = false)
 
 /**
- * A sketch's files: its main .ino or .c first, then the other root files, `src` and `data` by path. [moved] lists the
- * root helper files this open put into their `src` folder, old path to new.
+ * A sketch's files: its main .ino or .c first, then the other root files, `src` and `data` by path.
  */
 internal data class StoredSketch(
     val entry: SketchEntry,
     val files: List<SketchFile>,
-    val moved: Map<String, String> = emptyMap(),
 )
 
 /** One file's save: the text it had when opened and the text to write. */
@@ -373,7 +371,7 @@ internal class SketchStore(storage: File, accountId: String) {
 
     /**
      * Opens [name]. Root helper files move into their `src` folder first, as on the desktop, and every quoted include
-     * of them follows; [StoredSketch.moved] says which moved.
+     * of them follows.
      */
     fun open(name: SketchName): StoredSketch = synchronized(fileLock) {
         val folder = File(accountDirectory, name.stem)
@@ -394,7 +392,7 @@ internal class SketchStore(storage: File, accountId: String) {
             link?.let { writeLink(folder, it.copy(hashes = hashes(files))) }
         }
         recordOpen(folder)
-        StoredSketch(entry(name, folder), files, moves)
+        StoredSketch(entry(name, folder), files)
     }
 
     /** Saves every changed file, or none if any of them changed on disk since it was read. */
