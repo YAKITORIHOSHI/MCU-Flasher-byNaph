@@ -33,12 +33,9 @@ import com.hoho.android.usbserial.driver.UsbSerialProber
 import com.platformio.mcuflasher.compiler.searchArduinoLibraries
 import com.platformio.mcuflasher.compiler.ANY_ARCHITECTURE
 import com.platformio.mcuflasher.compiler.ArduinoLibraries
-import com.platformio.mcuflasher.compiler.BoardImage
 import com.platformio.mcuflasher.compiler.BoardPackage
-import com.platformio.mcuflasher.compiler.BoardTuning
 import com.platformio.mcuflasher.compiler.CompiledSketch
 import com.platformio.mcuflasher.compiler.Esp32Platform
-import com.platformio.mcuflasher.compiler.EspChip
 import com.platformio.mcuflasher.compiler.EspPlatform
 import com.platformio.mcuflasher.assistant.FlavourRequest
 import com.platformio.mcuflasher.compiler.FlavourFailure
@@ -48,9 +45,7 @@ import com.platformio.mcuflasher.compiler.InstalledLibrary
 import com.platformio.mcuflasher.compiler.LibraryCatalog
 import com.platformio.mcuflasher.compiler.LibraryDetails
 import com.platformio.mcuflasher.compiler.LibraryRelease
-import com.platformio.mcuflasher.compiler.MicroPythonFirmware
 import com.platformio.mcuflasher.compiler.SavedBuild
-import com.platformio.mcuflasher.compiler.buildMicroPython
 import com.platformio.mcuflasher.compiler.libraryUpdates
 import com.platformio.mcuflasher.compiler.SketchBoard
 import com.platformio.mcuflasher.compiler.SketchCompiler
@@ -115,8 +110,6 @@ internal enum class RestartStatus {
 
 internal data class UsbBridge(val path: String, val id: Int, val vendor: Int, val product: Int, val label: String) {
     val espUsb get() = vendor == 0x303a && product == 0x1001
-    /** MicroPython's own USB on an ESP32-S2, S3 or P4: it sends only while DTR is on, and no line resets the chip. */
-    val micropythonUsb get() = vendor == 0x303a && product == 0x4001
 }
 
 /** A question a Wi-Fi upload waits on: the board's OTA password, or whether to send a sketch without ArduinoOTA. */
@@ -214,11 +207,6 @@ internal class FlashController(private val app: FlasherApplication) {
         /** RST and DTR presses queued for the monitor loop. */
         val signals = ConcurrentLinkedQueue<ModemSignal>()
         var started = false
-        /** What the upload has done, for the message a failure leaves: firmware writes begun, all of it verified. */
-        var attempted = false
-        var verified = false
-        /** The last firmware write put MicroPython on the board whole: the sketch's files come next. */
-        var installed = false
     }
 
     /** The serial monitor's RST (the board's own reset) and DTR (a plain DTR pulse) buttons. */
@@ -228,7 +216,6 @@ internal class FlashController(private val app: FlasherApplication) {
     private val attempt = FlashAttempt(app)
     private val toolchain = Toolchain(app)
     private val esp32 = Esp32Platform(app)
-    private val micropython = MicroPythonFirmware(File(app.filesDir, "micropython/${MicroPythonFirmware.VERSION}"))
     private val compiler = SketchCompiler(File(app.cacheDir, "sketch-builds"), toolchain.root, toolchain::run, ::compileJobs)
 
     /** Compilers to run at once: one per CPU core while free memory lasts, read at each build. */
@@ -628,15 +615,14 @@ internal class FlashController(private val app: FlasherApplication) {
                 report("Unpacking the Arduino compilers… ${(share * 100).toInt()}%", share)
             }
         },
-    ) + esp32.packages() + micropython.bootstrapPackage()
+    ) + esp32.packages()
 
     fun compile(source: SketchSource): Boolean {
         val current = state.value
         val board = current.board ?: return false
         if (!current.canStartOperation || work != null || compileJob != null) return false
         val flavour = flavourChoices(source, board)
-        // A MicroPython sketch is checked again: that takes a moment, and there is no firmware to reuse.
-        if (!source.python && current.compiled?.matches(source.document, source.files, board, flavour) == true) {
+        if (current.compiled?.matches(source.document, source.files, board, flavour) == true) {
             appendBuildLog("Reused the compiled firmware for ${board.title}. The sketch and installed libraries are unchanged.")
             buildStatus("Reused the compiled firmware.")
             return true
@@ -668,13 +654,6 @@ internal class FlashController(private val app: FlasherApplication) {
             try {
                 var saved = false
                 val build = withContext(worker) {
-                    if (source.python) {
-                        buildLine("Checking this MicroPython sketch for ${board.title}.")
-                        return@withContext buildMicroPython(
-                            source, board, File(app.cacheDir, "sketch-builds"),
-                            File(app.applicationInfo.nativeLibraryDir, "libmpy_cross.so").path, toolchain::run, ::buildStatus, ::buildLine,
-                        )
-                    }
                     val folder = source.folder
                     val fingerprint = folder?.let { savedFingerprint(board, source.files, flavour) }
                     // A saved build with a Flavour needs its upload settings, read from the installed board package.
@@ -749,13 +728,13 @@ internal class FlashController(private val app: FlasherApplication) {
     private fun platformFolder(board: SketchBoard): File =
         if (board.isAvr) File(toolchain.root, "avr-core") else esp32.coreFolder(board)
 
-    /** The Flavour choices [source]'s sketch keeps for [board]; they set an Arduino build, so MicroPython has none. */
+    /** The Flavour choices [source]'s sketch keeps for [board]. */
     fun flavourChoices(source: SketchSource, board: SketchBoard? = state.value.board): Map<String, String> =
-        board?.takeUnless { source.python }?.let { SketchFlavour.read(source.sketchFolder, it) }.orEmpty()
+        board?.let { SketchFlavour.read(source.sketchFolder, it) }.orEmpty()
 
     /** The selected board's menus for [source]'s sketch. Reads files: call it off the main thread. */
     fun flavour(source: SketchSource): FlavourMenus? {
-        val board = state.value.board?.takeUnless { source.python } ?: return null
+        val board = state.value.board ?: return null
         return SketchFlavour.describe(board, platformFolder(board), flavourChoices(source, board))
     }
 
@@ -788,7 +767,6 @@ internal class FlashController(private val app: FlasherApplication) {
      * could not. Reads and writes files: call it off the main thread.
      */
     fun applyFlavourRequest(source: SketchSource, request: FlavourRequest): String {
-        if (source.python) return "MicroPython sketches have no Flavour options."
         val notes = mutableListOf<String>()
         var menus = try {
             if (request.restore) restoreFlavour(source)?.also { notes += "Every Flavour option is back at its default." }
@@ -871,10 +849,6 @@ internal class FlashController(private val app: FlasherApplication) {
     fun upload(source: SketchSource) {
         if (!state.value.canUpload || uploadJob != null || compileJob != null) return
         val wifi = state.value.wifiSelected?.takeIf { state.value.wifiReady }
-        if (wifi != null && source.python) {
-            state.update { it.copy(message = "MicroPython sketches upload over USB on Android. Choose the board's USB device.", failed = true) }
-            return
-        }
         if (wifi == null && !FlashService.notificationsEnabled(app)) {
             state.update { it.copy(message = "Enable flash activity notifications to start this USB session.", failed = true) }
             return
@@ -902,10 +876,7 @@ internal class FlashController(private val app: FlasherApplication) {
                     !current.canUseUsb -> state.update {
                         it.copy(message = "The USB device is unavailable. Connect it and upload again.", failed = true)
                     }
-                    else -> {
-                        if (source.python) fetchMicroPython(build.board)
-                        startService(Operation.UPLOAD, build)
-                    }
+                    else -> startService(Operation.UPLOAD, build)
                 }
             } finally {
                 uploadJob = null
@@ -916,20 +887,6 @@ internal class FlashController(private val app: FlasherApplication) {
         }
         uploadJob = job
         job.start()
-    }
-
-    /** Downloads the MicroPython firmware [board] may need before its USB session opens; a board that runs it needs none. */
-    private suspend fun fetchMicroPython(board: SketchBoard) = try {
-        // Only the board itself tells which kind of PSRAM an ESP32-S3 has.
-        for (octal in if (board.esp?.chip == EspChip.ESP32S3) listOf(false, true) else listOf(false)) {
-            withContext(Dispatchers.IO) {
-                micropython.fetch(board, octal) { done, total ->
-                    state.update { it.copy(message = "Downloading MicroPython… ${done * 100 / total.coerceAtLeast(1)}%") }
-                }
-            }
-        }
-    } catch (failure: IOException) {
-        appendBuildLog("Could not download MicroPython. ${failure.message.orEmpty()} A board that already runs it can go on.")
     }
 
     /**
@@ -995,11 +952,6 @@ internal class FlashController(private val app: FlasherApplication) {
             work?.outgoing?.add(bytes) ?: return
         }
         state.update { it.copy(serial = (it.serial + "> $text\n").takeLast(SERIAL_LIMIT)) }
-    }
-
-    /** Sends Ctrl+C: a running MicroPython program stops at its prompt, where Send runs Python lines. */
-    fun interrupt() {
-        if (state.value.canSend && state.value.wifiSelected == null) work?.outgoing?.add(byteArrayOf(3))
     }
 
     /** Empties the serial monitor's log. */
@@ -1222,13 +1174,11 @@ internal class FlashController(private val app: FlasherApplication) {
             state.update { it.copy(phase = FlashPhase.MONITORING) }
             return request
         }
-        val baud = if (build.source.python) CONNECT_BAUD else build.tuning.uploadBaud
-        val transport = if (bridge.espUsb || bridge.micropythonUsb) bridge.label else "${bridge.label} at $baud baud"
+        val transport = if (bridge.espUsb) bridge.label else "${bridge.label} at ${build.tuning.uploadBaud} baud"
         appendBuildLog("Uploading ${build.source.fileName} to ${board.title} over $transport.")
         state.update { it.copy(
             phase = FlashPhase.CONNECTING, message = "Connecting to ${board.title}…", failed = false, verified = false,
-            writtenBytes = 0, uploadBytes = build.images.sumOf { image -> image.bytes.size } + build.program.sumOf { file -> file.second.size },
-            serial = "", restart = RestartStatus.NONE,
+            writtenBytes = 0, uploadBytes = build.images.sumOf { image -> image.bytes.size }, serial = "", restart = RestartStatus.NONE,
         ) }
         return request
     }
@@ -1273,37 +1223,72 @@ internal class FlashController(private val app: FlasherApplication) {
     }
 
     private fun runUsb(request: Work) {
+        var attempted = false
+        var verified = false
         try {
             withPort(request) { port ->
                 val build = request.build
                 if (request.operation == Operation.UPLOAD && build != null) {
                     val startedAt = System.nanoTime()
+                    val offsets = IntArray(build.images.size + 1)
+                    build.images.forEachIndexed { index, image -> offsets[index + 1] = offsets[index] + image.bytes.size }
+                    val total = offsets.last()
+                    var lastProgress = startedAt - BUILD_OUTPUT_INTERVAL_NS
+                    // The sketch's Flavour may set its own upload speed and application size.
+                    val tuning = build.tuning
+                    val uploadBaud = if (request.bridge.espUsb) CONNECT_BAUD else tuning.uploadBaud
+                    val beforeWrite = {
+                        checkConnection(request)
+                        if (!authorized(request.bridge)) throw IOException("USB access was lost before writing.")
+                        attempt.begin(request.id)
+                        attempted = true
+                        appendBuildLog("Bootloader confirmed. Writing $total bytes.")
+                        state.update { it.copy(
+                            phase = FlashPhase.FLASHING,
+                            message = if (request.bridge.espUsb) "Uploading over native USB…" else "Uploading at $uploadBaud baud…",
+                        ) }
+                    }
+                    val progress: (Int) -> Unit = { bytes ->
+                        val now = System.nanoTime()
+                        if (bytes == total || now - lastProgress >= BUILD_OUTPUT_INTERVAL_NS) {
+                            lastProgress = now
+                            state.update { it.copy(writtenBytes = bytes) }
+                        }
+                    }
                     val finish = {
-                        request.verified = true
+                        verified = true
                         attempt.finish()
                         appendBuildLog("Upload verified in ${elapsed(startedAt)}.")
-                        state.update { it.copy(verified = true, interrupted = false, writtenBytes = it.uploadBytes, message = "Upload verified.") }
+                        state.update { it.copy(verified = true, interrupted = false, writtenBytes = total, message = "Upload verified.") }
                     }
-                    if (build.source.python) {
-                        val output = uploadProgram(request, port, build)
-                        finish()
-                        setMonitorBaud(CONNECT_BAUD) // MicroPython's own, whatever the last sketch used.
-                        awaitOutput(request)
-                        monitor(request, port, CONNECT_BAUD, output)
-                    } else if (request.board.isAvr) {
-                        writeImages(request, port, build.images, build.tuning, finish = finish)
+                    if (request.board.isAvr) {
+                        port.setParameters(tuning.uploadBaud, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+                        AvrSerialTransport(port) { checkConnection(request) }.upload(
+                            build.images.single().bytes, tuning.applicationLimit, beforeWrite, progress, finish,
+                            tuning.uploadBaud,
+                        )
                         // The bootloader starts the sketch itself after the write.
                         state.update { it.copy(restart = RestartStatus.READY) }
-                        monitor(request, port, build.tuning.uploadBaud)
+                        monitor(request, port, tuning.uploadBaud)
                     } else {
-                        writeImages(request, port, build.images, build.tuning, finish = finish)
+                        port.setParameters(CONNECT_BAUD, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+                        val transport = EspSerialTransport(port, request.bridge.espUsb, { checkConnection(request) }, beforeWrite) {
+                                index, bytes, imageVerified ->
+                            progress(offsets[index] + bytes)
+                            if (imageVerified) {
+                                appendBuildLog("Verified ${build.images[index].bytes.size} bytes at 0x${build.images[index].offset.toString(16)}.")
+                            }
+                        }
+                        transport.run(build.images, request.board, uploadBaud, tuning.flashBytes)
+                        finish()
                         // Listen at the monitor's rate before the restart, so the sketch's first lines are kept.
                         val baud = state.value.monitorBaud
                         port.setParameters(baud, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
                         purgeInput(port)
-                        if (hardReset(request, port)) {
+                        if (transport.hardReset()) {
                             appendBuildLog("Board restarted (DTR/RTS).")
-                            awaitOutput(request)
+                            request.outputDeadline.set(System.nanoTime() + OUTPUT_WAIT_NS)
+                            state.update { it.copy(restart = RestartStatus.WAITING_FOR_OUTPUT) }
                         } else {
                             state.update { it.copy(restart = RestartStatus.READY) }
                         }
@@ -1317,109 +1302,10 @@ internal class FlashController(private val app: FlasherApplication) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (!request.closed.get()) reportUsbFailure(request, failure)
+            if (!request.closed.get()) reportUsbFailure(request, attempted, verified, failure)
         } catch (_: LinkageError) {
-            reportUsbFailure(request, IOException("The ESP32 loader is unavailable on this APK or ABI."))
+            reportUsbFailure(request, attempted, verified, IOException("The ESP32 loader is unavailable on this APK or ABI."))
         }
-    }
-
-    /** Writes [images] through the board's bootloader; [finish] runs once every byte is verified. */
-    private fun writeImages(
-        request: Work, port: UsbSerialPort, images: List<BoardImage>, tuning: BoardTuning,
-        flashBytes: Int = tuning.flashBytes, finish: () -> Unit,
-    ) {
-        if (request.bridge.micropythonUsb) {
-            throw IOException("Hold BOOT, press and release EN (RST), then release BOOT. " +
-                "The board comes back as a new USB device: grant access to it, then upload again.")
-        }
-        val offsets = IntArray(images.size + 1)
-        images.forEachIndexed { index, image -> offsets[index + 1] = offsets[index] + image.bytes.size }
-        val total = offsets.last()
-        var lastProgress = System.nanoTime() - BUILD_OUTPUT_INTERVAL_NS
-        // The sketch's Flavour may set its own upload speed and application size.
-        val uploadBaud = if (request.bridge.espUsb) CONNECT_BAUD else tuning.uploadBaud
-        val beforeWrite = {
-            checkConnection(request)
-            if (!authorized(request.bridge)) throw IOException("USB access was lost before writing.")
-            attempt.begin(request.id)
-            request.attempted = true
-            request.installed = false
-            appendBuildLog("Bootloader confirmed. Writing $total bytes.")
-            state.update { it.copy(
-                phase = FlashPhase.FLASHING,
-                message = if (request.bridge.espUsb) "Uploading over native USB…" else "Uploading at $uploadBaud baud…",
-            ) }
-        }
-        val progress: (Int) -> Unit = { bytes ->
-            val now = System.nanoTime()
-            if (bytes == total || now - lastProgress >= BUILD_OUTPUT_INTERVAL_NS) {
-                lastProgress = now
-                state.update { it.copy(writtenBytes = bytes) }
-            }
-        }
-        if (request.board.isAvr) {
-            port.setParameters(tuning.uploadBaud, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
-            AvrSerialTransport(port) { checkConnection(request) }.upload(
-                images.single().bytes, tuning.applicationLimit, beforeWrite, progress, finish, tuning.uploadBaud,
-            )
-            return
-        }
-        port.setParameters(CONNECT_BAUD, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
-        EspSerialTransport(port, request.bridge.espUsb, { checkConnection(request) }, beforeWrite) { index, bytes, imageVerified ->
-            progress(offsets[index] + bytes)
-            if (imageVerified) {
-                appendBuildLog("Verified ${images[index].bytes.size} bytes at 0x${images[index].offset.toString(16)}.")
-            }
-        }.run(images, request.board, uploadBaud, flashBytes)
-        finish()
-    }
-
-    /**
-     * Sends a MicroPython sketch's files over the board's REPL and restarts it into them. A board that runs anything
-     * else, or MicroPython for the other kind of PSRAM, gets the right firmware first. Returns what already printed.
-     */
-    private fun uploadProgram(request: Work, port: UsbSerialPort, build: CompiledSketch): ByteArray {
-        val chip = checkNotNull(request.board.esp).chip
-        val repl = MicroPythonRepl(port, { checkConnection(request) }, { hardReset(request, port) }, ::appendBuildLog)
-        val total = build.program.sumOf { it.second.size }
-        var octal: Boolean? = null
-        while (true) {
-            port.setParameters(CONNECT_BAUD, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
-            state.update { it.copy(phase = FlashPhase.CONNECTING, message = "Connecting to MicroPython…", writtenBytes = 0, uploadBytes = total) }
-            try {
-                return repl.upload(build.program, chip, checkPsram = octal == null) { sent ->
-                    state.update { it.copy(phase = FlashPhase.FLASHING, message = "Uploading the sketch's files…", writtenBytes = sent) }
-                }
-            } catch (none: NoRepl) {
-                if (request.installed) throw none
-                appendBuildLog("The board does not run MicroPython yet. Writing MicroPython ${MicroPythonFirmware.VERSION} to it first.")
-            } catch (wrong: WrongBuild) {
-                octal = wrong.octal
-                appendBuildLog("${wrong.message} Writing the MicroPython build that does.")
-            }
-            val startedAt = System.nanoTime()
-            val images = micropython.images(request.board, octal == true)
-            state.update { it.copy(
-                phase = FlashPhase.CONNECTING, message = "Writing MicroPython to the board…",
-                writtenBytes = 0, uploadBytes = images.sumOf { image -> image.bytes.size },
-            ) }
-            writeImages(request, port, images, build.tuning, MicroPythonFirmware.flashBytes(request.board, images)) {
-                request.installed = true
-                attempt.finish()
-                appendBuildLog("MicroPython is installed and verified in ${elapsed(startedAt)}.")
-                state.update { it.copy(interrupted = false) }
-            }
-            hardReset(request, port)
-        }
-    }
-
-    /** Restarts an ESP board through its reset line; false when it has none to pulse. */
-    private fun hardReset(request: Work, port: UsbSerialPort): Boolean = !request.bridge.micropythonUsb &&
-        EspSerialTransport(port, request.bridge.espUsb, { checkConnection(request) }, {}) { _, _, _ -> }.hardReset()
-
-    private fun awaitOutput(request: Work) {
-        request.outputDeadline.set(System.nanoTime() + OUTPUT_WAIT_NS)
-        state.update { it.copy(restart = RestartStatus.WAITING_FOR_OUTPUT) }
     }
 
     private fun withPort(request: Work, use: (UsbSerialPort) -> Unit) {
@@ -1431,10 +1317,7 @@ internal class FlashController(private val app: FlasherApplication) {
         val connection = manager.openDevice(device) ?: throw IOException("Android could not open the USB device.")
         // The driver owns the USB connection after open, including when open fails.
         port.open(connection)
-        port.use {
-            if (request.bridge.micropythonUsb) it.dtr = true
-            use(it)
-        }
+        port.use(use)
     }
 
     private fun purgeInput(port: UsbSerialPort) {
@@ -1445,11 +1328,8 @@ internal class FlashController(private val app: FlasherApplication) {
         }
     }
 
-    /**
-     * Reads the board while the dialog shows the monitor; [portBaud] is the port's current rate (0 when unset) and
-     * [first] what the board sent before.
-     */
-    private fun monitor(request: Work, port: UsbSerialPort, portBaud: Int, first: ByteArray = ByteArray(0)) {
+    /** Reads the board while the dialog shows the monitor; [portBaud] is the port's current rate (0 when unset). */
+    private fun monitor(request: Work, port: UsbSerialPort, portBaud: Int) {
         checkConnection(request)
         var baud = portBaud
         val receive = ByteArray(4096)
@@ -1459,15 +1339,6 @@ internal class FlashController(private val app: FlasherApplication) {
         val batch = StringBuilder()
         var lastPublished = System.nanoTime()
         var tail = ""
-        fun take(bytes: ByteArray, count: Int) {
-            pending.put(bytes, 0, count).flip()
-            decoder.decode(pending, chars, false)
-            pending.compact()
-            chars.flip()
-            batch.append(chars.filter { !it.isISOControl() || it in "\r\n\t\u001B" })
-            chars.clear()
-        }
-        take(first, first.size)
         state.update { it.copy(phase = FlashPhase.MONITORING) }
         while (!request.stopping.get() && monitorWanted) {
             if (request.detached.get()) throw IOException("The USB device was disconnected.")
@@ -1479,7 +1350,14 @@ internal class FlashController(private val app: FlasherApplication) {
             request.outgoing.poll()?.let { port.write(it, 1_000) }
             request.signals.poll()?.let { pulse(request, port, it) }
             val count = port.read(receive, 150)
-            if (count > 0) take(receive, count)
+            if (count > 0) {
+                pending.put(receive, 0, count).flip()
+                decoder.decode(pending, chars, false)
+                pending.compact()
+                chars.flip()
+                batch.append(chars.filter { !it.isISOControl() || it in "\r\n\t\u001B" })
+                chars.clear()
+            }
             val now = System.nanoTime()
             val deadline = request.outputDeadline.get()
             if (batch.isNotEmpty() && (count == 0 || now - lastPublished >= 50_000_000L)) {
@@ -1497,16 +1375,13 @@ internal class FlashController(private val app: FlasherApplication) {
 
     /**
      * The desktop's reset waveforms (main/web_bridge.py `_run_reset_waveform`): ESP boards hold EN low with RTS and
-     * boot from flash; AVR boards reset on the DTR edge. DTR alone is the AVR pulse on any board. Both lines end idle,
-     * except MicroPython's own USB, which needs DTR to talk and restarts by its REPL instead.
+     * boot from flash; AVR boards reset on the DTR edge. DTR alone is the AVR pulse on any board. Both lines end idle.
      */
     private fun pulse(request: Work, port: UsbSerialPort, signal: ModemSignal) {
         // A DTR pulse restarts AVR boards only; an ESP board's auto-reset circuit ignores DTR alone.
         val restarts = signal == ModemSignal.RESET || request.board.isAvr
         try {
-            if (signal == ModemSignal.RESET && request.bridge.micropythonUsb) {
-                port.write(byteArrayOf(3, 4), 1_000) // Ctrl+C stops the program, Ctrl+D restarts MicroPython.
-            } else if (signal == ModemSignal.RESET && !request.board.isAvr) {
+            if (signal == ModemSignal.RESET && !request.board.isAvr) {
                 port.dtr = false
                 port.rts = true
                 Thread.sleep(if (request.bridge.espUsb) 200 else 150)
@@ -1518,7 +1393,7 @@ internal class FlashController(private val app: FlasherApplication) {
                 port.dtr = true
                 Thread.sleep(100)
             }
-            port.dtr = request.bridge.micropythonUsb
+            port.dtr = false
             port.rts = false
             Thread.sleep(50)
             if (restarts) {
@@ -1557,25 +1432,17 @@ internal class FlashController(private val app: FlasherApplication) {
         return tail
     }
 
-    private fun reportUsbFailure(request: Work, failure: Exception) {
-        // A board that restarts into its own USB fails a transfer just before Android lists the old device as gone.
-        if (request.installed) Thread.sleep(1_000)
+    private fun reportUsbFailure(request: Work, attempted: Boolean, verified: Boolean, failure: Exception) {
         val gone = request.detached.get() || attached(request.bridge) == null
-        val verified = request.verified
-        val reason = when {
-            gone && request.installed && !verified ->
-                "MicroPython is installed. The board came back as a new USB device: grant access to it, then upload again."
-            gone -> "The USB device was disconnected."
-            else -> failure.message ?: "USB communication failed."
-        }
+        val reason = if (gone) "The USB device was disconnected." else failure.message ?: "USB communication failed."
         val duringMonitor = state.value.phase == FlashPhase.MONITORING
         if (request.operation == Operation.UPLOAD) {
             val stage = if (duringMonitor) "Serial monitor ended." else "USB session failed."
             appendBuildLog("$stage $reason")
         }
         state.update {
-            it.copy(failed = true, accessGranted = it.accessGranted && !gone && (!request.attempted || request.installed),
-                interrupted = it.interrupted || (request.attempted && !request.installed && !verified),
+            it.copy(failed = true, accessGranted = it.accessGranted && !gone && !attempted,
+                interrupted = it.interrupted || (attempted && !verified),
                 restart = if (duringMonitor) RestartStatus.MONITOR_FAILED else it.restart,
                 message = when {
                     verified && duringMonitor -> "Upload verified. The serial monitor ended. $reason"
@@ -1607,11 +1474,7 @@ internal class FlashController(private val app: FlasherApplication) {
 
     private fun UsbDevice.bridge(driver: UsbSerialDriver): UsbBridge {
         val label = when (driver) {
-            is CdcAcmSerialDriver -> when {
-                vendorId == 0x303a && productId == 0x1001 -> "Espressif USB"
-                vendorId == 0x303a && productId == 0x4001 -> "MicroPython USB"
-                else -> "USB CDC"
-            }
+            is CdcAcmSerialDriver -> if (vendorId == 0x303a && productId == 0x1001) "Espressif USB" else "USB CDC"
             is Ch34xSerialDriver -> "CH34x"
             is Cp21xxSerialDriver -> "CP210x"
             is ProlificSerialDriver -> "PL2303"

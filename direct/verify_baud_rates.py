@@ -60,7 +60,7 @@ class BaudMenus(unittest.TestCase):
 
     @unittest.skipUnless((ROOT / "MCU_Flasher_APK").is_dir(), "The desktop ZIP leaves out the Android app")
     def test_android_offers_the_same_rates(self):
-        kotlin = (ROOT / "MCU_Flasher_APK/app/src/main/java/com/platformio/mcuflasher/FlashController.kt").read_text(encoding="utf-8")
+        kotlin = (ROOT / "MCU_Flasher_APK/app/src/main/kotlin/com/platformio/mcuflasher/FlashController.kt").read_text(encoding="utf-8")
         block = re.search(r"val MONITOR_BAUDS = listOf\((.*?)\)", kotlin, re.S)
         self.assertEqual(tuple(_numbers(block.group(1))), MONITOR)
 

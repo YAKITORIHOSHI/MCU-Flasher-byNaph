@@ -171,6 +171,9 @@ internal class SecretKeysController(
     /** Adds a Cloud Key to Local or Global Keys, with its type: how a Cloud Key reaches a build. */
     fun copy(name: String, to: SecretKeyStore.Scope, done: () -> Unit = {}) = work {
         val value = cloud?.get(name) ?: throw SecretKeyFailure("$name is not in your Cloud Keys.")
+        if (value.type !in SecretKeys.CPP_TYPES) {
+            throw SecretKeyFailure("$name is a ${SecretKeys.typeLabel(value.type)} key, which Arduino sketches can't use.")
+        }
         store.store(to, localFile, name, value.type, value.value)
         readStores()
         changed()
@@ -406,6 +409,7 @@ private fun CloudKeyPicker(controller: SecretKeysController, to: SecretKeyStore.
     var picked by remember { mutableStateOf<String?>(null) }
     var replacing by remember { mutableStateOf<String?>(null) }
     val shown = keys.filter { find.isBlank() || it.key.contains(find.trim(), ignoreCase = true) }
+    val usable = { type: String -> type in SecretKeys.CPP_TYPES }
     Text("Add from Cloud", color = FlasherMint, fontWeight = FontWeight.SemiBold)
     Text(
         "Pick a Cloud Key to add to ${to.title}. It is copied with its type, and builds use it from ${to.title}.",
@@ -430,18 +434,22 @@ private fun CloudKeyPicker(controller: SecretKeysController, to: SecretKeyStore.
         shown.isEmpty() -> Text("No Cloud Key matches.", color = Mist)
         else -> shown.forEach { (name, value) ->
             val selected = picked == name
+            val enabled = usable(value.type) && !controller.busy
             Row(
                 Modifier.fillMaxWidth()
                     .background(if (selected) FlasherMint.copy(alpha = 0.22f) else DeepNavy.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                    .clickable(enabled = !controller.busy) { picked = name }
+                    .clickable(enabled = enabled) { picked = name }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     name, Modifier.weight(1f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
-                    color = FlasherMint, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (usable(value.type)) FlasherMint else Mist, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                Text(SecretKeys.typeLabel(value.type), color = Mist, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (usable(value.type)) SecretKeys.typeLabel(value.type) else "${SecretKeys.typeLabel(value.type)} · not for Arduino",
+                    color = Mist, style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
     }
@@ -464,25 +472,20 @@ private fun KeyForm(
     save: (name: String, type: String, value: String) -> Unit,
 ) {
     var name by remember(editing) { mutableStateOf(editing?.name.orEmpty()) }
-    var type by remember(editing) { mutableStateOf(editing?.type?.takeIf { it in SecretKeys.TYPES } ?: SecretKeys.DEFAULT_TYPE) }
+    var type by remember(editing) { mutableStateOf(editing?.type?.takeIf { it in SecretKeys.CPP_TYPES } ?: SecretKeys.DEFAULT_TYPE) }
     var value by remember(editing) { mutableStateOf(editing?.value.orEmpty()) }
     var types by remember { mutableStateOf(false) }
     val nameProblem = if (name.isEmpty()) "" else SecretKeys.nameProblem(name)
     val valueProblem = if (value.isEmpty()) "" else SecretKeys.valueProblem(type, value)
     SecretField("Name", name, { name = it.uppercase() }, readOnly = editing != null, monospace = true, problem = nameProblem)
     Box {
-        GlassButton("Type: ${SecretKeys.typeLabel(type)}", { types = true }, compact = true, enabled = enabled)
+        GlassButton("Type: $type", { types = true }, compact = true, enabled = enabled)
         GlassMenu(types, { types = false }) {
-            SecretKeys.TYPES.forEach { option ->
-                GlassMenuOption(SecretKeys.typeLabel(option), option == type, { type = option; types = false })
-            }
+            SecretKeys.CPP_TYPES.forEach { option -> GlassMenuOption(option, option == type, { type = option; types = false }) }
         }
     }
     SecretField("Value", value, { value = it }, monospace = true, problem = valueProblem, lines = 4)
-    val python = type.startsWith("py:")
-    val written = if (value.isEmpty() || valueProblem.isNotEmpty()) "…"
-        else runCatching { if (python) SecretKeys.pythonLiteral(type, value) else SecretKeys.literal(type, value) }.getOrDefault("…")
-    Text(if (python) "MicroPython sees it as $name = $written" else "Builds see it as #define $name $written",
+    Text("Builds see it as #define $name ${if (value.isEmpty() || valueProblem.isNotEmpty()) "…" else runCatching { SecretKeys.literal(type, value) }.getOrDefault("…")}",
         color = Mist, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         GlassButton(
