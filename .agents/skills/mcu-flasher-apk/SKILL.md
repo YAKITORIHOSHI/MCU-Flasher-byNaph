@@ -96,7 +96,7 @@ support for a combination only after its physical milestones pass.
   coding models preferred). The user pastes their own key in the app; `AssistantSettings` seals it
   with an Android Keystore AES-GCM key. Never put a key in code, assets, tests, logs or commits: the
   repository is public and an APK unpacks. Each question sends the phone skills
-  (`assets/assistant/skills/*.md`, adapted from the desktop skills), the board and every tab's
+  (`assets/assistant/guides/*.md`, adapted from the desktop skills), the board and every tab's
   editor text, unsaved changes included. A reply's whole-file blocks (```` ```cpp file=<tab> ````)
   offer Apply: one undo step per tab (`SketchFileDocument.replaceAll`); an unclosed block never
   applies. Stop closes the connection. Replies sit in bubbles beside the app mark (`FlasherMark`); the
@@ -116,7 +116,7 @@ support for a combination only after its physical milestones pass.
   Manager name or one of its headers, `LibraryCatalog.release`) is installed through
   `FlashController.installLibrariesFor`, refused while a build runs, with close names suggested
   (`searchArduinoLibraries`); the result is the reply's note. An install that can't start says so instead of repeating the last install's message.
-- AI and Flavour: `FlashController.flavourForAssistant` lists the selected board's menus (`- ID (Title): current, default; choices id=label`, supported choices only) for `SketchAssistant.systemPrompt(flavour =)`. When the question is about options (`flavourAsk`), a reply's ```` ```flavour ```` block (`MENU=CHOICE` lines, or `restore`) becomes a `FlavourRequest` that `FlashController.applyFlavourRequest` applies as the Flavour dialog does (restore first, ids or titles/labels, case ignored); the result is the reply's note. Skill: `assets/assistant/skills/7-flavour.md`.
+- AI and Flavour: `FlashController.flavourForAssistant` lists the selected board's menus (`- ID (Title): current, default; choices id=label`, supported choices only) for `SketchAssistant.systemPrompt(flavour =)`. When the question is about options (`flavourAsk`), a reply's ```` ```flavour ```` block (`MENU=CHOICE` lines, or `restore`) becomes a `FlavourRequest` that `FlashController.applyFlavourRequest` applies as the Flavour dialog does (restore first, ids or titles/labels, case ignored); the result is the reply's note. Skill: `assets/assistant/guides/7-flavour.md`.
 - AI edit previews (`AiEditsCard.ChangePreview`): `AiRevert.diff` marks removed lines `-` (red), lines that take a removed line's place `~` (blue, shown as `±`) and lines beyond them `+` (green), light colors on a 0.22 tint (`diffInk`).
 - No firmware package import: the user had the USB flasher's package flow removed (2026-12-06).
   Desktop Export for Android still writes the format below; its reader survives only in the unit
@@ -144,7 +144,7 @@ support for a combination only after its physical milestones pass.
 - **New Sketch** offers four languages like the desktop's Ghost Sketch: Arduino C (`.c`, avr/io.h and main),
   Arduino C++ (`.ino`, setup/loop), PLC (`.S`) and MicroPython (always `main.py`), with the
   desktop's templates (`SketchKind`), plus optional extra files. For a `.c` main the AI assistant keeps everything 100% C, with no C++
-  dependencies (`assets/assistant/skills/5-arduino-c.md`); `6-plc-assembly.md` covers PLC sketches and `8-micropython.md` MicroPython ones.
+  dependencies (`assets/assistant/guides/5-arduino-c.md`); `6-plc-assembly.md` covers PLC sketches and `8-micropython.md` MicroPython ones.
 - Sign-in's **Forgot password?** (`SketchViewModel.resetPassword`) sends Firebase's reset email and, as on the desktop,
   gives the same answer whether or not an account uses the address.
 - **Secret Keys** (`SecretKeysDialog.kt`, `SecretKeyStore`) keeps the desktop's sketch and global keys,
@@ -356,6 +356,11 @@ support for a combination only after its physical milestones pass.
   `app/src/test/`) and every `*.bin`: add an exception before committing firmware fixtures.
   `gradlew.bat` keeps CRLF through `MCU_Flasher_APK/.gitattributes`. This checkout has
   `core.fileMode=false`, so a new script needs `git update-index --chmod=+x`.
+- Edit the sources in `app/src/main/kotlin`, `app/src/test/kotlin` and `assets/assistant/guides`. The folders
+  `app/src/main/java`, `app/src/test/java` and `assets/assistant/skills` are frozen copies that nothing compiles or
+  reads. Never change or delete a file there, and never add `export-ignore` for this folder: Windows copies of the
+  desktop app with an updater from before 2026-12-23 stop updating when an existing file with a path that long
+  changes or goes. The owner decides when they can be deleted.
 - Automated checks never open an emulator or a window on the user's desktop.
 - Commits carry no AI co-author or "Generated with" lines.
 - This skill has two identical copies, `.agents/skills/mcu-flasher-apk/SKILL.md` and

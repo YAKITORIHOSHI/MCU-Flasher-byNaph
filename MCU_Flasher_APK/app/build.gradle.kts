@@ -33,6 +33,13 @@ android {
             version = "4.1.2"
         }
     }
+    // src/main/java, src/test/java and assets/assistant/skills are frozen copies that nothing compiles or reads:
+    // desktop updaters from before 2026-12-23 stop updating on Windows when a file with a path this long changes or goes.
+    sourceSets {
+        for (name in listOf("main", "test")) getByName(name) {
+            for (sources in listOf(java, kotlin)) sources.directories.apply { clear(); add("src/$name/kotlin") }
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = true

@@ -8,7 +8,6 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
-import com.platformio.mcuflasher.compiler.SECRET_KEYS_NOTE
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -159,20 +158,8 @@ internal class SecretKeyStore(private val globalFile: File, private val sealer: 
     }
 }
 
-/** What a build adds for the keys its sources name, or an `#error` that says why a key can't be built. */
+/** The header a build forces in: the keys the sources name, or an `#error` that says why a key can't be built. */
 internal object SketchSecrets {
-    /** The `secret_keys` module of a MicroPython sketch. */
-    fun module(stores: List<Map<String, SecretValue>>, sources: List<Pair<String, String>>): String? {
-        val values = SecretKeys.buildValues(stores, sources.map { it.second }, python = true)
-        if (values.isEmpty()) return null
-        return try {
-            SecretKeys.pythonModule(values)
-        } catch (failure: SecretKeyFailure) {
-            "$SECRET_KEYS_NOTE\n#error ${failure.message}\n"
-        }
-    }
-
-    /** The header an Arduino build forces in. */
     fun header(stores: List<Map<String, SecretValue>>, sources: List<Pair<String, String>>): String? {
         val values = SecretKeys.buildValues(stores, sources.map { it.second })
         if (values.isEmpty()) return null

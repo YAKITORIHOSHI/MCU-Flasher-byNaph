@@ -100,7 +100,7 @@ internal fun SketchFileSearchCard(
 ) {
     FileSearchCard(
         title = "Search this sketch",
-        intro = "Searches every file of ${document.title}: each tab, unsaved changes included, and any other " +
+        intro = "Searches every file of ${document.mainName}: each tab, unsaved changes included, and any other " +
             "file kept with the sketch. Every word you type must appear on the line or in the file's name.",
         failure = "Could not read this sketch's files.",
         showSketch = false,
@@ -238,7 +238,7 @@ private fun SearchResultCard(
             Text(
                 buildAnnotatedString {
                     val parts = mutableListOf<String>()
-                    if (showSketch) append(highlighted(result.sketch.stem, terms))
+                    if (showSketch) append(highlighted(result.sketch.fileName, terms))
                     parts += when {
                         result.lineCount > 0 -> "${result.lineCount} ${plural(result.lineCount, "match", "matches")}"
                         else -> "name matches"

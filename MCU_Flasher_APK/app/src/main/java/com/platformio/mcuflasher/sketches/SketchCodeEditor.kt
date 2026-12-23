@@ -30,10 +30,8 @@ import io.github.rosemoe.sora.widget.schemes.SchemeDarcula
 internal const val CODE_INDENT = "    "
 
 /** The indent Enter adds after [before], the line up to the cursor: one level when its code opens a block. */
-internal fun indentAdvance(before: CharSequence, python: Boolean = false): Int {
-    val code = before.replace(Regex(if (python) "(^|\\s)#.*" else "//.*"), "").trimEnd()
-    return if (code.isNotEmpty() && code.last() in if (python) ":([{" else "{") CODE_INDENT.length else 0
-}
+internal fun indentAdvance(before: CharSequence) =
+    if (before.toString().substringBefore("//").trimEnd().endsWith('{')) CODE_INDENT.length else 0
 
 /** The indent a `}` typed after [before] removes: one level when only indent precedes it. */
 internal fun closingBraceCut(before: CharSequence) =
@@ -97,7 +95,7 @@ private class SketchLanguage(private val grammar: String?) : EmptyLanguage() {
     override fun getAnalyzeManager(): AnalyzeManager = analyzer
 
     override fun getIndentAdvance(content: ContentReference, line: Int, column: Int) =
-        indentAdvance(content.getLine(line).substring(0, column), python = grammar == "python")
+        indentAdvance(content.getLine(line).substring(0, column))
 
     override fun getNewlineHandlers() = newlineHandlers
 }

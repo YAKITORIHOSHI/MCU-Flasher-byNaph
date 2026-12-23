@@ -32,11 +32,6 @@ class SketchCodeEditorTest {
         assertEquals(0, indentAdvance("    x = '{'; // {"))
     }
 
-    @Test fun enterIndentsAfterAPythonBlockOrAnOpenBracket() {
-        for (line in listOf("while True:", "    if on:  # wait", "pins = [", "print(", "x = {")) assertEquals(line, 4, indentAdvance(line, python = true))
-        for (line in listOf("    x = 1", "# TODO:", "", "x = {}")) assertEquals(line, 0, indentAdvance(line, python = true))
-    }
-
     @Test fun closingBraceOnABlankLineMovesBackOneLevel() {
         assertEquals(4, closingBraceCut("        "))
         assertEquals(2, closingBraceCut("  "))
