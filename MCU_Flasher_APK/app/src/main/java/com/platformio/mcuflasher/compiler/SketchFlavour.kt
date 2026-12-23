@@ -238,6 +238,8 @@ internal object SketchFlavour {
                 key == "build.flash_size" -> Regex("""\d+MB""").matches(value)
                 key == "build.flash_mode" -> value in flashModes
                 key == "build.boot" -> value in flashModes || value == "opi"
+                // The USB loader can't change an ESP8266's upload speed.
+                key == "upload.speed" && board.isEsp8266 -> value == board.uploadBaud.toString()
                 key in setOf("upload.speed", "upload.maximum_size") -> value.toIntOrNull()?.let { it > 0 } == true
                 key == "build.f_cpu" -> value.removeSuffix("L").toIntOrNull()?.let { it > 0 } == true
                 key in valueKeys -> value.isNotBlank()

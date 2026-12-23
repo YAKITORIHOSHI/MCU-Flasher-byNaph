@@ -12,8 +12,9 @@ import java.util.UUID
 internal const val MAX_SKETCH_FILES = 128
 internal const val MAX_SKETCH_FILE_BYTES = 1024 * 1024
 internal const val MAX_SKETCH_BYTES = 4 * 1024 * 1024
-// Android writes C and C++ sources, notes and Web Bundle files: a .py note that came with a desktop sketch is kept, never made here.
+// A .py file that came with a desktop's Arduino sketch is kept, never made here: only MicroPython sketches get new ones.
 private val newFileTypes = setOf("ino", "cpp", "c", "h", "hpp", "s", "txt", "md")
+private val newPythonFileTypes = setOf("py", "txt", "md")
 private const val CLOUD_LINK = ".cloud"
 
 /** A file a sketch keeps, at its path below the sketch folder: see [SketchLayout.isSketchPath]. */
@@ -21,10 +22,11 @@ internal fun isSketchFileName(name: String) = SketchLayout.isSketchPath(name)
 
 /**
  * A file name typed for a new or renamed tab, with [extension] added when none was typed: the desktop's and Cloud's
- * rule (up to 240 bytes, no reserved characters) and a C, C++, note or assembly type. A name typed with a folder,
- * such as `data/page.html`, keeps it; any other file goes where the sketch layout puts its type.
+ * rule (up to 240 bytes, no reserved characters) and a C, C++, note or assembly type, or in a MicroPython sketch
+ * ([python]) a module or note. A name typed with a folder, such as `data/page.html`, keeps it; any other file goes
+ * where the sketch layout puts its type.
  */
-internal fun sketchFileName(input: String, extension: String = "ino"): String {
+internal fun sketchFileName(input: String, extension: String = "ino", python: Boolean = false): String {
     val trimmed = input.trim().trim('/')
     require(trimmed.isNotEmpty()) { "Enter a file name." }
     val leaf = trimmed.substringAfterLast('/')
@@ -38,7 +40,9 @@ internal fun sketchFileName(input: String, extension: String = "ino"): String {
     require(SketchLayout.validPart(name) && name.encodeToByteArray().size in 3..240) {
         "Use a name without / \\ : < > \" | ? * of up to 240 bytes."
     }
-    require(SketchLayout.extension(name) in newFileTypes) { "Use .ino, .c, .cpp, .h, .hpp, .S, .md or .txt." }
+    require(SketchLayout.extension(name) in if (python) newPythonFileTypes else newFileTypes) {
+        if (python) "Use .py, .md or .txt, or a path in data/." else "Use .ino, .c, .cpp, .h, .hpp, .S, .md or .txt."
+    }
     return name
 }
 
@@ -54,8 +58,8 @@ internal value class SketchName private constructor(val stem: String) {
     /** The main file's name when the sketch is Arduino C. */
     val cFileName: String get() = "$stem.c"
 
-    /** The main file's name for [kind]: `.ino`, `.c`, or a PLC sketch's `.S`. */
-    fun mainFor(kind: SketchKind): String = "$stem.${kind.extension}"
+    /** The main file's name for [kind]: `.ino`, `.c`, a PLC sketch's `.S`, or always `main.py` for MicroPython. */
+    fun mainFor(kind: SketchKind): String = if (kind == SketchKind.PYTHON) "main.py" else "$stem.${kind.extension}"
 
     companion object {
         private val extension = Regex("(?:\\.(?:ino|c|S))+$", RegexOption.IGNORE_CASE)
@@ -111,7 +115,7 @@ internal data class CloudLinkState(val id: String, val revision: Int, val edited
 
 internal class SketchSaveConflict : IOException("This sketch changed on disk. Reopen it before saving.")
 
-/** Each Arduino sketch has a directory with the same name as its main .ino or .c file. */
+/** Each sketch has a directory: its main .ino, .c or .S file has the same name, and a MicroPython sketch's is main.py. */
 internal class SketchStore(storage: File, accountId: String) {
     private val accountDirectory = File(File(storage, "sketches"), accountDirectoryName(accountId))
 
@@ -119,7 +123,7 @@ internal class SketchStore(storage: File, accountId: String) {
         sketches().map { (name, folder) -> entry(name, folder) }
     }
 
-    /** A new sketch: its main file of [kind] (`.ino`, `.c` or `.S`) with its template, and any [extras] by path. */
+    /** A new sketch: its main file of [kind] (`.ino`, `.c`, `.S` or `main.py`) with its template, and any [extras] by path. */
     fun create(
         name: SketchName,
         kind: SketchKind = SketchKind.INO,
@@ -144,10 +148,12 @@ internal class SketchStore(storage: File, accountId: String) {
 
     /**
      * Keeps Cloud sketch [id] at [revision] in one local copy: over [replacing], its unedited copy, or in a
-     * new sketch named after its main file. Copies older versions made of the same files, unlinked and
-     * named `Name` or `Name_2`, become that copy instead, and the identical extras go.
+     * new sketch named after its main file, or after its Cloud [title] when that is `main.py`. Copies older versions
+     * made of the same files, unlinked and named `Name` or `Name_2`, become that copy instead, and the identical extras go.
      */
-    fun importCloud(id: String, revision: Int, files: List<SketchFile>, replacing: SketchName? = null): StoredSketch =
+    fun importCloud(
+        id: String, revision: Int, files: List<SketchFile>, replacing: SketchName? = null, title: String = "",
+    ): StoredSketch =
         synchronized(fileLock) {
             val primary = files.first()
             val others = files.drop(1)
@@ -155,7 +161,8 @@ internal class SketchStore(storage: File, accountId: String) {
             if (replacing != null && others.none { it.name.equals(mainName(replacing, primary), ignoreCase = true) }) {
                 return@synchronized replaceLocal(replacing, localFiles(replacing, primary, others), link)
             }
-            val stem = primary.name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_.-]"), "_")
+            val named = if (SketchLayout.isPythonMain(primary.name)) title else primary.name.substringBeforeLast('.')
+            val stem = named.replace(Regex("[^A-Za-z0-9_.-]"), "_")
                 .take(59).trimEnd('.')
             val preferred = runCatching { SketchName.parse(stem) }.getOrNull() ?: SketchName.parse("CloudSketch")
             val earlier = Regex("${Regex.escape(preferred.stem)}(?:_(\\d+))?", RegexOption.IGNORE_CASE)
@@ -322,11 +329,11 @@ internal class SketchStore(storage: File, accountId: String) {
         require(directories().none { it.name.equals(to.stem, ignoreCase = true) && it.name != name.stem }) {
             "A sketch with that name already exists."
         }
-        val renamed = File(folder, "${to.stem}.${primary.extension}")
+        val renamed = File(folder, mainName(to, SketchFile(primary.name, "")))
         require(folder.listFiles().orEmpty().none { it.name.equals(renamed.name, ignoreCase = true) && it != primary }) {
             "${renamed.name} already exists in this sketch."
         }
-        if (!primary.renameTo(renamed)) throw IOException("Could not rename the sketch.")
+        if (renamed != primary && !primary.renameTo(renamed)) throw IOException("Could not rename the sketch.")
         if (!folder.renameTo(File(accountDirectory, to.stem))) {
             renamed.renameTo(primary)
             throw IOException("Could not rename the sketch.")
@@ -423,6 +430,7 @@ internal class SketchStore(storage: File, accountId: String) {
 
     private fun mainName(name: SketchName, primary: SketchFile) =
         when {
+            SketchLayout.isPythonMain(primary.name) -> primary.name
             SketchLayout.isAsmMain(primary.name) -> name.mainFor(SketchKind.PLC)
             SketchLayout.extension(primary.name) == "c" -> name.cFileName
             else -> name.fileName
@@ -527,7 +535,7 @@ internal class SketchStore(storage: File, accountId: String) {
         return listOf(main) + others.map { (file, path) -> SketchLayout.fileOf(path, file.readBytes()) }.sortedWith(pathOrder)
     }
 
-    /** The sketch's main file: `<Name>.ino`, else `<Name>.c`. */
+    /** The sketch's main file: `<Name>.ino`, else `<Name>.c`, `<Name>.S` or `main.py`. */
     private fun mainFile(folder: File, name: SketchName): File? =
         SketchKind.entries.firstNotNullOfOrNull { kind -> File(folder, name.mainFor(kind)).takeIf(File::isFile) }
 

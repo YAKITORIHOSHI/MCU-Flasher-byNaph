@@ -59,6 +59,9 @@ class SketchFlavourTest {
         }
         val nano = SketchFlavour.describe(SketchBoard.NANO, platform, emptyMap()).menus.single()
         assertFalse(nano.options.single { it.id == "atmega168" }.supported)
+        // The USB loader uploads to an ESP8266 at its own speed only.
+        val speeds = SketchFlavour.describe(SketchBoard.NODEMCU_V2, platform, emptyMap()).menus.single().options
+        assertEquals(listOf("115200"), speeds.filter { it.supported }.map { it.id })
     }
 
     @Test
@@ -195,6 +198,11 @@ class SketchFlavourTest {
             esp32s3.menu.LoopCore.1.build.loop_core=-DARDUINO_RUNNING_CORE=1
             esp32s3.menu.LoopCore.0=Core 0
             esp32s3.menu.LoopCore.0.build.loop_core=-DARDUINO_RUNNING_CORE=0
+            nodemcuv2.name=NodeMCU 1.0 (ESP-12E Module)
+            nodemcuv2.menu.UploadSpeed.115200=115200
+            nodemcuv2.menu.UploadSpeed.115200.upload.speed=115200
+            nodemcuv2.menu.UploadSpeed.921600=921600
+            nodemcuv2.menu.UploadSpeed.921600.upload.speed=921600
             nano.name=Arduino Nano
             nano.build.mcu=atmega328p
             nano.menu.cpu.atmega168=ATmega168

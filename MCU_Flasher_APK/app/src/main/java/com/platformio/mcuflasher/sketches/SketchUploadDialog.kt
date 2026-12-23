@@ -165,6 +165,7 @@ internal fun BuildTranscript(output: String, modifier: Modifier, placeholder: St
 internal fun SketchUploadDialog(
     state: FlashState,
     controller: FlashController,
+    python: Boolean,
     /** This sketch's compile and upload messages, or "" while the console holds another sketch's. */
     log: String,
     notifications: Boolean,
@@ -244,7 +245,7 @@ internal fun SketchUploadDialog(
                 ) {
                     UploadContent(
                         state, compiling, notifications, enableNotifications, controller,
-                        holding = opensIn > 0, chooseBoard = chooseBoard,
+                        holding = opensIn > 0, chooseBoard = chooseBoard, python = python,
                     )
                 }
                 BuildTranscript(log, Modifier.weight(1f).fillMaxWidth(), placeholder = "Compile and upload messages appear here.")
@@ -259,6 +260,7 @@ internal fun SketchUploadDialog(
 internal fun SerialMonitorDialog(
     state: FlashState,
     controller: FlashController,
+    python: Boolean,
     notifications: Boolean,
     enableNotifications: () -> Unit,
     onDismiss: () -> Unit,
@@ -288,7 +290,7 @@ internal fun SerialMonitorDialog(
                     }
                     if (state.failed) GlassNotice(state.message, failed = true)
                 }
-                SerialMonitor(state, controller, Modifier.weight(1f).fillMaxWidth())
+                SerialMonitor(state, controller, python, Modifier.weight(1f).fillMaxWidth())
             }
         }
     }
@@ -304,6 +306,7 @@ private fun UploadContent(
     /** The upload just succeeded: its view stays as it was until the Serial monitor opens. */
     holding: Boolean,
     chooseBoard: () -> Unit,
+    python: Boolean,
 ) {
     val board = state.board ?: return
     val wifi = state.wifiSelected
@@ -323,6 +326,7 @@ private fun UploadContent(
             Text(board.title, style = MaterialTheme.typography.titleMedium)
             Text(
                 when {
+                    python -> "MicroPython upload over USB"
                     wifi != null -> "Wi-Fi upload (ArduinoOTA) to ${wifi.address}"
                     state.selected?.espUsb == true -> "Native USB upload"
                     // The firmware's own speed: a sketch's Flavour may change the board's.
@@ -581,7 +585,7 @@ private fun DeviceRow(title: String, detail: String, selected: Boolean, enabled:
 }
 
 @Composable
-private fun SerialMonitor(state: FlashState, controller: FlashController, modifier: Modifier) {
+private fun SerialMonitor(state: FlashState, controller: FlashController, python: Boolean, modifier: Modifier) {
     var choosingBaud by remember { mutableStateOf(false) }
     var choosingEnding by remember { mutableStateOf(false) }
     var command by rememberSaveable { mutableStateOf("") }
@@ -639,6 +643,8 @@ private fun SerialMonitor(state: FlashState, controller: FlashController, modifi
                 val live = state.phase == FlashPhase.MONITORING
                 GlassButton("RST", { controller.pulse(FlashController.ModemSignal.RESET) }, enabled = live, compact = true)
                 GlassButton("DTR", { controller.pulse(FlashController.ModemSignal.DTR) }, enabled = live, compact = true)
+                // Stops the running program, so the board answers at MicroPython's >>> prompt.
+                if (python) GlassButton("Ctrl+C", controller::interrupt, enabled = live, compact = true)
             }
         }
         BuildTranscript(state.serial, Modifier.weight(1f).fillMaxWidth(), placeholder = "No serial output yet.", styled = true)

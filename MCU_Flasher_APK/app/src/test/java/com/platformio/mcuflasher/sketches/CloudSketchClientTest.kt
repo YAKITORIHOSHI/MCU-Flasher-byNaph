@@ -178,9 +178,9 @@ class CloudSketchClientTest {
     }
 
     @Test
-    fun aNewSketchsNameIsCheckedAgainstMicroPythonSketchesToo() = runBlocking {
-        // The account's only sketch is a MicroPython "Robot": hidden from the list, yet its name is taken.
-        val database = database(1, mapOf("main.py" to "print(1)\n"))
+    fun aNewSketchsNameIsCheckedAgainstHiddenSketchesToo() = runBlocking {
+        // The account's only sketch is a "Robot" Android can't open: hidden from the list, yet its name is taken.
+        val database = database(1, mapOf("app.py" to "print(1)\n"))
         val failure = assertThrows(CloudSketchFailure::class.java) {
             runBlocking { CloudSketchClient("u1", database).upload("robot", listOf(SketchFile("robot.ino", loop))) }
         }
@@ -188,14 +188,24 @@ class CloudSketchClientTest {
     }
 
     @Test
-    fun theListLeavesOutSketchesWithoutAnIno() = runBlocking {
-        assertEquals(listOf("s1"), CloudSketchClient("u1", database(1, mapOf("Robot.ino" to loop))).list().map { it.id })
-        assertEquals(emptyList<String>(), CloudSketchClient("u1", database(1, mapOf("main.py" to "print(1)\n"))).list().map { it.id })
+    fun theListTagsEachSketchAndLeavesOutThoseWithoutAMainFile() = runBlocking {
+        fun kinds(vararg names: String) =
+            runBlocking { CloudSketchClient("u1", database(1, names.associateWith { "\n" })).list().map { it.kind } }
+        assertEquals(listOf("Standard Arduino"), kinds("Robot.ino", "main.py"))
+        assertEquals(listOf("MicroPython"), kinds("main.py", "led.py", "data~index.html.txt"))
+        assertEquals(listOf("PLC"), kinds("Robot.S"))
+        assertEquals(emptyList<String>(), kinds("app.py"))
     }
 
     @Test
-    fun sketchesWithoutAnInoOrWithAlteredFilesAreRefused() {
-        assertThrows(CloudSketchFailure::class.java) { client("Py", mapOf("main.py" to "print(1)\n")).download(entry) }
+    fun aMicroPythonSketchOpensWithMainFirst() {
+        val files = mapOf("app.py" to "a = 1\n", "main.py" to "import app\n", "data~index.html.txt" to "<p>")
+        assertEquals(listOf("main.py", "app.py", "data/index.html"), client("Py", files).download(entry).map { it.name })
+    }
+
+    @Test
+    fun sketchesWithoutAMainFileOrWithAlteredFilesAreRefused() {
+        assertThrows(CloudSketchFailure::class.java) { client("Py", mapOf("app.py" to "print(1)\n")).download(entry) }
         assertThrows(CloudSketchFailure::class.java) {
             client("Robot", mapOf("Robot.ino" to loop), digest = { "0".repeat(64) }).download(entry)
         }

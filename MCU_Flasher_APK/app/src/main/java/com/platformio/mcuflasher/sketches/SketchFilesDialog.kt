@@ -152,11 +152,15 @@ internal fun SketchFilesDialog(
             label = if (primary) "Sketch name" else "File name",
             confirm = "Rename",
             initial = if (primary) document.name.stem else from.substringAfterLast('/'),
-            hint = if (primary) "The main .$extension names the sketch, so its folder takes the new name too. The sketch is saved first."
-            else "Keep its extension, or change it to another C, C++ or note type.",
+            hint = when {
+                primary && document.pythonSketch -> "The sketch's folder takes the new name; main.py keeps its own. The sketch is saved first."
+                primary -> "The main .$extension names the sketch, so its folder takes the new name too. The sketch is saved first."
+                document.pythonSketch -> "Keep its extension, or change it to .py, .md or .txt."
+                else -> "Keep its extension, or change it to another C, C++ or note type."
+            },
             check = { input ->
-                val name = if (primary) "${SketchName.parse(input).stem}.$extension"
-                else sketchFileName(input, extension).let { if ('/' in it) it else from.substringBeforeLast('/', "").let { folder -> if (folder.isEmpty()) it else "$folder/$it" } }
+                val name = if (primary) SketchName.parse(input).let { if (document.pythonSketch) from else "${it.stem}.$extension" }
+                else sketchFileName(input, extension, document.pythonSketch).let { if ('/' in it) it else from.substringBeforeLast('/', "").let { folder -> if (folder.isEmpty()) it else "$folder/$it" } }
                 require(document.files.none { it !== file && it.name.equals(name, ignoreCase = true) }) { "$name already exists." }
             },
             onConfirm = { model.renameFile(document, file, it) },

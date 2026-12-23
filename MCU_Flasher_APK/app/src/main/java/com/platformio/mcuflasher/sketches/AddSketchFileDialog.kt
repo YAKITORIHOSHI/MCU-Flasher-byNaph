@@ -56,6 +56,7 @@ import java.io.InputStream
 
 /** What Add file makes: each choice sets the extensions a name without one gets, and a starter text. */
 private enum class NewFileKind(val label: String, val extensions: List<String>, val note: String) {
+    PYTHON(".py module", listOf("py"), "Python code that main.py imports by the file's name."),
     TAB(".ino tab", listOf("ino"), "Another Arduino tab. It is joined to the main sketch when it compiles."),
     HEADER(".h header", listOf("h"), "Declarations, constants and pin maps that other files include."),
     SOURCE(".cpp source", listOf("cpp"), "C++ code compiled on its own, such as a class's functions."),
@@ -64,8 +65,14 @@ private enum class NewFileKind(val label: String, val extensions: List<String>, 
     HPP(".hpp header", listOf("hpp"), "A C++-only header."),
     ASM(".S assembly", listOf("S"), "AVR assembly, such as a PLC sketch's helpers. It is kept in src/S."),
     MARKDOWN(".md note", listOf("md"), "Markdown notes kept beside the main file, such as a README. It is never compiled."),
-    NOTE(".txt note", listOf("txt"), "Notes kept with the sketch. It is never compiled."),
+    NOTE(".txt note", listOf("txt"), "Notes kept with the sketch. It is never compiled.");
+
+    companion object {
+        fun of(python: Boolean) = if (python) listOf(PYTHON, MARKDOWN, NOTE) else entries - PYTHON
+    }
 }
+
+private fun typesText(python: Boolean) = if (python) ".py, .md or .txt" else ".ino, .h, .hpp, .cpp, .c, .S, .md or .txt"
 
 /** A starter text for a new file: a header guard, or an include of the file's own header. */
 private fun starterText(name: String, headers: Set<String>): String {
@@ -87,7 +94,8 @@ private fun isHeader(name: String) = name.substringAfterLast('.').lowercase(Loca
 
 /**
  * Adds files to the open sketch: a type picker for .ino, .h, .cpp, .c, .hpp, .S, .md and .txt files (or a header with
- * its source), optional starter text, and an import of text files already on the phone.
+ * its source), or for a MicroPython sketch's .py modules and notes; optional starter text; and an import of text files
+ * already on the phone.
  */
 @Composable
 internal fun AddSketchFileDialog(
@@ -97,7 +105,8 @@ internal fun AddSketchFileDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var kind by rememberSaveable { mutableStateOf(NewFileKind.TAB) }
+    val python = document.pythonSketch
+    var kind by rememberSaveable { mutableStateOf(NewFileKind.of(python).first()) }
     var input by rememberSaveable { mutableStateOf("") }
     var starter by rememberSaveable { mutableStateOf(true) }
     var importing by rememberSaveable { mutableStateOf(false) }
@@ -113,7 +122,7 @@ internal fun AddSketchFileDialog(
     }
     val problem = if (names.isEmpty()) null else runCatching {
         require(existing.size + names.size <= MAX_SKETCH_FILES) { "A sketch holds up to $MAX_SKETCH_FILES files." }
-        names.map(::sketchFileName).forEach { name ->
+        names.map { sketchFileName(it, python = python) }.forEach { name ->
             require(existing.none { it.equals(name, ignoreCase = true) }) { "$name already exists." }
         }
     }.exceptionOrNull()?.message
@@ -127,7 +136,7 @@ internal fun AddSketchFileDialog(
         importing = true
         importProblem = null
         scope.launch {
-            val (files, problems) = withContext(Dispatchers.IO) { readImports(context, uris, existing) }
+            val (files, problems) = withContext(Dispatchers.IO) { readImports(context, uris, existing, python) }
             importing = false
             if (files.isNotEmpty()) add(files)
             if (problems.isEmpty()) onDismiss() else importProblem = problems.joinToString("\n")
@@ -154,7 +163,7 @@ internal fun AddSketchFileDialog(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            NewFileKind.entries.forEach { option ->
+            NewFileKind.of(python).forEach { option ->
                 KindChip(option.label, option == kind) { kind = option }
             }
         }
@@ -178,7 +187,8 @@ internal fun AddSketchFileDialog(
         ) {
             Checkbox(checked = starter, onCheckedChange = null)
             Text(
-                "Start with a template (#pragma once for headers, an #include for sources, a title for notes)",
+                if (python) "Start Markdown notes with a title"
+                else "Start with a template (#pragma once for headers, an #include for sources, a title for notes)",
                 Modifier.padding(start = 8.dp),
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -188,7 +198,7 @@ internal fun AddSketchFileDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                "Already have the file? Import .ino, .h, .hpp, .cpp, .c, .S, .md or .txt files from this phone. " +
+                "Already have the file? Import ${typesText(python)} files from this phone. " +
                     "Each is copied into the sketch with its own name.",
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -225,7 +235,9 @@ internal fun KindChip(label: String, selected: Boolean, enabled: Boolean = true,
 }
 
 /** Reads picked files as UTF-8 text; each file that cannot join the sketch is named with the reason. */
-private fun readImports(context: Context, uris: List<Uri>, existing: List<String>): Pair<List<Pair<String, String>>, List<String>> {
+private fun readImports(
+    context: Context, uris: List<Uri>, existing: List<String>, python: Boolean,
+): Pair<List<Pair<String, String>>, List<String>> {
     val files = mutableListOf<Pair<String, String>>()
     val problems = mutableListOf<String>()
     val taken = existing.toMutableList()
@@ -233,8 +245,8 @@ private fun readImports(context: Context, uris: List<Uri>, existing: List<String
     for (uri in uris.take(MAX_SKETCH_FILES)) {
         val name = displayName(context, uri) ?: "A file"
         try {
-            val checked = sketchFileName(name)
-            require(name.contains('.')) { "$name has no file type. Use .ino, .cpp, .c, .h, .hpp, .S, .md or .txt." }
+            val checked = sketchFileName(name, python = python)
+            require(name.contains('.')) { "$name has no file type. Use ${typesText(python)}." }
             require(taken.none { it.equals(checked, ignoreCase = true) }) { "$checked already exists in this sketch." }
             require(taken.size < MAX_SKETCH_FILES) { "A sketch holds up to $MAX_SKETCH_FILES files." }
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readAtMost(MAX_SKETCH_FILE_BYTES + 1) }

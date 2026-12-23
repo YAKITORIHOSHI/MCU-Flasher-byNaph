@@ -1,10 +1,11 @@
 # Skill: editing this sketch
 
 - Sketch types: Arduino C++ (main `Name.ino` with `setup()` and `loop()`), Arduino C (main `Name.c` with its own
-  `int main(void)`), and PLC (main `Name.S` in AVR assembly with `.global main`). MicroPython sketches run on
-  the desktop only. The main file is named after the sketch and sits in its root. Other `.ino` tabs join the
-  main `.ino` in tab order. Notes (`.txt`, `.md`) stay in the root and are not compiled.
-- The editor shows `.ino .h .hpp .c .cpp .S .html .css .js .txt .md` files as tabs. Other files, such as
+  `int main(void)`), PLC (main `Name.S` in AVR assembly with `.global main`) and MicroPython (main `main.py`;
+  see its own skill). An Arduino or PLC main file is named after the sketch and sits in its root. Other `.ino`
+  tabs join the main `.ino` in tab order. Notes (`.txt`, `.md`) stay in the root and are not compiled.
+- The editor shows `.ino .h .hpp .c .cpp .S .html .css .js .txt .md` files, and a MicroPython sketch's `.py`
+  files, as tabs. Other files, such as
   `.json` in `data/` and the app's own `AGENTS.md`, stay with the sketch but are not tabs, so you cannot read
   or edit them; never create or edit `AGENTS.md`.
 - Other files go in folders, as on the desktop: headers in `src/h` (`.h`) and `src/hpp` (`.hpp`), sources in

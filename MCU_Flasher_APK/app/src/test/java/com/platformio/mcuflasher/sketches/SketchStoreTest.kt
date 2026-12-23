@@ -55,6 +55,21 @@ class SketchStoreTest {
     }
 
     @Test
+    fun aMicroPythonSketchIsItsFolderAndMainPy() {
+        val robot = SketchName.parse("Robot")
+        assertEquals("main.py", store.create(robot, SketchKind.PYTHON, listOf("led.py" to "")).entry.main)
+        store.addFile(robot, sketchFileName("notes.md", "py", python = true))
+        assertThrows(IllegalArgumentException::class.java) { sketchFileName("led.cpp", "py", python = true) }
+        assertEquals("sensors.py", sketchFileName("sensors", "py", python = true))
+        val rover = store.renameSketch(robot, SketchName.parse("Rover"))
+        assertEquals(listOf("main.py", "led.py", "notes.md"), store.open(rover).files.map { it.name })
+        // From Cloud it takes the Cloud sketch's name, since its main file has none of its own.
+        val opened = store.importCloud("py1", 1, listOf(SketchFile("main.py", "print(1)\n")), title = "Lab robot")
+        assertEquals("Lab_robot", opened.entry.name.stem)
+        assertEquals(CloudCopy(opened.entry.name, 1, edited = false), store.cloudCopy("py1"))
+    }
+
+    @Test
     fun saveWritesEveryChangedFileOrNone() {
         store.importCloud("abc", 1, revision1)
         store.save(cris, listOf(SketchFileSave("src/h/pins.h", "#define LED 2\n", "#define LED 4\n")))
