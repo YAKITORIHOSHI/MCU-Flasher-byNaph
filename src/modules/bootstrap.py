@@ -2903,7 +2903,7 @@ PIP_PACKAGES_SPEC = [
         "id": "pyqt5_qscintilla",
         "name": "PyQt5 / QScintilla",
         "check": _check_import_pyqt5_qscintilla,
-        "pip_args": ["PyQt5", "QScintilla"],
+        "pip_args": ["PyQt5!=5.15.12", "QScintilla"],  # 5.15.12: see direct/ubuntu/requirements.txt
         "critical": True,
     },
     {
