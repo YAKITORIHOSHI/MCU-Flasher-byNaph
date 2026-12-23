@@ -9,15 +9,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QPainter, QPalette, QPen, QPixmap
-from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QFrame, QLabel, QPushButton, QSizePolicy, QStyle, QStyleOptionButton,
+from PySide6.QtGui import QColor, QPainter, QPalette, QPen
+from PySide6.QtWidgets import (QFrame, QPushButton, QSizePolicy, QStyle, QStyleOptionButton,
                                QStylePainter)
 
 from main.qt.setup_components import SetupProgressRow, StatusChip
 
 ROOT = Path(__file__).resolve().parents[2]
-LOGO = ROOT / "LITE-MODE/assets/lite.svg"
+LOGO = ROOT / "LITE-MODE/assets/lite.ico"
 CHECK = ROOT / "src/assets/icons/controls/default-hover.svg"  # an ink check mark
 
 INK, YELLOW, GREEN, CORAL = "#171918", "#f5dc48", "#b3e7ac", "#ffae97"
@@ -161,24 +160,3 @@ class PaperButton(QPushButton):
         if state & QStyle.StateFlag.State_HasFocus and state & QStyle.StateFlag.State_KeyboardFocusChange:
             painter.setPen(QPen(self.palette().color(QPalette.ColorRole.ButtonText), 1, Qt.PenStyle.DotLine))
             painter.drawRect(body.adjusted(4, 4, -5, -5))
-
-
-def logo(parent, size: int = 36) -> QLabel | None:
-    """Lite's own mark, or None when this copy has no LITE-MODE folder."""
-    if not LOGO.is_file():
-        return None
-    renderer = QSvgRenderer(str(LOGO))
-    if not renderer.isValid():
-        return None
-    ratio = 3  # sharp up to 300% display scale
-    pixmap = QPixmap(size * ratio, size * ratio)
-    pixmap.setDevicePixelRatio(ratio)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    renderer.render(painter, QRectF(0, 0, size, size))
-    painter.end()
-    label = QLabel(parent)
-    label.setPixmap(pixmap)
-    label.setFixedSize(size, size)
-    label.setAccessibleName("MCU Lite")
-    return label

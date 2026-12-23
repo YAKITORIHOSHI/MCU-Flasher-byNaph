@@ -54,7 +54,7 @@ mod checks {
 
     #[test]
     fn original_icon_selects_small_large_and_high_dpi_images() {
-        for (size, start, length) in [(16, 134, 612), (32, 2284, 1234), (256, 10250, 7342)] {
+        for (size, start, length) in [(16, 134, 798), (32, 3318, 2011), (256, 32875, 50662)] {
             assert_eq!(
                 icon_image(APPLICATION_ICON, size).expect("original image"),
                 &APPLICATION_ICON[start..start + length]

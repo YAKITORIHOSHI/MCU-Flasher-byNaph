@@ -4,8 +4,7 @@ Windows lists the shortcuts in this account's Start Menu\\Programs folder among 
 so with one there MCU Flasher is found by name wherever its folder is. The shortcut starts
 the launcher in that folder (LAUNCHER\\WINDOWS.exe) with the app's icon, and carries the
 app's AppUserModelID, so the taskbar shows the app's own name and icon for its windows.
-Setup writes it each time it runs, so a moved folder is followed. Start and Search draw no
-icon from a network share (a blank page), so an icon there is copied to this PC first.
+Setup writes it each time it runs, so a moved folder and a new icon are followed.
 
 The shortcut is written in a child process (this file run as a script), so a shell that
 misbehaves can only cost the entry, never Setup itself. Standard library only: Setup runs
@@ -14,6 +13,7 @@ it before anything else is installed. Other hosts do nothing.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -97,28 +97,17 @@ def programs_folder() -> Path | None:
     return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" if appdata else None
 
 
-def _on_network(path: Path) -> bool:
-    """A UNC path or a mapped network drive."""
-    text = str(path)
-    if text.startswith(("\\\\", "//")):
-        return True
-    drive = os.path.splitdrive(text)[0]
-    if sys.platform != "win32" or not drive.endswith(":"):
-        return False
-    try:
-        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4  # DRIVE_REMOTE
-    except (AttributeError, OSError):
-        return False
-
-
 def local_icon(icon: Path) -> Path:
-    """The icon a shortcut names: one on a network share is copied to this PC's own disk first."""
+    """The icon a shortcut names: a copy on this PC's own disk, called after its picture.
+
+    Start and Search draw no icon from a network share, and Windows keeps the picture it first
+    drew for a file name, so an update's new icon stayed hidden behind the old one."""
     base = os.environ.get("LOCALAPPDATA", "").strip()
-    if not base or not _on_network(icon):
+    if not base:
         return icon
-    copy = Path(base) / "MCU-Flasher" / "icons" / icon.name
     try:
         data = icon.read_bytes()
+        copy = Path(base) / "MCU-Flasher" / "icons" / f"{icon.stem}-{hashlib.sha256(data).hexdigest()[:8]}{icon.suffix}"
         if not copy.is_file() or copy.read_bytes() != data:
             copy.parent.mkdir(parents=True, exist_ok=True)
             staged = copy.with_name(copy.name + ".partial")

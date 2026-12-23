@@ -271,14 +271,6 @@ class MCUMainWindow(QMainWindow):
         initial_geom = self._calculate_optimal_geometry(screen)
         self.setGeometry(initial_geom)
 
-        self._refresh_window_icon()
-
-    def _refresh_window_icon(self) -> None:
-        """Use the same app-owned circuit mark as setup and workspace actions."""
-        from main.core.theme import Theme
-        from main.qt.icons import icon
-        self.setWindowIcon(icon("brand", Theme.CYAN, size=32))
-
     def paintEvent(self, event) -> None:
         paint_scene(self, self._glass_panes())
 
@@ -939,7 +931,6 @@ class MCUMainWindow(QMainWindow):
         Theme.apply_theme(theme_name)
         if hasattr(self, "_package_card"):
             self._package_card.apply_theme(theme_name)
-        self._refresh_window_icon()
         invalidate_scene(self)
         self._update_tab_titles_responsive()
         app = QApplication.instance()

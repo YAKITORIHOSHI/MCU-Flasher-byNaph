@@ -42,7 +42,7 @@ from main.core.constants import ESP_UPLOAD_SPEEDS, MONITOR_BAUD_RATES
 from main.core.ghost_sketch import ghost_sketch_title
 from main.core.simulator_link import unsupported
 from main.core.theme import Theme, is_light_theme
-from main.qt.icons import ActionButton as QPushButton, SketchStatusIcon, icon
+from main.qt.icons import ActionButton as QPushButton, SketchStatusIcon, app_icon, icon
 from main.qt.theme import shortcut_tip
 
 DEFAULT_BAUD          = 115200
@@ -84,17 +84,15 @@ class _DeveloperLogoLabel(QLabel):
 
     clicked = Signal()
     _SPINNER = 14
-    _ICON = 18          # The app's own icon, before the title
-    _ICON_GAP = 6
-    _ICON_FILE = Path(__file__).resolve().parents[2] / "src" / "assets" / "mcu_icon.png"
+    _ICON = 20          # The app's own icon, before the title: a size its file has a drawing for
+    _ICON_GAP = 4
 
     def __init__(self, text, parent=None):
         super().__init__(text, parent)
         self._left_pressed = False
         self._spinner = None
         self._spinner_room = True  # The tiniest bar gives the spinner's room to Project and Resources.
-        from PySide6.QtGui import QPixmap
-        self._app_icon = QPixmap(str(self._ICON_FILE))
+        self._app_icon = app_icon()
         self._icon_shown = True    # The tiniest bar gives the icon's room to Project and Resources.
         # QLabel's indent moves the title right; paintEvent draws the icon in that room.
         self.setIndent(self.icon_room())
@@ -115,10 +113,8 @@ class _DeveloperLogoLabel(QLabel):
         if not self.icon_room():
             return
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         area = self.contentsRect()
-        painter.drawPixmap(QRect(area.left(), area.top() + (area.height() - self._ICON) // 2, self._ICON, self._ICON),
-                           self._app_icon)
+        self._app_icon.paint(painter, area.left(), area.top() + (area.height() - self._ICON) // 2, self._ICON, self._ICON)
         painter.end()
 
     def set_loading(self, loading: bool, color: str) -> None:
@@ -961,7 +957,7 @@ class PrimaryToolbar(QToolBar):
         """Credits, disclaimer and the developer, from one click on the title."""
         box = QMessageBox(self.window())
         box.setWindowTitle("About MCU Flasher")
-        box.setIconPixmap(icon("brand", glass_inks(Theme.active_theme)["system"], size=48).pixmap(QSize(48, 48)))
+        box.setIconPixmap(app_icon().pixmap(64, 64))
         box.setTextFormat(Qt.TextFormat.RichText)
         box.setText("<p style='font-size:16px'><b>MCU Flasher</b></p>"
                     "<p>Compile, upload and monitor microcontroller sketches in Standard Arduino and "
@@ -1021,7 +1017,6 @@ class PrimaryToolbar(QToolBar):
         except (ImportError, SyntaxError):
             pass  # Recovery must still open if the portal's style module is damaged.
         box.setIcon(QMessageBox.Icon.Critical)
-        box.setWindowIcon(icon("brand", "#141414"))
         box.setIconPixmap(icon("repair" if repairable else "warning",
                                "#141414",
                                size=48).pixmap(QSize(48, 48)))

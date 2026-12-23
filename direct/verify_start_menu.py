@@ -99,22 +99,22 @@ class SetupCall(unittest.TestCase):
         self.assertIn('for choice in ({}, {"lite": True}):', source, "Setup writes the app's and Lite's entries only")
         self.assertNotIn("from the Start menu", source)
 
-    @unittest.skipIf(os.sep != "/", "POSIX spells a share path with a leading //")
-    def test_an_icon_on_a_network_share_is_copied_to_this_pc(self):
-        # Start and Search draw no icon from a share (a blank page): the shortcut names a local copy.
-        local, shared = self.base / "Local", Path("/" + str(self.root))
-        icon = self.root / "src" / "assets" / "mcu_icon.ico"
+    def test_a_new_picture_gets_a_new_file_name_on_this_pc(self):
+        # Start and Search draw no icon from a share, and keep the first picture of a file name.
+        local, icon = self.base / "Local", self.root / "src" / "assets" / "mcu_icon.ico"
         with patch.dict(os.environ, {"LOCALAPPDATA": str(local)}):
-            run = lambda command, **options: self.calls.append((command, options)) or SimpleNamespace(returncode=0, stderr="")
-            self.assertTrue(start_menu.ensure_entry(shared, run=run, folder=self.folder)[0])
-            copy = local / "MCU-Flasher" / "icons" / "mcu_icon.ico"
-            self.assertEqual(self.calls[-1][0][5], str(copy))
-            self.assertEqual(copy.read_bytes(), icon.read_bytes())
-            self.ensure()  # A folder on this PC keeps naming its own icon.
-            self.assertEqual(self.calls[-1][0][5], str(icon))
+            self.ensure()
+            first = Path(self.calls[-1][0][5])
+            self.assertEqual((first.parent, first.read_bytes()), (local / "MCU-Flasher" / "icons", icon.read_bytes()))
+            self.ensure()
+            self.assertEqual(self.calls[-1][0][5], str(first), "The same picture keeps its name")
+            icon.write_bytes(b"\0\0\1\0 an update's icon")
+            self.ensure()
+            second = Path(self.calls[-1][0][5])
+            self.assertNotEqual(second, first)
+            self.assertEqual(second.read_bytes(), icon.read_bytes())
         with patch.dict(os.environ, {"LOCALAPPDATA": ""}):
-            shared_icon = shared / "src" / "assets" / "mcu_icon.ico"
-            self.assertEqual(start_menu.local_icon(shared_icon), shared_icon, "Without a local folder the shared icon stays")
+            self.assertEqual(start_menu.local_icon(icon), icon, "Without a local folder the app's own icon stays")
 
     def test_failures_are_words_and_never_exceptions(self):
         ok, message = self.ensure(SimpleNamespace(returncode=1, stderr="first\nSave failed (0x80070005)\n"))

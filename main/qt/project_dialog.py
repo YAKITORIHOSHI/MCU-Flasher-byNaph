@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QFrame, QApplication, QMessageBox, QScrollArea, QSizePolicy, QLayout,
     QAbstractItemView, QStyledItemDelegate, QToolButton,
 )
-from main.qt.icons import ActionButton as QPushButton, IconLabel as QLabel, icon
+from main.qt.icons import ActionButton as QPushButton, IconLabel as QLabel, app_icon, icon
 from main.qt.setup_components import GlassCard
 from main.qt.glass import GlassDialog, WorkspaceTabBar, paint_scene
 from main.qt.sketch_row_delegate import (
@@ -390,7 +390,8 @@ class ProjectDialog(GlassDialog):
         header.setSpacing(12)
         self._brand_mark = QLabel(self._header_card)
         self._brand_mark.setFixedSize(42, 42)
-        self._brand_mark.setAccessibleName("MCU Flasher circuit-chip mark")
+        self._brand_mark.setPixmap(app_icon().pixmap(42, 42))
+        self._brand_mark.setAccessibleName("MCU Flasher icon")
         header.addWidget(self._brand_mark, 0, Qt.AlignmentFlag.AlignVCenter)
         heading = QVBoxLayout()
         heading.setSpacing(3)
@@ -644,7 +645,6 @@ class ProjectDialog(GlassDialog):
         self._theme_mode = theme_mode
         for card in self._glass_cards:
             card.set_palette(original)
-        self._brand_mark.setPixmap(icon("brand", pal["CYAN"], size=40).pixmap(40, 40))
         self._folder_info.setIcon(icon("info", pal["CYAN"], size=18))
         self._folder_info.setStyleSheet("QToolButton#project-folder-info { background: transparent; border: none; }")
         self._tabs.tabBar()._focus_ink = pal["CYAN"]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QRectF, QVariantAnimation
 from PySide6.QtGui import QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
@@ -12,6 +13,14 @@ from src.modules.ui_palette import contrast_ratio, readable_foreground
 
 # Retain the public membership contract used by existing action owners.
 PATHS = NAMES
+
+
+APP_ICON = Path(__file__).resolve().parents[2] / "src" / "assets" / "mcu_icon.ico"
+
+
+def app_icon() -> QIcon:
+    """The app's own picture; its file holds a drawing for each size."""
+    return QIcon(str(APP_ICON))
 
 
 def icon(name: str, color: str | None = None, *, size: int = 20) -> QIcon:

@@ -1,5 +1,7 @@
-`lite.svg` and the action SVGs are original vector artwork for MCU Lite.
-The PNG and multi-resolution Windows ICO are rasterized from `lite.svg`.
+`lite.svg`, `lite-large.svg` and the action SVGs are original vector artwork for MCU Lite.
+The icon follows the owner's MCU Flasher icon family sheet. `lite-large.svg` is the full
+drawing, used from 128 px up in the PNG and the multi-resolution Windows ICO. Smaller sizes
+have simpler drawings of their own; `lite.svg` is the one the window shows.
 `sun.svg` and `moon.svg` are original vector controls for Light/Dark mode.
 
 `boards.json` is the official PlatformIO board catalog retrieved on 2026-11-13
