@@ -522,10 +522,10 @@ them, see the [README](README.md).
   Any other board's compiler and uploader
   download the first time you compile for it. Node.js LTS can come from winget;
   every other Windows component comes from its bundled installer or checked
-  archive, and a normal start asks for no permission. Every Windows
-  start opens the Bootstrap window, which checks for an application update, then
-  runs and logs every installation check before opening the workspace; a window
-  opened while the workspace already runs opens directly. Windows Bootstrap can
+  archive, and a normal start asks for no permission. Every start of MCU Flasher
+  and MCU Lite opens the Bootstrap window, which checks for an application update,
+  then runs and logs every installation check before opening the workspace; on
+  Windows, a window opened while the workspace already runs opens directly. Windows Bootstrap can
   verify a newer branch revision through Git when the GitHub API is unavailable.
   Updates come straight from the GitHub repository with Git and, after the
   first, download only the files that changed. A Windows copy without Git

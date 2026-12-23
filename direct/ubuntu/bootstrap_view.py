@@ -1,7 +1,7 @@
 """The native launcher's side of Ubuntu's Bootstrap window (system Python, no Qt).
 
-A desktop launch has no terminal. Whenever the private runtime's Qt is usable,
-setup, repair and source updates appear in the same Bootstrap window as on Windows
+A desktop launch has no terminal. Every start from an icon opens the same Bootstrap
+window as on Windows: it lists the checks and shows setup, repair and source updates
 (``direct/ubuntu/bootstrap_window.py``). The launcher keeps doing the work and sends
 the window one JSON event per line. A reply pipe carries the ESP-IDF choice.
 

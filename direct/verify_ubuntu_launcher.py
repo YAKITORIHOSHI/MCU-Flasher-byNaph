@@ -1229,6 +1229,31 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
         choice.assert_not_called()
         self.assertIs(workspace.call_args.kwargs["window"], window)
 
+    def test_every_icon_start_shows_bootstrap_with_its_checks(self):
+        """Main and Lite open Bootstrap first even when nothing needs setup or an update."""
+        current = SimpleNamespace(status="current", candidate=SimpleNamespace(branch="main", commit="a" * 40), detail="")
+        for arguments, check in ((["--desktop"], "runtime_problem"), (["--desktop", "--lite"], "lite_runtime_problem")):
+            window = _RecordedWindow()
+            with self.subTest(arguments=arguments), \
+                    patch.object(launch.BootstrapWindow, "open", return_value=window) as opened, \
+                    patch.object(launch, check, return_value=None), \
+                    patch("src.modules.ubuntu_release.linux_distribution",
+                          return_value=SimpleNamespace(family="ubuntu")), \
+                    patch("src.modules.ubuntu_release.enforce_supported_ubuntu", return_value=True), \
+                    patch("src.modules.ubuntu_release.linux_label", return_value="Ubuntu"), \
+                    patch("src.modules.app_update.automatic_updates_enabled", return_value=True), \
+                    patch("src.modules.app_update.check_for_update", return_value=current), \
+                    patch("src.modules.setup_purpose.wants_arduino", return_value=True), \
+                    patch("direct.ubuntu.user_install.refresh_registered_lite"), \
+                    patch.object(launch, "launch_workspace", return_value=0) as workspace:
+                self.assertEqual(launch.main(arguments), 0)
+            opened.assert_called_once()
+            self.assertEqual(opened.call_args.kwargs["lite"], "--lite" in arguments)
+            self.assertIs(workspace.call_args.kwargs["window"], window)
+            checks = [event[1] for event in window.events if event[0] == "log" and event[2] == "ok"]
+            self.assertEqual(len(checks), 4, window.events)
+            self.assertIn("MCU Flasher is up to date (main@aaaaaaaaaaaa).", checks)
+
     def test_installed_esp_idf_builds_missing_board_firmware_before_the_workspace(self):
         window = _RecordedWindow()
         from src.modules import bootstrap_micropython, micropython_tools
@@ -1510,7 +1535,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
         project = str(Path("Sketch $HOME").absolute())
         installed.mkdir()
         with patch.object(launch, "owned_installation_elsewhere", return_value=installed), \
-                patch.object(launch.BootstrapWindow, "open", side_effect=AssertionError("Window opened")), \
+                patch.object(launch.BootstrapWindow, "open", return_value=None), \
                 patch.object(launch, "runtime_problem", return_value="No module named 'clang'"), \
                 patch.object(launch.os, "execvpe", side_effect=exec_installed), \
                 patch.object(launch, "launch_workspace", side_effect=AssertionError("Portable copy launched")):
