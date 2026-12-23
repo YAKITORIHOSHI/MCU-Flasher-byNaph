@@ -205,7 +205,11 @@ class UserInstallChecks(unittest.TestCase):
         # the Bootstrap entry an earlier build wrote.
         entry.unlink()
         (self.data / 'applications' / BOOTSTRAP_ENTRY).write_text('[Desktop Entry]\nName=MCU Flasher Bootstrap\n')
+        main_icon = theme / '256x256/apps/mcu-flasher.png'
+        main_icon.write_bytes(b'icon from before an update')
         self.assertTrue(install.refresh_registered_lite(destination, data_home=self.data))
+        self.assertEqual(main_icon.read_bytes(), (self.source / 'src/assets/mcu_icon.png').read_bytes())
+        os.utime(theme, (1, 1))
         before = entry.stat().st_mtime_ns
         self.assertTrue(install.refresh_registered_lite(destination, data_home=self.data))
         self.assertEqual(entry.stat().st_mtime_ns, before)

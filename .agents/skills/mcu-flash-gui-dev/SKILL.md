@@ -57,6 +57,18 @@ before setup. Early child exit runs real slot cleanup; recovery creates an absen
 slot exclusively and never overwrites an unrelated owner. Verify the real child
 path on real Windows with Python 3.11/3.14 (its workflow is gone), with app_update fixtures locally.
 
+## Icons
+
+The owner's icon family: Main (`src/assets/mcu_icon.*`), Lite (`LITE-MODE/assets/lite.*`; `lite.svg` is the
+window's logo) and the Simulator (`src/assets/simulator_icon.*`). `mcu_icon.svg`,
+`lite-large.svg` and `simulator_icon.svg` are the full drawings, used from 128 px up; every smaller size in an `.ico` is a
+drawing of its own, so take `icons.app_icon().pixmap(size)` and never scale the PNG down. `mcu_icon.png` stays the exact
+256 px entry of the `.ico`, and `desktop/src-tauri/icons/icon.png` its copy (hashes in `audit/migration/icon-provenance.json`,
+byte positions in `desktop/native-ui/src/workspace_icon.rs`). After a change rebuild Lite's three programs and, on Windows,
+`LAUNCHER/WINDOWS.exe`. Windows keeps the picture it first drew for a file name, so Start menu entries name a local copy
+called after its contents (`start_menu.local_icon`). Verify with `verify_ubuntu_launcher.py`, `verify_start_menu.py`,
+`verify_controls.py` and `verify_monitor_matrix.py`.
+
 ## December 16: the AI presses Clean/Compile/Upload, monitor logs, status button, web colors
 
 **AI buttons.** `src/agent-bin/mcu-flasher` (sh; under Git Bash it uses `src/_python/python.exe`) and
@@ -130,7 +142,7 @@ WebView2's DevTools port. Hiding stays `SWP_HIDEWINDOW`, so a hidden pane keeps 
 `toolbar._PortStatus` is 14 px so that row stays 52 px. `PrimaryToolbar` counts the title spinner
 (`_DeveloperLogoLabel.spinner_margin`) in each title candidate, and the tiniest one gives the spinner's room
 to Project and Resources (`set_spinner_room(False)`). The title starts with the app icon
-(`src/assets/mcu_icon.png`, 18 px, drawn in `paintEvent` inside the label's indent); `icon_room()` is counted
+(`icons.app_icon()`, 20 px, drawn in `paintEvent` inside the label's indent); `icon_room()` is counted
 in every candidate too, and the tiniest candidate hides it (`set_icon_shown(False)`). The port mark's inks are
 `darker(135)` than the glass inks (the user asked for darker red, yellow and green); Main and Lite share
 one color code on every system: green connected, blinking green while any `operation:phase` is busy

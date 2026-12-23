@@ -9,12 +9,12 @@ from typing import Optional
 from PySide6.QtWidgets import (QApplication, QVBoxLayout, QHBoxLayout, QLabel,
     QPlainTextEdit, QCheckBox, QFrame, QPushButton, QStackedWidget, QWidget)
 from PySide6.QtCore import Qt, QTimer, Slot, QPointF
-from PySide6.QtGui import (QTextCursor, QTextCharFormat, QColor, QFont,
+from PySide6.QtGui import (QIcon, QTextCursor, QTextCharFormat, QColor, QFont,
     QTextBlockUserData, QPainter, QPainterPath, QPen, QLinearGradient)
 from main.core.theme import Theme
 from main.qt.log_follow import LogFollow, preserve_log_view
 from main.qt.glass import GlassDialog
-from main.qt.icons import icon
+from main.qt.icons import app_icon, icon
 from main.qt.setup_components import GlassCard, VectorGlyph, StatusChip, SetupProgressRow
 from main.qt.taskbar import window_hidden, window_shown
 from src.modules.bootstrap_micropython import firmware_line_tone
@@ -129,7 +129,8 @@ class BootstrapDialog(GlassDialog):
         self._constrained = performance_profile().constrained
         self._display_char_limit = 256000 if self._constrained else 1000000
 
-        self.setWindowIcon(icon("brand"))
+        from src.modules.bootstrap_paper import LOGO
+        self.setWindowIcon(QIcon(str(LOGO)) if self._lite else app_icon())
 
         # Windows only: a launch from a console can open setup behind it, so it starts on
         # top for one second. Elsewhere, changing that flag on a shown window destroys and
@@ -411,7 +412,9 @@ class BootstrapDialog(GlassDialog):
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(16, 14, 16, 14)
         header_layout.setSpacing(12)
-        header_layout.addWidget((self._lite and paper.logo(header)) or VectorGlyph("brand", header, cyan, 32))
+        mark = QLabel(header)
+        mark.setPixmap(self.windowIcon().pixmap(36, 36))
+        header_layout.addWidget(mark)
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
         self.title_lbl = QLabel("MCU Lite" if self._lite else "MCU Flasher", header)

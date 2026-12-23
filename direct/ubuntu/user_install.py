@@ -264,9 +264,9 @@ def refresh_registered_lite(root, *, data_home=None):
     """Add Lite and the Simulator to All Apps for an installation that completed setup earlier.
 
     Setup registers both entries; installations registered before Lite had an
-    entry gain it on their next normal launch. Only the owned installation
+    entry gain it on their next normal launch. Both icons follow an update. Only the owned installation
     whose main entry exists is touched, and a failure never blocks launching."""
-    from direct.ubuntu.install_desktop import register_lite, register_simulator, remove_bootstrap_entry
+    from direct.ubuntu.install_desktop import install_icon, register_lite, register_simulator, remove_bootstrap_entry
     root = Path(root).absolute()
     try:
         data_home = data_directory(data_home)
@@ -278,6 +278,7 @@ def refresh_registered_lite(root, *, data_home=None):
             remove_bootstrap_entry(data_home)
         except OSError:
             pass
+        install_icon(data_home, "mcu-flasher", (root / "src/assets/mcu_icon.png").read_bytes())
         register_simulator(root, data_home)
         return register_lite(root, data_home)
     except (OSError, ValueError, RuntimeError):
