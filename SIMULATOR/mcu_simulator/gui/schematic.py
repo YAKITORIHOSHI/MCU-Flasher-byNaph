@@ -11,16 +11,18 @@ from PySide6.QtGui import QColor
 
 from gui.circuit_canvas import CircuitScene, MAP_REACH, MAX_BOARDS
 from gui.sketch_project import Sketch
-from gui.wire_routes import route_through, route_via, snap
+from gui.wire_routes import PITCH, route_through, route_via, snap
 from sim.parts import create_part
 from sim.pinhub import JUNCTION, MCU
 
 FILE_LIMIT = 2 * 1024 * 1024
 TRACE_POINT_LIMIT = 2048
 # 1 and 2 hold one board and its sketch, 3 holds several of each. 4 sits beside a sketch in its own folder:
-# the board marked "folder" runs that sketch, which stays in its own files.
+# the board marked "folder" runs that sketch, which stays in its own files. 5 is a simulator project: "folder" names
+# the sketch folder of each board, under the project's sketches.
 BOARDS_VERSION = 3
-PROJECT_VERSION = 4
+SKETCH_VERSION = 4
+PROJECT_VERSION = 5
 
 
 def snapshot(scene: CircuitScene, sketches) -> dict:
@@ -37,15 +39,29 @@ def snapshot(scene: CircuitScene, sketches) -> dict:
 
 
 def link(data: dict, folder_board: str | None) -> dict:
-    """The same project for a sketch folder: ``folder_board`` runs the folder's sketch instead of a copy of it."""
-    data = dict(data, version=PROJECT_VERSION)
+    """The circuit that goes beside one sketch, which ``folder_board`` runs."""
+    data = _boards(data)
+    data["sketches"] = {uid: {"folder": True} if uid == folder_board else row for uid, row in data["sketches"].items()}
+    return data
+
+
+def in_folders(data: dict, folders: dict[str, str]) -> dict:
+    """The circuit of a simulator project, whose boards run the sketches in ``folders``."""
+    data = dict(_boards(data), version=PROJECT_VERSION)
+    data["sketches"] = {uid: {"folder": folders[uid]} if uid in folders else row
+                        for uid, row in data["sketches"].items()}
+    return data
+
+
+def _boards(data: dict) -> dict:
+    data = dict(data, version=SKETCH_VERSION)
     if "boards" not in data:
         sketch = {"text": data.pop("sketch"), "name": data.pop("sketch_name"), "files": data.pop("sketch_files")}
         board = {"id": MCU, "type": data.pop("board"), "position": data.pop("board_position")}
         if not data.pop("board_usb", True):
             board["usb"] = False
-        data = {"version": PROJECT_VERSION, "boards": [board], **data, "sketches": {MCU: sketch}}
-    data["sketches"] = {uid: {"folder": True} if uid == folder_board else row for uid, row in data["sketches"].items()}
+        data.pop("version")
+        data = {"version": SKETCH_VERSION, "boards": [board], **data, "sketches": {MCU: sketch}}
     return data
 
 
@@ -64,6 +80,7 @@ def circuit_snapshot(scene: CircuitScene) -> dict:
             for uid, board in scene.boards.items()]}
     return {
         **boards,
+        "pitch": PITCH,
         **({"schematic": scene.schematic_layout} if scene.schematic_layout is not None else {}),
         "parts": [{"id": pid, "position": list(item.pos().toTuple()), "rotation": int(item.rotation()),
                    "mirrored": item.mirrored,
@@ -214,8 +231,8 @@ def read(path: Path) -> dict:
     return data
 
 
-def restore(data: dict) -> tuple[CircuitScene, Sketch | dict[str, Sketch | None]]:
-    """The circuit and its sketches. None stands for the sketch in the project's own folder."""
+def restore(data: dict) -> tuple[CircuitScene, Sketch | dict[str, Sketch | str | None]]:
+    """The circuit and its sketches. A name stands for a sketch folder of the project, None for the sketch beside it."""
     scene = restore_circuit(data, limit=True)
     if data["version"] >= BOARDS_VERSION:
         rows = data.get("sketches")
@@ -223,17 +240,19 @@ def restore(data: dict) -> tuple[CircuitScene, Sketch | dict[str, Sketch | None]
                 isinstance(row, dict) for row in rows.values()):
             raise ValueError("The project must contain one sketch per board.")
         linked = [uid for uid, row in rows.items() if row.get("folder") is True]
-        if len(linked) > (data["version"] == PROJECT_VERSION):
+        if len(linked) > (data["version"] == SKETCH_VERSION):
             raise ValueError("Only one board can run the folder's sketch.")
-        return scene, {uid: None if uid in linked else Sketch(row.get("text"), row.get("name"), row.get("files", {}))
-                       for uid, row in rows.items()}
+        named = {uid: row["folder"] for uid, row in rows.items()
+                 if data["version"] == PROJECT_VERSION and isinstance(row.get("folder"), str)}
+        return scene, {uid: None if uid in linked else named[uid] if uid in named
+                       else Sketch(row.get("text"), row.get("name"), row.get("files", {})) for uid, row in rows.items()}
     if not isinstance(data.get("sketch"), str):
         raise ValueError("The project is missing its sketch.")
     sketch = Sketch(data["sketch"], data.get("sketch_name", "Blink.ino"), data.get("sketch_files", {}))
     return scene, sketch
 
 
-def load(path: Path) -> tuple[CircuitScene, Sketch | dict[str, Sketch | None]]:
+def load(path: Path) -> tuple[CircuitScene, Sketch | dict[str, Sketch | str | None]]:
     return restore(read(path))
 
 
@@ -279,8 +298,74 @@ def _read_layout(data) -> dict | None:
     return layout
 
 
+# What parts measured before they were drawn to one scale, where a project has no "pitch".
+_OLD_SIZES = {
+    "led": (56, 72), "rgbled": (64, 88), "button": (56, 56), "pot": (72, 80), "resistor": (40, 20), "buzzer": (64, 64),
+    "breadboard": (204, 190), "breadboard-tiny": (185, 138), "breadboard-small": (323, 215),
+    "breadboard-full-connected": (650, 215), "breadboard-full-split": (650, 215),
+    "ldr": (110, 58), "servo": (130, 86), "servo-360": (130, 86), "dht22": (96, 120),
+    "hcsr04": (96, 120), "oled": (256, 148), "lcd": (300, 110), "dc-supply": (150, 152), "ac-supply": (150, 152),
+    "ic-txs0108e": (150, 144),
+}
+
+
+def _make_room(data: dict) -> dict:
+    """Spread out a circuit from before parts had one scale. Parts are larger now, and must not cover each other."""
+    placed, spans = [], ([], [])
+    rows = data.get("parts")
+    for row in rows if isinstance(rows, list) else ():
+        try:
+            part = create_part(row["kind"], "", row["props"])
+            part.SIZE
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return data  # not a circuit: reading it says why
+        new, turned = part.SIZE, row.get("rotation", 0) in (90, 270)
+        old = _OLD_SIZES.get(part.KIND) or (new[0], 60)
+        position = _point(row.get("position"))
+        starts = []
+        for axis in (0, 1):
+            across = 1 - axis if turned else axis
+            start = position[axis] + (old[axis] - old[across]) / 2
+            starts.append(start)
+            spans[axis].append((start, start + old[across], new[across] / old[across]))
+        placed.append((row, starts, new, turned))
+
+    def spread(axis, value):
+        edges = sorted({edge for start, end, _ in spans[axis] for edge in (start, end) if edge < value} | {value})
+        moved = edges[0]
+        for low, high in zip(edges, edges[1:]):
+            moved += (high - low) * max([1.0, *(ratio for start, end, ratio in spans[axis] if start <= low and high <= end)])
+        return moved
+
+    def point(value):
+        return [snap(spread(axis, number)) for axis, number in enumerate(_point(value))]
+
+    parts = []
+    for row, starts, new, turned in placed:
+        corner = [spread(axis, start) for axis, start in enumerate(starts)]
+        parts.append({**row, "position": [snap(corner[axis] - (new[axis] - new[1 - axis if turned else axis]) / 2)
+                                          for axis in (0, 1)]})
+    data = dict(data, parts=parts)
+    if isinstance(data.get("boards"), list):
+        data["boards"] = [{**row, "position": point(row.get("position"))} if isinstance(row, dict) else row
+                          for row in data["boards"]]
+    elif data.get("board_position") is not None:
+        data["board_position"] = point(data["board_position"])
+    if isinstance(data.get("junctions"), dict):
+        data["junctions"] = {key: point(value) for key, value in data["junctions"].items()}
+    if isinstance(data.get("wires"), list):
+        data["wires"] = [{**row, "route": [point(value) for value in row["route"]]}
+                         if isinstance(row, dict) and isinstance(row.get("route"), list) else row for row in data["wires"]]
+    return data
+
+
 def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
     legacy = data.get("version", 1) == 1
+    old = data.get("pitch") is None
+    if old:
+        data = _make_room(data)
+    elif data["pitch"] != PITCH:
+        raise ValueError("This project was saved by a newer MCU Simulator.")
     junctions = data.get("junctions")
     if not isinstance(junctions, dict):
         raise ValueError("The circuit is missing its junctions.")
@@ -303,6 +388,9 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
             raise ValueError("Unsupported or duplicate circuit board.")
         scene.boards[uid].usb_enabled = usb_enabled
     _read_parts(scene, data.get("parts"))
+    if old:  # parts were never in a breadboard's holes before, so none may slip into them now
+        for uid in {pin[0] for pin, _hole in scene._find_joints()}:
+            (scene.part_items.get(uid) or scene.boards[uid]).moveBy(5, 5)
     for key, point in junctions.items():
         if not key.isascii() or not key.isdecimal() or len(key) > 9:
             raise ValueError("Invalid wire junction.")

@@ -27,6 +27,7 @@ class Part:
     LABEL = "Part"
     SIZE = (80, 60)  # default canvas footprint in px
     FAST_SIGNALS = False  # talks in microseconds, which the ESP32 emulator does not pass on
+    READINGS = ()  # the pins that a board reads this part from
 
     def __init__(self, pid: str, props: dict | None = None):
         self.id = pid
@@ -91,6 +92,10 @@ class Part:
     def internal_connections(self):
         """Pairs of directly connected terminals within a passive part."""
         return ()
+
+    def fixed_connections(self):
+        """The ones that stay connected whatever a person or the circuit does with the part."""
+        return self.internal_connections()
 
     def conductors(self):
         """What conducts between two of its terminals: (from, to, ohms, volts lost on the way, as in a diode)."""

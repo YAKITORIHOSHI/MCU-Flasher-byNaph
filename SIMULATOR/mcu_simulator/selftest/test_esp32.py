@@ -126,7 +126,7 @@ def check_analog_pwm(window, board, until) -> None:
     window._stop_btn.click()
     until(lambda: session.state == "stopped")
     assert window.engine.hub.mcu[servo_pin]["duty"] is None and window.scene.editable
-    window._replace_project(*new_project())
+    window._replace_project(new_project(board_key="uno"))
     print(f"{board.label} ADC1 and ADC2, LED dimming, and servo motion passed")
 
 
@@ -161,7 +161,8 @@ def check_qemu() -> None:
 
     try:
         for key, board in ESP_BOARDS.items():
-            circuit, sketch, name, label = new_project(board_key=key)
+            project = new_project(board_key=key)
+            circuit = project.scene
             example = UART_EXAMPLES[board.machine]
             output, input_pin = EXAMPLE_GPIO[board.machine]
             for kind, position in (("led", (560, 117)), ("resistor", (433, 205)), ("button", (460, 295))):
@@ -170,7 +171,7 @@ def check_qemu() -> None:
             assert circuit.wire(("resistor", "2"), ("led", "A"))
             assert circuit.wire(("led", "K"), (MCU, "GND"))
             assert circuit.wire((MCU, str(input_pin)), ("button", "P"))
-            window._replace_project(circuit, sketch, name, label)
+            window._replace_project(project)
             session = window._programs[MCU].esp
             serial = window.serial_panel
             assert window.scene.board.esp == board and window.view.isVisible()
@@ -237,11 +238,11 @@ def check_qemu() -> None:
             window._play_btn.click()
             until(lambda: session.state == "running" and marker in log())
             flash_dir = Path(session._folder.name)
-            window._replace_project(*new_project())
+            window._replace_project(new_project(board_key="uno"))
             assert not session._process.processId() and not flash_dir.exists()
             assert window._speed_action.isVisible()
             print(f"{board.label} firmware boot, UART round trip and QEMU controls passed")
-            window._replace_project(*new_project(board_key=key))
+            window._replace_project(new_project(board_key=key))
             check_analog_pwm(window, board, until)
     finally:
         window._saved_schematic = window._circuit_snapshot()
@@ -298,9 +299,11 @@ void loop() {
         receiver_tx, receiver_rx = window.scene.boards[receiver_id].esp.uart_pins if esp_receiver else (1, 0)
         for tx, rx in (("1", str(receiver_rx)), ("3", str(receiver_tx))):
             assert window.scene.wire((MCU, tx), (receiver_id, rx))
-        assert all(not peers for peers in window._uart_links.values())
+        window._set_usb_enabled(receiver_id, False)
+        assert not window._uart_links, "Without USB or a wire the boards share no ground"
         assert window.scene.wire((MCU, "GND"), (receiver_id, "GND"))
-        assert window._uart_links == {MCU: (receiver_id,), receiver_id: (MCU,)}
+        assert window._uart_links == {(MCU, 0): [(receiver_id, 0)], (receiver_id, 0): [(MCU, 0)]}
+        window._set_usb_enabled(receiver_id, True)
         with tempfile.TemporaryDirectory() as folder:
             window._set_usb_enabled(receiver_id, False)
             snapshot = window._circuit_snapshot()

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from .avr.machine import BOARD_PINS
 from .parts.base import PoweredPart
+from .parts.diodes import DiodePart
 from .parts.integrated import ACSupply, LogicIC
 from .pinhub import MCU, board_pin, native_pin
 from .power import input_label, input_limits, usb_amps
@@ -88,6 +89,18 @@ def stress_readings(engine):
                 record(uid, "Overcurrent", name, branch.mean(lambda volts, amps: amps) * 1000, 20, 30, "mA")
                 record(uid, "Peak overcurrent", name, branch.peak(lambda volts, amps: amps) * 1000, 120, 160, "mA")
                 record(uid, "Reverse voltage", name, branch.peak(lambda volts, amps: -volts), 4, 5, "V")
+        elif isinstance(part, DiodePart):
+            watts = 0.0
+            for branch in hub.part_branches.get(uid, ()):
+                if part.REVERSE_VOLTS is None:
+                    watts += branch.mean(lambda volts, amps: volts * amps)
+                else:
+                    record(uid, "Overcurrent", "Diode", branch.mean(lambda volts, amps: amps) * 1000,
+                           part.RATED_AMPS * 1000, part.RATED_AMPS * 1500, "mA")
+                    record(uid, "Reverse voltage", "Diode", branch.peak(lambda volts, amps: -volts),
+                           .9 * part.REVERSE_VOLTS, part.REVERSE_VOLTS, "V")
+            if watts:
+                record(uid, "Overheating", "Diode", watts, .8 * part.RATED_WATTS, part.RATED_WATTS, "W")
         elif isinstance(part, (PoweredPart, LogicIC)):
             ground = nets.get((uid, "GND"))
             max_vcc = part.SUPPLY_MAX if isinstance(part, PoweredPart) else part.MODEL.supply_range[1]

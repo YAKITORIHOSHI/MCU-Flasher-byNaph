@@ -17,7 +17,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QMainWindow, QMessageBox, QPushButton, QSizePolicy,
                                QSplitter, QStackedWidget, QTabWidget, QToolBar, QVBoxLayout, QWidget)
 
-from gui import schematic, theme
+from gui import board_sketches, schematic, theme
+from gui.assistant import AssistantPage
 from gui.board_tabs import BoardTabs
 from gui.canvas_items import BoardItem, PartItem
 from gui.circuit_canvas import CircuitScene, CircuitView
@@ -26,11 +27,14 @@ from gui.esp_session import EspSession
 from gui.inspector import BoardPanel, NoBoard, boards_by_part
 from gui.panels import PartsPanel, PropertyDialog, SerialPanel
 from gui.pins_panel import PinsPanel, pin_connections
-from gui.projects import ProjectPicker, cloud_service, default_parent, file_dialog, new_project, open_file_dialog, open_project
+from gui.projects import (GHOST, Project, ProjectPicker, SaveProject, cloud_service, file_dialog, new_project, open_file_dialog,
+                          open_project)
 from gui.schematic_editor import HINT as SCHEMATIC_HINT, SchematicCanvas
 from gui.schematic_view import CircuitSchematic, save_pdf
-from gui.sketch_project import Sketch, SketchFolder
+from gui.sketch_project import BoardSketch, ProjectFolder, Sketch
 from gui.uno_sketch import EMPTY_SKETCH, ArduinoSketchPanel, BuiltSketch
+from gui.wire_routes import PITCH
+from main.core.constants import MONITOR_BAUD_RATES
 from main.core.simulator_link import listen_for_flasher
 from main.qt.sketch_tools.wiring_theme import drawing_theme
 from sim.avr.machine import BOARD_PINS, UNO_VCC
@@ -43,6 +47,7 @@ from sim.parts.basic import ResistorPart
 from sim.parts.integrated import SUPPLIES
 from sim.pinhub import MCU, board_pin
 from sim.power import BoardPower
+from sim.uart import rate_name, received
 
 SPEEDS = (("0.05×", 0.05), ("0.1×", 0.1), ("0.25×", 0.25), ("0.5×", 0.5),
           ("Full speed", 1.0))
@@ -60,6 +65,7 @@ class _BoardProgram:
     running_source: Sketch | None = None
     active: bool = False
     paused: bool = False
+    baud: float | None = None  # of an Uno's serial port. An ESP32 keeps its own in esp.rates
     tx_light: DataLight = field(default_factory=DataLight)
     rx_light: DataLight = field(default_factory=DataLight)
 
@@ -129,11 +135,8 @@ class MainWindow(QMainWindow):
         self._pin_wiring_key, self._pin_wiring = None, {}
         self._perf = {"cycles": 0, "t": time.monotonic(), "mhz": 0.0}
         self._last_title = ""
-        self._schematic_path: Path | None = None
-        self._folder: SketchFolder | None = None  # the open sketch folder
-        self._link = None               # how MCU Flasher finds this window by its sketch
-        self._folder_board = None       # the board that runs its sketch
-        self._folder_sketch = None      # that sketch, while no board on the map runs it
+        self._folder: ProjectFolder | None = None  # where the project is saved
+        self._links = {}                # how MCU Flasher finds this window, by each folder that is open here
         self._checking_folder = False
         self._project_open = False
         self._project_label = ""
@@ -170,9 +173,9 @@ class MainWindow(QMainWindow):
         self._frame_timer.timeout.connect(self._refresh_frame)
 
         if project is not None:
-            self._replace_project(*project)
+            self._replace_project(project)
         elif initial_firmware or initial_board != "uno":
-            self._replace_project(*new_project(board_key=initial_board))
+            self._replace_project(new_project(board_key=initial_board))
         if initial_firmware:
             QTimer.singleShot(0, self, lambda: self._load_firmware(initial_firmware))
 
@@ -261,6 +264,11 @@ class MainWindow(QMainWindow):
         self._charge_flow_check.setChecked(theme.saved_settings().value("charge_flow", True, bool))
         self._charge_flow_check.toggled.connect(self._set_charge_flow)
         bar.addWidget(self._charge_flow_check)
+        self._captions_check = QCheckBox("Labels", bar)
+        self._captions_check.setToolTip("Show the names of components on the circuit")
+        self._captions_check.setChecked(theme.saved_settings().value("component_labels", True, bool))
+        self._captions_check.toggled.connect(self._set_captions)
+        bar.addWidget(self._captions_check)
 
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -383,7 +391,9 @@ class MainWindow(QMainWindow):
         self.palette = ComponentLibrary()
         self.palette.picked.connect(self._pick_part)
         self.tabs.addTab(self._mcu_page, "MCU")
+        self.assistant = AssistantPage(self)
         self.tabs.addTab(self.palette, "Components")
+        self.tabs.addTab(self.assistant, "AI")
         self.tabs.currentChanged.connect(lambda _index: self._refresh_live())
         right_lay.addWidget(self.tabs)
         split.addWidget(self.right)
@@ -399,6 +409,7 @@ class MainWindow(QMainWindow):
         self._connect_scene()
         for cards in (self._inspector_page, self._no_board.parts):
             cards.interact.connect(self._interact)
+            cards.hold.connect(self._hold_button)
             cards.prop_changed.connect(self._prop_changed)
             cards.property_requested.connect(self._edit_properties)
 
@@ -424,6 +435,7 @@ class MainWindow(QMainWindow):
         self.scene.part_deleted.connect(self._delete_part)
         self.scene.part_properties.connect(self._edit_properties)
         self.scene.part_interact.connect(self._interact)
+        self.scene.part_hold.connect(self._hold_button)
         self.scene.supply_changed.connect(self._set_supply_control)
         self.scene.supply_properties.connect(self._edit_properties)
         self.scene.part_placed.connect(self._add_part)
@@ -451,6 +463,7 @@ class MainWindow(QMainWindow):
         from main.qt.theme import glass_tokens
         chip_ink = glass_tokens(theme.Theme.active_theme)["chip_ink"]
         for tabs, page, glyph in ((self.tabs, self._mcu_page, "pin"), (self.tabs, self.palette, "package"),
+                                  (self.tabs, self.assistant, "ai"),
                                   (self._board_pages, self._sketch_pages, "file"),
                                   (self._board_pages, self._serial_pages, "serial"),
                                   (self._board_pages, self.pins_panel, "pin"),
@@ -470,14 +483,14 @@ class MainWindow(QMainWindow):
 
     def _uno_baud(self, uid, baud):
         if (program := self._programs.get(uid)) is not None:
+            program.baud = baud
             program.serial.set_baud(baud)
+            self._update_uart_links()
 
     def _close_program(self, uid, *, keep_source=False):
         program = self._programs.pop(uid)
-        if uid == self._folder_board:
-            self._folder_sketch = program.sketch.current_sketch()
         if keep_source:  # undo brings the board back with its code, which is still built
-            self._retired_sketches[uid] = program.key, program.sketch.current_sketch(), program.build
+            self._retired_sketches[uid] = program.key, program.sketch.files.board_sketch(), program.build
         program.sketch.cancel()
         if program.esp is not None:
             program.esp.close()
@@ -500,23 +513,21 @@ class MainWindow(QMainWindow):
                 continue
             sketch = ArduinoSketchPanel(board_key=board.board_key)
             key, source, build = self._retired_sketches.pop(uid, (None, None, None))
-            folder = None
-            if self._folder is not None and (uid == self._folder_board or not (
-                    sources.get(uid) or self._folder_board in self.scene.boards)):
-                # The folder's sketch follows its board, or moves to the next new one when that board is gone.
-                self._folder_board, source, folder = uid, self._folder_sketch or self._folder.sketch(), self._folder
-            source = sources.get(uid) or source or Sketch(EMPTY_SKETCH, "Sketch.ino")
-            sketch.set_sketch(source, folder)
+            source = sources.get(uid) or source or BoardSketch(Sketch(EMPTY_SKETCH, "Sketch.ino"))
+            sketch.set_sketch(source.sketch, source.folder, source.origin)
+            sketch.sketch_button.menu().aboutToShow.connect(lambda uid=uid: board_sketches.fill_menu(self, uid))
             sketch.files.secret_keys_requested.connect(self._open_secret_keys)
             sketch.upload_requested.connect(lambda uid=uid: self._request_run((uid,), upload=True))
             sketch.compiling.connect(lambda busy, uid=uid: self._compile_changed(uid, busy))
             sketch.firmware_ready.connect(lambda path, uid=uid: self._start_compiled_firmware(uid, path))
             self._sketch_pages.addWidget(sketch)
-            serial = SerialPanel(channel="UART0" if board.esp else "Baud —")
+            serial = SerialPanel(channel="UART0" if board.esp else "Serial")
             serial.set_send_enabled(False)
-            serial.eol.ensurePolished()
-            install_combo_popup(serial.eol)
-            serial.send_requested.connect(lambda data, uid=uid: self._send_serial(uid, data))
+            for combo in (serial.eol, serial.baud):
+                combo.ensurePolished()
+                install_combo_popup(combo)
+            serial.send_requested.connect(lambda data, uid=uid, monitor=serial: self._send_serial(
+                uid, data, sent=monitor.rate))
             self._serial_pages.addWidget(serial)
             esp = EspSession(self) if board.esp else None
             self._programs[uid] = _BoardProgram(board.board_key, sketch, serial, esp,
@@ -528,6 +539,7 @@ class MainWindow(QMainWindow):
                 esp.gpio_unavailable.connect(lambda message, uid=uid: self._esp_message(uid, message))
                 esp.gpio_sample.connect(lambda state, uid=uid: self._esp_gpio_sample(uid, state))
                 esp.circuit_reset.connect(lambda uid=uid: self._reset_esp_circuit(uid))
+                esp.uarts_changed.connect(lambda uid=uid: self._esp_uarts_changed(uid))
         with QSignalBlocker(self._board_tabs):
             while self._board_tabs.count():
                 self._board_tabs.removeTab(0)
@@ -543,6 +555,7 @@ class MainWindow(QMainWindow):
         self._no_board.setVisible(not self._programs)
         self._board_row.fit()
         self._select_board(active)
+        self._sync_links()
         self._speed_action.setVisible(self.engine.uno_id is not None)
         self._sync_board_power()
 
@@ -560,7 +573,7 @@ class MainWindow(QMainWindow):
                     self._board_tabs.setCurrentIndex(index)
                     self._board_row.reveal(index)
                     break
-        if edit:
+        if edit and not self.assistant.working:  # its commands leave the person on the page that is open
             self._open_page(self._sketch_pages)
             self.sketch_panel.editor.setFocus()
 
@@ -640,6 +653,7 @@ class MainWindow(QMainWindow):
             power = self.engine.board_power
             planned = None if self.engine.live else self.engine.planned_power(
                 {uid for uid, board in self.scene.boards.items() if board.usb_enabled})
+            self._update_uart_links()  # boards on USB share the computer's ground
             self.engine.start({uid for uid in self.engine.unos if (uno := self._programs.get(uid)) is not None
                                and uno.active and not uno.paused})
         for uid, program in self._programs.items():
@@ -661,7 +675,8 @@ class MainWindow(QMainWindow):
                 if program.paused:
                     session.pause()
                 elif session.state == "empty" and program.image is not None:
-                    session.load(board.esp, program.image, program.build.storage if program.build else None)
+                    session.load(board.esp, program.image, program.build.storage if program.build else None,
+                                 "\n".join(program.running_source.all().values()))
                 else:
                     session.play()
             elif session.can_control:
@@ -755,7 +770,7 @@ class MainWindow(QMainWindow):
 
         def choose():
             if dialog.project is not None:
-                self._replace_project(*dialog.project)
+                self._replace_project(dialog.project)
 
         dialog.accepted.connect(choose)
         dialog.finished.connect(lambda _: setattr(self, "_project_picker", None))
@@ -777,15 +792,12 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, window, window.show)
 
     def _show_project_file(self, path: str) -> None:
-        if self._folder is None or self._folder_board not in self._programs:
-            return
-        try:
-            name = Path(path).relative_to(self._folder.root).as_posix()
-        except ValueError:
-            return
-        files = self._programs[self._folder_board].sketch.files
-        if files.show_file(name):
-            self._select_board(self._folder_board, edit=True)
+        for uid, program in self._programs.items():
+            files = program.sketch.files
+            for folder in filter(None, (files.folder, files.origin)):
+                if folder.root in Path(path).parents and files.show_file(Path(path).relative_to(folder.root).as_posix()):
+                    self._select_board(uid, edit=True)
+                    return
 
     def _open_resources(self) -> None:
         if self._resources is None:
@@ -808,189 +820,236 @@ class MainWindow(QMainWindow):
         window.activateWindow()
 
     def _choose_save_project(self) -> bool:
-        """Save. A Ghost Sketch first gets a name and its own folder, as in MCU Flasher."""
+        """Save. A project without a folder first gets a name and a place."""
         if not self._save_schematic_action.isEnabled():
             return False
-        if self._schematic_path is not None:
-            return self._save_schematic(self._schematic_path)
-        from main.qt.ghost_sketch import ask_ghost_save_location
+        if self._folder is None:
+            chosen = SaveProject.ask(self, "" if self._project_label == GHOST else self._project_label)
+            if chosen is None:
+                return False
+            try:
+                self._folder = ProjectFolder.create(Path(chosen[0]), chosen[1])
+            except (OSError, ValueError, RuntimeError) as exc:
+                QMessageBox.warning(self, "Save Project", str(exc))
+                return False
+            self._project_label = self._folder.root.name
+        return self._save_project()
 
-        chosen = ask_ghost_save_location(self, default_parent())
-        if chosen is None:
-            return False
-        self.sketch_panel.editor.sync()
-        board = next(iter(self.scene.boards), None)
-        sketch = self._programs[board].sketch.current_sketch() if board else Sketch(EMPTY_SKETCH, "Sketch.ino")
+    def set_board_sketch(self, uid, source: BoardSketch) -> None:
+        """Let a board run another sketch. What it runs now goes on until the next Play or upload."""
+        program = self._programs[uid]
+        program.build = None
+        program.sketch.set_sketch(source.sketch, source.folder, source.origin)
+        if uid == self._active_board:
+            self._select_board(uid)
+        self._sync_links()
+        self._update_window_title()
+
+    def rename_board_sketch(self, uid, name) -> str:
+        """Rename a board's sketch folder and its main file. Returns why that did not work, or nothing."""
+        program = self._programs[uid]
+        files = program.sketch.files
+        self._drop_links()
         try:
-            folder = SketchFolder.create(Path(chosen[0]), chosen[1], sketch)
+            files.folder.write(files.sketch())
+            files.folder.rename_folder(name)
         except (OSError, ValueError, RuntimeError) as exc:
-            QMessageBox.warning(self, "Save Project", str(exc))
-            return False
-        self._use_named_folder(folder, board)
-        if not self._save_schematic(folder.circuit):
-            return False
-        from main.core.config import add_recent_project
-        add_recent_project(str(folder.root))
-        return True
-
-    def _use_named_folder(self, folder: SketchFolder, board) -> None:
-        self._use_folder(folder)
-        self._folder_board, self._folder_sketch = board, None if board else folder.sketch()
-        self._project_label = folder.root.name
-        if board:
-            program = self._programs[board]
-            program.sketch.files.move_to(folder)
-            # The code is the same under its new name, so what is built and running still counts.
-            rename = lambda source: source and replace(source, name=folder.entry)
-            program.running_source = rename(program.running_source)
-            if program.build is not None:
-                program.build = replace(program.build, source=rename(program.build.source))
-
-    def _rename_open_folder(self, name, rename) -> dict:
-        if self._project_action_busy() or not self._choose_save_project():
-            return {"success": False, "error": "Save the project before renaming it."}
-        folder, board = self._folder, self._folder_board
-        circuit = folder.root / f"{name}.mcusim"
-        if circuit.exists() and not circuit.samefile(folder.circuit):
-            return {"success": False, "error": f"{circuit.name} already exists. Choose another sketch name."}
-        self._use_folder(None)
-        result = None
-        try:
-            result = rename()
+            return str(exc)
         finally:
-            if result and result.get("renamed"):
-                folder = folder.moved_to(Path(result["path"]))
-                self._use_named_folder(folder, board)
-                self._schematic_path = folder.circuit
-                self._update_window_title()
-            else:
-                self._use_folder(folder)
-        return result
+            self._sync_links()
+        self._settle(program, files.folder)
+        self._save_project()
+        return ""
 
-    def _circuit_snapshot(self) -> dict:
-        """Everything the .mcusim holds. The sketch in the project's own folder is in its own files."""
+    @staticmethod
+    def _settle(program, folder) -> None:
+        """The sketch is in its folder now, which names its main file."""
+        program.sketch.files.move_to(folder)
+        program.sketch.show_name()
+        # The code is the same under its new name, so what is built and running still counts.
+        rename = lambda source: source and replace(source, name=folder.entry)
+        program.running_source = rename(program.running_source)
+        if program.build is not None:
+            program.build = replace(program.build, source=rename(program.build.source))
+
+    def put_circuit_beside_sketch(self) -> None:
+        """The cloud keeps one sketch with the circuit beside it, so another computer gets both."""
+        folder = self.sketch_panel.files.folder
+        if folder is None:
+            return
         with self.engine_thread.lock:
             sketches = {uid: program.sketch.current_sketch() for uid, program in self._programs.items()}
             data = schematic.snapshot(self.scene, sketches)
-        return data if self._folder is None else schematic.link(data, self._folder_board)
+        try:
+            schematic.save(folder.circuit, schematic.link(data, self._active_board))
+        except (OSError, ValueError) as exc:
+            self._set_status("Circuit not uploaded", tooltip=str(exc))
 
-    def _open_folder_sketch(self) -> Sketch:
-        program = self._programs.get(self._folder_board)
-        return program.sketch.current_sketch() if program else self._folder_sketch or self._folder.sketch()
+    def rename_project(self, name) -> dict:
+        if self._project_action_busy() or not self._choose_save_project():
+            return {"success": False, "error": "Save the project before renaming it."}
+        folders = [files.folder for files in self._sketch_files()]
+        self._drop_links()  # an open connection keeps a folder from being renamed on Windows
+        self.assistant.leave(wait=True)  # and so does an assistant that works in it
+        try:
+            self._folder.rename(name, folders)
+        except (OSError, ValueError) as exc:
+            self.assistant.follow()
+            return {"success": False, "error": str(exc)}
+        finally:
+            self._sync_links()
+        self._project_label = name
+        self._save_project()
+        return {"success": True, "path": str(self._folder.root), "renamed": True}
+
+    def _sketch_files(self) -> list:
+        return [program.sketch.files for program in self._programs.values()]
+
+    def _circuit_snapshot(self) -> dict:
+        """Everything the .mcusim holds. Sketches with a folder are in their own files."""
+        with self.engine_thread.lock:
+            sketches = {uid: program.sketch.current_sketch() for uid, program in self._programs.items()}
+            data = schematic.snapshot(self.scene, sketches)
+        if self._folder is None:
+            return data
+        return schematic.in_folders(data, {uid: program.sketch.files.folder.root.name for uid, program
+                                           in self._programs.items() if program.sketch.files.folder is not None})
 
     def _unsaved(self) -> bool:
-        return self._project_open and (
-            self._circuit_snapshot() != self._saved_schematic
-            or self._folder is not None and self._folder.unsaved(self._open_folder_sketch()))
+        return self._project_open and (self._circuit_snapshot() != self._saved_schematic or any(
+            files.folder is not None and files.folder.unsaved(files.sketch()) for files in self._sketch_files()))
 
-    def _use_folder(self, folder: SketchFolder | None) -> None:
-        self._folder = folder
-        if self._link is not None:
-            self._link.close()
-            self._link.deleteLater()
-        self._link = None if folder is None else listen_for_flasher(self, folder.root)
-        self._follow_timer.stop() if folder is None else self._follow_timer.start()
+    def _sync_links(self) -> None:
+        """Let MCU Flasher find this window by the project, each of its sketches, and the sketches they came from."""
+        roots = {folder.root for files in self._sketch_files() for folder in (files.folder, files.origin) if folder}
+        if self._folder is not None:
+            roots.add(self._folder.root)
+        for root in self._links.keys() - roots:
+            link = self._links.pop(root)
+            link.close()
+            link.deleteLater()
+        for root in roots - self._links.keys():
+            self._links[root] = listen_for_flasher(self, root)
+        self._follow_timer.start() if roots else self._follow_timer.stop()
+
+    def _drop_links(self) -> None:
+        for link in self._links.values():
+            link.close()
+            link.deleteLater()
+        self._links = {}
+        self._follow_timer.stop()
 
     def _look_at_folder(self) -> None:
         """Once a second, off the window's thread: a network folder can take long to answer."""
-        folder = self._folder
-        if self._following or self.isMinimized():
+        project = self._folder
+        places = [*filter(None, (project, *(folder for files in self._sketch_files()
+                                            for folder in (files.folder, files.origin))))]
+        if self._following or self.isMinimized() or not places:
             return
         self._following = True
 
         def look():
             changed = False
             try:
-                changed = folder.changed() or folder.circuit_changed()
+                changed = any(place.changed() for place in places)
             finally:
                 try:
-                    self._folder_looked.emit(folder, changed)
+                    self._folder_looked.emit(project, changed)
                 except RuntimeError:
                     pass  # the window closed meanwhile
 
         QThreadPool.globalInstance().start(look)
 
-    def _folder_was_looked_at(self, folder, changed: bool) -> None:
+    def _folder_was_looked_at(self, project, changed: bool) -> None:
         self._following = False
-        if not changed or folder is not self._folder or QApplication.activeModalWidget() is not None:
+        if not changed or project is not self._folder or QApplication.activeModalWidget() is not None:
             return
         self.sketch_panel.editor.sync()
         # A question waits until the person comes back to this window.
         if self.isActiveWindow() or not self._unsaved():
             self._check_folder()
 
+    def _ask_version(self, title, text, question="Which version do you want to keep?", *,
+                     keep="Keep mine", take="Use the other one") -> bool:
+        """Whether the person takes the version from outside this window."""
+        box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=self)
+        box.setInformativeText(question)
+        mine = box.addButton(keep, QMessageBox.ButtonRole.RejectRole)
+        other = box.addButton(take, QMessageBox.ButtonRole.AcceptRole)
+        box.setDefaultButton(mine)
+        box.setEscapeButton(mine)
+        box.exec()
+        chosen = box.clickedButton()
+        box.deleteLater()
+        return chosen is other
+
     def _take_circuit(self) -> None:
-        """Open the circuit that replaced this one on the disk, for example from a cloud pull."""
-        if self._unsaved():
-            box = QMessageBox(QMessageBox.Icon.Question, "Circuit changed", f"{self._folder.circuit.name} was replaced "
-                              "outside the Simulator, and this project has changes that are not saved.", parent=self)
-            box.setInformativeText("Which version do you want to keep?")
-            keep = box.addButton("Keep mine", QMessageBox.ButtonRole.RejectRole)
-            take = box.addButton("Use the other one", QMessageBox.ButtonRole.AcceptRole)
-            box.setDefaultButton(keep)
-            box.setEscapeButton(keep)
-            box.exec()
-            chosen = box.clickedButton()
-            box.deleteLater()
-            if chosen is not take:
-                self._folder.mark_circuit()
-                return
+        """Open the circuit that replaced this one on the disk, for example from a file sync."""
+        if self._unsaved() and not self._ask_version(
+                "Circuit changed", f"{self._folder.circuit.name} was replaced outside the Simulator, and this project "
+                "has changes that are not saved."):
+            self._folder.mark()
+            return
         try:
             project = open_project(self._folder.circuit)
         except (OSError, ValueError, RecursionError) as exc:
-            self._folder.mark_circuit()
+            self._folder.mark()
             self._set_status("Circuit not read", tooltip=str(exc))
             return
-        self._replace_project(*project)
+        self._replace_project(project)
 
-    def _save_sketch(self) -> None:
+    def _save_sketches(self, uids) -> None:
         """Save the code that is about to run, as MCU Flasher does before a build."""
-        if self._folder is None or not self._folder.root.is_dir():
-            return
-        try:
-            self._folder.write(self._open_folder_sketch())
-        except (OSError, ValueError, RuntimeError) as exc:
-            self._set_status("Sketch not saved", tooltip=str(exc))
-            return
-        if program := self._programs.get(self._folder_board):
-            program.sketch.files.mark_tabs()
+        for uid in uids:
+            files = self._programs[uid].sketch.files
+            if files.folder is None or not files.folder.root.is_dir():
+                continue
+            try:
+                files.folder.write(files.sketch())
+            except (OSError, ValueError, RuntimeError) as exc:
+                self._set_status("Sketch not saved", tooltip=str(exc))
+                continue
+            files.mark_tabs()
 
     def _check_folder(self) -> None:
-        """Take what MCU Flasher or another editor saved in the open sketch folder."""
-        if self._folder is None or self._checking_folder:
+        """Take what MCU Flasher or another editor saved in the open folders."""
+        if self._checking_folder:
             return
-        if self._folder.circuit_changed():
-            self._checking_folder = True
-            try:
-                self._take_circuit()
-            finally:
-                self._checking_folder = False
-        if not self._folder.changed():
-            return
-        self._checking_folder = True  # the question below brings this window back to the front
+        self._checking_folder = True  # a question below brings this window back to the front
         try:
+            if self._folder is not None and self._folder.changed():
+                self._take_circuit()
             self.sketch_panel.editor.sync()
-            mine, theirs, both = self._folder.merge(self._open_folder_sketch())
-            if both:
-                names = " and ".join(both)
-                box = QMessageBox(QMessageBox.Icon.Question, "Sketch changed", f"{names} also changed outside the "
-                                  "Simulator, and has changes here that are not saved.", parent=self)
-                box.setInformativeText("Which version do you want to keep?")
-                keep = box.addButton("Keep mine", QMessageBox.ButtonRole.RejectRole)
-                take = box.addButton("Use the other one", QMessageBox.ButtonRole.AcceptRole)
-                box.setDefaultButton(keep)
-                box.setEscapeButton(keep)
-                box.exec()
-                mine = theirs if box.clickedButton() is take else mine
-                box.deleteLater()
-            if program := self._programs.get(self._folder_board):
-                program.sketch.files.update_files(mine)
-            else:
-                self._folder_sketch = mine
+            for uid in tuple(self._programs):
+                self._check_sketch(uid)
         except (OSError, ValueError) as exc:
             self._set_status("Sketch folder not read", tooltip=str(exc))
         finally:
             self._checking_folder = False
+
+    def _check_sketch(self, uid) -> None:
+        files = self._programs[uid].sketch.files
+        if files.folder is not None and files.folder.changed():
+            mine, theirs, both = files.folder.merge(files.sketch())
+            if both and self._ask_version("Sketch changed", f"{' and '.join(both)} also changed outside the Simulator, "
+                                          "and has changes here that are not saved."):
+                mine = theirs
+            files.update_files(mine)
+        origin = files.origin
+        if origin is None or not origin.root.is_dir():
+            return
+        if origin.changed():
+            origin.read()
+        newer, copy = origin.sketch(), files.sketch()
+        if newer.digest() == origin.seen:
+            return
+        untouched = copy.digest() == origin.seen
+        origin.seen = newer.digest()
+        if newer.digest() != copy.digest() and (untouched or self._ask_version(
+                "The original sketch changed", f"{origin.root.name} has changed in MCU Flasher since this project "
+                "copied it, and the copy has changes of its own.", keep="Keep the copy", take="Use the newer code")):
+            files.update_files(Sketch(newer.text, copy.name, newer.files))
+            self._programs[uid].sketch._append(f"\nTook the newer code of {origin.root}.\n")
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
@@ -1028,9 +1087,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_schematic(self) -> None:
         if self._canvas_tabs.currentWidget() is self._schematic_tab:
-            with self.engine_thread.lock:
-                terminal_nets = dict(self.engine.hub.term_net)
-            diagram = CircuitSchematic(self.scene, terminal_nets, self.scene.schematic_layout)
+            diagram = CircuitSchematic(self.scene, self.scene.nets(), self.scene.schematic_layout)
             self._schematic_canvas.viewport.can_rewire = self.scene.editable
             self._schematic_canvas.set_scene(diagram, theme.Theme.active_theme)
             self._auto_arrange_btn.setEnabled(diagram.arranged)
@@ -1058,6 +1115,8 @@ class MainWindow(QMainWindow):
         if self.scene.rewire(source, target):
             self._history_timer.start(0)
             self._refresh_schematic()
+        elif self.scene.plugged(source):
+            editor.message.emit("This pin stands in a breadboard. Move its part on the Circuit tab.")
         else:
             editor.message.emit("Those two pins are already joined by this wire.")
 
@@ -1068,7 +1127,7 @@ class MainWindow(QMainWindow):
         dialog = file_dialog(self, "Export schematic", ["PDF documents (*.pdf)"])
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setDefaultSuffix("pdf")
-        dialog.selectFile(("MySketch" if self._project_label == "Ghost Sketch" else self._project_label) + ".pdf")
+        dialog.selectFile(("MyCircuit" if self._project_label == GHOST else self._project_label) + ".pdf")
 
         def export(path):
             try:
@@ -1134,7 +1193,7 @@ class MainWindow(QMainWindow):
         self.scene.cancel_placement()
         self.scene._cancel_wire()
         self.scene.clearSelection()
-        self._paste_offset += 40
+        self._paste_offset += 3 * PITCH
         offset = QPointF(self._paste_offset, self._paste_offset)
         bounds = QRect()
         for data, position, rotation, mirrored, caption_offset in self._clipboard:
@@ -1151,28 +1210,29 @@ class MainWindow(QMainWindow):
         self.view.ensureVisible(bounds.toRectF(), 24, 24)
         self._sync_parts_panel()
 
-    def _save_schematic(self, path: Path) -> bool:
+    def _save_project(self) -> bool:
         self.sketch_panel.editor.sync()
         self._check_folder()
         try:
+            for program in self._programs.values():
+                files = program.sketch.files
+                if files.folder is None:
+                    self._settle(program, self._folder.add(files.sketch(), files.origin))
+                else:
+                    files.folder.write(files.sketch())
+                files.mark_tabs()
             data = self._circuit_snapshot()
-            if self._folder is not None:
-                self._folder.write(self._open_folder_sketch())
-                if not self._folder.linked:
-                    self._folder.keep_circuit()
-            schematic.save(path, data)
-            if self._folder is not None:
-                self._folder.mark_circuit()
+            schematic.save(self._folder.circuit, data)
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "Save Project", str(exc))
             return False
-        if self._folder is not None:
-            self._folder.linked = True
-            if program := self._programs.get(self._folder_board):
-                program.sketch.files.mark_tabs()
+        finally:
+            self._sync_links()
+        self._folder.mark()
+        board_sketches.remember_project(self._folder, self._sketch_files())
         self._saved_schematic = data
-        self._schematic_path = path
         self._update_window_title()
+        self.assistant.follow()
         return True
 
     def _confirm_project_change(self) -> bool:
@@ -1191,7 +1251,7 @@ class MainWindow(QMainWindow):
             self._new_project()
 
     def _new_project(self) -> None:
-        self._replace_project(*new_project())
+        self._replace_project(new_project())
 
     def _open_project(self, path: Path) -> None:
         try:
@@ -1200,12 +1260,12 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Open Project", str(exc))
             return
         before = self._saved_schematic
-        if self._confirm_project_change() and not self._saved_open_project(project[2], before):
-            self._replace_project(*project)
+        if self._confirm_project_change() and not self._saved_open_project(project, before):
+            self._replace_project(project)
 
-    def _saved_open_project(self, path, before) -> bool:
-        return (self._saved_schematic is not before and path is not None and self._schematic_path is not None
-                and self._schematic_path.resolve() == path.resolve())
+    def _saved_open_project(self, project, before) -> bool:
+        return (self._saved_schematic is not before and project.folder is not None and self._folder is not None
+                and self._folder.root == project.folder.root)
 
     def _install_scene(self, scene: CircuitScene) -> None:
         old_scene = self.scene
@@ -1217,12 +1277,13 @@ class MainWindow(QMainWindow):
         self.scene = scene
         scene.setParent(self)
         scene.set_charge_flow(self._charge_flow_check.isChecked())
+        scene.set_captions(self._captions_check.isChecked())
         self.view.setScene(scene)
         old_scene.deleteLater()
         self._connect_scene()
 
-    def _replace_project(self, scene: CircuitScene, sketch, path: Path | None, label: str,
-                         folder: SketchFolder | None = None, active_file: str | None = None) -> None:
+    def _replace_project(self, project: Project) -> None:
+        scene = project.scene
         self._cancel_builds()
         self._bench_state = "stopped"
         self.engine_thread.circuit_active = False
@@ -1232,13 +1293,9 @@ class MainWindow(QMainWindow):
         self._retired_sketches.clear()
         self._active_board = None
         self._install_scene(scene)
-        sources = sketch if isinstance(sketch, dict) else {scene.board.uid: sketch} if scene.board else {}
-        self._schematic_path = path
-        self._use_folder(folder)
-        self._folder_sketch = None
-        self._folder_board = next((uid for uid, source in sources.items() if source is None), None)
+        self._folder = project.folder
         self._project_open = True
-        self._project_label = label
+        self._project_label = project.label
         self._splitter.setEnabled(True)
         self._save_schematic_action.setEnabled(True)
         with self.engine_thread.lock:
@@ -1250,10 +1307,10 @@ class MainWindow(QMainWindow):
         self._firmware_name = self._firmware_format = None
         self.bridge.take_serial()
         self._perf.update(cycles=0, t=time.monotonic(), mhz=0.0)
-        self._sync_programs(sources)
+        self._sync_programs(project.sketches)
         self._open_page(self._sketch_pages if scene.boards else self.palette)
-        if active_file:
-            self._show_project_file(active_file)
+        if project.active_file:
+            self._show_project_file(project.active_file)
         self._canvas_tabs.setCurrentWidget(self.view)
         self.view.frame_board()
         self._sync_parts_panel()
@@ -1261,9 +1318,13 @@ class MainWindow(QMainWindow):
         self._refresh_live()
         self._saved_schematic = self._circuit_snapshot()
         self._reset_history()
+        if self._folder is not None:
+            self._folder.mark()
+            board_sketches.remember_project(self._folder, self._sketch_files())
+        self.assistant.follow()
         self._update_controls()
-        if folder is not None and not folder.linked:
-            self._save_schematic(path)  # the .mcusim beside the main sketch
+        if project.note:
+            QTimer.singleShot(0, self, lambda: QMessageBox.information(self, "Open Project", project.note))
 
     def _board_keys(self):
         return {uid: item.board_key for uid, item in self.scene.boards.items()}
@@ -1283,8 +1344,8 @@ class MainWindow(QMainWindow):
             return
         self.sketch_panel.editor.sync()
         self._check_folder()
-        self._save_sketch()
         self._run_targets = tuple(uid for uid in targets if uid in self._programs)
+        self._save_sketches(self._run_targets)
         self._uploading = upload
         self._failed_builds = []
         for uid in self._run_targets:
@@ -1451,6 +1512,9 @@ class MainWindow(QMainWindow):
         self._bench_state = "stopped"
         for program in self._programs.values():
             program.active = program.paused = False
+        for part in self.engine.parts.values():
+            if part.KIND == "button" and part.held:
+                self.engine.hold(part.id, False)
         with self.engine_thread.lock:
             self.engine_thread.circuit_active = False
             self.engine.stop()
@@ -1483,6 +1547,10 @@ class MainWindow(QMainWindow):
         if enabled:
             self._refresh_live()
 
+    def _set_captions(self, shown: bool) -> None:
+        theme.saved_settings().setValue("component_labels", shown)
+        self.scene.set_captions(shown)
+
     def _theme_selected(self, index: int) -> None:
         mode = self._theme_combo.itemData(index)
         if not mode:
@@ -1500,6 +1568,7 @@ class MainWindow(QMainWindow):
         if self._resources is not None:
             self._resources._apply_current_theme()
         self._apply_icons()
+        self.assistant.apply_theme(theme.Theme.active_theme)
         self.pins_panel.update()
         self.scene.update()
         self.view.viewport().update()
@@ -1629,6 +1698,10 @@ class MainWindow(QMainWindow):
     def _interact(self, part_id: str, pressed: bool) -> None:
         self.engine.press(part_id, pressed)
 
+    def _hold_button(self, part_id: str) -> None:
+        if (part := self.engine.part(part_id)) is not None:
+            self.engine.hold(part_id, not part.held)
+
     def _prop_changed(self, part_id: str, prop: str, value) -> None:
         self.engine.set_slider(part_id, prop, value)
 
@@ -1642,39 +1715,78 @@ class MainWindow(QMainWindow):
             self.scene.part_items[part_id].refresh()
         self._history_timer.start(160)
 
-    def _send_serial(self, uid, data: bytes) -> None:
+    def _uart_rate(self, uid, uart=0) -> float | None:
+        program = self._programs.get(uid)
+        return None if program is None else program.esp.rates.get(uart) if program.esp else program.baud
+
+    def _send_serial(self, uid, data: bytes, uart: int = 0, sent: float | None = None) -> None:
+        """Bring bytes to a board's RX pin that were sent at the baud rate ``sent``."""
         if not self.engine.powered(uid):
             return
         program = self._programs.get(uid)
-        if program is not None:
+        if program is not None and uart == 0:
             program.rx_light.note(time.monotonic())
         if program is not None and program.esp:
-            program.esp.send(data)
+            program.esp.send(data, uart, sent)
         elif self.engine.runs(uid):
-            self.engine.post(lambda payload=bytes(data): self.engine.feed_serial(payload, uid))
+            data = received(data, sent, self._uart_rate(uid, uart))
+            self.engine.post(lambda payload=data: self.engine.feed_serial(payload, uid))
 
-    def _update_uart_links(self):
-        ports = {}
-        nets = self.engine.hub.term_net
-        for uid, board in self.scene.boards.items():
-            if board.esp and not board.esp.gpio_pins:
-                continue
-            tx, rx = board.esp.uart_pins if board.esp else (1, 0)
-            ports[uid] = tuple(nets.get((MCU, board_pin(uid, pin))) for pin in (tx, rx, "GND"))
-        self._uart_links = {
-            uid: tuple(peer for peer, (_, peer_rx, peer_ground) in ports.items()
-                       if uid != peer and tx == peer_rx and ground == peer_ground)
-            for uid, (tx, _, ground) in ports.items() if tx is not None and ground is not None
-            and sum(other_tx == tx for other_tx, _, _ in ports.values()) == 1
-        }
-
-    def _receive_serial(self, uid, data):
+    def _esp_uarts_changed(self, uid) -> None:
         if (program := self._programs.get(uid)) is not None:
-            program.serial.append_bytes(data)
-            program.tx_light.note(time.monotonic())
+            program.serial.set_baud(program.esp.rates.get(0))
+            self._update_uart_links()
+
+    def _update_uart_links(self) -> None:
+        """Find which UART's TX is wired to which UART's RX, and say in the Serial page what is wrong with a line."""
+        hub, ports, notes = self.engine.hub, {}, defaultdict(list)
+        net_of = lambda uid, pin: hub.term_net.get((MCU, board_pin(uid, pin)))
+        for uid, board in self.scene.boards.items():
+            session = self._programs[uid].esp if uid in self._programs else None
+            for uart, pins in ((session.uarts if session else None) or
+                               {0: board.esp.uart_pins if board.esp else (1, 0)}).items():
+                ports[uid, uart] = pins
+        talkers = {port: net for port, (tx, _) in ports.items() if (net := net_of(port[0], tx)) is not None}
+        listeners = {port: net_of(port[0], rx) for port, (_, rx) in ports.items() if rx is not None}
+        for (uid, uart), (_, rx) in ports.items():
+            if rx is not None:
+                continue
+            # QEMU cannot tell this RX pin: it is an input of the board that another board's TX leads to.
+            heard = [net for (other, _), net in talkers.items() if other != uid]
+            net = next((net for pin in self.scene.boards[uid].esp.gpio_pins if (net := net_of(uid, pin)) in heard
+                        and hub.mcu[board_pin(uid, pin)]["mode"] != "out"
+                        and net not in (listeners.get(port) for port in ports if port[0] == uid)), None)
+            if net is not None:
+                listeners[uid, uart] = net
+        self._uart_links = {}
+        for (uid, uart), net in talkers.items():
+            rivals = [port for port, other in talkers.items() if other == net and port != (uid, uart)]
+            for rival, _ in rivals:
+                notes[uid].append(f"TX is wired to TX of {self._short_title(rival)}. Wire each TX to the other RX.")
+            for (peer, peer_uart), heard in listeners.items():
+                if heard != net or peer == uid or rivals:
+                    continue
+                title, sent, read = self._short_title(uid), self._uart_rate(uid, uart), self._uart_rate(peer, peer_uart)
+                on_usb = self.scene.boards[uid].usb_enabled and self.scene.boards[peer].usb_enabled
+                if hub.ground_of(uid) != hub.ground_of(peer) and not on_usb:  # USB joins their grounds on Play
+                    notes[peer].append(f"No common ground with {title}. Wire the GND pins together.")
+                    continue
+                self._uart_links.setdefault((uid, uart), []).append((peer, peer_uart))
+                if sent and read and abs(sent / read - 1) > .045:
+                    sent, read = (rate_name(rate, MONITOR_BAUD_RATES) for rate in (sent, read))
+                    notes[peer].append(f"{title} sends at {sent} baud and this board reads at {read}. "
+                                       "Use the same rate in both sketches.")
+        for uid, program in self._programs.items():
+            program.serial.set_link_note("\n".join(dict.fromkeys(notes[uid])))
+
+    def _receive_serial(self, uid, data, uart: int = 0, sent: float | None = None) -> None:
+        if (program := self._programs.get(uid)) is not None:
+            if uart == 0:  # the UART behind the board's USB plug
+                program.serial.append_bytes(received(data, sent, program.serial.rate))
+                program.tx_light.note(time.monotonic())
             if program.esp.can_send and self.engine.powered(uid) if program.esp else self.engine.runs(uid):
-                for peer in self._uart_links.get(uid, ()):
-                    self._send_serial(peer, data)
+                for peer, peer_uart in self._uart_links.get((uid, uart), ()):
+                    self._send_serial(peer, data, peer_uart, sent)
 
     def _on_watchdog_reset(self, _uid: str, reason: str) -> None:
         self._set_status("watchdog reset", reason or "timeout")
@@ -1732,9 +1844,7 @@ class MainWindow(QMainWindow):
         program = self._programs.get(self._active_board)
         name = program.image.name if program and program.image else ""
         if self._project_open:
-            project = (self._schematic_path.name if self._schematic_path and self._folder is None
-                       else self._project_label)
-            name = f"{project} ({name})" if name else project
+            name = f"{self._project_label} ({name})" if name else self._project_label
         title = f"MCU Simulator BETA — {name}" if name else "MCU Simulator BETA"
         if title != self._last_title:
             self._last_title = title
@@ -1773,10 +1883,10 @@ class MainWindow(QMainWindow):
         for uid, program in self._programs.items():
             if program.esp:
                 program.esp.poll()
-                if data := program.esp.take_serial():
-                    self._receive_serial(uid, data)
+                for uart, sent, data in program.esp.take_serial():
+                    self._receive_serial(uid, data, uart, sent)
         for uid, data in self.bridge.take_serial().items():
-            self._receive_serial(uid, data)
+            self._receive_serial(uid, data, sent=self._uart_rate(uid))
 
         lock = self.engine_thread.lock
         if not lock.acquire(timeout=0.002):
@@ -1790,9 +1900,7 @@ class MainWindow(QMainWindow):
                 self._refresh_canvas(cycles)
             self.scene.refresh_parts()
             if self.pins_panel.isVisibleTo(self):
-                program = self._programs.get(self._active_board)
-                esp = program.esp if program else None
-                self._refresh_pins(program, esp)
+                self._refresh_pins(self._programs.get(self._active_board))
             elif self.parts_panel.isVisibleTo(self):
                 self._refresh_board_panel()
                 self.parts_panel.refresh()
@@ -1808,7 +1916,20 @@ class MainWindow(QMainWindow):
                 self._status_chip.setToolTip(
                     f"Effective CPU rate: {mhz:.1f} MHz (ATmega328P target 16 MHz)")
 
-    def _refresh_pins(self, program, esp) -> None:
+    def _pin_infos(self, uid):
+        """What tells the state of a running board's pin, or None with the reason."""
+        program, board, hub = self._programs[uid], self.scene.boards[uid], self.engine.hub
+        infos = None
+        if self.engine.powered(uid):
+            if board.esp is None:
+                machine = self.engine.unos[uid].machine
+                infos = machine.pin_info if machine is not None else None
+            elif program.esp and program.esp.gpio_ready:
+                infos = lambda pin: hub.mcu[board_pin(uid, pin)]
+        return infos, ("" if infos else "Press Play to see live values" if not program.active
+                       else "Starting" if self.engine.powered(uid) else "This board has no power")
+
+    def _refresh_pins(self, program) -> None:
         uid, hub = self._active_board, self.engine.hub
         board = self.scene.boards.get(uid)
         if program is None or board is None:
@@ -1819,15 +1940,7 @@ class MainWindow(QMainWindow):
             self._pin_wiring_key = key
             self._pin_wiring = pin_connections(hub, uid, board.esp.gpio_pins if board.esp else BOARD_PINS,
                                                self._short_title)
-        infos = None
-        if self.engine.powered(uid):
-            if board.esp is None:
-                machine = self.engine.unos[uid].machine
-                infos = machine.pin_info if machine is not None else None
-            elif esp and esp.gpio_ready:
-                infos = lambda pin: hub.mcu[board_pin(uid, pin)]
-        hint = ("" if infos else "Press Play to see live values" if not program.active
-                else "Starting" if self.engine.powered(uid) else "This board has no power")
+        infos, hint = self._pin_infos(uid)
         self.pins_panel.refresh(self._pin_wiring, infos, hub, board_id=uid, hint=hint,
                                 run=program.running_source if program.active else None)
 
@@ -1838,10 +1951,11 @@ class MainWindow(QMainWindow):
 
     def _refresh_board_panel(self) -> None:
         uid = self._active_board
-        program, board = self._programs.get(uid), self.scene.boards.get(uid)
-        if program is None or board is None:
-            return
-        power = self.engine.board_power.get(uid)
+        if uid in self._programs and uid in self.scene.boards:
+            self._board_panel.refresh(self.scene.boards[uid].title, self._board_reading(uid))
+
+    def _board_reading(self, uid) -> dict:
+        program, board = self._programs[uid], self.scene.boards[uid]
         alert = self.engine.alerts.get(uid)
         session = program.esp
         if uid in self.engine.damaged_boards:
@@ -1863,13 +1977,13 @@ class MainWindow(QMainWindow):
             changed = source != program.sketch.current_code()
             sketch = source.name + (" (the editor has changes that are not uploaded)" if changed else "")
         links = [self.scene.boards[other].title for other in self.scene.wired_to(uid) if other in self.scene.boards]
-        self._board_panel.refresh(board.title, {
+        return {
             "Status": status,
             "Power": self.engine.usb_reading(uid) or board.power_note,
             "Sketch": sketch,
             "Speed": (f"{self._perf['mhz']:.1f} MHz of 16 MHz" if session is None and status == "Running" else ""),
             "Wired to": ", ".join(links),
-        })
+        }
 
     # ── glass painting ───────────────────────────────────────────────────────
     def _glass_panes(self) -> list:
@@ -1902,11 +2016,12 @@ class MainWindow(QMainWindow):
         if not self._confirm_project_change():
             event.ignore()
             return
-        self._use_folder(None)
+        self._drop_links()
         self._ui_timer.stop()
         self._frame_timer.stop()
         self._history_timer.stop()
         self._cancel_builds()
+        self.assistant.shut_down()
         if self._resources is not None:
             self._resources.shut_down()
         if self._monaco is not None:

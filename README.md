@@ -311,10 +311,10 @@ tools the main app prepared. See [Lite's guide](LITE-MODE/README.md).
 
 **MCU Simulator** runs Arduino sketches on a circuit you draw, without a board.
 Open `SIMULATOR/WINDOWS.exe`, `SIMULATOR/UBUNTU`, `SIMULATOR/LINUX_MINT` or
-`SIMULATOR/FEDORA` (AMD64 only). Its own setup installs what it needs. Choose any
-standard Arduino sketch folder: the circuit is saved beside the sketch as
-`<sketch>.mcusim`, and Cloud uploads it with the sketch. **Simulate** in the main app
-opens your sketch there, and each app shows what the other saves. See the
+`SIMULATOR/FEDORA` (AMD64 only). Its own setup installs what it needs. A circuit is a
+project folder of its own, with a sketch for each board. **Simulate** in the main app
+copies your sketch into one, and the copy follows what you save. An AI assistant can
+wire, code and test the circuit with you. See the
 [Simulator's guide](SIMULATOR/README.md).
 
 ### Android app

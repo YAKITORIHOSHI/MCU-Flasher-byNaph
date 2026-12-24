@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from itertools import chain
 from math import ceil, floor
@@ -23,7 +23,8 @@ from sim.avr.machine import UNO_3V3, UNO_GROUND, UNO_VCC, UNO_VIN
 from sim.esp32 import ESP_BOARDS
 from sim.pinhub import JUNCTION, MCU, board_pin, native_pin, net_roots
 from sim.parts import create_part  # noqa: F401  (re-export convenience)
-from sim.parts.integrated import SUPPLIES
+from sim.parts.diodes import DiodePart
+from sim.parts.integrated import SUPPLIES, LogicIC
 
 SUPPLY_TERMINALS = frozenset((UNO_VCC, UNO_3V3, UNO_VIN, "VCC", "V+", "V~", "VCCB"))
 MAX_BOARDS = 8
@@ -97,6 +98,7 @@ class CircuitScene(QGraphicsScene):
     part_deleted = Signal(str)                  # part_id
     part_properties = Signal(str)               # part_id
     part_interact = Signal(str, bool)           # part_id, pressed (button)
+    part_hold = Signal(str)                     # part_id of a button to keep down, or to let go
     supply_changed = Signal(str, str, object)
     supply_properties = Signal(str, str)
     part_placed = Signal(str, QPointF, int, bool)
@@ -125,12 +127,17 @@ class CircuitScene(QGraphicsScene):
         self.wire_signatures: dict[str, tuple] = {}
         self._routes = {}
         self._manual_routes = {}
+        self._joints = ()  # the pins that stand in a breadboard's holes: ((part, pin), (breadboard, hole)), ...
+        self.captions = True  # whether the names of parts show
         self._junctions = {}
         self._junction_counter = 0
         self._flow_wires = {}
         self._flow_neighbors = {}
         self._flow_pins = ()
         self._flow_servos = ()
+        self._flow_buttons = ()
+        self._flow_outputs = ()
+        self._flow_readings = ()
         self._flow_drives = None
         self._wire_styles_key = None
         self._power_flows = {}
@@ -139,6 +146,7 @@ class CircuitScene(QGraphicsScene):
         self._charge_flow = True
         self._elapsed = 0.0
         self._pwm_seen: dict = {}  # pin -> time a PWM value was last shown
+        self._pings: dict = {}  # part -> its number of measurements, and when the last one was seen
         self._placement: PartItem | BoardItem | None = None
         self._wire_start = None
         self._wire_pressed = None
@@ -369,9 +377,9 @@ class CircuitScene(QGraphicsScene):
         return True
 
     def wired_to(self, uid) -> list[str]:
-        """The parts and boards that wires join to this one, also through junctions."""
+        """The parts and boards that wires or a breadboard's holes join to this one, also through junctions."""
         links = {}
-        for a, b in self.wire_signatures.values():
+        for a, b in chain(self.wire_signatures.values(), self._joints):
             for near, far in ((a, b), (b, a)):
                 links.setdefault(near if near[0] == JUNCTION else near[0], []).append(far)
         found, seen, queue = [], {uid}, list(links.get(uid, ()))
@@ -454,11 +462,39 @@ class CircuitScene(QGraphicsScene):
         return f"{item.part.LABEL} · {label}"
 
     def engine_wires(self) -> list[tuple]:
-        """[(endpoint, endpoint), ...] in the hub's format."""
-        out = []
-        for (a, b) in self.wire_signatures.values():
-            out.append((self._to_engine(a), self._to_engine(b)))
-        return out
+        """[(endpoint, endpoint), ...] in the hub's format, with the pins in breadboard holes."""
+        roots, owners = self.nets(), defaultdict(set)
+        for (uid, pin), root in roots.items():
+            if uid != JUNCTION and not isinstance(self.part_items.get(uid), BreadboardItem):
+                owners[root].add((MCU, pin[0]) if isinstance(pin, tuple) else uid)
+        # A pin alone in its strip counts as one without a wire, so a button's free side still closes to ground.
+        return [*self._engine_ends(self.wire_signatures.values()),
+                *(ends for ends in self._engine_ends(self._joints) if len(owners[roots[ends[0]]]) > 1)]
+
+    def _engine_ends(self, pairs):
+        return ((self._to_engine(a), self._to_engine(b)) for a, b in pairs)
+
+    def nets(self) -> dict:
+        """Every connected terminal with the net it is always on. A button that is down joins nothing here."""
+        links = (((pid, a), (pid, b)) for pid, item in self.part_items.items() for a, b in item.part.fixed_connections())
+        return net_roots(chain(self._engine_ends(chain(self.wire_signatures.values(), self._joints)), links))
+
+    def plugged(self, engine_pin) -> bool:
+        """Whether this pin stands in a breadboard."""
+        return any(self._to_engine(pin) == engine_pin for pin, _ in self._joints)
+
+    def _find_joints(self) -> tuple:
+        breadboards = [(uid, item) for uid, item in self.part_items.items() if isinstance(item, BreadboardItem)]
+        joints = []
+        for uid, item in chain(self.boards.items(), self.part_items.items()) if breadboards else ():
+            for pad in item.pads() if item.PLUGS else ():
+                point = item.mapToScene(pad.pos)
+                for breadboard, board in breadboards:
+                    local = board.mapFromScene(point)
+                    if (hole := board.hole_near(local)) is not None and (hole.pos - local).manhattanLength() < .5:
+                        joints.append(((uid, pad.name), (breadboard, hole.name)))
+                        break
+        return tuple(joints)
 
     def _to_engine(self, endpoint: tuple) -> tuple:
         kind, key = endpoint
@@ -469,28 +505,72 @@ class CircuitScene(QGraphicsScene):
     def update_power_flows(self) -> None:
         self._flow_wires = {uid: tuple(map(self._to_engine, ends))
                             for uid, ends in self.wire_signatures.items()}
+        self._index_flows()
+        self._wire_styles_key = None
+        self._refresh_power_flows()
+
+    def _index_flows(self) -> None:
+        """List where a charge can go from each terminal, with the buttons as they are now."""
         neighbors = defaultdict(list)
-        for start, end in self._flow_wires.values():
-            neighbors[start].append((end, False))
-            neighbors[end].append((start, False))
+        for start, end in chain(self._flow_wires.values(), self._engine_ends(self._joints)):
+            neighbors[start].append((end, ""))
+            neighbors[end].append((start, ""))
         for item in self.part_items.values():
-            for first, second in item.part.internal_connections():
-                a, b = (item.part.id, first), (item.part.id, second)
-                neighbors[a].append((b, False))
-                neighbors[b].append((a, False))
-            if item.part.KIND == "resistor" and not item.part.broken:
-                a, b = (item.part.id, "1"), (item.part.id, "2")
-                if a in neighbors and b in neighbors:
-                    neighbors[a].append((b, True))
-                    neighbors[b].append((a, True))
+            part = item.part
+            for first, second in part.internal_connections():
+                a, b = (part.id, first), (part.id, second)
+                neighbors[a].append((b, ""))
+                neighbors[b].append((a, ""))
+            # Which charges a part lets through from its first pin to its second, and which the other way.
+            pins, there, back = (("1", "2"), "+−", "+−") if part.KIND == "resistor" else (
+                ("A", "K"), "+", "−") if isinstance(part, DiodePart) else ((), "", "")
+            a, b = ((part.id, pin) for pin in pins) if pins else (None, None)
+            if a in neighbors and b in neighbors and not part.broken:
+                neighbors[a].append((b, there))
+                neighbors[b].append((a, back))
         self._flow_neighbors = neighbors
         self._flow_pins = tuple(point for point in neighbors if point[0] == MCU or (
             point[0] in self.part_items and isinstance(self.part_items[point[0]].part, SUPPLIES)))
         self._flow_servos = tuple(item.part for item in self.part_items.values()
                                   if isinstance(item, ServoItem) and (item.part.id, "SIG") in neighbors)
+        self._flow_buttons = tuple(item.part for item in self.part_items.values()
+                                   if item.part.KIND == "button" and (item.part.id, "P") in neighbors)
+        self._flow_outputs = tuple(
+            (item.part, pin) for item in self.part_items.values() for pin in item.part.terminals()
+            if (item.part.id, pin) in neighbors and (isinstance(item.part, LogicIC) or pin in item.part.READINGS)
+            and item.part.KIND not in ("button", "dht22"))  # these two only pull their wire down
+        self._flow_readings = self._reading_paths()
         self._flow_drives = None
-        self._wire_styles_key = None
-        self._refresh_power_flows()
+
+    def _reading_paths(self) -> tuple:
+        """Each board pin that a part is read on, with the wires between them and which way each leads to the board."""
+        nets = self.nets()
+        held = {nets[point] for point in nets if native_pin(point[1]) in (UNO_VCC, UNO_3V3, UNO_GROUND, UNO_VIN)
+                or point[0] in self.part_items and isinstance(self.part_items[point[0]].part, SUPPLIES)}
+        between = defaultdict(list)
+        for uid, (start, end) in self._flow_wires.items():
+            between[start, end].append((uid, 1))
+            between[end, start].append((uid, -1))
+        paths = []
+        for item in self.part_items.values():
+            for sender in ((item.part.id, pin) for pin in item.part.READINGS):
+                if sender not in nets or nets[sender] in held:
+                    continue
+                before, remaining = {sender: None}, deque((sender,))
+                while remaining:
+                    point = remaining.popleft()
+                    for end, lets in self._flow_neighbors[point]:
+                        if end not in before and lets in ("", "+−") and nets.get(end) not in held:
+                            before[end] = point
+                            remaining.append(end)
+                for pin in before:
+                    if pin[0] == MCU:
+                        path, end = {}, pin
+                        while (start := before[end]) is not None:
+                            path.update(between[start, end])
+                            end = start
+                        paths.append((pin, path))
+        return tuple(paths)
 
     def _refresh_power_flows(self, hub=None) -> None:
         if not self._charge_flow:
@@ -498,6 +578,7 @@ class CircuitScene(QGraphicsScene):
         if hub is not None and not hub.live:
             self._power_flows.clear()
             self._pwm_seen.clear()
+            self._pings.clear()
             self._flow_drives = None
             return
         pulse_values = {}
@@ -506,7 +587,26 @@ class CircuitScene(QGraphicsScene):
                 duty = servo.signal_duty(self._elapsed)
                 if duty is not None:
                     pulse_values[hub.term_net[(servo.id, "SIG")]] = pwm_label(duty)
-        drives = []
+        drives, pulls = [], []
+        for part, pin in self._flow_outputs if hub is not None else ():
+            net = hub.term_net.get((part.id, pin))
+            level = part.pin_drive(pin)[0]
+            if pin == "ECHO":  # its pulses are over in milliseconds, so a measurement shows for a moment
+                count, since = self._pings.get(part.id, (0, -1.0))
+                if part.pings != count:
+                    count, since = self._pings[part.id] = part.pings, self._elapsed
+                level = level or self._elapsed - since <= PWM_HOLD_SECONDS
+                if level:
+                    pulse_values[hub.term_net.get((part.id, "TRIG"))] = "+"
+            elif pin in part.READINGS:
+                level = hub.volts((part.id, pin)) > .05
+            if level is not None:
+                pulse = part.pulses.get(pin)
+                label = None if not level or net is None or hub.nets[net].shorted else pwm_label(pulse[0]) if pulse else "+"
+                drives.append(((part.id, pin), net, label))
+        for button in self._flow_buttons:
+            if button.is_down and button.grounded:
+                drives.append(((button.id, "P"), hub and hub.term_net.get((button.id, "P")), "−"))
         for point in self._flow_pins:
             pin = point[1]
             net = hub.term_net.get(point) if hub is not None else None
@@ -536,28 +636,34 @@ class CircuitScene(QGraphicsScene):
                     label = "255" if state["level"] else "0"
                 else:
                     label = "+" if state["level"] else None
+            elif hub is not None and (hub.mcu[pin]["pull"] or hub.mcu[pin]["mode"] == "pulldown"):
+                pulls.append((point, net, "−" if hub.mcu[pin]["mode"] == "pulldown" else "+"))
+                continue
             else:
                 continue
             if net is not None and hub.nets[net].shorted:
                 label = None
             drives.append((point, net, label))
-        if drives == self._flow_drives:
+        if (drives, pulls) == self._flow_drives:
             return
-        self._flow_drives = drives
+        self._flow_drives = drives, pulls
 
         driven_nets = {net for _, net, _ in drives if net is not None}
-        closest = {point: (label, 0) for point, _, label in drives if label is not None}
-        remaining = deque(closest)
-        while remaining:
-            start = remaining.popleft()
-            label, distance = closest[start]
-            for end, through_resistor in self._flow_neighbors[start]:
-                if end in closest:
-                    continue
-                if through_resistor and hub is not None and hub.term_net.get(end) in driven_nets:
-                    continue
-                closest[end] = (label, distance + 1)
-                remaining.append(end)
+        closest = {}
+        # A bench supply feeds the boards too, so it goes first. A pin's own weak pull-up only shows where nothing
+        # stronger leads to its net.
+        for sources in ([drive for drive in drives if drive[0] in self._flow_pins and drive[0][0] != MCU], drives, [pull for pull in pulls if pull[1] not in driven_nets]):
+            remaining = deque(point for point, _, label in sources if label is not None and point not in closest)
+            closest.update({point: (label, 0) for point, _, label in sources if label is not None and point not in closest})
+            while remaining:
+                start = remaining.popleft()
+                label, distance = closest[start]
+                for end, lets in self._flow_neighbors[start]:
+                    if end in closest or lets and (("−" if label == "−" else "+") not in lets or hub is not None
+                                                   and hub.term_net.get(end) in driven_nets):
+                        continue
+                    closest[end] = (label, distance + 1)
+                    remaining.append(end)
 
         self._power_flows.clear()
         for uid, (start, end) in self._flow_wires.items():
@@ -565,8 +671,11 @@ class CircuitScene(QGraphicsScene):
                 label, a = closest[start]
                 end_label, b = closest[end]
                 if label == end_label:
-                    direction = (b > a) - (b < a)
-                    self._power_flows[uid] = label, -direction if label == "−" else direction
+                    self._power_flows[uid] = label, (b > a) - (b < a)
+        for pin, path in self._flow_readings:
+            if hub is not None and hub.mcu.get(pin[1], {}).get("mode") != "out":
+                self._power_flows.update((uid, (self._power_flows[uid][0], direction))
+                                         for uid, direction in path.items() if uid in self._power_flows)
 
     # ── live updates ─────────────────────────────────────────────────────────
     def refresh_stress(self, alerts, exposure):
@@ -617,9 +726,11 @@ class CircuitScene(QGraphicsScene):
         if elapsed is not None:
             if elapsed < self._elapsed:
                 self._pwm_seen.clear()
+                self._pings.clear()
             self._elapsed = elapsed
         styles_key = (hub, hub.wire_style_revision, theme.Theme.active_theme)
         if styles_key != self._wire_styles_key:
+            self._index_flows()
             self._refresh_wire_styles(hub)
             self._wire_styles_key = styles_key
         if not self._charge_flow:
@@ -639,20 +750,21 @@ class CircuitScene(QGraphicsScene):
                     wire.set_flow(None, self._elapsed)
             self.update()
 
+    def set_captions(self, shown: bool) -> None:
+        self.captions = shown
+        self.finish_caption_drag()
+        self.update()
+
     def _refresh_wire_styles(self, hub) -> None:
-        net_styles = {}
-        for uid, (a, b) in self.wire_signatures.items():
-            wire = self.wire_items[uid]
-            ea, eb = self._flow_wires.get(uid) or (self._to_engine(a), self._to_engine(b))
-            nid = hub.term_net.get(eb)
-            if nid is None:
-                nid = hub.term_net.get(ea)
-            if nid not in net_styles:
-                net = hub.nets.get(nid)
-                terminals = {native_pin(pin) for _, pin in net.members} if net is not None else set()
-                net_styles[nid] = {"short": bool(net and net.shorted), "ground": UNO_GROUND in terminals,
-                                   "power": bool(terminals & SUPPLY_TERMINALS)}
-            wire.set_net_style(net_styles[nid])
+        """Color each wire by what it is wired to. A button or a changing level never changes its color."""
+        roots, terminals = self.nets(), defaultdict(set)
+        for (_, pin), root in roots.items():
+            terminals[root].add(native_pin(pin))
+        for uid, ends in self.wire_signatures.items():
+            end = self._to_engine(ends[0])
+            net, names = hub.nets.get(hub.term_net.get(end)), terminals[roots[end]]
+            self.wire_items[uid].set_net_style({"short": bool(net and net.shorted), "ground": UNO_GROUND in names,
+                                                "power": not names.isdisjoint(SUPPLY_TERMINALS)})
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawForeground(painter, rect)
@@ -660,9 +772,15 @@ class CircuitScene(QGraphicsScene):
         items = self.items(rect, Qt.ItemSelectionMode.IntersectsItemBoundingRect, Qt.SortOrder.AscendingOrder)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        for part in items:
+        for part in items if self.captions else ():
             if isinstance(part, PartItem):
                 self._paint_on(painter, part, part.paint_caption)
+        painter.setPen(QPen(QColor("#4b5560"), .8))
+        painter.setBrush(QColor("#e4e9ed"))
+        for pin, hole in self._joints:
+            point = self._terminal_point(hole)
+            if point == self._terminal_point(pin):  # it may be on its way out, in a drag
+                painter.drawEllipse(QPointF(*point), 2.6, 2.6)
         if x is not None or y is not None:
             guide_color = QColor(theme.accent())
             guide_color.setAlphaF(.42)
@@ -709,6 +827,13 @@ class CircuitScene(QGraphicsScene):
         painter.restore()
 
     def _route_wires(self, fixed=None, *, prune_junctions: bool = False) -> None:
+        joints = self._joints if self._partial_routes else self._find_joints()
+        replugged, self._joints = joints != self._joints, joints
+        self._lay_wires(fixed, prune_junctions)
+        if replugged:
+            self.changed.emit()
+
+    def _lay_wires(self, fixed, prune_junctions: bool) -> None:
         self._route_timer.stop()
         self._preview_key = None
         used = {end for pair in self.wire_signatures.values() for end in pair}
@@ -745,12 +870,8 @@ class CircuitScene(QGraphicsScene):
     def _wire_nets(self):
         if len(self.wire_signatures) <= 1:
             return {}
-        wires = {uid: (self._to_engine(a), self._to_engine(b)) for uid, (a, b) in self.wire_signatures.items()}
-        # A held button joins two circuits only for that moment, so it does not count as one wire route.
-        links = (((pid, a), (pid, b)) for pid, item in self.part_items.items() if item.part.KIND != "button"
-                 for a, b in item.part.internal_connections())
-        roots = net_roots(chain(wires.values(), links))
-        return {uid: roots[a] for uid, (a, _) in wires.items()}
+        roots = self.nets()
+        return {uid: roots[self._to_engine(a)] for uid, (a, _) in self.wire_signatures.items()}
 
     def _collapse_junctions(self, routes) -> None:
         if not self._junctions:
@@ -819,7 +940,7 @@ class CircuitScene(QGraphicsScene):
         return point, min(exits, key=lambda exit: abs(x - exit[0]) + abs(y - exit[1]))
 
     def schedule_wire_layout(self, item=None) -> None:
-        if (item is not None and item is self._placement) or not self.wire_items:
+        if item is not None and item is self._placement:
             return
         if item is not None:
             self._moved_items.add(item)
@@ -829,7 +950,7 @@ class CircuitScene(QGraphicsScene):
     def _route_scheduled(self) -> None:
         moved, self._moved_items = self._moved_items, set()
         dragging = bool(QApplication.mouseButtons() & Qt.MouseButton.LeftButton)
-        if not (moved and dragging and self._routes):
+        if not (moved and dragging and (self._routes or not self.wire_items)):
             self._partial_routes = False
             self._route_wires()
             return
@@ -851,6 +972,42 @@ class CircuitScene(QGraphicsScene):
 
     def snap(self, pos: QPointF) -> QPointF:
         return QPointF(snap(pos.x()), snap(pos.y()))
+
+    def seat(self, item, pos: QPointF) -> QPointF:
+        """Where an item lands that is moved to ``pos``: on the grid, and with its pins in the holes under them."""
+        pos = self.snap(pos)
+        if item is self._placement:
+            return self._onto_holes(item, pos)
+        if self.mouseGrabberItem() is not None and item.isSelected():
+            if isinstance(item, BreadboardItem):
+                self._carry(item, pos - item.pos())
+            elif not any(isinstance(other, BreadboardItem) for other in self.selectedItems()):
+                return self._onto_holes(item, pos)
+        return pos
+
+    def _onto_holes(self, item, pos: QPointF) -> QPointF:
+        """The place next to ``pos`` where most pins of a part meet a hole of the breadboard under it."""
+        shifts = Counter()
+        for board in self.part_items.values() if item.PLUGS else ():
+            if isinstance(board, BreadboardItem):
+                for pad in item.pads():
+                    point = item.mapToScene(pad.pos) - item.pos() + pos
+                    if (hole := board.hole_near(board.mapFromScene(point))) is not None:
+                        shifts[(board.mapToScene(hole.pos) - point).toTuple()] += 1
+        if not shifts:
+            return pos
+        return self.snap(pos + QPointF(*max(shifts, key=lambda shift: (shifts[shift], -abs(shift[0]) - abs(shift[1])))))
+
+    def _carry(self, board, shift: QPointF) -> None:
+        """Take along what is plugged into a breadboard that a person drags."""
+        # shortcut: turning a breadboard leaves its parts where they are, turn them with it if anybody asks
+        first = {}
+        for (uid, _), (breadboard, _) in self._joints:
+            first.setdefault(uid, breadboard)
+        for uid, breadboard in first.items():
+            rider = self._pad_item((uid, ""))
+            if breadboard == board.part.id and rider is not None and not rider.isSelected():
+                rider.moveBy(shift.x(), shift.y())
 
     # ── hit-testing ──────────────────────────────────────────────────────────
     def pad_hit(self, scene_pos: QPointF):
@@ -874,6 +1031,8 @@ class CircuitScene(QGraphicsScene):
 
     def caption_at(self, scene_pos: QPointF):
         """The part whose name is here, also when the name lies on another part."""
+        if not self.captions:
+            return None
         return next((item for item in self.items(scene_pos) if isinstance(item, PartItem)
                      and item.caption_bounds().contains(item.mapFromScene(scene_pos))), None)
 
@@ -1237,6 +1396,8 @@ class CircuitScene(QGraphicsScene):
         super().mouseDoubleClickEvent(event)
 
     def contextMenuEvent(self, event):
+        if not self.editable and (item := self.item_at_part(event.scenePos())) is not None and item.part.KIND == "button":
+            self.part_hold.emit(item.part.id)
         if not self.editable or self.cancel_placement() or self._cancel_wire():
             event.accept()
             return
@@ -1280,7 +1441,7 @@ class CircuitScene(QGraphicsScene):
                 self._rotate_part(item, 90 if chosen is clockwise else -90)
                 self.edited.emit()
             elif chosen is mirror:
-                item.set_mirrored(not item.mirrored)
+                self._mirror_part(item)
                 self.edited.emit()
             event.accept()
             return
@@ -1347,7 +1508,7 @@ class CircuitScene(QGraphicsScene):
             items = [item for item in candidates if isinstance(item, PartItem)]
             for item in items:
                 if mirroring:
-                    item.set_mirrored(not item.mirrored)
+                    self._mirror_part(item)
                 else:
                     angle = -90 if event.modifiers() == Qt.KeyboardModifier.ShiftModifier else 90
                     self._rotate_part(item, angle)
@@ -1378,6 +1539,11 @@ class CircuitScene(QGraphicsScene):
 
     def _rotate_part(self, item, angle):
         item.setRotation((item.rotation() + (-angle if item.mirrored else angle)) % 360)
+        item.setPos(self._onto_holes(item, item.pos()))
+
+    def _mirror_part(self, item):
+        item.set_mirrored(not item.mirrored)
+        item.setPos(self._onto_holes(item, item.pos()))
 
     # ── wire rubber band ─────────────────────────────────────────────────────
     def _aligned_wire_point(self, cursor, *neighbors):

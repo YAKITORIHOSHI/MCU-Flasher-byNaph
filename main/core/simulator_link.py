@@ -16,6 +16,8 @@ from pathlib import Path
 from main.core.constants import PROJECT_BUILD_CACHE_DIR
 
 ROOT = Path(__file__).resolve().parents[2]
+# In a simulator project: how its assistant controls the Simulator, which writes its own instructions there.
+ASSISTANT_FOLDER = ".mcu_simulator"
 _NOTE = "simulator_saves.json"
 _KEPT = 8  # texts remembered for each file: MCU Flasher can look only after several quick saves
 # Set by one app for itself; the other one starts with its own.

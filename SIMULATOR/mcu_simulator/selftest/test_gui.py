@@ -41,12 +41,13 @@ def main() -> int:
     theme.apply_application_theme(app, "solarized_dark")
 
     from gui.main_window import MainWindow
+    from gui.projects import new_project
     from sim.tools import AvrAssembler
 
     check("loading MCU Flasher's settings keeps the chosen theme", theme.Theme.active_theme == "solarized_dark")
     theme.apply_application_theme(app, "light")
     window = MainWindow()
-    window._new_project()
+    window._replace_project(new_project(board_key="uno"))
     window.show()
     app.processEvents()
     check("window boots", window.isVisible())
@@ -331,14 +332,12 @@ def main() -> int:
     app.processEvents()
     check("theme switches", window._theme_combo.currentData() == "default")
 
-    from gui.projects import new_project
-
-    window._replace_project(*new_project())
+    window._replace_project(new_project(board_key="uno"))
     cards = window.palette.cards
     check("hovering a part repeats nothing that is on the screen",
           cards.count() > 10 and not any(cards.item(row).toolTip() for row in range(cards.count())) and not window.scene.part_items[window._add_part("servo")].toolTip())
 
-    window._replace_project(*new_project(board_key=None))
+    window._replace_project(new_project(board_key=None))
     supply = window._add_part("dc-supply")
     servo = window._add_part("servo")
     window._add_wire(supply, "V+", servo, "VCC")
@@ -385,7 +384,7 @@ def main() -> int:
     restarted = MainWindow()
     try:
         check("theme survives close and reopen", restarted._theme_combo.currentData() == "default")
-        restarted._new_project()
+        restarted._replace_project(new_project(board_key="uno"))
         check("charge flow stays off after close and reopen",
               not restarted._charge_flow_check.isChecked() and not restarted.scene._charge_flow)
     finally:

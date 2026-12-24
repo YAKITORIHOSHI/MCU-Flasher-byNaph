@@ -2,7 +2,7 @@
 
 Draw a circuit, write the Arduino sketch for each board in it, and press **Play**. The simulator runs the sketch on an emulated **Arduino Uno**, **ESP32 DevKit V1**, **ESP32 DevKitC V4**, **ESP32-S3** or **ESP32-C3**, and the parts behave as they would on a bench: they dim, stall or burn out when they are wired or powered wrongly.
 
-It comes with MCU Flasher and opens the same sketch folders.
+It comes with MCU Flasher and runs the same sketches.
 
 ![MCU Simulator](mcu_simulator/selftest/window_light.png)
 
@@ -39,20 +39,30 @@ SIMULATOR/run.sh --setup esp32                          # only set up, with the 
 
 ## Projects
 
-The simulator works on **Standard Arduino C++** sketch folders, the same ones that MCU Flasher uses.
+A project is a folder with the circuit and one **Standard Arduino C++** sketch project for each board:
 
-- **Existing** opens a sketch folder, its main `.ino` file or a `.mcusim` file. The circuit is saved beside the sketch under the same name: `OTA_TEST.ino` gets `OTA_TEST.mcusim`. MCU Flasher uploads that file to the cloud with the sketch.
-- **New** creates a sketch folder with an empty sketch or Blink.
-- **Recent** and **Open windows** go back to a sketch, and **Cloud** opens the ones in your MCU Flasher account.
-- **Ghost Sketch** is a temporary project. Saving it asks for a folder.
+```text
+Two Boards/
+  Two Boards.mcusim
+  sketches/
+    Sender/Sender.ino
+    Receiver/Receiver.ino
+```
 
-For a real board, open the same folder in MCU Flasher. **Simulate** there comes back here. Both can stay open, and each shows what the other one saved.
+- **New** creates a project with an empty circuit. **Ghost Sketch** is a temporary one, and saving it asks for a folder.
+- **Existing** opens a project, or an Arduino sketch, which is copied into a new project. **Recent** and **Open windows** go back to a project, and **Cloud** opens the sketches in your MCU Flasher account.
+- The menu above the code chooses the sketch of the board: one from this project, a new one, or **Add a sketch project…** for a copy of any other sketch. The original stays as it is.
+- Projects from before still open. Saving one puts its sketches into folders.
+
+**Simulate** in MCU Flasher opens your sketch here as a copy, and the copy follows when you save newer code there. For a real board, open the board's folder under `sketches` in MCU Flasher.
 
 ## Build a circuit
 
 1. Choose a board or part in **Components** and click the map to place it. A circuit can hold up to eight boards, also several of the same kind.
 2. Click a pin and then another pin to wire them. Click the map in between to place bends.
 3. Write the sketch in **MCU → Sketch**, and press **Play**.
+
+Parts and ESP32 boards also stand in a breadboard: drop one on the holes and its pins are connected.
 
 | To do this | Use |
 | --- | --- |
@@ -61,17 +71,29 @@ For a real board, open the same folder in MCU Flasher. **Simulate** there comes 
 | Zoom | Scroll, or `+`, `-` and `0` |
 | Rotate or mirror a part | `R`, `Shift+R`, `M` |
 | Change a part's settings | Double-click it |
+| Keep a pushbutton down while it runs | Right-click it. Right-click again to let it go |
 | Plug USB in or out | Click the board's USB plug |
 | Undo, redo, copy, paste, delete | `Ctrl+Z`, `Ctrl+Y`, `Ctrl+C`, `Ctrl+V`, `Delete` |
-| Move a part's name | Drag the name |
+| Move a part's name, or hide all names | Drag the name, or turn off **Labels** |
 | Play or pause, reset, save, open | `F5`, `Ctrl+R`, `Ctrl+S`, `Ctrl+O` |
 
 - **Play** first compiles only the sketches that changed. **Compile & Upload** loads one board and leaves the others running.
 - **Stop** ends the simulation, so that you can change the circuit. **Reset** repairs broken parts and boards and restarts them with the code they have.
 - **Sketch** opens every file of the project: `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.md` with a preview, `.txt`, `.html`, `.css` and `.js`. The web files come after a divider.
 - The small red key beside those tabs opens MCU Flasher's Secret Keys. A sketch uses a key by its name, as it does there.
+- **Serial** shows and sends text at the baud rate you choose. It follows `Serial.begin()` until then. At another rate the text is unreadable, as on a real board.
 - **Schematic** draws the same circuit as a diagram. You can rearrange and rewire it, and export it as a PDF.
 - **Resources** shows the installed Arduino libraries and the library index, and installs more.
+
+## AI
+
+The **AI** tab has the assistants of MCU Flasher: Antigravity, Codex, Claude, Hermes and OpenCode. They use your own account with their makers. An assistant works in the open project, so save it first. It can:
+
+- place, move and wire parts, and change their settings
+- edit the sketches, compile and upload them, and run the circuit
+- press buttons, read the Inspector, the pins and the Serial Monitor, and take pictures of the circuit and the schematic
+
+You see each step on the circuit, and **Undo** takes back what it changed there. On Windows, open MCU Flasher once first, because the assistants come with it.
 
 ## Parts
 
@@ -79,7 +101,8 @@ For a real board, open the same folder in MCU Flasher. **Simulate** there comes 
 | --- | --- | --- | --- |
 | **LED** | `A` (anode), `K` (cathode) | Digital or PWM output → series resistor → `A`. Connect `K` to `GND`. | Brightness follows the current: the resistor, the PWM duty and the voltage of an overloaded board. Sustained overcurrent or excessive reverse voltage can burn it out. |
 | **RGB LED** | `R`, `G`, `B`, `COM` | `R`/`G`/`B` → a resistor each → three PWM pins (e.g. D9/D10/D11). `COM` → `GND`, or 5 V for common anode. | `analogWrite` mixes any color, and Inspector shows the mix as three numbers from 0 to 255. Choose common cathode or anode in **Properties**. |
-| **Pushbutton** | `1.l`, `1.r`, `2.l`, `2.r`. Both legs of a side always connect. | One side → D2, the other → `GND` with `INPUT_PULLUP`, or → 5 V with a pull-down resistor from D2 to `GND` | Hold the body on the canvas or the **Hold to press** button in Inspector. |
+| **Pushbutton** | `1.l`, `1.r`, `2.l`, `2.r`. Both legs of a side always connect. | One side → D2, the other → `GND` with `INPUT_PULLUP`, or → 5 V with a pull-down resistor from D2 to `GND` | Hold the body on the canvas or the **Hold to press** button in Inspector. A right click keeps it down. |
+| **Diodes**: 1N4007, 1N4148, 1N5819 Schottky, Zener, TVS | `A` (anode), `K` (cathode, the end with the band) | In series, `A` toward the plus side. A Zener or TVS diode goes backward across the voltage it limits, behind a resistor. | Inspector shows the current. Set the voltage of a Zener or TVS diode in **Properties**. Too much current or reverse voltage burns it out. |
 | **Potentiometer** | `W`, `VCC`, `GND` | `W` → A0–A5, `VCC` → 3.3 V or 5 V, `GND` → GND | The 0–100% slider scales the wiper voltage to the selected supply. |
 | **Photoresistor (LDR)** | `S`, `VCC`, `GND` | `S` → an analog pin, `VCC` → 3.3 V or 5 V, `GND` → GND | The light slider changes the analog output within the selected supply. |
 | **Resistor** | `1`, `2` | Any net. Works as a series, pull-up, pull-down or divider resistor. | Set resistance in **Properties**. The resistor opens if its modeled dissipation stays above ¼ W. |
@@ -114,7 +137,7 @@ The library also has digital ICs such as gates, shift registers and level shifte
 
 The ESP32 boards run in Espressif's QEMU emulator. DevKit V1, DevKitC V4 and ESP32-S3 have digital pins, PWM and single ADC readings. So does the ESP32-C3, on every pin of its header; its analog pins are GPIO 0 to 4. On the ESP32-S3 and ESP32-C3 a sketch also lights the RGB LED on the board. The emulator has no Wi-Fi or Bluetooth, no pin interrupts, and no I²C or SPI on the pins.
 
-To let two boards talk, join their GND pins and connect each TX to the other's RX: D1 and D0 on the Uno, GPIO 1 and 3 on the ESP32, GPIO 43 and 44 on the ESP32-S3, GPIO 21 and 20 on the ESP32-C3. On an ESP32-S3 or ESP32-C3, compile with **USB CDC On Boot** disabled.
+To let two boards talk, join their GND pins and connect each TX to the other's RX: D1 and D0 on the Uno, GPIO 1 and 3 on the ESP32, GPIO 43 and 44 on the ESP32-S3, GPIO 21 and 20 on the ESP32-C3. `Serial1` and `Serial2` work on the pins that the sketch gives them. Both sketches need the same baud rate; the **Serial** page says when they differ, when GND is missing, or when TX meets TX. `SoftwareSerial` to an ESP32 does not work here. On an ESP32-S3 or ESP32-C3, compile with **USB CDC On Boot** disabled.
 
 [examples](examples/) has sketches and ESP32 images to try.
 

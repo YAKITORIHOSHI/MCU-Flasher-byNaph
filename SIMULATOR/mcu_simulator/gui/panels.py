@@ -14,17 +14,20 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
 
 from gui import theme
 from gui.canvas_items import servo_readout, supply_reading
+from main.core.constants import MONITOR_BAUD_RATES
 from main.qt.combo_popup import install_combo_popup
 from sim.parts.basic import BreadboardPart
+from sim.parts.diodes import DiodePart
+from sim.uart import rate_name
 
 
 # ── Serial monitor ───────────────────────────────────────────────────────────
 class SerialPanel(QWidget):
-    """Serial monitor: output from the emulated UART plus a send line."""
+    """Serial monitor: output from the emulated UART plus a send line, at a baud rate that the person chooses."""
 
     send_requested = Signal(bytes)
 
-    def __init__(self, parent=None, *, channel: str = "Baud —"):
+    def __init__(self, parent=None, *, channel: str = "Serial"):
         super().__init__(parent)
         theme.no_background(self)
         lay = QVBoxLayout(self)
@@ -33,15 +36,31 @@ class SerialPanel(QWidget):
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        self._baud_label = QLabel(channel)
-        self._baud_label.setProperty("simRole", "section")
-        head.addWidget(self._baud_label)
+        title = QLabel(channel)
+        title.setProperty("simRole", "section")
+        head.addWidget(title)
         head.addStretch(1)
+        self.baud = QComboBox()
+        for rate in MONITOR_BAUD_RATES:
+            self.baud.addItem(f"{rate} baud", rate)
+        self.baud.setCurrentIndex(MONITOR_BAUD_RATES.index(9600))
+        self.baud.setAccessibleName("Baud rate")
+        self.baud.setToolTip("The speed this monitor reads and sends at. It follows Serial.begin() until you choose one.")
+        self.baud.activated.connect(self._choose_baud)
+        head.addWidget(self.baud)
         clear = QPushButton("Clear")
         clear.setObjectName("btn-clear-console")
         clear.clicked.connect(self.clear)
         head.addWidget(clear)
         lay.addLayout(head)
+        self._note = QLabel()
+        self._note.setWordWrap(True)
+        self._note.setProperty("simRole", "muted")
+        self._note.hide()
+        lay.addWidget(self._note)
+        self._chosen = False  # whether the person picked the rate
+        self._sketch_baud = None
+        self._link_note = ""
 
         self.view = QPlainTextEdit()
         self.view.setObjectName("serial-console")
@@ -110,8 +129,34 @@ class SerialPanel(QWidget):
         self._decoder.reset()
         self._last_cr = False
 
-    def set_baud(self, baud: int) -> None:
-        self._baud_label.setText(f"Baud {baud}")
+    @property
+    def rate(self) -> int:
+        return self.baud.currentData()
+
+    def _choose_baud(self) -> None:
+        self._chosen = True
+        self._decoder.reset()
+        self._show_note()
+
+    def set_baud(self, baud: float | None) -> None:
+        """The rate that the sketch uses now."""
+        self._sketch_baud = rate_name(baud, MONITOR_BAUD_RATES) if baud else None
+        if not self._chosen and self._sketch_baud in MONITOR_BAUD_RATES:
+            self.baud.setCurrentIndex(MONITOR_BAUD_RATES.index(self._sketch_baud))
+        self._show_note()
+
+    def set_link_note(self, text: str) -> None:
+        """What keeps the wired serial line to another board from working."""
+        self._link_note = text
+        self._show_note()
+
+    def _show_note(self) -> None:
+        wrong = self._sketch_baud and self._sketch_baud != self.rate
+        text = "\n".join(filter(None, (
+            f"The sketch uses {self._sketch_baud} baud, so text at {self.rate} is unreadable." if wrong else "",
+            self._link_note)))
+        self._note.setText(text)
+        self._note.setVisible(bool(text))
 
 
 class SteadyLabel(QLabel):
@@ -149,6 +194,7 @@ class PartsPanel(QWidget):
     """Live controls for groups of components (buttons, sliders, sensor values), under an optional ``top`` widget."""
 
     interact = Signal(str, bool)              # part_id, pressed
+    hold = Signal(str)                        # part_id of a button to keep down, or to let go
     prop_changed = Signal(str, str, object)   # part_id, prop name, value
     property_requested = Signal(str)          # open the full property dialog
 
@@ -248,15 +294,19 @@ class PartsPanel(QWidget):
 
         if kind == "button":
             btn = QPushButton("Hold to press")
+            btn.setToolTip("Right-click keeps it pressed, here and on the circuit.")
             btn.pressed.connect(lambda pid=part.id: self.interact.emit(pid, True))
             btn.released.connect(lambda pid=part.id: self.interact.emit(pid, False))
+            btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            btn.customContextMenuRequested.connect(lambda _point, pid=part.id: self.hold.emit(pid))
             lay.addWidget(btn)
             status = SteadyLabel()
             status.setProperty("simRole", "muted")
             lay.addWidget(status)
             self._updaters.append(
                 lambda p=part, s=status: s.setText(
-                    "pressed" if p.state().get("pressed") else "released"))
+                    "held down (right-click to let go)" if p.state()["held"] else
+                    "pressed" if p.state()["pressed"] else "released"))
             return box
 
         if kind in ("pot", "ldr"):
@@ -432,6 +482,12 @@ class PartsPanel(QWidget):
                     output = f"Set to {setting}" + ("" if state["enabled"] else " · output switched off")
                 s.setText(f"{output}\nLimit {supply_reading(amps, 'A')}" + (f" · {setting}" if p.live else ""))
             update()
+        elif isinstance(part, DiodePart):
+            def update(p=part, s=status):
+                forward, backward = (value * 1000 for value in p.flow())
+                s.setText("Burned out" if p.broken else IDLE if not p.live else
+                          f"{forward:.1f} mA forward" if forward > .01 else
+                          f"{backward:.1f} mA backward" if backward > .01 else "Blocks")
         elif isinstance(part, BreadboardPart):
             def update(p=part, s=status):
                 s.setText(p.wiring_hint())

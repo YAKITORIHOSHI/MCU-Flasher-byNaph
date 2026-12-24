@@ -118,7 +118,7 @@ class RgbLedPart(_LightPart):
     LABEL = "RGB LED"
     common = PropDef("choice", "cathode", "Common", choices=["cathode", "anode"])
     protected = PropDef("bool", False, "Series resistors present")
-    SIZE = (64, 88)
+    SIZE = (60, 80)
     LIGHTS = ("R", "G", "B")
 
     def terminals(self):
@@ -144,13 +144,15 @@ class ButtonPart(Part):
     With only the first side wired it closes that one to ground, so a single wire is enough."""
     KIND = "button"
     LABEL = "Pushbutton"
-    SIZE = (56, 56)
+    SIZE = (60, 56)
+    READINGS = "P", "C"
     pressed = PropDef("bool", False, "Pressed")
     RATED_AMPS = .05
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
         self.is_down = bool(self.props.get("pressed", False))
+        self.held = False  # it stays down without a finger on it
         self._engine = None
 
     def terminals(self):
@@ -163,8 +165,23 @@ class ButtonPart(Part):
     def grounded(self) -> bool:
         return self.hub is None or self.hub.wired.isdisjoint(((self.id, "C"), (self.id, "C2")))
 
+    def fixed_connections(self):
+        return ("P", "P2"), ("C", "C2")
+
     def internal_connections(self):
-        return (("P", "P2"), ("C", "C2"), *((("P", "C"),) if self.is_down and not self.grounded else ()))
+        return *self.fixed_connections(), *((("P", "C"),) if self.is_down and not self.grounded else ())
+
+    def press(self, down: bool) -> None:
+        """A finger pushes it or lets go. Pushing one that is held takes it over, so letting go releases it."""
+        if down:
+            self.held = False
+        if not self.held:
+            self.set_pressed(down)
+
+    def hold(self, held: bool) -> None:
+        """Keep it down, or let it come up again."""
+        self.held = held
+        self.set_pressed(held)
 
     def on_prop(self, name, value):
         if name == "pressed":
@@ -190,7 +207,7 @@ class ButtonPart(Part):
             self.hub.set_part_drive(self.id, "P", 0 if self.is_down and self.grounded else None)
 
     def state(self):
-        return {"pressed": self.is_down}
+        return {"pressed": self.is_down, "held": self.held}
 
 
 class _AnalogSupplyPart(PoweredPart):
@@ -214,8 +231,9 @@ class PotPart(_AnalogSupplyPart):
     KIND = "pot"
     LABEL = "Potentiometer"
     percent = PropDef("float", 50.0, "Position", minimum=0.0, maximum=100.0, step=1.0)
-    SIZE = (72, 80)
+    SIZE = (115, 115)
     OUTPUT = "W"
+    READINGS = OUTPUT,
     OHMS = 10_000.0
 
     def __init__(self, pid: str, props=None):
@@ -275,7 +293,7 @@ class ResistorPart(Part):
     KIND = "resistor"
     LABEL = "Resistor"
     ohms = PropDef("float", 220.0, "Resistance (Ω)", minimum=0.10, maximum=100_000_000.0)
-    SIZE = (40, 20)
+    SIZE = (60, 20)
     RATED_WATTS = .25
     _LEGACY_OHMS = {"1k": 1000, "2k2": 2200, "4k7": 4700, "10k": 10000}
 
@@ -334,7 +352,7 @@ class ResistorPart(Part):
 class BreadboardPart(Part):
     KIND = "breadboard"
     LABEL = "Breadboard"
-    SIZE = (204, 190)
+    SIZE = (306, 300)
     COLUMNS = range(1, 16)
     RAILS = ("T+", "T-", "B+", "B-")
     RAIL_SECTIONS = (range(1, 16),)
@@ -374,7 +392,7 @@ class BreadboardPart(Part):
 class TinyBreadboardPart(BreadboardPart):
     KIND = "breadboard-tiny"
     LABEL = "Tiny breadboard"
-    SIZE = (185, 138)
+    SIZE = (277.5, 207)
     COLUMNS = range(1, 18)
     RAILS = ()
     RAIL_SECTIONS = ()
@@ -383,7 +401,7 @@ class TinyBreadboardPart(BreadboardPart):
 class SmallBreadboardPart(BreadboardPart):
     KIND = "breadboard-small"
     LABEL = "Small breadboard"
-    SIZE = (323, 215)
+    SIZE = (484.5, 322.5)
     COLUMNS = range(1, 31)
     RAIL_SECTIONS = (range(1, 26),)
 
@@ -391,7 +409,7 @@ class SmallBreadboardPart(BreadboardPart):
 class FullBreadboardPart(BreadboardPart):
     KIND = "breadboard-full-connected"
     LABEL = "Full breadboard"
-    SIZE = (650, 215)
+    SIZE = (975, 322.5)
     COLUMNS = range(1, 64)
     RAIL_SECTIONS = (range(1, 51),)
 
@@ -409,7 +427,7 @@ class BuzzerPart(Part):
     KIND = "buzzer"
     LABEL = "Piezo buzzer"
     kind = PropDef("choice", "passive", "Type", choices=["passive", "active"])
-    SIZE = (64, 64)
+    SIZE = (100, 118)
     RATED_VOLTS = {"passive": (25.0, 30.0), "active": (5.5, 8.0)}  # warning, damage
 
     def __init__(self, pid: str, props=None):
@@ -469,8 +487,9 @@ class LdrPart(_AnalogSupplyPart):
     KIND = "ldr"
     LABEL = "Photoresistor"
     lux = PropDef("float", 50.0, "Light level", minimum=0.0, maximum=100.0, step=1.0)
-    SIZE = (110, 58)
+    SIZE = (265, 94)
     OUTPUT = "S"
+    READINGS = OUTPUT,
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)

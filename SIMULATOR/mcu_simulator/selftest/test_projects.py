@@ -16,12 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QPushButton
 
-from gui import schematic, theme
+from gui import board_sketches, schematic, theme
 from gui.main_window import MainWindow
-from gui.projects import ProjectPicker, open_project
+from gui.projects import ProjectPicker, SaveProject, new_project, open_project
 from gui.sketch_project import Sketch, SketchFolder, belongs
+from gui.uno_sketch import EMPTY_SKETCH
 from main.core import config
 from main.core.simulator_link import find_simulator, saved_by_simulator
 from main.qt.project_dialog import ProjectDialog
@@ -112,13 +113,23 @@ def check_folder(root: Path) -> None:
     refuses(lambda: SketchFolder.create(root, "a/b", Sketch(MAIN)))
 
 
+def save_as(window, parent: Path, name: str) -> Path:
+    """Save a project that has no folder yet, without its question. Returns the folder."""
+    with patch.object(SaveProject, "ask", return_value=(str(parent), name)):
+        assert window._choose_save_project()
+    return window._folder.root
+
+
 def check_flasher_link(app, root: Path) -> None:
     """MCU Flasher and the simulator see each other's saves and can find the open simulator window."""
-    project = make(root)
-    main = project / "OTA_TEST.ino"
-    window = MainWindow(project=open_project(project))
+    sketch = make(root)
+    window = MainWindow(project=open_project(sketch))
     window.show()
     text = lambda: window.sketch_panel.current_sketch().text
+    assert window._folder is None and text() == MAIN and not list(sketch.glob("*.mcusim")), "The sketch gets a copy"
+    project = save_as(window, root, "Bench")
+    copy = project / "sketches" / "OTA_TEST"
+    main = copy / "OTA_TEST.ino"
 
     def until(ready, seconds=6):
         deadline = time.monotonic() + seconds
@@ -140,66 +151,169 @@ def check_flasher_link(app, root: Path) -> None:
             window._check_folder()  # Keep mine
         assert text().endswith("// typed here\n")
 
-        cache = project / ".mcu_flasher_build_cache"
-        cache.mkdir()
-        window._request_run(())
+        cache = copy / ".mcu_flasher_build_cache"
+        cache.mkdir(exist_ok=True)
+        with patch.object(window, "_next_build"):
+            window._request_run((MCU,))
+        window._cancel_builds()
         assert main.read_text().endswith("// typed here\n"), "What runs is saved first, so MCU Flasher flashes the same"
-        assert saved_by_simulator(project, "OTA_TEST.ino", main.read_text())
-        assert not saved_by_simulator(project, "OTA_TEST.ino", main.read_text() + "// an assistant's line\n")
-        window._folder.delete("README.md")
-        assert saved_by_simulator(project, "README.md", None) and not saved_by_simulator(project, "OTA_TEST.ino", None)
+        assert saved_by_simulator(copy, "OTA_TEST.ino", main.read_text())
+        assert not saved_by_simulator(copy, "OTA_TEST.ino", main.read_text() + "// an assistant's line\n")
+        window._programs[MCU].sketch.files.folder.delete("README.md")
+        assert saved_by_simulator(copy, "README.md", None) and not saved_by_simulator(copy, "OTA_TEST.ino", None)
 
-        # A cloud pull in MCU Flasher replaces the circuit.
-        assert window._choose_save_project()
-        data = json.loads((project / "OTA_TEST.mcusim").read_text())
-        assert not window.scene.part_items
-        scene, sketches, *_ = open_project(project)
-        scene.add_part(create_part("led", "LED1"))
-        schematic.save(project / "OTA_TEST.mcusim", schematic.link(schematic.snapshot(scene, {MCU: Sketch(MAIN)}), MCU))
-        assert json.loads((project / "OTA_TEST.mcusim").read_text()) != data
+        # A file sync replaces the circuit.
+        assert window._choose_save_project() and not window.scene.part_items
+        other = open_project(project)
+        other.scene.add_part(create_part("led", "LED1"))
+        schematic.save(project / "Bench.mcusim", schematic.in_folders(
+            schematic.snapshot(other.scene, {MCU: Sketch(MAIN)}), {MCU: "OTA_TEST"}))
         until(lambda: "LED1" in window.scene.part_items)
 
-        assert find_simulator(project) and not find_simulator(root)
+        assert all(map(find_simulator, (project, copy))) and not find_simulator(root)
         assert all(button.text() != "Flash" for button in window._toolbar.findChildren(QPushButton))
-        assert ProjectPicker().load(project)["error"].startswith("This sketch is already open")
+        assert ProjectPicker().load(project)["error"].startswith("This project is already open")
     finally:
         close(window)
     assert not find_simulator(project)
 
 
-def check_old_files(app, root: Path) -> None:
-    """A .mcusim from before the simulator worked in sketch folders still opens, and nothing of it is lost."""
-    project = make(root, "Older")
-    scene, _sketch, *_ = open_project(project)
-    led = "LED1"
-    scene.add_part(create_part("led", led))
-    old = project / "Older.mcusim"
-    schematic.save(old, schematic.snapshot(scene, Sketch("// the copy inside the file\n", "Older.ino")))
-    before = old.read_bytes()
-    assert json.loads(before)["version"] == 2
-    window = MainWindow(project=open_project(old))
+def check_original_sketch(app, root: Path) -> None:
+    """The project works on a copy. When MCU Flasher changes the original, the copy can take the newer code."""
+    sketch = make(root, "Original")
+    (sketch / "data" / "logo.png").write_bytes(b"\x89PNG\xff")
+    window = MainWindow(project=open_project(sketch))
+    text = lambda: window.sketch_panel.current_sketch().text
+    answer = lambda take: patch.object(MainWindow, "_ask_version", return_value=take)
     try:
-        assert window.sketch_panel.current_sketch().text == MAIN and led in window.scene.part_items
-        data = json.loads(old.read_text())
-        assert data["version"] == 4 and data["sketches"] == {MCU: {"folder": True}}
-        kept = [path for path in project.rglob("*.mcusim*") if path != old and path.read_bytes() == before]
-        assert len(kept) == 1, "The old file, with the sketch it held, is kept in bak"
+        assert find_simulator(sketch), "The Simulate button of MCU Flasher finds this window"
+        project = save_as(window, root, "Copying")
+        copy = project / "sketches" / "Original"
+        assert (copy / "data" / "logo.png").read_bytes() == b"\x89PNG\xff" and not (copy / "AGENTS.md").exists()
+        (sketch / "Original.ino").write_text("// newer\n" + MAIN)
+        with patch.object(MainWindow, "_ask_version", side_effect=AssertionError("An untouched copy just follows")):
+            window._check_folder()
+        assert text().startswith("// newer")
+        window.sketch_panel.editor.setPlainText("// my own\n" + MAIN)
+        (sketch / "Original.ino").write_text("// newest\n" + MAIN)
+        with answer(False) as asked:
+            window._check_folder()
+            window._check_folder()
+        assert asked.call_count == 1 and text().startswith("// my own")
+        assert window._choose_save_project() and (sketch / "Original.ino").read_text().startswith("// newest")
     finally:
         close(window)
+
+    (sketch / "Original.ino").write_text("// changed while closed\n" + MAIN)
+    again = open_project(sketch)
+    assert again.folder.root == project, "Simulating the sketch again opens the project that has its copy"
+    window = MainWindow(project=again)
+    try:
+        with answer(True) as asked:
+            window._check_folder()
+        assert asked.called and text().startswith("// changed while closed")
+        assert window._programs[MCU].sketch.files.folder.root == copy
+    finally:
+        close(window)
+
+
+def check_board_folders(app, root: Path) -> None:
+    """Each board runs a sketch folder of its own inside the simulator project."""
+    project = new_project()
+    assert not project.scene.boards and not project.scene.part_items and not project.sketches, "A new project is empty"
+    window = MainWindow(project=project)
+    program = lambda uid: window._programs[uid].sketch
+    def menu(uid):
+        board_sketches.fill_menu(window, uid)
+        return {action.text(): action for action in program(uid).sketch_button.menu().actions()}
+    try:
+        uno, esp = window._add_part("board:uno"), window._add_part("board:esp32")
+        assert program(uno).current_sketch().text == EMPTY_SKETCH
+        assert board_sketches.add_copy(window, esp, make(root, "Receiver")) == ""
+        folder = save_as(window, root, "Two Boards")
+        data = json.loads((folder / "Two Boards.mcusim").read_text())
+        assert data["version"] == 5 and data["sketches"] == {uno: {"folder": "Sketch"}, esp: {"folder": "Receiver"}}
+        assert (folder / "sketches" / "Receiver" / "src" / "h" / "Pins.h").is_file() and not window._unsaved()
+        choices = menu(uno)
+        assert choices["Sketch"].isChecked() and not choices[next(t for t in choices if t.startswith("Receiver"))].isEnabled()
+
+        with patch.object(QInputDialog, "getText", return_value=("Sender", True)):
+            choices["New sketch…"].trigger()
+        assert program(uno).current_sketch().name == "Sender.ino" and window._unsaved()
+        assert window._choose_save_project() and "Sketch" in menu(uno), "The sketch it ran before stays in the project"
+        window.sketch_panel.editor.sync()
+        program(uno).editor.setPlainText(MAIN + "// typed\n")
+        menu(uno)["Sketch"].trigger()
+        assert (folder / "sketches" / "Sender" / "Sender.ino").read_text().endswith("// typed\n"), "Switching saves first"
+        assert program(uno).sketch_button.text() == "Sketch"
+        with patch.object(QInputDialog, "getText", return_value=("Main", True)):
+            menu(uno)["Rename…"].trigger()
+        assert (folder / "sketches" / "Main" / "Main.ino").is_file() and not (folder / "sketches" / "Sketch").exists()
+        assert not window._unsaved() and program(uno).sketch_button.text() == "Main"
+
+        # Undo brings a board back with the folder it had.
+        window._history_timer.stop()
+        window._record_edit()
+        window._delete_part(esp)
+        window._record_edit()
+        window._undo_edit()
+        assert program(esp).files.folder.root.name == "Receiver" and not window._unsaved()
+        assert window.rename_project("Renamed Pair")["success"]
+        folder = root / "Renamed Pair"
+        assert (folder / "Renamed Pair.mcusim").is_file() and not window._unsaved()
+        program(esp).editor.appendPlainText("// after the rename")
+        assert window._choose_save_project() and "after the rename" in (
+            folder / "sketches" / "Receiver" / "Receiver.ino").read_text()
+    finally:
+        close(window)
+
+    circuit = folder / "Renamed Pair.mcusim"
+    data = json.loads(circuit.read_text())
+    data["sketches"] = {uno: {"folder": "Receiver"}, esp: {"folder": "Receiver"}}
+    circuit.write_text(json.dumps(data))
+    shared = open_project(folder)
+    assert [board.folder is None for board in shared.sketches.values()] == [False, True], "Two boards share no folder"
+    for bad in ("../outside", "..", "Gone", "a/b"):
+        data["sketches"][uno] = {"folder": bad}
+        circuit.write_text(json.dumps(data))
+        opened = open_project(circuit)
+        assert bad in opened.note and opened.sketches[uno].folder is None, bad
+    assert open_project(folder / "sketches" / "Receiver").folder.root == folder, "A sketch inside opens its project"
+
+
+def check_old_files(app, root: Path) -> None:
+    """Every .mcusim from before projects had their own folder still opens, and stays as it is."""
+    sketch = make(root, "Older")
+    scene = open_project(sketch).scene
+    scene.add_part(create_part("led", "LED1"))
+    old = sketch / "Older.mcusim"
+    inside = schematic.snapshot(scene, Sketch("// the copy inside the file\n", "Older.ino"))
+    for data in (inside, schematic.link(inside, MCU)):
+        schematic.save(old, data)
+        before = old.read_bytes()
+        assert json.loads(before)["version"] in (2, 4)
+        window = MainWindow(project=open_project(old))
+        try:
+            assert window.sketch_panel.current_sketch().text == MAIN and "LED1" in window.scene.part_items
+            folder = save_as(window, root, "Newer")
+            assert old.read_bytes() == before and (folder / "sketches" / "Older" / "Older.ino").is_file()
+            theme.saved_settings().remove(board_sketches.COPIES)
+        finally:
+            close(window)
     alone = root / "Alone.mcusim"
-    alone.write_bytes(before)
-    _scene, sketch, path, label = open_project(alone)
-    assert sketch.text.startswith("// the copy") and path == alone and label == "Alone"
+    schematic.save(alone, inside)
+    project = open_project(alone)
+    assert project.sketches[MCU].sketch.text.startswith("// the copy") and project.folder is None and project.label == "Alone"
     picker = ProjectPicker()
     picker._open_path_edit.setText(str(alone))
     picker._btn_open_existing.click()
-    assert picker.result() and picker.project[2] == alone
+    assert picker.result() and picker.project.label == "Alone"
     picker.deleteLater()
     moved = root / "Moved.mcusim"
     moved.write_bytes(old.read_bytes())
     refuses(lambda: open_project(moved), "belongs to Moved.ino")
     future = json.loads(old.read_text())
-    future["version"] = 5
+    future["version"] = 6
     moved.write_text(json.dumps(future))
     refuses(lambda: open_project(moved), "not a supported")
 
@@ -236,14 +350,13 @@ def check_picker(app, root: Path) -> None:
     picker._open_path_edit.setText(str(path))
     picker._btn_open_existing.setFocus()
     QTest.keyClick(picker._btn_open_existing, Qt.Key.Key_Return)
-    assert picker.result() and picker.project[2] == project / "Picked.mcusim"
-    assert not (project / "Picked.mcusim").exists(), "Choosing a sketch writes nothing yet"
-
+    assert picker.result() and picker.project.sketches[MCU].origin.root == project
     window = MainWindow(project=picker.project)
     picker.deleteLater()
     window.show()
     try:
-        assert (project / "Picked.mcusim").is_file() and not window._unsaved()
+        assert not list(project.glob("*.mcusim")), "Opening a sketch writes nothing"
+        sketch, project = project, save_as(window, root, "Circuit")
         assert window.sketch_panel.files._current == "src/h/Pins.h"
         window._add_part("led")
         assert window._unsaved()
@@ -255,7 +368,7 @@ def check_picker(app, root: Path) -> None:
                 patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as prompt:
             picker._btn_open_existing.click()
         assert prompt.called and picker.project is None and window._folder.root == project and window._unsaved()
-        assert not (other_project / "Other.mcusim").exists()
+        assert not window._drop_links() and not window._sync_links()
 
         with patch.object(ProjectDialog, "_choose_project_window", return_value=True), \
                 patch.object(QMessageBox, "question", side_effect=AssertionError("The current circuit stays open")):
@@ -263,7 +376,7 @@ def check_picker(app, root: Path) -> None:
         app.processEvents()
         (other_window,) = MainWindow._project_windows
         try:
-            assert other_window._folder.root == other_project and window._folder.root == project and window._unsaved()
+            assert other_window._folder is None and window._folder.root == project and window._unsaved()
             window.show_project_picker()
             picker = window._project_picker
             rows = picker._open_projects_list
@@ -281,13 +394,13 @@ def check_picker(app, root: Path) -> None:
         listing.setCurrentItem(next(listing.item(i) for i in range(listing.count())
                                     if listing.item(i).data(Qt.ItemDataRole.UserRole) == str(project)))
         with patch("main.qt.sketch_rename.ask_sketch_name", return_value="Renamed"), \
-                patch.object(QMessageBox, "warning", side_effect=AssertionError("The sketch should rename")):
+                patch.object(QMessageBox, "warning", side_effect=AssertionError("The project should rename")):
             picker._btn_rename_recent.click()
         renamed = root / "Renamed"
-        assert window._folder.root == renamed and (renamed / "Renamed.ino").is_file()
+        assert window._folder.root == renamed and (renamed / "sketches" / "Picked" / "Picked.ino").is_file()
         assert (renamed / "Renamed.mcusim").is_file() and not project.exists()
         assert window.scene.part_items and not window._unsaved()
-        assert str(renamed) in config.load_recent_projects()
+        assert board_sketches.recent_projects()[0] == str(renamed)
         picker.reject()
     finally:
         close(window)
@@ -297,7 +410,8 @@ def check_picker(app, root: Path) -> None:
     picker._new_parent_edit.setText(str(root))
     picker._create_project()
     (made,) = root.glob("Made*")
-    assert picker.result() and picker.project[4].root == made and (made / f"{made.name}.ino").is_file()
+    assert picker.result() and picker.project.folder.root == made and (made / f"{made.name}.mcusim").is_file()
+    assert not picker.project.scene.boards, "A new project is an empty map"
     picker.deleteLater()
 
     mismatched = make(root, "Mismatched")
@@ -306,7 +420,7 @@ def check_picker(app, root: Path) -> None:
     picker._open_path_edit.setText(str(mismatched))
     with patch("main.qt.project_dialog.confirm_arduino_folder_rename", return_value=True) as confirm:
         picker._btn_open_existing.click()
-    assert confirm.called and picker.result() and picker.project[4].root == root / "Match" and not mismatched.exists()
+    assert confirm.called and picker.result() and picker.project.label == "Match" and not mismatched.exists()
     picker.deleteLater()
 
 
@@ -331,7 +445,7 @@ def check_cloud_picker(app, root: Path) -> None:
         if not picker.isVisible():
             break
         QTest.qWait(20)
-    assert picker.result() and picker.project[4].root == project, cloud._status.text()
+    assert picker.result() and picker.project.label == "CloudSketch", cloud._status.text()
     picker.deleteLater()
 
 
@@ -361,6 +475,7 @@ def check_tabs(app, root: Path) -> None:
     window = MainWindow(project=open_project(project))
     window.show()
     app.processEvents()
+    project = save_as(window, root, "Tabbed") / "sketches" / "Tabs"
     try:
         files = window.sketch_panel.files
         names = lambda: [files.bar.tabData(i) for i in range(files.bar.count())]
@@ -373,7 +488,7 @@ def check_tabs(app, root: Path) -> None:
         assert files.bar.currentIndex() == divider + 1, "The divider is skipped by the keyboard"
         assert files.editor.language == "html"
         files.editor.appendPlainText("<p>Saved here</p>")
-        assert window._save_schematic(window._schematic_path)
+        assert window._choose_save_project()
         assert "Saved here" in (project / "data" / "About.HTM").read_text()
         files.show_file("README.md")
         assert files.preview_button.isVisible() and files.editor.syntax is None
@@ -388,7 +503,7 @@ def check_tabs(app, root: Path) -> None:
         built = window.sketch_panel.current_code()
         files.editor.appendPlainText("and more")
         assert window.sketch_panel.current_code() == built, "A note never makes compiled code out of date"
-        assert window._save_schematic(window._schematic_path)
+        assert window._choose_save_project()
         assert (project / "README.md").read_text().endswith("and more") and not window._unsaved()
         assert files.bar.tabText(files.bar.currentIndex()) == "README.md"
 
@@ -416,12 +531,6 @@ def check_tabs(app, root: Path) -> None:
         assert len(window.sketch_panel.current_sketch().mains()) == 2
         window.sketch_panel.compile_sketch(1)
         assert "Wifi.ino" in window.sketch_panel.console.toPlainText(), "Two main files are refused, as in MCU Flasher"
-
-        # The folder's sketch stays with the project when its board is deleted, and goes to the next one.
-        window._delete_part(MCU)
-        assert window._open_folder_sketch().text == MAIN
-        window._add_part("board:uno")
-        assert window._programs[window._folder_board].sketch.current_sketch().text == MAIN
     finally:
         close(window)
 
@@ -449,7 +558,7 @@ def check_resources(app, root: Path) -> None:
             patch.object(engine.BrowserEngine, "_load_index", side_effect=AssertionError("No network for a fresh index")):
         engine._save_settings({"download_dir": str(shared)})
         window = MainWindow()
-        window._new_project()
+        window._replace_project(new_project(board_key="uno"))
         window.show()
         try:
             window._resources_btn.click()
@@ -487,7 +596,8 @@ if __name__ == "__main__":
         app.setStyle("Fusion")
         theme.apply_application_theme(app)
         check_names()
-        for check in (check_folder, check_flasher_link, check_old_files, check_picker, check_cloud_picker,
+        for check in (check_folder, check_flasher_link, check_original_sketch, check_board_folders, check_old_files,
+                      check_picker, check_cloud_picker,
                       check_closing_during_scan, check_tabs, check_resources):
             root = folder / check.__name__
             root.mkdir()

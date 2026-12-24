@@ -1,41 +1,72 @@
 """Open, create and save simulator projects: MCU Flasher's own project window over its own sketch folders."""
 
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QFileDialog, QListWidgetItem
+from PySide6.QtWidgets import QApplication, QFileDialog, QFormLayout, QLabel, QListWidgetItem
 
 from gui import schematic, theme
+from gui.board_sketches import copied, copy_of, recent_projects, set_recent_projects
 from gui.circuit_canvas import CircuitScene
-from gui.sketch_project import ENTRY_EXTENSIONS, Sketch, SketchFolder, belongs
-from gui.uno_sketch import BLINK, EMPTY_SKETCH
+from gui.sketch_project import CIRCUIT, ENTRY_EXTENSIONS, SKETCHES, BoardSketch, ProjectFolder, Sketch, SketchFolder
+from gui.uno_sketch import EMPTY_SKETCH
 from main.core import config
 from main.core.cloud_sketch_service import CloudSketchService, read_project_link
 from main.core.ghost_sketch import sketch_name_problem
 from main.core.simulator_link import find_simulator
 from main.core.sketch_project import ARDUINO, inspect_sketch_root
+from main.core.project_scaffold import sanitized_project_name
 from main.qt import project_dialog
 from main.qt.cloud_sketch_panel import CloudSketchPanel
+from main.qt.ghost_sketch import GhostSaveDialog
 from main.qt.signals import signals
 from sim.esp32 import ESP_BOARDS
 from sim.pinhub import MCU
 
-SIMULATOR_FILE = ".mcusim"
+GHOST = "Ghost Sketch"  # the name of a project that is not saved yet
 ONLY_ARDUINO = "This is {} sketch. The Simulator opens Standard Arduino C++ sketches only."
 
 # This window's own setup prepares the Arduino tools, whatever MCU Flasher was set up for.
 project_dialog.arduino_ready = lambda: True
 
 
-def new_project(*, board_key="uno"):
-    sketch = Sketch(BLINK) if board_key == "uno" else Sketch(EMPTY_SKETCH, "Sketch.ino")
-    return CircuitScene(board_key=board_key), sketch, None, "Ghost Sketch"
+@dataclass
+class Project:
+    """What a window opens."""
+    scene: CircuitScene
+    sketches: dict[str, BoardSketch]
+    label: str
+    folder: ProjectFolder | None = None  # None until it is saved
+    active_file: str | None = None
+    note: str = ""  # something the person should know about it
+
+
+def new_project(*, board_key=None):
+    """An empty map, or one board with an empty sketch."""
+    scene = CircuitScene(board_key=board_key)
+    return Project(scene, {uid: BoardSketch(Sketch(EMPTY_SKETCH, "Sketch.ino")) for uid in scene.boards}, GHOST)
+
+
+def project_circuit(path: Path) -> Path | None:
+    """The circuit of the simulator project that a file or folder is, or that the sketch there belongs to."""
+    inside = [folder.parent for folder in (path, *path.parents) if folder.name == SKETCHES][:1]
+    places = [path] if path.suffix.lower() == CIRCUIT and not inside else []
+    for folder in (*inside, *([path] if path.is_dir() else [])):
+        places += [folder / f"{folder.name}{CIRCUIT}", *sorted(folder.glob(f"*{CIRCUIT}"))]
+    for place in dict.fromkeys(places):
+        try:
+            if place.is_file() and schematic.read(place)["version"] == schematic.PROJECT_VERSION:
+                return place
+        except (OSError, ValueError, RecursionError):
+            continue
+    return None
 
 
 def _alone(path: Path) -> bool:
     """A simulator file that holds its own sketch, not one beside the sketch folder it belongs to."""
-    return (path.suffix.lower() == SIMULATOR_FILE and path.is_file()
+    return (path.suffix.lower() == CIRCUIT and path.is_file()
             and not (path.stem == path.parent.name
                      and any(path.with_suffix(suffix).is_file() for suffix in ENTRY_EXTENSIONS)))
 
@@ -43,8 +74,11 @@ def _alone(path: Path) -> bool:
 def _source_folder(path: Path) -> Path:
     """Recognize a selected companion file under src or data as part of its sketch."""
     for folder in path.parents:
-        if belongs(path.relative_to(folder).as_posix()) and (folder / f"{folder.name}.ino").is_file():
-            return folder
+        try:
+            SketchFolder.open(folder)
+        except (OSError, ValueError):
+            continue
+        return folder
     return path.parent
 
 
@@ -55,35 +89,72 @@ def _local_project_windows():
             if isinstance(window, MainWindow) and window.isVisible() and window._project_open]
 
 
-def _project_path(window):
-    return window._folder.root if window._folder is not None else window._schematic_path
+def _project_path(window) -> Path | None:
+    return window._folder.root if window._folder is not None else None
 
 
-def open_project(path: Path):
-    """Read a sketch folder with the .mcusim beside its main sketch, or a .mcusim that holds its own sketch.
+def _summary(circuit: Path) -> str:
+    names = ProjectFolder(circuit).names()
+    return "Simulator project " + (f"with {', '.join(names)}." if names else "without sketches.")
 
-    Nothing is written here. A folder without a linked .mcusim gets one when its window opens."""
+
+def _open_folder(folder: ProjectFolder) -> Project:
+    folder.mark()
+    scene, sketches = schematic.load(folder.circuit)
+    boards, missing, used = {}, [], set()
+    for uid, sketch in sketches.items():
+        if isinstance(sketch, Sketch):
+            boards[uid] = BoardSketch(sketch)
+            continue
+        try:
+            own = folder.sketch_folder(sketch)
+            # Two boards never edit one folder: the second one gets its own at the next save.
+            boards[uid] = BoardSketch(own.sketch(), None if sketch in used else own)
+            used.add(sketch)
+        except (OSError, ValueError) as exc:
+            missing.append(f"{sketch}: {exc}")
+            boards[uid] = BoardSketch(Sketch(EMPTY_SKETCH, "Sketch.ino"))
+    note = ("These sketches of the project could not be read, so their boards have an empty sketch now:\n\n"
+            + "\n".join(missing) if missing else "")
+    return Project(scene, boards, folder.root.name, folder, note=note)
+
+
+def open_project(path: Path) -> Project:
+    """Read a simulator project, a .mcusim that holds its own sketch, or a sketch folder.
+
+    A sketch folder is copied into a new project, which stays unsaved until the person saves it. When a saved project
+    has a copy of it already, that project opens. Nothing is written here."""
+    path = path.resolve(strict=True)
+    if (circuit := project_circuit(path)) is not None:
+        return _open_folder(ProjectFolder(circuit))
     if _alone(path):
         scene, sketches = schematic.load(path)
-        if isinstance(sketches, dict) and None in sketches.values():
+        if isinstance(sketches, Sketch):
+            sketches = {MCU: sketches}
+        if None in sketches.values():
             raise ValueError(f"This circuit belongs to {path.stem}.ino. Open it from that sketch's folder, "
                              f"which must be named {path.stem}.")
-        return scene, sketches, path, path.stem
-    folder = SketchFolder.open(path)
-    sketch = folder.sketch()
-    folder.mark_circuit()
-    if not folder.circuit.is_file():
-        scene = CircuitScene(board_key=_remembered_board(folder.root))
-        return scene, {scene.board.uid: None}, folder.circuit, folder.root.name, folder
-    data = schematic.read(folder.circuit)
-    scene, sketches = schematic.restore(data)
-    folder.linked = data["version"] == schematic.PROJECT_VERSION
+        return Project(scene, {uid: BoardSketch(sketch) for uid, sketch in sketches.items()}, path.stem)
+    origin = SketchFolder.open(path)
+    if (known := copy_of(origin.root)) is not None:
+        project = _open_folder(ProjectFolder(known[0]))
+        board = next((board for board in project.sketches.values()
+                      if board.folder is not None and board.folder.root.name == known[1]), None)
+        if board is not None:
+            board.origin, origin.seen = origin, known[2]
+            return project
+    mine = copied(origin)
+    if not origin.circuit.is_file():
+        scene = CircuitScene(board_key=_remembered_board(origin.root))
+        return Project(scene, {scene.board.uid: mine}, origin.root.name)
+    scene, sketches = schematic.load(origin.circuit)
     if isinstance(sketches, Sketch):
         sketches = {MCU: sketches}
-    if not folder.linked and sketches:  # from before the simulator worked in sketch folders
-        own = next((uid for uid, other in sketches.items() if other.text == sketch.text), next(iter(sketches)))
+    if None not in sketches.values() and sketches:  # from before the simulator worked in sketch folders
+        own = next((uid for uid, other in sketches.items() if other.text == mine.sketch.text), next(iter(sketches)))
         sketches[own] = None
-    return scene, sketches, folder.circuit, folder.root.name, folder
+    return Project(scene, {uid: mine if sketch is None else BoardSketch(sketch) for uid, sketch in sketches.items()},
+                   origin.root.name)
 
 
 def _remembered_board(root: Path) -> str:
@@ -112,23 +183,53 @@ def open_file_dialog(dialog, owner, selected):
     dialog.open()
 
 
-def default_parent(folder: SketchFolder | None = None) -> str:
-    if folder is not None:
-        return str(folder.root.parent)
+def default_parent(*, sketch=False) -> str:
+    """Where new projects go: beside the newest one. Sketches are in the Arduino folder."""
     documents = Path.home() / "Documents"
-    return str(next((place for place in (documents / "Arduino", documents) if place.is_dir()), Path.home()))
+    first = documents / "Arduino" if sketch else next((Path(path).parent for path in recent_projects()
+                                                       if project_circuit(Path(path))), documents)
+    return str(next((place for place in (first, documents) if place.is_dir()), Path.home()))
+
+
+class SaveProject(GhostSaveDialog):
+    """MCU Flasher's window that asks for a name and a place, for a simulator project."""
+
+    @classmethod
+    def ask(cls, parent, name="") -> tuple[str, str] | None:
+        dialog = cls(parent, default_parent(), name or "MyCircuit")
+        dialog.setWindowTitle("Save project")
+        dialog.findChild(QLabel).setText("Save project")
+        dialog.name_edit.setAccessibleName("Project name")
+        dialog.findChild(QFormLayout).labelForField(dialog.name_edit).setText("Project name")
+        try:
+            if dialog.exec() != cls.DialogCode.Accepted:
+                return None
+            return dialog.save_parent(), dialog.sketch_name()
+        finally:
+            dialog.deleteLater()
+
+    def problem(self) -> str:
+        return super().problem().replace("save the sketch in", "save the project in")
+
+    def _describe(self, *_args) -> None:
+        super()._describe()
+        if not (problem := self.problem()):
+            name = self.sketch_name()
+            self.note.setText(f"Creates the folder '{name}' with the circuit in {name}{CIRCUIT} and a folder for the "
+                              f"sketch of each board. If that name is taken there, '{name} (1)' is used.")
 
 
 class _Sketches:
     """What the project window asks of MCU Flasher's workspace, answered for the simulator."""
 
-    get_recent_projects = staticmethod(config.load_recent_projects)
+    get_recent_projects = staticmethod(recent_projects)
 
     def __init__(self, picker, window):
         self.picker, self.window = picker, window
 
     @property
     def sketch_dir_path(self) -> Path | None:
+        """The folder of the open project."""
         return self.window._folder.root if self.window is not None and self.window._folder is not None else None
 
     @property
@@ -140,14 +241,17 @@ class _Sketches:
         return cloud_service()
 
     def clear_recent_projects(self):
-        from main.web_bridge import MCUWebBackendAPI
-        return MCUWebBackendAPI.clear_recent_projects(self)
+        set_recent_projects(())
+        return {"success": True}
 
-    def get_default_project_parent(self) -> str:
-        return default_parent(self.window._folder if self.window is not None else None)
+    @staticmethod
+    def get_default_project_parent() -> str:
+        return default_parent()
 
     def validate_existing_project_folder(self, folder) -> dict:
         folder = Path(folder)
+        if project_circuit(folder):
+            return {"success": True, "folder": str(folder), "language": ARDUINO}
         result = inspect_sketch_root(folder.parent if folder.is_file() else folder)
         kind = ("a MicroPython" if result.get("language") not in (None, ARDUINO) or folder.suffix.lower() == ".py" else
                 {".c": "an Arduino C", ".S": "a PLC"}.get(Path(result.get("source") or "").suffix))
@@ -160,29 +264,39 @@ class _Sketches:
         return MCUWebBackendAPI.rename_arduino_sketch_folder(self, folder, name)
 
     def rename_sketch_project(self, folder, name):
-        def rename():
-            from main.web_bridge import MCUWebBackendAPI
-            return MCUWebBackendAPI.rename_sketch_project(self, folder, name)
-
-        current = self.sketch_dir_path
-        if current != Path(folder).resolve():
-            return rename()
-        if name == current.name:
-            return {"success": True, "path": str(current), "renamed": False}
+        """Rename a project. A sketch folder in the list belongs to MCU Flasher, which renames it itself."""
+        root = Path(folder).resolve()
         if problem := sketch_name_problem(name):
             return {"success": False, "error": problem}
-        return self.window._rename_open_folder(name, rename)
+        if (circuit := project_circuit(root)) is None:
+            return {"success": False, "error": "Rename a sketch in MCU Flasher. This list renames simulator projects."}
+        if name == root.name:
+            return {"success": True, "path": str(root), "renamed": False}
+        owner = next((window for window in _local_project_windows() if _project_path(window) == root), None)
+        if owner is not None:
+            result = owner.rename_project(name)
+        elif find_simulator(root):
+            return {"success": False, "error": "Close the project in the other Simulator window before renaming it."}
+        else:
+            project = ProjectFolder(circuit)
+            try:
+                project.rename(name, ())
+            except (OSError, ValueError) as exc:
+                return {"success": False, "error": str(exc)}
+            result = {"success": True, "path": str(project.root), "renamed": True}
+        if result["success"]:
+            set_recent_projects([result["path"] if Path(path) == root else path for path in recent_projects()])
+        return result
 
-    def create_project(self, parent_dir, name, open_in_new_window=False, **options) -> dict:
-        from main.core.file_utils import ensure_hidden_read_first_md
-        from main.core.project_scaffold import create_project_scaffold
-
-        try:
-            created = create_project_scaffold(parent_dir, name, **options)
-        except FileExistsError:
+    def create_project(self, parent_dir, name, open_in_new_window=False, **_options) -> dict:
+        if (Path(parent_dir) / name).exists():
             return {"success": False, "error": "That project folder already exists. Open it as an existing project."}
-        ensure_hidden_read_first_md(created)
-        return self.picker.load(created, new_window=open_in_new_window)
+        try:
+            folder = ProjectFolder.create(Path(parent_dir), name)
+            schematic.save(folder.circuit, schematic.in_folders(schematic.snapshot(CircuitScene(board_key=None), {}), {}))
+        except (OSError, ValueError) as exc:
+            return {"success": False, "error": str(exc)}
+        return self.picker.load(folder.root, new_window=open_in_new_window)
 
     def create_ghost_project(self, open_in_new_window=False) -> dict:
         return self.picker._choose(new_project(), open_in_new_window)
@@ -195,8 +309,8 @@ class _Sketches:
 
     def open_project_window(self, path: str) -> dict:
         selected = Path(path).resolve()
-        if _alone(selected):
-            return self.picker.load(selected, new_window=True)
+        if _alone(selected) or project_circuit(selected):
+            return self.picker.load(selected, active_file=str(selected) if selected.is_file() else None, new_window=True)
         folder = _source_folder(selected) if selected.is_file() else selected
         validation = self.validate_existing_project_folder(str(folder))
         if not validation["success"]:
@@ -219,6 +333,14 @@ def cloud_service():
     return CloudSketchService()
 
 
+class _BoardSketchBackend(_Sketches):
+    """The cloud keeps sketches, so its tab works on the sketch of the selected board."""
+
+    @property
+    def sketch_dir_path(self) -> Path | None:
+        return self.window.sketch_panel.files.sketch_dir_path if self.window is not None else None
+
+
 class _ProjectCloudPanel(CloudSketchPanel):
     def _with_saved_project(self, root, callback):
         window = self._backend.window
@@ -228,6 +350,7 @@ class _ProjectCloudPanel(CloudSketchPanel):
             window.sketch_panel.editor.sync()
             if window._unsaved() and not window._choose_save_project():
                 return
+            window.put_circuit_beside_sketch()
         super()._with_saved_project(root, callback)
 
 
@@ -253,7 +376,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
             save = self._action("Save Project", "secondary", self._save_project, self)
             save.setAutoDefault(False)
             footer.addWidget(save)
-        self._btn_ghost_sketch.setToolTip("Start an Arduino C++ sketch without a folder. Choose one when you save it.")
+        self._btn_ghost_sketch.setToolTip("Start with an empty circuit. Choose a folder when you save it.")
 
     def _apply_dialog_theme(self, theme_mode=None):
         super()._apply_dialog_theme(theme_mode or theme.Theme.active_theme)
@@ -262,7 +385,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
     def _setup_existing_tab(self):
         super()._setup_existing_tab()
         self._existing_content_layout.itemAt(0).widget().setText(
-            "Choose a sketch file, its project folder, or a simulator (.mcusim) file.")
+            "Choose a simulator project, or an Arduino sketch to copy into a new one.")
 
     def _setup_new_tab(self):
         super()._setup_new_tab()
@@ -277,7 +400,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
         return ARDUINO
 
     def _setup_cloud_tab(self):
-        self._cloud_panel = _ProjectCloudPanel(self._backend, self._tabs)
+        self._cloud_panel = _ProjectCloudPanel(_BoardSketchBackend(self, self._backend.window), self._tabs)
         self._tabs.addTab(self._cloud_panel, "Cloud")
         self._cloud_panel.cloud_opened.connect(self._cloud_opened)
         if self._backend.window is not None:
@@ -302,19 +425,36 @@ class ProjectPicker(project_dialog.ProjectDialog):
 
     def _prepare_current_window_switch(self, target, callback, on_wait=None):
         window = self._backend.window
-        same = Path(target).resolve() in (self._backend.sketch_dir_path, window._schematic_path)
-        ready = same or window._confirm_project_change()
+        target = Path(target).resolve()
+        circuit = project_circuit(target)  # a sketch in the open project is that project
+        ready = (circuit.parent if circuit else target) == _project_path(window) or window._confirm_project_change()
         callback(ready, "", not ready)
 
     def _update_existing_preview(self, text):
         super()._update_existing_preview(text)
         path = Path(text.strip()).expanduser()
-        if _alone(path):
+        circuit = project_circuit(path) if text.strip() and path.exists() else None
+        if circuit or _alone(path):
             self._existing_preview_timer.stop()
             self._existing_preview_pending = None
-            self._existing_preview_lbl.setText("A simulator project that holds its own sketch.")
+            self._existing_preview_lbl.setText(_summary(circuit) if circuit else
+                                               "A simulator project that holds its own sketch.")
         elif path.is_file():
             self._existing_preview_pending = self._existing_preview_revision, str(_source_folder(path.absolute()))
+
+    def _on_recent_clicked(self, item):
+        super()._on_recent_clicked(item)
+        path = item.data(Qt.ItemDataRole.UserRole) if item else ""
+        if path and (circuit := project_circuit(Path(path))):
+            self._recent_preview_lbl.setText(f"Path: {path}\n{_summary(circuit)}")
+
+    def _update_new_preview(self):
+        super()._update_new_preview()
+        for widget in (self._language_combo, self._template_combo, self._cb_include_h, self._cb_include_cpp):
+            self._new_form.setRowVisible(widget, False)
+        name = sanitized_project_name(self._new_name_edit.text(), fallback="MyCircuit")
+        self._new_preview_lbl.setText(f"Target: {Path(self._new_parent_edit.text().strip() or default_parent()) / name}\n"
+                                      f"Creates {name}{CIRCUIT} with an empty circuit, and a folder for the sketches.")
 
     def _browse_folder(self):
         selected, _ = QFileDialog.getOpenFileName(
@@ -327,7 +467,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
     def _open_validated_project(self, folder, status, active_file=None):
         if active_file:
             path = Path(active_file)
-            if _alone(path):
+            if _alone(path) or project_circuit(path):
                 self._dispatch_project_action(str(path), path.stem, lambda new: self.load(path, new_window=new),
                                               lambda: self._accept_selected_project(path), status)
                 return
@@ -347,8 +487,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
         rows, roots = [], set()
         for window in _local_project_windows():
             roots.add(root := _project_path(window))
-            folder = root if window._folder is not None else root and root.parent
-            rows.append((window is not self._backend.window, str(folder or ""), window._project_label, window))
+            rows.append((window is not self._backend.window, str(root or ""), window._project_label, window))
         for path in self._backend.get_recent_projects():
             if Path(path) not in roots and find_simulator(Path(path)):
                 rows.append((True, path, Path(path).name, None))
@@ -359,7 +498,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
             item.setData(Qt.ItemDataRole.UserRole, {"folder": folder, "window": window})
         self._focus_project_btn.setEnabled(bool(rows))
         self._open_projects_list.setCurrentRow(0)
-        self._open_projects_status.setText("" if rows else "No sketch windows are open yet.")
+        self._open_projects_status.setText("" if rows else "No projects are open yet.")
 
     def _focus_open_project(self, item=None):
         if self._is_busy():
@@ -386,34 +525,29 @@ class ProjectPicker(project_dialog.ProjectDialog):
         window.activateWindow()
 
     def load(self, path: Path, *, active_file=None, new_window=False) -> dict:
-        window = self._backend.window
         try:
-            path = path.resolve()
-            if window is not None and path in (self._backend.sketch_dir_path, window._schematic_path):
-                if active_file:
-                    window._show_project_file(active_file)
-                if new_window:
-                    QTimer.singleShot(0, window, lambda: self._show_window(window))
-                return {"success": True}
             project = open_project(path)
         except (OSError, ValueError, RecursionError) as exc:
             return {"success": False, "error": str(exc)}
-        folder = project[4] if len(project) > 4 else None
-        identity = folder.root if folder is not None else project[2]
-        owner = next((owner for owner in _local_project_windows() if _project_path(owner) == identity), None)
-        if owner is not None or (folder is not None and find_simulator(folder.root, show=True)):
+        # The same project, or an unsaved one made from the same sketch, is never open twice.
+        places = {project.folder.root} if project.folder is not None else {
+            board.origin.root for board in project.sketches.values() if board.origin is not None}
+        owner = next((owner for owner in _local_project_windows() if places & owner._links.keys()), None)
+        if owner is not None and owner is self._backend.window:
+            if active_file:
+                owner._show_project_file(active_file)
+            QTimer.singleShot(0, owner, lambda: self._show_window(owner))
+            return {"success": True}
+        if owner is not None or any(find_simulator(place, show=True) for place in places):
             if owner is not None:
                 QTimer.singleShot(0, owner, lambda: self._show_window(owner))
             elif new_window:
-                QTimer.singleShot(0, lambda: find_simulator(folder.root, show=True))
+                QTimer.singleShot(0, lambda: [find_simulator(place, show=True) for place in places])
             if new_window:
                 return {"success": True}
-            return {"success": False, "error": "This sketch is already open in another Simulator window.",
+            return {"success": False, "error": "This project is already open in another Simulator window.",
                     "already_open": True}
-        if folder is not None:
-            config.add_recent_project(str(folder.root))
-            if active_file:
-                project = (*project, active_file)
+        project.active_file = active_file
         return self._choose(project, new_window)
 
     def _choose(self, project, new_window):

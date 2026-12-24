@@ -21,25 +21,13 @@ from gui import theme
 from gui.board_tabs import BoardTabs
 from gui.build_cache import Firmware, Workspace
 from gui.code_editor import CodeEditor
-from gui.sketch_project import ENTRY_EXTENSIONS, Sketch, is_web_bundle_file
+from gui.sketch_project import ENTRY_EXTENSIONS, BoardSketch, Sketch, is_web_bundle_file
 from main.core import secret_keys
 from main.core.file_utils import ORGANIZED_FOLDERS, WEB_FOLDER, get_sketch_files_fast, is_app_instruction_note
 from main.core.sketch_project import duplicate_main_message
 from main.qt.icons import icon
 from sim import host
 from sim.esp32 import ESP_BOARDS
-
-BLINK = """void setup() {
-    pinMode(LED_BUILTIN, OUTPUT);
-}
-
-void loop() {
-    digitalWrite(LED_BUILTIN, HIGH);
-    delay(500);
-    digitalWrite(LED_BUILTIN, LOW);
-    delay(500);
-}
-"""
 
 EMPTY_SKETCH = "void setup() {\n}\n\nvoid loop() {\n}\n"
 
@@ -105,6 +93,7 @@ class SketchFiles(QWidget):
         theme.no_background(self)
         self.label = label
         self.folder = None      # the SketchFolder these files are saved in, if there is one
+        self.origin = None      # the SketchFolder outside the project that they were copied from
         self._name = "Blink.ino"
         self._current = self._name
         self._texts = {self._name: ""}   # each file as it was opened
@@ -157,7 +146,8 @@ class SketchFiles(QWidget):
 
     @property
     def sketch_dir_path(self) -> Path | None:
-        return self.folder.root if self.folder is not None else None
+        place = self.folder or self.origin
+        return place.root if place is not None else None
 
     def _file(self, name) -> str:
         editor, opened = self._editors.get(name, (None, ""))
@@ -170,8 +160,11 @@ class SketchFiles(QWidget):
         files = {name: self._file(name) for name in self._texts}
         return Sketch(files.pop(self._name), self._name, files)
 
-    def open(self, sketch: Sketch, folder=None) -> None:
-        self.folder = folder
+    def board_sketch(self) -> BoardSketch:
+        return BoardSketch(self.sketch(), self.folder, self.origin)
+
+    def open(self, sketch: Sketch, folder=None, origin=None) -> None:
+        self.folder, self.origin = folder, origin
         self._name = self._current = sketch.name
         for name in tuple(self._editors):
             self._close(name)
@@ -417,6 +410,10 @@ class ArduinoSketchPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 10)
         layout.setSpacing(8)
+        self.sketch_button = QPushButton()
+        self.sketch_button.setToolTip("The sketch this board runs. Choose another, start a new one, or add a sketch project.")
+        self.sketch_button.setMenu(QMenu(self.sketch_button))
+        layout.addWidget(self.sketch_button)
         self.files = SketchFiles(self.board_name, self)
         self.files.refresh_theme()
         layout.addWidget(self.files, 1)
@@ -501,11 +498,17 @@ class ArduinoSketchPanel(QWidget):
         except ValueError:
             self._key_digest = None  # An unreadable store must not make an old build look current.
 
-    def set_sketch(self, sketch: Sketch, folder=None) -> None:
+    def set_sketch(self, sketch: Sketch, folder=None, origin=None) -> None:
         self.cancel()
         self._key_digest = ""
-        self.files.open(sketch, folder)
+        self.files.open(sketch, folder, origin)
         self.console.clear()
+        self.show_name()
+
+    def show_name(self) -> None:
+        name = Path(self.files.sketch().name).stem
+        self.sketch_button.setText(name)
+        self.sketch_button.setAccessibleName(f"Sketch of the {self.board_name}: {name}")
 
     def keep_build(self, path: str) -> BuiltSketch:
         storage, self._scratch = self._scratch, None

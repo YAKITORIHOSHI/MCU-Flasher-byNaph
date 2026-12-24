@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication
 from gui import theme
 from gui.canvas_items import AMBER, BLUE, BOARD_LAMPS, GREEN, RED, BoardItem
 from gui.main_window import MainWindow
+from gui.projects import new_project
 from sim.light import DataLight
 from sim.pinhub import MCU
 from sim.tools import AvrAssembler
@@ -94,7 +95,7 @@ def check_drawings() -> None:
 
 def check_running_board(app) -> None:
     window = MainWindow()
-    window._new_project()
+    window._replace_project(new_project(board_key="uno"))
     window.show()
     board, program = window.scene.board, window._programs[MCU]
 

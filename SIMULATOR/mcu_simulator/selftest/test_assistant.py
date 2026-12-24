@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""The AI tab: its ``sim`` commands reach the window from another program, and its instructions are in the project."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+HERE = Path(__file__).resolve()
+sys.path[:0] = [str(HERE.parents[3]), str(HERE.parents[1])]
+
+from PySide6.QtCore import QEvent, QSettings, Qt, Signal
+from PySide6.QtGui import QImage, QKeyEvent
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+
+from gui import theme
+from gui.assistant import SIM, SOURCE, AssistantPage
+from gui.main_window import MainWindow
+from gui.projects import SaveProject, new_project
+from main.core import config, file_utils
+from main.core.simulator_link import ASSISTANT_FOLDER
+from main.platforms.ubuntu_assistant import prepare_context
+from sim.host import WINDOWS
+
+SKETCH = """void setup() { Serial.begin(115200); pinMode(13, OUTPUT); pinMode(2, INPUT); }
+void loop() {
+  digitalWrite(13, digitalRead(2));
+  Serial.println(digitalRead(2) ? "down" : "up");
+  if (Serial.available()) Serial.println("got " + Serial.readStringUntil('\\n'));
+  delay(100);
+}
+"""
+
+
+class Panel(QWidget):
+    """Stands in for MCU Flasher's panel, which would look for the computer's assistants."""
+
+    def __init__(self):
+        super().__init__()
+        self.running, self.calls = False, []
+
+    def resume_project(self, path, restart):
+        self.calls.append((Path(path).name, restart))
+        self.running = self.running or restart
+
+    def retire_for_project_change(self):
+        was, self.running = self.running, False
+        return was, ()
+
+    def apply_theme(self, _mode):
+        pass
+
+    def shutdown(self):
+        self.calls.append("shutdown")
+
+
+def start(root, *words):
+    shell = [str(root / ASSISTANT_FOLDER / "sim.cmd")] if WINDOWS else ["sh", str(root / ASSISTANT_FOLDER / "sim")]
+    return subprocess.Popen([*shell, *words], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8")
+
+
+def answer(app, process, seconds=120):
+    end = time.monotonic() + seconds
+    while process.poll() is None:
+        assert time.monotonic() < end, process.args
+        app.processEvents()
+        time.sleep(.005)
+    out, error = process.communicate()
+    return process.returncode, (out or error).strip()
+
+
+def check_session(app, folder) -> None:
+    window = MainWindow(project=new_project())
+    page, panel = window.assistant, Panel()
+    page._make_panel = lambda: (page._pages.addWidget(panel), panel)[1]
+    window.show()
+    window.tabs.setCurrentWidget(page)
+    app.processEvents()
+    assert not page._save.isHidden() and page._channel is None, "An unsaved project asks to be saved first"
+    with patch.object(SaveProject, "ask", return_value=(str(folder), "Lamp")):
+        page._save.click()
+    app.processEvents()
+    root = Path(folder) / "Lamp"
+    assert page._pages.currentWidget() is panel and panel.calls[-1] == ("Lamp", False), page._message.text()
+
+    def sim(*words, ok=True):
+        code, text = answer(app, start(root, *words))
+        assert (code == 0) == ok, (words, text)
+        return text
+
+    try:
+        help_text = sim()
+        assert all(f"sim {name}" in help_text for name in ("add KIND", "wire ID.PIN", "upload", "serial", "screenshot"))
+        assert "empty" in sim("circuit") and "no part 'lamp'" in sim("add", "lamp", ok=False)
+        assert "no command 'format'" in sim("format", ok=False) and "Use: sim move ID X Y" in sim("move", "mcu", ok=False)
+        assert "choice" not in sim("parts", "led") and "board:uno" in sim("parts")
+
+        # Its board gets a sketch folder at once, and the person stays on the AI tab.
+        board = sim("add", "board:uno").split()[0]
+        source = next((root / "sketches").glob("*/*.ino"))
+        assert board in window._programs and window.tabs.currentWidget() is page
+        assert source.relative_to(root).as_posix() in sim("status")
+
+        bread = sim("add", "breadboard-small", "700", "60").split()[0]
+        button = sim("add", "button", "900", "420").split()[0]
+        lamp = sim("add", "led", "1200", "60", "color=green").split()[0]
+        resistor, pull = (sim("add", "resistor", x, "420", "ohms=" + ohms).split()[0] for x, ohms in (("1000", "220"), ("1100", "10000")))
+        assert window.engine.part(lamp).props["color"] == "green"
+        before = sim("circuit")
+        assert "no property" in sim("add", "led", "0", "0", "size=3", ok=False) and sim("circuit") == before
+        pins = [pad.name for pad in window.scene.part_items[button].pads()]
+        plugged = sim("plug", f"{resistor}.1", f"{bread}.A3")
+        assert f"{resistor} into {bread}: 1 in A3" in plugged, plugged
+        assert f"{bread}.A3 at" in sim("pins", bread)
+        for ends in ((f"{board}.13", f"{bread}.B3", "blue"), (f"{resistor}.2", f"{lamp}.A"), (f"{lamp}.K", f"{board}.GND1"),
+                     (f"{board}.5V", f"{button}.{pins[0]}"), (f"{button}.{pins[-1]}", f"{board}.2"),
+                     (f"{board}.2", f"{pull}.1"), (f"{pull}.2", f"{board}.GND2")):
+            sim("wire", *ends)
+        assert f"{resistor}.1" in sim("pins", board), "A pin is joined through the breadboard"
+        wires = len(window.scene.wire_items)
+        sim("delete", next(iter(window.scene.wire_items)))
+        assert len(window.scene.wire_items) == wires - 1
+        sim("undo")
+        assert len(window.scene.wire_items) == wires
+
+        # The code is edited in its file, as in MCU Flasher.
+        source.write_text("void setup() { oops }\nvoid loop() {}\n", encoding="utf-8")
+        assert "oops" in sim("upload", board, ok=False) and "oops" in window.sketch_panel.editor.toPlainText()
+        source.write_text(SKETCH, encoding="utf-8")
+        assert "Compilation succeeded" in sim("play") and window.engine.running
+        assert window.tabs.currentWidget() is page and "running" in sim("status")
+        assert "cannot change" in sim("add", "led", ok=False)
+        assert "up" in sim("wait", "1") + sim("serial", board)
+        sim("hold", button)
+        sim("wait", "0.5")
+        assert "down" in sim("serial", board, "2") and window.engine.part(lamp).state()["brightness"] > 0
+        reading = sim("inspect")
+        assert "held down" in reading and "pin 13 to" in reading and "HIGH" in reading, reading
+        sim("release", button)
+        sim("press", button, "0.3")
+        assert "got hi" in sim("send", board, r"hi\n") + sim("serial", board)
+        assert "9600 baud" in sim("baud", board, "9600") and "Choose one of" in sim("baud", board, "1234", ok=False)
+        for what in ("circuit", "schematic", "window"):
+            picture = QImage(sim("screenshot", what))
+            assert not picture.isNull() and picture.width() > 400, what
+        sim("stop")
+        assert window.scene.editable
+        sim("save")
+        assert not window._unsaved()
+        sim("sketch", board, "rename", "Lamp1")
+        assert (root / "sketches" / "Lamp1" / "Lamp1.ino").is_file()
+        sim("sketch", board, "new", "Second")
+        assert "sketches/Lamp1 runs on no board" in sim("sketch", board, "use", "Lamp1").replace("Second", "x") or \
+            window.sketch_panel.files.folder.root.name == "Lamp1"
+
+        # A question in the window waits for the person, and other requests are told so.
+        box = QMessageBox(window)
+        box.open()
+        waiting = start(root, "status")
+        end = time.monotonic() + .6
+        while time.monotonic() < end:
+            app.processEvents()
+        assert waiting.poll() is None
+        box.close()
+        assert answer(app, waiting)[0] == 0
+
+        # Keys that the window uses elsewhere stay with the assistant.
+        key = QKeyEvent(QEvent.Type.ShortcutOverride, Qt.Key.Key_R, Qt.KeyboardModifier.ControlModifier)
+        key.ignore()
+        app.sendEvent(panel, key)
+        assert key.isAccepted()
+
+        # The session ends for a rename and starts again in the new place.
+        panel.running = True
+        assert window.rename_project("Lantern")["success"]
+        root = Path(folder) / "Lantern"
+        assert panel.calls[-1] == ("Lantern", True) and "Lantern" in sim("status")
+        late = start(root, "wait", "50")
+        end = time.monotonic() + 1
+        while time.monotonic() < end:
+            app.processEvents()
+        window._replace_project(new_project())
+        assert "closed this project" in answer(app, late)[1] and page._channel is None
+    finally:
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
+            window.close()
+    assert panel.calls[-1] == "shutdown"
+    print("The sim command builds, runs and reads a circuit from another program")
+
+
+def check_instructions(folder) -> None:
+    root = Path(folder) / "Lantern"
+    skills = sorted(path.parent.name for path in (SOURCE / "skills").glob("*/SKILL.md"))
+    assert skills == ["mcu-simulator", "simulator-circuit", "simulator-sketch"]
+    for place in (".agents", ".claude"):
+        for name in skills:
+            text = (root / place / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+            assert text.startswith(f"---\nname: {name}\ndescription: ") and "{sim}" not in text and SIM in text
+            assert file_utils._is_generated_skill(root / place / "skills" / name / "SKILL.md")
+    notes = root / "AGENTS.md"
+    text = notes.read_text(encoding="utf-8")
+    assert "MCU Simulator project" in text and SIM in text
+    # MCU Flasher's own panel leaves these instructions alone.
+    assert prepare_context(None, str(root))
+    file_utils.ensure_hidden_read_first_md(root)
+    assert notes.read_text(encoding="utf-8") == text and not (root / ".agents/skills/sketch-workflow").exists()
+
+    # Every command that the skills name exists.
+    from gui.assistant_commands import Commands
+    import re
+    named = set()
+    for path in (SOURCE / "skills").glob("*/SKILL.md"):
+        named |= set(re.findall(r"\{sim\} ([a-z]+)", path.read_text(encoding="utf-8")))
+    assert named and all(hasattr(Commands, "do_" + name) for name in named), named
+    # The person's own notes stay.
+    from gui.assistant import prepare
+    notes.unlink()  # hidden on Windows, where nothing can write over a hidden file
+    notes.write_text("My notes", encoding="utf-8")
+    prepare(root)
+    assert notes.read_text(encoding="utf-8") == "My notes"
+    print("The project holds the assistant's instructions, and MCU Flasher leaves them alone")
+
+
+def check_no_window(folder) -> None:
+    """Without the window the program gives up and takes its request back."""
+    root = Path(folder) / "Lantern"
+    import runpy
+    program = runpy.run_path(str(root / ASSISTANT_FOLDER / "sim.py"))
+    program["ask"].__globals__.update(PICKED_UP=.2)
+    ok, text = program["ask"](["status"])
+    assert not ok and "does not answer" in text and not list((root / ASSISTANT_FOLDER / "inbox").iterdir())
+
+
+def main() -> int:
+    with TemporaryDirectory() as home, TemporaryDirectory(prefix="AI tab ") as folder:
+        config.LOCAL_GUI_CONFIG = config.GUI_CONFIG_FILE = Path(home) / "gui_config.json"
+        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, home)
+        app = QApplication([])
+        theme.apply_application_theme(app)
+        with patch("gui.assistant.unavailable", return_value=""):  # this needs no part of MCU Flasher on Windows
+            check_session(app, Path(folder))
+        check_instructions(folder)
+        check_no_window(folder)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,10 +1,11 @@
-"""One window-owned QEMU process, with QMP and UART0 on loopback.
+"""One window-owned QEMU process, with QMP and its UARTs on loopback.
 
 QMP does not use the process's pipes: QEMU for Windows garbles commands there that arrive close together."""
 
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import threading
 import time
@@ -15,7 +16,9 @@ from PySide6.QtCore import QObject, QProcess, QSignalBlocker, Signal
 from PySide6.QtNetwork import QAbstractSocket, QHostAddress, QTcpServer
 
 from sim import host
+from main.core.constants import MONITOR_BAUD_RATES
 from sim.esp32 import EspBoard, prepare_flash, qemu_executable
+from sim.uart import UARTS, likely_rate, received
 
 
 def _prepare(result: SimpleQueue, board: EspBoard, path: Path, _storage=None) -> None:
@@ -39,6 +42,7 @@ class EspSession(QObject):
     gpio_sample = Signal(object)
     gpio_unavailable = Signal(str)
     circuit_reset = Signal()
+    uarts_changed = Signal()  # a sketch gave a UART other pins or another baud rate
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -47,8 +51,16 @@ class EspSession(QObject):
         self._prepared = None
         self._folder = None
         self._board = None
-        self._uart = None
-        self._serial = bytearray()
+        self._uarts = {}  # number: its connection
+        self._arrived = {}  # number: bytes whose baud rate is not known yet
+        self._serial = []
+        self._to_send = {}  # number: [(bytes, their baud rate or None), ...]
+        self._named_rates = frozenset()  # numbers in the sketch that can be a baud rate
+        self._asked = set()  # what QEMU's monitor has still to answer
+        self._pins_at = 0.0
+        self._pin_words = {}
+        self.uarts = {}  # number: (TX, RX) as GPIO numbers. RX is None where only the wiring can tell
+        self.rates = {}  # number: its baud rate
         self._qmp = b""
         self._messages = b""
         self._negotiated = False
@@ -61,8 +73,11 @@ class EspSession(QObject):
         self._last_drive = None
         self.rgb = {}  # the colour last sent to an RGB LED, for each pin, as 0xGGRRBB
 
-        self._server = QTcpServer(self)
-        self._server.newConnection.connect(self._attach_uart)
+        self._servers = []
+        for number in range(max(len(chip.bases) for chip in UARTS.values())):
+            server = QTcpServer(self)
+            server.newConnection.connect(lambda number=number: self._attach_uart(number))
+            self._servers.append(server)
         self._monitor = None
         self._monitor_server = QTcpServer(self)
         self._monitor_server.newConnection.connect(self._attach_monitor)
@@ -78,19 +93,20 @@ class EspSession(QObject):
 
     @property
     def can_send(self) -> bool:
-        return (self.state == "running" and not self._command and self._uart is not None
-                and self._uart.state() == QAbstractSocket.SocketState.ConnectedState)
+        return (self.state == "running" and not self._command and 0 in self._uarts
+                and self._uarts[0].state() == QAbstractSocket.SocketState.ConnectedState)
 
     @property
     def gpio_ready(self) -> bool:
         return self._gpio_version != 0
 
-    def load(self, board: EspBoard, path: Path, storage=None) -> None:
+    def load(self, board: EspBoard, path: Path, storage=None, source: str = "") -> None:
         self.close()
-        self._serial.clear()
+        self._forget_serial()
         self.state = "preparing"
         self.filename = path.name
         self._board = board
+        self._named_rates = frozenset(map(int, re.findall(r"\b[1-9]\d{2,6}\b", source)))
         self._prepared = SimpleQueue()
         # The worker holds no Qt objects, so a slow file cannot delay closing the window.
         threading.Thread(target=_prepare, args=(self._prepared, board, path, storage),
@@ -110,6 +126,47 @@ class EspSession(QObject):
             self._fail(f"QEMU timed out during {command}.{self._details()}")
         if self._gpio_deadline and time.monotonic() >= self._gpio_deadline:
             self._lose_gpio("QEMU stopped answering GPIO requests.")
+        if self.state == "running" and not self._command and time.monotonic() >= self._pins_at:
+            self._pins_at = time.monotonic() + .3
+            for name, query in UARTS[self._board.machine].queries().items():
+                self._ask(name, query)
+            for number in self.uarts:
+                self._ask_rate(number)
+
+    def _ask(self, name, query) -> None:
+        """Read registers of the chip. The answer comes back to _read_uart_registers()."""
+        if name not in self._asked:
+            self._asked.add(name)
+            self._send_qmp("human-monitor-command", f"uart-{name}", {"command-line": query})
+
+    def _ask_rate(self, number) -> None:
+        self._ask(f"rate{number}", UARTS[self._board.machine].rate_query(number))
+
+    def _read_uart_registers(self, name, reply) -> None:
+        self._asked.discard(name)
+        words = [int(word, 16) for word in re.findall(r"\b0x([0-9a-fA-F]{8})\b", str(reply.get("return", "")))]
+        chip, before = UARTS[self._board.machine], (self.uarts, dict(self.rates))
+        if name.startswith("rate"):
+            number = int(name[4:])
+            try:
+                if rates := chip.rates(words):
+                    self.rates[number] = likely_rate(rates, MONITOR_BAUD_RATES, self._named_rates)
+            except IndexError:
+                pass  # an answer without registers: the last known rate stays
+            self._sort_serial(number)
+            self._deliver(number)
+        else:
+            self._pin_words[name] = words
+            if len(self._pin_words.get("matrix", ())) == chip.pins and len(self._pin_words.get("pads", ())) == 2:
+                self.uarts = chip.ports(self._board.uart_pins, self._pin_words["matrix"], self._pin_words["pads"])
+        if (self.uarts, self.rates) != before:
+            self.uarts_changed.emit()
+
+    def _sort_serial(self, number) -> None:
+        """Keep what a UART sent together with the baud rate that it was sent at."""
+        if data := self._arrived.pop(number, None):
+            self._serial.append((number, self.rates.get(number), bytes(data[-65536:])))
+            del self._serial[:-64]
 
     def _gpio_request(self, command, prop, identifier, **arguments) -> None:
         self._send_qmp(command, identifier, {"path": "gpio", "property": prop, **arguments})
@@ -167,17 +224,19 @@ class EspSession(QObject):
 
     def _launch(self, executable: Path, folder: tempfile.TemporaryDirectory) -> None:
         self._folder = folder
-        if not self._server.listen(QHostAddress(QHostAddress.SpecialAddress.LocalHost), 0):
-            self._fail(f"Could not open the virtual UART: {self._server.errorString()}")
-            return
+        servers = self._servers[:len(UARTS[self._board.machine].bases)]
+        for server in servers:
+            if not server.listen(QHostAddress(QHostAddress.SpecialAddress.LocalHost), 0):
+                self._fail(f"Could not open the virtual UART: {server.errorString()}")
+                return
         if not self._monitor_server.listen(QHostAddress(QHostAddress.SpecialAddress.LocalHost), 0):
             self._fail(f"Could not open the emulator's control port: {self._monitor_server.errorString()}")
             return
-        uart = f"tcp:127.0.0.1:{self._server.serverPort()},server=off"
         monitor = f"tcp:127.0.0.1:{self._monitor_server.serverPort()},server=off,nodelay=on"
         args = ["-machine", self._board.machine, "-display", "none", "-monitor", "none",
-                "-nic", "none", "-qmp", monitor, "-serial", uart, "-S",
-                "-drive", "file=flash.bin,if=mtd,format=raw"]
+                "-nic", "none", "-qmp", monitor, "-S", "-drive", "file=flash.bin,if=mtd,format=raw"]
+        for server in servers:
+            args += ["-serial", f"tcp:127.0.0.1:{server.serverPort()},server=off"]
         if self._board.machine == "esp32c3":
             args += ["-icount", "3"]
         if self._board.machine == "esp32s3":
@@ -198,26 +257,36 @@ class EspSession(QObject):
         self._monitor.readyRead.connect(self._read_qmp)
         self._read_qmp()
 
-    def _attach_uart(self) -> None:
-        self._uart = self._server.nextPendingConnection()
-        self._server.close()
-        self._uart.readyRead.connect(self._read_uart)
-        self._uart.disconnected.connect(self.changed)
-        self._read_uart()
+    def _attach_uart(self, number) -> None:
+        uart = self._uarts[number] = self._servers[number].nextPendingConnection()
+        self._servers[number].close()
+        uart.readyRead.connect(lambda: self._read_uart(number))
+        uart.disconnected.connect(self.changed)
+        self._read_uart(number)
         self.changed.emit()
 
-    def _read_uart(self) -> None:
-        self._serial.extend(bytes(self._uart.readAll()))
-        del self._serial[:-65536]
+    def _read_uart(self, number) -> None:
+        self._arrived.setdefault(number, bytearray()).extend(bytes(self._uarts[number].readAll()))
+        if self._arrived[number] and self._negotiated:
+            self._ask_rate(number)
 
-    def take_serial(self) -> bytes:
-        output = bytes(self._serial)
-        self._serial.clear()
+    def take_serial(self) -> list[tuple]:
+        """What the UARTs sent since the last call: [(number, baud rate or None, bytes), ...]."""
+        output, self._serial = self._serial, []
         return output
 
-    def send(self, data: bytes) -> None:
-        if self.can_send and self._uart.bytesToWrite() < 65536:
-            self._uart.write(data)
+    def send(self, data: bytes, number: int = 0, sent: float | None = None) -> None:
+        """Bring bytes to a UART that were sent at the baud rate ``sent``. The UART's own rate is read first."""
+        waiting = self._to_send.setdefault(number, [])
+        if self.can_send and number in self._uarts and len(waiting) < 4096:
+            waiting.append((bytes(data), sent))
+            self._ask_rate(number)
+
+    def _deliver(self, number) -> None:
+        uart, waiting = self._uarts.get(number), self._to_send.pop(number, ())
+        if self.can_send and uart is not None and uart.bytesToWrite() < 65536:
+            for data, sent in waiting:
+                uart.write(received(data, sent, self.rates.get(number)))
 
     def play(self) -> None:
         if self.can_control and self.state != "running":
@@ -234,7 +303,7 @@ class EspSession(QObject):
 
     def reset(self) -> None:
         if self.can_control:
-            self._serial.clear()
+            self._forget_serial()
             self._execute("system_reset")
 
     def _execute(self, command: str) -> None:
@@ -266,6 +335,8 @@ class EspSession(QObject):
                 self._execute("qmp_capabilities")
             elif reply.get("id") == "gpio-state" and self._gpio_deadline:
                 self._read_gpio(reply)
+            elif str(reply.get("id")).startswith("uart-"):
+                self._read_uart_registers(reply["id"][5:], reply)
             elif reply.get("id") == "gpio-drive":
                 self._drive_pending = False
                 if "error" in reply:
@@ -301,6 +372,11 @@ class EspSession(QObject):
                 if event in ("STOP", "RESUME"):
                     self.state = "running" if event == "RESUME" else "paused"
                     self.changed.emit()
+
+    def _forget_serial(self) -> None:
+        self._serial.clear()
+        self._arrived.clear()
+        self._to_send.clear()
 
     def _read_messages(self) -> None:
         self._messages = (self._messages + bytes(self._process.readAll()))[-8192:]
@@ -356,15 +432,19 @@ class EspSession(QObject):
             self._monitor.abort()
             self._monitor.deleteLater()
             self._monitor = None
-        self._server.close()
-        if self._uart is not None:
-            self._read_uart()
-            self._uart.disconnected.disconnect(self.changed)
-            self._uart.readyRead.disconnect(self._read_uart)
-            self._uart.abort()
-            self._uart.deleteLater()
-            self._uart = None
-        for server in (self._monitor_server, self._server):
+        for number, uart in self._uarts.items():
+            self._arrived.setdefault(number, bytearray()).extend(bytes(uart.readAll()))
+            self._sort_serial(number)
+            with QSignalBlocker(uart):
+                uart.abort()
+            uart.deleteLater()
+        self._uarts = {}
+        self._asked.clear()
+        self._pin_words = {}
+        self.uarts, self.rates = {}, {}
+        for server in self._servers:
+            server.close()
+        for server in (self._monitor_server, *self._servers):
             while server.hasPendingConnections():
                 pending = server.nextPendingConnection()
                 pending.abort()

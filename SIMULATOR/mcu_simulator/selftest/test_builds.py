@@ -20,7 +20,7 @@ from gui import theme
 from gui.build_cache import WORKSPACES, Firmware, Workspace, _dependencies
 from gui.esp_session import EspSession
 from gui.main_window import MainWindow
-from gui.projects import open_project
+from gui.projects import new_project, open_project
 from gui.sketch_project import Sketch, SketchFolder
 from gui.uno_sketch import ArduinoSketchPanel
 from direct.verify_secret_keys import Computer, FakeVault
@@ -142,7 +142,7 @@ def check_play_and_upload(log: Path) -> None:
 
     window = MainWindow()
     window.show()
-    window._new_project()
+    window._replace_project(new_project(board_key="uno"))
     panel, console = window.sketch_panel, window.sketch_panel.console
     light = lambda: window.scene.board.lamps["l"]
     window._set_usb_enabled(MCU, True)
@@ -192,7 +192,7 @@ def check_play_and_upload(log: Path) -> None:
     second, third = (window._add_part(f"board:{key}", QPointF(600 + 500 * index, 0))
                      for index, key in enumerate(("esp32", "esp32-devkit-v4")))
     loaded = []
-    with patch.object(EspSession, "load", lambda session, board, path, storage=None: loaded.append(path.read_text())), \
+    with patch.object(EspSession, "load", lambda session, board, path, storage=None, source="": loaded.append(path.read_text())), \
             patch.object(os, "cpu_count", return_value=12):
         for uid in (second, third):
             window._programs[uid].sketch.editor.setPlainText(f"void setup() {{}} // {uid}")
@@ -227,7 +227,7 @@ def check_play_and_upload(log: Path) -> None:
         window.close()
         reopened = MainWindow()
         reopened.show()
-        reopened._new_project()
+        reopened._replace_project(new_project(board_key="uno"))
         for uid, sketch in snapshot:
             if uid == MCU:
                 reopened._programs[uid].sketch.set_sketch(sketch)
@@ -296,7 +296,8 @@ def check_secret_key_builds(root: Path, log: Path) -> None:
     until(panel.compile_button.isEnabled)
     assert "could not compile" in panel.console.toPlainText() and label not in panel.console.toPlainText()
     for build in builds:
-        assert list(Path(build.storage.name).iterdir()) == [build.path]
+        left = [path for path in Path(build.storage.name).rglob("*") if path.is_file() and path.name != "one-build-only"]
+        assert left == [build.path], "A build must leave no header with the keys"
         build.storage.cleanup()
     assert all(label.encode() not in path.read_bytes() for path in folder.root.rglob("*") if path.is_file())
     for path in (root / "cache" / "firmware").glob("*.zip"):
@@ -320,7 +321,7 @@ if __name__ == "__main__":
         print("Stored builds follow their libraries, and each build owns its folder")
         header, compiler, log = root / "Demo.h", root / "arduino-cli", root / "runs.log"
         header.touch()
-        compiler.write_text(COMPILER.format(python=sys.executable, header=str(header), log=str(log)), encoding="utf-8")
+        compiler.write_text(COMPILER.format(python=Path(sys.executable).as_posix(), header=str(header), log=str(log)), encoding="utf-8")
         compiler.chmod(0o755)
         if os.name == "nt":
             script, compiler = compiler, root / "arduino-cli.cmd"

@@ -14,19 +14,21 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QLinearGradient,
-                           QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QImage,
-                           QRadialGradient, QTransform)
+from PySide6.QtGui import (QBitmap, QBrush, QColor, QFont, QFontMetricsF, QLinearGradient,
+                           QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QImage, QPolygonF,
+                           QRadialGradient, QRegion, QTransform)
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsObject
 from PySide6.QtSvg import QSvgRenderer
 
 from gui import theme
 from gui.damage_art import StressMarks
-from gui.wire_routes import GRID, project_on_segment, snap
+from gui.wire_routes import GRID, PITCH, project_on_segment, snap
 from sim.avr.machine import BOARD_PINS, I2C_PINS, SPI_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
 from sim.esp32 import ESP_BOARDS
 from sim.pinhub import MCU
+from sim.parts import create_part
 from sim.parts.basic import BreadboardPart
+from sim.parts.diodes import DiodePart
 from sim.parts.integrated import ACSupply, DCSupply, LogicIC
 
 POWER_WIRE_COLOR = "#d92626"
@@ -194,10 +196,49 @@ class Pad:
         self.terminal = name if terminal is None else terminal
 
 
+def on_pitch(points) -> list[QPointF]:
+    """Pins at the distances a breadboard's holes have, with the first one on the wiring grid."""
+    points = list(points)
+    start = points[0]
+    return [QPointF(snap(start.x()) + PITCH * round((point.x() - start.x()) / PITCH),
+                    snap(start.y()) + PITCH * round((point.y() - start.y()) / PITCH)) for point in points]
+
+
+def _silhouette(paint, rect: QRectF) -> tuple[QPainterPath, QPainterPath]:
+    """What a drawing covers, as an area to click on and as an outline. Shadows and glows do not count."""
+    image = QImage(math.ceil(rect.width()), math.ceil(rect.height()), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    with QPainter(image) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(-rect.topLeft())
+        paint(painter)
+    area = QPainterPath()
+    area.setFillRule(Qt.FillRule.WindingFill)
+    area.addRegion(QRegion(QBitmap.fromImage(image.createAlphaMask(Qt.ImageConversionFlag.ThresholdDither))))
+    area.translate(rect.topLeft())
+    return area, area.simplified()
+
+
+@lru_cache(maxsize=128)
+def _part_silhouette(kind: str, props: tuple) -> tuple[QPainterPath, QPainterPath]:
+    item = make_part_item(create_part(kind, "", dict(props)))  # a new one: nothing glows or reads out
+    return _silhouette(lambda painter: item.draw_body(painter, item.wire_body()), item.body_bounds())
+
+
+def _outline_group(item, painter: QPainter, outline: QPainterPath) -> None:
+    """Show which parts are chosen while there are several. One chosen part carries no mark."""
+    if item.isSelected() and item.scene() is not None and len(item.scene().selectedItems()) > 1:
+        painter.setPen(QPen(QColor(theme.accent()), 1.6))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(outline)
+
+
 class PartItem(StressMarks, QGraphicsObject):
     """Base class: owns the engine part, draws body + pads, handles wiring."""
 
-    CAPTION_GAP = 10  # clear of the dashed box around a selected part
+    CAPTION_GAP = 6
+    PLUGS = True  # its pins fit the holes of a breadboard
+    LOOKS = ("cols", "rows", "horn")  # the properties that change its outline
 
     def __init__(self, part, parent=None):
         super().__init__(parent)
@@ -211,6 +252,7 @@ class PartItem(StressMarks, QGraphicsObject):
         self._last_live = False
         self.mirrored = False
         self.caption_offset = QPointF()  # how far the name was moved from its place, in the part's own directions
+        self._hit = None  # its look, and the area it covers with it
         self._layout_pads()
         self._measure_caption()
         center = self.wire_body().center()
@@ -267,26 +309,48 @@ class PartItem(StressMarks, QGraphicsObject):
         w, h = self.part.SIZE
         return QRectF(0, 0, w, h + 28)
 
-    def shape(self) -> QPainterPath:
-        w, h = self.part.SIZE
-        path = QPainterPath()
-        path.setFillRule(Qt.FillRule.WindingFill)
-        body = QRectF(-4, -4, w + 8, h + 8)
-        inside = body.adjusted(9, 9, -9, -9)
-        path.addRoundedRect(body, 8, 8)
+    def body(self) -> tuple[QPainterPath, QPainterPath]:
+        """What the drawing covers: the area that a click takes hold of, and its outline."""
+        return _part_silhouette(self.part.KIND, self._look())
+
+    def _look(self) -> tuple:
+        return tuple((name, self.part.props[name]) for name in self.LOOKS if name in self.part.props)
+
+    def _pin_reach(self) -> QPainterPath:
+        """Where a press takes a pin, which can lie beside the drawing. It matches pad_at()."""
+        reach = QPainterPath()
         for pad in self._pads:
-            if not inside.contains(pad.pos):
-                path.addEllipse(pad.pos, 9, 9)
+            x, y = pad.pos.toTuple()
+            reach.addPolygon(QPolygonF([QPointF(x, y - 9), QPointF(x + 9, y), QPointF(x, y + 9), QPointF(x - 9, y)]))
+            reach.closeSubpath()
+        return reach
+
+    def shape(self) -> QPainterPath:
+        """The drawing itself and the reach of its pins, so a press beside the part does not take it."""
+        look = self._look()
+        if self._hit is None or self._hit[0] != look:
+            area = QPainterPath(self.body()[0])
+            area.addPath(self._pin_reach())
+            self._hit = look, area
+        if not self.captioned:
+            return self._hit[1]
+        path = QPainterPath(self._hit[1])
         path.addRect(self.caption_bounds())
         return path
+
+    @property
+    def captioned(self) -> bool:
+        """Whether its name shows on the canvas."""
+        return getattr(self.scene(), "captions", True)
 
     def _layout_pads(self) -> None:
         key = self.art_key()
         box = _art_box(key, self.wire_body())
         pins = WOKWI_ART[key]["pins"]
         names = PIN_NAMES.get(self.part.KIND, PIN_NAMES.get(key, {}))
-        self._pads = [Pad(name, _art_point(key, box, pins[names.get(name, name)]), info.get("label", name))
-                      for name, info in self.part.terminals().items()]
+        terminals = self.part.terminals()
+        spots = on_pitch(_art_point(key, box, pins[names.get(name, name)]) for name in terminals)
+        self._pads = [Pad(name, spot, info.get("label", name)) for spot, (name, info) in zip(spots, terminals.items())]
 
     def art_key(self) -> str:
         return self.part.KIND
@@ -384,18 +448,12 @@ class PartItem(StressMarks, QGraphicsObject):
         y = pad.pos.y() - 12 if pad.pos.y() > h / 2 else pad.pos.y() + 10
         return QPointF(x, y)
 
-    def _selection_rect(self) -> QRectF:
-        return self.wire_body().adjusted(-8, -8, 8, 8)
-
     def paint(self, painter: QPainter, option, widget=None) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.part.SIZE
-        if self.isSelected():
-            painter.setPen(QPen(QColor(theme.accent()), 1.4, Qt.PenStyle.DashLine))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(self._selection_rect(), 10, 10)
         self.draw_body(painter, QRectF(0, 0, w, h))
         self.paint_stress(painter, self.stress_area())
+        _outline_group(self, painter, self.body()[1])
 
     def paint_caption(self, painter: QPainter) -> None:
         """Draw the name. The scene does this after every part, so a name on top of another part stays in view."""
@@ -425,7 +483,7 @@ class PartItem(StressMarks, QGraphicsObject):
 
     # ── events ───────────────────────────────────────────────────────────────
     def hoverMoveEvent(self, event):
-        if getattr(self.scene(), "editable", False) and self.caption_bounds().contains(event.pos()):
+        if getattr(self.scene(), "editable", False) and self.captioned and self.caption_bounds().contains(event.pos()):
             self.setCursor(Qt.CursorShape.SizeAllCursor)
         else:
             self.unsetCursor()
@@ -441,8 +499,8 @@ class PartItem(StressMarks, QGraphicsObject):
             self.prepareGeometryChange()
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange:
             scene = self.scene()
-            if scene is not None and hasattr(scene, "snap"):
-                return scene.snap(value)
+            if scene is not None and hasattr(scene, "seat"):
+                return scene.seat(self, value)
         if change in (QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged,
                       QGraphicsItem.GraphicsItemChange.ItemRotationHasChanged,
                       QGraphicsItem.GraphicsItemChange.ItemTransformHasChanged):
@@ -472,13 +530,22 @@ def _light_glow(painter, center: QPointF, color: QColor, radius: float, brightne
 class LedItem(PartItem):
     def _layout_pads(self) -> None:
         super()._layout_pads()
-        # Preserve the existing anode's lower grid position in saved circuits.
-        self.pad_named("A").pos += QPointF(0, GRID)
+        for pad in self._pads:  # below the drawing, whose legs draw_body() makes longer
+            pad.pos += QPointF(0, GRID)
 
     def pad_at(self, local: QPointF, radius: float = 9) -> Pad | None:
         pad = super().pad_at(local, radius)
-        return pad or next((lead for lead in self._pads if abs(local.x() - lead.pos.x()) <= 3
-                            and 0 <= lead.pos.y() - local.y() <= 13), None)
+        return pad or next((lead for lead in self._pads if self._lead(lead).contains(local)), None)
+
+    @staticmethod
+    def _lead(pad: Pad) -> QRectF:
+        return QRectF(pad.pos.x() - 3, pad.pos.y() - 13, 6, 13)
+
+    def _pin_reach(self) -> QPainterPath:
+        reach = super()._pin_reach()
+        for pad in self._pads:
+            reach.addRect(self._lead(pad))
+        return reach
 
     def _pad_label_origin(self, pad: Pad, width: float) -> QPointF:
         offset = -width - 7 if pad.pos.x() < self.wire_body().center().x() else 7
@@ -518,13 +585,26 @@ class LedItem(PartItem):
 
 
 class RgbLedItem(PartItem):
+    BOX = QRectF(0, 0, 59, 101.65)  # as large as a single LED: its drawing ends in empty space
+    PIN_X = {"R": 10, "COM": 25, "G": 40, "B": 55}
+
+    def _layout_pads(self) -> None:
+        self._pads = [Pad(name, QPointF(self.PIN_X[name], 75), info["label"])
+                      for name, info in self.part.terminals().items()]
+
+    def caption_frame(self) -> QRectF:
+        return self.wire_body()
+
     def routing_body(self) -> QRectF:
         return super().routing_body().adjusted(0, 0, 0, -20)
 
     def draw_body(self, painter, rect):
         state = self._last_state or self.part.state()
         channels = [state["display_channels"][channel] for channel in "RGB"]
-        box = _art_box("rgbled", rect)
+        box = self.BOX
+        painter.setPen(QPen(QColor("#8c8c8c"), 2.2))
+        for pad in self._pads:  # its legs are spread to the distance of a breadboard's holes
+            painter.drawLine(_art_point("rgbled", box, WOKWI_ART["rgbled"]["pins"][pad.name]) - QPointF(0, 3), pad.pos)
         center = _art_point("rgbled", box, WOKWI_ART["rgbled"]["lens"])
         if strongest := max(channels):
             color = QColor.fromRgbF(*(value / strongest for value in channels))
@@ -537,8 +617,13 @@ class RgbLedItem(PartItem):
 
 class ButtonItem(PartItem):
     def draw_body(self, painter, rect):
-        key = "button-pressed" if self.part.state()["pressed"] else "button"
+        state = self.part.state()
+        key = "button-pressed" if state["pressed"] else "button"
         _paint_art(painter, key, _art_box("button", rect))
+        if state["held"]:
+            painter.setPen(QPen(QColor(theme.accent()), 2.4))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(rect.center(), 13, 13)
 
 
 class PotItem(PartItem):
@@ -593,21 +678,27 @@ class ResistorItem(PartItem):
 def _breadboard_svg(kind: str) -> tuple[QSvgRenderer, dict[str, QPointF]]:
     root = ElementTree.parse(MODEL_ART / "COMPONENTS" / "BREADBOARDS" / f"{kind}.svg").getroot()
     rails = {"tp": "T+", "tn": "T-", "bp": "B+", "bn": "B-"}
+    scale = PITCH / 10  # the drawing's holes are 10 units apart
+    holes = root.findall(".//{*}use")
+    first = next(hole for hole in holes if hole.get("id") == "a1")
+    x, y = float(first.get("x")), float(first.get("y"))
     centers = {}
-    for hole in root.findall(".//{*}use"):
+    for hole in holes:
         label = hole.get("id", "")
         row = label.rstrip("0123456789")
         name = rails.get(row, row.upper()) + label[len(row):]
-        x, y = snap(float(hole.get("x"))), snap(float(hole.get("y")))
+        # Every hole, the rails included, lies on one lattice: a part can stand in a rail and a strip at once.
+        column, line = (math.floor((float(hole.get(axis)) - start) / 10 + .5) for axis, start in (("x", x), ("y", y)))
+        center = QPointF(snap(x * scale) + column * PITCH, snap(y * scale) + line * PITCH)
         # Draw each socket at its wire anchor without changing the source SVG.
-        hole.set("x", str(x))
-        hole.set("y", str(y))
-        centers[name] = QPointF(x, y)
+        hole.set("x", str(center.x() / scale))
+        hole.set("y", str(center.y() / scale))
+        centers[name] = center
     return QSvgRenderer(ElementTree.tostring(root)), centers
 
 
 class BreadboardItem(PartItem):
-    PITCH = 2 * GRID
+    PLUGS = False
     LEGACY_ROWS = ("T+", "T-", *"ABCDEFGHIJ", "B+", "B-")
 
     def __init__(self, part, parent=None):
@@ -617,23 +708,32 @@ class BreadboardItem(PartItem):
     def _layout_pads(self):
         if self.part.KIND == BreadboardPart.KIND:
             for index, row in enumerate(self.LEGACY_ROWS):
-                gaps = int(index >= 2) + int(index >= 7) + int(index >= 12)
-                y = (1 + index + gaps) * self.PITCH
+                gaps = int(index >= 2) + 2 * int(index >= 7) + int(index >= 12)
+                y = (1 + index + gaps) * PITCH
                 for column in self.part.COLUMNS:
                     name = f"{row}{column}"
-                    self._pads.append(Pad(name, QPointF(30 + (column - 1) * self.PITCH, y), name))
+                    self._pads.append(Pad(name, QPointF(45 + (column - 1) * PITCH, y), name))
         else:
             _, centers = _breadboard_svg(self.part.KIND)
             self._pads = [Pad(name, center, name) for name, center in centers.items()]
         self._pads_by_name = {pad.name: pad for pad in self._pads}
+        self._holes = {pad.pos.toTuple(): pad for pad in self._pads}
 
     def pad_named(self, name):
         return self._pads_by_name.get(name)
 
+    def hole_near(self, local: QPointF) -> Pad | None:
+        """The hole whose square of the lattice this point is in."""
+        start = self._pads[0].pos
+        return self._holes.get((start.x() + PITCH * round((local.x() - start.x()) / PITCH),
+                                start.y() + PITCH * round((local.y() - start.y()) / PITCH)))
+
     def pad_at(self, local):
-        if self.wire_body().contains(local):
-            return super().pad_at(local, self.PITCH / 2)
-        return None
+        hole = self.hole_near(local)
+        return hole if hole is not None and (hole.pos - local).manhattanLength() < PITCH / 2 else None
+
+    def _pin_reach(self):
+        return QPainterPath()  # its holes are all on the board itself
 
     def _pad_label_origin(self, pad, width):
         return pad.pos + QPointF(-width / 2, -7)
@@ -642,7 +742,7 @@ class BreadboardItem(PartItem):
         painter.setPen(QPen(color, 1.3))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         for hole in self.part.connected_holes(name):
-            painter.drawEllipse(self.mapToScene(self._pads_by_name[hole].pos), 4, 4)
+            painter.drawEllipse(self.mapToScene(self._pads_by_name[hole].pos), 6, 6)
 
     def draw_body(self, painter, rect):
         if self.part.KIND != BreadboardPart.KIND:
@@ -655,32 +755,65 @@ class BreadboardItem(PartItem):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#d4cebf"))
         gutter = (self.pad_named("E1").pos.y() + self.pad_named("F1").pos.y()) / 2
-        painter.drawRoundedRect(QRectF(6, gutter - 4.5, rect.width() - 12, 9), 2, 2)
+        painter.drawRoundedRect(QRectF(9, gutter - 7, rect.width() - 18, 14), 3, 3)
 
         font = QFont()
-        font.setPixelSize(8)
+        font.setPixelSize(12)
         painter.setFont(font)
         for row in self.LEGACY_ROWS:
             point = self.pad_named(f"{row}1").pos
             if row.endswith(("+", "-")):
                 color = QColor("#b3423a" if row.endswith("+") else "#356f9a")
                 painter.setPen(QPen(color, 1.2))
-                painter.drawLine(QPointF(22, point.y() + 4), QPointF(rect.right() - 11, point.y() + 4))
+                painter.drawLine(QPointF(33, point.y() + 7), QPointF(rect.right() - 16, point.y() + 7))
                 label = "+" if row.endswith("+") else "−"
             else:
                 painter.setPen(QColor("#605c51"))
                 label = row
-            self._draw_label(painter, QRectF(9, point.y() - 5, 9, 10), label)
+            self._draw_label(painter, QRectF(12, point.y() - 8, 14, 16), label)
 
-        font.setPixelSize(7)
+        font.setPixelSize(10)
         painter.setFont(font)
         painter.setPen(QColor("#605c51"))
         for column in self.part.COLUMNS:
             x = self.pad_named(f"A{column}").pos.x()
-            self._draw_label(painter, QRectF(x - 6, gutter - 4.5, 12, 9), str(column))
+            self._draw_label(painter, QRectF(x - 8, gutter - 7, 16, 14), str(column))
 
         for pad in self._pads:
-            _paint_art(painter, "socket", QRectF(pad.pos.x() - 3.5, pad.pos.y() - 3.5, 7, 7))
+            _paint_art(painter, "socket", QRectF(pad.pos.x() - 5, pad.pos.y() - 5, 10, 10))
+
+
+class DiodeItem(PartItem):
+    # The case's length and thickness, its colour and its band's.
+    CASES = {"diode": (27, 14, "#26282b", "#c9ced3"), "diode-signal": (20, 10, "#c8602a", "#17181a"),
+             "diode-schottky": (27, 14, "#26282b", "#c9ced3"), "diode-zener": (22, 12, "#b9472f", "#17181a"),
+             "diode-tvs": (32, 18, "#26282b", None)}
+
+    def _layout_pads(self) -> None:
+        self._pads = [Pad(name, QPointF(x, 10), info["label"])
+                      for x, (name, info) in zip((0, 60), self.part.terminals().items())]
+
+    def caption(self) -> str:
+        volts = self.part.props.get("voltage")
+        return self.part.LABEL if volts is None else f"{volts:g} V {self.part.LABEL.removesuffix(' diode')}"
+
+    def draw_body(self, painter, rect):
+        length, thickness, color, band = self.CASES[self.part.KIND]
+        painter.setPen(QPen(QColor("#9aa0a6"), 2.4))
+        painter.drawLine(QPointF(0, 10), QPointF(60, 10))
+        case = QRectF(0, 0, length, thickness)
+        case.moveCenter(QPointF(30, 10))
+        shine = QLinearGradient(case.topLeft(), case.bottomLeft())
+        shine.setColorAt(0, QColor(color).lighter(150))
+        shine.setColorAt(.45, QColor(color))
+        shine.setColorAt(1, QColor(color).darker(150))
+        painter.setPen(QPen(QColor(color).darker(190), .8))
+        painter.setBrush(shine)
+        painter.drawRoundedRect(case, 3, 3)
+        if band:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(band))
+            painter.drawRect(QRectF(case.right() - length * .26, case.top() + .5, length * .13, thickness - 1))
 
 
 class BuzzerItem(PartItem):
@@ -739,27 +872,27 @@ def _servo_art(kind: str, horn_style: str) -> tuple[QSvgRenderer, QSvgRenderer] 
 
 class ServoItem(PartItem):
     ART_PIVOT = QPointF(200.15, 173.19)
-    MOTOR_X = 84
-    MOTOR_SCALE = 0.165
+    MOTOR_X = 126
+    MOTOR_SCALE = 0.2475
 
     def _layout_pads(self):
         key = "servo-connector"
         connector = WOKWI_ART[key]
         pins = connector["pins"]
         x, y = pins["V+"]
-        scale = 2 * GRID / (pins["PWM"][1] - y)
+        scale = PITCH / (pins["PWM"][1] - y)
         w, h = connector["size"]
-        self._connector_box = QRectF(-x * scale, 40 - y * scale, w * scale, h * scale)
+        self._connector_box = QRectF(-x * scale, 60 - y * scale, w * scale, h * scale)
         self._pads = [Pad(name, _art_point(key, self._connector_box, pins[PIN_NAMES["servo"][name]]),
                           data["label"]) for name, data in self.part.terminals().items()]
 
     def caption_frame(self) -> QRectF:
-        return QRectF(self.MOTOR_X - 26, 0, 52, self.part.SIZE[1])
+        return QRectF(self.MOTOR_X - 39, 0, 78, self.part.SIZE[1])
 
     def _readout(self):
         width = 88 if self.part.KIND == "servo-360" else 68
-        # The longest horn reaches nearly nine units past the housing edge.
-        return self._edge_readout(QPointF(self.MOTOR_X, -4), -1, width)
+        # The longest horn reaches nearly fourteen units past the housing edge.
+        return self._edge_readout(QPointF(self.MOTOR_X, -8), -1, width)
 
     def boundingRect(self) -> QRectF:
         return super().boundingRect().united(self._readout_bounds().adjusted(-1, -1, 1, 1))
@@ -773,7 +906,7 @@ class ServoItem(PartItem):
 
     def pad_at(self, local: QPointF, radius: float = 9) -> Pad | None:
         return super().pad_at(local, radius) or next((pad for pad in self._pads
-            if 0 <= local.x() - pad.pos.x() <= 16 and abs(local.y() - pad.pos.y()) <= 3), None)
+            if 0 <= local.x() - pad.pos.x() <= 24 and abs(local.y() - pad.pos.y()) <= 4), None)
 
     def _pad_label_origin(self, pad: Pad, width: float) -> QPointF:
         return pad.pos + QPointF(-width - 8, -5)
@@ -788,7 +921,7 @@ class ServoItem(PartItem):
             housing, arm = art
             view = housing.viewBoxF()
             offset = (self.ART_PIVOT - view.topLeft()) * self.MOTOR_SCALE
-            box = QRectF(self.MOTOR_X - offset.x(), 1, view.width() * self.MOTOR_SCALE,
+            box = QRectF(self.MOTOR_X - offset.x(), 1.5, view.width() * self.MOTOR_SCALE,
                          view.height() * self.MOTOR_SCALE)
             pivot = box.topLeft() + offset
             _draw_svg(painter, housing, box)
@@ -878,6 +1011,7 @@ class LcdItem(PartItem):
 
     def refresh(self) -> None:
         if self._pin_layout != self.art_key():
+            self.prepareGeometryChange()
             self._layout_pads()
             if self.scene() is not None:
                 self.scene().schedule_wire_layout(self)
@@ -924,6 +1058,7 @@ PART_ITEM_CLASSES = {
     "button": ButtonItem,
     "pot": PotItem,
     "resistor": ResistorItem,
+    **dict.fromkeys(DiodeItem.CASES, DiodeItem),
     "buzzer": BuzzerItem,
     "ldr": PartItem,
     "servo": ServoItem,
@@ -946,14 +1081,14 @@ class ICItem(PartItem):
         half = len(pins) // 2
         chip_scale = self.part.SIZE[0] / (half * 100 + 80)
         translator = self.part.MODEL.operation == "translator"
+        first = snap(72.5 * self.part.SIZE[0] / 730 if translator else 90 * chip_scale)
+        edge = 7 if translator else 4
         for pin, label in enumerate(pins, 1):
             if label == "NC":
                 continue
             column = pin - 1 if pin <= half else len(pins) - pin
-            x = (72.5 + 65 * column) * self.part.SIZE[0] / 730 if translator else (90 + 100 * column) * chip_scale
-            edge = 7 if translator else 4
             y = self.part.SIZE[1] - edge if pin <= half else edge
-            self._pads.append(Pad(self.part.terminal_name(pin), QPointF(x, y), f"{pin} · {label}"))
+            self._pads.append(Pad(self.part.terminal_name(pin), QPointF(first + column * PITCH, y), f"{pin} · {label}"))
 
     def draw_body(self, painter, rect):
         _draw_svg(painter, _component_svg(f"INTEGRATED-CIRCUITS/{self.part.MODEL.asset}.svg"), rect)
@@ -968,6 +1103,7 @@ def supply_reading(value, unit):
 
 
 class DCSupplyItem(PartItem):
+    PLUGS = False
     KNOBS = (("voltage", "volts", "V", "CV", 116),
              ("current_limit", "amps", "A", "CC", 274),
              ("power_limit", "watts", "W", "CP", 432))
@@ -991,7 +1127,7 @@ class DCSupplyItem(PartItem):
         return QPointF(w * x / 640, h * y / 650)
 
     def _layout_pads(self):
-        self._pads = [Pad(name, self._panel_point(x, 580), info["label"], snap_to_grid=False)
+        self._pads = [Pad(name, self._panel_point(x, 580), info["label"])
                       for x, (name, info) in zip((289, 342), self.part.terminals().items())]
 
     def _panel_coords(self, local):
@@ -1082,10 +1218,10 @@ class DCSupplyItem(PartItem):
         _draw_svg(painter, self._art(state["enabled"]), rect)
         reading_font = QFont(painter.font())
         reading_font.setBold(True)
-        reading_font.setPixelSize(13)
+        reading_font.setPixelSize(15)
         setting_font = QFont(reading_font)
         setting_font.setWeight(QFont.Weight.DemiBold)
-        setting_font.setPixelSize(9)
+        setting_font.setPixelSize(11)
         for (control, output, unit, mode, row), setting in zip(self.KNOBS, state["settings"]):
             limit = getattr(type(self.part), control).maximum
             angle = math.radians(135 + self.KNOB_SWEEP * setting / limit)
@@ -1105,12 +1241,12 @@ class DCSupplyItem(PartItem):
                 continue
             painter.setFont(reading_font)
             painter.setPen(QColor("#123721"))
-            painter.drawText(display.adjusted(0, 1, 0, -10), Qt.AlignmentFlag.AlignCenter,
+            painter.drawText(display.adjusted(0, 1, 0, -12), Qt.AlignmentFlag.AlignCenter,
                              supply_reading(state[output], unit))
             painter.setFont(setting_font)
             painter.setPen(QColor("#193a60" if self.adjusting == control else "#3c4c51"))
             label = "Limit" if control.endswith("limit") else "Target"
-            painter.drawText(display.adjusted(0, 16, 0, 0), Qt.AlignmentFlag.AlignCenter,
+            painter.drawText(display.adjusted(0, 19, 0, 0), Qt.AlignmentFlag.AlignCenter,
                              f"{label} {supply_reading(setting, unit)}")
 
 
@@ -1172,7 +1308,7 @@ class BoardItem(StressMarks, QGraphicsObject):
     """Draggable board with clickable pin pads."""
 
     PIN_PITCH = 100
-    ART_SCALE = 3 * GRID / PIN_PITCH
+    ART_SCALE = PITCH / PIN_PITCH
     TOP_HEADERS = (("header-digital-a", 790, ("SCL", "SDA", None, UNO_GROUND, *range(13, 7, -1))),
                    ("header-digital-b", 1850, tuple(range(7, -1, -1))))
     BOTTOM_HEADERS = (("header-power", 1150, (None, None, UNO_RESET, UNO_3V3, UNO_VCC, "GND1", "GND2", UNO_VIN)),
@@ -1196,6 +1332,7 @@ class BoardItem(StressMarks, QGraphicsObject):
                       QGraphicsItem.GraphicsItemFlag.ItemIsSelectable |
                       QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
         self._pads: dict[str, Pad] = {}
+        self._hit = None
         self.setAcceptHoverEvents(True)
         self.lamps = dict.fromkeys(BOARD_LAMPS[board_key], 0.0)  # how brightly each one is lit, 0 to 1. "rgb" holds 0xGGRRBB
         self.reset_pressed = False
@@ -1259,16 +1396,17 @@ class BoardItem(StressMarks, QGraphicsObject):
         view = self._art.viewBoxF() if self._art else QRectF(0, 0, headers[-1][0] + 24, headers[0][2] + 28)
         columns = _marked_pins(self.esp.artwork, headers) or tuple(header[:3] for header in headers)
         (left, first, last), (right, *_) = columns
-        rise = 3 * GRID * (len(headers[0][3]) - 1) / (last - first)
-        # Place both pin columns on the wiring grid, so the drawing's holes and the terminals share one point.
-        start, end = snap((left - view.x()) * rise), snap((right - view.x()) * rise)
+        rise = PITCH * (len(headers[0][3]) - 1) / (last - first)
+        # Place both pin columns on the wiring grid and a whole number of breadboard holes apart, so the
+        # drawing's holes and the terminals share one point.
+        start, end = (point.x() for point in on_pitch(QPointF((x - view.x()) * rise, 0) for x in (left, right)))
         run = (end - start) / (right - left)
         across = QTransform(run, 0, 0, rise, start - left * run, snap((first - view.y()) * rise) - first * rise)
         self._art_rect = across.mapRect(view)
         self._place_lamps(across)
         self._board_bounds = self._art_rect.adjusted(-6, -6, 6, 6)
         # The socket is measured from the first pin in pin pitches, so it follows the drawing at any scale.
-        x, y, w, h = (3 * GRID * value for value in self.ESP_USB_SOCKETS[self.board_key])
+        x, y, w, h = (PITCH * value for value in self.ESP_USB_SOCKETS[self.board_key])
         origin = across.map(QPointF(left, first))
         self._usb_socket = QRectF(origin.x() + x, origin.y() + y, w, h)
         self._usb_art = self._load_usb_art(BOARD_ART / "usb-small-plug.svg")
@@ -1357,12 +1495,22 @@ class BoardItem(StressMarks, QGraphicsObject):
     def title(self) -> str:
         return f"{self.reference} · {self.name}"
 
+    @property
+    def PLUGS(self) -> bool:  # noqa: N802
+        """An ESP32 board has pins that fit a breadboard. An Uno has sockets."""
+        return self.esp is not None
+
+    def body(self) -> tuple[QPainterPath, QPainterPath]:
+        """What the drawn board covers: the area that a click takes hold of, and its outline."""
+        return _board_silhouette(self.board_key)
+
     def shape(self) -> QPainterPath:
-        path = QPainterPath()
-        path.setFillRule(Qt.FillRule.WindingFill)
-        path.addRect(self._board_bounds)
-        path.addRect(self.usb_hit_rect())
-        return path
+        usb = self.usb_hit_rect()
+        if self._hit is None or self._hit[0] != usb:
+            path = QPainterPath(self.body()[0])
+            path.addRect(usb)
+            self._hit = usb, path
+        return self._hit[1]
 
     def wire_body(self) -> QRectF:
         return QRectF(0, 0, self.width(), self.height())
@@ -1496,25 +1644,13 @@ class BoardItem(StressMarks, QGraphicsObject):
                 painter.setPen(QPen(QColor(theme.accent()), 1.6))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRoundedRect(self.usb_hit_rect(), 4, 4)
-        if self.isSelected():
-            painter.setPen(QPen(QColor(theme.accent()), 1.4, Qt.PenStyle.DashLine))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(QRectF(-8, -8, w + 16, h + 16), 12, 12)
-        if self._art:
-            _draw_svg(painter, self._art, self._art_rect)
-        elif self.esp:
-            painter.setPen(QPen(QColor(theme.accent()), 1.2))
-            painter.setBrush(QColor("#18242d"))
-            painter.drawRoundedRect(self._art_rect, 7, 7)
-            painter.drawText(self._art_rect.adjusted(4, 10, -4, 0),
-                             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter, self.esp.label)
-        else:
-            self._paint_board(painter, w, h)
+        self._paint_body(painter)
+        _outline_group(self, painter, self.body()[1])
         self.paint_stress(painter, self.stress_area())
         self._paint_lamps(painter)
         if self.esp is None:
             self._paint_reset_button(painter)
-        if self.scene() is not None and len(getattr(self.scene(), "boards", ())) > 1:
+        if len(getattr(self.scene(), "boards", ())) > 1 and self.scene().captions:
             font = QFont(painter.font())
             font.setPixelSize(13)
             font.setBold(True)
@@ -1557,6 +1693,18 @@ class BoardItem(StressMarks, QGraphicsObject):
             width = metrics.horizontalAdvance(pad.label) + 2
             painter.drawText(QRectF(pad.pos.x() - width / 2, y, width, 11),
                              Qt.AlignmentFlag.AlignCenter, pad.label)
+
+    def _paint_body(self, painter) -> None:
+        if self._art:
+            _draw_svg(painter, self._art, self._art_rect)
+        elif self.esp:
+            painter.setPen(QPen(QColor(theme.accent()), 1.2))
+            painter.setBrush(QColor("#18242d"))
+            painter.drawRoundedRect(self._art_rect, 7, 7)
+            painter.drawText(self._art_rect.adjusted(4, 10, -4, 0),
+                             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter, self.esp.label)
+        else:
+            self._paint_board(painter, self.width(), self.height())
 
     def stress_area(self) -> QRectF:
         """The microcontroller package, which is the part that burns."""
@@ -1647,12 +1795,18 @@ class BoardItem(StressMarks, QGraphicsObject):
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange:
             scene = self.scene()
-            if scene is not None and hasattr(scene, "snap"):
-                return scene.snap(value)
+            if scene is not None and hasattr(scene, "seat"):
+                return scene.seat(self, value)
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
             if hasattr(self.scene(), "schedule_wire_layout"):
                 self.scene().schedule_wire_layout(self)
         return super().itemChange(change, value)
+
+
+@lru_cache(maxsize=16)
+def _board_silhouette(board_key: str) -> tuple[QPainterPath, QPainterPath]:
+    board = BoardItem(board_key=board_key)
+    return _silhouette(board._paint_body, board._board_bounds)
 
 
 class WireItem(QGraphicsItem):

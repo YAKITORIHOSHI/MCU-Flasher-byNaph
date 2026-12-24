@@ -28,6 +28,7 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - `gui/build_cache.py::Firmware` keeps finished builds. The name covers the code, board, tools and libraries, and every file the compiler read is checked again before reuse. Anything new that affects a build must become part of that name, or an old program will run.
 - `gui/build_cache.py::Workspace` keeps ESP32 build folders, so a small edit does not rebuild the whole core.
 - Several boards build side by side, in `gui/main_window.py::MainWindow._request_run`.
+- Each board builds the sketch of its own folder, `gui/sketch_project.py::BoardSketch`. See `simulator-projects`.
 - `gui/sketch_project.py::Sketch` is one sketch with its companion files. It checks names, because they can come from someone else's project. `gui/sketch_project.py::Sketch.code` is the part that a compiler sees, so a changed note never makes a build out of date.
 - `sim/host.py::arduino_cli` finds the CLI in the Simulator's private folder, in MCU Flasher, or on PATH, in that order. `gui/uno_sketch.py::_shared_arduino_inputs` finds MCU Flasher's boards and libraries.
 - `bootstrap.py` installs board cores from the bundled indexes without waiting for a fresh signature. It installs Servo from a pinned zip.
@@ -63,8 +64,11 @@ Not possible with this emulator today. Say so plainly instead of faking it:
 
 ## Serial
 
-- Each board has a `gui/panels.py::SerialPanel`. ESP32 boards use UART0.
-- Wired TX and RX with a shared GND link two boards, in `gui/main_window.py::MainWindow._update_uart_links`.
+- Each board has a `gui/panels.py::SerialPanel` for the port behind its USB plug, which is UART0 on an ESP32. Its baud rates are MCU Flasher's list, and no rate is ever added to one menu alone.
+- `sim/uart.py::received` gives what arrives when sender and receiver use different rates. The monitor and the lines between boards use it, so a wrong rate is unreadable instead of silently right.
+- Wired TX and RX with a shared GND link two boards, in `gui/main_window.py::MainWindow._update_uart_links`. Two boards on USB share the computer's ground. The Serial page says what is wrong with a line: another rate, no common ground, or TX wired to TX.
+- `gui/esp_session.py::EspSession` has a socket for every UART of an ESP32 and reads the rates and pins that the sketch chose from the emulator, so Serial1 and Serial2 work on other pins as well. `sim/uart.py::EspUarts` knows the registers.
+- The Uno has one hardware port. SoftwareSerial to an ESP32 does not work, because the pins of an ESP32 arrive in samples.
 
 ## Libraries
 

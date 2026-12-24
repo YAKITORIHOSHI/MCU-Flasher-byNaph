@@ -32,7 +32,8 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_parts.py` | Nets, power, undervolt, damage, every part | Python only |
 | `selftest/test_components.py` | Every part, driven by a real Uno program | Python only, slow without the fast core |
 | `selftest/test_bootstrap.py` | Setup: updates, checksums, repair, refused systems, shipped files | Python only |
-| `selftest/test_projects.py` | Sketch folders, the project window with a stand-in Cloud, file tabs, Resources | PySide6 |
+| `selftest/test_assistant.py` | The AI tab: the commands of an assistant, its instructions, and what it may not do | PySide6 and Arduino CLI |
+| `selftest/test_projects.py` | Project and sketch folders, the project window with a stand-in Cloud, file tabs, Resources | PySide6 |
 | `selftest/test_gui.py` | The whole window: Play, damage, reset, themes, saving | PySide6 |
 | `selftest/test_lamps.py` | The boards' power, TX, RX and L lights | PySide6 |
 | `selftest/test_wiring.py` | Canvas, routing, names, pin boxes, random circuits, schematic, projects, tabs, Pins page | PySide6 |
@@ -56,6 +57,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | Drawings and canvas | `selftest/test_wiring.py`, `selftest/test_uno_sketch.py`, `selftest/test_lamps.py`, and look at a screenshot |
 | Launchers and setup | `selftest/test_bootstrap.py`, then start the app on that system, once with nothing installed |
 | Files and projects | `selftest/test_projects.py` |
+| `gui/assistant.py`, `gui/assistant_commands.py`, `assistant/` | `selftest/test_assistant.py` |
 
 ## Do not disturb the owner
 

@@ -24,7 +24,7 @@ class Ssd1306Part(PoweredPart):
     address = PropDef("choice", "0x3C", "I2C address", choices=["0x3C", "0x3D"])
     driver = PropDef("choice", "ssd1306", "Driver", choices=["ssd1306", "sh1106"])
     height = PropDef("choice", "64", "Height", choices=["64", "32"])
-    SIZE = (256, 148)
+    SIZE = (235, 182)
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
@@ -250,13 +250,16 @@ class Hd44780Part(PoweredPart):
     SUPPLY_MIN = 4.5
     cols = PropDef("choice", "16", "Columns", choices=["16", "20"])
     rows = PropDef("choice", "2", "Rows", choices=["2", "4"])
-    SIZE = (300, 110)
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
         self.cols_n = int(self.props.get("cols", "16"))
         self.rows_n = int(self.props.get("rows", "2"))
         self.on_clock_reset()
+
+    @property
+    def SIZE(self) -> tuple[int, int]:  # noqa: N802  Every other part has one size for all of its variants.
+        return (555 if self.cols_n == 20 else 472), (280 if self.rows_n == 4 else 213)
 
     def on_clock_reset(self) -> None:
         """Start blank with the display off, as after a power cycle."""

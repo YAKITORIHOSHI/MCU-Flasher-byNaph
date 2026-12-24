@@ -5,7 +5,7 @@ This folder is MCU Simulator, a PySide6 desktop app that runs Arduino sketches o
 ## Before you change anything
 
 1. Read `.agents/skills/simulator-start-here/SKILL.md`. It has the map of the code, how to run the app and how to work safely.
-2. Read `.agents/skills/simulator-user-rules/SKILL.md`, and `.agents/skills/simulator-circuit-rules/SKILL.md` for anything about parts and power. These are the owner's own decisions. Keep every one of them unless the owner asks for something else.
+2. Read `.agents/skills/simulator-user-rules/SKILL.md`, and `.agents/skills/simulator-circuit-rules/SKILL.md` for anything on the map or in the circuit. These are the owner's own decisions. Keep every one of them unless the owner asks for something else.
 3. Read the skill for the area you touch, from the list below.
 
 ## The skills
@@ -14,7 +14,7 @@ This folder is MCU Simulator, a PySide6 desktop app that runs Arduino sketches o
 | --- | --- |
 | `.agents/skills/simulator-start-here/SKILL.md` | Anything. The map, running the app, safe working |
 | `.agents/skills/simulator-user-rules/SKILL.md` | Anything a person can see or do. What the owner asked for and which test holds it |
-| `.agents/skills/simulator-circuit-rules/SKILL.md` | The same for parts, current, power and damage |
+| `.agents/skills/simulator-circuit-rules/SKILL.md` | The same for the map, the schematic, boards, parts, current, power and damage |
 | `.agents/skills/simulator-electrical/SKILL.md` | Nets, supplies, USB power and undervolt, current, overload, damage, warnings |
 | `.agents/skills/simulator-boards/SKILL.md` | Boards, pin headers, board drawings, USB plugs |
 | `.agents/skills/simulator-components/SKILL.md` | Parts such as LEDs, servos, sensors, displays, ICs and the bench supplies |
@@ -22,6 +22,7 @@ This folder is MCU Simulator, a PySide6 desktop app that runs Arduino sketches o
 | `.agents/skills/simulator-sketches/SKILL.md` | Sketches, compiling, Play, uploads, the Uno processor, the ESP32 emulator, serial |
 | `.agents/skills/simulator-projects/SKILL.md` | Saved projects, the file format, opening older files, undo |
 | `.agents/skills/simulator-interface/SKILL.md` | The window, tabs, panels, themes, timers, threads |
+| `.agents/skills/simulator-assistant/SKILL.md` | The AI tab, the `sim` command, and the instructions that assistants get |
 | `.agents/skills/simulator-platforms/SKILL.md` | Windows, Linux, launchers, runtimes, setup, prebuilt tools, settings |
 | `.agents/skills/simulator-testing/SKILL.md` | Which selftest to run and how |
 | `.agents/skills/simulator-add-board/SKILL.md` | Adding a board, step by step |

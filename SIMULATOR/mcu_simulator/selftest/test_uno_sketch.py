@@ -20,10 +20,11 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QMessageBox
 
 from gui import schematic, theme
-from gui.canvas_items import (UNO_ART, WOKWI_ART, BreadboardItem, LedItem, ServoItem,
+from gui.canvas_items import (UNO_ART, WOKWI_ART, BreadboardItem, DiodeItem, LedItem, ServoItem,
                               _breadboard_svg, _servo_art, _wokwi_svg)
 from gui.circuit_canvas import CircuitScene
 from gui.main_window import MainWindow
+from gui.projects import SaveProject, new_project
 from gui.panels import IDLE, PropertyDialog
 from gui.sketch_project import Sketch, SketchFolder
 from gui.uno_sketch import _shared_arduino_inputs
@@ -34,6 +35,26 @@ from sim import host
 from sim.avr import core, native_core_path
 from sim.pinhub import MCU, PinHub
 from sim.parts import create_part
+
+
+BLINK = """void setup() {
+    pinMode(LED_BUILTIN, OUTPUT);
+}
+
+void loop() {
+    digitalWrite(LED_BUILTIN, HIGH);
+    delay(500);
+    digitalWrite(LED_BUILTIN, LOW);
+    delay(500);
+}
+"""
+
+
+def save_as(window, parent, name) -> Path:
+    """Save a project that has no folder yet, without its question. Returns the folder."""
+    with patch.object(SaveProject, "ask", return_value=(str(parent), name)):
+        assert window._choose_save_project()
+    return window._folder.root
 
 
 def check_sketch_syntax(window) -> None:
@@ -135,7 +156,7 @@ def check_servo_readout() -> None:
                 body = item.wire_body()
                 gap = max(body.left() - value.right(), value.left() - body.right(),
                           body.top() - value.bottom(), value.top() - body.bottom())
-                expected = 10 if kind.startswith("servo") else 6
+                expected = 14 if kind.startswith("servo") else 6
                 assert abs(gap - expected) < 1e-6 and item.boundingRect().contains(value)
                 assert bool(alignment & Qt.AlignmentFlag.AlignHCenter) == (rotation % 180 == 0)
 
@@ -259,7 +280,7 @@ def check_secret_keys(window, root: Path) -> None:
         keys.name_edit.setText("SIM_EDITED")
         keys.value_edit.setText("made-up editor value")
         click(keys.save_button)
-        assert secret_keys.reveal("local", "SIM_EDITED", folder.root) == "made-up editor value"
+        assert secret_keys.reveal("local", "SIM_EDITED", folder.root) == "made-up editor value", (keys.status.text(), keys.hint.text())
         click(keys.scope_buttons["cloud"])
         until(window, lambda: not keys._busy, 5)
         assert not keys.sign_in_panel.isVisible() and keys.table.isVisible()
@@ -282,7 +303,7 @@ def check_blink(window) -> None:
     ground = scene.wire((led_id, "K"), (MCU, "GND2"))
     assert all((drive, load, ground))
     secret_keys.store("global", "SIM_BLINK_DELAY", "500", type_="int")
-    panel.editor.setPlainText(panel.editor.toPlainText().replace("delay(500)", "delay(SIM_BLINK_DELAY)"))
+    panel.editor.setPlainText(BLINK.replace("delay(500)", "delay(SIM_BLINK_DELAY)"))
     panel.compile_button.click()
     combo = window._theme_combo
     original_theme = combo.currentIndex()
@@ -317,7 +338,7 @@ def check_blink(window) -> None:
 
 
 def render_part(item, background: int) -> QImage:
-    image = QImage(160, 160, QImage.Format.Format_ARGB32_Premultiplied)
+    image = QImage(320, 240, QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(background)
     painter = QPainter(image)
     try:
@@ -368,7 +389,7 @@ def check_wokwi_components() -> None:
             assert _component_svg(f"INTEGRATED-CIRCUITS/{part.MODEL.asset}.svg").isValid(), kind
         elif isinstance(item, DCSupplyItem):
             assert _component_svg("DC-POWER-SUPPLY/dc-power-supply.svg").isValid()
-        elif not isinstance(item, ServoItem):
+        elif not isinstance(item, (ServoItem, DiodeItem)):
             assert _wokwi_svg(item.art_key()).isValid(), kind
     assert _wokwi_svg("socket").isValid()
     assert _wokwi_svg("servo-connector").isValid()
@@ -467,8 +488,7 @@ void loop() {
     assert [scene.wire_items[uid]._flow for uid in (fast, phase)] == paused
     print("PWM values (0 to 255) moved from each output toward its input in both wire orientations")
     with TemporaryDirectory() as folder:
-        path = Path(folder) / "PWM.mcusim"
-        window._save_schematic(path)
+        path = save_as(window, folder, "PWM")
         window._open_project(path)
         window._open_page(window._inspector_page)
         until(window, lambda: readout() == IDLE, 2)
@@ -477,13 +497,13 @@ void loop() {
 
 def check_fade(window) -> None:
     example = Path(__file__).resolve().parents[2] / "examples" / "LedFade" / "LedFade.ino"
-    with TemporaryDirectory() as folder:  # opening a sketch puts its .mcusim beside it
+    with TemporaryDirectory() as folder:
         copy = Path(folder) / "LedFade"
         shutil.copytree(example.parent, copy)
         window._open_project(copy)
-        assert (copy / "LedFade.mcusim").is_file()
+        assert not list(copy.glob("*.mcusim")), "The simulator works on a copy of the sketch"
         run_fade(window)
-        window._new_project()
+        window._replace_project(new_project(board_key="uno"))
 
 
 def run_fade(window) -> None:
@@ -531,8 +551,7 @@ def check_servo(window) -> None:
         (sources / "pin.cpp").write_text("int servoPin() { return 9; }\n", encoding="utf-8")
         original = sketch.read_bytes()
         window._open_project(project)
-        assert window._save_schematic(project / "SweepProject.mcusim")
-        window._open_project(project / "SweepProject.mcusim")
+        window._open_project(save_as(window, folder, "Sweep"))
         assert sketch.read_bytes() == original
         assert window.sketch_panel.current_sketch().name == sketch.name
     panel, scene = window.sketch_panel, window.scene
@@ -655,7 +674,7 @@ if __name__ == "__main__":
     theme.apply_application_theme(app)
     window = MainWindow()
     window.resize(1120, 660)
-    window._new_project()
+    window._replace_project(new_project(board_key="uno"))
     window.show()
     app.processEvents()
     try:
@@ -676,8 +695,7 @@ if __name__ == "__main__":
                                 ("--fade", check_fade), ("--servo", check_servo),
                                 ("--servo-360", check_continuous_servo)):
                 if flag in sys.argv:
-                    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
-                        window._start_ghost()
+                    window._replace_project(new_project(board_key="uno"))
                     check(window)
     finally:
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):

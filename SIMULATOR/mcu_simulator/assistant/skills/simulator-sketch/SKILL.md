@@ -1,0 +1,44 @@
+---
+name: simulator-sketch
+description: Write, compile, upload and check Arduino code for the boards of an MCU Simulator project. Covers which sketch folder belongs to which board, build errors, serial output and baud rates, links between two boards, and what the simulated boards cannot do.
+---
+
+# Code in a simulator project
+
+## Which file is which
+
+`{sim} sketch` lists the folders in `sketches/` and the board each one runs on. Every board has a folder of its own, and the
+main file has the folder's name. Edit the files directly. The window shows your change within a second.
+
+- `{sim} sketch BOARD new NAME` gives a board a new empty sketch.
+- `{sim} sketch BOARD use NAME` gives it another sketch of the project.
+- `{sim} sketch BOARD copy PATH` copies a sketch from outside into the project. The original stays as it is.
+
+A new board gets a folder when you add it. The Simulator runs Arduino C++ only, not MicroPython.
+
+## Build and run
+
+- `{sim} upload BOARD` compiles one board and loads it. The other boards keep running.
+- `{sim} play` builds what changed and starts the circuit.
+- The answer holds the compiler's output. `{sim} log BOARD` shows it again. The first build for an ESP32 takes minutes. When the
+  answer says that it is still building, use `{sim} wait`.
+- Libraries come from the person's Arduino libraries. When one is missing, ask the person to install it under Resources.
+
+## Serial
+
+- `{sim} serial BOARD` shows what the board printed. `{sim} send BOARD 'on\n'` types into it.
+- The monitor follows `Serial.begin()`. When the text is unreadable, compare the rates. `{sim} baud BOARD 115200` sets the monitor.
+- Between two boards: TX to RX and RX to TX, the GND pins joined, and the same rate in both sketches. `{sim} status` names what is
+  wrong with a line. An ESP32 can also use `Serial1` and `Serial2` with their pins given to `begin`.
+- The Uno's hardware serial is on pins 0 and 1. `SoftwareSerial` between an Uno and an ESP32 does not work here.
+
+## What to expect
+
+- Wi-Fi, Bluetooth and the internet are not simulated.
+- The ESP32 boards read and set their pins every few milliseconds. Use an Uno for the DHT22, the ultrasonic
+  sensor, the OLED and the LCD, whose signals are faster. The Inspector says so on such a part.
+- Print short lines at a slow pace, such as one every 500 ms, so that you can read them.
+- Check a result with `{sim} serial`, `{sim} inspect` and `{sim} screenshot circuit`, and not from the code alone.
+
+---
+*Generated automatically by MCU Flash GUI for MCU Simulator assistants.*

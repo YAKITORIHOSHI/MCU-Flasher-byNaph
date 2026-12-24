@@ -16,7 +16,7 @@ Each rule has the same lines:
 
 To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Where and Guard lines.
 
-The rules about parts, power and damage have their own skill, `simulator-circuit-rules`.
+The rules about the map, the schematic, parts, power and damage have their own skill, `simulator-circuit-rules`.
 
 ## Play, compile and upload
 
@@ -35,10 +35,10 @@ The rules about parts, power and damage have their own skill, `simulator-circuit
 
 ## The window
 
-### Two tabs hold everything, MCU and Components
+### Three tabs hold everything: MCU, Components and AI
 
-- **Asked:** 2026-12-22, a top tab MCU with a row of board tabs, where each board has its own sketch, serial and so on, and a tab Components: "This will hold and contain all components".
-- **Where:** `gui/main_window.py::MainWindow._build_ui`, `gui/board_tabs.py::BoardTabs` and `gui/component_library.py::ComponentLibrary`.
+- **Asked:** 2026-12-22, a top tab MCU with a row of board tabs, where each board has its own sketch, serial and so on, and a tab Components: "This will hold and contain all components". On 2026-12-24: "Copy the AI on MCU Flasher MAIN and add it on together with Components and MCU TABS."
+- **Where:** `gui/main_window.py::MainWindow._build_ui`, `gui/board_tabs.py::BoardTabs`, `gui/component_library.py::ComponentLibrary` and `gui/assistant.py::AssistantPage`.
 - **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
 - **Ours:** clicking a part or a board on the canvas switches tabs, and dragging one does not.
 
@@ -48,6 +48,20 @@ The rules about parts, power and damage have their own skill, `simulator-circuit
 - **Where:** `gui/main_window.py::MainWindow._sync_inspector` fills each board's Inspector, `gui/inspector.py::boards_by_part` decides which parts belong to a board, and `gui/main_window.py::MainWindow._inspect` opens the right one after a click.
 - **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
 - **Ours:** a part wired to several boards is listed under each. Parts without a board have their own heading in every Inspector, and without any board the MCU tab lists all parts below Add a board.
+
+### The AI controls the whole simulator
+
+- **Asked:** 2026-12-24, "This AI must be able to edit codes just like on the MAIN and can do wiring and even place components - more on to that, it should have full access on compile and upload on simulator to monitor if the provided code by them were working as intended, it can read the inspector and serial monitor and even screenshot the whole simulator map and schematic as well. Lastly, add the skills needed so that AI will be aware on what are their permission and control across the project."
+- **Where:** `gui/assistant.py::AssistantPage` shows MCU Flasher's own assistant panel, `gui/assistant_commands.py::Commands` does what it asks for, and `assistant/AGENTS.md` with the skills beside it says what it may do. See `simulator-assistant`.
+- **Guard:** `selftest/test_assistant.py::check_session` and `selftest/test_assistant.py::check_instructions`.
+- **Ours:** it asks through a program named `sim` and works in a saved project only. It cannot open, rename or delete a project.
+
+### The Serial Monitor has a baud rate
+
+- **Asked:** 2026-12-24, "Add Baud Rate for Serial Monitor, I just test RX/TX(UART Communication) just now and it did not work propery", with a picture of an Uno and an ESP32-DevKitC V4 wired TX to RX.
+- **Where:** `gui/panels.py::SerialPanel`, `sim/uart.py::received` and `gui/main_window.py::MainWindow._update_uart_links`.
+- **Guard:** `selftest/test_wiring.py::check_serial_lines`, `selftest/test_parts.py::test_serial_rates` and `selftest/test_esp32.py::check_linked_sketches`.
+- **Ours:** the rates are MCU Flasher's. The monitor follows `Serial.begin()` until the person picks a rate. A wrong rate gives unreadable text, as on a bench, and a line above the text says why two boards do not understand each other.
 
 ### The sketch editor is Monaco, with the habits of a real code editor
 
@@ -100,80 +114,14 @@ The rules about parts, power and damage have their own skill, `simulator-circuit
 - **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
 - **Ours:** used pins come first with the part they are wired to, PWM shows a bar, and unused pins are dimmed. Every changing readout in the app follows the same rule and must not move the things around it.
 
-## Boards and schematic
-
-### The circuit area is an open map without scrollbars
-
-- **Asked:** 2026-12-22, "Remove the scrollbar on the simulator container, make it like an open MAP or Free Map or whatever you call it."
-- **Where:** `gui/circuit_canvas.py::CircuitView`, with `gui/circuit_canvas.py::CircuitView.frame_board` behind Fit, and `gui/schematic_editor.py::SchematicViewport` for the same moves in the Schematic tab.
-- **Guard:** `selftest/test_wiring.py::check_open_map`.
-- **Ours:** zoom goes toward the pointer. Fit and the zoom buttons sit in the corner, and a project opens with its whole circuit in view.
-
-### The left button selects, and the middle or right button moves the map
-
-- **Asked:** 2026-12-23, "Mouse was on 'Hand' mode always, it should only do that if user moves/drags the sketch map via click only holding middle mouse button or holding right click on an empty area since hold left click was use for multiple selector."
-- **Where:** `gui/circuit_canvas.py::CircuitView.mousePressEvent`.
-- **Guard:** `selftest/test_wiring.py::check_open_map`.
-- **Ours:** a right click without a drag still opens the menu.
-
-### The map has a solid background
-
-- **Asked:** 2026-12-23, "Increase opacity of the simulator background/map into more less transparent and more on solid background."
-- **Where:** `gui/circuit_canvas.py::CircuitView.drawBackground`.
-- **Guard:** No test yet, because it is about looks. Compare a picture from `selftest/screenshot.py`.
-
-### A circuit can hold several boards of the same kind
-
-- **Asked:** 2026-12-23, "Multiple MCU with the same board should be doable, like for example two UNO R3's."
-- **Where:** `gui/circuit_canvas.py::CircuitScene.can_add_board` and `sim/engine.py::SimulatorEngine`.
-- **Guard:** `selftest/test_components.py::test_two_unos`.
-- **Ours:** eight boards at most.
-
-### USB is plugged in and out on the board itself
-
-- **Asked:** 2026-12-23, "Remove the 'USB Power' on sketch and just make the USB on each MCU interactable."
-- **Where:** `gui/canvas_items.py::BoardItem.usb_hit_rect` and `gui/main_window.py::MainWindow._toggle_usb`.
-- **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
-
-### A part's name goes where a person puts it
-
-- **Asked:** 2026-12-23, "The Label for each components were not free and was holding/locking on a wrong place so please optimize and apply appropriate fix."
-- **Where:** `gui/canvas_items.py::PartItem._caption_slot` and `gui/circuit_canvas.py::CircuitScene.caption_at`.
-- **Guard:** `selftest/test_wiring.py::check_part_names`.
-- **Ours:** a name starts on the side without wires, can lie on top of anything, and moves and turns with its part.
-
-### The box around a pin always shows
-
-- **Asked:** 2026-12-23, "when hovering to the pin the box indicator for connection when missing".
-- **Where:** `gui/circuit_canvas.py::CircuitScene.pin_at` answers both the hover and the click.
-- **Guard:** `selftest/test_wiring.py::check_terminal_hover`.
-
-### No loose piece of wire
-
-- **Asked:** 2026-12-23, with a picture of a short line beside pin 13 that led nowhere: "There was this floating wire."
-- **Where:** `gui/canvas_items.py::WireItem` draws the whole wire. A board draws none of it.
-- **Guard:** `selftest/test_wiring.py::check_whole_wires`.
-
-### Wires end on the pin holes of every board
-
-- **Asked:** 2026-12-22, "CRITICAL: Please work on the BOARDS svg's, UNO were perfectly fine but other boards were not".
-- **Where:** `gui/canvas_items.py::BoardItem._load_esp_pads` puts terminals on the holes that the drawing marks. The Uno's drawing stays as it is.
-- **Guard:** `selftest/test_wiring.py::check_board_artwork` and `selftest/test_uno_sketch.py::check_board_art`.
-
-### The schematic can be rearranged and rewired, and nothing in it can be deleted
-
-- **Asked:** 2026-12-22, drag wires and components and rotate them, "Without them deleting the component or wire, only movable and rewiring".
-- **Where:** `gui/schematic_editor.py::SchematicViewport`, `gui/schematic_view.py::CircuitSchematic` and `gui/main_window.py::MainWindow._rewire_schematic`.
-- **Guard:** `selftest/test_wiring.py::check_schematic_editing`.
-- **Ours:** rewiring needs a stopped simulation, moving does not. Undo works, and the arrangement is saved with the project.
-
 ## Projects
 
-### The simulator works in the sketch folder of MCU Flasher
+### A simulator project is a folder of its own, with a sketch project for each board
 
-- **Asked:** 2026-12-23, "The SIMULATOR can work on an existing sketch project and just add/generate '.mcusim' file with the same name of the main sketch(E.g. OTA_TEST.ino -> OTA_TEST.mcusim)", and "if the Sketch Project contains '.mcusim' file then please include it on cloud upload."
-- **Where:** `gui/projects.py::open_project` and `gui/sketch_project.py::SketchFolder.circuit`. The cloud upload is in `../main/core/cloud_sketch_service.py`.
-- **Guard:** `selftest/test_projects.py::check_folder`, and MCU Flasher's own cloud test.
+- **Asked:** 2026-12-24, "Per board sketch should have a different sketch project folder on the simulator", "this Simulator Project folder is now separated from the actual sketch project, and to add them or use them on a simulator - they need to include them on the actual project folder dedicated for Simulator to use, you decide how the directory work inside the simulator project folder". This replaces the rule of 2026-12-23 that a circuit lives beside the sketch of MCU Flasher.
+- **Where:** `gui/sketch_project.py::ProjectFolder` and `gui/sketch_project.py::BoardSketch`. `gui/board_sketches.py::fill_menu` lets a person choose the sketch of a board.
+- **Guard:** `selftest/test_projects.py::check_board_folders`, `selftest/test_projects.py::check_original_sketch` and `selftest/test_projects.py::check_old_files`.
+- **Ours:** the layout is in `simulator-projects`. Including a sketch copies it, so the original never changes. No two boards share a folder. Circuits from before still open, and saving them makes a project.
 
 ### The project window is MCU Flasher's
 
@@ -181,12 +129,12 @@ The rules about parts, power and damage have their own skill, `simulator-circuit
 - **Where:** `gui/projects.py::ProjectPicker`.
 - **Guard:** `selftest/test_projects.py::check_picker` and `selftest/test_projects.py::check_cloud_picker`.
 
-### The simulator and MCU Flasher work on one sketch together
+### The simulator and MCU Flasher work together
 
 - **Asked:** 2026-12-23, "I want you to synchronize the MCU Flasher MAIN to MCU Flasher SIMULATOR. So the idea is when user was working on both simulator and flasher, the user may working on simulator to test the circuits and components and then flash it using the MAIN Flasher, so as much as possible we want them to work together on stable situation and functionality." Later that day: "Remove Flash Button from the Simulator, let the user open it from their end."
-- **Where:** `../main/core/simulator_link.py` holds what both apps share. Here it is `gui/main_window.py::MainWindow._use_folder` and `gui/sketch_project.py::SketchFolder.merge`.
-- **Guard:** `selftest/test_projects.py::check_flasher_link`, and MCU Flasher's `../direct/verify_simulator_link.py`.
-- **Ours:** the **Simulate** button in MCU Flasher saves first, then shows the simulator's open window or starts it. Play saves the code too, so what was tested is what gets flashed.
+- **Where:** `../main/core/simulator_link.py` holds what both apps share. Here it is `gui/main_window.py::MainWindow._check_folder` and `gui/sketch_project.py::SketchFolder.merge`.
+- **Guard:** `selftest/test_projects.py::check_flasher_link`, `selftest/test_projects.py::check_original_sketch`, and MCU Flasher's `../direct/verify_simulator_link.py`.
+- **Ours:** the **Simulate** button in MCU Flasher saves first, then shows the simulator's open window or starts it. The project gets a copy of the sketch, and the copy follows when MCU Flasher saves newer code. Play saves the code of every board, so MCU Flasher can open a board's folder and flash what was tested.
 
 ### Only Standard Arduino C++, for now
 
@@ -195,6 +143,12 @@ The rules about parts, power and damage have their own skill, `simulator-circuit
 - **Guard:** `selftest/test_projects.py::check_picker`.
 
 ## Working on the app
+
+### Every change works on Windows and on Linux
+
+- **Asked:** 2026-12-24, "Consider all OS then push it on github."
+- **Where:** `sim/host.py` holds what differs between them.
+- **Guard:** `selftest/test_bootstrap.py::test_no_package_is_missed`, and every selftest run on Windows as well.
 
 ### The simulator works on Windows and Linux with AMD64, and refuses ARM
 

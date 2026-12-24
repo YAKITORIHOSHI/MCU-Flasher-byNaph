@@ -12,12 +12,14 @@ from gui.canvas_items import BoardItem, make_part_item
 from sim.esp32 import ESP_BOARDS
 from sim.parts import create_part
 from sim.parts.basic import BREADBOARD_VARIANTS, BreadboardPart
+from sim.parts.diodes import DIODES
 from sim.parts.integrated import MODELS, SUPPLIES
 
 
 CATEGORIES = {
     "Boards": ("board:uno", *(f"board:{key}" for key in ESP_BOARDS)),
     "Basic": ("led", "rgbled", "resistor", "button", "pot", "buzzer"),
+    "Diodes": tuple(diode.KIND for diode in DIODES),
     "IC": tuple(model.kind for model in MODELS),
     "Sensors": ("ldr", "dht22", "hcsr04"),
     "Displays": ("oled", "lcd"),
