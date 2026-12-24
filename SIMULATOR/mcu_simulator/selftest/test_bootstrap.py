@@ -252,11 +252,34 @@ def test_menu_entries() -> None:
 
 
 def test_private_python() -> None:
-    """Windows' own Python leaves the script's folder off the import path, like -I does."""
+    """Windows' own Python leaves the script's folder off the import path, like -I does. MCU Flasher's start hook
+    (src/modules/win_subprocess_hide.py) then puts MCU Flasher's folders on it, before any line of the Simulator."""
     import PySide6
-    load = (f"import runpy, sys; sys.path.append({str(Path(PySide6.__file__).parents[1])!r}); "
-            f"runpy.run_path({str(HERE / 'bootstrap.py')!r}); import bootstrap_window")
-    subprocess.run([sys.executable, "-I", "-B", "-c", load], check=True)
+    packages, root = Path(PySide6.__file__).parents[1], bootstrap.ROOT
+    for hook in ([], [str(root / "src" / "modules"), str(root)]):
+        for script, module in (("bootstrap.py", "bootstrap_window"), ("main.py", "gui.theme")):
+            load = (f"import runpy, sys; sys.path[:0] = {hook!r}; sys.path.append({str(packages)!r}); "
+                    f"runpy.run_path({str(HERE / script)!r}); import {module}")
+            subprocess.run([sys.executable, "-I", "-B", "-c", load], check=True)
+
+
+def test_broken_window() -> None:
+    """Updates come through the setup window. A release whose window cannot open still gets the next one."""
+    broken = SimpleNamespace(run=lambda *_arguments, **_options: 1 / 0)
+    with TemporaryDirectory() as folder, patch.object(bootstrap, "LOG", Path(folder) / "setup.log"), \
+            patch.dict(sys.modules, bootstrap_window=broken), patch.object(bootstrap, "_message", create=True) as message, \
+            patch.dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""), \
+            patch.object(bootstrap, "restart_after_update", return_value=0) as restart, \
+            patch.object(bootstrap, "update_application", return_value=True) as update:
+        assert bootstrap.main(["--window", "my sketch"]) == 0
+        restart.assert_called_once_with(["my sketch"])
+        update.return_value = False  # Nothing newer: say why, and leave the whole story in the log.
+        assert bootstrap.main(["--window", bootstrap.RESUME_UPDATE]) == 1
+        restart.assert_called_once()
+        assert update.call_args.kwargs == {"resumed": True}
+        log = bootstrap.LOG.read_text(encoding="utf-8")
+        assert "ZeroDivisionError" in log and "MCU Simulator could not open: division by zero" in log, log
+        assert not host.WINDOWS or "division by zero" in message.call_args.args[0]
 
 
 def test_updates() -> None:
@@ -487,6 +510,6 @@ if __name__ == "__main__":
     for test in (test_admission, test_only_the_applications_python, test_menu_entries, test_shipped_files,
                  test_restored_folder, test_no_package_is_missed, test_downloads, test_repair,
                  test_compilers_without_arduinos_clock, test_flashers_arduino_cli, test_private_python,
-                 test_updates, test_update_restart, test_esp32_question, test_window):
+                 test_broken_window, test_updates, test_update_restart, test_esp32_question, test_window):
         test()
         print(test.__name__.removeprefix("test_").replace("_", " "), "passed")
