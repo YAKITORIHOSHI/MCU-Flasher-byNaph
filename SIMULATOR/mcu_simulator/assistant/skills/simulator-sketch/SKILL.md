@@ -30,7 +30,8 @@ A new board gets a folder when you add it. The Simulator runs Arduino C++ only, 
 - The monitor follows `Serial.begin()`. When the text is unreadable, compare the rates. `{sim} baud BOARD 115200` sets the monitor.
 - Between two boards: TX to RX and RX to TX, the GND pins joined, and the same rate in both sketches. `{sim} status` names what is
   wrong with a line. An ESP32 can also use `Serial1` and `Serial2` with their pins given to `begin`.
-- The Uno's hardware serial is on pins 0 and 1. `SoftwareSerial` between an Uno and an ESP32 does not work here.
+- The Uno's hardware serial is on pins 0 and 1. `SoftwareSerial` works on its other pins up to 57600 baud, with another Uno or an ESP32.
+  On an ESP32 use `Serial1` or `Serial2` instead.
 
 ## What to expect
 

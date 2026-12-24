@@ -48,6 +48,9 @@ The engine runs on its own thread.
 ## Refresh
 
 - `gui/main_window.py::MainWindow._refresh_frame` draws motion, only while something runs.
+- `gui/circuit_canvas.py::CircuitView.paintEvent` draws while it holds the engine lock. Every part and wire that is drawn needs Python's own lock, and with a running engine each of them waits for it: 150 parts took 420 ms a frame that way and take 30 ms now. Keep the drawing inside the lock.
+- A circuit that cannot reach real time shares the time out: `gui/main_window.py::MainWindow._refresh_frame` skips frames until drawing took no more than a fifth of it, as `sim/engine.py::EngineThread.behind` and `gui/circuit_canvas.py::CircuitView.frame_seconds` say. A circuit that keeps up draws 60 times a second.
+- Qt asks an item for its bounding box many times in every frame. Keep that method cheap, as `gui/canvas_items.py::PartItem._caption_place` does for the names.
 - `gui/main_window.py::MainWindow._refresh_live` updates values, and only for the page that is showing.
 - Add to these two instead of adding a new timer.
 

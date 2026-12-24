@@ -43,10 +43,10 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 ## The Uno
 
 - `sim/avr/core.py` is the processor and `sim/avr/peripherals.py` the timers, serial, ADC, I2C, SPI and watchdog. `sim/avr/machine.py::ATmega328P` joins them.
-- The processor has two builds from one source: plain Python, and a faster one made by `build_avr.py` and shipped in `prebuilt/`. `sim/avr/__init__.py::native_core_path` names the fast one after the source, so any edit to the core returns the app to the slow one until `build_avr.py` has run again.
+- The processor has two builds from one source: plain Python, and a faster one made by `build_avr.py` and shipped in `prebuilt/`. `sim/avr/__init__.py::native_core_path` names the fast one after the source, so any edit to the core returns the app to the slow one until `build_avr.py` has run again. The fast build reaches registers without a bounds check, in `build_avr.py::_direct_registers`; an address that a sketch computes always keeps its check.
 - `sim/firmware.py::load_firmware` reads hex, elf and bin files.
 - Full speed is 16 MHz in real time. `sim/engine.py::EngineThread` keeps the pace and leaves room for the window. Behind real time it still rests after every `sim/engine.py::EngineThread.WORK`. Keep that rest: Python lets only one thread run at a time, and without it Windows draws less than half as often as soon as a sketch drives servos.
-- `delay()` and `micros()` read timer 0 all the time, so `sim/avr/peripherals.py::AVRTimer.sync` decides how fast almost every sketch runs. Measure before and after a change there.
+- `delay()` and `micros()` read timer 0 all the time, so these reads decide how fast almost every sketch runs. The core answers them itself while the counter only counts up. `sim/avr/peripherals.py::AVRTimer._share` tells it from when to when, and a change of the timer's registers ends that. The other reads go through `sim/avr/peripherals.py::AVRTimer.sync`. Measure before and after a change there, and keep `selftest/test_cpu.py::test_timer0_reads`, which compares both ways.
 - `sim/tools/__init__.py::AvrAssembler` writes small test programs, so the processor tests need no compiler.
 
 ## ESP32 boards
@@ -66,9 +66,12 @@ Not possible with this emulator today. Say so plainly instead of faking it:
 
 - Each board has a `gui/panels.py::SerialPanel` for the port behind its USB plug, which is UART0 on an ESP32. Its baud rates are MCU Flasher's list, and no rate is ever added to one menu alone.
 - `sim/uart.py::received` gives what arrives when sender and receiver use different rates. The monitor and the lines between boards use it, so a wrong rate is unreadable instead of silently right.
-- Wired TX and RX with a shared GND link two boards, in `gui/main_window.py::MainWindow._update_uart_links`. Two boards on USB share the computer's ground. The Serial page says what is wrong with a line: another rate, no common ground, or TX wired to TX.
-- `gui/esp_session.py::EspSession` has a socket for every UART of an ESP32 and reads the rates and pins that the sketch chose from the emulator, so Serial1 and Serial2 work on other pins as well. `sim/uart.py::EspUarts` knows the registers.
-- The Uno has one hardware port. SoftwareSerial to an ESP32 does not work, because the pins of an ESP32 arrive in samples.
+- Wired TX and RX with a shared GND link two ports, on two boards or on one, in `gui/main_window.py::MainWindow._update_uart_links`. Two boards on USB share the computer's ground. The Serial page says what is wrong with a line: another rate, no common ground, or TX wired to TX.
+- `gui/esp_session.py::EspSession` has a socket for every UART of an ESP32 and reads the rates and pins that the sketch chose from the emulator, so Serial1 and Serial2 work on other pins as well. `sim/uart.py::EspUarts` knows the registers. `esp32-gpio.patch` makes the emulator keep which pin each RX uses; never guess an RX pin from the wires.
+- The Uno has one hardware port, and SoftwareSerial for the rest. Bytes between hardware ports travel whole. Where a hardware port meets another pin of an Uno, `sim/uart.py::LineSender` puts them on the wire bit by bit and `sim/uart.py::LineReader` reads them, on that Uno's clock.
+- SoftwareSerial works up to 57600 baud. A real Uno is unreliable above that as well. An ESP32 cannot use SoftwareSerial, because its pins arrive in samples; it has free hardware ports.
+- Two Unos on one wire take turns. `sim/engine.py::SimulatorEngine._on_hub_input` hands on each edge one turn later, so the time between edges stays right.
+- An Uno whose sketch leaves its memory, such as by calling itself without end, starts again like a real one. The engine never stops for it.
 
 ## Libraries
 

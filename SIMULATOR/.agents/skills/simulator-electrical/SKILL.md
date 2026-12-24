@@ -17,6 +17,8 @@ The model aims for results a person would recognise from a bench. Kirchhoff's cu
 - Breadboard strips and other fixed joints come from `sim/parts/base.py::Part.internal_connections`.
 - Feedback between ICs is settled a limited number of times by `sim/pinhub.py::PinHub.outputs_changed`, so an oscillating circuit cannot freeze the app.
 
+The hub keeps what it solved, because a sketch repeats the same states all the time. `sim/pinhub.py::PinHub._work_out` keeps the result for each set of drivers, and `sim/pinhub.py::PinHub._solve` keeps the voltages and currents for each on and off state, so a fade solves its circuit once and only weighs the two again. New wiring or a new resistance clears both. Whatever else a result depends on must be part of the key, or the circuit shows an old value. A pin that reports the state it already has is skipped in `sim/pinhub.py::PinHub.mcu_update`.
+
 ## Loose inputs
 
 - An input that nothing holds is loose. `sim/pinhub.py::PinHub.loose_volts` lets its voltage wander, and `sim/pinhub.py::PinHub.input_level` turns that into HIGH and LOW in turn, for boards and for the inputs of ICs.

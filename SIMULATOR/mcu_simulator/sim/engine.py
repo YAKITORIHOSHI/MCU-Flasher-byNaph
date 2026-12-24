@@ -23,6 +23,7 @@ from .parts.integrated import SUPPLIES, DCSupply
 from .pinhub import PinHub, I2CBus, MCU, board_pin, native_pin
 from .power import SERVO_KINDS, BoardPower, resolve_power, supply_loads
 from .stress import stress_readings
+from .uart import LineReader, LineSender
 from .usb_rail import (ESP_RESTART_SECONDS, RESTART_SECONDS, STEP, USB_VOLTS, led_drive, logic_volts,
                        usb_rails)
 
@@ -55,7 +56,7 @@ class UnoState:
 
 class SimulatorEngine:
     CHUNK = 4096  # cycles per execution chunk
-    LINKED_STEP = 256  # Unos that share a signal wire take turns this often, so edges arrive 16 µs late at most
+    LINKED_STEP = 256  # Unos that share a signal wire take turns this often, and see each other's edges 16 µs later
 
     def __init__(self, freq_hz: int = 16_000_000, *, usb_power=True):
         self.freq = freq_hz
@@ -97,6 +98,7 @@ class SimulatorEngine:
         self.wires: list[tuple] = []
         self._part_ticks = {}
         self.inbox: deque = deque()
+        self._line_ends, self._senders, self._readers = {}, {}, {}
         self._wiring_dirty = True
         self.refresh_power()
 
@@ -489,6 +491,8 @@ class SimulatorEngine:
             self._restore_part_events(machine.cpu, events if keep_clock else ())
         else:
             self._restart_clock()
+        if not keep_clock:
+            self._hang_up(uno.uid)
         uno.machine = machine
         uno.light.clear()
         machine.usart.on_byte_tx = lambda byte: self.emit("serial_tx", byte=byte, board_id=uno.uid)
@@ -644,15 +648,21 @@ class SimulatorEngine:
                 uno.light.record(machine.cpu.cycles, light)
 
     def _on_hub_input(self, key: int | str | tuple, level: int) -> None:
-        uno = self.unos.get(key[0] if isinstance(key, tuple) else MCU)
+        if (reader := self._readers.get(key)) is not None:
+            reader.edge(level)
+        uno = self.unos.get(self.board_of(key))
         if uno is None:
             return
         pin = native_pin(key)
         if pin == UNO_RESET:
             uno.reset_pin_low = not level
             self._update_reset_hold(uno)
-        elif isinstance(pin, int) and uno.machine is not None:
-            uno.machine.set_external_input(pin, bool(level))
+        elif isinstance(pin, int) and (machine := uno.machine) is not None:
+            if self._step != self.LINKED_STEP or machine.cpu is self._cpu:
+                machine.set_external_input(pin, bool(level))
+            else:  # The clocks of two Unos are up to one turn apart. A fixed delay keeps the time between edges exact.
+                self.at_uno_cycle(uno.uid, self.cpu_cycles() + self.LINKED_STEP,
+                                  lambda: machine.set_external_input(pin, bool(level)))
 
     def _on_timer_output(self, uno, timer, channel: str) -> None:
         output = timer.pin_a if channel == "a" else timer.pin_b
@@ -665,10 +675,54 @@ class SimulatorEngine:
             for b in data:
                 uno.machine.usart.feed(b)
 
+    @staticmethod
+    def board_of(key):
+        return key[0] if isinstance(key, tuple) else MCU
+
+    def set_serial_lines(self, sends: dict, reads: dict) -> None:
+        """Which hardware ports are wired to plain Uno pins, where a sketch may use SoftwareSerial.
+
+        ``sends`` is {TX pin: the Uno that reads it}, ``reads`` is {RX pin: (port, baud rate, the Uno pins)}.
+        """
+        self._line_ends = sends
+        self._readers = {key: old if (old := self._readers.get(key)) and old.wanted == wanted else LineReader(self, *wanted)
+                         for key, wanted in reads.items()}
+
+    def send_line(self, key, data: bytes, rate: float) -> None:
+        """Let the Uno on this TX pin's wire see bytes that the hardware port sent."""
+        uid = self._line_ends.get(key)
+        uno = self.unos.get(uid)
+        if uno is None or uno.machine is None or not self.powered(uid):
+            return
+        if (sender := self._senders.get(key)) is None or sender.uno != uid:
+            sender = self._senders[key] = LineSender(self, key, uid)
+        sender.send(data, rate)
+
+    def at_uno_cycle(self, uid, cycle: float, fn) -> None:
+        """Run ``fn`` at this time of an Uno's own clock. A restart of its sketch leaves it scheduled."""
+        cpu = self.unos[uid].machine.cpu
+        cpu.add_clock_event(_PartClockEvent(fn), max(1, round(cycle) - cpu.cycles))
+
+    def _hang_up(self, uid=None) -> None:
+        """Forget the bits on the way of the serial lines on this Uno's clock, or on every clock: their events are gone."""
+        for sender in self._senders.values():
+            if uid in (None, sender.uno):
+                sender.waiting.clear()
+                if self.hub.sending.get(sender.key) is sender:
+                    del self.hub.sending[sender.key]
+        for reader in self._readers.values():
+            if uid in (None, reader.uno):
+                reader.level, reader.bit = 1, None
+
     def cpu_cycles(self) -> int:
-        if self._cpu is not None:
-            return max(self._cpu.cycles, self._esp_cycles)
-        return max([self._esp_cycles, *(uno.machine.cpu.cycles for uno in self._loaded())])
+        if (cpu := self._cpu) is not None:  # parts and nets ask this at every change
+            now, esp = cpu.cycles, self._esp_cycles
+            return now if now > esp else esp
+        now = self._esp_cycles
+        for uno in self.unos.values():
+            if (machine := uno.machine) is not None and (cycles := machine.cpu.cycles) > now:
+                now = cycles
+        return now
 
     def _restart_clock(self) -> None:
         if not self._esp_clocks:
@@ -797,6 +851,7 @@ class SimulatorEngine:
         if not preserve_circuit:
             self._reset_parts()
             self._restart_clock()
+            self._hang_up()
         loaded = [uno for uno in self._loaded() if board_id is None or uno.uid == board_id]
         for uno in loaded:
             cpu = uno.machine.cpu
@@ -810,7 +865,7 @@ class SimulatorEngine:
             self._refresh_mcu_pin_states(uno)
             for pin in BOARD_PINS:
                 key = board_pin(uno.uid, pin)
-                self._on_hub_input(key, self.hub.mcu_input_level(key))
+                uno.machine.set_external_input(pin, bool(self.hub.mcu_input_level(key)))
 
     def run_slice(self, cycles: int, *, track_stress=True) -> int:
         """Advance the simulation by up to `cycles`. Returns cycles executed."""
@@ -850,7 +905,12 @@ class SimulatorEngine:
         cpu = self._cpu = uno.machine.cpu
         try:
             if self._executes(uno) and not uno.reset_held and cpu.cycles < target:
-                cpu.run(target - cpu.cycles)
+                try:
+                    cpu.run(target - cpu.cycles)
+                except (IndexError, ValueError):  # the sketch left its memory, such as by calling itself without end
+                    self._cpu = None
+                    self.reset(preserve_circuit=True, board_id=uno.uid)
+                    self.emit("reset", reason="The sketch ran out of memory, so the Uno started again.", board_id=uno.uid)
             if cpu.cycles < target:
                 self._pass_cycles(cpu, target - cpu.cycles)
         finally:
@@ -883,13 +943,11 @@ class SimulatorEngine:
 
     def _tick_parts(self, previous):
         self._advance_power()
-        if not 0 <= self.cpu_cycles() - self._drifted < DRIFT_STEP:
-            self._drifted = self.cpu_cycles()
-            self.hub.drift()
-        if not self._part_ticks:
-            return
         cycles = self.cpu_cycles()
-        if cycles <= previous:
+        if not 0 <= cycles - self._drifted < DRIFT_STEP:
+            self._drifted = cycles
+            self.hub.drift()
+        if not self._part_ticks or cycles <= previous:
             return
         dt = (cycles - previous) / self.freq
         for tick in self._part_ticks.values():
@@ -945,14 +1003,16 @@ class EngineThread:
     the worker never runs a slice on half-edited state (parts, wires, firmware).
     """
 
-    WORK = 0.005  # seconds of simulating between two pauses while the engine is behind
+    WORK = 0.01  # seconds of simulating between two pauses while the engine is behind
     REST = 0.001
+    CATCH_UP = 0.1  # seconds that it makes up for after it waited for the window; it drops the rest
 
     def __init__(self, engine: SimulatorEngine, speed: float = 1.0):
         import threading
         self.engine = engine
         self.speed = speed
         self.circuit_active = False
+        self.behind = 0.0  # seconds that the circuit still has to catch up
         self.lock = threading.RLock()
         self._stop = False
         self._thread = None
@@ -991,7 +1051,7 @@ class EngineThread:
         rested = last
         while not self._stop:
             now = time.monotonic()
-            dt = min(0.05, now - last)
+            dt = min(self.CATCH_UP, now - last)
             last = now
             delay = 0.001
             with self.lock:
@@ -1001,10 +1061,11 @@ class EngineThread:
                         budget = 0.0
                     rate = engine.freq * speed
                     minimum = min(max_slice, max(1, int(rate / 1000)))
-                    budget = min(budget + dt * rate, max_slice * 4)
+                    budget = min(budget + dt * rate, self.CATCH_UP * rate)
                     if budget >= minimum:
                         cycles = int(min(budget, limit))
                         budget -= max(cycles, engine.run_slice(cycles, track_stress=False))
+                        self.behind = budget / rate
                         done = time.monotonic()
                         # Circuits differ a lot in work per cycle, so the next slice follows this one's time.
                         limit = max(engine.CHUNK, min(max_slice, int(cycles * self.WORK / max(done - now, 1e-6))))
@@ -1014,7 +1075,7 @@ class EngineThread:
                     elif rate > 0:
                         delay = min(0.005, (minimum - budget) / rate)
                 else:
-                    budget = 0.0
+                    budget = self.behind = 0.0
                     while engine.inbox:
                         try:
                             engine.inbox.popleft()()

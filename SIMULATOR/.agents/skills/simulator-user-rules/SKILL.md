@@ -63,6 +63,13 @@ The rules about the map, the schematic, parts, power and damage have their own s
 - **Guard:** `selftest/test_wiring.py::check_serial_lines`, `selftest/test_parts.py::test_serial_rates` and `selftest/test_esp32.py::check_linked_sketches`.
 - **Ours:** the rates are MCU Flasher's. The monitor follows `Serial.begin()` until the person picks a rate. A wrong rate gives unreadable text, as on a bench, and a line above the text says why two boards do not understand each other.
 
+### Every RX and TX works on every board
+
+- **Asked:** 2026-12-24, "ALL RX/TX(E.g. RX0/TX0 & RX1/TX1) of all MCU must work as intended so have it checked."
+- **Where:** `gui/main_window.py::MainWindow._update_uart_links`, `sim/uart.py::EspUarts.ports`, `sim/uart.py::LineSender`, `sim/uart.py::LineReader` and `esp32-gpio.patch`.
+- **Guard:** `selftest/test_parts.py::test_uart_pins`, `selftest/test_parts.py::test_software_serial`, `selftest/test_wiring.py::check_serial_lines` and `selftest/test_esp32.py::check_linked_sketches`.
+- **Ours:** each hardware port works on its usual pins and on the pins that a sketch chooses, towards another board, another port or its own RX. On the Uno, SoftwareSerial counts as a port up to 57600 baud, because the Uno has only one of its own.
+
 ### The sketch editor is Monaco, with the habits of a real code editor
 
 - **Asked:** 2026-12-22, "could you please make the editor monaco too? This code editor was not actually an code editor textfield so better use one so it will be comfortable to use." With "common feature like the auto tab enter when enter hit for new line or auto close parenthesis or brackets". On 2026-12-23, with a picture of a line highlight that stopped halfway and a typewriter font: "Another issue have been found."
@@ -149,6 +156,13 @@ The rules about the map, the schematic, parts, power and damage have their own s
 - **Asked:** 2026-12-24, "Consider all OS then push it on github."
 - **Where:** `sim/host.py` holds what differs between them.
 - **Guard:** `selftest/test_bootstrap.py::test_no_package_is_missed`, and every selftest run on Windows as well.
+
+### Many parts and several boards must not lag
+
+- **Asked:** 2026-12-24, "Please also improve the engine for this so it won't lag that much when using too much components or even multiple boards."
+- **Where:** `gui/circuit_canvas.py::CircuitView.paintEvent`, `gui/main_window.py::MainWindow._refresh_frame`, `sim/pinhub.py::PinHub._solve`, `sim/avr/peripherals.py::AVRTimer._share` and `gui/wire_routes.py::route_wire`.
+- **Guard:** `selftest/test_wiring.py::check_drawing_and_engine_take_turns`, `selftest/test_parts.py::test_solutions_are_kept` and `selftest/test_cpu.py::test_timer0_reads`.
+- **Ours:** a circuit that is too large for real time runs in slow motion and gets four fifths of the time. Drawing gets the rest, so the map stays usable.
 
 ### The simulator works on Windows and Linux with AMD64, and refuses ARM
 

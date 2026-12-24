@@ -101,9 +101,16 @@ def _draw_svg(painter: QPainter, renderer: QSvgRenderer, rect: QRectF) -> None:
     painter.drawPixmap(rect, image, QRectF(image.rect()))
 
 
-def _raster_resolution(painter: QPainter) -> int:
+def painter_scale(painter: QPainter) -> float:
     transform = painter.deviceTransform()
-    scale = round(math.hypot(transform.m11(), transform.m12()), 6)
+    return round(math.hypot(transform.m11(), transform.m12()), 6)
+
+
+def _raster_resolution(painter: QPainter) -> int:
+    return _resolution(painter_scale(painter))
+
+
+def _resolution(scale: float) -> int:
     # shortcut: 4× art is resampled at extreme zoom, use visible tiles if higher detail is needed.
     return 1 if scale <= 1 else 2 if scale <= 2 else 4
 
@@ -253,6 +260,7 @@ class PartItem(StressMarks, QGraphicsObject):
         self.mirrored = False
         self.caption_offset = QPointF()  # how far the name was moved from its place, in the part's own directions
         self._hit = None  # its look, and the area it covers with it
+        self._named = None  # what the name's place depends on, its box there, and the area it takes
         self._layout_pads()
         self._measure_caption()
         center = self.wire_body().center()
@@ -360,6 +368,7 @@ class PartItem(StressMarks, QGraphicsObject):
         return self.part.LABEL
 
     @staticmethod
+    @lru_cache(maxsize=1)
     def _caption_font() -> QFont:
         font = QFont()
         font.setPointSizeF(8.2)
@@ -371,8 +380,19 @@ class PartItem(StressMarks, QGraphicsObject):
         self._caption_width = math.ceil(QFontMetricsF(self._caption_font()).horizontalAdvance(self._caption)) + 4
 
     def caption_bounds(self) -> QRectF:
-        slot = self._caption_slot()
-        return self._upright_transform(slot.center()).mapRect(slot)
+        return QRectF(self._caption_place()[1])
+
+    def _caption_slot(self) -> QRectF:
+        return QRectF(self._caption_place()[0])
+
+    def _caption_place(self) -> tuple[QRectF, QRectF]:
+        """The name's box, and the area it takes. Qt asks for it several times in every frame."""
+        place = (self._caption_width, self.caption_offset.toTuple(), self.rotation(), self.mirrored, self.part.SIZE,
+                 self._look(), len(self._pads))
+        if self._named is None or self._named[0] != place:
+            slot = self._measure_slot()
+            self._named = place, slot, self._upright_transform(slot.center()).mapRect(slot)
+        return self._named[1:]
 
     def set_caption_offset(self, offset: QPointF) -> None:
         if offset != self.caption_offset:
@@ -385,7 +405,7 @@ class PartItem(StressMarks, QGraphicsObject):
         key = self.art_key()
         return _art_box(key, self.wire_body()) if key in WOKWI_ART else self.wire_body()
 
-    def _caption_slot(self) -> QRectF:
+    def _measure_slot(self) -> QRectF:
         """The name's box: under the drawing, or above it when pins leave its lower edge, plus what a person moved."""
         frame = self.caption_frame()
         pins_below = any(frame.left() + GRID < pad.pos.x() < frame.right() - GRID
@@ -1829,7 +1849,7 @@ class WireItem(QGraphicsItem):
         self._bridge_hit = None
         self._hit_shape = QPainterPath()
         self._path_length = 0.0
-        self._marker_spacing = self.MARKER_SPACING
+        self._pieces = None
         self._flow = None
         self._bounds = QRectF()
         self._junctions = ()
@@ -1858,8 +1878,7 @@ class WireItem(QGraphicsItem):
         if hasattr(path, "setCachingEnabled"):
             path.setCachingEnabled(True)
         self._path_length = path.length()
-        self._marker_spacing = max(1.0, min(self.MARKER_SPACING,
-                                           self._path_length - 2 * self.MARKER_MARGIN))
+        self._pieces = None
         self._junctions = junctions
         padding = self.MARKER_PADDING
         self._bounds = path.controlPointRect().adjusted(-padding, -padding, padding, padding)
@@ -1906,37 +1925,45 @@ class WireItem(QGraphicsItem):
             for x, y in route[1:-1]:
                 painter.drawEllipse(QPointF(x, y), 3.8, 3.8)
 
-    def _spacing_for(self, label: str) -> float:
-        if not is_pwm_label(label):
-            return self._marker_spacing
-        # Value tags are wider than a sign, so they sit further apart.
-        return max(1.0, min(self.MARKER_SPACING * 1.6, self._path_length - 2 * self.MARKER_MARGIN))
+    def _straight_pieces(self) -> list[tuple]:
+        """The path as straight pieces: how far along it each one ends and starts, its first point, and its direction."""
+        if self._pieces is None:
+            self._pieces, start = [], 0.0
+            points = [point.toTuple() for polygon in self._path.toSubpathPolygons() for point in polygon]
+            for (x, y), (next_x, next_y) in zip(points, points[1:]):
+                if length := math.hypot(next_x - x, next_y - y):
+                    self._pieces.append((start + length, start, x, y, (next_x - x) / length, (next_y - y) / length))
+                    start += length
+        return self._pieces
 
     def set_flow(self, marker, elapsed: float) -> None:
         flow = None
         if marker is not None and not self.style.get("short"):
             label, direction = marker
             distance = 9 * math.sin(elapsed * 6) if label == "~" else elapsed * 45  # alternating charges only swing
-            flow = label, (distance * direction) % self._spacing_for(label)
+            flow = label, distance * direction
         if flow != self._flow:
             self._flow = flow
             self.update()
 
-    def paint_flow(self, painter: QPainter, visible: QRectF) -> None:
-        if self._flow is None or self._path_length <= 2 * self.MARKER_MARGIN:
+    def paint_flow(self, painter: QPainter, visible: QRectF, scale: float = 1.0) -> None:
+        room = self._path_length - 2 * self.MARKER_MARGIN
+        if self._flow is None or room <= 0:
             return
-        label, offset = self._flow
-        badge = _flow_badge(label, _raster_resolution(painter))
+        label, moved = self._flow
+        badge = _flow_badge(label, _resolution(scale))
         half_width = badge.deviceIndependentSize().width() / 2
-        spacing = self._spacing_for(label)
-        distance = self.MARKER_MARGIN + offset
-        visible = visible.adjusted(-half_width, -6, half_width, 6)
-        top_left = QPointF(half_width, 6)
-        while distance < self._path_length - self.MARKER_MARGIN:
-            point = self._path.pointAtPercent(self._path.percentAtLength(distance))
-            distance += spacing
-            if visible.contains(point):
-                painter.drawPixmap(point - top_left, badge)
+        # Value tags are wider than a sign, so they sit further apart. A small map has no room for every charge.
+        spacing = self.MARKER_SPACING * (1.6 if is_pwm_label(label) else 1) * (1 if scale >= .5 else 2 if scale >= .25 else 4)
+        spacing = max(1.0, min(spacing, room))
+        distance, end = self.MARKER_MARGIN + moved % spacing, self._path_length - self.MARKER_MARGIN
+        left, top, right, bottom = visible.adjusted(-half_width, -6, half_width, 6).getCoords()
+        for piece_end, start, x, y, along_x, along_y in self._straight_pieces():
+            while distance < piece_end and distance < end:
+                at_x, at_y = x + (distance - start) * along_x, y + (distance - start) * along_y
+                distance += spacing
+                if left <= at_x <= right and top <= at_y <= bottom:
+                    painter.drawPixmap(QPointF(at_x - half_width, at_y - 6), badge)
 
     def _paint_trace(self, painter: QPainter, path: QPainterPath, color: QColor):
         pen = QPen(color, 2.6)

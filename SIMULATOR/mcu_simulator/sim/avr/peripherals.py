@@ -347,14 +347,24 @@ class AVRTimer:
         return hook
 
     def _read_tcnt_low(self, addr) -> int:
-        # delay() and micros() read timer 0 a few hundred thousand times a second. Within one tick nothing changed.
+        # Within one tick nothing changed.
         if self.cpu.cycles - self._last_cycle + self.phase >= self.div:
             self.sync()
         counter = self.tcnt
         if self.mode != "fast" or self.phase >= self.div or counter > self.top:
             counter = self.live_tcnt()
         self._latched_tcnt_high = counter >> 8
+        self._share()
         return counter & 0xFF
+
+    def _share(self) -> None:
+        """Let the core read timer 0 on its own until the counter reaches its top."""
+        cpu = self.cpu
+        if (self.number == 0 and self.mode == "fast" and self.phase < self.div and self.tcnt < self.top
+                and not cpu.data[self._timsk] & 0x06):
+            cpu.timer_start = self._last_cycle - self.phase - self.tcnt * self.div
+            cpu.timer_div, cpu.timer_count, cpu.timer_flags = self.div, self.regs["tcnt"], self.regs["tifr"]
+            cpu.timer_end = cpu.timer_start + self.top * self.div
 
     def _read_tcnt_high(self, addr) -> int:
         return self._latched_tcnt_high
@@ -422,6 +432,8 @@ class AVRTimer:
     def _schedule_interrupt(self) -> None:
         """Stop the CPU batch when the next enabled interrupt is due, so that tone() and Servo keep their timing."""
         self.cpu.clear_clock_event(self._interrupt_clock)
+        if self.number == 0:
+            self.cpu.timer_end = 0  # its registers changed
         enabled = self.cpu.data[self._timsk] & self._timed
         if not self.div or not enabled:
             return

@@ -302,6 +302,59 @@ def test_timer0_pwm_duty():
           f"duty={duty}")
 
 
+def test_timer0_reads():
+    """The core answers most timer 0 reads itself. A sketch must see the same numbers as without that shortcut."""
+    print("timer0 reads (delay and micros)")
+    src = "\n".join(["jmp main"] * 16) + """
+        jmp t0ovf
+    main:
+        ldi r24, 0x03
+        out 0x24, r24      ; TCCR0A: fast PWM, as the Arduino core sets it
+        ldi r25, 0x03
+        out 0x25, r25      ; TCCR0B: prescale 64
+        ldi r24, 0x01
+        sts 0x6E, r24      ; TIMSK0 = TOIE0
+        sei
+    loop:
+        in r16, 0x26       ; TCNT0
+        in r17, 0x15       ; TIFR0
+        add r20, r16
+        add r20, r17
+        eor r21, r20
+        inc r18
+        brne loop
+        inc r19
+        out 0x27, r19      ; OCR0A
+        cpi r19, 40
+        brne loop
+        out 0x26, r19      ; a sketch may set the counter
+        ldi r19, 0
+        eor r25, r24       ; and change the prescaler
+        out 0x25, r25
+        rjmp loop
+    t0ovf:
+        inc r22
+        in r23, 0x26
+        add r21, r23
+        reti
+    """
+    machines, reads = [], []
+    for shared in (True, False):
+        machine = ATmega328P(AvrAssembler().assemble_to_bytes(src, 32768))
+        timer = next(timer for timer in machine.timers if timer.number == 0)
+        if not shared:
+            timer._share = lambda: None
+        asked, read = [], timer._read_tcnt_low
+        machine.cpu.read_hooks[p.TCNT0] = lambda addr, asked=asked, read=read: asked.append(1) or read(addr)
+        for step in (1, 700, 40_000, 3_000_000):
+            machine.run_cycles(step)
+        machines.append((machine.cpu.cycles, bytes(machine.cpu.data)))
+        reads.append(len(asked))
+    check("the shortcut changes nothing that a sketch can see", machines[0] == machines[1] and machines[0][1][22] > 5,
+          f"overflows={machines[0][1][22]}")
+    check("the shortcut is used", reads[0] * 20 < reads[1], f"reads={reads}")
+
+
 def test_timer1_normal_compare():
     print("timer1 normal compare interrupt (Servo)")
     src = "\n".join(["jmp main"] * (p.VEC["TIMER1_COMPA"] // 2)) + """
@@ -499,7 +552,7 @@ def main() -> int:
     tests = [
         test_arithmetic, test_flags, test_calls, test_indexed_sram, test_rjmp_loop_cycle_count,
         test_gpio_output, test_gpio_input_pullup, test_external_interrupt,
-        test_timer0_overflow, test_timer0_pwm_duty, test_timer1_normal_compare, test_timer2_tone_toggle,
+        test_timer0_overflow, test_timer0_pwm_duty, test_timer0_reads, test_timer1_normal_compare, test_timer2_tone_toggle,
         test_usart_tx, test_usart_rx_interrupt, test_adc, test_firmware_loaders,
     ]
     for t in tests:

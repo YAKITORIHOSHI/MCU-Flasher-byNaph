@@ -156,9 +156,12 @@ class EspSession(QObject):
             self._sort_serial(number)
             self._deliver(number)
         else:
-            self._pin_words[name] = words
-            if len(self._pin_words.get("matrix", ())) == chip.pins and len(self._pin_words.get("pads", ())) == 2:
-                self.uarts = chip.ports(self._board.uart_pins, self._pin_words["matrix"], self._pin_words["pads"])
+            if words:
+                self._pin_words[name] = words
+            try:
+                self.uarts = chip.ports(self._board.uart_pins, self._pin_words)
+            except (KeyError, IndexError):
+                pass  # an answer is still on its way, or came without registers
         if (self.uarts, self.rates) != before:
             self.uarts_changed.emit()
 
