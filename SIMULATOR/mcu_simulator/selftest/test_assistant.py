@@ -249,6 +249,7 @@ def check_windows_terminal(app, folder) -> None:
             pages[mode] = page = helper.get_ai_html("Codex", True, embedded=True)
             server = helper.TerminalServer.__new__(helper.TerminalServer)
         assert all(new.split("__LOOK__")[0] in page for _old, new in CHANGES), "MCU Flasher's page is not the one we know"
+        assert "term.mcuReadable?.()" in page and "mcuReadable" in (HERE.parents[3] / "src/editor/terminal_links.js").read_text("utf-8")
         assert f"/glass/{mode}-frosted.png" in page and look["colors"]["foreground"] in page
     assert len(set(pages.values())) == len(theme.THEMES)
 
