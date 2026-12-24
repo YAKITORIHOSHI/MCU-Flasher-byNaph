@@ -78,9 +78,10 @@ Parts and ESP32 boards also stand in a breadboard: drop one on the holes and its
 | Play or pause, reset, save, open | `F5`, `Ctrl+R`, `Ctrl+S`, `Ctrl+O` |
 
 - **Play** first compiles only the sketches that changed. **Compile & Upload** loads one board and leaves the others running.
-- **Stop** ends the simulation, so that you can change the circuit. **Reset** repairs broken parts and boards and restarts them with the code they have.
+- **Stop** ends the simulation, so that you can change the circuit. **Reset** repairs broken parts and boards, restarts them with the code they have, and clears the Build Console and Serial Monitor of every board.
 - **Sketch** opens every file of the project: `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.md` with a preview, `.txt`, `.html`, `.css` and `.js`. The web files come after a divider.
 - The small red key beside those tabs opens MCU Flasher's Secret Keys. A sketch uses a key by its name, as it does there.
+- **Build** has the board's Build Console. The card at the lower left of the map lists how the build of every board went, and a click on a line opens its console.
 - **Serial** shows and sends text at the baud rate you choose. It follows `Serial.begin()` until then. At another rate the text is unreadable, as on a real board.
 - **Schematic** draws the same circuit as a diagram. You can rearrange and rewire it, and export it as a PDF.
 - **Resources** shows the installed Arduino libraries and the library index, and installs more.
@@ -131,7 +132,7 @@ The library also has digital ICs such as gates, shift registers and level shifte
 - An input pin that nothing drives reads HIGH and LOW at random, as on a real board. A pull-up or pull-down resistor, or `INPUT_PULLUP`, holds it.
 - The **AC supply** gives 0 to 250 V RMS at 1 to 400 Hz.
 - Scroll over a knob of the DC supply to change it by 0.1.
-- A board with power lights its red LED. **TX** and **RX** flicker while it sends and receives serial data: green and blue on the ESP32-S3, one blue LED for both on the DevKit boards.
+- A board with power lights its red LED. **TX** and **RX** flicker while it sends and receives serial data: green and blue on the ESP32-S3, one blue LED for both on the DevKit boards. The ESP32-C3 uses its RGB LED for that until your sketch lights it.
 
 ## ESP32 limits
 

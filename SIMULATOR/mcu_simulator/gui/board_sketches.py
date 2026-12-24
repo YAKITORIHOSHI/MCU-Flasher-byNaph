@@ -3,15 +3,18 @@
 import json
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from gui import theme
 from gui.sketch_project import BoardSketch, ENTRY_EXTENSIONS, ProjectFolder, Sketch, SketchFolder
-from gui.uno_sketch import EMPTY_SKETCH
+from gui.uno_sketch import EMPTY_SKETCH, empty_sketch
 from main.core import config
 from main.core.ghost_sketch import sketch_name_problem
+from sim.esp32 import ESP_BOARDS
 
 RECENT, COPIES = "recent_projects", "copied_sketches"
+DEFAULT_NAMES = tuple(Path(empty_sketch(key).name).stem for key in ("uno", *ESP_BOARDS))
 
 
 def _stored(key, kind):
@@ -64,11 +67,13 @@ def fill_menu(window, uid) -> None:
     program = window._programs[uid]
     menu, files, project = program.sketch.sketch_button.menu(), program.sketch.files, window._folder
     menu.clear()
+    shown = lambda text: menu.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, program.sketch.sketch_button.width() - 48)
     users = {other.sketch.files.folder.root.name: name for name, other in window._programs.items()
              if other.sketch.files.folder is not None}
     for name in project.names() if project is not None else ():
         owner = users.get(name)
-        action = menu.addAction(name if owner in (None, uid) else f"{name}   (runs on {window._short_title(owner)})")
+        action = menu.addAction(shown(name if owner in (None, uid)
+                                      else f"{name}   (runs on {window._short_title(owner)})"))
         action.setCheckable(True)
         action.setChecked(owner == uid)
         action.setEnabled(owner in (None, uid))  # one folder for each board, so an edit never reaches two
@@ -78,6 +83,28 @@ def fill_menu(window, uid) -> None:
     menu.addAction("Add a sketch project…", lambda: _add(window, uid))
     rename = menu.addAction("Rename…", lambda: _rename(window, uid))
     rename.setEnabled(files.folder is not None)
+
+
+def _is_untouched(folder: SketchFolder) -> bool:
+    """Whether a sketch folder still holds nothing but the empty sketch that a new board gets."""
+    try:
+        return ([path.name for path in folder.root.iterdir()] == [folder.entry]
+                and folder.root.name.startswith(DEFAULT_NAMES) and folder.read() == {folder.entry: EMPTY_SKETCH})
+    except (OSError, ValueError):
+        return False
+
+
+def drop_replaced(window) -> None:
+    """After a save: an existing sketch took the place of a board's empty one, so that one goes."""
+    used = {files.folder.root for files in window._sketch_files() if files.folder is not None}
+    for program in window._programs.values():
+        folder, program.replaced = program.replaced, None
+        if folder is not None and folder.root not in used and _is_untouched(folder):
+            try:
+                (folder.root / folder.entry).unlink()
+                folder.root.rmdir()
+            except OSError:
+                pass  # it only stays in the list
 
 
 def _leave(window, uid) -> bool:
@@ -144,7 +171,9 @@ def add_copy(window, uid, path: Path) -> str:
         if window._folder is not None and window._folder.root in origin.root.parents:
             return "That sketch is in this project already. Choose it from the list."
         if _leave(window, uid):
+            left = window._programs[uid].sketch.files.folder
             window.set_board_sketch(uid, copied(origin))
+            window._programs[uid].replaced = left if left is not None and _is_untouched(left) else None
     except (OSError, ValueError) as exc:
         return str(exc)
     return ""

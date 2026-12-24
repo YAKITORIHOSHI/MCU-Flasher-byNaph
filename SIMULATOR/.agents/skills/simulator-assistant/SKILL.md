@@ -12,6 +12,7 @@ These skills are for whoever changes the app. The assistant in the tab gets its 
 ## The pieces
 
 - `gui/assistant.py::AssistantPage` is the tab. It shows MCU Flasher's own panel, `../main/qt/posix_ai_panel.py` on Linux and `../main/qt/ai_panel.py` on Windows, or says what is missing. It needs a saved project, because an assistant works in a folder.
+- On Windows the terminal is a program of its own, MCU Flasher's `../src/modules/dedicated_AI.py`, and would take MCU Flasher's theme. `gui/windows_assistant.py::WindowsAssistant` writes this window's colors, glass and position into that program's private folder, and `gui/assistant_terminal.py::install` draws with them and follows each change. `gui/assistant_terminal.py::CHANGES` lists the few places of MCU Flasher's page that differ. If that page changes, the terminal stays plain but keeps the right colors, and the test fails.
 - `gui/assistant.py::prepare` puts `.mcu_simulator` with the `sim` program into the project, the skills into `.agents` and `.claude`, and an `AGENTS.md` if the person has none of their own.
 - `assistant/sim.py` runs outside the window, with nothing but Python's own library. It leaves the words as a file in `inbox` and waits for a file in `outbox`.
 - `gui/assistant.py::Channel` reads the inbox and answers. Files are used because assistants run commands in a sandbox that blocks sockets, and files work the same on Windows, on Linux and in network folders.
@@ -37,4 +38,4 @@ A feature that a person gets in the window should get a command too, if an assis
 
 ## Checks
 
-`selftest/test_assistant.py::check_session` for the commands, `selftest/test_assistant.py::check_instructions` for the files in a project, and `selftest/test_assistant.py::check_no_window` for an answer when no window is open.
+`selftest/test_assistant.py::check_session` for the commands, `selftest/test_assistant.py::check_instructions` for the files in a project, `selftest/test_assistant.py::check_windows_terminal` for the look of the terminal on Windows, and `selftest/test_assistant.py::check_no_window` for an answer when no window is open.

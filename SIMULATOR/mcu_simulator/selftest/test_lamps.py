@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")
@@ -23,6 +24,7 @@ from gui.main_window import MainWindow
 from gui.projects import new_project
 from sim.light import DataLight
 from sim.pinhub import MCU
+from sim.power import BoardPower
 from sim.tools import AvrAssembler
 
 ECHO = """
@@ -141,6 +143,37 @@ def check_running_board(app) -> None:
     print("A running Uno lights its power lamp, and TX and RX follow the serial data")
 
 
+def check_board_links(app) -> None:
+    """A link between two boards lights the lamps on every UART, and a board with two lights shares the second."""
+    for key, sends, reads in (("esp32s3", {"tx"}, {"rx"}), ("esp32", {"data"}, {"data"}),
+                              ("esp32-devkit-v4", {"data"}, {"data"}), ("esp32c3", {"rgb"}, {"rgb"})):
+        window = MainWindow()
+        window._replace_project(new_project(board_key=key))
+        uid, board = next(iter(window.scene.boards.items()))
+        program = window._programs[uid]
+        window.engine.board_power[uid] = BoardPower("USB", 5.0)
+
+        def lit():
+            window._refresh_canvas(0)
+            return {name for name, level in board.lamps.items() if level} - {"on"}
+
+        try:
+            for uart in (0, 1):
+                for expected, move in ((sends, lambda: window._receive_serial(uid, b"hi", uart)),
+                                       (reads, lambda: window._send_serial(uid, b"hi", uart))):
+                    program.tx_light, program.rx_light = DataLight(), DataLight()
+                    assert lit() == set(), (key, uart, "a lamp is lit without data")
+                    with patch.object(window.engine, "powered", return_value=True):
+                        move()
+                    assert lit() == expected, (key, uart, lit())
+            program.esp.rgb = {board.esp.rgb_pin: 0}  # the sketch has lit its RGB LED and turned it off
+            assert "rgb" not in lit(), "data shows on an RGB LED that the sketch uses"
+        finally:
+            window._saved_schematic = window._circuit_snapshot()
+            window.close()
+    print("Serial1 and Serial2 light TX and RX too, or the one data light of a board with two")
+
+
 def main() -> None:
     app = QApplication.instance() or QApplication([])
     with tempfile.TemporaryDirectory() as folder:
@@ -149,6 +182,7 @@ def main() -> None:
         check_flicker()
         check_drawings()
         check_running_board(app)
+        check_board_links(app)
 
 
 if __name__ == "__main__":

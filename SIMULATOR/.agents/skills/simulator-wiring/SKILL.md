@@ -28,7 +28,7 @@ What a person can count on:
 
 - A wire stays attached when its part moves, turns or is mirrored.
 - Bends placed by hand stay. Automatic wires find a new way around parts after a drop.
-- A crossing is not a connection. It is drawn as a bridge. A junction is a connection and has a dot.
+- A crossing is not a connection. It is drawn as a bridge, also between two wires of one net. A junction is a connection and has a dot.
 - Supply nets are red and ground nets are black unless the person picks a color. Signals and buttons never change a wire's color. Only the charge markers show what flows.
 - Charge markers follow the wire and show the PWM value. The person can hide them.
 - A click takes a part by its drawing, and an empty corner beside it is free. No box marks a chosen part.
@@ -43,7 +43,7 @@ One place decides what the pointer is on, so that the picture and the click agre
 - `gui/canvas_items.py::PartItem._caption_slot` gives a name its place, on the side without wires. A project keeps only how far a person moved it from there.
 - Wires lie over the boards and under the parts. A wire draws all of itself from pin to pin, so nothing else may draw a piece of one.
 
-Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the path and the cost constants above it decide between short, straight and uncrossed. It runs for every wire after each drop, so keep it fast: 230 wires take a third of a second.
+Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the path and the cost constants above it decide between short, straight and uncrossed. A piece on top of a wire from another pin counts more than any length or bend, and then `gui/wire_routes.py::_clear_detour` looks for a way around. It runs for every wire after each drop, so keep it fast. `gui/wire_routes.py::SEARCH_STEPS` limits that search for the whole map: circuits with 10 to 24 wires take 3 to 100 ms, and 230 random wires about two seconds.
 
 ## The schematic
 
@@ -59,4 +59,4 @@ Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the p
 
 ## Checks
 
-`selftest/test_wiring.py` holds nearly all of it. For moving around see `selftest/test_wiring.py::check_open_map`. For names see `selftest/test_wiring.py::check_part_names`, and for pins `selftest/test_wiring.py::check_terminal_hover`. `selftest/test_wiring.py::check_whole_wires` edits random circuits and looks for loose ends. For breadboards see `selftest/test_wiring.py::check_plugged_parts` and `selftest/test_wiring.py::check_breadboard_pitch`, and for charge `selftest/test_wiring.py::check_button_flow`. For routing see `selftest/test_wiring.py::check_short_routes` and `selftest/test_wiring.py::check_manual_routing`, for connections `selftest/test_wiring.py::check_connections`, for colors `selftest/test_wiring.py::check_rail_colors`, and for the schematic `selftest/test_wiring.py::check_schematic_view`, `selftest/test_wiring.py::check_schematic_editing` and `selftest/test_wiring.py::check_schematic_file`.
+`selftest/test_wiring.py` holds nearly all of it. For moving around see `selftest/test_wiring.py::check_open_map`. For names see `selftest/test_wiring.py::check_part_names`, and for pins `selftest/test_wiring.py::check_terminal_hover`. `selftest/test_wiring.py::check_whole_wires` edits random circuits and looks for loose ends. For breadboards see `selftest/test_wiring.py::check_plugged_parts` and `selftest/test_wiring.py::check_breadboard_pitch`, and for charge `selftest/test_wiring.py::check_button_flow`. For routing see `selftest/test_wiring.py::check_no_wire_on_another`, `selftest/test_wiring.py::check_short_routes` and `selftest/test_wiring.py::check_manual_routing`, for connections `selftest/test_wiring.py::check_connections`, for colors `selftest/test_wiring.py::check_rail_colors`, and for the schematic `selftest/test_wiring.py::check_schematic_view`, `selftest/test_wiring.py::check_schematic_editing` and `selftest/test_wiring.py::check_schematic_file`.

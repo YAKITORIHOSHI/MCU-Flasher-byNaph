@@ -248,7 +248,7 @@ class AssistantPage(QWidget):
 
     def _make_panel(self):
         if WINDOWS:
-            from main.qt.ai_panel import AIPanel
+            from gui.windows_assistant import WindowsAssistant as AIPanel
         else:
             from main.qt.posix_ai_panel import PosixAIPanel as AIPanel
         panel = AIPanel(self, self)

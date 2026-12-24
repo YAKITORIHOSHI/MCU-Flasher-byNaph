@@ -1,0 +1,86 @@
+---
+name: simulator-app-rules
+description: The owner's own decisions about MCU Simulator as a program, such as the systems it runs on, its setup, updates, menu entries and speed, and about how to work on it. Read before changing setup, launchers or performance, and before you commit.
+---
+
+# What the owner decided about the app itself
+
+This is the third part of `simulator-user-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
+
+### Every change works on Windows and on Linux
+
+- **Asked:** 2026-12-24, "Consider all OS then push it on github."
+- **Where:** `sim/host.py` holds what differs between them.
+- **Guard:** `selftest/test_bootstrap.py::test_no_package_is_missed`, and every selftest run on Windows as well.
+
+### Many parts and several boards must not lag
+
+- **Asked:** 2026-12-24, "Please also improve the engine for this so it won't lag that much when using too much components or even multiple boards."
+- **Where:** `gui/circuit_canvas.py::CircuitView.paintEvent`, `gui/main_window.py::MainWindow._refresh_frame`, `sim/pinhub.py::PinHub._solve`, `sim/avr/peripherals.py::AVRTimer._share` and `gui/wire_routes.py::route_wire`.
+- **Guard:** `selftest/test_wiring.py::check_drawing_and_engine_take_turns`, `selftest/test_parts.py::test_solutions_are_kept` and `selftest/test_cpu.py::test_timer0_reads`.
+- **Ours:** a circuit that is too large for real time runs in slow motion and gets four fifths of the time. Drawing gets the rest, so the map stays usable.
+
+### The simulator works on Windows and Linux with AMD64, and refuses ARM
+
+- **Asked:** 2026-12-23, "Make sure that this will work on Windows 10/11 AMD(restrict for ARM), Ubuntu LTS AMD(restrict for ARM), Mint Linux, and Fedora."
+- **Where:** `bootstrap.py::admit`, `launcher/`, `windows_compile.py` and `sim/host.py`. `sim/engine.py::EngineThread` keeps the window usable on Windows.
+- **Guard:** `selftest/test_bootstrap.py::test_admission`, every selftest run on Windows as well, and `selftest/test_parts.py::test_engine_leaves_room_for_the_window`.
+- **Ours:** the ESP32 emulators and the fast Uno processor are ready-made in `prebuilt`, so that nobody needs a compiler for them.
+
+### An executable starts it, and its own setup misses nothing
+
+- **Asked:** 2026-12-23, "Create an executable for Simulator too", and "CRITICAL: Add a dedicated bootstrap for this since the dependencies of this simulator project was a different kind so please make sure that this simulators' bootstrap won't miss a thing." Also "It also re-downloads the Arduino-CLI instead of using the existing one installed by MCU Flasher", and "MUST ONLY USE THE EMBEDDED PYTHON AND NOT THE PYTHON DOWNLOADED ON USERS PC".
+- **Where:** `bootstrap.py`, `bootstrap_window.py` and `launcher/`.
+- **Guard:** `selftest/test_bootstrap.py`, and a start on a system with nothing installed.
+- **Ours:** the large ESP32 compiler is offered and not forced. Nothing that setup downloads depends on the computer's clock being right.
+
+### Setup installs updates by itself
+
+- **Asked:** 2026-12-23, "Make sure to full that Bootstrap of Simulator auto downloads the new updates just like the rest does."
+- **Where:** `bootstrap.py::update_application`, with MCU Flasher's own updater.
+- **Guard:** `selftest/test_bootstrap.py::test_updates` and `selftest/test_bootstrap.py::test_update_restart`.
+
+### Every program puts a missing one back
+
+- **Asked:** 2026-12-23, "Simulator Bootstrap - on the background, check for MAIN and LITE mode existence and when one of them were missing then fix it via re-downloading them. This also goes for both MAIN and LITE, they should check for others then re-download then is missing."
+- **Where:** `bootstrap.py::check_folder` and `bootstrap.py::restore_programs`, with MCU Flasher's `../src/modules/app_update.py::restore_missing_programs`. `launcher/windows.cs` and Lite's `../LITE-MODE/src/restore.rs` bring MCU Flasher back when no Python is left to run.
+- **Guard:** `selftest/test_bootstrap.py::test_restored_folder`, and `../direct/verify_app_update.py`.
+- **Ours:** only absent files are added, at most three downloads a day, and never in a Git checkout or with updates turned off.
+
+### The setup window has its own design
+
+- **Asked:** 2026-12-23, "Redesign bootstrap for simulator, don't make it the same as the MAIN. If you look on both main and lite bootstrap, they have different bootstrap designs so it should apply to Simulator too."
+- **Where:** `bootstrap_window.py::Board` and `bootstrap_window.py::SetupWindow`. `launcher/windows.cs` draws the small window before it in the same colors.
+- **Guard:** `selftest/test_bootstrap.py::test_window`.
+- **Ours:** the circuit board, its colors from the simulator's icon, and a light and a dark version that follow the saved theme.
+
+### Setup windows have round corners and no title bar
+
+- **Asked:** 2026-12-23, "Make the Bootstrap Windows for All Simulator, LITE, and MAIN no window decoration - meaning there will be no close button or minimize, make it smooth and decent to look at. Make it a circular edge."
+- **Where:** `bootstrap_window.py::SetupWindow` with `../main/qt/frameless.py`, and `launcher/windows.cs`.
+- **Guard:** `selftest/test_bootstrap.py::test_window`.
+- **Ours:** any empty part drags the window. After a failure it shows **Close**, so nobody is stuck with it.
+
+### Every setup lists all three programs in the menus
+
+- **Asked:** 2026-12-23, "they will add all executable for each on shortcut so it can be searchable on windows search".
+- **Where:** `bootstrap.py::add_menu_entries`.
+- **Guard:** `selftest/test_bootstrap.py::test_menu_entries`.
+
+### Hovering shows nothing that is already on the screen
+
+- **Asked:** 2026-12-23, "remove the floating card/panel when the mouse hovered on something obvious".
+- **Where:** `gui/canvas_items.py` and `gui/component_library.py`. Pins, wires and icons without a caption keep theirs.
+- **Guard:** `selftest/test_gui.py::main`.
+
+### AI skills describe the whole app and stay current
+
+- **Asked:** 2026-12-22, "Add skills for all AI to use, all-out the inclusion of how this app should work it should be future proof."
+- **Where:** `AGENTS.md`, `.agents/skills/` and `selftest/test_skills.py`.
+- **Guard:** `selftest/test_skills.py::main`.
+
+### Stay in this folder, and commit only when asked
+
+- **Asked:** 2026-12-22, "Work with SIMULATOR folder and focus on that." The folder has been part of the public repository since 2026-12-23: "Include it on the push and on the project as a whole."
+- **Where:** `simulator-start-here`, under Work safely.
+- **Guard:** No test yet, because this is about how to work and not about the code.

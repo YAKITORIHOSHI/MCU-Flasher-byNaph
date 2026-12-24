@@ -9,7 +9,7 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 
 - Left: the Circuit and Schematic tabs, both open maps with −, + and Fit. See `simulator-wiring`.
 - Right: **MCU**, **Components** and **AI**, and nothing else at the top level. This is an owner's rule.
-  - MCU has one tab for each board, and each board has the pages Sketch, Serial, Pins and Inspector.
+  - MCU has one tab for each board, and each board has the pages Sketch, Build, Serial, Pins and Inspector. Build is its Build Console.
   - Inspector shows the board first, then a card for each part wired to it. The owner wants part Inspectors here and not in Components.
   - Components has the library and nothing else, at full height.
   - AI has MCU Flasher's assistant. See `simulator-assistant`.
@@ -25,6 +25,7 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 | Serial, Properties | `gui/panels.py` |
 | Part cards in the Inspector | `gui/panels.py::PartsPanel` |
 | Pins page | `gui/pins_panel.py::PinsPanel` |
+| How each build went, on the map's lower left, and the window after a failed one | `gui/build_status.py::BuildCard`, `gui/build_status.py::BuildNotice` |
 | Heat and scorch marks | `gui/damage_art.py::StressMarks` |
 | Sketch editor | `gui/code_editor.py::CodeEditor`, with Monaco on top from `gui/code_editor.py::MonacoHost` |
 | Sketch words and colors, for both editors | `gui/arduino_syntax.py::WORDS`, `gui/arduino_syntax.py::INKS` |
@@ -65,6 +66,7 @@ A value that changes must not move or resize anything around it. The owner repor
 ## State and status
 
 - `gui/main_window.py::MainWindow._update_controls` decides which buttons work and what the status says. Do not set them elsewhere.
+- `gui/build_status.py::STATES` has the words and colors of a build. `gui/main_window.py::_BoardProgram` keeps the state, and `gui/main_window.py::MainWindow._show_builds` brings the card up to date.
 - `gui/main_window.py::MainWindow._sync_board_power` is the one place that turns running, USB and supplies into powered boards. It is safe to call again at any time.
 
 ## The sketch editor

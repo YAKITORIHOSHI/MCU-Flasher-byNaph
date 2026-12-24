@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
 from gui import board_sketches, schematic, theme
 from gui.assistant import AssistantPage
 from gui.board_tabs import BoardTabs
-from gui.canvas_items import BoardItem, PartItem
+from gui.build_status import BuildCard, BuildNotice
+from gui.canvas_items import DATA_RGB, BoardItem, PartItem
 from gui.circuit_canvas import CircuitScene, CircuitView
 from gui.component_library import ComponentLibrary
 from gui.esp_session import EspSession
@@ -32,7 +33,7 @@ from gui.projects import (GHOST, Project, ProjectPicker, SaveProject, cloud_serv
 from gui.schematic_editor import HINT as SCHEMATIC_HINT, SchematicCanvas
 from gui.schematic_view import CircuitSchematic, save_pdf
 from gui.sketch_project import BoardSketch, ProjectFolder, Sketch
-from gui.uno_sketch import EMPTY_SKETCH, ArduinoSketchPanel, BuiltSketch
+from gui.uno_sketch import ArduinoSketchPanel, BuiltSketch, empty_sketch
 from gui.wire_routes import PITCH
 from main.core.constants import MONITOR_BAUD_RATES
 from main.core.simulator_link import listen_for_flasher
@@ -65,6 +66,8 @@ class _BoardProgram:
     running_source: Sketch | None = None
     active: bool = False
     paused: bool = False
+    compiled: str = ""  # how its last build went, a key of build_status.STATES
+    replaced: object = None  # the folder of the untouched sketch that a copied one took the place of
     baud: float | None = None  # of an Uno's serial port. An ESP32 keeps its own in esp.rates
     tx_light: DataLight = field(default_factory=DataLight)
     rx_light: DataLight = field(default_factory=DataLight)
@@ -355,6 +358,10 @@ class MainWindow(QMainWindow):
         self._canvas_tabs.currentChanged.connect(self._canvas_tab_changed)
         split.addWidget(self._canvas_tabs)
         split.setStretchFactor(0, 1)
+        self._build_card = BuildCard(self._canvas_tabs, self.view)
+        self._build_notice = BuildNotice(self)
+        for place in (self._build_card, self._build_notice):
+            place.opened.connect(self._open_build_console)
 
         self.right = QWidget()
         self.right.setMinimumWidth(450)
@@ -394,12 +401,15 @@ class MainWindow(QMainWindow):
         self._no_sketch = ArduinoSketchPanel()
         self._no_sketch.setEnabled(False)
         self._sketch_pages.addWidget(self._no_sketch)
+        self._build_pages = QStackedWidget()
+        self._build_pages.addWidget(self._no_sketch.build_page)
         self.pins_panel = PinsPanel()
         self._board_panel = BoardPanel()
         self._inspector_page = PartsPanel(top=self._board_panel)
-        for page, name in ((self._sketch_pages, "Sketch"), (self._serial_pages, "Serial"),
+        for page, name in ((self._sketch_pages, "Sketch"), (self._build_pages, "Build"), (self._serial_pages, "Serial"),
                            (self.pins_panel, "Pins"), (self._inspector_page, "Inspector")):
             self._board_pages.addTab(page, name)
+        self._board_pages.setTabToolTip(self._board_pages.indexOf(self._build_pages), "Build Console of this board")
         self._board_pages.currentChanged.connect(lambda _index: self._refresh_live())
 
         self.palette = ComponentLibrary()
@@ -479,6 +489,7 @@ class MainWindow(QMainWindow):
         for tabs, page, glyph in ((self.tabs, self._mcu_page, "pin"), (self.tabs, self.palette, "package"),
                                   (self.tabs, self.assistant, "ai"),
                                   (self._board_pages, self._sketch_pages, "file"),
+                                  (self._board_pages, self._build_pages, "compile"),
                                   (self._board_pages, self._serial_pages, "serial"),
                                   (self._board_pages, self.pins_panel, "pin"),
                                   (self._board_pages, self._inspector_page, "settings")):
@@ -510,6 +521,8 @@ class MainWindow(QMainWindow):
             program.esp.close()
             program.esp.deleteLater()
         self._sketch_pages.removeWidget(program.sketch)
+        self._build_pages.removeWidget(program.sketch.build_page)
+        program.sketch.build_page.deleteLater()
         self._serial_pages.removeWidget(program.serial)
         program.sketch.deleteLater()
         program.serial.deleteLater()
@@ -527,7 +540,9 @@ class MainWindow(QMainWindow):
                 continue
             sketch = ArduinoSketchPanel(board_key=board.board_key)
             key, source, build = self._retired_sketches.pop(uid, (None, None, None))
-            source = sources.get(uid) or source or BoardSketch(Sketch(EMPTY_SKETCH, "Sketch.ino"))
+            source = sources.get(uid) or source or BoardSketch(empty_sketch(board.board_key, {
+                *(Path(files.sketch().name).stem for files in self._sketch_files()),
+                *(self._folder.names() if self._folder is not None else ())}))
             sketch.set_sketch(source.sketch, source.folder, source.origin)
             sketch.sketch_button.menu().aboutToShow.connect(lambda uid=uid: board_sketches.fill_menu(self, uid))
             sketch.files.secret_keys_requested.connect(self._open_secret_keys)
@@ -535,6 +550,7 @@ class MainWindow(QMainWindow):
             sketch.compiling.connect(lambda busy, uid=uid: self._compile_changed(uid, busy))
             sketch.firmware_ready.connect(lambda path, uid=uid: self._start_compiled_firmware(uid, path))
             self._sketch_pages.addWidget(sketch)
+            self._build_pages.addWidget(sketch.build_page)
             serial = SerialPanel(channel="UART0" if board.esp else "Serial")
             serial.set_send_enabled(False)
             for combo in (serial.eol, serial.baud):
@@ -546,6 +562,7 @@ class MainWindow(QMainWindow):
             esp = EspSession(self) if board.esp else None
             self._programs[uid] = _BoardProgram(board.board_key, sketch, serial, esp,
                                                 build=build if key == board.board_key else None)
+            self._programs[uid].compiled = "done" if self._programs[uid].build is not None else ""
             if esp is not None:
                 esp.changed.connect(self._update_controls)
                 esp.changed.connect(self._queue_power_sync)
@@ -576,6 +593,7 @@ class MainWindow(QMainWindow):
     def _select_board(self, uid, *, edit=False):
         self._active_board = uid
         self._sketch_pages.setCurrentWidget(self.sketch_panel)
+        self._build_pages.setCurrentWidget(self.sketch_panel.build_page)
         self._serial_pages.setCurrentWidget(self.serial_panel)
         board = self.scene.boards.get(uid)
         self.pins_panel.set_board(board.esp if board is not None else None, empty=board is None)
@@ -597,6 +615,21 @@ class MainWindow(QMainWindow):
             self._board_pages.setCurrentWidget(page)
             page = self._mcu_page
         self.tabs.setCurrentWidget(page)
+
+    def _open_build_console(self, uid) -> None:
+        if uid in self._programs:
+            self._select_board(uid)
+            self._open_page(self._build_pages)
+
+    def _show_builds(self) -> None:
+        """Bring the card on the map up to date. Boards of the same kind also show their number."""
+        names = Counter(board.name for board in self.scene.boards.values())
+        self._build_card.show_builds([(uid, self._build_name(uid, names), program.compiled)
+                                      for uid, program in self._programs.items() if uid in self.scene.boards])
+
+    def _build_name(self, uid, names) -> str:
+        board = self.scene.boards[uid]
+        return board.title if names[board.name] > 1 else board.name
 
     def _browse_boards(self) -> None:
         self.palette.search.clear()
@@ -725,6 +758,7 @@ class MainWindow(QMainWindow):
         self._stop_btn.setEnabled(active or busy)
         self._reset_btn.setEnabled(not busy and (active or any(uno.machine for uno in self.engine.unos.values())
                                                  or any(session.can_control for session in sessions)))
+        self._show_builds()
         for uid, program in self._programs.items():
             program.sketch.compile_button.setEnabled(not busy)
             program.serial.set_send_enabled(self.engine.powered(uid) and
@@ -822,6 +856,11 @@ class MainWindow(QMainWindow):
     def _open_secret_keys(self, sketch_dir: Path | None) -> None:
         from main.qt.secret_keys_window import SecretKeysWindow
 
+        files = self.sketch_panel.files
+        if files.folder is None and files.origin is not None:  # keys go into the copy, never into the original
+            if not self._choose_save_project():
+                return
+            sketch_dir = files.sketch_dir_path
         window = getattr(self, "_secret_keys_window", None)
         if window is None:
             backend = SimpleNamespace(sketch_dir_path=sketch_dir, cloud_sketch_service=cloud_service())
@@ -853,7 +892,9 @@ class MainWindow(QMainWindow):
         """Let a board run another sketch. What it runs now goes on until the next Play or upload."""
         program = self._programs[uid]
         program.build = None
+        program.compiled = ""
         program.sketch.set_sketch(source.sketch, source.folder, source.origin)
+        self._show_builds()
         if uid == self._active_board:
             self._select_board(uid)
         self._sync_links()
@@ -1094,7 +1135,9 @@ class MainWindow(QMainWindow):
             self._refresh_schematic()
 
     def _canvas_tab_changed(self, _index: int) -> None:
-        if self._canvas_tabs.currentWidget() is self._schematic_tab:
+        drawn = self._canvas_tabs.currentWidget() is self._schematic_tab
+        self._build_card.lie_on(self._schematic_canvas.viewport if drawn else self.view)
+        if drawn:
             self.scene.cancel_placement()
             self.scene._cancel_wire()
             self._refresh_schematic()
@@ -1243,6 +1286,7 @@ class MainWindow(QMainWindow):
         finally:
             self._sync_links()
         self._folder.mark()
+        board_sketches.drop_replaced(self)
         board_sketches.remember_project(self._folder, self._sketch_files())
         self._saved_schematic = data
         self._update_window_title()
@@ -1362,6 +1406,7 @@ class MainWindow(QMainWindow):
         self._save_sketches(self._run_targets)
         self._uploading = upload
         self._failed_builds = []
+        self._build_notice.hide()
         for uid in self._run_targets:
             program = self._programs[uid]
             if not upload:
@@ -1369,6 +1414,7 @@ class MainWindow(QMainWindow):
             if upload or (program.running_source != program.sketch.current_code()
                           and self._current_build(program) is None):
                 self._build_queue.append(uid)
+                program.compiled = "queued"
         # Boards build side by side, with one processor core left for the window.
         cores = max(1, (os.cpu_count() or 2) - 1)
         self._builds_at_once = max(1, min(len(self._build_queue), 4, cores // 3))
@@ -1383,6 +1429,7 @@ class MainWindow(QMainWindow):
             while self._build_queue and len(self._building) < self._builds_at_once:
                 uid = self._build_queue.popleft()
                 self._building.add(uid)
+                self._programs[uid].compiled = "building"
                 self._programs[uid].sketch.compile_sketch(self._build_jobs)
         finally:
             self._starting_builds = False
@@ -1394,8 +1441,11 @@ class MainWindow(QMainWindow):
     def _finish_run(self):
         targets, self._run_targets = self._run_targets, ()
         if self._failed_builds:
-            self._select_board(self._failed_builds[0], edit=True)
             self._update_controls()
+            if not self.assistant.working:  # it reads the console itself
+                names = Counter(board.name for board in self.scene.boards.values())
+                self._build_notice.show_failed([(uid, self._build_name(uid, names)) for uid in self._failed_builds
+                                                if uid in self.scene.boards])
             return
         for uid in targets:
             program = self._programs[uid]
@@ -1403,7 +1453,9 @@ class MainWindow(QMainWindow):
             if ((self._uploading or program.running_source != program.sketch.current_code())
                     and self._current_build(program) is None):
                 program.sketch._append("\nThe sketch or its Secret Keys changed during compilation. Run again.\n")
-                self._select_board(uid, edit=True)
+                program.compiled = ""
+                if not self.assistant.working:
+                    self._open_build_console(uid)
                 self._update_controls()
                 return
         if self._uploading:
@@ -1449,8 +1501,12 @@ class MainWindow(QMainWindow):
             self._update_controls()
             return
         self._building.discard(uid)
-        if self._current_build(self._programs[uid]) is None:
+        program = self._programs[uid]
+        program.compiled = "done" if self._current_build(program) is not None else "failed"
+        if program.compiled == "failed":
             self._failed_builds.append(uid)
+            for waiting in self._build_queue:
+                self._programs[waiting].compiled = ""
             self._build_queue.clear()
         self._next_build()
 
@@ -1514,6 +1570,9 @@ class MainWindow(QMainWindow):
         self._sync_board_power()
 
     def _cancel_builds(self):
+        for uid in self._building.union(self._build_queue) & self._programs.keys():
+            self._programs[uid].compiled = "stopped"
+        self._build_notice.hide()
         self._build_queue.clear()
         self._run_targets = ()
         building, self._building = self._building, set()
@@ -1543,10 +1602,17 @@ class MainWindow(QMainWindow):
             return
         with self.engine_thread.lock:
             self.engine.reset()
+            self.bridge.take_serial()  # what is still on its way belongs to the time before
+        self._build_notice.hide()
         for uid, program in self._programs.items():
-            if program.esp and program.esp.can_control and self.engine.powered(uid):
-                program.serial.clear()
-                program.esp.reset()
+            program.serial.clear()
+            program.sketch.console.clear()
+            if program.compiled != "done":  # a finished build is still the one that runs
+                program.compiled = ""
+            if program.esp:
+                program.esp.take_serial()
+                if program.esp.can_control and self.engine.powered(uid):
+                    program.esp.reset()
         self._perf.update(cycles=0, t=time.monotonic(), mhz=0.0)
         self._sync_board_power()
         self._refresh_live()
@@ -1582,6 +1648,7 @@ class MainWindow(QMainWindow):
         if self._resources is not None:
             self._resources._apply_current_theme()
         self._apply_icons()
+        self._show_builds()
         self.assistant.apply_theme(theme.Theme.active_theme)
         self.pins_panel.update()
         self.scene.update()
@@ -1738,7 +1805,7 @@ class MainWindow(QMainWindow):
         if not self.engine.powered(uid):
             return
         program = self._programs.get(uid)
-        if program is not None and uart == 0:
+        if program is not None:
             program.rx_light.note(time.monotonic())
         if program is not None and program.esp:
             program.esp.send(data, uart, sent)
@@ -1804,9 +1871,9 @@ class MainWindow(QMainWindow):
 
     def _receive_serial(self, uid, data, uart: int = 0, sent: float | None = None) -> None:
         if (program := self._programs.get(uid)) is not None:
+            program.tx_light.note(time.monotonic())  # on every UART, so a link between two boards shows too
             if uart == 0:  # the UART behind the board's USB plug
                 program.serial.append_bytes(received(data, sent, program.serial.rate))
-                program.tx_light.note(time.monotonic())
             if program.esp.can_send and self.engine.powered(uid) if program.esp else self.engine.runs(uid):
                 for peer, peer_uart in self._uart_links.get((uid, uart), ()):
                     self._send_serial(peer, data, peer_uart, sent)
@@ -1903,7 +1970,9 @@ class MainWindow(QMainWindow):
             fed = state.ready or state.brownout
             tx, rx = ((program.tx_light.level_at(now), program.rx_light.level_at(now)) if fed and program else (0.0, 0.0))
             rail = self.engine.hub.mcu.get(board_pin(uid, UNO_VCC), {})
-            rgb = program.esp.rgb.get(board.esp.rgb_pin, 0) if fed and program and program.esp else 0
+            rgb = program.esp.rgb.get(board.esp.rgb_pin) if fed and program and program.esp else 0
+            if rgb is None:  # until the sketch lights it, the RGB LED is the data lamp of a board without another
+                rgb = DATA_RGB if max(tx, rx) and not board.lamps.keys() & {"tx", "data"} else 0
             board.set_lamps(on=rail.get("strength", 1.0) if fed else 0.0, tx=tx, rx=rx, data=max(tx, rx), rgb=rgb,
                             l=uno.light.brightness_at(uno.machine.cpu.cycles) if uno and uno.machine else 0.0)
         self.scene.refresh_animation(cycles)

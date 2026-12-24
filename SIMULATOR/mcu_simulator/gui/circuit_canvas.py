@@ -18,7 +18,7 @@ from gui import theme
 from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, PartItem, ResistorItem, RgbLedItem,
                               RgbLedItem, ServoItem, WireItem, make_part_item)
 from gui.canvas_items import PWM_HOLD_SECONDS, painter_scale, pwm_label
-from gui.wire_routes import (GRID as WIRE_GRID, join_routes, move_segment, route_through, route_via,
+from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, join_routes, move_segment, route_through, route_via,
                              route_wire, segment_at, snap, snap_along, split_route, wire_paths)
 from main.qt.icons import ActionButton
 from sim.avr.machine import UNO_3V3, UNO_GROUND, UNO_VCC, UNO_VIN
@@ -856,25 +856,20 @@ class CircuitScene(QGraphicsScene):
                 pending.append((abs(a[-1][0] - b[-1][0]) + abs(a[-1][1] - b[-1][1]), uid, a, b))
         # Short connections claim the direct lanes; long ones detour around them.
         if pending:
-            earlier = [edge for route in routes.values() for edge in zip(route, route[1:])]
-            obstacles = self._wire_obstacles()
+            obstacles, steps = self._wire_obstacles(), iter(range(SEARCH_STEPS))
+            pins = [self._terminal_point((uid, pad.name)) for uid, item in self.part_items.items()
+                    if not isinstance(item, BreadboardItem) for pad in item.pads()]
             for _distance, uid, a, b in sorted(pending, key=lambda entry: entry[0]):
-                route = route_wire(a, b, obstacles, earlier)
-                routes[uid] = route
-                earlier.extend(zip(route, route[1:]))
+                ends, earlier, own = set(self.wire_signatures[uid]), [], []
+                for other, route in routes.items():
+                    (earlier if ends.isdisjoint(self.wire_signatures[other]) else own).extend(zip(route, route[1:]))
+                routes[uid] = route_wire(a, b, obstacles, earlier, own=own, pins=pins, steps=steps)
         self._routes = routes
         if prune_junctions:
             self._collapse_junctions(routes)
-        paths, junctions, bridges = wire_paths(routes, self.wire_signatures, self._junctions,
-                                                wire_nets=self._wire_nets())
+        paths, junctions, bridges = wire_paths(routes, self.wire_signatures, self._junctions)
         for uid, wire in self.wire_items.items():
             wire.set_trace(paths[uid], junctions.get(uid, ()), bridges.get(uid))
-
-    def _wire_nets(self):
-        if len(self.wire_signatures) <= 1:
-            return {}
-        roots = self.nets()
-        return {uid: roots[self._to_engine(a)] for uid, (a, _) in self.wire_signatures.items()}
 
     def _collapse_junctions(self, routes) -> None:
         if not self._junctions:
