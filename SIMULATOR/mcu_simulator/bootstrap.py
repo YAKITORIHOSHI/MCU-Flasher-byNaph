@@ -42,6 +42,7 @@ import sys
 import tarfile
 import threading
 import time
+import traceback
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -52,9 +53,8 @@ from urllib.request import Request, urlopen
 HERE = Path(__file__).resolve().parent
 SIMULATOR = HERE.parent
 ROOT = SIMULATOR.parent  # the MCU Flasher folder that holds SIMULATOR
-for _path in (str(HERE), str(ROOT)):  # ROOT ends up first: its main package, not this folder's main.py
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
+# ROOT first, always: its main package, not this folder's main.py. MCU Flasher's Python can start with ROOT on the path.
+sys.path[:0] = [str(ROOT), str(HERE)]
 
 from sim import host  # noqa: E402
 from sim.avr import native_core_path  # noqa: E402
@@ -894,8 +894,13 @@ def prepare_tools(report: Report, *, esp32: bool = False, sketch: str = "") -> N
 
 # ── Starting ────────────────────────────────────────────────────────────────
 
+def _message(text: str, icon: int, title: str = "MCU Simulator BETA") -> None:
+    """Windows' own message box. It needs no Qt and stays in front of other windows until someone closes it."""
+    ctypes.windll.user32.MessageBoxW(None, text, title, icon | 0x10000)
+
+
 class Notice(Report):
-    """Linux's small native progress window, until Qt is there to show the real one."""
+    """Linux's small native progress window, until Qt is there to show the real one. On Windows only an error."""
 
     def __init__(self, fresh: bool = True):
         super().__init__(fresh=fresh)
@@ -939,6 +944,8 @@ class Notice(Report):
         if self._zenity:
             subprocess.run([self._zenity, "--error", "--title=MCU Simulator BETA", "--width=560", "--no-markup",
                             f"--text={text}\n\nLog: {LOG}"], check=False, stderr=subprocess.DEVNULL)
+        elif WINDOWS:
+            _message(f"{text}\n\nLog: {LOG}", 0x10)
 
 
 class Lines(Report):
@@ -964,6 +971,28 @@ def _first_step(report: Report, system: str) -> tuple[str, dict[str, str]]:
     return prepare_packages(report)
 
 
+def repair(error: Exception, arguments: list[str], resumed: bool) -> int:
+    """The setup window installs the updates, so a release whose window cannot open gets the next one here."""
+    report, notice = Notice(fresh=False), "MCU Simulator BETA repair"
+    report.write("".join(traceback.format_exception(error)))
+    text = "The setup window could not open. MCU Simulator looks for an update that repairs it, and then opens again by itself."
+    report.log(text)
+    if WINDOWS:
+        # WINDOWS.exe leaves as soon as this program shows a window, and only then can an update replace it.
+        threading.Thread(target=_message, args=(text, 0x40, notice), daemon=True).start()
+    try:
+        if update_application(report, resumed=resumed):
+            report.close()
+            return restart_after_update(arguments)
+    except SetupError as problem:
+        error = problem
+    if WINDOWS:
+        user32 = ctypes.windll.user32
+        user32.PostMessageW(user32.FindWindowW(None, notice), 0x10, 0, 0)  # WM_CLOSE: the answer replaces it.
+    report.fail(f"MCU Simulator could not open: {error}\n\nEvery start looks for an update that repairs it.")
+    return 1
+
+
 def main(argv: list[str]) -> int:
     resumed = RESUME_UPDATE in argv
     argv = [argument for argument in argv if argument != RESUME_UPDATE]
@@ -973,10 +1002,9 @@ def main(argv: list[str]) -> int:
             sys.path.insert(0, site)
         try:
             import bootstrap_window
-        except ImportError as error:
-            Notice(fresh=False).fail(f"The setup window could not open: {error}")
-            return 1
-        return bootstrap_window.run(arguments, resumed=resumed)
+            return bootstrap_window.run(arguments, resumed=resumed)
+        except Exception as error:
+            return repair(error, arguments, resumed)
     continuing_setup = "MCU_SIM_SETUP" in os.environ
     fresh = not (resumed or continuing_setup)
     report = Lines(fresh=fresh) if mode else Notice(fresh=fresh)

@@ -58,6 +58,7 @@ def _hide_subprocess_kwargs(kwargs: dict, args: tuple = ()) -> dict:
         "--new-window",
         "pythonw.exe",
         ".pyw",
+        "windows.exe",  # The launchers of MCU Lite and MCU Simulator, which show their own window.
     )
     if any(sig in cmd_text for sig in gui_signatures):
         # GUI applications must NEVER be started with CREATE_NO_WINDOW or SW_HIDE!

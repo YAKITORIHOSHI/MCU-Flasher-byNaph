@@ -18,9 +18,8 @@ _ROOT = HERE.parents[1]  # the MCU Flasher folder that holds SIMULATOR
 
 if _site := os.environ.get("MCU_SIM_SITE"):
     sys.path.insert(0, _site)  # Setup's own copy of Qt, when MCU Flasher has none to share.
-for _p in (str(HERE), str(_ROOT), str(_ROOT / "src" / "modules"), str(_ROOT / "main")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+# This folder last, always: "main" is MCU Flasher's package, not this file. Its Python can start with ROOT on the path.
+sys.path[:0] = [str(_ROOT / "main"), str(_ROOT / "src" / "modules"), str(_ROOT), str(HERE)]
 
 if os.name == "nt" and str(HERE).startswith("\\\\"):
     # Windows can keep an old file list of a network folder long after an update from the other computer,
