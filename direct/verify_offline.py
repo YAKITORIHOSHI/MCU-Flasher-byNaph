@@ -15,8 +15,9 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from src.modules import offline_bootstrap as setup, offline_runtime as runtime
+from src.modules import board_packs, offline_bootstrap as setup, offline_runtime as runtime
 from src.modules.bootstrap_board_coverage import REPORT
+board_packs.MANIFEST = ROOT / "no-board-packs.json"  # These fixtures never fetch the real packs.
 
 
 class OfflineChecks(unittest.TestCase):
@@ -792,6 +793,25 @@ class OfflineChecks(unittest.TestCase):
         self.assertEqual(shown, [("fail", "Error: required package failed"),
                                  ("warn", "Warning: missing dependency")])
         self.assertLessEqual(gui.log_dim.call_count + len(shown), 64)
+
+    def test_the_windows_bar_follows_the_board_tools_and_never_goes_back(self):
+        # It stood at 78% for the whole of the longest step.
+        import io
+        for lines, expected in (("Board tools: 57% (downloaded 598 of 598 MB, unpacked 1.0 of 7.2 GB)\n", [57]),
+                                ("Board tools: 12% (downloaded 9 of 598 MB)\n", [40]),
+                                ("Board tools: 60% (downloaded 1 of 1 MB)\n", []),
+                                ("Board tools: 100% (3 packages installed in 1 s)\n", []),
+                                ("Tool Manager: Installing fixture\nUnpacking 50%\n", []),
+                                ("Package files: Verifying 80%\n", [])):
+            with self.subTest(lines=lines):
+                callbacks = []
+                gui = Mock(_closed=False, _signals=None, _offline_setup_done=None, _current_step_pct=40)
+                gui.root.after = lambda delay, callback: callbacks.append(callback)
+                self._isolated_setup_output()(gui, self._completed_output_process(io.StringIO(lines)))
+                for callback in callbacks:
+                    callback()
+                shown = [call.args[0] for call in gui.set_progress_percent.call_args_list]
+                self.assertEqual(shown, expected)
 
     def test_bootstrap_uf2_notice_reaches_setup_without_warning_and_keeps_raw_log(self):
         import io

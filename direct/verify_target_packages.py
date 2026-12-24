@@ -20,7 +20,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from src.modules import offline_bootstrap, target_packages
+from src.modules import board_packs, offline_bootstrap, target_packages
+board_packs.MANIFEST = ROOT / "no-board-packs.json"  # These fixtures never fetch the real packs.
 
 
 class TargetStampChecks(unittest.TestCase):
@@ -336,8 +337,13 @@ class FirstCompileChecks(unittest.TestCase):
             self.assertTrue(self.prepare(self.backend({"platform": "", "board": ""})))
             with patch("src.modules.offline_mode.offline_enabled", return_value=True):
                 self.assertTrue(self.prepare(self.backend()))
-            with patch.object(self.bridge.sys, "platform", "win32"):
-                self.assertTrue(self.prepare(self.backend()))
+
+    def test_windows_adds_a_boards_tools_on_first_compile_too(self):
+        """Its Bootstrap prepares the default and the ESP32 boards, like Linux's."""
+        with patch.object(self.bridge.sys, "platform", "win32"), \
+                patch.object(self.bridge.subprocess, "Popen", side_effect=OSError("started")), \
+                self.assertRaisesRegex(OSError, "started"):
+            self.prepare(self.backend())
 
     def test_unprepared_target_runs_one_clean_preparation_process(self):
         started = []

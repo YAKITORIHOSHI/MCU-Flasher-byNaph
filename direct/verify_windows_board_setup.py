@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 from contextlib import contextmanager, ExitStack
 import copy
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -72,7 +73,11 @@ class WindowsBoardSetupChecks(unittest.TestCase):
 
     def run_preparation(self, *, offline=False, initial_ready=False, final_ready=True,
                         explicit=False, plan_path=None, board_sources=(), child_exit=0,
-                        closed=False, close_during_child=False, missing=(), seed_remaining=0):
+                        closed=False, close_during_child=False, missing=(), seed_remaining=0,
+                        certified=False, folders=True):
+        """``initial_ready`` and ``final_ready`` answer for the mode's own record: the complete certificate
+        in Offline Mode or with a plan, quick mode's otherwise. ``certified``: an earlier version's
+        complete certificate is there too."""
         gui = Mock()
         gui._closed = closed
         gui.root.after.side_effect = lambda delay, callback: callback()
@@ -122,7 +127,8 @@ class WindowsBoardSetupChecks(unittest.TestCase):
                      _ensure_platformio_core_prebuilt=Mock(return_value=True),
                      _SEED_REMAINING=seed_remaining,
                      ensure_arduino_cli=Mock(return_value=True), ensure_platformio=Mock(return_value=True),
-                     ensure_arduino_avr_board=Mock(return_value=True), ensure_esp32_board_folder=Mock(return_value=True),
+                     ensure_arduino_avr_board=Mock(return_value=folders),
+                     ensure_esp32_board_folder=Mock(return_value=folders),
                      _record_bootstrap_exception=Mock(), _fail_and_exit=fail,
                      _explicit_setup_requested=Mock(return_value=explicit),
                      _apply_bootstrap_compiler_budget=Mock(return_value=2),
@@ -136,8 +142,11 @@ class WindowsBoardSetupChecks(unittest.TestCase):
             stack.enter_context(patch.object(platformio_locks, "package_locks", package_lock))
             stack.enter_context(patch.object(setup, "requested_plan", return_value=(self.plan, plan_path)))
             # A failed attempt is retried once, so the certificate may be checked after both.
-            ready = stack.enter_context(patch.object(setup, "ready",
+            complete = offline or bool(plan_path)
+            ready = stack.enter_context(patch.object(setup, "ready" if complete else "catalog_ready",
                                                      side_effect=[initial_ready, final_ready, final_ready]))
+            if not complete:
+                stack.enter_context(patch.object(setup, "ready", return_value=certified))
             stack.enter_context(patch.object(bootstrap_board_coverage, "requested_board_sources", return_value=board_sources))
             stack.enter_context(patch.object(setup, "clean_bootstrap_environment", return_value={"FIXTURE": "1"}))
             stack.enter_context(patch.object(setup, "install_runtime_guard",
@@ -149,8 +158,8 @@ class WindowsBoardSetupChecks(unittest.TestCase):
             result = scope["run_preparation"](gui)
         self.assertFalse(state["leased"])
         self.assertEqual(config, original_config)
-        return SimpleNamespace(result=result, launch=launch, ready=ready, fail=fail,
-                               finish=finish_setup, process=process, gui=gui)
+        return SimpleNamespace(result=result, launch=launch, ready=ready, fail=fail, finish=finish_setup,
+                               process=process, gui=gui, seed=scope["_ensure_platformio_core_prebuilt"])
 
     def assert_full_child(self, result):
         result.launch.assert_called_once()
@@ -169,11 +178,21 @@ class WindowsBoardSetupChecks(unittest.TestCase):
     def test_empty_online_setup_prepares_common_board_plan(self):
         result = self.run_preparation()
         command = self.assert_full_child(result)
-        self.assertNotIn("--coverage-only", command)
+        self.assertEqual(command[-1], "--catalog-only", "Quick, as on Linux")
         self.assertEqual(result.ready.call_args_list[0].args, (self.core, None))
+        result.seed.assert_not_called()
 
     def test_empty_offline_setup_keeps_full_preparation(self):
-        self.assert_full_child(self.run_preparation(offline=True))
+        result = self.run_preparation(offline=True)
+        self.assertNotIn("--catalog-only", self.assert_full_child(result))
+        result.seed.assert_called_once()
+
+    def test_a_refused_board_folder_only_leaves_resources_without_it(self):
+        result = self.run_preparation(folders=False)
+        self.assert_full_child(result)
+        warnings = " ".join(str(call.args[0]) for call in result.gui.log_warn.call_args_list)
+        for name in ("Arduino AVR", "ESP32"):
+            self.assertIn(f"The {name} board folder is not in Resources yet", warnings)
 
     def test_closed_setup_never_starts_board_preparation_or_finalizes_readiness(self):
         result = self.run_preparation(closed=True)
@@ -189,8 +208,9 @@ class WindowsBoardSetupChecks(unittest.TestCase):
         result.fail.assert_not_called()
 
     def test_explicit_ready_online_repair_reuses_certified_packages(self):
-        command = self.assert_full_child(self.run_preparation(initial_ready=True, explicit=True))
+        command = self.assert_full_child(self.run_preparation(certified=True, explicit=True))
         self.assertIn("--coverage-only", command)
+        self.assertEqual(self.assert_full_child(self.run_preparation(initial_ready=True, explicit=True))[-1], "--catalog-only")
 
     def test_ready_online_normal_setup_reuses_certificate_without_child(self):
         result = self.run_preparation(initial_ready=True)
@@ -201,7 +221,7 @@ class WindowsBoardSetupChecks(unittest.TestCase):
         self.assertTrue(result.result)
 
     def test_packages_missing_after_a_platform_change_are_prepared_despite_the_record(self):
-        command = self.assert_full_child(self.run_preparation(initial_ready=True, seed_remaining=6))
+        command = self.assert_full_child(self.run_preparation(offline=True, initial_ready=True, seed_remaining=6))
         self.assertNotIn("--coverage-only", command)
 
     def test_custom_plan_and_every_board_source_are_forwarded(self):
@@ -216,8 +236,10 @@ class WindowsBoardSetupChecks(unittest.TestCase):
                          [(self.core, self.plan), (self.core, self.plan)])
 
     def test_ready_custom_plan_source_refresh_uses_coverage_only(self):
-        command = self.assert_full_child(self.run_preparation(initial_ready=True,
-            plan_path=self.root / "custom.json", board_sources=(self.root / "Boards",)))
+        plan_path = self.root / "custom.json"
+        plan_path.write_text(json.dumps(self.plan), encoding="utf-8")
+        command = self.assert_full_child(self.run_preparation(
+            initial_ready=True, plan_path=plan_path, board_sources=(self.root / "Boards",)))
         self.assertIn("--coverage-only", command)
 
     def test_failed_child_never_finalizes_successful_setup(self):
@@ -258,11 +280,15 @@ class WindowsBoardSetupChecks(unittest.TestCase):
         result.finish.assert_not_called()
         result.fail.assert_not_called()
 
-    def test_windows_online_startup_requires_native_board_certificate(self):
-        for certified in (False, True):
-            with self.subTest(certified=certified), patch.object(mode.sys, "platform", "win32"), \
-                    patch.object(setup, "ready", return_value=certified) as ready:
-                self.assertEqual(mode.startup_ready(self.core, self.plan, config={}), certified)
+    def test_windows_online_startup_requires_a_board_certificate_or_the_quick_record(self):
+        for certified, quick, offline in ((False, False, False), (True, False, False), (False, True, False),
+                                          (False, True, True), (True, False, True)):
+            with self.subTest(certified=certified, quick=quick, offline=offline), \
+                    patch.object(mode.sys, "platform", "win32"), \
+                    patch.object(setup, "ready", return_value=certified) as ready, \
+                    patch.object(setup, "catalog_ready", return_value=quick):
+                self.assertEqual(mode.startup_ready(self.core, self.plan, config={"shared": {"offline_enabled": offline}}),
+                                 certified or (quick and not offline))
                 ready.assert_called_once_with(self.core, self.plan)
 
     def test_pending_windows_transition_stops_before_readiness_check(self):
@@ -322,22 +348,22 @@ class ArduinoExecutableSetupChecks(unittest.TestCase):
     def test_existing_cli_does_not_prewarm_global_arduino_core(self):
         self.ensure_cli(existing=True).assert_not_called()
 
-    def test_new_cli_comes_from_the_bundled_installer(self):
+    def test_new_cli_is_the_account_copy_that_asks_for_no_permission(self):
         # winget's source can be missing on a fresh Windows (0x8a15000f), so it is never used.
-        self.ensure_cli(existing=False).assert_called_once()
-        self.for_user.assert_not_called()
+        self.ensure_cli(existing=False, for_user=True).assert_not_called()
+        self.for_user.assert_called_once()
         text = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
         self.assertNotIn('winget_install("arduino_cli"', text)
         self.assertNotIn('winget_install("webview2"', text)
 
-    def test_account_copy_only_when_the_installer_fails(self):
-        self.ensure_cli(existing=False, msi=False, for_user=True).assert_called_once()
+    def test_the_bundled_installer_only_when_the_account_copy_fails(self):
+        self.ensure_cli(existing=False, for_user=False, msi=True).assert_called_once()
         self.for_user.assert_called_once()
         self.ensure_cli(existing=False, msi=False, for_user=False, expected=False)
 
-    def test_an_installer_that_falls_back_to_the_account_copy_shows_no_failure(self):
+    def test_a_download_that_falls_back_to_the_installer_shows_no_failure(self):
         """A failure line paints the whole Arduino-CLI step red, so only a final failure writes one."""
-        self.ensure_cli(existing=False, msi=False, for_user=True)
+        self.ensure_cli(existing=False, for_user=False, msi=True)
         self.scope["fail"].assert_not_called()
         self.ensure_cli(existing=False, msi=False, for_user=False, expected=False)
         self.scope["fail"].assert_called_once()

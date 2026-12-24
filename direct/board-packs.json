@@ -1,0 +1,587 @@
+{
+ "schema": 1,
+ "url": "https://github.com/YAKITORIHOSHI/MCU-Flasher-byNaph/releases/download/board-packs/",
+ "packs": [
+  {
+   "file": "esp32-toolchains-windows_amd64-46cb83a2.tar.zst",
+   "size": 308760252,
+   "sha256": "46cb83a283f8d070852bbd8d205b59dfb409b073766aedbf35d15dc29643b7e7",
+   "system": "windows_amd64",
+   "linked": 730092182,
+   "packages": [
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "toolchain-riscv32-esp",
+     "version": "15.2.0+20251204",
+     "files": 4258,
+     "bytes": 3309756561
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "toolchain-xtensa-esp-elf",
+     "version": "15.2.0+20251204",
+     "files": 3955,
+     "bytes": 1411529185
+    }
+   ]
+  },
+  {
+   "file": "esp32-toolchains-linux_x86_64-b08a1aaa.tar.zst",
+   "size": 310283592,
+   "sha256": "b08a1aaa16d1136c9b21cc5d402fbf4e1631c919280df6c0a080afe6b0d15563",
+   "system": "linux_x86_64",
+   "linked": 680734501,
+   "packages": [
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "toolchain-riscv32-esp",
+     "version": "15.2.0+20251204",
+     "files": 4257,
+     "bytes": 3304496021
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "toolchain-xtensa-esp-elf",
+     "version": "15.2.0+20251204",
+     "files": 3960,
+     "bytes": 1328228290
+    }
+   ]
+  },
+  {
+   "file": "esp32-libraries-076d5386.tar.zst",
+   "size": 137433037,
+   "sha256": "076d538699b9f43ce5a70c1b68d11c8fc35a98687a99cb4e54867710d2163505",
+   "system": "*",
+   "linked": 268687071,
+   "packages": [
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduinoespressif32-esp32-libs",
+     "version": "4.0.0",
+     "files": 6431,
+     "bytes": 169007668
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduinoespressif32-esp32c3-libs",
+     "version": "4.0.0",
+     "files": 6305,
+     "bytes": 245939374
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduinoespressif32-esp32c5-libs",
+     "version": "4.0.0",
+     "files": 6467,
+     "bytes": 344639032
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduinoespressif32-esp32c6-libs",
+     "version": "4.0.0",
+     "files": 6430,
+     "bytes": 274026722
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduinoespressif32-esp32h2-libs",
+     "version": "4.0.0",
+     "files": 6400,
+     "bytes": 262772143
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduinoespressif32-esp32s2-libs",
+     "version": "4.0.0",
+     "files": 6363,
+     "bytes": 160484907
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduinoespressif32-esp32s3-libs",
+     "version": "4.0.0",
+     "files": 6941,
+     "bytes": 290564107
+    }
+   ]
+  },
+  {
+   "file": "tools-windows_amd64-5c847382.tar.zst",
+   "size": 84055157,
+   "sha256": "5c847382787307c5a6fd920d71fd6f60f0f1a7ee6eeea5724884d6d76457433f",
+   "system": "windows_amd64",
+   "linked": 46892505,
+   "packages": [
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-avrdude",
+     "version": "1.60300.200527",
+     "files": 10,
+     "bytes": 1135811
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-dfuutil-arduino",
+     "version": "1.11.0",
+     "files": 3,
+     "bytes": 1598358
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-esptool",
+     "version": "1.413.0",
+     "files": 3,
+     "bytes": 37376
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-esptool",
+     "version": "2.50400.0",
+     "files": 8,
+     "bytes": 67371322
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-mkfatfs",
+     "version": "2.0.1",
+     "files": 6,
+     "bytes": 3519100
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-mklittlefs",
+     "version": "1.203.210628",
+     "files": 3,
+     "bytes": 984066
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-mkspiffs",
+     "version": "1.200.0",
+     "files": 3,
+     "bytes": 1085928
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-mkspiffs",
+     "version": "2.230.0",
+     "files": 5,
+     "bytes": 2019304
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-openocd-esp32",
+     "version": "2.1100.20220706",
+     "files": 897,
+     "bytes": 6188429
+    },
+    {
+     "kind": "packages",
+     "owner": "espressif",
+     "name": "tool-riscv32-esp-elf-gdb",
+     "version": "11.2.0+20220823",
+     "files": 63,
+     "bytes": 78428594
+    },
+    {
+     "kind": "packages",
+     "owner": "espressif",
+     "name": "tool-xtensa-esp-elf-gdb",
+     "version": "11.2.0+20230208",
+     "files": 68,
+     "bytes": 80484190
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "toolchain-atmelavr",
+     "version": "1.70300.191015",
+     "files": 1607,
+     "bytes": 221133458
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "toolchain-xtensa",
+     "version": "2.100300.220621",
+     "files": 1105,
+     "bytes": 226499248
+    }
+   ]
+  },
+  {
+   "file": "tools-linux_x86_64-d10498b4.tar.zst",
+   "size": 103463803,
+   "sha256": "d10498b4259a6248eba69ee83a13442dcd1dbfe68400c245752782ce2c7aec86",
+   "system": "linux_x86_64",
+   "linked": 53586569,
+   "packages": [
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-avrdude",
+     "version": "1.60300.200527",
+     "files": 15,
+     "bytes": 3589139
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-dfuutil-arduino",
+     "version": "1.11.0",
+     "files": 3,
+     "bytes": 6228119
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-esptool",
+     "version": "1.413.0",
+     "files": 3,
+     "bytes": 33476
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-esptool",
+     "version": "2.50400.0",
+     "files": 8,
+     "bytes": 86574527
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-mkfatfs",
+     "version": "2.0.1",
+     "files": 3,
+     "bytes": 483450
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-mklittlefs",
+     "version": "1.203.210628",
+     "files": 3,
+     "bytes": 101076
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-mkspiffs",
+     "version": "1.200.0",
+     "files": 3,
+     "bytes": 101672
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-mkspiffs",
+     "version": "2.230.0",
+     "files": 5,
+     "bytes": 305560
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-openocd-esp32",
+     "version": "2.1100.20220706",
+     "files": 895,
+     "bytes": 5611016
+    },
+    {
+     "kind": "packages",
+     "owner": "espressif",
+     "name": "tool-riscv32-esp-elf-gdb",
+     "version": "12.1.0+20221002",
+     "files": 65,
+     "bytes": 96947225
+    },
+    {
+     "kind": "packages",
+     "owner": "espressif",
+     "name": "tool-xtensa-esp-elf-gdb",
+     "version": "12.1.0+20221002",
+     "files": 70,
+     "bytes": 98030089
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "toolchain-atmelavr",
+     "version": "1.70300.191015",
+     "files": 2001,
+     "bytes": 234896565
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "toolchain-xtensa",
+     "version": "2.100300.220621",
+     "files": 1545,
+     "bytes": 261931494
+    }
+   ]
+  },
+  {
+   "file": "frameworks-f6ac95a0.tar.zst",
+   "size": 57084912,
+   "sha256": "f6ac95a0067695a5207318cce2e807bfa054b4cc0aeda7b0d1ab0405c1d22942",
+   "system": "*",
+   "linked": 14175653,
+   "packages": [
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr",
+     "version": "5.4.0",
+     "files": 246,
+     "bytes": 3096054
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduinoespressif32",
+     "version": "4.40000.0",
+     "files": 2421,
+     "bytes": 90167055
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduinoespressif8266",
+     "version": "3.30102.0",
+     "files": 2401,
+     "bytes": 123905415
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-esptoolpy",
+     "version": "1.30000.201119",
+     "files": 157,
+     "bytes": 15788086
+    }
+   ]
+  },
+  {
+   "file": "other-cores-72edd03e.tar.zst",
+   "size": 5077739,
+   "sha256": "72edd03e6521fb91f314e7931854e6fa82c89593219185b693a950dc699756bd",
+   "system": "*",
+   "linked": 60333743,
+   "keep": true,
+   "packages": [
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-attiny",
+     "version": "1.5.2",
+     "files": 408,
+     "bytes": 2301078
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-bean",
+     "version": "2.0.3",
+     "files": 117,
+     "bytes": 619020
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-digistump",
+     "version": "1.7.2",
+     "files": 464,
+     "bytes": 3812351
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-dwenguino",
+     "version": "2.2.1",
+     "files": 184,
+     "bytes": 925584
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-majorcore",
+     "version": "3.1.0",
+     "files": 9264,
+     "bytes": 18758768
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-megacore",
+     "version": "3.1.0",
+     "files": 19309,
+     "bytes": 65017280
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-microcore",
+     "version": "2.5.2",
+     "files": 2687,
+     "bytes": 2456845
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-mightycore",
+     "version": "3.1.0",
+     "files": 10320,
+     "bytes": 24556588
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-minicore",
+     "version": "3.1.2",
+     "files": 9429,
+     "bytes": 21454569
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-nicai",
+     "version": "3.5.0",
+     "files": 102,
+     "bytes": 353444
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-panstamp",
+     "version": "1.5.7",
+     "files": 397,
+     "bytes": 14494075
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "framework-arduino-avr-prusa_rambo",
+     "version": "1.0.3",
+     "files": 68,
+     "bytes": 461530
+    }
+   ]
+  },
+  {
+   "file": "other-tools-windows_amd64-9cbb8a80.tar.zst",
+   "size": 3267818,
+   "sha256": "9cbb8a80d41103ee6874d1ba243e797b09e0cf306278a26054023a8ec61939d1",
+   "system": "windows_amd64",
+   "linked": 0,
+   "keep": true,
+   "packages": [
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-avrdude",
+     "version": "1.80100.0",
+     "files": 5,
+     "bytes": 13807205
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-micronucleus",
+     "version": "1.250.210222",
+     "files": 19,
+     "bytes": 3083959
+    }
+   ]
+  },
+  {
+   "file": "other-tools-linux_x86_64-a7699d4e.tar.zst",
+   "size": 2607695,
+   "sha256": "a7699d4e213855bd692493e90a04c63bc71743a12bb780172b63f6d7de4a19d4",
+   "system": "linux_x86_64",
+   "linked": 0,
+   "keep": true,
+   "packages": [
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-avrdude",
+     "version": "1.80100.0",
+     "files": 5,
+     "bytes": 13285318
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-micronucleus",
+     "version": "1.250.210222",
+     "files": 3,
+     "bytes": 1100618
+    }
+   ]
+  },
+  {
+   "file": "platforms-50d8369a.tar.zst",
+   "size": 530412,
+   "sha256": "50d8369a4f22016a8fea23bc34516437184886b5c9897caef0982113fd533e1c",
+   "system": "*",
+   "linked": 129256,
+   "packages": [
+    {
+     "kind": "platforms",
+     "owner": "platformio",
+     "name": "atmelavr",
+     "version": "5.3.0",
+     "files": 293,
+     "bytes": 256632
+    },
+    {
+     "kind": "platforms",
+     "owner": "platformio",
+     "name": "espressif32",
+     "version": "9.0.0",
+     "files": 576,
+     "bytes": 774077
+    },
+    {
+     "kind": "platforms",
+     "owner": "platformio",
+     "name": "espressif8266",
+     "version": "4.2.1",
+     "files": 99,
+     "bytes": 119285
+    },
+    {
+     "kind": "packages",
+     "owner": "platformio",
+     "name": "tool-scons",
+     "version": "4.41101.0",
+     "files": 222,
+     "bytes": 2200974
+    }
+   ]
+  }
+ ]
+}

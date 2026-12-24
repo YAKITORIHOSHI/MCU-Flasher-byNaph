@@ -1587,9 +1587,11 @@ class SketchChecks(unittest.TestCase):
         base, target = self.root / "python.exe", self.root / "env"
         with patch("src.modules.windows_virtualenv.embeddable_python", return_value=True), \
                 patch("src.modules.windows_virtualenv.virtualenv_arguments", return_value=["-c", "fixture"]) as args, \
+                patch("src.modules.windows_virtualenv.give_own_interpreter") as whole, \
                 patch.object(tools, "run_tool") as run:
             tools._create_venv(base, target, copies=True, cwd=self.root, timeout=1)
         args.assert_called_once_with(base, target, copies=True)
+        whole.assert_called_once_with(base, target)
         run.assert_called_once_with([base, "-I", "-B", "-c", "fixture"], cwd=self.root, timeout=1)
 
     def test_private_git_is_only_prepared_when_missing(self):

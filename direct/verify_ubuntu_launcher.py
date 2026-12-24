@@ -1357,7 +1357,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
 
         class Window:
             def __init__(self):
-                self.logs, self.rows, self.cleared = [], [], 0
+                self.logs, self.rows, self.cleared, self.bar = [], [], 0, []
 
             def log(self, text, tag="normal"):
                 self.logs.append((tag, text))
@@ -1368,8 +1368,8 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
             def status(self, _text):
                 pass
 
-            def set_progress(self, _value):
-                pass
+            def set_progress(self, value):
+                self.bar.append(value)
 
             def update_block(self, text):
                 self.rows.append(text)
@@ -1396,6 +1396,10 @@ with open(sys.argv[1], 'w', encoding='utf-8') as log:
         output.feed(" 10% 20% 30%")
         self.assertIn("30%", window.rows[-1])
         output.feed(" 100%\nPlatform Manager: atmelavr@5.3.0 has been installed!\n")
+        # The window's own bar moves with the longest step instead of standing at its start.
+        self.assertEqual(window.bar[-1], 75.0)
+        output.feed("Board tools: 40% (downloaded 60 of 206 MB)\n")
+        self.assertAlmostEqual(window.bar[-1], 100 * 6.4 / 8)
         output.finish(succeeded=True)
         self.assertIn(("ok", "2 Python packages already installed"), window.logs)
         self.assertIn(("ok", "Installed 2 Python packages"), window.logs)

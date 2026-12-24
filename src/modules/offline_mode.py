@@ -43,9 +43,11 @@ def startup_ready(core, plan=None, *, config=None, ignore_pending=False):
     from src.modules.setup_purpose import wants_arduino
     if not offline_enabled(data) and not wants_arduino(data):
         return True  # MicroPython only: Arduino's boards were never downloaded, by choice.
-    from src.modules.offline_bootstrap import ASSETS, ready
-    if sys.platform == "win32" or offline_enabled(data):
+    from src.modules.offline_bootstrap import ASSETS, catalog_ready, ready
+    if offline_enabled(data):
         return ready(core, plan)
+    if sys.platform == "win32":  # Quick mode's record, or an earlier version's complete one.
+        return ready(core, plan) or catalog_ready(core, plan)
     core = Path(core)
     # Ubuntu's native launcher separately checks its configured board packs.
     # Keep this lower-level online runtime check for its setup/transition flow.

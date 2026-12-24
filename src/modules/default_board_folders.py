@@ -69,12 +69,13 @@ def restore_default_targets(core, *, leased=False) -> None:
     core = Path(os.path.abspath(core))
     _environment(core)
     from src.modules.bootstrap_package_recovery import atomic_package_writes
-    from src.modules.bootstrap_platformio import archive_paths
+    from src.modules.bootstrap_platformio import archive_paths, parallel_archive_writes
     from src.modules.offline_bootstrap import _bootstrap_http_timeouts, load_plan, prepare_default_targets
     from src.modules.package_jobs import package_store_lease
     from src.modules.platformio_locks import package_locks
     lease = nullcontext() if leased else package_store_lease(core, "prepare", wait=True)
-    with lease, _bootstrap_http_timeouts(), package_locks(), archive_paths(), atomic_package_writes(core):
+    with lease, _bootstrap_http_timeouts(), package_locks(), parallel_archive_writes(), archive_paths(), \
+            atomic_package_writes(core):
         ready = prepare_default_targets(core, load_plan(), log=lambda text: print(text, flush=True))
     if len(ready) < len(set(load_plan()["platforms"]) & {"atmelavr", "espressif8266", "espressif32"}):
         raise RuntimeError("some default board tools could not be prepared")

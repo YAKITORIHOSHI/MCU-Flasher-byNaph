@@ -5318,14 +5318,12 @@ class MCUWebBackendAPI:
             self._active_process = None
 
     def _prepare_target_tools(self, action: str) -> bool:
-        """Download the selected board's compiler, framework and uploader the first time it is used.
+        """Add the selected board's compiler, framework and uploader the first time it is used.
 
-        Bootstrap prepares only the runtime and the board list. This runs before the
-        build takes its package-store lease, because preparation needs the writer lease.
-        Windows and Offline Mode keep Bootstrap's complete preparation.
+        Bootstrap prepares the default boards and every ESP32 board; the others' tools come from the
+        packs it kept or a download. This runs before the build takes its package-store lease, because
+        preparation needs the writer lease. Offline Mode keeps Bootstrap's complete preparation.
         """
-        if sys.platform == "win32":
-            return True
         if not self._resolve_requested_target(action, hand_over=True):
             return False
         if self._stop_requested:
@@ -5370,7 +5368,7 @@ class MCUWebBackendAPI:
         self.emit("console:log", {"text": "", "newline": True})
         self.emit("console:log", {"text": f"  Preparing tools for {self.current_board} (first use of this board)…",
                                   "tag": "header", "newline": True})
-        self.emit("console:log", {"text": "  Only this board's compiler, framework and uploader are downloaded, once.",
+        self.emit("console:log", {"text": "  Only this board's compiler, framework and uploader are added, once.",
                                   "tag": "dim", "newline": True})
         started = time.monotonic()
         try:

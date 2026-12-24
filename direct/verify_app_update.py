@@ -1303,7 +1303,7 @@ class BootstrapGitChecks(unittest.TestCase):
         self.assertIn(("git", "git-core"), fedora_packages.SYSTEM_TOOLS)  # Fedora
         source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
         self.assertLess(source.index('log_section("Checking Git for Windows")'),
-                        source.index("setup_purpose_chosen = gui.ask_purpose(purpose_core)"))
+                        source.index("setup_purpose_chosen = purpose_answer.result()"))
 
 
 class BootstrapSourceUpdateWiringChecks(unittest.TestCase):

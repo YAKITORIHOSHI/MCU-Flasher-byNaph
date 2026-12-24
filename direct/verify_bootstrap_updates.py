@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.modules.bootstrap_updates import installed_version
+from src.modules.windows_virtualenv import give_own_interpreter, reuse_bundled_qt
 
 
 def update_functions(**values):
@@ -116,6 +117,100 @@ class UpdateChecks(unittest.TestCase):
             self.assertEqual(self.functions["_preseed_venv_site_packages"](self.env), 0)
         self.assertIsNone(installed_version(self.python, "example"))
         self.assertEqual(list(self.target_site.iterdir()), [])
+
+    def qt_wheels(self, folder, version="6.12.0", content=b"qt"):
+        """Three wheels as the release ZIP carries them: with a console script's row, without a debug file."""
+        files = {f"shiboken6-{version}.dist-info": ["shiboken6/Shiboken.pyd"],
+                 f"pyside6_essentials-{version}.dist-info": ["PySide6/QtCore.pyd", "PySide6/plugins/platforms/qwindows.dll"],
+                 f"pyside6-{version}.dist-info": ["PySide6/__init__.py"]}
+        for info, names in files.items():
+            for name in names:
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_bytes(content + name.encode())
+            (folder / info).mkdir()
+            (folder / info / "METADATA").write_text("Metadata-Version: 2.1\n")
+            rows = [f"{name},sha256=x,{(folder / name).stat().st_size}" for name in names]
+            rows += [f"{info}/METADATA,sha256=x,22", f"{info}/RECORD,,"]
+            if "essentials" in info:
+                rows += ["../../Scripts/pyside6-uic.exe,sha256=x,9", "PySide6/qml/left.cpp.obj,sha256=x,9"]
+            (folder / info / "RECORD").write_text("\n".join(rows) + "\n")
+        return {name for names in files.values() for name in names}
+
+    def test_new_environment_shares_the_qt_wheels_of_the_release_zip(self):
+        payload = self.qt_wheels(self.host_site)
+        self.distribution(self.host_site, "websockets", "17.1")  # Everything else stays with pip.
+        self.assertEqual(reuse_bundled_qt(self.host_site, self.target_site), 3)
+        there = {str(path.relative_to(self.target_site)) for path in self.target_site.rglob("*") if path.is_file()}
+        self.assertEqual({name for name in there if ".dist-info" not in name}, payload)
+        self.assertTrue(all((self.target_site / name).samefile(self.host_site / name) for name in there))
+        self.assertEqual(installed_version(self.python, "websockets"), None)
+        self.assertFalse(list(self.env.glob("Scripts*")))
+        self.assertEqual(reuse_bundled_qt(self.host_site, self.target_site), 0, "nothing is left to do")
+
+    def test_shared_qt_continues_an_interrupted_start_and_works_without_hard_links(self):
+        self.qt_wheels(self.host_site)
+        with patch.object(os, "link", side_effect=OSError("this drive has no hard links")):
+            self.assertEqual(reuse_bundled_qt(self.host_site, self.target_site), 3)
+        core = self.target_site / "PySide6/QtCore.pyd"
+        self.assertFalse(core.samefile(self.host_site / "PySide6/QtCore.pyd"))
+        core.write_bytes(b"half")
+        (self.target_site / "pyside6-6.12.0.dist-info/RECORD").unlink()
+        self.assertEqual(reuse_bundled_qt(self.host_site, self.target_site), 3)
+        self.assertEqual(core.read_bytes(), (self.host_site / "PySide6/QtCore.pyd").read_bytes())
+
+    def test_shared_qt_is_all_or_nothing(self):
+        def refused(message):
+            before = {path: path.read_bytes() for path in self.target_site.rglob("*") if path.is_file()}
+            self.assertEqual(reuse_bundled_qt(self.host_site, self.target_site), 0, message)
+            self.assertEqual(before, {path: path.read_bytes() for path in self.target_site.rglob("*") if path.is_file()})
+        refused("a Git download brings no Qt")
+        self.qt_wheels(self.host_site)
+        (self.target_site / "pyside6_addons-6.9.0.dist-info").mkdir()
+        refused("env has another version")
+        (self.target_site / "pyside6_addons-6.9.0.dist-info").rmdir()
+        plugin = self.host_site / "PySide6/plugins/platforms/qwindows.dll"
+        plugin.write_bytes(b"cut short")
+        refused("a damaged file")
+        plugin.unlink()
+        refused("a missing file")
+        self.qt_wheels(self.host_site, "6.12.1")
+        refused("two versions in the base")
+
+    def test_preseed_uses_this_copys_own_python_only_on_windows(self):
+        self.qt_wheels(self.root / "src/_python/Lib/site-packages")
+        messages = Mock()
+        self.functions.update(SCRIPT_DIR=self.root, ok=messages.ok, warn=messages.warn)
+        if sys.platform != "win32":
+            self.assertEqual(self.functions["_preseed_venv_site_packages"](self.env), 0)
+        self.functions["sys"] = SimpleNamespace(platform="win32")
+        self.assertEqual(self.functions["_preseed_venv_site_packages"](self.env), 3)
+        messages.ok.assert_called_once()
+        messages.warn.assert_not_called()
+
+    def test_an_environment_that_only_starts_the_base_python_gets_its_own(self):
+        # Seen on Windows with the release ZIP of December 23: MCU Lite's worker found none of its modules.
+        scripts, base = self.env / "Scripts", self.host / "python.exe"
+        scripts.mkdir()
+        starters = ("python.exe", "python3.exe", "pythonw.exe", "pythonw3.exe")
+        for name in starters:
+            (scripts / name).write_bytes(b"starter")
+        (scripts / "pip.exe").write_bytes(b"pip")
+        for name in ("python.exe", "pythonw.exe", "python3.dll", "python314.dll", "vcruntime140.dll", "_ssl.pyd", "python314._pth"):
+            (self.host / name).write_bytes(name.encode())
+        self.assertFalse(give_own_interpreter(base, self.env), "only Windows has these")
+        with patch("src.modules.windows_virtualenv.embeddable_python", return_value=True):
+            real = os.replace
+            with patch.object(os, "replace", side_effect=lambda source, target: (_ for _ in ()).throw(PermissionError())
+                              if Path(target).name == "python.exe" else real(source, target)):
+                self.assertRaises(PermissionError, give_own_interpreter, base, self.env)
+            self.assertFalse((scripts / "python3.dll").exists(), "an interrupted repair is done again")
+            self.assertTrue(give_own_interpreter(base, self.env))
+            self.assertEqual({path.name: path.read_bytes().decode() for path in scripts.iterdir()}, {
+                "pip.exe": "pip", "python.exe": "python.exe", "python3.exe": "python.exe", "pythonw.exe": "pythonw.exe",
+                "pythonw3.exe": "pythonw.exe", "python3.dll": "python3.dll", "python314.dll": "python314.dll",
+                "vcruntime140.dll": "vcruntime140.dll", "_ssl.pyd": "_ssl.pyd"})  # Never the ._pth.
+            (scripts / "python.exe").write_bytes(b"another build")
+            self.assertFalse(give_own_interpreter(base, self.env), "a whole environment is left alone")
 
     def test_normalized_distribution_names_and_native_linux_layout(self):
         self.distribution(self.target_site, "Example_Package", "1.0")

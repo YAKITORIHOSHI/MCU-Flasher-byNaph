@@ -654,8 +654,9 @@ def _new_download_bytes(folder, existing_names):
     return received
 
 
-def prefetch_package_archives(core, specs, *, log=print, workers=6, interval=1.5):
-    """Download missing archives together, before the serial install loop.
+def prefetch_package_archives(core, specs, *, log=print, workers=6, interval=1.5, keep_offline=False):
+    """Install what the app's own board packs hold, then download the other missing archives together,
+    before the serial install loop.
 
     PlatformIO's manager holds one store lock per install, so its downloads run
     one at a time. This fills the same checksum-verified download cache. A failure
@@ -669,7 +670,10 @@ def prefetch_package_archives(core, specs, *, log=print, workers=6, interval=1.5
     from concurrent.futures.thread import ThreadPoolExecutor
     from platformio.package.manager.tool import ToolPackageManager
     from platformio.registry.mirror import RegistryFileMirrorIterator
+    from src.modules import board_packs
     store = str(Path(core) / "packages")
+    specs = list(specs)
+    board_packs.install(core, {"packages": specs}, log=log, keep_offline=keep_offline)
     existing = ToolPackageManager(store)
     pending = [spec for spec in specs if not spec.external and not existing.get_package(spec)]
     if not pending:
@@ -885,6 +889,9 @@ def _prepare(core, plan, log, jobs=None, event=None, requested_targets=None, boa
     tools = ToolPackageManager(str(core / "packages"))
     libraries = LibraryPackageManager(str(core / "lib"))
     report("preparing", message="Preparing the offline build tools", progress=None)
+    from src.modules import board_packs
+    from src.modules.bootstrap_seed import scons_spec
+    board_packs.install(core, {"platforms": plan["platforms"], "packages": [scons_spec()]}, log=log)
     with timed_stage(log, "SCons preparation"):
         prepare_scons(core, manager=tools, log=log)
     files = set()
@@ -921,6 +928,7 @@ def _prepare(core, plan, log, jobs=None, event=None, requested_targets=None, boa
         files.add(str((Path(package.path) / "platform.json").relative_to(core)))
         with timed_stage(log, f"concurrent package downloads: {platform.name}"):
             prefetch_package_archives(core, specs, log=log)
+        tools.memcache_reset()  # The board packs may have installed some of them already.
         for index, spec in enumerate(specs):
             log(f"Preparing {spec.humanize()}")
             report("preparing", message=f"Preparing {spec.humanize()} ({index + 1} of {len(specs)} packages)",
@@ -1116,7 +1124,7 @@ FULL_COVERAGE_PLATFORMS = ("espressif32",)
 FULL_COVERAGE_FAILURES = 3
 
 
-def _prepare_board(core, name, platform, board, framework, scratch, log, *, quiet=False):
+def _prepare_board(core, name, platform, board, framework, scratch, log, *, quiet=False, managers=None):
     """Prepare one board's tools and stamp; True when ready. Raises on failure."""
     from src.modules.target_packages import configuration_text, prepare as prepare_target, target_ready
     manifest = platform.board_config(board)
@@ -1136,22 +1144,27 @@ def _prepare_board(core, name, platform, board, framework, scratch, log, *, quie
             extra = f"upload_protocol = {item}\n" if item else ""
             config.write_text(configuration_text(name, board, framework, extra), encoding="utf-8")
             if quiet or item != pending[0]:
-                prepare_target(config, core, protocol=item, log=log)
+                prepare_target(config, core, protocol=item, log=log, managers=managers)
             else:
                 with timed_stage(log, f"board tools: {title}"):
-                    prepare_target(config, core, protocol=item, log=log)
+                    prepare_target(config, core, protocol=item, log=log, managers=managers)
     finally:
         config.unlink(missing_ok=True)
     return True
 
 
-def prepare_every_board(core, name, platform, framework, scratch, log=print):
-    """Prepare every board of ``platform`` that supports ``framework``; (ready, total)."""
+def _boards_with(platform, framework):
+    """Every board of an installed platform that supports ``framework``."""
     get_boards = getattr(platform, "get_boards", None)
-    if not callable(get_boards):
+    return sorted(board for board, manifest in get_boards().items()
+                  if framework in list(manifest.get("frameworks") or [])) if callable(get_boards) else []
+
+
+def prepare_every_board(core, name, platform, framework, scratch, log=print, managers=None):
+    """Prepare every board of ``platform`` that supports ``framework``; (ready, total)."""
+    boards = _boards_with(platform, framework)
+    if not boards:
         return 0, 0
-    boards = sorted(board for board, manifest in get_boards().items()
-                    if framework in list(manifest.get("frameworks") or []))
     title = getattr(platform, "title", name)
     log(f"Preparing tools for every {title} board ({len(boards)} boards)...")
     ready, failures = 0, []
@@ -1159,7 +1172,7 @@ def prepare_every_board(core, name, platform, framework, scratch, log=print):
         if len(failures) >= FULL_COVERAGE_FAILURES:
             break
         try:
-            _prepare_board(core, name, platform, board, framework, scratch, log, quiet=True)
+            _prepare_board(core, name, platform, board, framework, scratch, log, quiet=True, managers=managers)
             ready += 1
         except Exception as error:  # Left to that board's first compile.
             failures.append(board)
@@ -1176,18 +1189,23 @@ def prepare_default_targets(core, plan, log=print):
     """Install the default boards' compilers, frameworks and uploaders during Bootstrap,
     and every board's for FULL_COVERAGE_PLATFORMS (all ESP32 boards).
 
-    A board whose download fails is reported and left to its first compile, so a
-    slow mirror never blocks the launch. Returns the default boards that are ready.
+    All of them are planned first and their packages fetched together, as the app's own board
+    packs where those hold them. A board whose download fails is reported and left to its first
+    compile, so a slow mirror never blocks the launch. Returns the default boards that are ready.
     """
     from platformio.package.manager.platform import PlatformPackageManager
+    from platformio.package.manager.tool import ToolPackageManager
     from platformio.platform.factory import PlatformFactory
+    from src.modules.board_packs import NotEnoughSpace
+    from src.modules.target_packages import missing_for_boards
     core = Path(core)
     frameworks = list(plan.get("frameworks") or ["arduino"])
     framework = "arduino" if "arduino" in frameworks else frameworks[0]
     scratch = core / ".tmp"
     scratch.mkdir(parents=True, exist_ok=True)
     platforms = PlatformPackageManager(str(core / "platforms"))
-    prepared = []
+    tools = ToolPackageManager(str(core / "packages"))
+    prepared, targets, missing = [], [], {}
     for name in plan["platforms"]:
         board = DEFAULT_TARGETS.get(name)
         package = platforms.get_package(name) if board or name in FULL_COVERAGE_PLATFORMS else None
@@ -1198,15 +1216,30 @@ def prepare_default_targets(core, plan, log=print):
         except Exception as error:
             log(f"Board tools for {name} were not prepared ({error}); they download on first compile.")
             continue
+        targets.append((name, platform, board))
+        boards = _boards_with(platform, framework) if name in FULL_COVERAGE_PLATFORMS else []
+        try:
+            missing.update(missing_for_boards(package, boards or [board], framework, tools, scratch))
+        except Exception as error:  # Only the shared download is lost: each board still prepares itself.
+            log(f"The {name} boards are prepared one by one ({error}).")
+    try:
+        with timed_stage(log, "board tool packages"):
+            prefetch_package_archives(core, missing.values(), log=log, keep_offline=True)
+    except NotEnoughSpace as error:
+        log(f"Warning: {error} Free some space and start again; until then each board's tools download "
+            "on its first compile.")
+        return prepared
+    tools.memcache_reset()
+    for name, platform, board in targets:
         if board:
             try:
-                _prepare_board(core, name, platform, board, framework, scratch, log)
+                _prepare_board(core, name, platform, board, framework, scratch, log, managers=(platforms, tools))
                 prepared.append(board)
             except Exception as error:  # Left to that board's first compile.
                 log(f"Board tools for {board} were not prepared ({error}); they download on its first compile.")
         if name in FULL_COVERAGE_PLATFORMS:
             with timed_stage(log, f"board tools: every {name} board"):
-                prepare_every_board(core, name, platform, framework, scratch, log=log)
+                prepare_every_board(core, name, platform, framework, scratch, log=log, managers=(platforms, tools))
     return prepared
 
 
@@ -1234,18 +1267,20 @@ def catalog_ready(core, plan=None):
 
 
 def prepare_catalog(core, plan=None, log=print):
-    """Bootstrap's quick mode: SCons, platform definitions, the board list and plan libraries.
-
-    Platform definitions are a few megabytes. Every ESP32 board's tools are prepared here
-    (about 420 MB more); other platforms' toolchains download per board on first compile.
+    """Bootstrap's quick mode: SCons, platform definitions, the board list, plan libraries and the
+    tools of the default boards and of every ESP32 board. Other boards' tools are prepared on their
+    first compile, from the packs kept for them or a download.
     """
     from platformio.package.manager.library import LibraryPackageManager
     from platformio.package.manager.platform import PlatformPackageManager
     from platformio.platform.factory import PlatformFactory
+    from src.modules import board_packs
     from src.modules.bootstrap_package_recovery import atomic_package_writes, recover_packages
-    from src.modules.bootstrap_platformio import archive_paths, command
-    from src.modules.bootstrap_seed import prepare_scons
+    from src.modules.bootstrap_platformio import archive_paths, command, parallel_archive_writes
+    from src.modules.bootstrap_seed import prepare_scons, scons_spec
     from src.modules.platformio_locks import package_locks
+    # From its own module: Python 3.15's concurrent.futures exposes this as a lazy import.
+    from concurrent.futures.thread import ThreadPoolExecutor
     import subprocess
     core = Path(os.path.abspath(core))
     plan = _validate_plan(plan) if plan is not None else load_plan()
@@ -1261,9 +1296,11 @@ def prepare_catalog(core, plan=None, log=print):
     if not all((ROOT / item).is_file() for item in ASSETS):
         raise RuntimeError("Editor/terminal assets are missing from this application copy")
     files = set()
-    with _bootstrap_http_timeouts(), package_locks(), archive_paths(), atomic_package_writes(core):
+    with _bootstrap_http_timeouts(), package_locks(), parallel_archive_writes(), archive_paths(), \
+            atomic_package_writes(core, log=log), ThreadPoolExecutor(1) as beside:
         with timed_stage(log, "package recovery scan"):
             recover_packages(core, log=log)
+        board_packs.install(core, {"platforms": plan["platforms"], "packages": [scons_spec()]}, log=log)
         with timed_stage(log, "SCons preparation"):
             scons = prepare_scons(core, log=log)
         for item in ("package.json", ".piopm"):
@@ -1278,16 +1315,18 @@ def prepare_catalog(core, plan=None, log=print):
             log(f"Board list ready: {platform.title} ({len(platform.get_boards())} boards).")
             for board, frameworks in _unavailable_frameworks(platform).items():
                 unavailable_targets[(platform.name, board)] = frameworks
+        # PlatformIO lists the boards from their definitions alone, so it works beside the downloads.
+        listing = beside.submit(subprocess.run, command() + ["boards", "--json-output"], capture_output=True,
+                                text=True, env=env, check=True, timeout=120,
+                                creationflags=0x08000000 if sys.platform == "win32" else 0)
         libraries = LibraryPackageManager(str(core / "lib"))
         for spec in plan.get("libraries", []):
             with timed_stage(log, f"library: {spec}"):
                 installed = libraries.get_package(spec) or libraries.install(spec)
             files.add(str((Path(installed.path) / ".piopm").relative_to(core)))
         prepare_default_targets(core, plan, log=log)
-    with timed_stage(log, "board list"):
-        catalog = subprocess.run(command() + ["boards", "--json-output"], capture_output=True, text=True,
-                                 env=env, check=True, timeout=120,
-                                 creationflags=0x08000000 if sys.platform == "win32" else 0)
+        with timed_stage(log, "board list"):
+            catalog = listing.result()
     records = json.loads(catalog.stdout)
     if not isinstance(records, list):
         raise RuntimeError("PlatformIO returned an invalid board list")
@@ -1306,8 +1345,7 @@ def prepare_catalog(core, plan=None, log=print):
     temporary = core / (CATALOG_MARKER + ".tmp")
     temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     os.replace(temporary, core / CATALOG_MARKER)
-    log(f"Board list prepared ({len(records)} boards). Every ESP32 board's tools and the default "
-        "Arduino AVR and ESP8266 boards' tools are ready; other boards' tools download on their first compile.")
+    log(f"Board list prepared ({len(records)} boards). Other boards' tools are added on their first compile.")
 
 
 def board_store_ready(core, plan=None):
@@ -1352,6 +1390,13 @@ def prepare_runtime(core, log=print):
     log("Online runtime prepared. Additional boards use explicit Bootstrap preparation when requested.")
 
 
+def _print_line(text, _lock=threading.Lock()):
+    """One whole line. print() writes the newline separately, so lines from two threads ran together."""
+    with _lock:
+        sys.stdout.write(f"{text}\n")
+        sys.stdout.flush()
+
+
 def main(argv=None):
     from src.modules.ubuntu_release import enforce_supported_ubuntu
     if not enforce_supported_ubuntu():
@@ -1367,7 +1412,8 @@ def main(argv=None):
     parser.add_argument("--runtime-only", action="store_true",
                         help="Prepare only the online runtime, without exhaustive offline board/library packs")
     parser.add_argument("--catalog-only", action="store_true",
-                        help="Prepare SCons and the board list; each board's tools download on its first compile")
+                        help="Prepare SCons, the board list and the default and ESP32 boards' tools; "
+                             "other boards' tools are added on their first compile")
     parser.add_argument("--auto", action="store_true",
                         help="Choose the mode here, in the private runtime that can read the package store")
     args = parser.parse_args(argv)
@@ -1379,7 +1425,7 @@ def main(argv=None):
         if args.catalog_only:
             if args.coverage_only or args.runtime_only:
                 raise ValueError("--catalog-only cannot be combined with another preparation mode")
-            prepare_catalog(args.core, load_plan(args.plan) if args.plan else None)
+            prepare_catalog(args.core, load_plan(args.plan) if args.plan else None, log=_print_line)
             return 0
         if args.runtime_only:
             if args.coverage_only or args.plan or args.board_source:
@@ -1391,9 +1437,10 @@ def main(argv=None):
         from src.modules.bootstrap_board_coverage import default_board_sources, retained_board_sources
         sources = retained_board_sources(args.core, [*default_board_sources(), *(args.board_source or ())])
         if args.coverage_only:
-            refresh_board_coverage(args.core, sources, plan=load_plan(args.plan) if args.plan else None, jobs=args.jobs)
+            refresh_board_coverage(args.core, sources, plan=load_plan(args.plan) if args.plan else None,
+                                   log=_print_line, jobs=args.jobs)
         else:
-            prepare(args.core, load_plan(args.plan), jobs=args.jobs, board_sources=sources)
+            prepare(args.core, load_plan(args.plan), log=_print_line, jobs=args.jobs, board_sources=sources)
         return 0
     except Exception as exc:
         print(f"Offline bootstrap failed: {exc}", file=sys.stderr)

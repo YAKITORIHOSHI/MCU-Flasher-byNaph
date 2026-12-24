@@ -382,6 +382,14 @@ class ReleaseArchiveChecks(unittest.TestCase):
         for name in debug:
             self.assertTrue((self.project / 'src/_python' / name).exists(), "the checkout keeps its own copy")
 
+    def test_the_venv_module_git_leaves_out_stays_out_of_the_release_too(self):
+        path = self.project / 'src/_python/Lib/venv/scripts/nt/venvlauncher.exe'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'starter')
+        self.build()
+        with zipfile.ZipFile(self.output) as bundle:
+            self.assertFalse([name for name in bundle.namelist() if '/venv/' in name])
+
     def test_incomplete_runtime_refuses_publication(self):
         (self.project / 'src/_python' / build_release.REQUIRED_RUNTIME[-1]).unlink()
         (self.project / 'src/_python/Lib/os.pyc').unlink()

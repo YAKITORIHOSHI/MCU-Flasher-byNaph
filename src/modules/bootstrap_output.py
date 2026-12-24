@@ -32,6 +32,13 @@ def output_chunks(stream):
             yield line if line.endswith(("\r", "\n")) else line + "\n"
 
 
+def board_tools_percent(block):
+    """How far the longest setup step is, for the window's own bar; None for every other progress row, such as
+    the few small packages before it: their 100% would use up the step's share."""
+    match = re.match(r"  Preparing — board tools \(downloaded \S+ of (\d+) MB.*\n.* (\d+)%$", block)
+    return int(match[2]) if match and int(match[1]) >= 50 else None
+
+
 class PackageOutput:
     """Emit log/progress events; installation confirmation completes unpacking."""
     def __init__(self, emit):
@@ -135,6 +142,14 @@ class PackageOutput:
             self.item = "package archives"
             self.detail = f"{archives[1]} of {archives[2]} done" + (f", {archives[4]}" if archives[4] else "")
             self._progress("Downloading", int(archives[3]))
+            return
+        if tools := re.fullmatch(r"Board tools: (\d+)% \((.+)\)", text):
+            if tools[1] == "100":
+                self._finish_phase()
+                self.emit("ok", text)
+            else:
+                self.item, self.detail = "board tools", tools[2]
+                self._progress("Preparing", int(tools[1]))
             return
         manager = re.match(r"(?:Tool|Platform|Library) Manager:\s*(.*)", text, re.I)
         body = manager[1] if manager else text

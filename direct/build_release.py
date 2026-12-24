@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 import sys
 sys.path.insert(0, str(ROOT))
 from src.modules.application_sources import MANIFEST as SOURCE_MANIFEST, manifest_bytes
+from src.modules.windows_virtualenv import QT_DEBUG_ONLY
 EXCLUDED = {'.git', '.venv-linux', '.venv-macos', '.venv', 'env', '_python', '.ubuntu-tools', '.macos-tools', '.ai-agents',
             '.mcu_flasher_build_cache', '.mcu_ai_edits', '.pio', '.vscode',
             '.clangd', '.opencode', 'temp', 'logs', 'test', 'tests', '__pycache__'}
@@ -58,8 +59,7 @@ def debug_only_runtime_file(name: str) -> bool:
     ``.obj`` are compiler leftovers in PySide6's wheel; at 181 characters they
     pushed extraction past Explorer's 260-character limit, leaving Qt incomplete.
     """
-    lowered = name.lower()
-    return lowered.endswith(('.pdb', '.debug.pak', '.debug.bin', '.obj'))
+    return name.lower().endswith(QT_DEBUG_ONLY)
 REQUIRED_LAUNCHERS = ('LAUNCHER/WINDOWS.exe', 'LAUNCHER/UBUNTU', 'LAUNCHER/UBUNTU_ARM64',
                       'LAUNCHER/FEDORA', 'LAUNCHER/FEDORA_ARM64',
                       'LAUNCHER/LINUX_MINT', 'LAUNCHER/README.md')
@@ -202,6 +202,9 @@ def windows_runtime_files():
         raise error
 
     for folder, directories, names in os.walk(runtime, followlinks=False, onerror=traversal_error):
+        # Git leaves Lib/venv out of the committed runtime. With its starter programs in the ZIP, virtualenv
+        # makes environments without their own Python (windows_virtualenv.give_own_interpreter).
+        directories[:] = [name for name in directories if Path(folder) / name != runtime / 'Lib/venv']
         for name in sorted(directories):
             plain_path(Path(folder) / name)
         for name in sorted(names):

@@ -28,8 +28,8 @@ optional AI assistant in one window.
 You need:
 
 - A CPU with at least 4 cores (checked at startup).
-- Free disk space for the default AVR / ESP32 / ESP8266 setup: about 10 GB on
-  Linux or 15 GB on Windows; 20 GB is recommended.
+- Free disk space for the default AVR / ESP32 / ESP8266 setup: about 10 GB;
+  20 GB is recommended.
 - An internet connection for the first setup.
 - No system Python on Windows. Linux uses the distribution's own
   Python 3.10 or newer.
@@ -55,8 +55,7 @@ asks. The app needs an arm64 phone with Android 7.0 or later and USB host
 (OTG) support.
 
 The ZIP includes the private Windows Python runtime, MicroPython's release
-archive, the CP210x and CH34x USB drivers and the WebView2 installer. Windows Bootstrap installs WebView2 and
-Arduino CLI from these bundled installers when they are missing, never through winget.
+archive, the CP210x and CH34x USB drivers and the WebView2 and Arduino CLI installers.
 
 ## Clone with Git
 
@@ -77,9 +76,8 @@ latest version.
 ## First launch
 
 1. Open the `LAUNCHER` folder and run the entry for your system (table above).
-   On the very first start, before anything downloads, a panel asks what MCU
-   Flasher is for: **Standard Arduino**, **MicroPython** or **Both**. Only that part
-   downloads. Add the other one later with **Settings → Standard Arduino setup →
+   On the very first start, a panel asks right away what MCU Flasher is for:
+   **Standard Arduino**, **MicroPython** or **Both**. Only that part downloads. Add the other one later with **Settings → Standard Arduino setup →
    Install Standard Arduino tools** or **Settings → MicroPython setup → Install
    ESP-IDF**. Lite mode asks the same question. An installation that already
    has its tools is never asked. On a MicroPython-only installation, opening,
@@ -87,8 +85,8 @@ latest version.
    the Standard Arduino tools in Bootstrap, the same way a MicroPython sketch asks
    for ESP-IDF.
 2. **Bootstrap** prepares a private Python runtime, the required packages and,
-   for Standard Arduino, the board list and the default boards' tools (Arduino Uno,
-   NodeMCU, ESP32 Dev Module), plus the CP210x and CH34x USB drivers on Windows, in its own setup
+   for Standard Arduino, the board list and the tools of Arduino Uno, NodeMCU and
+   every ESP32 board, plus the CP210x and CH34x USB drivers on Windows, in its own setup
    window. Linux may ask for your password to install system packages. Windows
    asks once for Administrator permission when it needs to install the bundled
    USB drivers. It installs CH34x from WCH's bundled INF and CP210x from the
@@ -101,8 +99,8 @@ latest version.
    **Technical details** shows installer output. **Activity summary**
    shows the current setup phase and live PlatformIO package progress.
 3. Choose or create a project, then select a board and serial port in the
-   **Controls** bar. On Linux, the first **Compile** for any other
-   board downloads that board's compiler and uploader once.
+   **Controls** bar. The first **Compile** for any other board adds that
+   board's compiler and uploader once.
 
 - **Ubuntu, Linux Mint and Fedora:** setup installs the application for your
   account in `~/.local/share/mcu-flasher/application` and adds **MCU Flasher**
