@@ -17,7 +17,7 @@ def _us(us: float) -> int:
 class _ServoMotor(PoweredPart):
     """Power and pulse measurement shared by the position and speed models."""
 
-    SIZE = (130, 86)
+    SIZE = (195, 129)
     SUPPLY_MIN, SUPPLY_MAX = 4.8, 6.0
     # FEETECH FS90 and FS90R datasheets: idle 5-6 mA, stall 0.7 A at 4.8 V and 0.8 A at 6 V.
     IDLE_AMPS = .005
@@ -313,10 +313,11 @@ class Dht22Part(PoweredPart):
 
     KIND = "dht22"
     LABEL = "DHT22 sensor"
+    READINGS = "DATA",
     FAST_SIGNALS = True
     temperature = PropDef("float", 24.0, "Temperature °C", minimum=-40.0, maximum=80.0, step=0.1)
     humidity = PropDef("float", 55.0, "Humidity %", minimum=0.0, maximum=100.0, step=0.1)
-    SIZE = (96, 120)
+    SIZE = (89, 182)
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
@@ -410,16 +411,18 @@ class Hcsr04Part(PoweredPart):
 
     KIND = "hcsr04"
     LABEL = "Ultrasonic HC-SR04"
+    READINGS = "ECHO",
     FAST_SIGNALS = True
     SUPPLY_MIN = 4.5
     distance = PropDef("float", 100.0, "Distance cm", minimum=2.0, maximum=400.0, step=1.0)
-    SIZE = (96, 120)
+    SIZE = (255, 142)
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
         self._level = 0
         self._trig_rise = None
         self._echoing = False
+        self.pings = 0
         self.schedule = None
 
     def terminals(self):
@@ -430,6 +433,7 @@ class Hcsr04Part(PoweredPart):
         self.schedule = lambda delay, fn: engine.add_scheduled(self.id, delay, fn)
 
     def on_clock_reset(self) -> None:
+        self.pings = 0
         self._trig_rise = None
         self._echo_end()
 
@@ -452,6 +456,7 @@ class Hcsr04Part(PoweredPart):
             self._trig_rise = None
             if width_us >= 8 and not self._echoing:
                 self._echoing = True
+                self.pings += 1
                 self._fire(cycles)
         self._level = level
 

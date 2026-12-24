@@ -10,7 +10,7 @@ from math import isclose
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parents[1])]
 
 from sim.avr import peripherals as p
 from sim.engine import EngineThread, SimulatorEngine
@@ -18,6 +18,8 @@ from sim.esp32 import ESP_BOARDS
 from sim.parts import create_part
 from sim.pinhub import I2CBus, MCU, board_pin
 from sim.tools import AvrAssembler
+from sim.uart import received
+from main.core.constants import MONITOR_BAUD_RATES
 
 PASS = 0
 FAIL = 0
@@ -409,6 +411,7 @@ def test_hcsr04():
     width = width_lo | (width_hi << 8)
     # The counting loop is ~5 cycles/iteration → count ≈ 5.8ms*16M/5 ≈ 18k
     check("echo width measured", 5000 <= width <= 40000, f"count={width}")
+    check("one measurement counted", sonar.pings == 1, f"pings={sonar.pings}")
 
 
 def test_dht22():
@@ -1231,8 +1234,69 @@ def test_engine_leaves_room_for_the_window():
           f"{len(gaps)} rests")
 
 
+def test_diodes():
+    """Each kind loses its own voltage forward, and only the Zener and TVS diode conduct backward."""
+    print("diodes")
+    eng = SimulatorEngine()
+
+    def amps(kind, forward, **props):
+        supply = create_part("dc-supply", "psu", {"voltage": 12})
+        first, second = ("A", "K") if forward else ("K", "A")
+        eng.replace_circuit([supply, create_part("resistor", "r", {"ohms": 1000}), create_part(kind, "d", props)],
+                            [(("psu", "V+"), ("r", "1")), (("r", "2"), ("d", first)), (("d", second), ("psu", "GND"))],
+                            board_keys={})
+        eng.advance_stress(.1)
+        return supply.amps
+
+    for kind, volts in (("diode", .7), ("diode-signal", .65), ("diode-schottky", .25), ("diode-zener", .7)):
+        now = amps(kind, True)
+        check(f"{kind} loses {volts} V forward", isclose(now, (12 - volts) / 1000, rel_tol=.01), f"{now}")
+        if kind != "diode-zener":
+            check(f"{kind} blocks backward", amps(kind, False) < 1e-5)
+    for kind in ("diode-zener", "diode-tvs"):
+        for volts in (5.1, 9.0):
+            now = amps(kind, False, voltage=volts)
+            check(f"{kind} holds {volts} V backward", isclose(now, (12 - volts) / 1000, rel_tol=.03), f"{now}")
+        check(f"{kind} rests below its voltage", amps(kind, False, voltage=15.0) < 1e-5)
+    check("a TVS diode works in both directions", isclose(amps("diode-tvs", True), (12 - 6.8) / 1000, rel_tol=.03))
+
+
+def test_button_hold():
+    """A held button stays down without a finger, and only a push, another right click or Stop lets it up."""
+    print("button hold")
+    eng = SimulatorEngine()
+    button = create_part("button", "b")
+    eng.add_part(button)
+
+    def do(act, down):
+        act("b", down)
+        eng.run_slice(1)
+
+    do(eng.hold, True)
+    check("hold keeps it down", button.is_down and button.held)
+    do(eng.hold, False)
+    check("a second right click lets it up", not button.is_down and not button.held)
+    do(eng.hold, True)
+    do(eng.press, True)
+    do(eng.press, False)
+    check("a push takes over a held button", not button.is_down and not button.held)
+
+
+def test_serial_rates():
+    """Every rate of the monitor carries text at the same rate, and garbles it at any other."""
+    print("serial rates")
+    text = b"Hello, MCU 0123456789\r\n"
+    check("the same rate delivers every byte", all(received(text, rate, rate) == text for rate in MONITOR_BAUD_RATES))
+    check("a clock divider's small error is harmless", received(text, 117647, 115200) == text)
+    wrong = [(a, b) for a in MONITOR_BAUD_RATES for b in MONITOR_BAUD_RATES if a != b and received(text, a, b) == text]
+    check("another rate never reads the text", all(abs(a / b - 1) < .03 for a, b in wrong), f"{wrong}")
+    check("slower reading joins bytes and faster reading splits them",
+          len(received(text, 115200, 9600)) < len(text) < len(received(text, 9600, 115200)))
+
+
 def main() -> int:
     tests = [
+        test_diodes, test_button_hold, test_serial_rates,
         test_button_led_loopback, test_pot_adc, test_led_pwm, test_led_burnout, test_reset_header,
         test_3v3_rail, test_reset_button,
         test_servo_pulse, test_continuous_servo, test_component_supply_rails, test_hcsr04, test_dht22, test_oled_i2c,

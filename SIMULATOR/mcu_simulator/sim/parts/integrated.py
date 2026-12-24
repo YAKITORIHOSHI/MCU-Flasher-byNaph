@@ -12,7 +12,7 @@ from .base import CATALOG, Part, PropDef
 class DCSupply(Part):
     KIND = "dc-supply"
     LABEL = "DC power supply"
-    SIZE = (150, 152)
+    SIZE = (177, 180)
     voltage = PropDef("float", 5.0, "Voltage setpoint (V)", minimum=0, maximum=60, step=.1)
     current_limit = PropDef("float", 20.0, "Current limit (A)", minimum=0, maximum=20, step=.001)
     power_limit = PropDef("float", 300.0, "Power limit (W)", minimum=0, maximum=300, step=.01)
@@ -341,7 +341,8 @@ CATALOG[DCSupply.KIND] = DCSupply
 CATALOG[ACSupply.KIND] = ACSupply
 for model in MODELS:
     count = len(model.pins)
-    size = (150, 144) if model.operation == "translator" else (count // 2 * 15 + 12, 60)
+    # The legs of a DIP package stand 2.54 mm apart and its two rows 7.62 mm, which is 15 and 45 px here.
+    size = (168, 162) if model.operation == "translator" else (count // 2 * 15 + 12, 55)
     CATALOG[model.kind] = type(model.asset, (LogicIC,), {
         "KIND": model.kind, "LABEL": model.label, "SIZE": size, "MODEL": model,
         "FAST_SIGNALS": model.operation in ("shift-in", "shift-out"),

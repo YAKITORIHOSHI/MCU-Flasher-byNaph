@@ -53,9 +53,10 @@ def main() -> int:
     theme.apply_application_theme(app, "light")
 
     from gui.main_window import MainWindow
+    from gui.projects import new_project
 
     window = MainWindow()
-    window._new_project()
+    window._replace_project(new_project(board_key="uno"))
     window.show()
     app.processEvents()
 

@@ -22,10 +22,10 @@ Start from the part that is most like the new one:
 
 1. **Behavior.** Write the class in the fitting file of `sim/parts/` and add it to `sim/parts/base.py::CATALOG` the way its neighbours do. Choose the kind, pin names and property names with care. Projects save them, so they can never change.
 2. **Rest.** Nothing may happen while the circuit is off or the part is broken. `sim/parts/base.py::Part.on_clock_reset` must clear every time, angle, picture and reading.
-3. **Wiring.** Make it work both directly and through a resistor, and only when its power and ground are really connected.
+3. **Wiring.** Make it work both directly and through a resistor, and only when its power and ground are really connected. Name the pins that a board reads it from in `sim/parts/base.py::Part.READINGS`, so that the charge flows from them into the board.
 4. **Current.** If it draws a current that matters, count it for the DC supply, in `sim/dc_load.py::DCLoad` or `sim/power.py::supply_loads`, and for USB, in `sim/usb_rail.py::UsbRail.demand`. Take the value from a datasheet and add it to the table in the README. Decide what the part does when the voltage sags.
 5. **Damage.** Give it a warning level and a damage level in `sim/stress.py::stress_readings`. A `sim/parts/base.py::PoweredPart` already has overvoltage and reverse polarity. The owner wants every part to be breakable.
-6. **Picture.** Add a class to `gui/canvas_items.py::PART_ITEM_CLASSES`. Put every pin on the wiring grid and name the pins in `gui/canvas_items.py::PIN_NAMES` if the picture uses other names.
+6. **Picture.** Add a class to `gui/canvas_items.py::PART_ITEM_CLASSES`. Put its pins a whole number of `gui/wire_routes.py::PITCH` apart, so that it fits a breadboard, give it a body that matches the drawing, and name the pins in `gui/canvas_items.py::PIN_NAMES` if the picture uses other names.
 7. **Library.** Add the kind to a group in `gui/component_library.py::CATEGORIES`.
 8. **Inspector.** Add its card in `gui/panels.py::PartsPanel._make_card`, with the off text and labels that stay still. Properties come from the property list on their own.
 9. **Motion.** If it moves or glows, add it to the animated kinds in `gui/circuit_canvas.py::CircuitScene.add_part`.

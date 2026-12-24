@@ -1,0 +1,710 @@
+"""What the AI assistant can do in the window: one method for each ``sim`` command.
+
+Each method changes the circuit through the same functions as the person's mouse and buttons, so the owner's rules, undo and
+saving hold for both. A docstring starts with how the command is written, which ``sim help`` shows. A method that waits is a
+generator: the window goes on between two of its steps."""
+
+import inspect
+import re
+import time
+from itertools import groupby
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRectF
+from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtWidgets import QLabel
+
+from gui import board_sketches, theme
+from gui.canvas_items import BoardItem, BreadboardItem, PartItem, make_part_item
+from gui.component_library import CATEGORIES
+from gui.panels import PartsPanel
+from gui.pins_panel import pin_connections, pin_reading
+from gui.schematic_view import CircuitSchematic
+from gui.sketch_project import BoardSketch, Sketch
+from gui.uno_sketch import EMPTY_SKETCH
+from main.core.constants import MONITOR_BAUD_RATES
+from main.core.ghost_sketch import sketch_name_problem
+from main.qt.sketch_tools.wiring_theme import drawing_theme
+from sim.avr.machine import BOARD_PINS
+from sim.parts import create_part
+from sim.parts.basic import BreadboardPart
+from sim.parts.integrated import SUPPLIES
+from sim.pinhub import JUNCTION
+
+LONGEST = 100  # seconds one command may wait, less than the time limit of the assistants' own tools
+LIVE = {"pot": {"percent"}, "ldr": {"lux"}, "dht22": {"temperature", "humidity"}, "hcsr04": {"distance"}}
+
+
+class Refused(Exception):
+    """Why a command was not done, in words for the assistant."""
+
+
+def _number(text, low, high, what="number"):
+    try:
+        value = float(text)
+    except ValueError:
+        value = None
+    if value is None or not low <= value <= high:
+        raise Refused(f"{text} is not a {what} from {low:g} to {high:g}.")
+    return value
+
+
+def _tail(text, lines=0, characters=6000):
+    kept = "\n".join(text.strip().splitlines()[-lines:])
+    return kept if len(kept) <= characters else "…" + kept[-characters:]
+
+
+def _short_names(names):
+    """A breadboard's hundreds of holes as "A1-A63", and other pins as they are."""
+    runs = []
+    for letters, group in groupby(names, lambda name: re.fullmatch(r"(.*?)(\d*)", name)[1]):
+        group = list(group)
+        runs += [f"{group[0]} to {group[-1]}"] if len(group) > 6 else group
+    return ", ".join(runs)
+
+
+def _place_text(item):
+    box = item.mapRectToScene(item.wire_body())
+    turned = f", turned {item.rotation():g}°" if item.rotation() else ""
+    return (f"at {item.x():g},{item.y():g}{turned}{', mirrored' if getattr(item, 'mirrored', False) else ''} "
+            f"(covers x {box.left():g} to {box.right():g}, y {box.top():g} to {box.bottom():g})")
+
+
+class Commands:
+    def __init__(self, window, folder: Path):
+        self.window, self.folder = window, folder
+        self._cards = None  # Inspector cards that are only read, whichever page the person has open
+
+    def run(self, words):
+        name, *rest = words or ["help"]
+        command = getattr(self, "do_" + name.lower(), None)
+        if command is None:
+            raise Refused(f"There is no command '{name}'. `sim help` lists them.")
+        try:
+            inspect.signature(command).bind(*rest)
+        except TypeError:
+            raise Refused(f"Use: sim {inspect.getdoc(command).splitlines()[0]}") from None
+        return command(*rest)
+
+    # ── finding things ───────────────────────────────────────────────────────
+    @property
+    def scene(self):
+        return self.window.scene
+
+    def _items(self):
+        return {**self.scene.boards, **self.scene.part_items}
+
+    def _item(self, uid):
+        if (item := self._items().get(uid)) is None:
+            raise Refused(f"There is no part or board '{uid}'. The circuit has {', '.join(self._items()) or 'nothing'}.")
+        return item
+
+    def _part(self, uid):
+        self._item(uid)
+        if (part := self.window.engine.part(uid)) is None:
+            raise Refused(f"{uid} is a board, not a part.")
+        return part
+
+    def _program(self, board):
+        """A board's program. Without a name it is the only board, or the one that is open in the window."""
+        programs = self.window._programs
+        uid = board or (next(iter(programs)) if len(programs) == 1 else self.window._active_board)
+        if uid not in programs:
+            raise Refused(f"There is no board '{uid or ''}'. The circuit has {', '.join(programs) or 'no boards'}.")
+        return uid, programs[uid]
+
+    def _pin(self, text):
+        uid, dot, name = text.partition(".")
+        item = self._item(uid)
+        pad = item.pad_named(name) or next((pad for pad in item.pads() if pad.name.casefold() == name.casefold()), None)
+        if not dot or pad is None:
+            raise Refused(f"Name a pin of {uid} as {uid}.PIN. It has {_short_names([pad.name for pad in item.pads()])}.")
+        return item, pad
+
+    def _editable(self):
+        if not self.scene.editable:
+            raise Refused("The circuit cannot change while it runs. Use `sim stop` first.")
+
+    def _changed(self):
+        self.scene._route_wires()
+        self.scene.edited.emit()
+
+    def _wire_end(self, end):
+        return "junction " + str(end[1]) if end[0] == JUNCTION else f"{end[0]}.{end[1]}"
+
+    def _plugged(self, uid=None):
+        """What stands in which breadboard: "led003 in bre001: A in E5, K in E6"."""
+        rows = {}
+        for pin, hole in self.scene._joints:
+            if uid in (None, pin[0], hole[0]):
+                rows.setdefault((pin[0], hole[0]), []).append(f"{pin[1]} in {hole[1]}")
+        return [f"plugged {part} into {board}: {', '.join(pins)}" for (part, board), pins in rows.items()]
+
+    def _where(self, uid):
+        """A part's place after a change, with its pins and the holes that they are in."""
+        item = self._item(uid)
+        lines = [f"{uid} {self._title(item)} {_place_text(item)}"]
+        if not isinstance(item, (BreadboardItem, BoardItem)):
+            lines.append("pins " + ", ".join("{} at {:g},{:g}".format(pad.name, *item.mapToScene(pad.pos).toTuple())
+                                             for pad in item.pads()))
+        lines += self._plugged(uid)
+        held = sum(pin[0] == uid for pin, _ in self.scene._joints)
+        if 0 < held < len(item.pads()):
+            lines.append(f"{len(item.pads()) - held} of its pins are not in a hole.")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _title(item):
+        return f"{item.name} ({item.reference})" if isinstance(item, BoardItem) else item.part.LABEL
+
+    # ── reading ──────────────────────────────────────────────────────────────
+    def do_help(self, command=None):
+        """help [COMMAND]
+        List the commands, or explain one."""
+        if command is not None and hasattr(self, "do_" + command.lower()):
+            return "sim " + inspect.getdoc(getattr(self, "do_" + command.lower()))
+        methods = dict.fromkeys(method for name, method in type(self).__dict__.items() if name.startswith("do_"))
+        rows = [inspect.getdoc(method).splitlines()[:2] for method in methods]
+        return "\n".join(f"sim {use:<46} {what.strip()}" for use, what in rows)
+
+    def do_status(self):
+        """status
+        What the simulation, its boards and their sketches are doing, with every warning."""
+        window = self.window
+        saved = "with changes that are not saved" if window._unsaved() else "saved"
+        lines = [f"project {window._folder.root} ({saved})",
+                 f"simulation {window._status_chip.text()}. The circuit "
+                 + ("can be changed." if self.scene.editable else "cannot be changed before `sim stop`.")]
+        for uid, program in window._programs.items():
+            reading = {name: value for name, value in window._board_reading(uid).items() if value}
+            folder = program.sketch.files.folder
+            lines.append(f"board {uid} {self._title(self.scene.boards[uid])}: "
+                         + ". ".join(f"{name} {str(value).rstrip('.')}" for name, value in reading.items())
+                         + (f". Code in {(folder.root / folder.entry).relative_to(window._folder.root).as_posix()}" if folder else ""))
+            if note := program.serial._link_note:
+                lines.append(f"  serial line: {note}")
+        for uid, (title, detail, *_) in window.engine.alerts.items():
+            lines.append(f"warning {uid} {title}. {detail}")
+        return "\n".join(lines)
+
+    def do_circuit(self):
+        """circuit
+        Every board, part, wire and plugged pin, with ids, places and properties."""
+        lines = []
+        for uid, item in self._items().items():
+            props = "" if uid in self.scene.boards else "".join(f" {name}={value}" for name, value in item.part.props.items())
+            kind = f"board:{item.board_key}" if uid in self.scene.boards else item.part.KIND
+            lines.append(f"{uid} {kind} {_place_text(item)}{props}")
+        for uid, ends in self.scene.wire_signatures.items():
+            lines.append(f"wire {uid} {' to '.join(map(self._wire_end, ends))}")
+        lines += self._plugged()
+        return "\n".join(lines) or "The map is empty. `sim parts` lists what can be placed."
+
+    def do_parts(self, kind=None):
+        """parts [KIND]
+        The kinds of parts that can be placed, or the pins and properties of one kind."""
+        if kind is None:
+            rows = []
+            for category, kinds in CATEGORIES.items():
+                for name in kinds:
+                    label = (BoardItem(board_key=name.removeprefix("board:")).name if name.startswith("board:")
+                             else create_part(name, "").LABEL)
+                    rows.append(f"{category}: {name}  {label}")
+            return "\n".join(rows)
+        if kind.startswith("board:") and kind in CATEGORIES["Boards"]:
+            item, props = BoardItem(board_key=kind.removeprefix("board:")), {}
+        elif (part := create_part(kind, "")) is not None:
+            item, props = make_part_item(part), part.prop_defs()
+        else:
+            raise Refused(f"There is no part '{kind}'. `sim parts` lists them.")
+        box = item.wire_body()
+        lines = [f"{kind} {item.name if kind.startswith('board:') else item.part.LABEL}, "
+                 f"{box.width():g} wide and {box.height():g} high"]
+        if isinstance(item, BreadboardItem):
+            lines.append("holes " + _short_names([pad.name for pad in item.pads()]))
+        else:
+            lines += [f"pin {pad.name}" + (f" ({pad.label})" if pad.label and pad.label != pad.name else "")
+                      + f" at {pad.pos.x():g},{pad.pos.y():g}" for pad in item.pads()]
+        for name, prop in props.items():
+            choice = (f"one of {', '.join(map(str, prop.choices))}" if prop.ptype == "choice" else "true or false"
+                      if prop.ptype == "bool" else "text" if prop.ptype == "str" else
+                      f"{prop.minimum if prop.minimum is not None else 'any'} to "
+                      f"{prop.maximum if prop.maximum is not None else 'any'}")
+            lines.append(f"property {name} ({prop.label}): {choice}, starts as {prop.default}")
+        return "\n".join(lines)
+
+    def do_pins(self, item):
+        """pins ID
+        Where each pin of a placed part or board is, and what is connected to it."""
+        placed, nets, together = self._item(item), self.scene.nets(), {}
+        for uid, other in self._items().items():
+            if not isinstance(other, BreadboardItem):
+                for pad in other.pads():
+                    if (net := nets.get(self.scene._to_engine((uid, pad.name)))) is not None:
+                        together.setdefault(net, []).append(f"{uid}.{pad.name}")
+        used = {hole: self._wire_end(pin) for pin, hole in self.scene._joints}
+        used |= {end: "a wire" for ends in self.scene.wire_signatures.values() for end in ends}
+        lines = []
+        for pad in placed.pads():
+            x, y = placed.mapToScene(pad.pos).toTuple()
+            if isinstance(placed, BreadboardItem):
+                if (item, pad.name) in used:
+                    lines.append(f"{item}.{pad.name} at {x:g},{y:g} holds {used[item, pad.name]}")
+                continue
+            net = nets.get(self.scene._to_engine((item, pad.name)))
+            others = [name for name in together.get(net, ()) if name != f"{item}.{pad.name}"]
+            lines.append(f"{item}.{pad.name} at {x:g},{y:g} " + (f"connected to {', '.join(others)}" if others else "free"))
+        return "\n".join(lines) or "Nothing is in its holes."
+
+    def do_inspect(self, *ids):
+        """inspect [ID...]
+        The Inspector and Pins pages as they read now: state, voltages, levels and currents."""
+        window, lines = self.window, []
+        for uid in ids:
+            self._item(uid)
+        with window.engine_thread.lock:
+            for uid, program in window._programs.items():
+                if ids and uid not in ids:
+                    continue
+                board = self.scene.boards[uid]
+                lines.append(f"{uid} {self._title(board)}")
+                lines += [f"  {name}: {value}" for name, value in window._board_reading(uid).items() if value]
+                pins = board.esp.gpio_pins if board.esp else BOARD_PINS
+                infos, hint = window._pin_infos(uid)
+                for pin, names in pin_connections(window.engine.hub, uid, pins, window._short_title).items():
+                    label = f"GPIO{pin}" if board.esp else BOARD_PINS[pin].label.lstrip("~")
+                    reading = pin_reading(infos(pin), window.engine.hub, uid, pin, analog=board.esp is None and pin >= 14,
+                                          full_scale=3.3 if board.esp else 5.0) if infos else None
+                    live = f"{reading.doing} {reading.value} {reading.note}".strip() if reading else hint
+                    lines.append(f"  pin {label} to {', '.join(names)}: {live}")
+            if self._cards is None:
+                self._cards = PartsPanel(window)
+                self._cards.hide()
+            self._cards.sync([("", [part for uid, part in window.engine.parts.items()
+                                    if (not ids or uid in ids) and not isinstance(part, BreadboardPart)])])
+            self._cards.refresh()
+            for uid, card in self._cards.cards.items():
+                texts = [label.text().strip().replace("\n", " ") for label in card.findChildren(QLabel)]
+                lines.append(f"{uid} {self._part(uid).LABEL}: {'. '.join(filter(None, texts)) or 'no readings'}")
+        lines += [f"warning {uid} {title}. {detail}" for uid, (title, detail, *_) in window.engine.alerts.items()
+                  if not ids or uid in ids]
+        return "\n".join(lines) or "The map is empty."
+
+    # ── the circuit ──────────────────────────────────────────────────────────
+    def do_add(self, kind, *place):
+        """add KIND [X Y] [turn=90] [NAME=VALUE...]
+        Place a part or board. Without X and Y it goes to a free spot. Prints its id and pins."""
+        self._editable()
+        spots = [word for word in place if "=" not in word]
+        values = dict(word.split("=", 1) for word in place if "=" in word)
+        if len(spots) not in (0, 2):
+            raise Refused("Give both X and Y, or neither.")
+        position = QPointF(*(_number(spot, -20000, 20000, "position") for spot in spots)) if spots else None
+        turn = _number(values.pop("turn", "0"), 0, 270, "turn")
+        if turn % 90:
+            raise Refused("A part turns by 0, 90, 180 or 270.")
+        if kind.startswith("board:") and (values or turn):
+            raise Refused("A board has no properties and does not turn.")
+        if not self.window._can_place_component(kind):
+            raise Refused(f"The circuit has no room for another board like {kind}.")
+        if values:
+            self._parsed(create_part(kind, "") or self._no_kind(kind), values)  # refuse before anything is placed
+        uid = self.window._add_part(kind, position, int(turn))
+        if uid is None:
+            self._no_kind(kind)
+        if position is not None:
+            self._put(self._item(uid), position)
+        if uid in self.scene.boards:
+            self.window._save_project()  # the new board's sketch gets its folder, where the code can be edited
+        if values:
+            self._set(uid, values)
+        self._changed()
+        return self._where(uid)
+
+    @staticmethod
+    def _no_kind(kind):
+        raise Refused(f"There is no part '{kind}'. `sim parts` lists them.")
+
+    def _put(self, item, position):
+        scene = self.scene
+        if isinstance(item, BreadboardItem):
+            scene._carry(item, scene.snap(position) - item.pos())
+        item.setPos(scene._onto_holes(item, scene.snap(position)))
+        self._changed()
+
+    def do_move(self, item, x, y):
+        """move ID X Y
+        Move a part or board. Pins that land on a breadboard's holes are plugged in."""
+        self._editable()
+        self._put(self._item(item), QPointF(_number(x, -20000, 20000, "position"), _number(y, -20000, 20000, "position")))
+        return self._where(item)
+
+    def do_plug(self, pin, hole):
+        """plug ID.PIN BREADBOARD.HOLE
+        Move a part so that this pin stands in this hole. Its other pins land in the holes under them."""
+        self._editable()
+        (item, pad), (board, spot) = self._pin(pin), self._pin(hole)
+        if not isinstance(board, BreadboardItem) or isinstance(item, BreadboardItem):
+            raise Refused("Plug a part into a breadboard: sim plug led003.A bre001.E5")
+        self._put(item, item.pos() + board.mapToScene(spot.pos) - item.mapToScene(pad.pos))
+        return self._where(pin.partition(".")[0])
+
+    def do_turn(self, item, degrees="90"):
+        """turn ID [90|180|270]
+        Rotate a part clockwise."""
+        self._editable()
+        part = self._item(item)
+        if not isinstance(part, PartItem) or degrees not in ("90", "180", "270"):
+            raise Refused("Only parts turn, by 90, 180 or 270.")
+        self.scene._rotate_part(part, -int(degrees) if part.mirrored else int(degrees))
+        self._changed()
+        return self._where(item)
+
+    def do_mirror(self, item):
+        """mirror ID
+        Flip a part."""
+        self._editable()
+        if not isinstance(part := self._item(item), PartItem):
+            raise Refused("Only parts can be mirrored.")
+        self.scene._mirror_part(part)
+        self._changed()
+        return self._where(item)
+
+    def do_delete(self, *ids):
+        """delete ID...
+        Delete parts, boards or wires. `sim undo` brings them back."""
+        self._editable()
+        for uid in ids:
+            if uid not in self.scene.wire_items:
+                self._item(uid)
+        for uid in ids:
+            self.scene.remove_wire(uid) if uid in self.scene.wire_items else self.window._delete_part(uid)
+        self._changed()
+        return f"Deleted {', '.join(ids)}." if ids else "Nothing to delete."
+
+    def do_wire(self, start, end, color=None):
+        """wire ID.PIN ID.PIN [COLOR]
+        Connect two pins or breadboard holes. The color is a name or #rrggbb."""
+        self._editable()
+        for text in (start, end):
+            self._pin(text)
+        if color is not None and not QColor(color).isValid():
+            raise Refused(f"'{color}' is not a color. Use a name such as red, or #rrggbb.")
+        ends = [(text.partition(".")[0], self._pin(text)[1].name) for text in (start, end)]
+        uid = self.scene.wire(*ends)
+        if uid is None:
+            raise Refused("A wire needs two different pins.")
+        if color is not None:
+            self.scene.wire_items[uid].color_override = QColor(color)
+            self.scene._wire_styles_key = None
+            self.scene.wire_items[uid].update()
+        self._changed()
+        return f"wire {uid} {start} to {end}"
+
+    def _parsed(self, part, values):
+        """Property values as the property window would give them."""
+        props, parsed = part.prop_defs(), {}
+        for name, text in values.items():
+            if (prop := props.get(name)) is None:
+                raise Refused(f"{part.LABEL} has no property '{name}'. It has {', '.join(props) or 'none'}.")
+            if prop.ptype == "choice":
+                value = next((choice for choice in prop.choices if str(choice).casefold() == text.casefold()), None)
+                if value is None:
+                    raise Refused(f"{name} is one of {', '.join(map(str, prop.choices))}.")
+            elif prop.ptype == "bool":
+                if text.casefold() not in ("true", "false", "on", "off", "1", "0"):
+                    raise Refused(f"{name} is true or false.")
+                value = text.casefold() in ("true", "on", "1")
+            elif prop.ptype in ("int", "float"):
+                low, high = (limit if limit is not None else edge for limit, edge in
+                             ((prop.minimum, -1e6), (prop.maximum, 1e6)))
+                value = _number(text, low, high)
+                value = int(value) if prop.ptype == "int" else value
+            else:
+                value = text[:200]
+            parsed[name] = value
+        return parsed
+
+    def _set(self, uid, values):
+        window, part = self.window, self._part(uid)
+        values = self._parsed(part, values)
+        if not self.scene.editable and values.keys() <= LIVE.get(part.KIND, set()):
+            for name, value in values.items():  # its slider in the Inspector
+                window._prop_changed(uid, name, value)
+            return
+        if not window._can_edit_properties(part):
+            raise Refused("While the circuit runs, only sliders, resistors and supplies change. Use `sim stop` first.")
+        with window.engine_thread.lock:
+            for name, value in values.items():
+                part.set_prop(name, value)
+            if isinstance(part, SUPPLIES):
+                window.engine.refresh_power()
+        window._history_timer.start(0)
+        self._item(uid).refresh()
+        window._refresh_live()
+
+    def do_set(self, item, *values):
+        """set ID NAME=VALUE...
+        Change a part's properties. Sensors, potentiometers, resistors and supplies also change while it runs."""
+        if not values or any("=" not in value for value in values):
+            raise Refused("Use: sim set ID NAME=VALUE. `sim parts KIND` lists the names.")
+        self._set(item, dict(value.split("=", 1) for value in values))
+        return f"{item} " + " ".join(f"{name}={value}" for name, value in self._part(item).props.items())
+
+    def do_usb(self, board, state):
+        """usb BOARD on|off
+        Plug the board's USB cable in or out."""
+        uid, _ = self._program(board)
+        if state not in ("on", "off"):
+            raise Refused("Use: sim usb BOARD on|off")
+        self.window._set_usb_enabled(uid, state == "on")
+        return self.do_status()
+
+    def do_undo(self):
+        """undo
+        Take back the last change of the circuit."""
+        self._editable()
+        self.window._undo_edit()
+        return self.do_circuit()
+
+    def do_redo(self):
+        """redo
+        Make the change again that was taken back."""
+        self._editable()
+        self.window._redo_edit()
+        return self.do_circuit()
+
+    def do_save(self):
+        """save
+        Save the circuit and every sketch, as Ctrl+S does."""
+        if not self.window._save_project():
+            raise Refused("The project could not be saved.")
+        return f"Saved {self.window._folder.circuit}"
+
+    # ── sketches ─────────────────────────────────────────────────────────────
+    def do_sketch(self, board=None, action=None, name=None):
+        """sketch [BOARD new|use|rename NAME] or [BOARD copy PATH]
+        List the project's sketches, or give a board a new one, another one, or a copy of one from outside."""
+        window = self.window
+        if action is None:
+            users = {program.sketch.files.folder.root.name: uid for uid, program in window._programs.items()
+                     if program.sketch.files.folder is not None}
+            rows = [f"sketches/{sketch} runs on {users.get(sketch, 'no board')}" for sketch in window._folder.names()]
+            return "\n".join(rows) or "The project has no sketches. Add a board first."
+        uid, program = self._program(board)
+        if action not in ("new", "use", "rename", "copy") or not name:
+            raise Refused("Use: sim sketch BOARD new|use|rename NAME, or sim sketch BOARD copy PATH")
+        folder = program.sketch.files.folder
+        if action != "copy" and (problem := sketch_name_problem(name)):
+            raise Refused(problem)
+        try:
+            if action == "rename":
+                problem = window.rename_board_sketch(uid, name) if folder.root.name != name else ""
+            elif action == "copy":
+                problem = board_sketches.add_copy(window, uid, Path(name).expanduser())
+            elif action == "new":
+                if name in window._folder.names():
+                    raise Refused(f"The project has a sketch named {name} already.")
+                window.set_board_sketch(uid, BoardSketch(Sketch(EMPTY_SKETCH, f"{name}.ino")))
+                problem = ""
+            else:
+                owner = next((other for other, row in window._programs.items() if other != uid
+                              and row.sketch.files.folder is not None and row.sketch.files.folder.root.name == name), None)
+                if owner is not None:
+                    raise Refused(f"{name} runs on {owner}. Each board has a sketch of its own.")
+                own = window._folder.sketch_folder(name)
+                window.set_board_sketch(uid, BoardSketch(own.sketch(), own))
+                problem = ""
+        except (OSError, ValueError) as exc:
+            problem = str(exc)
+        if problem:
+            raise Refused(problem)
+        window._save_project()
+        return self.do_sketch()
+
+    def do_log(self, board=None):
+        """log [BOARD]
+        The board's build output."""
+        return _tail(self._program(board)[1].sketch.console.toPlainText()) or "Nothing was built yet."
+
+    # ── running ──────────────────────────────────────────────────────────────
+    def _until(self, busy, seconds=LONGEST):
+        """Wait while ``busy()``. Returns whether it ended in time."""
+        end = time.monotonic() + seconds
+        while busy():
+            if time.monotonic() > end:
+                return False
+            yield
+        return True
+
+    def _built(self, boards):
+        """Wait for the builds, then give their output."""
+        window = self.window
+        if not (yield from self._until(lambda: window._compiling)):
+            return "Still building. `sim wait` waits for it, and `sim log` shows how far it is."
+        text = "\n\n".join(f"{uid}: {_tail(window._programs[uid].sketch.console.toPlainText(), characters=4000)}"
+                           for uid in boards if uid in window._programs)
+        if window._failed_builds:
+            raise Refused(text)
+        return text
+
+    def do_upload(self, board=None):
+        """upload [BOARD]
+        Compile the code of one board, or of all, and load it. A running board restarts on it."""
+        window = self.window
+        if window._project_action_busy():
+            raise Refused("Something is being built or started already. Use `sim wait`.")
+        boards = [self._program(board)[0]] if board else list(window._programs)
+        if not boards:
+            raise Refused("There is no board to upload to. Add one with `sim add board:uno`.")
+        window._request_run(boards, upload=True)
+        return (yield from self._built(boards))
+
+    do_compile = do_upload
+
+    def do_play(self):
+        """play
+        Build what changed and run the circuit."""
+        window = self.window
+        if not window._play_btn.isEnabled():
+            raise Refused(f"Play is not available now: {window._status_chip.text()}.")
+        window._play()
+        text = yield from self._built(list(window._programs))
+        yield from self._until(lambda: window._status_text in ("compiling", "starting"), 30)
+        return "\n\n".join(filter(None, (text if window._programs else "", self.do_status())))
+
+    def do_pause(self):
+        """pause
+        Freeze the simulation. `sim play` goes on."""
+        if not self.window._pause_btn.isEnabled():
+            raise Refused("Nothing is running.")
+        self.window._pause()
+        return self.do_status()
+
+    def do_stop(self):
+        """stop
+        Stop the simulation, or a build. The circuit can be changed again."""
+        self.window._stop_simulation()
+        yield from self._until(lambda: not self.scene.editable, 15)
+        return self.do_status()
+
+    def do_reset(self):
+        """reset
+        Restart the boards and repair what burned out."""
+        if not self.window._reset_btn.isEnabled():
+            raise Refused("There is nothing to reset yet.")
+        self.window._reset()
+        yield
+        return self.do_status()
+
+    def do_wait(self, seconds="0"):
+        """wait [SECONDS]
+        Wait for builds to end, and then some seconds more, up to 100."""
+        rest = _number(seconds, 0, LONGEST, "time")
+        started = time.monotonic()
+        yield from self._until(lambda: self.window._project_action_busy(), LONGEST - rest)
+        yield from self._until(lambda: True, min(rest, LONGEST - (time.monotonic() - started)))
+        return self.do_status()
+
+    def _button(self, uid):
+        if (part := self._part(uid)).KIND != "button":
+            raise Refused(f"{uid} is a {part.LABEL}, not a button.")
+        return part
+
+    def do_press(self, button, seconds="0.2"):
+        """press ID [SECONDS]
+        Push a button and let it go."""
+        self._button(button)
+        length = _number(seconds, .02, LONGEST, "time")
+        self.window._interact(button, True)
+        try:
+            yield
+            yield from self._until(lambda: True, length)
+        finally:
+            self.window._interact(button, False)
+        return f"{button} was pressed for {length:g} s."
+
+    def do_hold(self, button):
+        """hold ID
+        Keep a button down until `sim release`."""
+        self._button(button)
+        self.window.engine.hold(button, True)
+        return f"{button} is held down."
+
+    def do_release(self, button):
+        """release ID
+        Let a held button come up."""
+        self._button(button)
+        self.window.engine.hold(button, False)
+        return f"{button} is released."
+
+    # ── serial ───────────────────────────────────────────────────────────────
+    def do_serial(self, board=None, lines="40"):
+        """serial [BOARD] [LINES]
+        What a board's Serial Monitor shows, from its last lines."""
+        uid, program = self._program(board)
+        text = _tail(program.serial.view.toPlainText(), int(_number(lines, 1, 4000)), 12000)
+        note = program.serial._note.text() if not program.serial._note.isHidden() else ""
+        return "\n".join(filter(None, (f"{uid} at {program.serial.rate} baud", note, text or "(nothing received)")))
+
+    def do_send(self, board, *text):
+        r"""send BOARD TEXT
+        Send text to a board's Serial port. \n, \r and \t in it become those characters."""
+        uid, program = self._program(board)
+        if not program.serial.send_button.isEnabled():
+            raise Refused(f"{uid} is not running, so it cannot receive anything.")
+        marks = {r"\n": "\n", r"\r": "\r", r"\t": "\t", r"\\": "\\"}
+        plain = re.sub(r"\\[nrt\\]", lambda mark: marks[mark[0]], " ".join(text))
+        program.serial.send_requested.emit(plain.encode("utf-8", "replace"))
+        yield from self._until(lambda: True, .5)
+        return self.do_serial(uid, "10")
+
+    def do_baud(self, board, rate):
+        """baud BOARD RATE
+        Choose the Serial Monitor's baud rate. It follows Serial.begin() until then."""
+        uid, program = self._program(board)
+        if rate not in map(str, MONITOR_BAUD_RATES):
+            raise Refused(f"Choose one of {', '.join(map(str, MONITOR_BAUD_RATES))}.")
+        program.serial.baud.setCurrentIndex(MONITOR_BAUD_RATES.index(int(rate)))
+        program.serial._choose_baud()
+        return f"{uid} at {rate} baud"
+
+    # ── pictures ─────────────────────────────────────────────────────────────
+    def do_screenshot(self, what="circuit"):
+        """screenshot [circuit|schematic|window]
+        Save a picture of the whole map, the whole schematic or the window, and print its path."""
+        if what == "window":
+            image = self.window.grab().toImage()
+        elif what == "circuit":
+            image = self._drawn(self.scene.itemsBoundingRect().adjusted(-20, -20, 20, 20), theme.map_color(),
+                                lambda painter, area, target: self.scene.render(painter, target, area))
+        elif what == "schematic":
+            colors = drawing_theme(theme.Theme.active_theme)
+            diagram = CircuitSchematic(self.scene, self.scene.nets(), self.scene.schematic_layout)
+            font = self.window._schematic_canvas.viewport.font()
+
+            def paint(painter, area, target):
+                painter.setFont(font)
+                painter.scale(target.width() / area.width(), target.height() / area.height())
+                painter.translate(-area.topLeft())
+                diagram.paint(painter, colors, area)
+
+            image = self._drawn(diagram.bounds, QColor(colors["paper"]), paint)
+        else:
+            raise Refused("Use: sim screenshot circuit, schematic or window")
+        path = self.folder / "screenshots" / f"{what}.png"
+        if not image.save(str(path)):
+            raise Refused(f"The picture could not be written to {path}.")
+        return str(path)
+
+    def _drawn(self, area, paper, paint):
+        if not self._items():
+            raise Refused("The map is empty.")
+        scale = min(2, 2400 / max(area.width(), area.height()))
+        target = QRectF(0, 0, round(area.width() * scale), round(area.height() * scale))
+        image = QImage(target.size().toSize(), QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(paper)
+        with QPainter(image) as painter:
+            painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+            paint(painter, area, target)
+        return image

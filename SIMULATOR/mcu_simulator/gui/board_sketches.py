@@ -1,0 +1,158 @@
+"""Which sketch each board runs: the menu on the Sketch page, and the sketches outside the project they came from."""
+
+import json
+from pathlib import Path
+
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
+
+from gui import theme
+from gui.sketch_project import BoardSketch, ENTRY_EXTENSIONS, ProjectFolder, Sketch, SketchFolder
+from gui.uno_sketch import EMPTY_SKETCH
+from main.core import config
+from main.core.ghost_sketch import sketch_name_problem
+
+RECENT, COPIES = "recent_projects", "copied_sketches"
+
+
+def _stored(key, kind):
+    try:
+        value = json.loads(theme.saved_settings().value(key, "", str) or "null")
+    except ValueError:
+        value = None
+    return value if isinstance(value, kind) else None
+
+
+def recent_projects() -> list[str]:
+    """The simulator's own list. It starts with the sketches that already have a circuit beside them."""
+    if (recent := _stored(RECENT, list)) is None:
+        recent = [path for path in config.load_recent_projects()
+                  if (Path(path) / f"{Path(path).name}.mcusim").is_file()]
+    return [path for path in recent if isinstance(path, str)]
+
+
+def set_recent_projects(paths) -> None:
+    theme.saved_settings().setValue(RECENT, json.dumps(list(dict.fromkeys(paths))[:20]))
+
+
+def remember_project(folder: ProjectFolder, sketches) -> None:
+    """Put a saved project first in the list, and note which of its sketches are copies of others."""
+    set_recent_projects([str(folder.root), *recent_projects()])
+    copies = _stored(COPIES, dict) or {}
+    for files in sketches:
+        if files.origin is not None and files.folder is not None:
+            copies[str(files.origin.root)] = [str(folder.circuit), files.folder.root.name, files.origin.seen]
+    theme.saved_settings().setValue(COPIES, json.dumps(copies))
+
+
+def copy_of(sketch: Path) -> tuple[Path, str, str] | None:
+    """The project that holds a copy of the sketch folder, the copy's name, and the digest of what was copied."""
+    row = (_stored(COPIES, dict) or {}).get(str(sketch))
+    if isinstance(row, list) and len(row) == 3 and all(isinstance(item, str) for item in row) and Path(row[0]).is_file():
+        return Path(row[0]), row[1], row[2]
+    return None
+
+
+def copied(origin: SketchFolder) -> BoardSketch:
+    """A board's own copy of a sketch folder from outside the project."""
+    sketch = origin.sketch()
+    origin.seen = sketch.digest()
+    return BoardSketch(sketch, origin=origin)
+
+
+def fill_menu(window, uid) -> None:
+    """The choices for one board: the project's sketches, a new one, or a copy of any Arduino sketch."""
+    program = window._programs[uid]
+    menu, files, project = program.sketch.sketch_button.menu(), program.sketch.files, window._folder
+    menu.clear()
+    users = {other.sketch.files.folder.root.name: name for name, other in window._programs.items()
+             if other.sketch.files.folder is not None}
+    for name in project.names() if project is not None else ():
+        owner = users.get(name)
+        action = menu.addAction(name if owner in (None, uid) else f"{name}   (runs on {window._short_title(owner)})")
+        action.setCheckable(True)
+        action.setChecked(owner == uid)
+        action.setEnabled(owner in (None, uid))  # one folder for each board, so an edit never reaches two
+        action.triggered.connect(lambda _on, name=name: _use(window, uid, name))
+    menu.addSeparator()
+    menu.addAction("New sketch…", lambda: _new(window, uid))
+    menu.addAction("Add a sketch project…", lambda: _add(window, uid))
+    rename = menu.addAction("Rename…", lambda: _rename(window, uid))
+    rename.setEnabled(files.folder is not None)
+
+
+def _leave(window, uid) -> bool:
+    """Save what the board runs now, before it takes another sketch."""
+    files = window._programs[uid].sketch.files
+    files.editor.sync()
+    sketch = files.sketch()
+    if files.folder is not None:
+        try:
+            files.folder.write(sketch)
+        except (OSError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(window, "Save sketch", str(exc))
+            return False
+        return True
+    if files.origin is not None and sketch.digest() == files.origin.seen or sketch.text.strip() in ("", EMPTY_SKETCH.strip()):
+        return True
+    buttons = QMessageBox.StandardButton
+    return QMessageBox.question(window, "Replace this sketch?", f"{sketch.name} is not saved yet and will be lost. "
+                                "Save the project first to keep it.",
+                                buttons.Discard | buttons.Cancel, buttons.Cancel) == buttons.Discard
+
+
+def _use(window, uid, name) -> None:
+    files = window._programs[uid].sketch.files
+    if files.folder is not None and files.folder.root.name == name:
+        return
+    try:
+        folder = window._folder.sketch_folder(name)
+        if _leave(window, uid):
+            window.set_board_sketch(uid, BoardSketch(folder.sketch(), folder))
+    except (OSError, ValueError) as exc:
+        QMessageBox.warning(window, "Choose sketch", str(exc))
+
+
+def _ask_name(window, title, text="") -> str:
+    name, accepted = QInputDialog.getText(window, title, "Sketch name:", text=text)
+    name = name.strip()
+    if not accepted or not name:
+        return ""
+    if problem := sketch_name_problem(name):
+        QMessageBox.warning(window, title, problem)
+        return ""
+    return name
+
+
+def _new(window, uid) -> None:
+    if (name := _ask_name(window, "New sketch", "MySketch")) and _leave(window, uid):
+        window.set_board_sketch(uid, BoardSketch(Sketch(EMPTY_SKETCH, f"{name}.ino")))
+
+
+def _add(window, uid) -> None:
+    from gui.projects import default_parent
+
+    path, _ = QFileDialog.getOpenFileName(window, "Add a sketch project", default_parent(sketch=True),
+                                          f"Arduino sketches ({' '.join('*' + suffix for suffix in ENTRY_EXTENSIONS)})")
+    if path and (problem := add_copy(window, uid, Path(path))):
+        QMessageBox.warning(window, "Add a sketch project", problem)
+
+
+def add_copy(window, uid, path: Path) -> str:
+    """Give the board its own copy of a sketch. Returns why that did not work, or nothing."""
+    try:
+        origin = SketchFolder.open(path)
+        if window._folder is not None and window._folder.root in origin.root.parents:
+            return "That sketch is in this project already. Choose it from the list."
+        if _leave(window, uid):
+            window.set_board_sketch(uid, copied(origin))
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    return ""
+
+
+def _rename(window, uid) -> None:
+    files = window._programs[uid].sketch.files
+    old = files.folder.root.name
+    name = _ask_name(window, "Rename sketch", old)
+    if name and name != old and (problem := window.rename_board_sketch(uid, name)):
+        QMessageBox.warning(window, "Rename sketch", problem)

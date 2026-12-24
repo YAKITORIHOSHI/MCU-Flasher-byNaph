@@ -123,6 +123,7 @@ def test_no_package_is_missed() -> None:
     """Whatever the simulator imports is Python's own, this checkout's, or in the list that setup installs."""
     installed = {url.rsplit("/", 1)[-1].split("-")[0].lower() for url, _digest in bootstrap.WHEELS}
     known = {"PySide6" if "pyside6_essentials" in installed else "", *installed} | {"shiboken6"}
+    known.add("win32gui")  # MCU Flasher's. On Windows the AI tab looks for it, and says so when it is not there.
     local = {path.stem for path in HERE.iterdir()} | {"src", "main", "direct"} | \
             {path.stem for path in (bootstrap.ROOT / "src" / "modules").iterdir()}
     for path in [*HERE.glob("*.py"), *HERE.glob("gui/**/*.py"), *HERE.glob("sim/**/*.py")]:
@@ -266,7 +267,7 @@ def test_private_python() -> None:
 def test_broken_window() -> None:
     """Updates come through the setup window. A release whose window cannot open still gets the next one."""
     broken = SimpleNamespace(run=lambda *_arguments, **_options: 1 / 0)
-    with TemporaryDirectory() as folder, patch.object(bootstrap, "LOG", Path(folder) / "setup.log"), \
+    with TemporaryDirectory(ignore_cleanup_errors=True) as folder, patch.object(bootstrap, "LOG", Path(folder) / "setup.log"), \
             patch.dict(sys.modules, bootstrap_window=broken), patch.object(bootstrap, "_message", create=True) as message, \
             patch.dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""), \
             patch.object(bootstrap, "restart_after_update", return_value=0) as restart, \

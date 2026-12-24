@@ -18,6 +18,7 @@ from main.qt.sketch_tools.wiring_scene import Segment, _label, _trace_paths
 from main.qt.sketch_tools.wiring_theme import drawing_theme
 from sim.avr.machine import BOARD_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
 from sim.parts.basic import BreadboardPart, ResistorPart
+from sim.parts.diodes import DIODES
 from sim.parts.integrated import SUPPLIES, ACSupply, DCSupply, LogicIC
 from sim.pinhub import MCU, board_pin
 
@@ -34,6 +35,11 @@ _SYMBOL_ART = MODEL_ART / "ELECTRONIC-SYMBOLS" / "SVG"
 _LEAD_ART = {
     "resistor": "Resistor-IEEE-Standard",
     "led": "Diode-COM-LED",
+    "diode": "Diode-COM-Standard",
+    "diode-signal": "Diode-COM-Standard",
+    "diode-schottky": "Diode-COM-Shottky",
+    "diode-zener": "Diode-COM-Zener",
+    "diode-tvs": "Diode-COM-Zener",
     "button": "Switch-COM-Pushbutton-NO",
     "pot": "Resistor-IEEE-Potentiometer",
     "buzzer": "Audio-COM-Buzzer",
@@ -48,6 +54,7 @@ _PIN_LABELS = {
 }
 _UNO_PINS = (UNO_VIN, UNO_VCC, UNO_3V3, UNO_RESET, UNO_GROUND, *BOARD_PINS)
 _REFERENCES = {"resistor": "R", "ldr": "R", "pot": "R", "led": "D", "rgbled": "D",
+               **{diode.KIND: "D" for diode in DIODES},
                "button": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ",
                **{supply.KIND: "V" for supply in SUPPLIES}}
 
@@ -359,7 +366,8 @@ class CircuitSchematic:
         grouped = defaultdict(set)
         colors = defaultdict(set)
         direct = defaultdict(set)
-        for uid, ends in circuit.wire_signatures.items():
+        # A pin in a breadboard is connected just as one with a wire.
+        for uid, ends in (*circuit.wire_signatures.items(), *((None, joint) for joint in circuit._joints)):
             attachments = []
             for end in ends:
                 engine_pin = circuit._to_engine(end)
@@ -369,7 +377,7 @@ class CircuitSchematic:
                 if endpoint in visible_pins:
                     grouped[str(net)].add(endpoint)
                     attachments.append(endpoint)
-                if (color := circuit.wire_items[uid].color_override) is not None:
+                if uid is not None and (color := circuit.wire_items[uid].color_override) is not None:
                     colors[str(net)].add(color.name())
             if len(attachments) == 2:
                 a, b = attachments

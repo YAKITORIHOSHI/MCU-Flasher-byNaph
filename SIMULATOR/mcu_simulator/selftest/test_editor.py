@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from gui import theme
 from gui.code_editor import CodeEditor, monaco_available
 from gui.main_window import MainWindow
+from gui.projects import SaveProject, new_project
 
 ENTER, BACK, CTRL = Qt.Key.Key_Return, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier
 
@@ -65,7 +66,7 @@ def check_text_field() -> None:
 def check_monaco(app) -> None:
     window = MainWindow()
     window.resize(1280, 800)
-    window._new_project()
+    window._replace_project(new_project(board_key="uno"))
     window.show()
     QTest.qWaitForWindowExposed(window)
     window.activateWindow()
@@ -151,12 +152,13 @@ def check_monaco(app) -> None:
         # The app reads the last keys even when it asks at once.
         write("7")
         with TemporaryDirectory() as folder:
-            path = Path(folder) / "Typed.mcusim"
-            assert window._save_schematic(path)
-            assert "digitalWrite(7)" in json.loads(path.read_text(encoding="utf-8"))["sketch"]
+            with patch.object(SaveProject, "ask", return_value=(folder, "Typed")):
+                assert window._choose_save_project()
+            path = Path(folder) / "Typed" / "sketches" / "Sketch" / "Sketch.ino"
+            assert "digitalWrite(7)" in path.read_text(encoding="utf-8")
             write("8")
             QTest.keyClick(keys(), Qt.Key.Key_S, CTRL)
-            until(lambda: "digitalWrite(78)" in json.loads(path.read_text(encoding="utf-8"))["sketch"], 5, "Ctrl+S")
+            until(lambda: "digitalWrite(78)" in path.read_text(encoding="utf-8"), 5, "Ctrl+S")
 
         # Each board keeps its own text, cursor and undo steps in the one shared page.
         first, first_text = window._active_board, text()

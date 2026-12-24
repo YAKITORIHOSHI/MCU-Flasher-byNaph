@@ -1,0 +1,48 @@
+---
+name: simulator-circuit
+description: Place and wire parts in MCU Simulator with the `sim` command. Covers positions, breadboards and their holes, pin names, wire colors, power, pull-ups and pull-downs, resistors for LEDs, and reading the schematic. Use before adding, moving or wiring anything.
+---
+
+# Building a circuit
+
+`{sim} parts` lists the kinds. `{sim} parts KIND` gives the pins with their places, and the properties. Do this before you place
+a kind for the first time, because pin names differ.
+
+## Places
+
+- Positions are pixels: X grows to the right and Y grows down. A part's place is its top left corner before it is turned.
+- A breadboard's holes are 15 apart, and the pins of parts keep to the same steps.
+- `{sim} circuit` says which area each part covers. Leave 40 or more between parts, so wires have room. `add` without a
+  position finds a free spot.
+
+## Wires
+
+`{sim} wire mcu.13 res002.1 red` connects two pins. Use an id and a pin name from `circuit` and `pins`.
+A wire finds its own way. Keep its color for its meaning: red for power, black for GND, others for signals. A color never
+changes with the state of the circuit. The moving charges show that: power,
+ground and what a board writes move out to the parts, and what it reads moves in from them.
+
+## Breadboards
+
+- `{sim} plug led003.A bre001.E5` puts a part in the holes. The answer tells which pins are in which hole.
+- In a column the holes A to E are joined, and so are F to J. The two halves are not joined. The rails run along the board.
+- A part whose two pins are in the same half of one column is shorted. Put a button or a chip over the middle gap.
+- Pins in one half of a column need no wire between them. Wire to a free hole of that half.
+- The Tiny breadboard has no rails. Moving a breadboard takes its parts along.
+
+## Power and safety
+
+- Every circuit needs a common GND. Two boards that talk over serial need their GND pins joined.
+- An LED needs a resistor in series, such as 220 Ω at 5 V. A pin of the Uno gives 20 mA safely, and an ESP32 pin less.
+- ESP32 pins take 3.3 V, never 5 V. Sensors and displays that need 5 V are named so on their VCC pin.
+- Motors and servos need more current than USB gives. Feed them from a DC supply with a common GND.
+- A chip needs its VCC and GND pins connected before it does anything.
+- An input needs a defined level: a pull-down resistor to GND and a button to the supply, or `INPUT_PULLUP` and a button to GND.
+
+## Check it
+
+`{sim} pins ID` lists what every pin is connected to. `{sim} screenshot schematic` draws the nets, also those through a breadboard.
+Look at both before you play a circuit for the first time.
+
+---
+*Generated automatically by MCU Flash GUI for MCU Simulator assistants.*

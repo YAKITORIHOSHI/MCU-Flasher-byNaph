@@ -729,7 +729,15 @@ class SimulatorEngine:
         def apply():
             part = self.parts.get(part_id)
             if part is not None:
-                part.set_pressed(down)
+                part.press(down)
+        self.post(apply)
+
+    def hold(self, part_id: str, held: bool) -> None:
+        """Keep a button down without a finger on it, or let it come up."""
+        def apply():
+            part = self.parts.get(part_id)
+            if part is not None:
+                part.hold(held)
         self.post(apply)
 
     def hold_reset_button(self, down: bool, board_id=None) -> None:

@@ -631,14 +631,16 @@ them, see the [README](README.md).
   devices, with aligned search and filter fields and evenly spaced count tiles.
 - **MCU Simulator (beta).** Runs Arduino sketches on a drawn circuit, without a
   board: an Arduino Uno with a built-in processor emulator, and ESP32, ESP32-S3 and
-  ESP32-C3 boards in Espressif's emulator. LEDs, buttons, servos, sensors, displays,
-  logic chips and DC and AC supplies follow Ohm's law, so a part over its limits heats up and
+  ESP32-C3 boards in Espressif's emulator. LEDs, diodes, buttons, servos, sensors, displays,
+  logic chips, breadboards and DC and AC supplies follow Ohm's law, so a part over its limits heats up and
   breaks until **Reset**. Several boards, two of the same kind included, run together
-  and can talk over their TX and RX pins. It opens standard Arduino sketch folders with
-  the main app's project window and code editor, compiles only what changed, and saves the
-  circuit as `<sketch>.mcusim`, which Cloud uploads with the sketch. **Simulate** in the
-  main app opens your sketch there, and each app shows what the other saves. Secret Keys
-  work in both. Its own setup window installs updates and what it needs. Windows 10/11,
+  and can talk over their TX and RX pins, at the baud rate that each sketch sets. A project
+  is a folder with the circuit and one sketch project for each board, opened with the main
+  app's project window and code editor, and only what changed is compiled. **Simulate** in
+  the main app copies your sketch into a project, and the copy follows what you save there.
+  The **AI** tab has the main app's assistants: they place and wire parts, edit the sketches,
+  compile, run, and read the Serial Monitor, the Inspector and pictures of the circuit.
+  Secret Keys work in both. Its own setup window installs updates and what it needs. Windows 10/11,
   Ubuntu, Linux Mint and Fedora, AMD64 only.
 - **Android app.** Edits Arduino and MicroPython sketches. It compiles Arduino
   ones on the phone for

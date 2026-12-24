@@ -1,13 +1,101 @@
 ---
 name: simulator-circuit-rules
-description: The owner's own decisions about parts, current, power and damage in MCU Simulator, each with their words, the code and the test that holds it. Read before any change to how a circuit behaves, and add new decisions about it here.
+description: The owner's own decisions about the map, the schematic, boards, parts, current, power and damage in MCU Simulator, each with their words, the code and the test that holds it. Read before any change to how a circuit behaves, and add new decisions about it here.
 ---
 
 # What the owner decided about the circuit
 
 This is the second half of `simulator-user-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
 
-## Power and damage
+## The map, boards and schematic
+
+### The circuit area is an open map without scrollbars
+
+- **Asked:** 2026-12-22, "Remove the scrollbar on the simulator container, make it like an open MAP or Free Map or whatever you call it."
+- **Where:** `gui/circuit_canvas.py::CircuitView`, with `gui/circuit_canvas.py::CircuitView.frame_board` behind Fit, and `gui/schematic_editor.py::SchematicViewport` for the same moves in the Schematic tab.
+- **Guard:** `selftest/test_wiring.py::check_open_map`.
+- **Ours:** zoom goes toward the pointer. Fit and the zoom buttons sit in the corner, and a project opens with its whole circuit in view.
+
+### The left button selects, and the middle or right button moves the map
+
+- **Asked:** 2026-12-23, "Mouse was on 'Hand' mode always, it should only do that if user moves/drags the sketch map via click only holding middle mouse button or holding right click on an empty area since hold left click was use for multiple selector."
+- **Where:** `gui/circuit_canvas.py::CircuitView.mousePressEvent`.
+- **Guard:** `selftest/test_wiring.py::check_open_map`.
+- **Ours:** a right click without a drag still opens the menu.
+
+### The map has a solid background
+
+- **Asked:** 2026-12-23, "Increase opacity of the simulator background/map into more less transparent and more on solid background."
+- **Where:** `gui/circuit_canvas.py::CircuitView.drawBackground`.
+- **Guard:** No test yet, because it is about looks. Compare a picture from `selftest/screenshot.py`.
+
+### A new project is empty
+
+- **Asked:** 2026-12-24, "Always start with empty sketch, nothing on the simulator map."
+- **Where:** `gui/projects.py::new_project`.
+- **Guard:** `selftest/test_projects.py::check_board_folders`.
+- **Ours:** a sketch that comes from MCU Flasher still brings its board, because its code needs one.
+
+### A part is taken by its body, and no box marks it
+
+- **Asked:** 2026-12-24, with a picture of a dashed box around a supply, "Remove this select box indicator and just make it move by clicking EXACTLY on the actual body of the components, this applies to all."
+- **Where:** `gui/canvas_items.py::PartItem.shape`, `gui/canvas_items.py::BoardItem.shape` and `gui/canvas_items.py::PartItem.body`.
+- **Guard:** `selftest/test_wiring.py::check_body_only`.
+- **Ours:** a drag from an empty spot still selects several parts. Then each of them gets a thin line along its own outline, so that it is clear what will move or be deleted.
+
+### The names of parts can be hidden
+
+- **Asked:** 2026-12-24, "Add a a toggle where user can hide the components labels, they might have experience won't be needing it but preserve the one on schematic as it is."
+- **Where:** `gui/circuit_canvas.py::CircuitScene.set_captions` and `gui/main_window.py::MainWindow._set_captions`.
+- **Guard:** `selftest/test_wiring.py::check_labels`.
+- **Ours:** the choice is remembered for all projects.
+
+### A circuit can hold several boards of the same kind
+
+- **Asked:** 2026-12-23, "Multiple MCU with the same board should be doable, like for example two UNO R3's."
+- **Where:** `gui/circuit_canvas.py::CircuitScene.can_add_board` and `sim/engine.py::SimulatorEngine`.
+- **Guard:** `selftest/test_components.py::test_two_unos`.
+- **Ours:** eight boards at most.
+
+### USB is plugged in and out on the board itself
+
+- **Asked:** 2026-12-23, "Remove the 'USB Power' on sketch and just make the USB on each MCU interactable."
+- **Where:** `gui/canvas_items.py::BoardItem.usb_hit_rect` and `gui/main_window.py::MainWindow._toggle_usb`.
+- **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
+
+### A part's name goes where a person puts it
+
+- **Asked:** 2026-12-23, "The Label for each components were not free and was holding/locking on a wrong place so please optimize and apply appropriate fix."
+- **Where:** `gui/canvas_items.py::PartItem._caption_slot` and `gui/circuit_canvas.py::CircuitScene.caption_at`.
+- **Guard:** `selftest/test_wiring.py::check_part_names`.
+- **Ours:** a name starts on the side without wires, can lie on top of anything, and moves and turns with its part.
+
+### The box around a pin always shows
+
+- **Asked:** 2026-12-23, "when hovering to the pin the box indicator for connection when missing".
+- **Where:** `gui/circuit_canvas.py::CircuitScene.pin_at` answers both the hover and the click.
+- **Guard:** `selftest/test_wiring.py::check_terminal_hover`.
+
+### No loose piece of wire
+
+- **Asked:** 2026-12-23, with a picture of a short line beside pin 13 that led nowhere: "There was this floating wire."
+- **Where:** `gui/canvas_items.py::WireItem` draws the whole wire. A board draws none of it.
+- **Guard:** `selftest/test_wiring.py::check_whole_wires`.
+
+### Wires end on the pin holes of every board
+
+- **Asked:** 2026-12-22, "CRITICAL: Please work on the BOARDS svg's, UNO were perfectly fine but other boards were not".
+- **Where:** `gui/canvas_items.py::BoardItem._load_esp_pads` puts terminals on the holes that the drawing marks. The Uno's drawing stays as it is.
+- **Guard:** `selftest/test_wiring.py::check_board_artwork` and `selftest/test_uno_sketch.py::check_board_art`.
+
+### The schematic can be rearranged and rewired, and nothing in it can be deleted
+
+- **Asked:** 2026-12-22, drag wires and components and rotate them, "Without them deleting the component or wire, only movable and rewiring".
+- **Where:** `gui/schematic_editor.py::SchematicViewport`, `gui/schematic_view.py::CircuitSchematic` and `gui/main_window.py::MainWindow._rewire_schematic`.
+- **Guard:** `selftest/test_wiring.py::check_schematic_editing`.
+- **Ours:** rewiring needs a stopped simulation, moving does not. Undo works, and the arrangement is saved with the project.
+
+## Parts, power and damage
 
 ### Too much voltage breaks the part and the simulation goes on
 
@@ -102,6 +190,46 @@ This is the second half of `simulator-user-rules`. The same goes here: only the 
 - **Where:** `sim/parts/basic.py::ButtonPart`.
 - **Guard:** `selftest/test_components.py::test_inputs`.
 - **Ours:** a button with only its first side wired still closes to ground, so older projects keep working.
+
+### A button can be held down with a right click
+
+- **Asked:** 2026-12-24, "button should have an option to hold it even if the user release by right clicking on it during the run of simulation."
+- **Where:** `sim/parts/basic.py::ButtonPart.hold`, `sim/engine.py::SimulatorEngine.hold` and `gui/circuit_canvas.py::CircuitScene.contextMenuEvent`.
+- **Guard:** `selftest/test_wiring.py::check_button_flow` and `selftest/test_parts.py::test_button_hold`.
+- **Ours:** a ring shows that it is held. Another right click, a normal press or Stop lets it up.
+
+### Charge flows out to the parts, and a reading flows in
+
+- **Asked:** 2026-12-24, "Change the direction of ground, make it just like + movement [...] the outgoing should also be the PWM/Digital writes/outputs from a component [...] Servo, the signal for the control was coming from a MCU or what ever PWM it is which was a write therefore it should be ongoing flow, while another example was DHT11 where in it provides reading therefore it should be an ingoing flow."
+- **Where:** `gui/circuit_canvas.py::CircuitScene._refresh_power_flows`. A part names the pins a board reads it from in `sim/parts/base.py::Part.READINGS`, and `gui/circuit_canvas.py::CircuitScene._reading_paths` finds the wires from there to the board.
+- **Guard:** `selftest/test_wiring.py::check_flow_direction`.
+- **Ours:** with a bench supply, + and ground start there and pass through the boards. A display's I2C wires count as a write. A distance measurement takes a few milliseconds, so its two wires show it for half a second.
+
+### Charge flow follows a button, also over a pull-up or pull-down
+
+- **Asked:** 2026-12-24, "On a pull up/down resistor, the state of charge flow in animation should change whenever button were pressed."
+- **Where:** `gui/circuit_canvas.py::CircuitScene._refresh_power_flows`.
+- **Guard:** `selftest/test_wiring.py::check_button_flow`.
+
+### A wire keeps its color, whatever flows in it
+
+- **Asked:** 2026-12-24, "For buttons again or anything that was related to change the state: don't ever change the wire color just because the charge was replaced or changed state, preserve the same color as it and then let the charge flow animation tells it all."
+- **Where:** `gui/circuit_canvas.py::CircuitScene._refresh_wire_styles`, which looks at `gui/circuit_canvas.py::CircuitScene.nets`: the wiring alone, with every button up.
+- **Guard:** `selftest/test_wiring.py::check_button_flow` and `selftest/test_wiring.py::check_rail_colors`.
+
+### Parts stand in the holes of a breadboard
+
+- **Asked:** 2026-12-24, with a picture of an IC whose legs missed the holes, "We need to rework the alignment for each considering that we have breadboard so that the measurement were balance when it comes to wiring and connector attachements or so." With a picture of a circuit on a breadboard, that it "does not do anything on schematic part even though it should be connected via breadboard."
+- **Where:** `gui/wire_routes.py::PITCH` is the distance of two holes for every part, `gui/circuit_canvas.py::CircuitScene._find_joints` plugs pins in, and `gui/circuit_canvas.py::CircuitScene.nets` gives the schematic the same connections.
+- **Guard:** `selftest/test_wiring.py::check_breadboard_pitch`, `selftest/test_wiring.py::check_plugged_parts` and `selftest/test_wiring.py::check_older_sizes`.
+- **Ours:** a part jumps into the holes next to it, and moves along with its breadboard. An Uno has sockets and a supply has clips, so those two do not plug in. Circuits from before open with more room between the parts, and nothing in them is plugged in by surprise.
+
+### There are diodes of every common type
+
+- **Asked:** 2026-12-24, "Add diodes, aside for LED please include Zener and other types of diodes."
+- **Where:** `sim/parts/diodes.py::DIODES` and `gui/canvas_items.py::DiodeItem`.
+- **Guard:** `selftest/test_parts.py::test_diodes`.
+- **Ours:** 1N4007, 1N4148, 1N5819 Schottky, Zener and TVS. The last two have their voltage in Properties.
 
 ### Logic ICs work gate by gate, on their datasheet pins
 

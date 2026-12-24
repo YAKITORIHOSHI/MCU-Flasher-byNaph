@@ -1,6 +1,6 @@
 ---
 name: simulator-interface
-description: The window of MCU Simulator. Covers the layout, MCU and Components tabs, panels, toolbar, status, themes, refresh timers, the engine lock and wording. Read before adding a control, a readout, a timer or anything that reads the engine from the window.
+description: The window of MCU Simulator. Covers the layout, MCU, Components and AI tabs, panels, toolbar, status, themes, refresh timers, the engine lock and wording. Read before adding a control, a readout, a timer or anything that reads the engine from the window.
 ---
 
 # The window
@@ -8,11 +8,12 @@ description: The window of MCU Simulator. Covers the layout, MCU and Components 
 ## Layout
 
 - Left: the Circuit and Schematic tabs, both open maps with −, + and Fit. See `simulator-wiring`.
-- Right: **MCU** and **Components**, and nothing else at the top level. This is an owner's rule.
+- Right: **MCU**, **Components** and **AI**, and nothing else at the top level. This is an owner's rule.
   - MCU has one tab for each board, and each board has the pages Sketch, Serial, Pins and Inspector.
   - Inspector shows the board first, then a card for each part wired to it. The owner wants part Inspectors here and not in Components.
   - Components has the library and nothing else, at full height.
-- Toolbar: project, Resources, Play, Pause, Stop, Reset, speed, theme, charge flow, the BETA tag and the status.
+  - AI has MCU Flasher's assistant. See `simulator-assistant`.
+- Toolbar: project, Resources, Play, Pause, Stop, Reset, speed, theme, charge flow, labels, the BETA tag and the status.
 
 | Piece | Code |
 | --- | --- |
@@ -32,7 +33,7 @@ Clicking a board opens its tab. Clicking a part opens the Inspector of a board i
 
 A part belongs to every board it reaches through wires, breadboards, resistors or other parts. A shared supply or ground alone only counts when nothing else connects the part. Parts without a board go under their own heading in every Inspector, so no part is ever without a card.
 
-A new feature for one board goes on that board's pages. A new feature for a part goes in its Inspector or Properties. Ask the owner before you add a third top tab.
+A new feature for one board goes on that board's pages. A new feature for a part goes in its Inspector or Properties. Ask the owner before you add another top tab.
 
 ## The engine lock
 

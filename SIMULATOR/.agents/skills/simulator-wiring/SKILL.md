@@ -12,6 +12,8 @@ Both views show one circuit. The canvas owns the parts and wires. The schematic 
 - `gui/circuit_canvas.py::CircuitScene` holds boards, parts, wires and junctions. `gui/circuit_canvas.py::CircuitView` moves and zooms the map.
 - Everything snaps to the grid in `gui/wire_routes.py::GRID`. Terminals must be on it, or straight wires get a kink.
 - `gui/circuit_canvas.py::CircuitScene.wire` makes a connection and `gui/circuit_canvas.py::CircuitScene.rewire` moves one. `gui/circuit_canvas.py::CircuitScene.engine_wires` gives the engine its list. Change the circuit through these, so undo, saving and the engine stay in step.
+- A part whose pins meet the holes of a breadboard is plugged in. `gui/circuit_canvas.py::CircuitScene._find_joints` finds these places from the positions alone, so they are never saved. `gui/circuit_canvas.py::CircuitScene._onto_holes` pulls a part that is dropped into the nearest holes, and a breadboard takes its parts along.
+- `gui/circuit_canvas.py::CircuitScene.nets` lists what is wired together, through breadboards too and with every button up. Colors and the schematic use it. What the engine measures can differ while a button is down.
 - The circuit can be edited only while the simulation is stopped. See `gui/circuit_canvas.py::CircuitScene.set_editable`.
 
 The canvas is an open map. This is an owner's rule, so never bring back a scrollbar or an edge.
@@ -27,8 +29,10 @@ What a person can count on:
 - A wire stays attached when its part moves, turns or is mirrored.
 - Bends placed by hand stay. Automatic wires find a new way around parts after a drop.
 - A crossing is not a connection. It is drawn as a bridge. A junction is a connection and has a dot.
-- Supply nets are red and ground nets are black unless the person picks a color. Signals never change a wire's color.
+- Supply nets are red and ground nets are black unless the person picks a color. Signals and buttons never change a wire's color. Only the charge markers show what flows.
 - Charge markers follow the wire and show the PWM value. The person can hide them.
+- A click takes a part by its drawing, and an empty corner beside it is free. No box marks a chosen part.
+- The person can hide the names of parts on the canvas. The schematic keeps them.
 - A name stays where it was dropped, even on top of another part, and can be picked up from there.
 - The pin with a box around it is the one that a click wires, also while a wire is being drawn.
 
@@ -55,4 +59,4 @@ Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the p
 
 ## Checks
 
-`selftest/test_wiring.py` holds nearly all of it. For moving around see `selftest/test_wiring.py::check_open_map`. For names see `selftest/test_wiring.py::check_part_names`, and for pins `selftest/test_wiring.py::check_terminal_hover`. `selftest/test_wiring.py::check_whole_wires` edits random circuits and looks for loose ends. For routing see `selftest/test_wiring.py::check_short_routes` and `selftest/test_wiring.py::check_manual_routing`, for connections `selftest/test_wiring.py::check_connections`, for colors `selftest/test_wiring.py::check_rail_colors`, and for the schematic `selftest/test_wiring.py::check_schematic_view`, `selftest/test_wiring.py::check_schematic_editing` and `selftest/test_wiring.py::check_schematic_file`.
+`selftest/test_wiring.py` holds nearly all of it. For moving around see `selftest/test_wiring.py::check_open_map`. For names see `selftest/test_wiring.py::check_part_names`, and for pins `selftest/test_wiring.py::check_terminal_hover`. `selftest/test_wiring.py::check_whole_wires` edits random circuits and looks for loose ends. For breadboards see `selftest/test_wiring.py::check_plugged_parts` and `selftest/test_wiring.py::check_breadboard_pitch`, and for charge `selftest/test_wiring.py::check_button_flow`. For routing see `selftest/test_wiring.py::check_short_routes` and `selftest/test_wiring.py::check_manual_routing`, for connections `selftest/test_wiring.py::check_connections`, for colors `selftest/test_wiring.py::check_rail_colors`, and for the schematic `selftest/test_wiring.py::check_schematic_view`, `selftest/test_wiring.py::check_schematic_editing` and `selftest/test_wiring.py::check_schematic_file`.

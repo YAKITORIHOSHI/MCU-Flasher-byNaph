@@ -11,6 +11,7 @@ from sim.pinhub import net_roots
 
 SPACING = 12
 GRID = 5
+PITCH = 3 * GRID  # 2.54 mm: the distance between two pins of a header, an IC or a breadboard
 CROSSING_COST = 8
 OVERLAP_COST = 44
 BEND_COST = 6

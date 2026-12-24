@@ -243,6 +243,10 @@ class PinHub:
                       if (pid, "GND") in self.wired or pins.get("GND", {}).get("ground")}
         self._refs.update({(uid, MCU): named(nid) for uid, nid in grounds.items()})
 
+    def ground_of(self, board_id):
+        """The ground that a board measures from. Boards with the same one understand each other's signals."""
+        return self._refs.get((board_id, MCU))
+
     def share_usb_ground(self, boards) -> None:
         boards = frozenset(boards)
         if boards != self.usb_boards:

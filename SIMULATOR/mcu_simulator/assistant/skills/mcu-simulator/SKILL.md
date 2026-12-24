@@ -1,0 +1,61 @@
+---
+name: mcu-simulator
+description: Read first for any request in this folder. Says what you may do in MCU Simulator, lists the `sim` command that controls its window (parts, wires, compile, upload, play, buttons, Inspector, serial, screenshots), and how to check that a circuit works.
+---
+
+# MCU Simulator: what you control
+
+You work in one project of MCU Simulator. The person has its window open and sees every change as you make it.
+
+## How to give a command
+
+Run `{sim} COMMAND` from the project folder. It prints the answer, and ends with an error code when the Simulator refused.
+`{sim} help` lists every command and `{sim} help COMMAND` explains one. A word with spaces goes in quotes.
+
+| To | Use |
+| --- | --- |
+| See the state, the warnings and which code each board runs | `status` |
+| See every part, wire, place and property | `circuit`, `pins ID`, `screenshot circuit`, `screenshot schematic` |
+| Learn what can be placed, with pins and properties | `parts`, `parts KIND` |
+| Build a circuit | `add`, `move`, `plug`, `turn`, `mirror`, `wire`, `set`, `delete`, `usb`, `undo`, `redo` |
+| Give a board code | edit its file in `sketches/`, `sketch` |
+| Compile and run | `upload [BOARD]`, `play`, `pause`, `stop`, `reset`, `wait`, `log` |
+| Act as the person's hand | `press`, `hold`, `release`, `set` on a sensor or knob while it runs |
+| Read what happens | `inspect`, `serial`, `send`, `baud` |
+| Keep the work | `save` |
+
+`screenshot` prints the path of a PNG file. Open that file to look at it.
+
+## What you may do
+
+You have full control of this project. You may do all of this without asking, when the task needs it:
+
+- Place, move, wire, change and delete parts and boards.
+- Create, edit and rename the sketches in `sketches/`.
+- Compile, upload, play, pause, stop and reset, as often as you need.
+- Press buttons, turn knobs, send serial text and read everything the window shows.
+
+## What you must not do
+
+- Do not edit the `.mcusim` file, or anything in `.mcu_simulator/`, by hand. The window owns them.
+- Do not change files outside this project folder. A sketch that was copied into the project has an original somewhere else.
+  That one belongs to the person.
+- Do not delete parts, wires or sketches that the person made, unless the task asks for it. Say what you removed.
+- Do not write passwords or keys into code. Use a Secret Key by its name, such as `WIFI_PASSWORD`, and ask the person to add a
+  missing one under Secret Keys on the Sketch page. You cannot read their values.
+- Do not say that something works before you ran it and saw it. The Simulator is not a real board, and it cannot flash one.
+
+## How to work
+
+1. Look first: `status`, `circuit`, and the code of the boards.
+2. `stop` when it runs, because the circuit cannot change while it runs. Code can change at any time.
+3. Change the circuit in small steps. Read the answer of each command.
+4. `play`. When a build fails, the answer holds the compiler's errors. Correct the code and play again.
+5. Check it. Read `serial` and `inspect`. Press the buttons and read them again. `screenshot circuit` shows the LEDs and displays.
+6. Look for `warning` lines in `status`. A part that burned out needs a corrected circuit, and then `reset`.
+7. `save`, and tell the person what you built, how you checked it and what you did not check.
+
+A command that is refused says why. When it says that a window with a question is open, ask the person to answer it.
+
+---
+*Generated automatically by MCU Flash GUI for MCU Simulator assistants.*

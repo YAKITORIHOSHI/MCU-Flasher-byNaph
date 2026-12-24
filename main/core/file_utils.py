@@ -1741,6 +1741,9 @@ def ensure_hidden_read_first_md(sketch_dir) -> None:
         s_dir = Path(sketch_dir)
         if not s_dir.exists() or not s_dir.is_dir():
             return
+        from main.core.simulator_link import ASSISTANT_FOLDER
+        if (s_dir / ASSISTANT_FOLDER).is_dir():
+            return
         from src.modules.micropython_tools import project_environment_record
         micropython = bool(project_environment_record(s_dir))
         # 1. Clean up old obsolete duplicate instruction files

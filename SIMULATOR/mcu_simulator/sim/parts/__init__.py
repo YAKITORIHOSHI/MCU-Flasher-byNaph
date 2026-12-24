@@ -11,13 +11,14 @@ from .base import Part, CATALOG
 from .basic import LedPart, RgbLedPart, ButtonPart, PotPart, ResistorPart, BuzzerPart, LdrPart
 from .sensors import ContinuousServoPart, ServoPart, Dht22Part, Hcsr04Part
 from .displays import Ssd1306Part, Hd44780Part
+from .diodes import DIODES
 from .integrated import DCSupply, LogicIC
 
 __all__ = [
     "Part", "CATALOG",
     "LedPart", "RgbLedPart", "ButtonPart", "PotPart", "ResistorPart",
     "BuzzerPart", "LdrPart", "ServoPart", "ContinuousServoPart", "Dht22Part", "Hcsr04Part",
-    "Ssd1306Part", "Hd44780Part",
+    "Ssd1306Part", "Hd44780Part", "DIODES",
 ]
 
 

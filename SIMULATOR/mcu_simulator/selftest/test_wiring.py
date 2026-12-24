@@ -21,27 +21,38 @@ from PySide6.QtGui import QColor, QContextMenuEvent, QFontMetricsF, QIcon, QImag
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QDoubleSpinBox, QFileDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QStyleOptionGraphicsItem,
 )
 
 from gui import schematic, theme
 from gui.canvas_items import BOARD_ART, BoardItem, POWER_WIRE_COLOR, WireItem, _flow_badge, supply_reading
 from gui.circuit_canvas import CircuitScene, TracePoint
 from gui.main_window import MainWindow
+from gui.projects import SaveProject, new_project
 from gui.panels import IDLE, PartsPanel, PropertyDialog
 from gui.schematic_view import _symbol_svg
-from gui.wire_routes import GRID, move_segment, route_wire, segment_at, wire_paths
+from gui.wire_routes import GRID, PITCH, move_segment, route_wire, segment_at, wire_paths
 from main.core import config
+from main.core.constants import MONITOR_BAUD_RATES
 from main.qt.combo_popup import GlassMenu
 from sim.avr.machine import BOARD_PINS
+from sim.engine import SimulatorEngine
 from sim.esp32 import ESP_BOARDS
 from sim.parts import CATALOG, create_part
 from sim.pinhub import JUNCTION, MCU, PinHub
 from sim.tools import AvrAssembler
 
 
+def save_as(window, parent, name) -> Path:
+    """Save a project that has no folder yet, without its question. Returns the folder."""
+    with patch.object(SaveProject, "ask", return_value=(str(parent), name)):
+        assert window._choose_save_project()
+    return window._folder.root
+
+
 def ghost_window():
     window = MainWindow()
-    window._new_project()
+    window._replace_project(new_project(board_key="uno"))
     window.show()
     assert QTest.qWaitForWindowExposed(window)
     window.activateWindow()
@@ -198,7 +209,7 @@ def check_power_wire_alignment() -> None:
     supply = scene.wire((MCU, "5V"), ("led", "K"))
     scene.update_power_flows()
 
-    for uid, symbol in ((ground, "−"), (supply, "+")):
+    for uid, flow in ((ground, ("−", -1)), (supply, ("+", 1))):  # both leave the board
         points = scene._routes[uid]
         assert len(points) == 4, points
         start, first_turn, second_turn, end = points
@@ -209,7 +220,7 @@ def check_power_wire_alignment() -> None:
         assert path.pointAtPercent(1) == QPointF(*end)
         assert path.pointAtPercent(0.01).y() > start[1]
         assert path.pointAtPercent(0.99).y() > end[1]
-        assert scene._power_flows[uid] == (symbol, 1)
+        assert scene._power_flows[uid] == flow
 
     start, first_turn, second_turn, end = scene._routes[ground]
     near_pin = (start[0], start[1] + 20)
@@ -298,12 +309,7 @@ def check_terminal_alignment() -> None:
             item.setRotation(angle)
             for pad in item.pads():
                 end = scene._terminal_point((kind, pad.name))
-                if kind in ("dc-supply", "ac-supply"):
-                    w, h = item.part.SIZE
-                    x = 342 if pad.name == "GND" else 289
-                    assert end == item.mapToScene(QPointF(w * x / 640, h * 580 / 650)).toTuple()
-                else:
-                    assert all(value % GRID == 0 for value in end), (kind, angle, pad.name, end)
+                assert all(value % GRID == 0 for value in end), (kind, angle, pad.name, end)
                 assert item.pad_at(item.mapFromScene(QPointF(*end))) is pad, (kind, pad.name)
 
     scene = CircuitScene()
@@ -420,7 +426,7 @@ def check_connections(app) -> None:
             assert not scene._power_flows, "No charge moves until Play"
             window.engine.set_live(True)
             scene.refresh_wires(window.engine.hub, 0.1)
-        assert scene._power_flows[ground] == ("−", -1)
+        assert scene._power_flows[ground] == ("−", 1)
         wire.color_override = override
         branch_from(trace_midpoint(ground))
         click_pad(branch, "K")
@@ -447,7 +453,7 @@ def check_rounded_junction(app) -> None:
     scene, view = window.scene, window.view
     try:
         left, down, up = [window._add_part("resistor") for _ in range(3)]
-        for part, position, angle in ((left, (530, 150), 0), (down, (700, 200), 90), (up, (700, 60), 90)):
+        for part, position, angle in ((left, (530, 150), 0), (down, (690, 200), 90), (up, (690, 60), 90)):
             item = scene.part_items[part]
             item.setPos(*position)
             item.setRotation(angle)
@@ -829,11 +835,11 @@ def check_schematic_file(app) -> None:
         editor.insertPlainText("// Saved sketch\n")
         with TemporaryDirectory() as folder:
             project = Path(folder) / "Saved"
-            path, source = project / "Saved.mcusim", project / "Saved.ino"
-            with patch("main.qt.ghost_sketch.ask_ghost_save_location", return_value=(folder, "Saved")) as asked:
+            path, source = project / "Saved.mcusim", project / "sketches" / "Sketch" / "Sketch.ino"
+            with patch.object(SaveProject, "ask", return_value=(folder, "Saved")) as asked:
                 QTest.keyClick(editor, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
                 app.processEvents()
-                assert asked.call_count == 1 and window._schematic_path == path
+                assert asked.call_count == 1 and window._folder.circuit == path
                 assert source.read_text(encoding="utf-8") == editor.toPlainText() and window.sketch_panel.editor is editor
 
                 editor.appendPlainText("// Updated in place")
@@ -841,7 +847,7 @@ def check_schematic_file(app) -> None:
                 assert asked.call_count == 1, "Save asks for a place once"
             assert source.read_text(encoding="utf-8") == editor.toPlainText() and not window._unsaved()
             linked = json.loads(path.read_text(encoding="utf-8"))
-            assert linked["version"] == 4 and linked["sketches"] == {MCU: {"folder": True}}
+            assert linked["version"] == 5 and linked["sketches"] == {MCU: {"folder": "Sketch"}}
             expected = window._circuit_snapshot()
             legacy = schematic.snapshot(scene, window.sketch_panel.current_sketch())
             separate = schematic.snapshot(scene, window.sketch_panel.current_sketch())
@@ -1199,12 +1205,15 @@ def check_project_choices(app) -> None:
         QTest.mouseClick(buttons["Ghost Sketch"], Qt.MouseButton.LeftButton)
         app.processEvents()
         assert window._project_open and "Ghost Sketch" in window.windowTitle()
-        assert window._schematic_path is None and window.sketch_panel.isEnabled()
+        assert window._folder is None and not window.scene.boards, "A new project starts empty"
+        window._add_part("board:uno")
+        assert window.sketch_panel.isEnabled()
         window.sketch_panel.editor.appendPlainText("// keep this")
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
             assert not window.close() and window.isVisible()
         with TemporaryDirectory() as folder:
-            path, source = Path(folder) / "Created" / "Created.mcusim", Path(folder) / "Created" / "Created.ino"
+            path = Path(folder) / "Created" / "Created.mcusim"
+            source = path.parent / "sketches" / "Sketch" / "Sketch.ino"
             with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
                 window._project_btn.click()
                 picker = window._project_picker
@@ -1213,7 +1222,8 @@ def check_project_choices(app) -> None:
                 with patch.object(picker, "_choose_project_window", return_value=False):  # This window
                     picker._create_project()
                 QTest.qWait(30)
-            assert path.is_file() and source.is_file() and window._schematic_path == path
+            assert path.is_file() and window._folder.circuit == path
+            window._add_part("board:uno")
             window.sketch_panel.editor.appendPlainText("// save before reopen")
             with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Save):
                 window._open_project(path)
@@ -1259,8 +1269,7 @@ def check_board_and_rotation(app) -> None:
         assert board.mirrored and mirrored == QPointF(2 * pivot.x() - rotated.x(), rotated.y())
         assert scene._routes[wire][-1] == scene._terminal_point((bid, "T+1"))
         with TemporaryDirectory() as folder:
-            path = Path(folder) / "Breadboard.mcusim"
-            assert window._save_schematic(path)
+            path = save_as(window, folder, "Breadboard")
             window._open_project(path)
             assert window.scene.part_items[bid].rotation() == 90 and window.scene.part_items[bid].mirrored
             net = window.engine.hub.term_net
@@ -1552,7 +1561,7 @@ def check_rotated_led_wiring() -> None:
     try:
         led, resistor = window._add_part("led"), window._add_part("resistor")
         scene.part_items[led].setPos(620, 150)
-        scene.part_items[resistor].setPos(620, 255)
+        scene.part_items[resistor].setPos(610, 265)
         scene.part_items[resistor].setRotation(90)
         view.centerOn(570, 220)
         start, finish = (led, "A"), (resistor, "1")
@@ -1764,8 +1773,7 @@ def check_open_map(app) -> None:
         window._update_circuit_editing(editable=True)
         drag(canvas, empty, QPoint(900, 500), middle)
         with TemporaryDirectory() as folder:
-            path = Path(folder) / "Map.mcusim"
-            window._save_schematic(path)
+            path = save_as(window, folder, "Map")
             window._open_project(path)
             assert shows_everything(), "A project opens with its whole circuit in view"
 
@@ -1798,7 +1806,7 @@ def check_panel_tabs(app) -> None:
     try:
         scene, viewport = window.scene, window.view.viewport()
         tabs, pages = window.tabs, window._board_pages
-        assert [tabs.tabText(index) for index in range(tabs.count())] == ["MCU", "Components"]
+        assert [tabs.tabText(index) for index in range(tabs.count())] == ["MCU", "Components", "AI"]
         assert tabs.widget(1) is window.palette and not window.palette.findChildren(PartsPanel)
         assert [pages.tabText(index) for index in range(pages.count())] == ["Sketch", "Serial", "Pins", "Inspector"]
         assert window._sketch_pages.isVisible() and window._board_row.isVisible() and window._board_tabs.count() == 1
@@ -1846,7 +1854,8 @@ def check_panel_tabs(app) -> None:
         assert window._sketch_pages.isVisible(), "Dragging a part must not switch tabs"
         spot = button.pos()
         drag(button, QPoint(20, 40))
-        assert button.pos() != spot and not button.part.state()["pressed"] and window._sketch_pages.isVisible()
+        assert button.pos() != spot and not button.part.state()["pressed"] and window._sketch_pages.isVisible(), (
+            button.pos(), spot, button.part.state(), servo.sceneBoundingRect(), button.sceneBoundingRect())
         click(led, body(led))
         assert inspector.isVisible() and outlined() == [led.part.id] and on_show(led.part.id)
         assert window.view.hasFocus(), "The canvas must keep its shortcuts"
@@ -2215,6 +2224,326 @@ def check_board_tabs_and_cards(app) -> None:
         close_fixture(window)
 
 
+def settle(window, seconds=.4) -> None:
+    """Let the engine run and the window follow it."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        QApplication.processEvents()
+        time.sleep(.005)
+
+
+def check_body_only(app) -> None:
+    """A press takes a part by its drawing and not by the empty corners around it, and no box marks a chosen part."""
+    window = ghost_window()
+    scene, view = window.scene, window.view
+    try:
+        for kind, corner in (("led", QPointF(3, 3)), ("button", QPointF(2, 2)), ("servo", QPointF(3, 3))):
+            uid = window._add_part(kind, QPointF(560, 120))
+            item = scene.part_items[uid]
+            view.centerOn(item)
+            app.processEvents()
+            empty, body = item.mapToScene(corner), item.mapToScene(item.body()[0].boundingRect().center())
+            assert scene.item_at_part(empty) is not item, f"{kind}: the empty corner takes the part"
+            assert scene.item_at_part(body) is item, f"{kind}: its body does not take the part"
+            scene.clearSelection()
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=view.mapFromScene(empty))
+            assert not item.isSelected(), kind
+            before, at = item.pos(), view.mapFromScene(body)
+            QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=at)
+            for step in range(1, 5):
+                QTest.mouseMove(view.viewport(), at + QPoint(15 * step, 10 * step))
+            QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=at + QPoint(60, 40))
+            assert item.isSelected() and item.pos() != before, f"{kind} does not follow the pointer"
+
+            image = QImage(item.boundingRect().size().toSize(), QImage.Format.Format_ARGB32)
+            image.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(image)
+            painter.translate(-item.boundingRect().topLeft())
+            item.paint(painter, QStyleOptionGraphicsItem())
+            painter.end()
+            spot = (corner - item.boundingRect().topLeft()).toPoint()
+            assert image.pixelColor(spot).alpha() == 0, f"{kind}: a box shows around the chosen part"
+            scene.clearSelection()
+            window._delete_part(uid)
+    finally:
+        close_fixture(window)
+
+
+def check_labels(app) -> None:
+    """The Labels switch hides the names on the circuit only, and is remembered."""
+    window = ghost_window()
+    try:
+        uid = window._add_part("led", QPointF(560, 120))
+        item = window.scene.part_items[uid]
+        name = item.mapToScene(item.caption_bounds().center())
+
+        def picture():
+            app.processEvents()
+            return window.view.grab().toImage()
+
+        def schematic_labels():
+            window._canvas_tabs.setCurrentIndex(1)
+            app.processEvents()
+            titles = [symbol.title for symbol in window._schematic_canvas.viewport.scene.symbols]
+            window._canvas_tabs.setCurrentIndex(0)
+            return titles
+
+        shown, drawn = picture(), schematic_labels()
+        assert window.scene.caption_at(name) is item
+        window._captions_check.setChecked(False)
+        assert window.scene.caption_at(name) is None and picture() != shown
+        assert schematic_labels() == drawn and any("LED" in text for text in drawn)
+        window._replace_project(new_project())
+        assert not window.scene.captions, "The next project shows the names again"
+        window._captions_check.setChecked(True)
+        assert window.scene.captions
+    finally:
+        close_fixture(window)
+
+
+def check_breadboard_pitch() -> None:
+    """Every pin that can stand in a breadboard is a whole number of holes from its neighbors."""
+    scene = CircuitScene()
+    for index, kind in enumerate(CATALOG):
+        scene.add_part(create_part(kind, kind), QPointF(1500 * index, 0))
+    names = {scene.add_board(key, QPointF(1500 * index, 2000)): key for index, key in enumerate(ESP_BOARDS)}
+    for uid, item in (*scene.part_items.items(), *((uid, scene.boards[uid]) for uid in names)):
+        name = names.get(uid, uid)
+        pads = [pad.pos for pad in item.pads()]
+        if not item.PLUGS and not name.startswith("breadboard"):
+            continue
+        for pos in pads:
+            steps = [(pos.x() - pads[0].x()) / PITCH, (pos.y() - pads[0].y()) / PITCH]
+            assert all(abs(step - round(step)) < .01 for step in steps), f"{name}: a pin is {steps} holes away"
+
+
+def ic_circuit(window):
+    """The owner's circuit: a 74HC32 in a breadboard, and a button with a pull-down resistor on its first input."""
+    add = window._add_part
+    names = {"board": add("breadboard-tiny", QPointF(600, 300)), "psu": add("dc-supply", QPointF(100, 60)),
+             "button": add("button", QPointF(700, 60)), "pull": add("resistor", QPointF(950, 80))}
+    names["ic"], board = add("ic-74hc32", QPointF(300, 400)), names["board"]
+    ic = window.scene.part_items[names["ic"]]
+    window.view.fitInView(window.scene.itemsBoundingRect(), Qt.AspectRatioMode.KeepAspectRatio)
+    QApplication.processEvents()
+    take = ic.mapToScene(ic.body()[0].boundingRect().center())
+    start, end = (window.view.mapFromScene(point) for point in (take, take + QPointF(332, -28)))
+    QTest.mousePress(window.view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    for step in range(1, 11):
+        QTest.mouseMove(window.view.viewport(), start + (end - start) * step / 10)
+    QTest.mouseRelease(window.view.viewport(), Qt.MouseButton.LeftButton, pos=end)
+    wires = {"vcc": (("psu", "V+"), ("board", "J3")), "gnd": (("psu", "GND"), ("board", "A9")),
+             "feed": (("psu", "V+"), ("button", "P")), "signal": (("button", "C2"), ("board", "A3")),
+             "to pull": (("button", "C"), ("pull", "1")), "down": (("pull", "2"), ("psu", "GND"))}
+    for name, ends in wires.items():
+        assert window.scene.wire(*((names[part], pin) for part, pin in ends)), name
+    ids = {name: next(uid for uid, signature in window.scene.wire_signatures.items()
+                      if set(signature) == {(names[part], pin) for part, pin in ends}) for name, ends in wires.items()}
+    return names, ids, board
+
+
+def check_plugged_parts(app) -> None:
+    """A part dropped on a breadboard stands in its holes, moves with it, and is wired through it in the schematic."""
+    window = ghost_window()
+    scene = window.scene
+    try:
+        names, _, board = ic_circuit(window)
+        ic = names["ic"]
+        joints = {pin[1]: hole[1] for pin, hole in scene._joints if pin[0] == ic}
+        assert len(joints) == 14 and joints["1"] == "E3" and joints["GND"] == "E9" and joints["VCC"] == "F3", joints
+        nets = window.engine.hub.term_net
+        assert nets[ic, "1"] == nets[names["button"], "C"] and nets[ic, "VCC"] == nets[names["psu"], "V+"]
+        window._canvas_tabs.setCurrentIndex(1)
+        app.processEvents()
+        drawn = scene.nets()
+        assert drawn[ic, "GND"] == drawn[names["psu"], "GND"] != drawn[ic, "VCC"] == drawn[names["psu"], "V+"]
+        assert len(window._schematic_canvas.viewport.scene.nets) == 3, "The schematic must draw 5 V, GND and the signal"
+        window._canvas_tabs.setCurrentIndex(0)
+
+        spot = scene.part_items[ic].pos() - scene.part_items[board].pos()
+        item = scene.part_items[board]
+        window.view.centerOn(item)
+        app.processEvents()
+        at = window.view.mapFromScene(item.mapToScene(QPointF(270, 200)))
+        QTest.mousePress(window.view.viewport(), Qt.MouseButton.LeftButton, pos=at)
+        for step in range(1, 5):
+            QTest.mouseMove(window.view.viewport(), at + QPoint(15 * step, 10 * step))
+        QTest.mouseRelease(window.view.viewport(), Qt.MouseButton.LeftButton, pos=at + QPoint(60, 40))
+        app.processEvents()
+        assert scene.part_items[board].pos() != QPointF(600, 300), "The breadboard did not move"
+        assert scene.part_items[ic].pos() - scene.part_items[board].pos() == spot, "The IC stayed behind"
+        assert {pin[1]: hole[1] for pin, hole in scene._joints if pin[0] == ic} == joints
+
+        data = schematic.circuit_snapshot(scene)
+        again = schematic.restore_circuit(data)
+        assert set(again._joints) == set(scene._joints)
+    finally:
+        close_fixture(window)
+
+
+def check_button_flow(app) -> None:
+    """Pressing a button turns the charge on its signal wires, and never the color of any wire."""
+    window = ghost_window()
+    window._replace_project(new_project())  # without a board there is nothing to compile
+    scene = window.scene
+    try:
+        names, wires, _ = ic_circuit(window)
+        button = scene.part_items[names["button"]]
+        window.view.fitInView(scene.itemsBoundingRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+        def look():
+            settle(window)
+            return ({name: (scene._power_flows.get(uid) or " ")[0] for name, uid in wires.items()},
+                    {name: scene.wire_items[uid].trace_color().name() for name, uid in wires.items()})
+
+        def right_click():
+            at = window.view.mapFromScene(button.mapToScene(button.body()[0].boundingRect().center()))
+            event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, at, window.view.viewport().mapToGlobal(at))
+            QApplication.sendEvent(window.view.viewport(), event)
+
+        _, colors = look()
+        window._play()
+        for press, release in ((lambda: window.engine.press(names["button"], True),
+                                lambda: window.engine.press(names["button"], False)), (right_click, right_click)):
+            flows, now = look()
+            assert flows["signal"] == flows["to pull"] == flows["down"] == "−" and now == colors, (flows, now)
+            press()
+            flows, now = look()
+            assert flows["signal"] == flows["to pull"] == "+" and flows["down"] == "−" and now == colors, (flows, now)
+            release()
+        flows, _ = look()
+        assert flows["signal"] == "−" and not button.part.is_down
+        right_click()
+        settle(window)
+        assert button.part.held and button.part.is_down
+        window._stop_simulation()
+        settle(window)
+        assert not button.part.held and not button.part.is_down, "Stop leaves the button held"
+    finally:
+        close_fixture(window)
+
+
+def check_flow_direction() -> None:
+    """Power, ground and what a board writes go out to the parts, and what it reads comes in from them."""
+    scene, engine = CircuitScene(), SimulatorEngine()
+    kinds = ("dc-supply", "servo", "dht22", "hcsr04", "oled", "pot", "button", "resistor", "ic-74hc32")
+    for number, kind in enumerate(kinds):
+        part = create_part(kind, kind)
+        engine.add_part(part)
+        scene.add_part(part, QPointF(700 + 300 * (number % 3), 300 * (number // 3)))
+    out = {"supply ground": (("dc-supply", "GND"), (MCU, "GND1")), "supply": (("dc-supply", "V+"), (MCU, "5V")),
+           "ground": ((MCU, "GND2"), ("servo", "GND")), "power": ((MCU, "5V"), ("servo", "VCC")),
+           "servo": ((MCU, 9), ("servo", "SIG")), "trigger": ((MCU, 7), ("hcsr04", "TRIG")),
+           "display": ((MCU, 18), ("oled", "SDA")), "gate input": ((MCU, 13), ("ic-74hc32", "1")),
+           "pull-up": ((MCU, "5V"), ("resistor", "1")), "pull-up to pin": (("resistor", "2"), (MCU, 2)),
+           "button ground": ((MCU, "GND2"), ("button", "C"))}
+    into = {"data": (("dht22", "DATA"), (MCU, 2)), "echo": (("hcsr04", "ECHO"), (MCU, 6)),
+            "wiper": (("pot", "W"), (MCU, 14)), "button": (("button", "P"), (MCU, 4)),
+            "gate output": (("ic-74hc32", "3"), (MCU, 5))}
+    rails = {f"{kind} {pin}": ((MCU, "5V" if pin == "VCC" else "GND2"), (kind, pin))
+             for kind in ("dht22", "hcsr04", "oled", "pot", "ic-74hc32") for pin in ("VCC", "GND")}
+    wires = {**out, **into, **rails}
+    # Half of them are drawn from the far end: the direction belongs to the circuit, not to the drawing.
+    ids = {name: scene.wire(*(ends[::-1] if number % 2 else ends)) for number, (name, ends) in enumerate(wires.items())}
+    assert all(ids.values()), ids
+    scene.update_power_flows()
+    engine.set_wires(scene.engine_wires())
+    engine.set_live(True)
+    engine.set_usb_power((MCU,))
+    hub, elapsed = engine.hub, iter(range(1, 99))
+    for pin in (7, 9, 13):
+        hub.mcu_update(pin, mode="out", level=1)
+    for pin in (4, 18):
+        hub.mcu_update(pin, mode="pullup", pull=True)
+
+    def flows() -> dict:
+        scene.refresh_wires(hub, float(next(elapsed)))
+        return {name: scene._power_flows.get(uid) for name, uid in ids.items()}
+
+    def check(signs, seen) -> None:
+        for number, name in enumerate(wires):
+            sign = signs.get(name, "−" if "ground" in name or "GND" in name else "+")
+            assert seen[name] == (sign, -1 if number % 2 else 1), (name, seen[name])
+
+    engine.part("hcsr04").pings += 1  # a measurement lasts a few milliseconds
+    check({}, flows())
+    hub.mcu_update(7, level=0)
+    seen = flows()
+    assert seen["echo"] is seen["trigger"] is None, "Nothing moves between two measurements"
+    engine.part("button").press(True)
+    assert flows()["button"][0] == "−", "A pressed button brings the ground in"
+    assert flows()["button"][1] == (-1 if list(wires).index("button") % 2 else 1)
+
+
+def check_serial_lines(app) -> None:
+    """The Serial page has the rates of MCU Flasher, follows the sketch, and says what is wrong with a wired line."""
+    window = ghost_window()
+    try:
+        scene = window.scene
+        first = next(iter(scene.boards))
+        second = window._add_part("board:uno", QPointF(0, 700))
+        serials = {uid: window._programs[uid].serial for uid in (first, second)}
+        rates = [serials[first].baud.itemData(row) for row in range(serials[first].baud.count())]
+        assert rates == list(MONITOR_BAUD_RATES)
+
+        def note(uid):
+            window._update_uart_links()
+            return serials[uid]._note.text()
+
+        window._uno_baud(first, 9600)
+        window._uno_baud(second, 115200)
+        assert serials[second].rate == 115200, "The monitor must follow Serial.begin()"
+        scene.wire((first, "1"), (second, "0"))
+        scene.wire((first, "0"), (second, "1"))
+        assert "9600" in note(second) and "115200" in note(second), note(second)
+        window._uno_baud(second, 9600)
+        assert not note(first) and not note(second), "USB joins the grounds of both boards"
+        scene.boards[second].usb_enabled = False
+        assert "GND" in note(first) and "GND" in note(second)
+        scene.boards[second].usb_enabled = True
+        window._update_uart_links()
+        assert window._uart_links == {(first, 0): [(second, 0)], (second, 0): [(first, 0)]}
+
+        serials[first].baud.setCurrentIndex(rates.index(300))
+        serials[first].baud.activated.emit(rates.index(300))
+        assert "9600" in note(first), "Another rate than the sketch's needs its note"
+        window._uno_baud(first, 9600)
+        assert serials[first].rate == 300, "The person's own choice stays"
+        with patch.object(window.engine, "runs", return_value=False):
+            window._receive_serial(first, b"Hello from the Uno", 0, 9600)
+            window._receive_serial(second, b"Hello from the Uno", 0, 9600)
+        assert "Hello" in serials[second].view.toPlainText()
+        assert "Hello" not in serials[first].view.toPlainText()
+    finally:
+        close_fixture(window)
+
+
+def check_older_sizes() -> None:
+    """A project from before parts had one scale opens with room between them, every wire, and nothing plugged in."""
+    row = lambda kind, uid, x, y, **props: {"id": uid, "kind": kind, "position": [x, y], "rotation": 0, "props": props}
+    data = {"version": 4, "junctions": {}, "schematic": None, "captions": {},
+            "boards": [{"id": MCU, "type": "uno", "position": [0, 0], "usb": True}],
+            "parts": [row("breadboard-tiny", "bb", 500, 0), row("ic-74hc32", "ic", 520, 40), row("led", "led", 500, 150),
+                      row("led", "led2", 560, 150), row("dc-supply", "psu", 620, 150), row("oled", "oled", 780, 150)],
+            "wires": [{"ends": [["led", "A"], ["mcu", "13"]], "route": [[520, 215], [520, 260], [200, 260]],
+                       "manual": False, "color": None}]}
+    scene = schematic.restore_circuit(data)
+    assert len(scene.wire_items) == 1 and not scene._joints
+    bodies = [scene.part_items[uid].mapRectToScene(scene.part_items[uid].wire_body()).adjusted(1, 1, -1, -1)
+              for uid in ("led", "led2", "psu", "oled")]
+    assert not any(a.intersects(b) for index, a in enumerate(bodies) for b in bodies[index + 1:])
+    saved = schematic.circuit_snapshot(scene)
+    assert saved["pitch"] == PITCH
+    again = schematic.restore_circuit(saved)
+    assert [item.pos() for item in again.part_items.values()] == [item.pos() for item in scene.part_items.values()]
+    try:
+        schematic.restore_circuit({**saved, "pitch": PITCH + 1})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("A project with another scale must be refused")
+
+
 CHECKS = (
     check_crossing,
     check_flat_crossings,
@@ -2247,6 +2576,14 @@ CHECKS = (
     check_placement,
     check_component_library,
     check_circuit_history,
+    check_body_only,
+    check_labels,
+    check_breadboard_pitch,
+    check_plugged_parts,
+    check_button_flow,
+    check_flow_direction,
+    check_serial_lines,
+    check_older_sizes,
 )
 
 if __name__ == "__main__":

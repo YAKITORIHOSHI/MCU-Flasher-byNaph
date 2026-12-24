@@ -1,10 +1,15 @@
-"""An Arduino sketch: its main file, the files beside it, and the folder MCU Flasher shares with the simulator."""
+"""Sketches, the folders they are saved in, and the simulator project that keeps one such folder for each board."""
 
 from dataclasses import dataclass, field, replace
+from hashlib import sha256
 from pathlib import Path
+import os
 import re
+import shutil
 
 from main.core.file_utils import WEB_EXTENSIONS, WEB_FOLDER, is_app_instruction_note, write_source_text
+from main.core import secret_keys
+from main.core.constants import PROJECT_BUILD_CACHE_DIR, is_application_codebase_dir
 from main.core.ghost_sketch import sketch_name_problem
 from main.core.simulator_link import note_saves
 from main.core.sketch_project import arduino_entrypoints, defines_asm_main, defines_c_main
@@ -14,6 +19,8 @@ SOURCE_EXTENSIONS = (".c", ".cpp", ".S", ".h", ".hpp", ".hh", ".tpp", ".ipp", ".
 NOTE_EXTENSIONS = (".md", ".txt", ".html", ".css", ".js")
 WEB_BUNDLE_EXTENSIONS = (*WEB_EXTENSIONS, ".htm")
 SOURCE_LIMIT = 2 * 1024 * 1024
+CIRCUIT = ".mcusim"
+SKETCHES = "sketches"  # the folder of a simulator project that holds the boards' sketches
 BOM = b"\xef\xbb\xbf"
 WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
                    *(f"{prefix}{number}" for prefix in ("COM", "LPT") for number in "123456789¹²³")}
@@ -40,6 +47,11 @@ class Sketch:
 
     def all(self) -> dict[str, str]:
         return {self.name: self.text, **self.files}
+
+    def digest(self) -> str:
+        """The same for equal code, whatever the main sketch is called."""
+        return sha256("\0".join((self.text, *(part for row in sorted(self.files.items()) for part in row)))
+                      .encode("utf-8", "replace")).hexdigest()
 
     def code(self) -> "Sketch":
         """What a build depends on. Editing a Markdown note never makes compiled code out of date."""
@@ -99,16 +111,16 @@ class SketchFolder:
 
     def __init__(self, root: Path, entry: str):
         self.root, self.entry = root, entry
-        self.linked = False  # its .mcusim points at this folder's sketch
         self.disk: dict[str, bytes] = {}
-        self._stamp = self._circuit_stamp = None
+        self.seen = ""  # digest of the code that a board copied from here, when it did
+        self._stamp = None
 
     @classmethod
     def open(cls, path: Path) -> "SketchFolder":
         path = path.resolve(strict=True)
         root = path if path.is_dir() else path.parent
         entry = next((root.name + suffix for suffix in ENTRY_EXTENSIONS if (root / (root.name + suffix)).is_file()), None)
-        if entry is None or path.is_file() and path.suffix not in (*ENTRY_EXTENSIONS, ".mcusim"):
+        if entry is None or path.is_file() and path.suffix not in (*ENTRY_EXTENSIONS, CIRCUIT):
             raise ValueError("Choose an Arduino .ino file or a folder containing its matching sketch.")
         folder = cls(root, entry)
         folder.read()
@@ -117,46 +129,15 @@ class SketchFolder:
     @classmethod
     def create(cls, parent: Path, name: str, sketch: Sketch) -> "SketchFolder":
         """Give a sketch its own folder. A taken name becomes "name (1)", "name (2)" and so on, as in MCU Flasher."""
-        from main.core.constants import is_application_codebase_dir
-
-        if problem := sketch_name_problem(name):
-            raise ValueError(problem)
-        if not parent.is_dir() or is_application_codebase_dir(parent):
-            raise ValueError("Choose an existing folder outside MCU Flasher to save the sketch in.")
-        root, number = parent / name, 1
-        while root.exists() or root.is_symlink():
-            root, number = parent / f"{name} ({number})", number + 1
+        root = _free_folder(parent, name)
         folder = cls(root, f"{root.name}.ino")
         folder.write(replace(sketch, name=folder.entry))
         return folder
 
     @property
     def circuit(self) -> Path:
-        return self.root / f"{Path(self.entry).stem}.mcusim"
-
-    def moved_to(self, root: Path) -> "SketchFolder":
-        """Keep the saved text when its folder, main sketch and circuit have been renamed together."""
-        folder = SketchFolder(root, root.name + Path(self.entry).suffix)
-        folder.linked = self.linked
-        folder.disk = {folder.entry if name == self.entry else name: text for name, text in self.disk.items()}
-        folder.mark_circuit()
-        return folder
-
-    def _read_circuit_stamp(self):
-        try:
-            info = self.circuit.stat()
-        except OSError:
-            return None
-        return info.st_mtime_ns, info.st_size
-
-    def mark_circuit(self) -> None:
-        """The open circuit and the .mcusim are the same now, or the person chose to keep the open one."""
-        self._circuit_stamp = self._read_circuit_stamp()
-
-    def circuit_changed(self) -> bool:
-        """Whether something else, such as a cloud pull in MCU Flasher, replaced the .mcusim."""
-        stamp = self._read_circuit_stamp()
-        return stamp is not None and stamp != self._circuit_stamp
+        """A circuit beside the sketch, as the cloud keeps it and older versions saved it."""
+        return self.root / f"{Path(self.entry).stem}{CIRCUIT}"
 
     def _paths(self) -> dict[str, Path]:
         src, web = self.root / "src", self.root / WEB_FOLDER
@@ -285,10 +266,120 @@ class SketchFolder:
         self.disk.pop(name, None)
         self._stamp = self._signature(self._paths())
 
-    def keep_circuit(self) -> None:
-        """Copy a .mcusim from before it was linked to the folder into bak, with the sketch it holds."""
-        from main.core.project_bak import available_bak_name, ensure_bak_directory
-        import shutil
+    def rename_folder(self, name: str) -> None:
+        """Give the sketch another name: its folder and its main file."""
+        if problem := sketch_name_problem(name):
+            raise ValueError(problem)
+        target, entry = self.root.with_name(name), name + Path(self.entry).suffix
+        if target.exists() and not target.samefile(self.root):
+            raise ValueError(f"{name} already exists. Choose another name.")
+        if entry.casefold() != self.entry.casefold() and (self.root / entry).exists():
+            raise ValueError(f"{entry} already exists in this sketch. Choose another name.")
+        self.root.rename(target)
+        self.root = target
+        (target / self.entry).rename(target / entry)
+        self.disk = {entry if key == self.entry else key: text for key, text in self.disk.items()}
+        self.entry = entry
+        self._stamp = self._signature(self._paths())
 
-        if self.circuit.is_file():
-            shutil.copy2(self.circuit, available_bak_name(ensure_bak_directory(self.root), self.circuit.name))
+
+def _free_folder(parent: Path, name: str) -> Path:
+    """Where ``name`` can go in ``parent``. A taken name becomes "name (1)", "name (2)" and so on."""
+    if problem := sketch_name_problem(name):
+        raise ValueError(problem)
+    if not parent.is_dir() or is_application_codebase_dir(parent):
+        raise ValueError("Choose an existing folder outside MCU Flasher to save in.")
+    root, number = parent / name, 1
+    while root.exists() or root.is_symlink():
+        root, number = parent / f"{name} ({number})", number + 1
+    return root
+
+
+@dataclass
+class BoardSketch:
+    """The sketch that one board runs."""
+    sketch: Sketch
+    folder: SketchFolder | None = None  # its own folder in the project
+    origin: SketchFolder | None = None  # the sketch it was copied from, which MCU Flasher may go on editing
+
+
+class ProjectFolder:
+    """A simulator project: the circuit, and an ordinary sketch folder for each board under ``sketches``."""
+
+    def __init__(self, circuit: Path):
+        self.circuit = circuit
+        self._stamp = None
+
+    @classmethod
+    def create(cls, parent: Path, name: str) -> "ProjectFolder":
+        root = _free_folder(parent, name)
+        (root / SKETCHES).mkdir(parents=True)
+        return cls(root / f"{root.name}{CIRCUIT}")
+
+    @property
+    def root(self) -> Path:
+        return self.circuit.parent
+
+    def names(self) -> list[str]:
+        """The sketches in the project, whether a board runs them or not."""
+        places = (self.root / SKETCHES).iterdir() if (self.root / SKETCHES).is_dir() else ()
+        return sorted((place.name for place in places if not place.is_symlink() and any(
+            (place / (place.name + suffix)).is_file() for suffix in ENTRY_EXTENSIONS)), key=str.casefold)
+
+    def sketch_folder(self, name: str) -> SketchFolder:
+        if not isinstance(name, str) or not _file_name(name) or (self.root / SKETCHES / name).is_symlink():
+            raise ValueError("Invalid sketch folder.")
+        return SketchFolder.open(self.root / SKETCHES / name)
+
+    def add(self, sketch: Sketch, origin: SketchFolder | None = None) -> SketchFolder:
+        """Give a sketch its own folder here. One that was copied from ``origin`` keeps that folder's other files."""
+        (self.root / SKETCHES).mkdir(exist_ok=True)
+        folder = SketchFolder.create(self.root / SKETCHES, Path(sketch.name).stem, sketch)
+        if origin is not None and origin.root.is_dir():
+            for place, folders, files in os.walk(origin.root):
+                here = Path(place).relative_to(origin.root)
+                folders[:] = [name for name in folders if not name.startswith(".") and not (Path(place) / name).is_symlink()
+                              and (here.parts or name not in ("bak", "build", SKETCHES))]
+                for name in files:
+                    source, target = Path(place) / name, folder.root / here / name
+                    if (name.startswith(".") or source.is_symlink() or target.exists()
+                            or not here.parts and source.suffix == CIRCUIT or is_app_instruction_note(source)
+                            or (here / name).as_posix() in origin.disk):
+                        continue  # the code itself is written already, without what was deleted from it here
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+            keys = secret_keys.local_path(origin.root)
+            if keys.is_file():  # still sealed for this computer
+                secret_keys.local_path(folder.root).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(keys, secret_keys.local_path(folder.root))
+        return folder
+
+    def rename(self, name: str, folders) -> None:
+        """Rename the project, its circuit and where its open ``folders`` are."""
+        root, target = self.root, self.root.with_name(name)
+        if target.exists() and not target.samefile(root):
+            raise ValueError(f"{name} already exists. Choose another name.")
+        root.rename(target)
+        circuit = target / self.circuit.name
+        if circuit.stem == root.name:
+            circuit = circuit.rename(target / f"{name}{CIRCUIT}")
+        self.circuit = circuit
+        for folder in folders:
+            folder.root = target / folder.root.relative_to(root)
+        self.mark()
+
+    def _read_stamp(self):
+        try:
+            info = self.circuit.stat()
+        except OSError:
+            return None
+        return info.st_mtime_ns, info.st_size
+
+    def mark(self) -> None:
+        """The open circuit and the file are the same now, or the person chose to keep the open one."""
+        self._stamp = self._read_stamp()
+
+    def changed(self) -> bool:
+        """Whether something else, such as a file sync, replaced the circuit."""
+        stamp = self._read_stamp()
+        return stamp is not None and stamp != self._stamp
