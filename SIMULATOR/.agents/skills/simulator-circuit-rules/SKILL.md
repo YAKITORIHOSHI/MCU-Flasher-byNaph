@@ -88,6 +88,13 @@ This is the second half of `simulator-user-rules`. The same goes here: only the 
 - **Where:** `gui/canvas_items.py::BoardItem._load_esp_pads` puts terminals on the holes that the drawing marks. The Uno's drawing stays as it is.
 - **Guard:** `selftest/test_wiring.py::check_board_artwork` and `selftest/test_uno_sketch.py::check_board_art`.
 
+### Wires do not lie on each other, and a crossing has a hop
+
+- **Asked:** 2026-12-24, with a picture of a circuit that the AI wired, "Optimize AI wirings! don't make them overlap each other and where is the hop when wires looks like intersect?"
+- **Where:** `gui/wire_routes.py::route_wire` finds a way beside other wires, and `gui/wire_routes.py::_crossing_jumps` draws the hop where two wires cross without a connection, also when both belong to one net. `gui/circuit_canvas.py::CircuitScene._lay_wires` tells it which wires share a pin.
+- **Guard:** `selftest/test_wiring.py::check_no_wire_on_another` and `selftest/test_wiring.py::check_flat_crossings`.
+- **Ours:** wires that start at the same pin may share its way out. The search has a limit, so on a very crowded map some wires can still share a piece.
+
 ### The schematic can be rearranged and rewired, and nothing in it can be deleted
 
 - **Asked:** 2026-12-22, drag wires and components and rotate them, "Without them deleting the component or wire, only movable and rewiring".
@@ -133,10 +140,10 @@ This is the second half of `simulator-user-rules`. The same goes here: only the 
 
 ### Boards have a red power light, and TX and RX lights that work
 
-- **Asked:** 2026-12-23, L in "RED", "power color red indicator for ESP32 too". With two LEDs, one "should blink fast with inconsistent time interval". With three, "Red is the power, the Green is the Write/Transfer(TX), and the Blue is the Read/Receive(RX)".
-- **Where:** `gui/canvas_items.py::BOARD_LAMPS` and `sim/light.py::DataLight`.
-- **Guard:** `selftest/test_lamps.py::main`.
-- **Ours:** the Uno's TX and RX stay amber. See `simulator-boards`.
+- **Asked:** 2026-12-23, L in "RED", "power color red indicator for ESP32 too". With two LEDs, one "should blink fast with inconsistent time interval". With three, "Red is the power, the Green is the Write/Transfer(TX), and the Blue is the Read/Receive(RX)". On 2026-12-24: "The blue LED on ESP32-S3 was not lighting up", and "if the ESP32 has only 2 LEDs it should be one for Power and the other one shares with Send/Received so it will blink with incosistent time interval, meaning it might be blinking too fast or light up consistently depending of what is happening."
+- **Where:** `gui/canvas_items.py::BOARD_LAMPS`, `sim/light.py::DataLight` and `gui/main_window.py::MainWindow._receive_serial`.
+- **Guard:** `selftest/test_lamps.py::main` and `selftest/test_lamps.py::check_board_links`.
+- **Ours:** the lights show every serial port of a board, not only the one behind USB. The ESP32-C3 has no second LED but an RGB LED, so that one blinks for the data until the sketch lights it itself. The Uno's TX and RX stay amber. See `simulator-boards`.
 
 ### USB gives the Uno 0.5 A and ESP32 boards 2 A, and overloading it makes parts run badly
 

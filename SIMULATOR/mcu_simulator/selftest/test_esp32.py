@@ -351,6 +351,7 @@ def check_every_pin(key) -> None:
     from gui import theme
     from gui.main_window import MainWindow
     from gui.projects import new_project
+    from gui.canvas_items import DATA_RGB
     from sim.pinhub import MCU
 
     app = QApplication.instance() or QApplication([])
@@ -391,7 +392,9 @@ void loop() {
         log = program.serial.view.toPlainText()
         assert all(f"GPIO{pin} 1010\n" in log for pin in pins), log + program.sketch.console.toPlainText()
         assert high == set(pins), "the circuit misses an output"
-        assert colours[1:4] == [0x00FF00, 0x000040, 0], colours
+        first = colours.index(0x00FF00)
+        assert set(colours[:first]) <= {0, DATA_RGB}, colours  # until the sketch lights it, it blinks for serial data
+        assert colours[first:first + 3] == [0x00FF00, 0x000040, 0] and DATA_RGB not in colours[first:], colours
         window._stop_btn.click()
         print(f"{board.label}: a sketch uses {len(pins)} pins and lights the board's RGB LED")
     finally:

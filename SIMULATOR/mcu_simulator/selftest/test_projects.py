@@ -15,6 +15,7 @@ os.environ.setdefault("MCU_SIM_EDITOR", "plain")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QPushButton
 
@@ -25,6 +26,7 @@ from gui.sketch_project import Sketch, SketchFolder, belongs
 from gui.uno_sketch import EMPTY_SKETCH
 from main.core import config
 from main.core.simulator_link import find_simulator, saved_by_simulator
+from main.qt.combo_popup import GlassMenu
 from main.qt.project_dialog import ProjectDialog
 from sim.parts import create_part
 from sim.pinhub import MCU
@@ -217,6 +219,53 @@ def check_original_sketch(app, root: Path) -> None:
         close(window)
 
 
+def check_board_names(app, root: Path) -> None:
+    """A new board's sketch has the board's name, and an existing sketch keeps its own and takes that place."""
+    window = MainWindow(project=new_project())
+    name = lambda uid: window._programs[uid].sketch.current_sketch().name
+    try:
+        boards = [window._add_part(f"board:{key}") for key in ("uno", "esp32s3", "esp32s3", "esp32c3", "esp32", "esp32-devkit-v4")]
+        assert [name(uid) for uid in boards] == ["Arduino-UNO-R3.ino", "ESP32-S3.ino", "ESP32-S3-2.ino", "ESP32-C3.ino",
+                                                 "ESP32-DevKit-V1.ino", "ESP32-DevKitC-V4.ino"]
+        sketches = save_as(window, root, "Named") / "sketches"
+        edited = window._programs[boards[3]].sketch
+        edited.editor.setPlainText(MAIN + "// mine\n")
+        original = make(root, "OTA-Test")
+        before = {path: path.read_bytes() for path in original.rglob("*") if path.is_file()}
+        for uid in (boards[1], boards[3]):
+            assert board_sketches.add_copy(window, uid, original) == ""
+        assert name(boards[1]) == "OTA-Test.ino" and (sketches / "ESP32-S3").is_dir(), "Nothing goes before a save"
+        assert window._choose_save_project() and (sketches / "OTA-Test" / "OTA-Test.ino").is_file()
+        assert not (sketches / "ESP32-S3").exists(), "The board's empty sketch stays beside the one that replaced it"
+        assert "// mine" in (sketches / "ESP32-C3" / "ESP32-C3.ino").read_text(), "Code that a person wrote was deleted"
+        assert {path: path.read_bytes() for path in original.rglob("*") if path.is_file()} == before
+
+        empty = window._programs[boards[2]].sketch
+        said = board_sketches.add_copy(window, boards[2], original)
+        assert said == "" and empty.sketch_button.text().startswith("OTA-Test"), (said, empty.sketch_button.text())
+        window._select_board(boards[2])
+        button = window.sketch_panel.sketch_button
+        window.show()
+        app.processEvents()
+        QCursor.setPos(window.mapToGlobal(window.rect().topLeft()))
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        assert isinstance(button.menu(), GlassMenu) and button.menu().isVisible() and button.menu().width() == button.width()
+        next(action for action in button.menu().actions() if action.text() == "ESP32-S3-2").trigger()
+        button.menu().hide()
+        assert name(boards[2]) == "ESP32-S3-2.ino" and window._choose_save_project()
+        assert (sketches / "ESP32-S3-2" / "ESP32-S3-2.ino").is_file(), "A board runs the empty sketch again, so it must stay"
+    finally:
+        close(window)
+
+    window = MainWindow(project=open_project(make(root, "Unsaved")))
+    try:  # Secret Keys of a copy that has no folder yet
+        with patch.object(SaveProject, "ask", return_value=None), \
+                patch("main.qt.secret_keys_window.SecretKeysWindow", side_effect=AssertionError("keys for the original")):
+            window._open_secret_keys(window.sketch_panel.files.sketch_dir_path)
+    finally:
+        close(window)
+
+
 def check_board_folders(app, root: Path) -> None:
     """Each board runs a sketch folder of its own inside the simulator project."""
     project = new_project()
@@ -232,23 +281,23 @@ def check_board_folders(app, root: Path) -> None:
         assert board_sketches.add_copy(window, esp, make(root, "Receiver")) == ""
         folder = save_as(window, root, "Two Boards")
         data = json.loads((folder / "Two Boards.mcusim").read_text())
-        assert data["version"] == 5 and data["sketches"] == {uno: {"folder": "Sketch"}, esp: {"folder": "Receiver"}}
+        assert data["version"] == 5 and data["sketches"] == {uno: {"folder": "Arduino-UNO-R3"}, esp: {"folder": "Receiver"}}
         assert (folder / "sketches" / "Receiver" / "src" / "h" / "Pins.h").is_file() and not window._unsaved()
         choices = menu(uno)
-        assert choices["Sketch"].isChecked() and not choices[next(t for t in choices if t.startswith("Receiver"))].isEnabled()
+        assert choices["Arduino-UNO-R3"].isChecked() and not choices[next(t for t in choices if t.startswith("Receiver"))].isEnabled()
 
         with patch.object(QInputDialog, "getText", return_value=("Sender", True)):
             choices["New sketch…"].trigger()
         assert program(uno).current_sketch().name == "Sender.ino" and window._unsaved()
-        assert window._choose_save_project() and "Sketch" in menu(uno), "The sketch it ran before stays in the project"
+        assert window._choose_save_project() and "Arduino-UNO-R3" in menu(uno), "The sketch it ran before stays in the project"
         window.sketch_panel.editor.sync()
         program(uno).editor.setPlainText(MAIN + "// typed\n")
-        menu(uno)["Sketch"].trigger()
+        menu(uno)["Arduino-UNO-R3"].trigger()
         assert (folder / "sketches" / "Sender" / "Sender.ino").read_text().endswith("// typed\n"), "Switching saves first"
-        assert program(uno).sketch_button.text() == "Sketch"
+        assert program(uno).sketch_button.text() == "Arduino-UNO-R3"
         with patch.object(QInputDialog, "getText", return_value=("Main", True)):
             menu(uno)["Rename…"].trigger()
-        assert (folder / "sketches" / "Main" / "Main.ino").is_file() and not (folder / "sketches" / "Sketch").exists()
+        assert (folder / "sketches" / "Main" / "Main.ino").is_file() and not (folder / "sketches" / "Arduino-UNO-R3").exists()
         assert not window._unsaved() and program(uno).sketch_button.text() == "Main"
 
         # Undo brings a board back with the folder it had.
@@ -596,7 +645,8 @@ if __name__ == "__main__":
         app.setStyle("Fusion")
         theme.apply_application_theme(app)
         check_names()
-        for check in (check_folder, check_flasher_link, check_original_sketch, check_board_folders, check_old_files,
+        for check in (check_folder, check_flasher_link, check_original_sketch, check_board_names, check_board_folders,
+                      check_old_files,
                       check_picker, check_cloud_picker,
                       check_closing_during_scan, check_tabs, check_resources):
             root = folder / check.__name__

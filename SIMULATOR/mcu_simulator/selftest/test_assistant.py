@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The AI tab: its ``sim`` commands reach the window from another program, and its instructions are in the project."""
+import asyncio
 import json
 import os
 import subprocess
@@ -7,6 +8,7 @@ import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -19,8 +21,10 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from gui import theme
 from gui.assistant import SIM, SOURCE, AssistantPage
+from gui.assistant_terminal import CHANGES, install, read_look
 from gui.main_window import MainWindow
 from gui.projects import SaveProject, new_project
+from gui.windows_assistant import WindowsAssistant
 from main.core import config, file_utils
 from main.core.simulator_link import ASSISTANT_FOLDER
 from main.platforms.ubuntu_assistant import prepare_context
@@ -226,6 +230,55 @@ def check_instructions(folder) -> None:
     print("The project holds the assistant's instructions, and MCU Flasher leaves them alone")
 
 
+def check_windows_terminal(app, folder) -> None:
+    """On Windows the terminal is a program of its own. It takes this window's glass and theme, also while it runs."""
+    sys.path.append(str(HERE.parents[3] / "src" / "modules"))
+    import private_python_guard
+    with patch.object(private_python_guard, "enforce_private_python"):  # only the program itself runs in that Python
+        from src.modules import dedicated_AI as helper
+    folder.mkdir()
+    panel = WindowsAssistant()
+    panel._tool_session = SimpleNamespace(directory=folder)
+    pages = {}
+    for _label, mode in theme.THEMES:
+        panel.apply_theme(mode)
+        look = read_look(folder)
+        with patch.multiple(helper, get_ai_html=helper.get_ai_html, TerminalServer=helper.TerminalServer,
+                            _resolve_ai_theme=helper._resolve_ai_theme):
+            install(helper, folder)
+            pages[mode] = page = helper.get_ai_html("Codex", True, embedded=True)
+            server = helper.TerminalServer.__new__(helper.TerminalServer)
+        assert all(new.split("__LOOK__")[0] in page for _old, new in CHANGES), "MCU Flasher's page is not the one we know"
+        assert f"/glass/{mode}-frosted.png" in page and look["colors"]["foreground"] in page
+    assert len(set(pages.values())) == len(theme.THEMES)
+
+    async def switch():
+        frames = []
+
+        async def send(frame):
+            frames.append(json.loads(frame))
+
+        server.is_running = True
+        watching = asyncio.create_task(server._watch_look(SimpleNamespace(send=send)))
+        await asyncio.sleep(.05)
+        assert not frames, "The page already has the look it started with"
+        panel.apply_theme("light")
+        for _ in range(100):
+            await asyncio.sleep(.02)
+            if frames:
+                break
+        server.is_running = False
+        await watching
+        assert [(frame["type"], frame["mode"]) for frame in frames] == [("look", "light")]
+
+    asyncio.run(switch())
+    with patch("src.modules.private_python_guard.get_private_python_exe", return_value="python"):  # not in a fresh copy
+        command = panel._launch_command(str(folder))
+    assert Path(command[1]).name == "assistant_terminal.py" and command[2:4] == ["--launch-ai", str(folder)]
+    panel._tool_session = None
+    panel.deleteLater()
+
+
 def check_no_window(folder) -> None:
     """Without the window the program gives up and takes its request back."""
     root = Path(folder) / "Lantern"
@@ -246,6 +299,7 @@ def main() -> int:
             check_session(app, Path(folder))
         check_instructions(folder)
         check_no_window(folder)
+        check_windows_terminal(app, Path(home) / "terminal")
     return 0
 
 

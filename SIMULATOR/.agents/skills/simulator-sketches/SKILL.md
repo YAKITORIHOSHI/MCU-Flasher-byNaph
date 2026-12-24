@@ -12,11 +12,11 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 | Play | Builds only the sketches that changed, then runs all boards | `gui/main_window.py::MainWindow._play` |
 | Pause | Freezes boards and circuit, and keeps the picture | `gui/main_window.py::MainWindow._pause` |
 | Stop | Switches the circuit off, resets and repairs it, and unlocks editing | `gui/main_window.py::MainWindow._stop_simulation` |
-| Reset | Restarts all boards with the code they have and repairs damage, without compiling | `gui/main_window.py::MainWindow._reset` |
+| Reset | Restarts all boards with the code they have and repairs damage, without compiling. Clears the Build Console and Serial Monitor of every board | `gui/main_window.py::MainWindow._reset` |
 | Compile & Upload | Builds one sketch and loads it onto that board only | `gui/main_window.py::MainWindow._upload` |
 | The Uno's red button | Holds that board in reset, repairs nothing | `sim/engine.py::SimulatorEngine.hold_reset_button` |
 
-- A failed build never touches the program that is running.
+- A failed build never touches the program that is running. A window names the board and opens its Build Console on request. Nothing switches pages by itself.
 - An upload to a stopped simulation waits for Play.
 - A circuit with no board can also be played, for example a supply and an LED.
 - Each board has its own sketch, serial page and state, in `gui/main_window.py::_BoardProgram`.

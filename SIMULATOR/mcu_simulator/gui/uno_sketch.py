@@ -9,12 +9,14 @@ import shutil
 import signal
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, replace
+from itertools import chain, count
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QTextCursor
-from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+from PySide6.QtCore import QPoint, QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QCursor, QIcon, QTextCursor
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from gui import theme
@@ -25,11 +27,20 @@ from gui.sketch_project import ENTRY_EXTENSIONS, BoardSketch, Sketch, is_web_bun
 from main.core import secret_keys
 from main.core.file_utils import ORGANIZED_FOLDERS, WEB_FOLDER, get_sketch_files_fast, is_app_instruction_note
 from main.core.sketch_project import duplicate_main_message
+from main.qt.combo_popup import GlassMenu
 from main.qt.icons import icon
 from sim import host
 from sim.esp32 import ESP_BOARDS
 
 EMPTY_SKETCH = "void setup() {\n}\n\nvoid loop() {\n}\n"
+
+
+def empty_sketch(board_key, taken=()) -> Sketch:
+    """What a new board runs, named after the board: Arduino-UNO-R3.ino, or ESP32-S3-2.ino when ``taken`` has the first."""
+    board, taken = ESP_BOARDS.get(board_key), {name.casefold() for name in taken}
+    name = board.label.replace(" ", "-") if board else "Arduino-UNO-R3"
+    names = chain((name,), (f"{name}-{number}" for number in count(2)))
+    return Sketch(EMPTY_SKETCH, next(name for name in names if name.casefold() not in taken) + ".ino")
 
 
 @dataclass(frozen=True)
@@ -375,7 +386,7 @@ class SketchFiles(QWidget):
         index = self.bar.tabAt(position)
         if index < 0 or (name := self.bar.tabData(index)) is None:
             return
-        menu = QMenu(self)
+        menu = GlassMenu(self)
         rename, delete = menu.addAction("Rename…"), menu.addAction("Delete…")
         for action in (rename, delete):  # the main sketch names its folder, so the project window renames both
             action.setEnabled(name != self._name)
@@ -397,6 +408,36 @@ class SketchFiles(QWidget):
             QMessageBox.warning(self, "Sketch files", problem)
 
 
+class SketchChoice(QComboBox):
+    """Looks like the app's other dropdowns, and opens a menu as wide as itself."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._menu, self._closed = GlassMenu(self), 0.0
+        self._menu.aboutToHide.connect(self._menu_closed)
+        self.setMinimumContentsLength(1)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+
+    def menu(self) -> GlassMenu:
+        return self._menu
+
+    def text(self) -> str:
+        return self.currentText()
+
+    def setText(self, name: str) -> None:  # noqa: N802
+        self.clear()
+        self.addItem(name)
+
+    def _menu_closed(self) -> None:
+        self._closed = time.monotonic() if self.rect().contains(self.mapFromGlobal(QCursor.pos())) else 0.0
+
+    def showPopup(self) -> None:  # noqa: N802
+        if time.monotonic() - self._closed < .2:
+            return  # Qt sends the click that closed the menu to this box again
+        self._menu.setFixedWidth(self.width())
+        self._menu.popup(self.mapToGlobal(QPoint(0, self.height())))
+
+
 class ArduinoSketchPanel(QWidget):
     firmware_ready = Signal(str)
     compiling = Signal(bool)
@@ -410,9 +451,8 @@ class ArduinoSketchPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 10)
         layout.setSpacing(8)
-        self.sketch_button = QPushButton()
+        self.sketch_button = SketchChoice()
         self.sketch_button.setToolTip("The sketch this board runs. Choose another, start a new one, or add a sketch project.")
-        self.sketch_button.setMenu(QMenu(self.sketch_button))
         layout.addWidget(self.sketch_button)
         self.files = SketchFiles(self.board_name, self)
         self.files.refresh_theme()
@@ -432,8 +472,22 @@ class ArduinoSketchPanel(QWidget):
         self.console.setMaximumBlockCount(1500)
         self.console.setFont(theme.mono_font(9))
         self.console.setPlaceholderText("Arduino CLI build output appears here.")
-        self.console.setFixedHeight(112)
-        layout.addWidget(self.console)
+        self.build_page = QWidget()  # the window shows it on the board's own Build page
+        theme.no_background(self.build_page)
+        build = QVBoxLayout(self.build_page)
+        build.setContentsMargins(10, 8, 10, 10)
+        build.setSpacing(8)
+        head = QHBoxLayout()
+        title = QLabel(f"Build Console of the {self.board_name}")
+        title.setProperty("simRole", "section")
+        head.addWidget(title)
+        head.addStretch(1)
+        clear = QPushButton("Clear")
+        clear.setObjectName("btn-clear-console")
+        clear.clicked.connect(self.console.clear)
+        head.addWidget(clear)
+        build.addLayout(head)
+        build.addWidget(self.console, 1)
 
         self._scratch = None
         self._key_digest = ""

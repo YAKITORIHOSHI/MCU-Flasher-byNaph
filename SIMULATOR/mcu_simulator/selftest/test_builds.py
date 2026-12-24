@@ -13,8 +13,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QPointF, QSettings
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QPointF, QSettings, Qt
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 from gui import theme
 from gui.build_cache import WORKSPACES, Firmware, Workspace, _dependencies
@@ -166,10 +166,20 @@ def check_play_and_upload(log: Path) -> None:
     assert window.engine.cpu_cycles() > clock, "The circuit's own time must carry on through an upload"
     until(lambda: light() == 0)
 
+    card, notice = window._build_card._rows, window._build_notice
+    said = lambda uid=MCU: (card[uid].name.text(), card[uid].state.text(), card[uid].spinner.is_busy())
+    assert said() == ("Arduino Uno R3", "Compilation Successful", False)
     panel.editor.setPlainText("BROKEN")
+    page = window._board_pages.currentWidget()
     panel.compile_button.click()
+    assert said() == ("Arduino Uno R3", "Compiling", True) and not notice.isVisible()
     until(panel.compile_button.isEnabled)
     assert "could not compile" in console.toPlainText()
+    assert said() == ("Arduino Uno R3", "Compilation Error", False)
+    assert notice.isVisible() and notice.windowFlags() & Qt.WindowType.FramelessWindowHint
+    assert window._board_pages.currentWidget() is page, "A failed build must not switch pages by itself"
+    next(button for button in notice.findChildren(QPushButton) if button.text() == "Open Build Console").click()
+    assert not notice.isVisible() and window._board_pages.currentWidget() is window._build_pages and console.isVisible()
     assert window.engine.running and window.engine.machine is not None, "Code that fails must leave the old code running"
 
     window._pause_btn.click()
@@ -185,7 +195,11 @@ def check_play_and_upload(log: Path) -> None:
     window.engine.refresh_power()
     panel.compile_button.click()
     assert "burned out" in console.toPlainText() and MCU in window.engine.damaged_boards
+    program = window._programs[MCU]
+    program.serial.append_bytes(b"before the reset")
     window._reset_btn.click()
+    assert console.toPlainText() == program.serial.view.toPlainText() == "", "Reset clears both consoles"
+    assert said()[1] == "Compilation Successful", "The finished build still runs"
     until(lambda: light() == 1)
 
     window._stop_btn.click()
@@ -203,6 +217,15 @@ def check_play_and_upload(log: Path) -> None:
         assert first_run[3] < second_run[4] and second_run[3] < first_run[4], "Boards must compile side by side"
         assert first_run[1] != second_run[1], "Boards must not share a build folder"
         assert {text.split("// ")[1] for text in loaded} == {second, third} and window.engine.running
+        assert list(card) == [MCU, second, third] and {said(uid)[1] for uid in card} == {"Compilation Successful"}
+        for uid in (second, third):  # the emulators do not run here
+            window._programs[uid].serial.append_bytes(b"old")
+            assert window._programs[uid].sketch.console.toPlainText()
+        window._programs[third].compiled = "failed"
+        window._reset_btn.click()
+        assert not any(program.serial.view.toPlainText() or program.sketch.console.toPlainText()
+                       for program in window._programs.values()), "Reset clears every board, running or not"
+        assert said(third)[1] == "Not compiled", "An error without its text helps nobody"
         window._stop_btn.click()
 
         window._programs[second].sketch.editor.setPlainText("void setup() {} // edited")

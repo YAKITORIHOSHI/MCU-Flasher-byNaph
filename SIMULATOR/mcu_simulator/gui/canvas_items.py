@@ -1311,6 +1311,7 @@ def _marked_pins(artwork, headers):
 
 
 RED, GREEN, BLUE, AMBER = "#ff3b30", "#2fd566", "#3d8bff", "#ffc359"
+DATA_RGB = 0x8b3dff  # BLUE as an RGB LED takes it, 0xGGRRBB
 # Each board's lamps: the lens (x, y, width, height) in the drawing's own units, and its colour when lit.
 # The RGB LED shows the colour that the sketch sends it.
 BOARD_LAMPS = {

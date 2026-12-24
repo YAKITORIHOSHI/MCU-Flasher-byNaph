@@ -11,7 +11,7 @@ from gui import schematic, theme
 from gui.board_sketches import copied, copy_of, recent_projects, set_recent_projects
 from gui.circuit_canvas import CircuitScene
 from gui.sketch_project import CIRCUIT, ENTRY_EXTENSIONS, SKETCHES, BoardSketch, ProjectFolder, Sketch, SketchFolder
-from gui.uno_sketch import EMPTY_SKETCH
+from gui.uno_sketch import empty_sketch
 from main.core import config
 from main.core.cloud_sketch_service import CloudSketchService, read_project_link
 from main.core.ghost_sketch import sketch_name_problem
@@ -46,7 +46,7 @@ class Project:
 def new_project(*, board_key=None):
     """An empty map, or one board with an empty sketch."""
     scene = CircuitScene(board_key=board_key)
-    return Project(scene, {uid: BoardSketch(Sketch(EMPTY_SKETCH, "Sketch.ino")) for uid in scene.boards}, GHOST)
+    return Project(scene, {uid: BoardSketch(empty_sketch(board_key)) for uid in scene.boards}, GHOST)
 
 
 def project_circuit(path: Path) -> Path | None:
@@ -113,7 +113,8 @@ def _open_folder(folder: ProjectFolder) -> Project:
             used.add(sketch)
         except (OSError, ValueError) as exc:
             missing.append(f"{sketch}: {exc}")
-            boards[uid] = BoardSketch(Sketch(EMPTY_SKETCH, "Sketch.ino"))
+            boards[uid] = BoardSketch(empty_sketch(scene.boards[uid].board_key, {
+                *folder.names(), *(Path(other.sketch.name).stem for other in boards.values())}))
     note = ("These sketches of the project could not be read, so their boards have an empty sketch now:\n\n"
             + "\n".join(missing) if missing else "")
     return Project(scene, boards, folder.root.name, folder, note=note)

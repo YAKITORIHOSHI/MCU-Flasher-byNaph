@@ -105,6 +105,15 @@ def danger_color() -> str:
     return getattr(Theme, "RED", "#f05050")
 
 
+def busy_color() -> str:
+    """Orange, for work that is going on. The palettes' own orange is close to their red on dark glass."""
+    return "#bc4c00" if glass_is_light() else "#ffa04d"
+
+
+def muted_color() -> str:
+    return Theme.TEXT_DIM
+
+
 def rounded_path(x: float, y: float, w: float, h: float, r: float) -> QPainterPath:
     path = QPainterPath()
     path.addRoundedRect(x, y, w, h, r, r)
@@ -161,6 +170,8 @@ QToolButton#sim-component-filter {{ padding: 3px 6px; border-radius: 7px;
     border: 1px solid {tokens['rim']}; background: {tokens['well']}; color: {ink_col}; }}
 QToolButton#sim-component-filter:checked {{ border-color: {Theme.CYAN}; }}
 QTabWidget#sim-board-pages {{ background: transparent; }}
+QPushButton#sim-build-row {{ background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 0; }}
+QPushButton#sim-build-row:hover {{ background: {tokens['button_hover']}; border-color: {tokens['rim']}; }}
 QTabWidget#workspace-tabs QTabWidget#sim-board-pages QTabBar::tab {{ background: transparent; border: none;
     border-bottom: 2px solid transparent; border-radius: 0; padding: 4px 6px 5px 6px; margin: 2px 12px 4px 0;
     color: {Theme.TEXT_DIM}; }}

@@ -16,7 +16,7 @@ Each rule has the same lines:
 
 To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Where and Guard lines.
 
-The rules about the map, the schematic, parts, power and damage have their own skill, `simulator-circuit-rules`.
+The rules about the map, the schematic, parts, power and damage have their own skill, `simulator-circuit-rules`. Those about systems, setup, speed and how to work on the app are in `simulator-app-rules`.
 
 ## Play, compile and upload
 
@@ -26,6 +26,20 @@ The rules about the map, the schematic, parts, power and damage have their own s
 - **Where:** `gui/build_cache.py::Firmware` returns an unchanged build at once, `gui/main_window.py::MainWindow._request_run` builds only what changed, and `gui/main_window.py::MainWindow._upload` loads one board.
 - **Guard:** `selftest/test_builds.py::check_play_and_upload` and `selftest/test_builds.py::check_stored_builds`.
 - **Ours:** an upload restarts only that board, waits for Play when the simulation is stopped, and a failed build leaves the old program running.
+
+### Each board has its own Build Console, and a card on the map lists how every build went
+
+- **Asked:** 2026-12-24, "Move the build console on its dedicated tab per board", and "Add a floating card/window on the lower most left and the whole list of build consoles across the boards that exist on the simulation", with Compiling and a spinner in orange, Compilation Successful in green, and for Compilation Error in red a "PopUP window without decoration notifying user that this certain board has compilation issues and let them check the Build Console of this certain board."
+- **Where:** `gui/build_status.py::BuildCard`, `gui/build_status.py::BuildNotice`, and `gui/uno_sketch.py::ArduinoSketchPanel` has the page. `gui/main_window.py::MainWindow._open_build_console` opens it.
+- **Guard:** `selftest/test_builds.py::check_play_and_upload` and `selftest/test_wiring.py::check_panel_tabs`.
+- **Ours:** a click on a line of the card opens that console. A board whose sketch was not built says Not compiled, and boards of one kind show their number. The window does not come up while the assistant builds, because it reads the console itself.
+
+### Reset clears the Build Console and the Serial Monitor of every board
+
+- **Asked:** 2026-12-24, "When Reset was clicked make sure that build console and serial monitor for all available MCU were cleared."
+- **Where:** `gui/main_window.py::MainWindow._reset`.
+- **Guard:** `selftest/test_builds.py::check_play_and_upload`.
+- **Ours:** the card keeps Compilation Successful, because that build is the one that runs. An error goes, because its text went.
 
 ### Secret Keys work in the simulator
 
@@ -56,6 +70,13 @@ The rules about the map, the schematic, parts, power and damage have their own s
 - **Guard:** `selftest/test_assistant.py::check_session` and `selftest/test_assistant.py::check_instructions`.
 - **Ours:** it asks through a program named `sim` and works in a saved project only. It cannot open, rename or delete a project.
 
+### The assistant's terminal belongs to the window
+
+- **Asked:** 2026-12-24, "I need you to rework the CLI AI", with a picture from Windows of a white, square terminal in the dark Solarized window.
+- **Where:** `gui/windows_assistant.py::WindowsAssistant` and `gui/assistant_terminal.py::install`.
+- **Guard:** `selftest/test_assistant.py::check_windows_terminal`.
+- **Ours:** we read this as the look: this window's theme and glass, round edges, and a change of theme while it runs. On Linux it already was like this.
+
 ### The Serial Monitor has a baud rate
 
 - **Asked:** 2026-12-24, "Add Baud Rate for Serial Monitor, I just test RX/TX(UART Communication) just now and it did not work propery", with a picture of an Uno and an ESP32-DevKitC V4 wired TX to RX.
@@ -83,6 +104,12 @@ The rules about the map, the schematic, parts, power and damage have their own s
 - **Where:** `gui/sketch_project.py::belongs` lists them, and `gui/uno_sketch.py::SketchFiles` shows the tabs, with the Web Bundle after a divider.
 - **Guard:** `selftest/test_projects.py::check_tabs`.
 - **Ours:** new files go into the same folders as in MCU Flasher, and a deleted file is kept in the project's bak folder.
+
+### The sketch list looks like MCU Flasher's menus and is as wide as its box
+
+- **Asked:** 2026-12-24, "Rework the dropdown box and make it just like on the MAIN liquid-glass menu and please make the combobox and menubox on the same width."
+- **Where:** `gui/uno_sketch.py::SketchChoice` with MCU Flasher's GlassMenu.
+- **Guard:** `selftest/test_projects.py::check_board_names`.
 
 ### Resources shows installed libraries and the library index, and no boards
 
@@ -130,6 +157,19 @@ The rules about the map, the schematic, parts, power and damage have their own s
 - **Guard:** `selftest/test_projects.py::check_board_folders`, `selftest/test_projects.py::check_original_sketch` and `selftest/test_projects.py::check_old_files`.
 - **Ours:** the layout is in `simulator-projects`. Including a sketch copies it, so the original never changes. No two boards share a folder. Circuits from before still open, and saving them makes a project.
 
+### A new board's sketch has the board's name, and an existing sketch keeps its own
+
+- **Asked:** 2026-12-24, "Rename the sketch main file for each board, make it their board name like Arduino-UNO-R3.ino or ESP32-S3.ino. If it was fetch from an existing sketch project then use that as is", and "overwrite the default board name on the main sketch file and replace it with the selected one."
+- **Where:** `gui/uno_sketch.py::empty_sketch` names it, and `gui/board_sketches.py::drop_replaced` removes the empty one that a fetched sketch replaced.
+- **Guard:** `selftest/test_projects.py::check_board_names`.
+- **Ours:** a second board of the same kind gets `-2`. Only a sketch that nobody wrote in is removed, and only when the project is saved. Projects from before keep their names.
+
+### An original sketch is never touched
+
+- **Asked:** 2026-12-24, "When opening a sketch, does it copy that sketch then save it with the same simulator project folder? If so then make it like that so the original code won't be touched and if the user wants it then they can just fetch it from the simulator project folder to their own sketch project folder."
+- **Where:** `gui/sketch_project.py::ProjectFolder.add` makes the copy. `gui/main_window.py::MainWindow._open_secret_keys` saves the project first, so that keys go into the copy too.
+- **Guard:** `selftest/test_projects.py::check_original_sketch` and `selftest/test_projects.py::check_board_names`.
+
 ### The project window is MCU Flasher's
 
 - **Asked:** 2026-12-23, "Just like on MCU Flasher MAIN, copy how does Open Project window work and do that too", "Accept it just like how the MCU Flasher MAIN accepts it", and "Rework the 'Open Project' of Simulator and make it exactly how the MAIN Open Projects work."
@@ -148,86 +188,6 @@ The rules about the map, the schematic, parts, power and damage have their own s
 - **Asked:** 2026-12-23, "For the meantime, this SIMULATOR project must only accepts Standard Arduino C++ as the project it can work on and not any other platforms."
 - **Where:** `gui/projects.py::ProjectPicker` and `gui/sketch_project.py::SketchFolder.open`.
 - **Guard:** `selftest/test_projects.py::check_picker`.
-
-## Working on the app
-
-### Every change works on Windows and on Linux
-
-- **Asked:** 2026-12-24, "Consider all OS then push it on github."
-- **Where:** `sim/host.py` holds what differs between them.
-- **Guard:** `selftest/test_bootstrap.py::test_no_package_is_missed`, and every selftest run on Windows as well.
-
-### Many parts and several boards must not lag
-
-- **Asked:** 2026-12-24, "Please also improve the engine for this so it won't lag that much when using too much components or even multiple boards."
-- **Where:** `gui/circuit_canvas.py::CircuitView.paintEvent`, `gui/main_window.py::MainWindow._refresh_frame`, `sim/pinhub.py::PinHub._solve`, `sim/avr/peripherals.py::AVRTimer._share` and `gui/wire_routes.py::route_wire`.
-- **Guard:** `selftest/test_wiring.py::check_drawing_and_engine_take_turns`, `selftest/test_parts.py::test_solutions_are_kept` and `selftest/test_cpu.py::test_timer0_reads`.
-- **Ours:** a circuit that is too large for real time runs in slow motion and gets four fifths of the time. Drawing gets the rest, so the map stays usable.
-
-### The simulator works on Windows and Linux with AMD64, and refuses ARM
-
-- **Asked:** 2026-12-23, "Make sure that this will work on Windows 10/11 AMD(restrict for ARM), Ubuntu LTS AMD(restrict for ARM), Mint Linux, and Fedora."
-- **Where:** `bootstrap.py::admit`, `launcher/`, `windows_compile.py` and `sim/host.py`. `sim/engine.py::EngineThread` keeps the window usable on Windows.
-- **Guard:** `selftest/test_bootstrap.py::test_admission`, every selftest run on Windows as well, and `selftest/test_parts.py::test_engine_leaves_room_for_the_window`.
-- **Ours:** the ESP32 emulators and the fast Uno processor are ready-made in `prebuilt`, so that nobody needs a compiler for them.
-
-### An executable starts it, and its own setup misses nothing
-
-- **Asked:** 2026-12-23, "Create an executable for Simulator too", and "CRITICAL: Add a dedicated bootstrap for this since the dependencies of this simulator project was a different kind so please make sure that this simulators' bootstrap won't miss a thing." Also "It also re-downloads the Arduino-CLI instead of using the existing one installed by MCU Flasher", and "MUST ONLY USE THE EMBEDDED PYTHON AND NOT THE PYTHON DOWNLOADED ON USERS PC".
-- **Where:** `bootstrap.py`, `bootstrap_window.py` and `launcher/`.
-- **Guard:** `selftest/test_bootstrap.py`, and a start on a system with nothing installed.
-- **Ours:** the large ESP32 compiler is offered and not forced. Nothing that setup downloads depends on the computer's clock being right.
-
-### Setup installs updates by itself
-
-- **Asked:** 2026-12-23, "Make sure to full that Bootstrap of Simulator auto downloads the new updates just like the rest does."
-- **Where:** `bootstrap.py::update_application`, with MCU Flasher's own updater.
-- **Guard:** `selftest/test_bootstrap.py::test_updates` and `selftest/test_bootstrap.py::test_update_restart`.
-
-### Every program puts a missing one back
-
-- **Asked:** 2026-12-23, "Simulator Bootstrap - on the background, check for MAIN and LITE mode existence and when one of them were missing then fix it via re-downloading them. This also goes for both MAIN and LITE, they should check for others then re-download then is missing."
-- **Where:** `bootstrap.py::check_folder` and `bootstrap.py::restore_programs`, with MCU Flasher's `../src/modules/app_update.py::restore_missing_programs`. `launcher/windows.cs` and Lite's `../LITE-MODE/src/restore.rs` bring MCU Flasher back when no Python is left to run.
-- **Guard:** `selftest/test_bootstrap.py::test_restored_folder`, and `../direct/verify_app_update.py`.
-- **Ours:** only absent files are added, at most three downloads a day, and never in a Git checkout or with updates turned off.
-
-### The setup window has its own design
-
-- **Asked:** 2026-12-23, "Redesign bootstrap for simulator, don't make it the same as the MAIN. If you look on both main and lite bootstrap, they have different bootstrap designs so it should apply to Simulator too."
-- **Where:** `bootstrap_window.py::Board` and `bootstrap_window.py::SetupWindow`. `launcher/windows.cs` draws the small window before it in the same colors.
-- **Guard:** `selftest/test_bootstrap.py::test_window`.
-- **Ours:** the circuit board, its colors from the simulator's icon, and a light and a dark version that follow the saved theme.
-
-### Setup windows have round corners and no title bar
-
-- **Asked:** 2026-12-23, "Make the Bootstrap Windows for All Simulator, LITE, and MAIN no window decoration - meaning there will be no close button or minimize, make it smooth and decent to look at. Make it a circular edge."
-- **Where:** `bootstrap_window.py::SetupWindow` with `../main/qt/frameless.py`, and `launcher/windows.cs`.
-- **Guard:** `selftest/test_bootstrap.py::test_window`.
-- **Ours:** any empty part drags the window. After a failure it shows **Close**, so nobody is stuck with it.
-
-### Every setup lists all three programs in the menus
-
-- **Asked:** 2026-12-23, "they will add all executable for each on shortcut so it can be searchable on windows search".
-- **Where:** `bootstrap.py::add_menu_entries`.
-- **Guard:** `selftest/test_bootstrap.py::test_menu_entries`.
-
-### Hovering shows nothing that is already on the screen
-
-- **Asked:** 2026-12-23, "remove the floating card/panel when the mouse hovered on something obvious".
-- **Where:** `gui/canvas_items.py` and `gui/component_library.py`. Pins, wires and icons without a caption keep theirs.
-- **Guard:** `selftest/test_gui.py::main`.
-
-### AI skills describe the whole app and stay current
-
-- **Asked:** 2026-12-22, "Add skills for all AI to use, all-out the inclusion of how this app should work it should be future proof."
-- **Where:** `AGENTS.md`, `.agents/skills/` and `selftest/test_skills.py`.
-- **Guard:** `selftest/test_skills.py::main`.
-
-### Stay in this folder, and commit only when asked
-
-- **Asked:** 2026-12-22, "Work with SIMULATOR folder and focus on that." The folder has been part of the public repository since 2026-12-23: "Include it on the push and on the project as a whole."
-- **Where:** `simulator-start-here`, under Work safely.
-- **Guard:** No test yet, because this is about how to work and not about the code.
 
 ## Ideas the owner dropped
 

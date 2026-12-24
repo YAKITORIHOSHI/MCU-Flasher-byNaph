@@ -525,7 +525,7 @@ class Commands:
     def do_log(self, board=None):
         """log [BOARD]
         The board's build output."""
-        return _tail(self._program(board)[1].sketch.console.toPlainText()) or "Nothing was built yet."
+        return _tail(self._program(board)[1].sketch.console.toPlainText()) or "The Build Console is empty. Nothing was built since the start or the last Reset."
 
     # ── running ──────────────────────────────────────────────────────────────
     def _until(self, busy, seconds=LONGEST):

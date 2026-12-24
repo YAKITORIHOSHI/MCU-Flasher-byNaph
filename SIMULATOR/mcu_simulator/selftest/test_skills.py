@@ -20,7 +20,7 @@ SIMULATOR = HERE.parent
 CHECKOUT = SIMULATOR.parent                 # the MCU Flasher folder that holds SIMULATOR
 SKILLS = SIMULATOR / ".agents" / "skills"
 POINTERS = SIMULATOR / ".claude" / "skills"
-RULES = "simulator-user-rules", "simulator-circuit-rules"
+RULES = "simulator-user-rules", "simulator-circuit-rules", "simulator-app-rules"
 
 CODE = re.compile(r"`([^`\n]+)`")
 FENCE = re.compile(r"^```.*?^```[ \t]*$", re.M | re.S)

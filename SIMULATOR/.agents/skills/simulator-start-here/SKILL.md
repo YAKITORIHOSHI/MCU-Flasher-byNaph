@@ -44,7 +44,7 @@ Three lines to keep:
 
 ## Which skill next
 
-- What the owner wants: `simulator-user-rules` and `simulator-circuit-rules`. Read it for any visible change.
+- What the owner wants: `simulator-user-rules`, `simulator-circuit-rules` and `simulator-app-rules`. Read it for any visible change.
 - One area: `simulator-electrical`, `simulator-boards`, `simulator-components`, `simulator-wiring`, `simulator-sketches`, `simulator-projects`, `simulator-interface`, `simulator-assistant`, `simulator-platforms`.
 - A job from start to end: `simulator-add-board`, `simulator-add-component`, `simulator-add-behavior`.
 

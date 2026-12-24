@@ -17,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer
+from PySide6.QtCore import QRect, QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QContextMenuEvent, QFontMetricsF, QIcon, QImage, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -180,8 +180,11 @@ def check_flat_crossings() -> None:
     connected = {**routes, "link": [(20, 40), (20, 10), (50, 10)]}
     linked_pins = {**signatures, "link": (signatures["across"][0], signatures["upright"][0])}
     paths, dots, bridges = wire_paths(connected, linked_pins, {})
-    assert not bridges and not dots
-    assert paths["across"].elementCount() == paths["upright"].elementCount() == 2
+    assert set(bridges) == {"across"} and not dots, "Wires of one net that only cross look joined"
+    joined = {("led", "A"): (50, 40)}
+    assert not wire_paths({"across": [(20, 40), (50, 40)], "on": [(50, 40), (100, 40)], "upright": [(50, 10), (50, 40)],
+                           "down": [(50, 40), (50, 90)]},
+                          {uid: ((uid, "1"), ("led", "A")) for uid in ("across", "on", "upright", "down")}, joined)[2]
 
     for route in ([(10, 40), (50, 40), (50, 10)], [(30, 20), (50, 40), (70, 20)], [(50, 10), (50, 40)]):
         for points in (route, route[::-1]):
@@ -199,7 +202,40 @@ def check_flat_crossings() -> None:
         scene.wire(first, ("first", "1"), waypoints=[(520, 310), (710, 310)], free=True)
         scene.wire(second, ("second", "1"), waypoints=[(610, 260), (610, 360)], free=True)
         assert wire_paths(scene._routes, scene.wire_signatures, scene._junctions)[2]
-        assert len(scene.wire_items) == 2 and all(wire._bridges is None for wire in scene.wire_items.values())
+        assert len(scene.wire_items) == 2 and any(wire._bridges is not None for wire in scene.wire_items.values())
+
+
+def check_no_wire_on_another() -> None:
+    """Wires share a track only on the way out of a pin they share, and none runs over a pin that is not its own."""
+    def spans(route):
+        return [(a, b, 0 if a[0] == b[0] else 1) for a, b in zip(route, route[1:])]
+
+    scene = CircuitScene()
+    esp = scene.add_board("esp32s3", QPointF(900, 0))
+    esp = esp if isinstance(esp, str) else next(uid for uid in scene.boards if uid != MCU)
+    for index, (kind, x, y, turn) in enumerate((("resistor", 660, 40, 0), ("resistor", 660, 260, 0), ("dc-supply", 560, 560, 0))):
+        scene.add_part(create_part(kind, f"p{index}"), QPointF(x, y), turn)
+    for index in range(8):
+        scene.add_part(create_part("led", f"led{index}"), QPointF(1200 + 70 * index, 60))
+        scene.add_part(create_part("resistor", f"r{index}"), QPointF(1180 + 70 * index, 220), 90)
+    wires = [((MCU, "11"), (esp, "16")), ((MCU, "10"), (esp, "17")), (("p0", "2"), (esp, "16")), (("p1", "2"), (esp, "17")),
+             (("p0", "1"), (esp, "3V3")), (("p1", "1"), ("p0", "1")), (("p2", "V+"), (MCU, "VIN")), (("p2", "GND"), (MCU, "GND1"))]
+    for index in range(8):
+        wires += [((MCU, str(2 + index)), (f"led{index}", "A")), ((f"led{index}", "K"), (f"r{index}", "1")),
+                  ((f"r{index}", "2"), (MCU, "GND1"))]
+    for ends in wires:
+        scene.wire(*ends)
+    pins = {scene._terminal_point((uid, pad.name)) for uid, item in scene.part_items.items() for pad in item.pads()}
+    for uid, route in scene._routes.items():
+        for a, b, axis in spans(route):
+            lo, hi = sorted((a[1 - axis], b[1 - axis]))
+            for other, second in scene._routes.items():
+                if other != uid and set(scene.wire_signatures[uid]).isdisjoint(scene.wire_signatures[other]):
+                    for c, d, along in spans(second):
+                        start, end = sorted((c[1 - axis], d[1 - axis]))
+                        assert along != axis or abs(c[axis] - a[axis]) >= 4 or min(hi, end) <= max(lo, start), (uid, other)
+            for pin in pins - {route[0], route[-1]}:
+                assert pin[axis] != a[axis] or not lo <= pin[1 - axis] <= hi, (uid, "runs over a pin", pin)
 
 
 def check_power_wire_alignment() -> None:
@@ -836,7 +872,7 @@ def check_schematic_file(app) -> None:
         editor.insertPlainText("// Saved sketch\n")
         with TemporaryDirectory() as folder:
             project = Path(folder) / "Saved"
-            path, source = project / "Saved.mcusim", project / "sketches" / "Sketch" / "Sketch.ino"
+            path, source = project / "Saved.mcusim", project / "sketches" / "Arduino-UNO-R3" / "Arduino-UNO-R3.ino"
             with patch.object(SaveProject, "ask", return_value=(folder, "Saved")) as asked:
                 QTest.keyClick(editor, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
                 app.processEvents()
@@ -848,7 +884,7 @@ def check_schematic_file(app) -> None:
                 assert asked.call_count == 1, "Save asks for a place once"
             assert source.read_text(encoding="utf-8") == editor.toPlainText() and not window._unsaved()
             linked = json.loads(path.read_text(encoding="utf-8"))
-            assert linked["version"] == 5 and linked["sketches"] == {MCU: {"folder": "Sketch"}}
+            assert linked["version"] == 5 and linked["sketches"] == {MCU: {"folder": "Arduino-UNO-R3"}}
             expected = window._circuit_snapshot()
             legacy = schematic.snapshot(scene, window.sketch_panel.current_sketch())
             separate = schematic.snapshot(scene, window.sketch_panel.current_sketch())
@@ -1214,7 +1250,7 @@ def check_project_choices(app) -> None:
             assert not window.close() and window.isVisible()
         with TemporaryDirectory() as folder:
             path = Path(folder) / "Created" / "Created.mcusim"
-            source = path.parent / "sketches" / "Sketch" / "Sketch.ino"
+            source = path.parent / "sketches" / "Arduino-UNO-R3" / "Arduino-UNO-R3.ino"
             with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
                 window._project_btn.click()
                 picker = window._project_picker
@@ -1809,10 +1845,16 @@ def check_panel_tabs(app) -> None:
         tabs, pages = window.tabs, window._board_pages
         assert [tabs.tabText(index) for index in range(tabs.count())] == ["MCU", "Components", "AI"]
         assert tabs.widget(1) is window.palette and not window.palette.findChildren(PartsPanel)
-        assert [pages.tabText(index) for index in range(pages.count())] == ["Sketch", "Serial", "Pins", "Inspector"]
+        assert [pages.tabText(index) for index in range(pages.count())] == ["Sketch", "Build", "Serial", "Pins", "Inspector"]
         assert window._sketch_pages.isVisible() and window._board_row.isVisible() and window._board_tabs.count() == 1
         inspector = window._inspector_page
-        assert pages.widget(3) is inspector and window.parts_panel is inspector
+        assert pages.widget(4) is inspector and window.parts_panel is inspector
+        card = window._build_card
+        for index, area in ((1, window._schematic_canvas.viewport), (0, window.view)):
+            window._canvas_tabs.setCurrentIndex(index)
+            app.processEvents()
+            place = QRect(area.mapToGlobal(QPoint()), area.size())
+            assert card.isVisible() and place.contains(QRect(card.mapToGlobal(QPoint()), card.size())), "It covers a line below"
 
         def click(item, local):
             window.view.ensureVisible(item)
@@ -2614,6 +2656,7 @@ def check_older_sizes() -> None:
 CHECKS = (
     check_crossing,
     check_flat_crossings,
+    check_no_wire_on_another,
     check_power_wire_alignment,
     check_charge_sign_layer,
     check_short_routes,

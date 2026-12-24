@@ -15,10 +15,18 @@ a kind for the first time, because pin names differ.
 - `{sim} circuit` says which area each part covers. Leave 40 or more between parts, so wires have room. `add` without a
   position finds a free spot.
 
+## A layout that stays readable
+
+- Put the board in the middle, and each part on the side where the board has its pins. `{sim} pins` says where those are.
+- Turn a part so that its pins face the board. Give parts in a row the order of their pins on the board, so their wires do not cross.
+- Leave 80 or more where several wires run between two parts, and keep that lane free of other parts.
+- With three or more parts on one supply, use the rails of a breadboard: one wire from the board to each rail, and short ones from there.
+- Look at `{sim} screenshot circuit` afterwards. If wires crowd or share a line, move the parts further apart.
+
 ## Wires
 
 `{sim} wire mcu.13 res002.1 red` connects two pins. Use an id and a pin name from `circuit` and `pins`.
-A wire finds its own way. Keep its color for its meaning: red for power, black for GND, others for signals. A color never
+A wire finds its own way beside the others, and hops over one that it crosses without a connection. Keep its color for its meaning: red for power, black for GND, others for signals. A color never
 changes with the state of the circuit. The moving charges show that: power,
 ground and what a board writes move out to the parts, and what it reads moves in from them.
 

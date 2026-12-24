@@ -71,7 +71,7 @@ class EspSession(QObject):
         self._gpio_deadline = 0.0
         self._drive_pending = False
         self._last_drive = None
-        self.rgb = {}  # the colour last sent to an RGB LED, for each pin, as 0xGGRRBB
+        self.rgb = {}  # the colour last sent to an RGB LED, for each pin that the sketch ever lit, as 0xGGRRBB
 
         self._servers = []
         for number in range(max(len(chip.bases) for chip in UARTS.values())):
@@ -219,7 +219,7 @@ class EspSession(QObject):
         except (AttributeError, ValueError):
             self._lose_gpio("This QEMU build cannot connect the ESP32's pins. " + host.SETUP_HINT)
             return
-        self._gpio_version, self.rgb = version, rgb
+        self._gpio_version, self.rgb = version, dict.fromkeys(self.rgb, 0) | rgb
         if probing or (self.state == "running" and not self._command):
             self.gpio_sample.emit((clock, output, high, up, down, pwm))
         if probing:

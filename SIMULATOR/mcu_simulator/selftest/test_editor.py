@@ -154,7 +154,7 @@ def check_monaco(app) -> None:
         with TemporaryDirectory() as folder:
             with patch.object(SaveProject, "ask", return_value=(folder, "Typed")):
                 assert window._choose_save_project()
-            path = Path(folder) / "Typed" / "sketches" / "Sketch" / "Sketch.ino"
+            path = Path(folder) / "Typed" / "sketches" / "Arduino-UNO-R3" / "Arduino-UNO-R3.ino"
             assert "digitalWrite(7)" in path.read_text(encoding="utf-8")
             write("8")
             QTest.keyClick(keys(), Qt.Key.Key_S, CTRL)
