@@ -35,7 +35,9 @@ HEAD = """<style>
                                          ['--scene-x', backdrop.x], ['--scene-y', backdrop.y],
                                          ['--host-width', backdrop.hostWidth], ['--host-height', backdrop.hostHeight]])
                 if (Number.isFinite(value)) style.setProperty(name, value + 'px');
-            if (term) term.options.theme = colors;
+            if (!term) return;
+            term.options.theme = colors;
+            term.mcuReadable?.();  // MCU Flasher's own step after a theme: contrast, and how the text is drawn
         }
     </script>
 </head>"""
@@ -44,7 +46,7 @@ CHANGES = (("</head>", HEAD),
            ("allowProposedApi: true,", "allowProposedApi: true, allowTransparency: true,"),
            ("window.mcuTerminalEngine?.(term);", "showLook(__LOOK__);\n                window.mcuTerminalEngine?.(term);"),
            ("if (command.type === 'font') setFontSize(command.size);",
-            "if (command.type === 'font') setFontSize(command.size);\n                if (command.type === 'look') showLook(command);"))
+            "if (command.type === 'font') setFontSize(command.size);\n                if (command.type === 'look') { showLook(command); scheduleFit(); }"))
 
 
 def read_look(folder: Path) -> dict | None:
