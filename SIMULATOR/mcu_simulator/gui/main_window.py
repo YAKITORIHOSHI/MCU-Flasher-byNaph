@@ -82,7 +82,9 @@ class EngineBridge(QObject):
         super().__init__(parent)
         self._lock = threading.Lock()
         self._rx = defaultdict(bytearray)
+        self._lines = defaultdict(bytearray)
         engine.on("serial_tx", self._push_serial)
+        engine.on("line_byte", self._push_line)
         engine.on("baud", lambda baud, board_id: self.baud.emit(board_id, baud))
         engine.on("reset", lambda reason, board_id: self.reset.emit(board_id, reason or ""))
         engine.on("power_changed", self.power_changed.emit)
@@ -91,6 +93,16 @@ class EngineBridge(QObject):
     def _push_serial(self, byte: int, board_id: str) -> None:
         with self._lock:
             self._rx[board_id].append(byte & 0xFF)
+
+    def _push_line(self, byte: int, board_id: str, uart: int) -> None:
+        with self._lock:
+            self._lines[board_id, uart].append(byte)
+
+    def take_lines(self) -> dict[tuple[str, int], bytearray]:
+        """What hardware ports have heard from SoftwareSerial since the last call."""
+        with self._lock:
+            data, self._lines = self._lines, defaultdict(bytearray)
+        return data
 
     def take_serial(self) -> dict[str, bytearray]:
         """What each Uno has sent since the last call."""
@@ -119,7 +131,7 @@ class MainWindow(QMainWindow):
         self._part_boards = {}  # part id -> the boards whose Inspector shows it
         self._retired_sketches = {}
         self._active_board = None
-        self._uart_links = {}
+        self._uart_links, self._soft_lines = {}, {}
         self._build_queue = deque()
         self._building = set()
         self._failed_builds = []
@@ -171,6 +183,7 @@ class MainWindow(QMainWindow):
         self._frame_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._frame_timer.setInterval(16)
         self._frame_timer.timeout.connect(self._refresh_frame)
+        self._last_frame = 0.0
 
         if project is not None:
             self._replace_project(project)
@@ -302,6 +315,7 @@ class MainWindow(QMainWindow):
 
         self.scene = CircuitScene(self, board_key=None)
         self.view = CircuitView(self.scene)
+        self.view.engine_lock = self.engine_thread.lock
         self._canvas_tabs = QTabWidget(split)
         self._canvas_tabs.setObjectName("workspace-tabs")
         self._canvas_tabs.addTab(self.view, "Circuit")
@@ -1748,34 +1762,43 @@ class MainWindow(QMainWindow):
                 ports[uid, uart] = pins
         talkers = {port: net for port, (tx, _) in ports.items() if (net := net_of(port[0], tx)) is not None}
         listeners = {port: net_of(port[0], rx) for port, (_, rx) in ports.items() if rx is not None}
-        for (uid, uart), (_, rx) in ports.items():
-            if rx is not None:
-                continue
-            # QEMU cannot tell this RX pin: it is an input of the board that another board's TX leads to.
-            heard = [net for (other, _), net in talkers.items() if other != uid]
-            net = next((net for pin in self.scene.boards[uid].esp.gpio_pins if (net := net_of(uid, pin)) in heard
-                        and hub.mcu[board_pin(uid, pin)]["mode"] != "out"
-                        and net not in (listeners.get(port) for port in ports if port[0] == uid)), None)
-            if net is not None:
-                listeners[uid, uart] = net
-        self._uart_links = {}
+        plain = {}  # wires that reach other pins of an Uno, where its sketch may use SoftwareSerial
+        for uid in self.engine.unos:
+            for pin in BOARD_PINS:
+                if pin not in (0, 1) and (net := net_of(uid, pin)) is not None:
+                    plain.setdefault(net, (uid, []))[1].append(board_pin(uid, pin))
+
+        def grounded(sender, reader):
+            on_usb = self.scene.boards[sender].usb_enabled and self.scene.boards[reader].usb_enabled
+            if hub.ground_of(sender) == hub.ground_of(reader) or on_usb:  # USB joins their grounds on Play
+                return True
+            notes[reader].append(f"No common ground with {self._short_title(sender)}. Wire the GND pins together.")
+
+        self._uart_links, self._soft_lines, reads = {}, {}, {}
         for (uid, uart), net in talkers.items():
             rivals = [port for port, other in talkers.items() if other == net and port != (uid, uart)]
             for rival, _ in rivals:
                 notes[uid].append(f"TX is wired to TX of {self._short_title(rival)}. Wire each TX to the other RX.")
+            if net in plain and not rivals and grounded(uid, plain[net][0]):
+                self._soft_lines[uid, uart] = board_pin(uid, ports[uid, uart][0])
             for (peer, peer_uart), heard in listeners.items():
-                if heard != net or peer == uid or rivals:
+                if heard != net or rivals:
                     continue
                 title, sent, read = self._short_title(uid), self._uart_rate(uid, uart), self._uart_rate(peer, peer_uart)
-                on_usb = self.scene.boards[uid].usb_enabled and self.scene.boards[peer].usb_enabled
-                if hub.ground_of(uid) != hub.ground_of(peer) and not on_usb:  # USB joins their grounds on Play
-                    notes[peer].append(f"No common ground with {title}. Wire the GND pins together.")
+                if not grounded(uid, peer):
                     continue
                 self._uart_links.setdefault((uid, uart), []).append((peer, peer_uart))
                 if sent and read and abs(sent / read - 1) > .045:
                     sent, read = (rate_name(rate, MONITOR_BAUD_RATES) for rate in (sent, read))
                     notes[peer].append(f"{title} sends at {sent} baud and this board reads at {read}. "
                                        "Use the same rate in both sketches.")
+        for (uid, uart), net in listeners.items():
+            if net in plain and net not in talkers.values() and (rate := self._uart_rate(uid, uart)):
+                sender, pins = plain[net]
+                if grounded(sender, uid):
+                    reads[board_pin(uid, ports[uid, uart][1])] = (uid, uart), rate, tuple(pins)
+        with self.engine_thread.lock:
+            self.engine.set_serial_lines({key: plain[talkers[port]][0] for port, key in self._soft_lines.items()}, reads)
         for uid, program in self._programs.items():
             program.serial.set_link_note("\n".join(dict.fromkeys(notes[uid])))
 
@@ -1787,9 +1810,11 @@ class MainWindow(QMainWindow):
             if program.esp.can_send and self.engine.powered(uid) if program.esp else self.engine.runs(uid):
                 for peer, peer_uart in self._uart_links.get((uid, uart), ()):
                     self._send_serial(peer, data, peer_uart, sent)
+                if sent and (key := self._soft_lines.get((uid, uart))) is not None:
+                    self.engine.post(lambda: self.engine.send_line(key, bytes(data), sent))
 
     def _on_watchdog_reset(self, _uid: str, reason: str) -> None:
-        self._set_status("watchdog reset", reason or "timeout")
+        self._set_status("watchdog reset" if reason == "watchdog" else "sketch restarted", reason)
 
     # ── live refresh ─────────────────────────────────────────────────────────
     def _sync_parts_panel(self) -> None:
@@ -1856,9 +1881,13 @@ class MainWindow(QMainWindow):
                 program.esp.poll_gpio()
         if self.isMinimized() or not self.view.isVisible():
             return
+        # A circuit that lags behind the clock catches up first, but drawing always gets a fifth of the time.
+        if self.engine_thread.behind > .01 and time.monotonic() - self._last_frame < 5 * self.view.frame_seconds:
+            return
         lock = self.engine_thread.lock
         # A busy CPU slice may skip this frame without blocking the canvas event loop.
         if lock.acquire(timeout=0.002):
+            self._last_frame = time.monotonic()
             try:
                 self._refresh_canvas(self.engine.cpu_cycles())
             finally:
@@ -1887,6 +1916,8 @@ class MainWindow(QMainWindow):
                     self._receive_serial(uid, data, uart, sent)
         for uid, data in self.bridge.take_serial().items():
             self._receive_serial(uid, data, sent=self._uart_rate(uid))
+        for (uid, uart), data in self.bridge.take_lines().items():
+            self._send_serial(uid, data, uart)
 
         lock = self.engine_thread.lock
         if not lock.acquire(timeout=0.002):

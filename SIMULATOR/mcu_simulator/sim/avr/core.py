@@ -1013,6 +1013,11 @@ class AVRCPU:
         self.write_hooks: dict[int, object] = {}
         self.pending: dict[int, tuple] = {}  # vector word addr -> (irq, constant)
         self._next_irq_addr = -1
+        # delay() and micros() read timer 0 hundreds of thousands of times a second. Between these two cycles its
+        # counter only counts up from zero, once in timer_div cycles, so the registers at these two addresses need
+        # no hook. AVRTimer._share sets this.
+        self.timer_start = self.timer_end = 0
+        self.timer_div = self.timer_count = self.timer_flags = 0
         self.code: list[tuple] = []
         self.ops = b""  # the same program for the compiled loop: handler number, a and b for each word
         self.running = False
@@ -1029,6 +1034,11 @@ class AVRCPU:
             if addr >= len(self.data):
                 return 0  # beyond internal SRAM: reads as 0
         if 32 <= addr < 256:  # only the I/O registers have hooks
+            if self.cycles < self.timer_end:
+                if addr == self.timer_count:
+                    return (self.cycles - self.timer_start) // self.timer_div
+                if addr == self.timer_flags:
+                    return self.data[addr]
             hook = self.read_hooks.get(addr)
             if hook is not None:
                 return hook(addr)
@@ -1125,7 +1135,7 @@ class AVRCPU:
         self.data[93] = sp & 0xFF
         self.data[94] = sp >> 8
         self.pc = 0
-        self.cycles = 0
+        self.cycles = self.timer_end = 0
         self.pending.clear()
         self._next_irq_addr = -1
         self._events = []

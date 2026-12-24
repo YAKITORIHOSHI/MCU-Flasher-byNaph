@@ -2,6 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from functools import lru_cache
 from heapq import heappop, heappush
 from math import ceil, floor, hypot, inf
 
@@ -69,6 +70,12 @@ def route_through(start, finish, waypoints):
     return _simplify([start, *waypoints, finish])
 
 
+@lru_cache(maxsize=2)
+def _bodies_on_lanes(bodies):
+    """What stands on each vertical and each horizontal line. Every wire of a drawing looks at the same bodies."""
+    return {}, {}
+
+
 def route_wire(first, second, bodies, earlier, *, separate_tracks=False):
     """Choose a clear route between the two pad exits while keeping parallel traces apart."""
     ax, ay = first[-1]
@@ -90,6 +97,7 @@ def route_wire(first, second, bodies, earlier, *, separate_tracks=False):
     vertical.sort()
     horizontal.sort()
     block_cache, cost_cache = {}, {}
+    on_lane = _bodies_on_lanes(tuple(bodies))
     # A schematic has room to space its tracks out and to go around instead of across.
     near, crossing_cost = (SPACING - 1, 3 * CROSSING_COST) if separate_tracks else (4, CROSSING_COST)
 
@@ -97,19 +105,15 @@ def route_wire(first, second, bodies, earlier, *, separate_tracks=False):
         key = (a, b)
         value = block_cache.get(key)
         if value is None:
+            axis = 0 if a[0] == b[0] else 1
+            lo, hi = (a[1 - axis], b[1 - axis]) if a[1 - axis] < b[1 - axis] else (b[1 - axis], a[1 - axis])
+            if (spans := on_lane[axis].get(a[axis])) is None:
+                spans = on_lane[axis][a[axis]] = [(body[1 - axis], body[3 - axis]) for body in bodies
+                                                  if body[axis] < a[axis] < body[axis + 2]]
             value = 0
-            if a[0] == b[0]:
-                x = a[0]
-                lo, hi = (a[1], b[1]) if a[1] < b[1] else (b[1], a[1])
-                for left, top, right, bottom in bodies:
-                    if left < x < right and lo < bottom and hi > top:
-                        value += 1
-            else:
-                y = a[1]
-                lo, hi = (a[0], b[0]) if a[0] < b[0] else (b[0], a[0])
-                for left, top, right, bottom in bodies:
-                    if top < y < bottom and lo < right and hi > left:
-                        value += 1
+            for start, end in spans:
+                if lo < end and hi > start:
+                    value += 1
             block_cache[key] = value
         return value
 

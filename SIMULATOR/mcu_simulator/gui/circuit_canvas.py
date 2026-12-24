@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from collections import Counter, defaultdict, deque
+from contextlib import nullcontext
 from dataclasses import dataclass
 from itertools import chain
 from math import ceil, floor
@@ -15,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QColorDialog, QFrame, QGraphicsItem
 from gui import theme
 from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, PartItem, ResistorItem, RgbLedItem,
                               RgbLedItem, ServoItem, WireItem, make_part_item)
-from gui.canvas_items import PWM_HOLD_SECONDS, pwm_label
+from gui.canvas_items import PWM_HOLD_SECONDS, painter_scale, pwm_label
 from gui.wire_routes import (GRID as WIRE_GRID, join_routes, move_segment, route_through, route_via,
                              route_wire, segment_at, snap, snap_along, split_route, wire_paths)
 from main.qt.icons import ActionButton
@@ -808,9 +810,10 @@ class CircuitScene(QGraphicsScene):
                 label.addRect(to_scene.mapRect(badge.deviceTransform(view).mapRect(badge.boundingRect())))
                 around -= label
             painter.setClipPath(around, Qt.ClipOperation.IntersectClip)
+        scale = painter_scale(painter)
         for wire in wires:
             if self._charge_flow:
-                wire.paint_flow(painter, rect)
+                wire.paint_flow(painter, rect, scale)
             wire.paint_contacts(painter, self._routes[wire.uid], self.editable and wire.isSelected())
         if self._hover_pin is not None:
             item, pad = self._hover_pin
@@ -1705,6 +1708,8 @@ class CircuitView(QGraphicsView):
         self.setObjectName("sim-canvas")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._framed = False
+        self.engine_lock = nullcontext()
+        self.frame_seconds = 0.0  # how long the last frame took to draw
         self._pan_at = None
         self._pan_button = Qt.MouseButton.NoButton
         self._right_panned = False  # Windows asks for the menu when the right button is released
@@ -1730,6 +1735,14 @@ class CircuitView(QGraphicsView):
             button.clicked.connect(lambda _checked=False, run=action: run())
             row.addWidget(button)
         self.controls.adjustSize()
+
+    def paintEvent(self, event):
+        # The engine rests meanwhile. Every part and wire needs Python's own lock, and each time it would have to wait
+        # until the engine gives it up, which made a frame of a large circuit take eight times as long.
+        with self.engine_lock:
+            began = time.perf_counter()
+            super().paintEvent(event)
+            self.frame_seconds = time.perf_counter() - began
 
     def showEvent(self, event):
         super().showEvent(event)

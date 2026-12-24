@@ -32,7 +32,7 @@ index d5158cd..9da24a4 100644
 +CONFIG_RISCV_ESP32H2=n
 \ No newline at end of file
 diff --git a/hw/gpio/esp32_gpio.c b/hw/gpio/esp32_gpio.c
-index 5e25782..7815aba 100644
+index 5e25782..17ba20a 100644
 --- a/hw/gpio/esp32_gpio.c
 +++ b/hw/gpio/esp32_gpio.c
 @@ -9,7 +9,8 @@
@@ -45,7 +45,7 @@ index 5e25782..7815aba 100644
  #include "qemu/error-report.h"
  #include "qapi/error.h"
  #include "hw/hw.h"
-@@ -18,88 +19,561 @@
+@@ -18,88 +19,569 @@
  #include "hw/irq.h"
  #include "hw/qdev-properties.h"
  #include "hw/gpio/esp32_gpio.h"
@@ -116,6 +116,10 @@ index 5e25782..7815aba 100644
 +            addr < s->matrix_output_offset + 4 * s->num_gpios) {
 +            return s->matrix_out[(addr - s->matrix_output_offset) / 4];
 +        }
++        if (addr >= s->matrix_output_offset - 4 * ESP_GPIO_SIGNALS &&
++            addr < s->matrix_output_offset) {
++            return s->matrix_in[ESP_GPIO_SIGNALS - (s->matrix_output_offset - addr) / 4];
++        }
 +        return 0;
      }
 -
@@ -139,17 +143,6 @@ index 5e25782..7815aba 100644
 +            uint64_t mask = (uint64_t)UINT32_MAX << shift;
 +            uint64_t valid = (UINT64_C(1) << s->num_gpios) - 1;
 +            uint64_t bits = (((uint64_t)(uint32_t)value) << shift) & valid;
-+
-+            if (addr == banks[i]) {
-+                *reg = (*reg & ~mask) | bits;
-+            } else if (addr == banks[i] + 4) {
-+                *reg |= bits;
-+            } else {
-+                *reg &= ~bits;
-+            }
-+            return;
-+        }
-+    }
  
 -    if (s->out_off && addr == s->out_off) {
 -        s->gpio_out = (uint32_t)value;
@@ -163,6 +156,17 @@ index 5e25782..7815aba 100644
 -        s->gpio_enable |= (uint32_t)value;
 -    } else if (s->enable_w1tc_off && addr == s->enable_w1tc_off) {
 -        s->gpio_enable &= ~(uint32_t)value;
++            if (addr == banks[i]) {
++                *reg = (*reg & ~mask) | bits;
++            } else if (addr == banks[i] + 4) {
++                *reg |= bits;
++            } else {
++                *reg &= ~bits;
++            }
++            return;
++        }
++    }
++
 +    if (addr >= s->pin_config_offset &&
 +        addr < s->pin_config_offset + 4 * s->num_gpios) {
 +        unsigned int pin = (addr - s->pin_config_offset) / 4;
@@ -173,6 +177,9 @@ index 5e25782..7815aba 100644
 +    } else if (addr >= s->matrix_output_offset &&
 +               addr < s->matrix_output_offset + 4 * s->num_gpios) {
 +        s->matrix_out[(addr - s->matrix_output_offset) / 4] = value & 0xfff;
++    } else if (addr >= s->matrix_output_offset - 4 * ESP_GPIO_SIGNALS &&
++               addr < s->matrix_output_offset) {
++        s->matrix_in[ESP_GPIO_SIGNALS - (s->matrix_output_offset - addr) / 4] = value & 0xff;
      }
  }
  
@@ -245,6 +252,13 @@ index 5e25782..7815aba 100644
 +};
 +
 +static uint64_t esp32_iomux_read(void *opaque, hwaddr addr, unsigned int size)
++{
++    Esp32GpioState *s = ESP32_GPIO(opaque);
++    return s->iomux_regs[addr / 4];
++}
++
++static void esp32_iomux_write(void *opaque, hwaddr addr, uint64_t value,
++                              unsigned int size)
  {
      Esp32GpioState *s = ESP32_GPIO(opaque);
 -    int pin = addr / 4;
@@ -254,13 +268,6 @@ index 5e25782..7815aba 100644
 -            s->gpio_pullup |= (1u << pin);
 -        } else {
 -            s->gpio_pullup &= ~(1u << pin);
-+    return s->iomux_regs[addr / 4];
-+}
-+
-+static void esp32_iomux_write(void *opaque, hwaddr addr, uint64_t value,
-+                              unsigned int size)
-+{
-+    Esp32GpioState *s = ESP32_GPIO(opaque);
 +    /* The original ESP32 IO_MUX registers are in pad order, not GPIO order. */
 +    static const uint8_t mux_offsets[] = {
 +        0x44, 0x88, 0x40, 0x84, 0x48, 0x6c, 0x60, 0x64,
@@ -294,8 +301,8 @@ index 5e25782..7815aba 100644
      .write = esp32_iomux_write,
      .endianness = DEVICE_LITTLE_ENDIAN,
 +    .valid = { .min_access_size = 4, .max_access_size = 4 },
-+};
-+
+ };
+ 
 +static uint64_t esp32_adc_read(void *opaque, hwaddr addr, unsigned int size)
 +{
 +    Esp32GpioState *s = ESP32_GPIO(opaque);
@@ -503,8 +510,8 @@ index 5e25782..7815aba 100644
 +    .impl.min_access_size = 4,
 +    .impl.max_access_size = 4,
 +    .endianness = DEVICE_LITTLE_ENDIAN,
- };
- 
++};
++
 +static void esp32_gpio_ledc(const Esp32GpioState *s, GString *channels,
 +                            uint64_t *output, uint64_t *high)
 +{
@@ -636,6 +643,7 @@ index 5e25782..7815aba 100644
 +    s->gpio_out = s->gpio_enable = s->gpio_open_drain = 0;
 +    s->gpio_pullup = s->gpio_pulldown = 0;
 +    memset(s->pin_config, 0, sizeof(s->pin_config));
++    memset(s->matrix_in, 0, sizeof(s->matrix_in));
 +    memset(s->iomux_regs, 0, sizeof(s->iomux_regs));
 +    memset(s->rtc_regs, 0, sizeof(s->rtc_regs));
 +    memset(s->sar_regs, 0, sizeof(s->sar_regs));
@@ -650,7 +658,7 @@ index 5e25782..7815aba 100644
  }
  
  static void esp32_gpio_realize(DeviceState *dev, Error **errp)
-@@ -114,6 +588,9 @@ static void esp32_gpio_init(Object *obj)
+@@ -114,6 +596,9 @@ static void esp32_gpio_init(Object *obj)
      /* Set the default value for the strap_mode property */
      object_property_set_int(obj, "strap_mode", ESP32_STRAP_MODE_FLASH_BOOT, &error_fatal);
      s->strap_offset = A_GPIO_STRAP;
@@ -660,7 +668,7 @@ index 5e25782..7815aba 100644
  
      memory_region_init_io(&s->iomem, obj, &gpio_ops, s,
                            TYPE_ESP32_GPIO, 0x1000);
-@@ -122,8 +599,23 @@ static void esp32_gpio_init(Object *obj)
+@@ -122,8 +607,23 @@ static void esp32_gpio_init(Object *obj)
      memory_region_init_io(&s->iomux, obj, &iomux_ops, s,
                            TYPE_ESP32_GPIO ".iomux", 0x200);
      sysbus_init_mmio(sbd, &s->iomux);
@@ -684,7 +692,7 @@ index 5e25782..7815aba 100644
  }
  
  static Property esp32_gpio_properties[] = {
-@@ -141,6 +633,8 @@ static void esp32_gpio_class_init(ObjectClass *klass, void *data)
+@@ -141,6 +641,8 @@ static void esp32_gpio_class_init(ObjectClass *klass, void *data)
      rc->phases.hold = esp32_gpio_reset_hold;
      dc->realize = esp32_gpio_realize;
      device_class_set_props(dc, esp32_gpio_properties);
@@ -1077,16 +1085,17 @@ index 5a60acf..a4e7456 100644
      
      esp32s3_machine_init_sd(ss);
 diff --git a/include/hw/gpio/esp32_gpio.h b/include/hw/gpio/esp32_gpio.h
-index 39d8733..8fdba23 100644
+index 39d8733..8ce8135 100644
 --- a/include/hw/gpio/esp32_gpio.h
 +++ b/include/hw/gpio/esp32_gpio.h
-@@ -14,35 +14,47 @@ REG32(GPIO_STRAP, 0x0038)
+@@ -14,35 +14,49 @@ REG32(GPIO_STRAP, 0x0038)
  #define ESP32_STRAP_MODE_FLASH_BOOT 0x12
  #define ESP32_STRAP_MODE_UART_BOOT  0x0f
  
 -#define ESP_GPIO_MAX_PINS 40
 +#define ESP_GPIO_MAX_PINS 49
 +#define ESP32C3_GPIO_COUNT 22
++#define ESP_GPIO_SIGNALS 256
 +#define ESP_RMT_TX_CHANNELS 4
  
  /* IO_MUX register bit definitions */
@@ -1136,6 +1145,7 @@ index 39d8733..8fdba23 100644
 +    uint32_t pin_config_offset;
 +    uint32_t matrix_output_offset;
 +    uint16_t matrix_out[ESP_GPIO_MAX_PINS];
++    uint16_t matrix_in[ESP_GPIO_SIGNALS]; /* which pin each input signal, such as a UART's RX, comes from */
 +    const uint32_t *ledc_regs;
 +    uint16_t circuit_mv[ESP_GPIO_MAX_PINS];
 +    uint32_t sar_regs[0x400 / sizeof(uint32_t)];

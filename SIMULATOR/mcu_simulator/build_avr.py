@@ -109,10 +109,30 @@ def _switched(source: str) -> str:
     return source.replace("import heapq\n", "import cython\nimport heapq\n", 1)
 
 
+REGISTER = r"\[(?:\d\d?|(?:d|r|dd|d2|r2|addr)(?: \+ 1)?|[dr] \+ 16|packed & 0x1F)\]"
+
+
+def _direct_registers(source: str) -> str:
+    """Let the instruction handlers reach the CPU registers without a bounds check.
+
+    A register number comes from the opcode, so it always fits. An address that the sketch works out, such as the stack
+    pointer, keeps its check, because a sketch gone wrong must not write outside the CPU's memory.
+    """
+    def handler(match):
+        text = match[0]
+        if len(re.findall(r"\bdata\[", text)) == len(re.findall(r"\bdata" + REGISTER, text)):
+            return text.replace("cp.data", "cp.regs")
+        return re.sub(r"\bcp\.data(?=" + REGISTER + ")", "cp.regs", text)
+
+    source = re.sub(r"^def _h_\w+\(.*?(?=^\S)", handler, source, flags=re.M | re.S)
+    source = re.sub(r"^(        )(self\.data = bytearray\(.*)$", r"\1\2\n\1self.regs = self.data", source, count=1, flags=re.M)
+    return source.replace("self.data[95]", "self.regs[95]")
+
+
 def _cythonize(source: Path, work: Path, environment: dict) -> Path:
     package = work / "generated" / "sim" / "avr"
     package.mkdir(parents=True)
-    (package / "core.py").write_text(_switched(source.read_text(encoding="utf-8")), encoding="utf-8")
+    (package / "core.py").write_text(_direct_registers(_switched(source.read_text(encoding="utf-8"))), encoding="utf-8")
     shutil.copy2(source.with_name("core.pxd"), package / "core.pxd")
     # Cython finds core.pxd (the C types that make the CPU fast) through the package path.
     for folder in (package.parent, package):

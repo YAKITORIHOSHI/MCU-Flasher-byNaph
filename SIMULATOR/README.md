@@ -137,7 +137,7 @@ The library also has digital ICs such as gates, shift registers and level shifte
 
 The ESP32 boards run in Espressif's QEMU emulator. DevKit V1, DevKitC V4 and ESP32-S3 have digital pins, PWM and single ADC readings. So does the ESP32-C3, on every pin of its header; its analog pins are GPIO 0 to 4. On the ESP32-S3 and ESP32-C3 a sketch also lights the RGB LED on the board. The emulator has no Wi-Fi or Bluetooth, no pin interrupts, and no I²C or SPI on the pins.
 
-To let two boards talk, join their GND pins and connect each TX to the other's RX: D1 and D0 on the Uno, GPIO 1 and 3 on the ESP32, GPIO 43 and 44 on the ESP32-S3, GPIO 21 and 20 on the ESP32-C3. `Serial1` and `Serial2` work on the pins that the sketch gives them. Both sketches need the same baud rate; the **Serial** page says when they differ, when GND is missing, or when TX meets TX. `SoftwareSerial` to an ESP32 does not work here. On an ESP32-S3 or ESP32-C3, compile with **USB CDC On Boot** disabled.
+To let two boards talk, join their GND pins and connect each TX to the other's RX: D1 and D0 on the Uno, GPIO 1 and 3 on the ESP32, GPIO 43 and 44 on the ESP32-S3, GPIO 21 and 20 on the ESP32-C3. `Serial1` and `Serial2` work on the pins that the sketch gives them. Both sketches need the same baud rate; the **Serial** page says when they differ, when GND is missing, or when TX meets TX. On the Uno, `SoftwareSerial` works on other pins up to 57600 baud, with another Uno or an ESP32. A board can also hear itself, with its TX wired to its RX. On an ESP32-S3 or ESP32-C3, compile with **USB CDC On Boot** disabled.
 
 [examples](examples/) has sketches and ESP32 images to try.
 

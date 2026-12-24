@@ -43,7 +43,7 @@ One place decides what the pointer is on, so that the picture and the click agre
 - `gui/canvas_items.py::PartItem._caption_slot` gives a name its place, on the side without wires. A project keeps only how far a person moved it from there.
 - Wires lie over the boards and under the parts. A wire draws all of itself from pin to pin, so nothing else may draw a piece of one.
 
-Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the path and the cost constants above it decide between short, straight and uncrossed. It runs after each drop, so keep it fast.
+Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the path and the cost constants above it decide between short, straight and uncrossed. It runs for every wire after each drop, so keep it fast: 230 wires take a third of a second.
 
 ## The schematic
 

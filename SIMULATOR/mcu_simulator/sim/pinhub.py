@@ -128,6 +128,7 @@ class PinHub:
         self.term_net: dict[tuple, int] = {}  # terminal -> net id
         self.mcu: dict[int | str, dict] = {}
         self.live = True  # while False nothing in the circuit has power, so every net floats
+        self.sending = {}  # TX pin: the LineSender whose bits are on its wire now, so nothing else sets the pin
         self.wire_style_revision = 0
         self._next_nid = 1
         self.on_mcu_input = None  # callback(pin_num, level_bool) — engine wires
@@ -143,6 +144,7 @@ class PinHub:
         self._branches = {}  # net id: what conducts from it to other nets
         self.part_branches = {}
         self._solved = {}
+        self._states = {}  # the same without a duty cycle
         self._drifting = {}  # loose nets that something listens to: the level last told
         self._output_nets = set()
         self._settling_outputs = False
@@ -222,6 +224,7 @@ class PinHub:
         """List what conducts between two nets, such as a resistor or an LED."""
         self._branches, self.part_branches = defaultdict(list), defaultdict(list)
         self._solved.clear()
+        self._states.clear()
         for pid, part in self._parts.items():
             for index, conductor in enumerate(() if part.broken else part.conductors()):
                 a, b = (self.nets[self.term_net[(pid, pin)]] for pin in conductor[:2])
@@ -262,6 +265,7 @@ class PinHub:
         for branch in self.part_branches.get(part_id, ()):
             branch.siemens = 1 / conductors[branch.index][2]
         self._solved.clear()
+        self._states.clear()
         done = set()
         for branch in self.part_branches.get(part_id, ()):
             for net in (branch.a, branch.b):
@@ -283,8 +287,16 @@ class PinHub:
         st = self.mcu.get(pin_num)
         if st is None:
             return
+        if fields.items() <= st.items() or pin_num in self.sending:
+            return
         st.update(fields)
         self._recompute_pin_nets(pin_num)
+
+    def send_bit(self, pin_num, level: int) -> None:
+        """Set a TX pin for one bit of a serial byte."""
+        if (st := self.mcu.get(pin_num)) is not None and (st["mode"], st["level"]) != ("out", level):
+            st.update(mode="out", level=level, pull=False, duty=None, freq=None, pwm_value=None)
+            self._recompute_pin_nets(pin_num)
 
     def _recompute_pin_nets(self, pin_num: int) -> None:
         nid = self.term_net.get((MCU, pin_num))
@@ -511,7 +523,7 @@ class PinHub:
         key = (*branches, *((net.nid, net.source, net.high, net.pwm, net.ref) for net in held),
                *((net.pull_up, net.pull_down) for net in nets))
         if (solved := self._solved.get(key)) is None:
-            if len(self._solved) > 4000:
+            if len(self._solved) > 10_000:
                 self._solved.clear()
             solved = self._solved[key] = self._solve(nets, branches, held)
         states, flows = solved
@@ -544,6 +556,7 @@ class PinHub:
         # outputs that must stay in step.
         pulsing = [net for net in held if net.pwm is not None][:MAX_PULSING]
         volts = {net: net.source for net in held}
+        wiring = (*branches, *((net.nid, net.ref) for net in held), *((net.pull_up, net.pull_down) for net in nets))
         readings, flows = [[] for _ in nets], [[] for _ in branches]
         for states in product((True, False), repeat=len(pulsing)):
             share = 1.0
@@ -556,10 +569,16 @@ class PinHub:
             def end(net):
                 return (rows[net], 0.0) if net in rows else (apart.get(net.ref), volts[net])
 
-            wires = [(*end(branch.a), *end(branch.b), branch.siemens, branch.drop) for branch in branches]
-            size = len(nets) + len(apart)
-            still, across, amps = solve(size, wires, loads)
-            charged = solve(size, wires, loads + [(row, AIR_SIEMENS, AIR_VOLTS) for row in rows.values()])[0]
+            # A duty cycle only changes how long each state lasts, so a fade solves its circuit once.
+            state = wiring, *volts.values()
+            if (solved := self._states.get(state)) is None:
+                if len(self._states) > 20_000:
+                    self._states.clear()
+                wires = [(*end(branch.a), *end(branch.b), branch.siemens, branch.drop) for branch in branches]
+                size = len(nets) + len(apart)
+                air = [(row, AIR_SIEMENS, AIR_VOLTS) for row in rows.values()]
+                solved = self._states[state] = *solve(size, wires, loads), solve(size, wires, loads + air)[0]
+            still, across, amps, charged = solved
             for seen, low, high in zip(readings, still, charged):
                 seen.append((share, low, high))
             for flow, *reading in zip(flows, across, amps):

@@ -4,6 +4,7 @@ import json
 import os
 import random
 import sys
+import threading
 import time
 from itertools import combinations
 from math import cos, radians, sin
@@ -39,7 +40,7 @@ from sim.avr.machine import BOARD_PINS
 from sim.engine import SimulatorEngine
 from sim.esp32 import ESP_BOARDS
 from sim.parts import CATALOG, create_part
-from sim.pinhub import JUNCTION, MCU, PinHub
+from sim.pinhub import JUNCTION, MCU, PinHub, board_pin
 from sim.tools import AvrAssembler
 
 
@@ -1854,6 +1855,9 @@ def check_panel_tabs(app) -> None:
         assert window._sketch_pages.isVisible(), "Dragging a part must not switch tabs"
         spot = button.pos()
         drag(button, QPoint(20, 40))
+        deadline = time.monotonic() + 2
+        while button.part.state()["pressed"] and time.monotonic() < deadline:
+            time.sleep(.005)  # the engine's thread lets the button go
         assert button.pos() != spot and not button.part.state()["pressed"] and window._sketch_pages.isVisible(), (
             button.pos(), spot, button.part.state(), servo.sceneBoundingRect(), button.sceneBoundingRect())
         click(led, body(led))
@@ -2475,6 +2479,51 @@ def check_flow_direction() -> None:
     assert flows()["button"][1] == (-1 if list(wires).index("button") % 2 else 1)
 
 
+def check_drawing_and_engine_take_turns(app) -> None:
+    """The engine rests while the map draws, a circuit that lags gets most of the time, and names keep their place."""
+    window = ghost_window()
+    try:
+        view, scene, thread = window.view, window.scene, window.engine_thread
+        assert view.engine_lock is thread.lock
+        free = []
+
+        def try_lock():
+            taken = thread.lock.acquire(blocking=False)
+            free.append(taken)
+            if taken:
+                thread.lock.release()
+
+        def draw_foreground(painter, rect, real=scene.drawForeground):
+            worker = threading.Thread(target=try_lock)
+            worker.start()
+            worker.join()
+            real(painter, rect)
+
+        with patch.object(scene, "drawForeground", draw_foreground):
+            view.viewport().repaint()
+        assert free and not any(free), "The engine may run while a frame is drawn"
+        assert view.frame_seconds > 0
+
+        thread.stop()
+        with patch.object(window, "_refresh_canvas") as refresh:
+            for behind, since, frames in ((0, 0, 1), (.04, .4, 0), (.04, .6, 1)):  # a frame takes 0.1 s here
+                refresh.reset_mock()
+                thread.behind, view.frame_seconds, window._last_frame = behind, .1, time.monotonic() - since
+                window._refresh_frame()
+                assert refresh.call_count == frames, (behind, since)
+
+        item = scene.part_items[window._add_part("resistor", QPointF(900, 600))]
+        for change in (lambda: item.setRotation(90), lambda: item.set_mirrored(True),
+                       lambda: item.set_caption_offset(QPointF(15, 30)), lambda: item.setRotation(180)):
+            before = item.caption_bounds()
+            change()
+            slot = item._measure_slot()
+            assert item._caption_slot() == slot != before, "A name keeps the place that it had before the change"
+            assert item.caption_bounds() == item._upright_transform(slot.center()).mapRect(slot)
+    finally:
+        close_fixture(window)
+
+
 def check_serial_lines(app) -> None:
     """The Serial page has the rates of MCU Flasher, follows the sketch, and says what is wrong with a wired line."""
     window = ghost_window()
@@ -2514,6 +2563,24 @@ def check_serial_lines(app) -> None:
             window._receive_serial(second, b"Hello from the Uno", 0, 9600)
         assert "Hello" in serials[second].view.toPlainText()
         assert "Hello" not in serials[first].view.toPlainText()
+
+        def rewire(*ends):
+            for wid in tuple(scene.wire_items):
+                scene.remove_wire(wid)
+            for a, b in ends:
+                assert scene.wire(a, b)
+            window._update_uart_links()
+
+        rewire(((first, "1"), (first, "0")))
+        assert window._uart_links == {(first, 0): [(first, 0)]}, "A board hears itself when its TX is wired to its RX"
+        rewire(((first, "1"), (second, "10")), ((first, "0"), (second, "11")))
+        assert not window._uart_links and window._soft_lines == {(first, 0): board_pin(first, 1)}
+        assert set(window.engine._readers) == {board_pin(first, 0)}, "SoftwareSerial reaches a hardware port both ways"
+
+        esp = window._add_part("board:esp32-devkit-v4", QPointF(700, 0))
+        window._programs[esp].esp.uarts = {0: (1, 3), 1: (27, 26), 2: (25, 4)}  # Serial1 and Serial2 on their usual pins
+        rewire(((first, "1"), (esp, "26")), ((esp, "27"), (esp, "4")), ((esp, "25"), (first, "0")))
+        assert window._uart_links == {(first, 0): [(esp, 1)], (esp, 1): [(esp, 2)], (esp, 2): [(first, 0)]}
     finally:
         close_fixture(window)
 
@@ -2582,6 +2649,7 @@ CHECKS = (
     check_plugged_parts,
     check_button_flow,
     check_flow_direction,
+    check_drawing_and_engine_take_turns,
     check_serial_lines,
     check_older_sizes,
 )

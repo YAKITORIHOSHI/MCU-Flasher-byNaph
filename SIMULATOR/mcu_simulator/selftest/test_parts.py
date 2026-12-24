@@ -13,12 +13,13 @@ from unittest.mock import patch
 sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parents[1])]
 
 from sim.avr import peripherals as p
+from sim.circuit import solve
 from sim.engine import EngineThread, SimulatorEngine
 from sim.esp32 import ESP_BOARDS
 from sim.parts import create_part
 from sim.pinhub import I2CBus, MCU, board_pin
 from sim.tools import AvrAssembler
-from sim.uart import received
+from sim.uart import UARTS, received
 from main.core.constants import MONITOR_BAUD_RATES
 
 PASS = 0
@@ -659,6 +660,73 @@ def test_serial_serial():
     check("tx byte observed", got and got[0] == 72, f"got={got}")
 
 
+def test_uart_pins():
+    """An ESP32's serial ports are on the pins that the sketch gave them, which the GPIO matrix tells."""
+    print("UART pins")
+    for key, default, routed, one in (("esp32", (1, 3), 0x80, (27, 26)), ("esp32s3", (43, 44), 0x80, (16, 15)), ("esp32c3", (21, 20), 0x40, (19, 18))):
+        chip = UARTS[key]
+        nothing = {"matrix": [0x100 if chip.pins > 22 else 0x80] * chip.pins, "pads": [(chip.direct[4] ^ 1) << 12] * 2,
+                   **{f"rx{uart}": [0] for uart in range(len(chip.signals))}}
+        check(f"{key}: Serial alone is on the board's own pins", chip.ports(default, nothing) == {0: default})
+        matrix = list(nothing["matrix"])
+        matrix[one[0]] = chip.signals[1]
+        chosen = {**nothing, "matrix": matrix, "rx1": [routed | one[1]]}
+        check(f"{key}: Serial1 has both of its pins", chip.ports(default, chosen) == {0: default, 1: one}, f"{chip.ports(default, chosen)}")
+        listens = {**nothing, "rx1": [routed | one[1]]}
+        check(f"{key}: a port may only listen", chip.ports(default, listens) == {0: default, 1: (None, one[1])})
+    chip = UARTS["esp32"]
+    words = {"matrix": [0x100] * 40, "pads": [4 << 12] * 2, "rx0": [0], "rx1": [0], "rx2": [0]}
+    check("a port on its direct pads", chip.ports((1, 3), words) == {0: (1, 3), 2: (17, 16)})
+
+
+def test_software_serial():
+    """A hardware port and a plain Uno pin hear each other bit by bit, and two Unos keep the time between edges."""
+    print("SoftwareSerial")
+    eng = SimulatorEngine()
+    eng.replace_circuit([], [((MCU, ("uno-2", 1)), (MCU, 10)), ((MCU, ("uno-2", 0)), (MCU, 11)), ((MCU, 3), (MCU, ("uno-2", 3)))],
+                        board_keys={MCU: "uno", "uno-2": "uno"})
+    toggle = "sbi 0x0A, 3\nsbi 0x0B, 3\nagain:\nsbi 0x09, 3\nldi r24, 60\nwait:\ndec r24\nbrne wait\nrjmp again"
+    for uid, source in ((MCU, toggle), ("uno-2", "spin:\nrjmp spin")):
+        eng._build_machine(eng.unos[uid], AvrAssembler().assemble_to_bytes(source, 32768))
+        eng.unos[uid].started = True
+    eng.running = True
+    width, seen, edges, heard = 16_000_000 / 9600, [], [], []
+    eng.on("line_byte", lambda **byte: heard.append(byte))
+    machine, other = eng.unos[MCU].machine, eng.unos["uno-2"].machine
+    watch = lambda target, pin, log, real: lambda number, level: (
+        log.append((target.cpu.cycles, level)) if number == pin else None, real(number, level))[1]
+    machine.set_external_input = watch(machine, 10, seen, machine.set_external_input)
+    other.set_external_input = watch(other, 3, edges, other.set_external_input)
+    eng.run_slice(8192)
+    eng.set_serial_lines({("uno-2", 1): MCU}, {("uno-2", 0): (("uno-2", 0), 9600, (10, 11))})
+    seen.clear()
+    eng.send_line(("uno-2", 1), b"U", 9600)  # every bit of a U differs from the one before
+    eng.run_slice(int(width * 12))
+    gaps = [round((b - a) / width, 2) for (a, _), (b, _) in zip(seen, seen[1:])]
+    check("a hardware port's byte reaches the plain pin with the right bits",
+          len(gaps) == 9 and all(abs(gap - 1) < .05 for gap in gaps) and not seen[0][1], f"{gaps} {seen}")
+    check("and its wire is free afterwards", not eng.hub.sending)
+    gaps = {b - a for (a, _), (b, _) in zip(edges[2:], edges[3:])}  # the processor looks for events every 16 instructions
+    check("another Uno's edges keep their time", len(edges) > 20 and max(gaps) - min(gaps) <= 100, f"{len(edges)} {gaps}")
+
+    for level in (0, *(ord("k") >> bit & 1 for bit in range(8)), 1):
+        eng.hub.mcu_update(11, mode="out", level=level)
+        eng.run_slice(round(width))
+    eng.run_slice(round(width * 2))
+    check("what a plain pin sends reaches the hardware port", heard == [{"byte": ord("k"), "board_id": "uno-2", "uart": 0}], f"{heard}")
+
+
+def test_runaway_sketch():
+    """An Uno that calls itself without end starts again, as a real one does, and the rest goes on."""
+    print("runaway sketch")
+    eng, restarts = make_engine("again:\nrcall again"), []
+    eng.on("reset", lambda reason, board_id: restarts.append((board_id, reason)))
+    eng.unos[MCU].started = eng.running = True
+    done = eng.run_slice(160_000)
+    check("the engine goes on", done >= 160_000 and eng.running, f"{done}")
+    check("the board restarts", restarts and restarts[0][0] == MCU and "memory" in restarts[0][1], f"{restarts[:2]}")
+
+
 def test_integrated_circuits():
     print("powered IC library")
     eng = SimulatorEngine()
@@ -1209,6 +1277,37 @@ def test_usb_undervolt():
           and not eng.browned_out)
 
 
+def test_solutions_are_kept():
+    """A fade and an unchanged pin must not solve the circuit again, and the numbers must stay those of a fresh one."""
+    print("kept circuit solutions")
+
+    def fade(duties):
+        eng = SimulatorEngine()
+        led = create_part("led", "led", {})
+        eng.replace_circuit([led, create_part("resistor", "r", {"ohms": 220})],
+                            [((MCU, 9), ("r", "1")), (("r", "2"), ("led", "A")), (("led", "K"), (MCU, "GND1"))])
+        eng.set_live(True)
+        eng.set_usb_power((MCU,))
+        eng.usb_rails = ()  # its voltage follows the load, which is not what this looks at
+        seen, solves = {}, []
+        with patch("sim.pinhub.solve", lambda *given: solves.append(1) or solve(*given)):
+            for duty in duties:
+                eng.hub.mcu_update(9, mode="out", level=1, duty=duty, freq=490)
+                seen[duty] = [flow for branch in eng.hub.part_branches["led"] for flow in branch.flows]
+        return seen, len(solves), eng
+
+    duties = [step / 64 for step in range(1, 64)]
+    seen, solves, eng = fade(duties)
+    check("a fade solves its circuit for on and off only", solves <= 4, solves)
+    check("every brightness has the currents of a fresh circuit",
+          all(seen[duty] == fade([duty])[0][duty] for duty in duties[::9]) and seen[duties[0]] != seen[duties[-1]])
+    with patch.object(eng.hub, "recompute") as recompute:
+        eng.hub.mcu_update(9, mode="out", level=1, duty=duties[-1], freq=490)
+        check("a pin that keeps its state costs nothing", not recompute.called)
+        eng.hub.mcu_update(9, mode="out", level=0)
+        check("a pin that changes is worked out", recompute.called)
+
+
 def test_engine_leaves_room_for_the_window():
     """A circuit that is too heavy for real time must not keep Python's lock from the window."""
     print("engine thread behind real time")
@@ -1300,9 +1399,9 @@ def main() -> int:
         test_button_led_loopback, test_pot_adc, test_led_pwm, test_led_burnout, test_reset_header,
         test_3v3_rail, test_reset_button,
         test_servo_pulse, test_continuous_servo, test_component_supply_rails, test_hcsr04, test_dht22, test_oled_i2c,
-        test_lcd_hd44780, test_serial_serial, test_integrated_circuits, test_board_power,
+        test_lcd_hd44780, test_serial_serial, test_uart_pins, test_software_serial, test_runaway_sketch, test_integrated_circuits, test_board_power,
         test_board_load_meter, test_dc_supply_meter, test_passive_stress, test_supply_stress,
-        test_damage_isolation, test_usb_undervolt, test_engine_leaves_room_for_the_window,
+        test_damage_isolation, test_usb_undervolt, test_solutions_are_kept, test_engine_leaves_room_for_the_window,
     ]
     for t in tests:
         try:

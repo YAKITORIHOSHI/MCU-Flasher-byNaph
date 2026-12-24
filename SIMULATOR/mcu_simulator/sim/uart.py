@@ -1,7 +1,8 @@
-"""Serial lines: what a receiver reads at another baud rate, and which pins an ESP32's UARTs are on."""
+"""Serial lines: what a receiver reads at another baud rate, SoftwareSerial, and which pins an ESP32's UARTs are on."""
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from math import ceil
 
@@ -42,9 +43,77 @@ def rate_name(baud: float, rates) -> int:
     return nearest if abs(nearest / baud - 1) < .045 else round(baud)
 
 
+class LineSender:
+    """Puts the bytes of a hardware TX on its wire bit by bit, for an Uno that reads them with SoftwareSerial."""
+    LIMIT = 4096  # bytes that may wait, such as while the Uno falls behind
+
+    def __init__(self, engine, key, uno: str):
+        self.engine, self.key, self.uno = engine, key, uno
+        self.waiting, self.bits = deque(), deque()
+
+    def send(self, data: bytes, rate: float) -> None:
+        width = self.engine.freq / rate
+        self.waiting += [(byte, width) for byte in data[:self.LIMIT - len(self.waiting)]]
+        if self.engine.hub.sending.get(self.key) is not self:
+            self.engine.hub.sending[self.key] = self
+            self.bits.clear()
+            self.at = self.engine.unos[self.uno].machine.cpu.cycles
+            self.engine.at_uno_cycle(self.uno, self.at, self._step)
+
+    def _step(self) -> None:
+        hub = self.engine.hub
+        if hub.sending.get(self.key) is not self:
+            return
+        if not self.bits:
+            if not self.waiting:
+                del hub.sending[self.key]
+                return
+            byte, width = self.waiting.popleft()
+            self.bits += [(level, width) for level in (0, *(byte >> bit & 1 for bit in range(8)), 1)]
+        level, width = self.bits.popleft()
+        hub.send_bit(self.key, level)
+        self.at += width
+        self.engine.at_uno_cycle(self.uno, self.at, self._step)
+
+
+class LineReader:
+    """Reads what an Uno sends with SoftwareSerial to a hardware RX, at the rate of that RX."""
+
+    def __init__(self, engine, port: tuple[str, int], rate: float, drivers: tuple):
+        self.engine, self.port, self.width, self.drivers = engine, port, engine.freq / rate, drivers
+        self.wanted = port, rate, drivers
+        self.uno = None
+        self.level, self.bit = 1, None
+
+    def edge(self, level: int) -> None:
+        fell, self.level = level < self.level, level
+        if not fell or self.bit is not None:
+            return
+        driver = next((key for key in self.drivers if self.engine.hub.mcu.get(key, {}).get("mode") == "out"), None)
+        if driver is None:
+            return  # a loose wire is no start bit
+        self.uno = self.engine.board_of(driver)
+        self.bit = self.byte = 0
+        self.at = self.engine.unos[self.uno].machine.cpu.cycles + 1.5 * self.width
+        self.engine.at_uno_cycle(self.uno, self.at, self._sample)
+
+    def _sample(self) -> None:
+        if self.bit is None:
+            return
+        if self.bit == 8:  # the stop bit
+            self.bit = None
+            board, uart = self.port
+            self.engine.emit("line_byte", byte=self.byte, board_id=board, uart=uart)
+            return
+        self.byte |= self.level << self.bit
+        self.bit += 1
+        self.at += self.width
+        self.engine.at_uno_cycle(self.uno, self.at, self._sample)
+
+
 @dataclass(frozen=True)
 class EspUarts:
-    """Where a chip keeps its UART settings. The signals are the numbers of TX in the GPIO matrix."""
+    """Where a chip keeps its UART settings. The signals are the numbers of TX and RX in the GPIO matrix."""
     bases: tuple[int, ...]
     signals: tuple[int, ...]
     matrix: int
@@ -55,7 +124,8 @@ class EspUarts:
     def queries(self) -> dict[str, str]:
         """Commands for QEMU's monitor that read the pins."""
         _, tx, rx, base, _ = self.direct
-        return {"matrix": f"xp /{self.pins}wx {self.matrix:#x}", "pads": f"xp /2wx {base:#x}"}
+        inputs = {f"rx{uart}": f"xp /1wx {self.matrix - 0x400 + 4 * signal:#x}" for uart, signal in enumerate(self.signals)}
+        return {"matrix": f"xp /{self.pins}wx {self.matrix:#x}", "pads": f"xp /2wx {base:#x}", **inputs}
 
     def rate_query(self, uart: int) -> str:
         return f"xp /4wx {self.bases[uart] + 0x14:#x}"
@@ -74,19 +144,25 @@ class EspUarts:
         fits = ((40e6 / divider / first, first) for first in range(1, 40))
         return [rate for rate, first in fits if ceil(40e6 / 4095 / rate) == first]
 
-    def ports(self, default: tuple[int, int], matrix: list[int], pads: list[int]) -> dict:
-        """{UART: (TX, RX)}. RX is None where only the wiring can tell, since QEMU does not keep that setting."""
-        found = {0: default}
-        for pin, setting in enumerate(matrix):
+    def ports(self, default: tuple[int, int], words: dict[str, list[int]]) -> dict:
+        """{UART: (TX, RX)} from the answers to queries(). A pin that the sketch leaves out is None."""
+        sending, reading = {0: default[0]}, {0: default[1]}
+        for pin, setting in enumerate(words["matrix"]):
             if (signal := setting & 0x1FF) in self.signals:
                 uart = self.signals.index(signal)
                 if (uart, pin) != (0, default[0]):
-                    found[uart] = pin, None
+                    sending[uart] = pin
         uart, tx, rx, _, function = self.direct
-        sends, reads = (word >> 12 & 7 == function for word in (pads if tx < rx else pads[::-1]))
-        if sends or reads:
-            found[uart] = tx if sends else found.get(uart, (None,))[0], rx if reads else None
-        return found
+        pads = words["pads"] if tx < rx else words["pads"][::-1]
+        for pins, pin, pad in ((sending, tx, pads[0]), (reading, rx, pads[1])):
+            if pad >> 12 & 7 == function:
+                pins[uart] = pin
+        routed = 0x40 if self.pins == 22 else 0x80  # the bit that sends RX through the matrix, above the pin and its inverter
+        for uart in range(len(self.signals)):
+            setting = words[f"rx{uart}"][0]
+            if setting & routed and (pin := setting & (routed >> 1) - 1) < self.pins:
+                reading[uart] = pin
+        return {uart: (sending.get(uart), reading.get(uart)) for uart in sorted({*sending, *reading})}
 
 
 UARTS = {
