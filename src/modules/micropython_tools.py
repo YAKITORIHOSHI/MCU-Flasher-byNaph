@@ -191,7 +191,7 @@ def venv_python(root: Path) -> Path:
 
 def _create_venv(base: Path, root: Path, *, copies: bool = False, **options) -> None:
     """Create a managed environment with Bootstrap's virtualenv on embeddable Windows Python."""
-    from src.modules.windows_virtualenv import embeddable_python, virtualenv_arguments
+    from src.modules.windows_virtualenv import embeddable_python, give_own_interpreter, virtualenv_arguments
 
     copy = ["--copies"] if copies else []
     if embeddable_python(base):
@@ -202,6 +202,7 @@ def _create_venv(base: Path, root: Path, *, copies: bool = False, **options) -> 
     else:
         arguments = ["-m", "venv", "--without-pip", *copy, root]
     run_tool([base, "-I", "-B", *arguments], **options)
+    give_own_interpreter(base, root)
 
 
 def _record(path: Path) -> dict:

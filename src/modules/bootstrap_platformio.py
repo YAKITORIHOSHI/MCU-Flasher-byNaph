@@ -178,10 +178,10 @@ class _ParallelTarWriter:
     """Write regular TAR members from a pool while one thread decompresses.
 
     Uses tarfile's own data filter for the identical path and mode policy. Links,
-    directories, large files and anything the filter refuses go through the
-    original extraction, which stays authoritative for those decisions.
+    very large files and anything the filter refuses go through the original
+    extraction, which stays authoritative for those decisions.
     """
-    MAX_FILE = 16 * 1024 * 1024
+    MAX_FILE = 64 * 1024 * 1024  # Compilers are 20 to 40 MB; the pool bounds what waits in memory.
 
     def __init__(self, archive):
         from src.modules.bootstrap_file_pool import FilePool
@@ -190,7 +190,7 @@ class _ParallelTarWriter:
         self._directories = set()
 
     def accept(self, item, destination):
-        if not item.isreg() or item.size > self.MAX_FILE:
+        if not (item.isreg() or item.isdir()) or item.size > self.MAX_FILE:
             return False
         import tarfile
         try:
@@ -200,10 +200,12 @@ class _ParallelTarWriter:
         if member is None:
             return False
         target = os.path.join(destination, *member.name.split("/"))
-        parent = os.path.dirname(target)
+        parent = target if item.isdir() else os.path.dirname(target)
         if parent not in self._directories:
             os.makedirs(parent, exist_ok=True)
             self._directories.add(parent)
+        if item.isdir():
+            return True
         with self._archive.extractfile(item) as stream:
             data = stream.read()
         self._pool.submit(self._write, target, data, member.mode, member.mtime, size=len(data))
@@ -237,6 +239,7 @@ def parallel_archive_writes():
     if not hasattr(tarfile, "data_filter"):
         yield
         return
+    import click
     from platformio.package.unpack import ExtractArchiveItemError, FileUnpacker, TARArchiver
     original, original_item = FileUnpacker.unpack, TARArchiver.extract_item
 
@@ -246,7 +249,7 @@ def parallel_archive_writes():
         if writer is not None:
             if writer.accept(item, dest_dir):
                 return None
-            # A later link or directory may depend on files already queued.
+            # A later link may depend on files already queued.
             writer.wait()
         return original_item(self, item, dest_dir, **kwargs)
 
@@ -258,9 +261,23 @@ def parallel_archive_writes():
                             check_unpacked=check_unpacked, silent=silent)
         destination = os.getcwd() if dest_dir is None else dest_dir
         archiver._mcu_writer = writer = _ParallelTarWriter(archiver._afo)
+        # PlatformIO lists the archive first, which decompresses all of it twice. Extract
+        # while listing instead, and measure progress by the compressed bytes read so far.
+        stream, size = archiver._afo.fileobj, max(1, os.path.getsize(self.path))
+        source = getattr(stream, "fileobj", None) or getattr(stream, "_fp", None) or stream
+        shown = 0
         try:
-            original(self, destination, with_progress=with_progress, check_unpacked=False, silent=silent)
+            if not silent:
+                click.echo("Unpacking 0%" if with_progress else "Unpacking...", nl=not with_progress)
+            for item in archiver._afo:
+                archiver.extract_item(item, destination)
+                percent = min(90, source.tell() * 100 // size // 10 * 10)
+                if with_progress and not silent and percent > shown:
+                    shown = percent
+                    click.echo(f" {percent}%", nl=False)
             writer.finish()
+            if with_progress and not silent:
+                click.echo(" 100%")
         finally:
             archiver._mcu_writer = None
             writer.close()

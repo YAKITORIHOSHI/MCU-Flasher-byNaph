@@ -1423,7 +1423,7 @@ class BootstrapGUI:
             self._native_window.pump()
 
     def ask_purpose(self, core) -> str:
-        """First start only: ask Standard Arduino, MicroPython or both before anything downloads.
+        """First start only: ask Standard Arduino, MicroPython or both, while the parts all need install.
 
         Every other start, and a start that cannot show the question, keeps the recorded
         purpose (an existing installation is recorded from what it has)."""
@@ -2614,15 +2614,23 @@ def _ensure_pywin32_system32_dlls(target_venv: Optional[Path] = None) -> None:
 
 
 def _preseed_venv_site_packages(venv_dir: Path) -> int:
-    """Leave distribution installation to the target interpreter's normal pip.
+    """Give env the Qt wheels the release ZIP already carries; every other package stays with pip.
 
     Copying individual missing trees can mix old metadata with newer payloads
-    and carry console scripts bound to the base interpreter. The base runtime
-    can itself contain conflicting versions, so no unverified files are seeded
-    into either fresh or existing environments. Dependency checks below install
-    missing distributions through pip without merging host metadata or scripts.
+    and carry console scripts bound to the base interpreter, so only complete,
+    unambiguous Qt wheels are used, and only while env has none.
     """
-    return 0
+    if sys.platform != "win32":
+        return 0
+    from src.modules.windows_virtualenv import reuse_bundled_qt
+    try:
+        count = reuse_bundled_qt(SCRIPT_DIR / "src/_python/Lib/site-packages", venv_dir / "Lib/site-packages")
+    except Exception as error:  # pylint: disable=broad-except
+        warn(f"The Qt files of this copy could not be used ({error}); they are downloaded instead.")
+        return 0
+    if count:
+        ok("Qt is already part of this copy; it is not downloaded again.")
+    return count
 
 
 def _get_target_site_packages_dirs() -> list[str]:
@@ -2856,6 +2864,7 @@ PIP_PACKAGES_SPEC = [
         "name": "esptool",
         "check": _check_import_esptool,
         "pip_args": ["esptool"],
+        "source_only": True,
         "critical": True,
     },
     {
@@ -2863,6 +2872,7 @@ PIP_PACKAGES_SPEC = [
         "name": "pywebview",
         "check": _check_import_pywebview,
         "pip_args": ["pywebview"],
+        "source_only": True,  # Its proxy_tools; "--only-binary" went back to pywebview 3 to avoid it.
         "critical": True,
     },
     {
@@ -3182,6 +3192,23 @@ def ensure_pip_packages_parallel(
     preserve_temporary = False
     # Retry genuine absolute-deadline failures, never quiet pip output.
     _DOWNLOAD_MAX_RETRIES = 2
+    build_tool_lock = threading.Lock()
+
+    def _ensure_build_tool():
+        # Some packages (esptool) publish source only and build with setuptools.
+        # The bundled Windows Python reads its ._pth file and ignores PYTHONPATH,
+        # which pip's isolated build environment depends on, so the build finds
+        # setuptools only in env itself. Put the pinned setuptools there first;
+        # otherwise one source build fails the shared transaction for everyone.
+        with build_tool_lock:
+            if _check_spec("setuptools"):
+                return
+            setuptools_pin = [arg for arg in _MBED_PYTHON_REQUIREMENTS if str(arg).lower().startswith("setuptools")]
+            status("Installing the build tool that source-only packages need (setuptools)...")
+            if not _run_pip_install(["--no-warn-script-location", "--find-links", str(wheelhouse), *setuptools_pin],
+                                    only_binary=True):
+                status("setuptools could not be installed first; packages are installed together anyway.")
+            importlib.invalidate_caches()
 
     def _download_one(spec):
         sid = spec["id"]
@@ -3191,18 +3218,18 @@ def ensure_pip_packages_parallel(
         max_attempts = _DOWNLOAD_MAX_RETRIES + 1
 
         target_py = _get_target_python()
+        if spec.get("source_only"):  # Built here, while the other packages download.
+            _ensure_build_tool()
+            source = ["wheel", *spec["pip_args"], "--wheel-dir", str(worker_dir)]
+        else:
+            source = ["download", *spec["pip_args"], "--dest", str(worker_dir), "--only-binary", ":all:"]
         cmd = [
             str(target_py),
             "-m",
             "pip",
-            "download",
-            *spec["pip_args"],
-            "--dest",
-            str(worker_dir),
+            *source,
             "--disable-pip-version-check",
             "--prefer-binary",
-            "--only-binary",
-            ":all:",
             "--retries",
             "3",
             "--timeout",
@@ -3266,6 +3293,8 @@ def ensure_pip_packages_parallel(
                     phase_events += 1
                     _set_state(sid, status_text="Downloading...", pct=min(68, 34 + phase_events * 3))
                     status(f"{spec['name']}: {line.strip()}")
+                elif low.startswith(("installing build dependencies: started", "building wheel for")):
+                    _set_state(sid, status_text="Building...", pct=60)
                 elif low.startswith("saved "):
                     _set_state(sid, status_text="Saving packages...", pct=70)
                     status(f"{spec['name']}: {line.strip()}")
@@ -3313,7 +3342,10 @@ def ensure_pip_packages_parallel(
             max_workers=download_workers,
             thread_name_prefix="BootstrapPipDownload",
         ) as executor:
-            future_map = {executor.submit(_download_one, spec): spec for spec in missing_specs}
+            # The largest download and the builds first, so that no worker ends with one of them alone.
+            longest_first = sorted(missing_specs, key=lambda spec: not (
+                spec.get("source_only") or spec["id"] in ("pyside6", "pyqt5_qscintilla")))
+            future_map = {executor.submit(_download_one, spec): spec for spec in longest_first}
             for future in concurrent.futures.as_completed(future_map):
                 spec = future_map[future]
                 sid = spec["id"]
@@ -3362,18 +3394,7 @@ def ensure_pip_packages_parallel(
         if gui and getattr(gui, "_closed", False):
             return False
 
-        # Some packages (esptool) publish source only and build with setuptools.
-        # The bundled Windows Python reads its ._pth file and ignores PYTHONPATH,
-        # which pip's isolated build environment depends on, so the build finds
-        # setuptools only in env itself. Put the pinned setuptools there first;
-        # otherwise one source build fails the shared transaction for everyone.
-        if not _check_spec("setuptools"):
-            setuptools_pin = [arg for arg in _MBED_PYTHON_REQUIREMENTS if str(arg).lower().startswith("setuptools")]
-            status("Installing the build tool that source-only packages need (setuptools)...")
-            if not _run_pip_install(["--no-warn-script-location", "--find-links", str(wheelhouse), *setuptools_pin],
-                                    only_binary=True):
-                status("setuptools could not be installed first; packages are installed together anyway.")
-            importlib.invalidate_caches()
+        _ensure_build_tool()  # A failed build above is repeated by the installation below.
 
         # Build one top-level install argument list.  Deduplicate while preserving
         # specification order.
@@ -7974,10 +7995,10 @@ def ensure_arduino_cli() -> bool:
 
     Priority:
       1. Already on PATH / known install dirs → nothing to do.
-      2. The MSI in installers/ (downloaded when absent). winget is never used:
+      2. The official ZIP for this account only, checked against Arduino's checksums:
+         it asks for no permission, so setup never waits at a prompt nobody sees.
+      3. The MSI in installers/ (downloaded when absent). winget is never used:
          its source can be missing on a fresh Windows (0x8a15000f).
-      3. The official ZIP for this account only, checked against Arduino's checksums,
-         when the MSI cannot run.
     """
     global _LAST_ARDUINO_CLI_ERROR
     _LAST_ARDUINO_CLI_ERROR = ""
@@ -7991,7 +8012,7 @@ def ensure_arduino_cli() -> bool:
     section("Installing Arduino-CLI")
     if broken := find_arduino_cli():
         warn(f"Arduino-CLI at {broken} does not run; installing a working copy.")
-    if not _install_arduino_cli_with_msi() and not _install_arduino_cli_for_user():
+    if not _install_arduino_cli_for_user() and not _install_arduino_cli_with_msi():
         fail(_LAST_ARDUINO_CLI_ERROR or "The Arduino CLI installer did not finish.")
         return False
 
@@ -9996,8 +10017,11 @@ def _activate_bootstrap_venv(venv_dir: Path, venv_python: Path) -> bool:
         current_exe = Path(_ORIGINAL_PYTHON_EXECUTABLE).resolve()
         if venv_dir.resolve() not in current_exe.parents:
             _repair_venv_in_place(venv_dir, current_exe)
+            from src.modules.windows_virtualenv import give_own_interpreter
+            if give_own_interpreter(current_exe.with_name("python.exe"), venv_dir):
+                _record_bootstrap_log("OK", "env has its own Python again; MCU Lite needs it.")
     except Exception:
-        pass
+        _record_bootstrap_exception("The Python environment was not repaired; the next start tries again")
 
     functional = False
     try:
@@ -10129,7 +10153,7 @@ def _stream_offline_setup_output(gui, process, *, completion_timeout=10, drain_t
     from collections import deque
     from queue import Empty, Full, Queue
     import psutil
-    from src.modules.bootstrap_output import PackageOutput, output_chunks
+    from src.modules.bootstrap_output import PackageOutput, board_tools_percent, output_chunks
     signals = getattr(gui, "_signals", None)
     if threading.get_ident() == getattr(signals, "thread_id", None):
         raise RuntimeError("Offline setup output must be read on the setup worker, not the GUI thread")
@@ -10154,6 +10178,9 @@ def _stream_offline_setup_output(gui, process, *, completion_timeout=10, drain_t
             if kind == "progress":
                 gui.update_platformio_progress_block(text)
                 gui.set_status(text.splitlines()[0].strip())
+                share = board_tools_percent(text)
+                if share is not None:
+                    gui.set_progress_percent(max(share, gui._current_step_pct))
             elif kind == "clear":
                 gui.clear_platformio_progress_block()
             elif kind == "status":
@@ -10442,10 +10469,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             if _activate_bootstrap_venv(venv_dir, venv_python):
                 gui.root.after(0, lambda: gui.log_ok("Existing env folder found; using it."))
                 is_in_venv = True
-                try:
-                    _preseed_venv_site_packages(venv_dir)
-                except Exception:
-                    pass
+                _preseed_venv_site_packages(venv_dir)
             else:
                 gui.root.after(0, lambda: gui.log_warn(
                     "Existing env could not be activated; it will be recreated."
@@ -10537,6 +10561,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                     gui.root.after(0, lambda: gui.log_ok(
                         "env folder created; continuing setup in this window."
                     ))
+                    _preseed_venv_site_packages(venv_dir)
                 else:
                     def _venv_activate_fail():
                         gui.log_fail(f"Could not activate env at {venv_python}")
@@ -10574,6 +10599,14 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                     gui.restart_for_window = True
                 gui.close()
                 return
+
+        # First start: ask at once what this installation is for. Every answer needs the parts installed
+        # until it is used below, so nobody has to come back to the window for it later.
+        from concurrent.futures.thread import ThreadPoolExecutor
+        from src.modules import setup_purpose
+        purpose_core = Path(os.environ.get("PLATFORMIO_CORE_DIR") or _get_safe_platformio_core_dir(SCRIPT_DIR))
+        purpose_answer = ThreadPoolExecutor(1, thread_name_prefix="MCUSetupPurpose").submit(
+            gui.ask_purpose, purpose_core)
 
         # Use one Administrator approval for the bundled Windows USB drivers.
         (
@@ -10661,11 +10694,9 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                         "start tries again."))
 
         # ── What this installation is for (first start only) ─────────
-        # Asked before any board, library, toolchain, PlatformIO or ESP-IDF download, so
-        # only the chosen part is prepared. The other one can be added later in Settings.
-        purpose_core = Path(os.environ.get("PLATFORMIO_CORE_DIR") or _get_safe_platformio_core_dir(SCRIPT_DIR))
-        from src.modules import setup_purpose
-        setup_purpose_chosen = gui.ask_purpose(purpose_core)
+        # No board, library, toolchain or ESP-IDF download starts before the answer, so only the
+        # chosen part is prepared. The other one can be added later in Settings.
+        setup_purpose_chosen = purpose_answer.result()
         if getattr(gui, "_closed", False):
             return
         arduino_wanted = setup_purpose_chosen in (setup_purpose.ARDUINO, setup_purpose.BOTH)
@@ -10679,8 +10710,9 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             # PlatformIO heading so PlatformIO's lines are not logged under Arduino-CLI's.
             gui.root.after(0, lambda: gui.log_section("Checking Arduino-CLI"))
             if not ensure_arduino_cli():
-                _fail_and_exit("Arduino-CLI", "Failed to install Arduino-CLI.")
-                return
+                gui.root.after(0, lambda: gui.log_warn(
+                    "Arduino-CLI is not installed yet; only boards that PlatformIO does not support need it. "
+                    "The next start tries again."))
 
             # ── PlatformIO + Board Toolchains (combined step) ───────────────
             gui.root.after(0, lambda: gui.log_section("Checking PlatformIO & Board Toolchains"))
@@ -10700,55 +10732,57 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             with _bootstrap_tool_store_lease(gui, offline_core), package_locks():
                 _heal_board_preparation(gui, offline_core, boards_dir)
                 bootstrap_recovery.begin(offline_core)
-                # Offer configured missing packages the verified release before normal
-                # package setup; complete stores skip it. Invalid existing data stops
-                # this step rather than allowing a fallback to replace those files.
-                try:
-                    seeded = _ensure_platformio_core_prebuilt(gui)
-                except Exception as exc:
-                    _record_bootstrap_exception("PlatformIO release seed preparation failed")
-                    _fail_and_exit("PlatformIO release seed", str(exc))
-                    return
-                if not seeded:
-                    gui.root.after(0, lambda: gui.log_warn(
-                        "Pre-built toolchains archive not used; continuing with direct PlatformIO toolchain setup."
-                    ))
+                from src.modules.offline_bootstrap import (board_stage_arguments, board_store_ready,
+                                                           clean_bootstrap_environment, ready, requested_plan)
+                from src.modules.offline_mode import finish_bootstrap, offline_enabled
+                offline_plan, offline_plan_path = requested_plan()
+                # Offline Mode and an explicit plan prepare every declared variant. Otherwise setup is quick,
+                # as on Linux: the default boards' and every ESP32 board's tools, others on their first compile.
+                complete_preparation = offline_enabled() or bool(offline_plan_path)
+                if complete_preparation:
+                    # Offer configured missing packages the verified release before normal
+                    # package setup; complete stores skip it. Invalid existing data stops
+                    # this step rather than allowing a fallback to replace those files.
+                    try:
+                        seeded = _ensure_platformio_core_prebuilt(gui)
+                    except Exception as exc:
+                        _record_bootstrap_exception("PlatformIO release seed preparation failed")
+                        _fail_and_exit("PlatformIO release seed", str(exc))
+                        return
+                    if not seeded:
+                        gui.root.after(0, lambda: gui.log_warn(
+                            "Pre-built toolchains archive not used; continuing with direct PlatformIO toolchain setup."
+                        ))
 
                 # Check PlatformIO
                 if not ensure_platformio(gui):
                     _fail_and_exit("PlatformIO Core", "Failed to install PlatformIO Core.")
                     return
 
-                # Prepare portable board-core folders used by the Board Browser.
-                if not ensure_arduino_avr_board():
-                    _fail_and_exit(
-                        "Arduino AVR Board Core",
-                        "The required Arduino AVR board folder could not be prepared.",
-                    )
-                    return
+                # Portable board-core folders for the Board Browser. Builds use the PlatformIO store, so a
+                # download that is refused here only leaves Resources without them until the next start.
+                for folder_name, prepare_folder in (("Arduino AVR", ensure_arduino_avr_board),
+                                                    ("ESP32", ensure_esp32_board_folder)):
+                    if not prepare_folder():
+                        gui.root.after(0, lambda folder_name=folder_name: gui.log_warn(
+                            f"The {folder_name} board folder is not in Resources yet; the next start tries again. "
+                            "Compile and Upload are not affected."))
 
-                if not ensure_esp32_board_folder():
-                    _fail_and_exit(
-                        "ESP32 Board Core",
-                        "The required ESP32 board folder could not be prepared.",
-                    )
-                    return
-
-                # All downloads belong to bootstrap. Prepare every declared package
-                # variant in the configured board packs before launching the workspace.
-                from src.modules.offline_bootstrap import clean_bootstrap_environment, ready, requested_plan
+                # The boards' own tools, before the workspace opens.
                 from src.modules.bootstrap_board_coverage import requested_board_sources
-                offline_plan, offline_plan_path = requested_plan()
                 offline_board_sources = requested_board_sources()
-                offline_packages_ready = ready(offline_core, offline_plan if offline_plan_path else None)
-                if offline_packages_ready and _SEED_REMAINING:
+
+                def boards_ready():
+                    return (ready if complete_preparation else board_store_ready)(
+                        offline_core, offline_plan if offline_plan_path else None)
+
+                offline_packages_ready = boards_ready()
+                if complete_preparation and offline_packages_ready and _SEED_REMAINING:
                     # The record of the last preparation predates a platform change (an update or
                     # a newer version a sketch asked for): prepare what that version needs now.
                     offline_packages_ready = False
                     gui.root.after(0, lambda count=_SEED_REMAINING: gui.log_dim(
                         f"{count} configured packages are not installed yet; preparing them now."))
-                # Package mode controls offline preparation records, not whether its default
-                # boards can build. SCons alone cannot resolve ESP32 Dev Module.
                 # Both first-run and --repair must prepare the configured packs.
                 if offline_board_sources or _explicit_setup_requested() or not offline_packages_ready:
                     try:
@@ -10761,8 +10795,8 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                         command += ["--plan", str(offline_plan_path)]
                     for source in offline_board_sources:
                         command += ["--board-source", str(source)]
-                    if offline_packages_ready:
-                        command += ["--coverage-only"]
+                    stage = board_stage_arguments(offline_core, offline_plan_path) if offline_packages_ready else (
+                        [] if complete_preparation else ["--catalog-only"])
                     gui.root.after(0, lambda: gui.log_section("Preparing configured board/library packs"))
                     # One automatic retry: a failed or stalled attempt is returned to the last safe
                     # point (its half-installed packages removed, finished ones kept, downloads
@@ -10784,10 +10818,10 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                         try:
                             if sys.platform == "win32" and os.name == "nt":
                                 from src.modules.windows_tool_session import spawn_windows_job
-                                process, job = spawn_windows_job(command, **child_options)
+                                process, job = spawn_windows_job(command + stage, **child_options)
                                 process._mcu_setup_job = job
                             else:
-                                process = subprocess.Popen(command, **child_options)
+                                process = subprocess.Popen(command + stage, **child_options)
                         except Exception:
                             gui._offline_setup_done.set()
                             raise
@@ -10795,15 +10829,16 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                         child_code = _stream_offline_setup_output(gui, process)
                         if getattr(gui, "_closed", False):
                             return
-                        if not child_code and ready(offline_core, offline_plan if offline_plan_path else None):
+                        if not child_code and boards_ready():
                             break
                         if attempt == 1:
                             gui.root.after(0, lambda: gui.log_warn(
                                 "Board preparation did not finish. Returning to the last safe point and trying again…"))
                             _heal_board_preparation(gui, offline_core, boards_dir, force=True)
-                            command = [part for part in command if part != "--coverage-only"]
+                            stage = [] if complete_preparation else ["--catalog-only"]
                             continue
-                        _fail_and_exit("Board/library packs", "Bootstrap preparation is incomplete. The workspace will not download missing dependencies.")
+                        _fail_and_exit("Board tools", "They could not be downloaded or unpacked completely; the log above "
+                                       "names the reason. Everything finished so far is kept: start MCU Flasher again to continue.")
                         return
                 if getattr(gui, "_closed", False):
                     return
@@ -10836,7 +10871,6 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                             "Some default board tools could not be restored; the next start tries again."))
                     if getattr(gui, "_closed", False):
                         return
-                from src.modules.offline_mode import finish_bootstrap
                 finish_bootstrap(offline_core)
                 bootstrap_recovery.finish(offline_core)
 
@@ -10870,23 +10904,15 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                     f"OpenCode AI Assistant is installed ({opencode_found}); Bootstrap keeps it as it is."))
             elif not _is_network_reachable(timeout=2.0):
                 opencode_damage = _damaged_opencode_installation()
-                if opencode_damage is None:
-                    _fail_and_exit(
-                        "OpenCode AI Assistant",
-                        "Internet connection is required to download and install OpenCode AI Assistant. Setup cannot proceed.",
-                    )
-                    return
-                # A damaged install launched the app before it was detected;
-                # offline, keep launching and repair on the next online start.
+                # Offline, keep launching and install or repair it on the next online start.
                 gui.root.after(0, lambda: gui.log_warn(
-                    f"OpenCode AI Assistant is damaged ({opencode_damage.path}); "
-                    "Bootstrap repairs it on the next start with an internet connection."))
+                    ("OpenCode AI Assistant is not installed; Bootstrap installs it" if opencode_damage is None else
+                     f"OpenCode AI Assistant is damaged ({opencode_damage.path}); Bootstrap repairs it")
+                    + " on the next start with an internet connection."))
             elif not ensure_opencode_cli(heading=False):  # Under the heading above.
-                _fail_and_exit(
-                    "OpenCode AI Assistant",
-                    "The required OpenCode AI Assistant is missing or could not be installed automatically.",
-                )
-                return
+                gui.root.after(0, lambda: gui.log_warn(
+                    "OpenCode AI Assistant could not be installed now; MCU Flasher opens without it and the "
+                    "next start tries again."))
 
 
         # ── Update checks ─────────────────────────────────────────────

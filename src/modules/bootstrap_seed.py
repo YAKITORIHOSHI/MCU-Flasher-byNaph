@@ -83,8 +83,10 @@ def prepare_scons(core, *, manager=None, log=print):
     destination = core / "packages" / spec.name
     if destination.exists():
         raise RuntimeError(f"SCons does not satisfy {spec.humanize()}: {destination}. Existing files were retained; package repair needs an explicit decision.")
-    log(f"Installing missing SCons through PlatformIO: {spec.humanize()}")
-    manager.install(spec, skip_dependencies=True)
+    from src.modules import board_packs
+    if not board_packs.install(core, {"packages": [spec]}, log=log):
+        log(f"Installing missing SCons through PlatformIO: {spec.humanize()}")
+        manager.install(spec, skip_dependencies=True)
     manager.memcache_reset()
     installed = valid_package(manager, spec)
     if not installed:

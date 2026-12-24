@@ -414,12 +414,16 @@ them, see the [README](README.md).
   while firmware is being written, erased or recovered.
 - **Setup and repair.** The first launch prepares a private Python runtime, the
   required packages, the board list and the boards' tools: every ESP32 board in
-  the board list (342 Arduino ESP32 boards, about 420 MB more to download, 1.6 GB
-  on disk), plus Arduino Uno and NodeMCU, so no ESP32 board waits for a download
-  on its first compile. It also installs the CP210x and CH34x USB drivers on
-  Windows, in its own setup window. MCU Flasher, MCU Lite and MCU Simulator are added to the
-  Windows Start menu, with their icons even when the app runs from a network
-  share, and to All Apps on Ubuntu, Linux Mint and Fedora. Bootstrap runs
+  the board list (342 Arduino ESP32 boards), plus Arduino Uno and NodeMCU, so
+  none of them waits for a download on its first compile. Every other board's
+  compiler and uploader are added once, on its first compile. The tools arrive
+  as MCU Flasher's own board packs (Windows and Intel/AMD Linux): about 600 MB,
+  unpacked while they download (about 6 GB on disk), because PlatformIO's
+  registry limits how much one network, such as a school's, may download. A
+  stopped download continues where it was. Bootstrap also installs the CP210x and CH34x USB drivers on
+  Windows, in its own setup window. MCU Flasher, MCU Lite and MCU Simulator are
+  added to the Windows Start menu, with their icons even when the app runs from
+  a network share, and to All Apps on Ubuntu, Linux Mint and Fedora. Bootstrap runs
   whenever one of them starts, so it has no entry of its own. On Linux, each
   downloaded package is committed to disk with one flush instead of one per
   file, which took minutes per ESP32 package on a laptop hard disk. Bootstrap stages the
@@ -431,17 +435,16 @@ them, see the [README](README.md).
   parameters. The **Activity summary** shows the current Node.js and OpenCode
   stage, with OpenCode's check and download under one heading.
   **Technical details** shows installer output.
-  Windows Bootstrap installs WebView2 and Arduino CLI from their bundled
-  installers when they are missing, never through winget, and verifies WebView2's
-  registration. The release now includes `installers/arduino-cli.msi`, so a fresh
-  copy installs Arduino CLI without downloading it. When that installer is not
-  there (copies installed before this release), setup says why (not there, a Git
-  LFS placeholder or damaged) and downloads it once. If Windows does not allow
-  the installer to run as Administrator, setup installs Arduino CLI for this
-  account instead, and the Arduino-CLI step shows only warnings in yellow rather
-  than turning red, since it still ends installed. Downloads on Windows also trust the bundled certificate list, so
-  GitHub, PyPI and Espressif downloads work on PCs whose Windows holds only a few
-  root certificates; this is what stopped ESP-IDF and MicroPython setup there.
+  Windows Bootstrap installs WebView2 from its bundled installer when it is
+  missing, never through winget, and verifies its registration. It installs
+  Arduino CLI for this account without an Administrator prompt, from Arduino's
+  own checked download, or from the bundled installer when that download fails.
+  Arduino CLI and the OpenCode assistant never keep the app closed: when one
+  cannot be installed, MCU Flasher opens with a warning and the next start tries
+  again. Downloads on Windows also trust the bundled certificate list, so
+  GitHub, PyPI and Espressif downloads work on PCs whose Windows holds only a
+  few root certificates; this is what stopped ESP-IDF and MicroPython setup
+  there.
   When Bootstrap must first download its window components (a fresh copy, or a
   recreated `env`), a small window names the step and the time so far instead of
   showing nothing. Bootstrap and the "What will you use MCU Flasher for?" panel
@@ -550,7 +553,7 @@ them, see the [README](README.md).
   misses an update. Ubuntu, Linux Mint and Fedora check through Git the same way.
   An application update shows its stage, percentage and elapsed time on the
   status line, with no progress bar.
-  The first start asks, in a floating panel before anything downloads, whether
+  The first start asks right away, in a floating panel, whether
   MCU Flasher is for Standard Arduino, MicroPython or both, on Windows and Linux and
   in Lite mode. Only the chosen part downloads; Settings adds the other one
   later. Windows also starts from a mapped network drive or a \\server\share
@@ -697,8 +700,8 @@ launcher permissions inside the ZIP.
 ## Requirements
 
 - At least 4 CPU cores.
-- Free space for the default AVR / ESP32 / ESP8266 setup: about 10 GB on Linux
-  or 15 GB on Windows; 20 GB recommended.
+- Free space for the default AVR / ESP32 / ESP8266 setup: about 10 GB; 20 GB
+  recommended.
 - Internet access for the first setup.
 - Android: an arm64 phone with Android 7.0 or later and USB host (OTG)
   support, and a USB data cable or OTG adapter for the board.

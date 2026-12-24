@@ -49,11 +49,62 @@ class RecoveryChecks(unittest.TestCase):
         (folder / "payload").write_bytes(b"original binary bytes\x00\xff")
         return folder
 
-    def copy_fixture(self):
-        source = self.package(parent=".cache/tmp/pkg-installing-fixture")
+    def copy_fixture(self, unpacked=".cache/another-place"):
+        """A package the store copies. Only one unpacked in its own staging folders is renamed instead."""
+        source = self.package(parent=f"{unpacked}/pkg-installing-fixture")
         target = self.core / "packages/demo"
         target.parent.mkdir()
         return source, target
+
+    def test_an_unpacked_package_is_renamed_into_the_store_not_copied(self):
+        recovery = self.recovery()
+        from platformio.package.manager import _install as installer
+        source, target = self.copy_fixture(".cache/tmp")
+        inode = (source / "payload").stat().st_ino
+        with patch.object(recovery, "_copy_package_stream", side_effect=AssertionError("copied")), \
+                recovery.atomic_package_writes(self.core):
+            installer.shutil.copytree(source, target, symlinks=True)
+            with self.assertRaisesRegex(RuntimeError, "already exists"):
+                installer.shutil.copytree(source, target, symlinks=True)
+        self.assertEqual((target / "payload").stat().st_ino, inode)
+        self.assertFalse(source.exists())
+
+    def test_a_package_windows_still_scans_is_waited_for_then_copied(self):
+        recovery = self.recovery()
+        from platformio.package.manager import _install as installer
+        source, target = self.copy_fixture(".cache/tmp")
+        publish, refusals = recovery._publish_absent, []
+
+        def refuse(limit):
+            def attempt(folder, destination):
+                if Path(folder) == source and len(refusals) < limit:
+                    refusals.append(folder)
+                    error = PermissionError(13, "in use")
+                    error.winerror = 5
+                    raise error
+                publish(folder, destination)
+            return attempt
+        for limit, copied in ((2, 0), (99, 1)):
+            refusals.clear()
+            with self.subTest(limit=limit), patch.object(recovery, "_publish_absent", refuse(limit)), \
+                    patch.object(recovery.time, "sleep"), recovery.atomic_package_writes(self.core), \
+                    patch.object(recovery, "_copy_package_stream", wraps=recovery._copy_package_stream) as copy:
+                installer.shutil.copytree(source, target, symlinks=True)
+            self.assertEqual(copy.call_count, copied)
+            self.assertEqual((target / "payload").read_bytes(), b"original binary bytes\x00\xff")
+            if not copied:
+                target.rename(source)
+
+    def test_installer_folders_are_plain_so_a_renamed_package_opens_for_every_account(self):
+        recovery = self.recovery()
+        from platformio.package.manager import _install as installer
+        temporary = self.core / ".cache/tmp"
+        temporary.mkdir(parents=True)
+        with patch.object(tempfile, "mkdtemp", side_effect=AssertionError("closed to other accounts")), \
+                recovery.atomic_package_writes(self.core):
+            folder = Path(installer.tempfile.mkdtemp(prefix="pkg-installing-", dir=str(temporary)))
+        self.assertTrue(folder.is_dir() and folder.name.startswith("pkg-installing-"))
+        self.assertIs(installer.tempfile, tempfile)
 
     def copy_proxy(self, after=None, copystat=None):
         class Proxy:
@@ -179,7 +230,7 @@ class RecoveryChecks(unittest.TestCase):
     def test_interrupted_payload_copy_is_absent_from_store_and_retry_succeeds(self):
         recovery = self.recovery()
         from platformio.package.manager import _install as installer
-        source = self.package(parent=".cache/tmp")
+        source = self.package(parent=".cache/another-place")
         target = self.core / "packages/demo"
         target.parent.mkdir()
         def interrupted(src, dst, *args, **kwargs):
@@ -200,7 +251,7 @@ class RecoveryChecks(unittest.TestCase):
     def test_completed_copy_is_checked_before_publication_and_existing_target_is_retained(self):
         recovery = self.recovery()
         from platformio.package.manager import _install as installer
-        source = self.package(parent=".cache/tmp")
+        source = self.package(parent=".cache/another-place")
         target = self.core / "packages/demo"
         target.parent.mkdir()
         real = shutil.copytree
@@ -498,7 +549,7 @@ class RecoveryChecks(unittest.TestCase):
     def test_streaming_requires_both_total_payload_and_average_size_thresholds(self):
         recovery = self.recovery()
         from platformio.package.manager import _install as installer
-        source = self.core / ".cache/tmp/pkg-installing-threshold"
+        source = self.core / ".cache/another-place/pkg-installing-threshold"
         source.mkdir(parents=True)
         for number in range(4):
             (source / str(number)).write_bytes(b"12345678")

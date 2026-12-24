@@ -212,7 +212,9 @@ checks assert unchanged status text over time and retained slow-start help.
   the window; every launcher fixture patches `owned_installation_elsewhere`,
   `BootstrapWindow.open`, `.adopt` and `open_first_run_window` so nothing reaches
   the real installation.
-- `verify_target_packages.py` covers the quick board stage (`--auto`,
+- `verify_board_packs.py` serves small packs from a local server: chosen packages, a dropped or
+  stopped download, a damaged pack, a full drive, hard links, kept packs and the shipped manifest.
+- `verify_target_packages.py` covers the quick board stage on Windows and Linux (`--auto`,
   `catalog_ready`, Offline Mode's complete certificate), first-compile stamps and
   the bridge's clean preparation child, with no downloads. A real end-to-end check
   belongs in an isolated HOME/XDG copy under the scratchpad (setup.py, then

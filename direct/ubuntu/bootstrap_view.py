@@ -25,7 +25,7 @@ import sys
 import time
 
 from src.modules.platform_runtime import native_env_name
-from src.modules.bootstrap_output import PackageOutput
+from src.modules.bootstrap_output import PackageOutput, board_tools_percent
 
 ENVIRONMENT_KEY = "MCU_FLASHER_BOOTSTRAP_WINDOW"
 # Set only for a window Lite asked for. An environment flag, not an argument: an
@@ -420,7 +420,7 @@ _APT_LIST = re.compile(r"(?:The following (?:additional |NEW )?packages will be 
 _PACKAGE_MANAGER = re.compile(r"(?:(?:Tool|Platform|Library) Manager:|Downloading\b|Unpacking\b|\d+(?:\.\d+)?%$|"
                               r"Successfully (?:installed|built)\b|Warning\b|Warning!|Error\b|"
                               r"Offline bootstrap failed:|Traceback\b|Preparing builder |Still preparing builder |"
-                              r"Preparing Zephyr Git modules|Builder ready:|Package files: |Preloaded package archives: )",
+                              r"Preparing Zephyr Git modules|Builder ready:|Package files: |Preloaded package archives: |Board tools: )",
                               re.I)
 
 
@@ -435,6 +435,7 @@ class SetupOutput(PackageOutput):
         self.window = window
         self.satisfied = 0
         self._apt_list = False
+        self._stage = None
 
     def _emit(self, kind: str, text: str) -> None:
         if kind == "progress":
@@ -442,6 +443,9 @@ class SetupOutput(PackageOutput):
             if update is not None:
                 update(text)
             self.window.status(text.splitlines()[0].strip())
+            share = board_tools_percent(text)
+            if share is not None and self._stage:
+                self.window.set_progress(100.0 * (int(self._stage[1]) - 1 + share / 100) / max(1, int(self._stage[2])))
         elif kind == "clear":
             clear = getattr(self.window, "clear_block", None)
             if clear is not None:
@@ -461,7 +465,8 @@ class SetupOutput(PackageOutput):
             self.satisfied += 1
             self.window.status(f"Checking Python packages… {match[1]}")
             return
-        if _STAGE.match(text):
+        if stage := _STAGE.match(text):
+            self._stage = stage
             self._report_satisfied()
             self._finish_phase()
             self._apt_list = False

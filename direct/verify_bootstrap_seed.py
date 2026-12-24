@@ -21,9 +21,10 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from src.modules import bootstrap_seed as seed
+from src.modules import board_packs, bootstrap_seed as seed
 from src.modules import bootstrap_platformio as entry
 from platformio.package.meta import PackageSpec
+board_packs.MANIFEST = ROOT / "no-board-packs.json"  # These fixtures never fetch the real packs.
 
 
 def bootstrap_scope(root):

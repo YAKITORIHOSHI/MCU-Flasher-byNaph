@@ -493,6 +493,40 @@ class PipMonitorChecks(unittest.TestCase):
         scope["_run_pip_install"].assert_not_called()
         self.assertIn("cancelled", (self.folder / "logs/bootstrap_pip.log").read_text())
 
+    def test_source_only_packages_are_built_beside_the_downloads_in_their_current_version(self):
+        # esptool and pywebview's proxy_tools publish source only. Their build finds setuptools only inside env
+        # (the bundled Windows Python ignores PYTHONPATH), and "--only-binary" chose pywebview 3 instead.
+        scope = definitions({"ensure_pip_packages_parallel"}, self.folder)
+        in_env, commands, installs = set(), [], []
+        scope["PIP_PACKAGES_SPEC"] = [
+            dict(id=name, name=name, check=lambda name=name: name in in_env, pip_args=[name], critical=True,
+                 source_only=name != "plain") for name in ("plain", "esptool", "pywebview")]
+        scope["_check_spec"] = lambda name: name in in_env
+
+        def install(args, **options):
+            installs.append(args)
+            tool = any(str(arg).startswith("setuptools==") for arg in args)
+            self.assertEqual(options["only_binary"], tool)
+            in_env.update({"setuptools"} if tool else {"plain", "esptool", "pywebview"})
+            return True
+
+        def pip(command, **options):
+            commands.append(command[3:5])
+            self.assertEqual("--only-binary" in command, command[4] == "plain")
+            self.assertTrue(command[4] == "plain" or "setuptools" in in_env)
+            return monitor.PipResult(0, .01, "completed", "")
+        scope["_run_pip_install"] = install
+        from src.modules import windows_tool_paths
+        temporary = self.folder / "builds"
+        temporary.mkdir()
+        with patch.object(windows_tool_paths, "pip_environment", return_value={}), \
+                patch.object(monitor, "run", side_effect=pip), \
+                patch.object(tempfile, "mkdtemp", return_value=str(temporary)):
+            self.assertTrue(scope["ensure_pip_packages_parallel"]())
+        self.assertEqual(sorted(commands), [["download", "plain"], ["wheel", "esptool"], ["wheel", "pywebview"]])
+        self.assertEqual(len(installs), 2, "setuptools once, then one shared installation")
+        self.assertEqual(installs[1][0], "--no-index", "everything is there already")
+
     def test_download_cleanup_failure_cannot_enter_unified_install_or_delete_staging(self):
         scope = definitions({"ensure_pip_packages_parallel"}, self.folder)
         scope["PIP_PACKAGES_SPEC"] = [dict(id="pyside6", name="Qt fixture",

@@ -184,7 +184,7 @@ def download_timeout(package_id, *, critical=True):
         return 900
     if not critical:
         return 600
-    return 360 if package_id == "platformio" else 180
+    return 360 if package_id in {"platformio", "esptool"} else 180  # esptool is also built.
 
 
 def install_timeout(package_ids, *, recovery=False):

@@ -12,10 +12,12 @@ import os
 from pathlib import Path
 import stat
 import sys
+import time
 from uuid import uuid4
 
 KINDS = ("packages", "platforms", "lib")
 MARKER = ".mcu-offline-ready.json"
+STAGING = ".mcu-package-staging"
 LIMIT = 524288
 COPY_BUFFER = 1024 * 1024
 # Small-file trees benefit from the platform's native copier. Stream only a
@@ -454,6 +456,31 @@ def _remove_extracted_files(path):
     run_all(remove, files)
 
 
+def _publish_unpacked(source, destination, core):
+    """Rename a freshly unpacked package into the store instead of copying it; False when Windows refuses.
+
+    The installer owns that tree and deletes it next, so a second copy and its two hash passes only
+    cost time: minutes for one ESP32 toolchain. Antivirus and the search indexer hold new files for
+    a moment; a folder with an open file cannot be renamed, so wait them out, then copy as before.
+    """
+    source = Path(os.path.abspath(source))
+    if not any(source.is_relative_to(core / folder) for folder in (".cache/tmp", STAGING)):
+        return False
+    _local(source, core)
+    if sys.platform != "win32" and not _sync_filesystem(source):
+        return False
+    for delay in (.1, .2, .4, .8, 1.2, 1.5, 1.8, None):
+        try:
+            _publish_absent(source, destination)
+            return True
+        except OSError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 33):
+                return False  # Another drive, or a file system without an exclusive rename.
+            if delay is None:
+                return False
+            time.sleep(delay)
+
+
 @contextmanager
 def atomic_package_writes(core, log=None):
     """Scope durable metadata and verified tree publication to this app core."""
@@ -465,6 +492,7 @@ def atomic_package_writes(core, log=None):
     from platformio.package.manager import _install as installer
     core = Path(os.path.abspath(core))
     original_dump, original_shutil, original_fs = PackageMetadata.dump, installer.shutil, installer.fs
+    original_tempfile = installer.tempfile
 
     def owned(path):
         return Path(os.path.abspath(path)).is_relative_to(core)
@@ -483,7 +511,9 @@ def atomic_package_writes(core, log=None):
         destination_path = _local(destination_path, core)
         if os.path.lexists(destination_path):
             raise RuntimeError(f"Package destination already exists; existing files retained: {destination_path}")
-        stage_parent = _local(core / ".mcu-package-staging", core)
+        if not args and not set(kwargs) - {"symlinks"} and _publish_unpacked(source, destination_path, core):
+            return destination
+        stage_parent = _local(core / STAGING, core)
         stage_parent.mkdir(exist_ok=True)
         staging = stage_parent / uuid4().hex
         # Upstream handles native extended Windows paths via its captured proxy.
@@ -508,8 +538,24 @@ def atomic_package_writes(core, log=None):
         def __getattr__(self, name):
             return rmtree if name == "rmtree" else getattr(original_fs, name)
 
+    class TempfileProxy:
+        def __getattr__(self, name):
+            return getattr(original_tempfile, name)
+
+        @staticmethod
+        def mkdtemp(suffix=None, prefix=None, dir=None):
+            """A plain folder. tempfile's own is closed to other Windows accounts, and a package
+            renamed out of it would stay closed: this PC's other users could not build."""
+            if dir is None or not owned(dir):
+                return original_tempfile.mkdtemp(suffix, prefix, dir)
+            path = os.path.join(dir, (prefix or "") + uuid4().hex + (suffix or ""))
+            os.mkdir(path)
+            return path
+
     PackageMetadata.dump, installer.shutil, installer.fs = dump, ShutilProxy(), FsProxy()
+    installer.tempfile = TempfileProxy()
     try:
         yield
     finally:
         PackageMetadata.dump, installer.shutil, installer.fs = original_dump, original_shutil, original_fs
+        installer.tempfile = original_tempfile

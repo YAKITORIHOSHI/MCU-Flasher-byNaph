@@ -189,10 +189,16 @@ class ParallelTarChecks(Fixture):
         messages = []
         environment = {"PLATFORMIO_CORE_DIR": str(core), "PLATFORMIO_PACKAGES_DIR": str(core / "packages"),
                        "PLATFORMIO_CACHE_DIR": str(core / ".cache")}
+        from src.modules import bootstrap_package_recovery as recovery
         with patch.dict(os.environ, environment), patch.object(pool_module, "PROGRESS_SECONDS", 0):
             with parallel_archive_writes(), atomic_package_writes(core, log=messages.append):
                 manager = ToolPackageManager(str(core / "packages"))
                 installed = manager.install(f"file://{archive}")
+                self.assertEqual(messages, [], "Unpacked files are renamed into the store, never copied")
+                manager.uninstall(installed)
+                manager = ToolPackageManager(str(core / "packages"))
+                with patch.object(recovery, "_publish_unpacked", return_value=False):  # A drive that cannot.
+                    installed = manager.install(f"file://{archive}")
         package = Path(installed.path)
         self.assertEqual((package / "nested/file0002.hex").read_bytes(), b"payload 2\n" * 3)
         self.assertEqual(sum(1 for item in package.rglob("*.hex")), 200)

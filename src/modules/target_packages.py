@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Prepare one selected board's build and upload tools the first time it is used.
 
-Bootstrap prepares the private runtime and the board list (platform definitions
-only), so the first launch takes a minute or two. A board's compiler, framework
-and uploader download the first time that board is compiled, and only the
-packages its PlatformIO platform requires for building and uploading it; other
-chips' toolchains and optional debuggers are never fetched. Offline Mode keeps
-Bootstrap's complete preparation instead.
+Bootstrap prepares the private runtime, the board list, the default boards and every
+ESP32 board. Any other board's compiler, framework and uploader are added the first
+time that board is compiled, from the app's own board packs or a download, and only
+the packages its PlatformIO platform requires for building and uploading it. Offline
+Mode keeps Bootstrap's complete preparation instead.
 
 This runs in its own process, outside the workspace's installed-only guard. It
 reads the store as a build does and takes the store's writer lease only while
@@ -93,10 +92,53 @@ def _relative(path, core) -> str:
     return Path(os.path.abspath(path)).relative_to(Path(os.path.abspath(core))).as_posix()
 
 
-def prepare(config_path, core, *, env_name="mcu_env", protocol="", log=print, install=True) -> dict:
-    """Install the selected target's required packages; never builds, uploads or opens a port."""
-    from platformio import app
+def _requirements(platform, env_name="mcu_env") -> list:
+    """(name, spec) of every package that building and uploading the configured target needs."""
     from platformio.dependencies import get_core_dependencies
+    from platformio.package.meta import PackageSpec
+    # Dependency selection only: never platform.run(), never -t upload.
+    platform.configure_project_packages(env_name, ["upload"])
+    return [("tool-scons", PackageSpec(owner="platformio", name="tool-scons",
+                                       requirements=get_core_dependencies()["tool-scons"]))] + [
+        (name, platform.get_package_spec(name))
+        for name, options in platform.packages.items() if not options.get("optional")]
+
+
+def missing_for_boards(package, boards, framework, tools, scratch) -> dict:
+    """What these boards of one installed platform still lack, each package once: ``{name: spec}``.
+
+    PlatformIO's own platform code chooses for every board, so one pass finds all of it and
+    Bootstrap downloads it together instead of board by board.
+    """
+    from platformio import app
+    from platformio.platform.factory import PlatformFactory
+    from platformio.project.config import ProjectConfig
+    missing, chooser = {}, PlatformFactory.new(package)
+    for board in boards:
+        config = Path(scratch) / f"bootstrap-plan-{board}.ini"
+        # Builds name the board's own upload protocol, and a named one can need one more package.
+        protocol = str(chooser.board_config(board).get("upload.protocol", "") or "").strip()
+        config.write_text(configuration_text(package.metadata.name, board, framework, f"upload_protocol = {protocol}\n"
+                                             if protocol else ""), encoding="utf-8")
+        try:
+            app.set_session_var("custom_project_conf", str(config))
+            ProjectConfig.get_instance(str(config))
+            platform = PlatformFactory.new(package)
+            platform.project_env = "mcu_env"
+            for _name, spec in _requirements(platform):
+                if spec.humanize() not in missing and tools.get_package(spec) is None:
+                    missing[spec.humanize()] = spec
+        finally:
+            config.unlink(missing_ok=True)
+    return missing
+
+
+def prepare(config_path, core, *, env_name="mcu_env", protocol="", log=print, install=True, managers=None) -> dict:
+    """Install the selected target's required packages; never builds, uploads or opens a port.
+
+    ``managers`` are the caller's own platform and tool managers: a pass over hundreds of boards
+    then reads the installed packages once, not once per board."""
+    from platformio import app
     from platformio.package.manager.platform import PlatformPackageManager
     from platformio.package.manager.tool import ToolPackageManager
     from platformio.package.meta import PackageSpec
@@ -111,8 +153,8 @@ def prepare(config_path, core, *, env_name="mcu_env", protocol="", log=print, in
     board = config.get(section, "board")
     framework = ",".join(config.get(section, "framework") or [])
     platform_spec = PackageSpec(config.get(section, "platform"))
-    platforms = PlatformPackageManager(str(core / "platforms"))
-    tools = ToolPackageManager(str(core / "packages"))
+    platforms, tools = managers or (PlatformPackageManager(str(core / "platforms")),
+                                    ToolPackageManager(str(core / "packages")))
     changed = False
     package = platforms.get_package(platform_spec)
     if package is None:
@@ -128,12 +170,7 @@ def prepare(config_path, core, *, env_name="mcu_env", protocol="", log=print, in
     platform.project_env = env_name
     platform.ensure_engine_compatible()
     board_config = platform.board_config(board)  # Raises for a board this platform does not define.
-    # Dependency selection only: never platform.run(), never -t upload.
-    platform.configure_project_packages(env_name, ["upload"])
-    requirements = [("tool-scons", PackageSpec(owner="platformio", name="tool-scons",
-                                               requirements=get_core_dependencies()["tool-scons"]))]
-    requirements += [(name, platform.get_package_spec(name))
-                     for name, options in platform.packages.items() if not options.get("optional")]
+    requirements = _requirements(platform, env_name)
     damaged = [(name, tools.get_package(spec)) for name, spec in requirements]
     damaged = [(name, item) for name, item in damaged if item is not None and missing_libraries(item.path)]
     if damaged and not install:
@@ -149,6 +186,7 @@ def prepare(config_path, core, *, env_name="mcu_env", protocol="", log=print, in
         names = ", ".join(name for name, _ in missing)
         log(f"{board_config.get('name', board)} needs {len(missing)} tool package(s): {names}")
         prefetch_package_archives(core, [spec for _, spec in missing], log=log)
+        tools.memcache_reset()  # A board pack may have installed some of them already.
         for name, spec in missing:
             log(f"Installing {spec.humanize()}...")
             if tools.install(spec) is None:
@@ -204,7 +242,7 @@ def main(argv=None) -> int:
         core.mkdir(parents=True, exist_ok=True)
         _environment(core)
         from src.modules.bootstrap_package_recovery import atomic_package_writes
-        from src.modules.bootstrap_platformio import archive_paths
+        from src.modules.bootstrap_platformio import archive_paths, parallel_archive_writes
         from src.modules.offline_bootstrap import _bootstrap_http_timeouts
         from src.modules.package_jobs import package_store_lease
         from src.modules.platformio_locks import package_locks
@@ -220,7 +258,8 @@ def main(argv=None) -> int:
             with package_store_lease(core, "prepare", wait=True, root=root,
                                      on_wait=lambda: print("Waiting for other builds to finish before adding tools...",
                                                            flush=True)):
-                with _bootstrap_http_timeouts(), package_locks(), archive_paths(), atomic_package_writes(core):
+                with _bootstrap_http_timeouts(), package_locks(), parallel_archive_writes(), archive_paths(), \
+                        atomic_package_writes(core):
                     report = prepare(args.config, core, env_name=args.env, protocol=args.protocol,
                                      log=lambda text: print(text, flush=True))
         print(("Board tools are ready." if report["changed"] else "Board tools were already prepared."), flush=True)

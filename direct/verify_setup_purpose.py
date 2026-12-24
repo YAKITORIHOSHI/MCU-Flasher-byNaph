@@ -137,8 +137,11 @@ class LinuxWindowChecks(unittest.TestCase):
 class WindowsSetupChecks(unittest.TestCase):
     def test_arduino_tools_are_prepared_only_when_chosen(self):
         source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8-sig")
-        asked = source.index("setup_purpose_chosen = gui.ask_purpose(")
-        self.assertLess(asked, source.index('log_section("Checking Arduino-CLI")'))
+        # Asked as soon as the window can show it; its answer is used after what every choice needs.
+        asked = source.index("gui.ask_purpose, purpose_core)")
+        self.assertLess(asked, source.index('log_section("Checking pip & Python Dependencies")'))
+        self.assertLess(source.index("setup_purpose_chosen = purpose_answer.result()"),
+                        source.index('log_section("Checking Arduino-CLI")'))
         tree = ast.parse(source)
         guarded = set()
         for node in ast.walk(tree):

@@ -201,6 +201,8 @@ def prepare(config_path, core, main_core=None, log=print, *, install=True):
     from platformio.package.meta import PackageSpec
     from platformio.platform.factory import PlatformFactory
     from platformio.project.config import ProjectConfig
+    from src.modules import board_packs
+    from src.modules.offline_bootstrap import prefetch_package_archives
 
     app.set_session_var("custom_project_conf", str(config_path))
     config = ProjectConfig.get_instance(str(config_path))
@@ -219,6 +221,9 @@ def prepare(config_path, core, main_core=None, log=print, *, install=True):
     if not install:
         platforms = source_manager(PlatformPackageManager, core / "platforms")
         tools = source_manager(ToolPackageManager, core / "packages")
+    if install and shared_platforms is None:  # The shared store takes the app's own board packs first.
+        board_packs.install(core, {"platforms": [platform_spec]}, log=log)
+        platforms.memcache_reset()
     pkg, changed, origin = ensure_package(platforms, platform_spec, shared_platforms, log, install=install)
     actions.append({"name": pkg.metadata.name, "version": str(pkg.metadata.version), "changed": changed, "origin": origin})
     platform = PlatformFactory.new(pkg)
@@ -229,6 +234,9 @@ def prepare(config_path, core, main_core=None, log=print, *, install=True):
     requirements = [("tool-scons", PackageSpec(owner="platformio", name="tool-scons",
         requirements=get_core_dependencies()["tool-scons"]))]
     requirements += [(name, platform.get_package_spec(name)) for name, options in platform.packages.items() if not options.get("optional")]
+    if install and shared_tools is None:
+        prefetch_package_archives(core, [spec for _, spec in requirements if tools.get_package(spec) is None], log=log)
+        tools.memcache_reset()
     for name, spec in requirements:
         pkg, changed, origin = ensure_package(tools, spec, shared_tools, log, install=install)
         actions.append({"name": name, "version": str(pkg.metadata.version), "changed": changed, "origin": origin})
@@ -283,7 +291,10 @@ def main():
             except MissingPackage:
                 pass
         if report is None:
-            with package_store_lease(core, "prepare", wait=True, root=events):
+            from src.modules.bootstrap_package_recovery import atomic_package_writes
+            from src.modules.bootstrap_platformio import archive_paths, parallel_archive_writes
+            with package_store_lease(core, "prepare", wait=True, root=events), parallel_archive_writes(), \
+                    archive_paths(), atomic_package_writes(core):
                 report = prepare(config, core)
     else:
         raise ValueError("Choose a board configuration or a library")
