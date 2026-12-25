@@ -82,6 +82,7 @@ The owner set the limits: 0.5 A for the Uno, as its real fuse allows, and 2 A fo
 
 - `sim/usb_rail.py::UsbRail` is one 5 V net fed by USB. Boards with joined 5 V pins add up their plugs, each with its own limit. Boards that share only GND each have their own supply. `sim/usb_rail.py::usb_rails` finds the groups after each change of wiring.
 - **ESP32 boards:** the voltage holds up to the limit. Past it, `sim/usb_rail.py::UsbRail.solve` lowers the voltage until the parts draw no more.
+- **An ATtiny** has no USB. It runs from 2.7 to 5.5 V at VCC, its pins give what it gets there, and it burns above 6 V.
 - **The Uno:** its supply is a little soft, so every load costs some voltage. It gives more than its limit for a moment, so one servo can start. A lasting overload heats `sim/usb_rail.py::Fuse`, which cuts the power until it cools.
 - One servo starting on an Uno must not raise the warning, because that is normal on a real one. Several starting together must.
 - `sim/engine.py::SimulatorEngine._power_step` works this out in small steps, because a servo's start lasts only some hundredths of a second.

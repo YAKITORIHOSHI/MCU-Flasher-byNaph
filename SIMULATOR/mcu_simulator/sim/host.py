@@ -110,6 +110,13 @@ def avr_data() -> Path | None:
     return private_folder("arduino-cli", "data", probe=("packages/arduino/tools/avr-gcc/*/bin", "avr-gcc"))
 
 
+def attiny_core() -> Path | None:
+    """ATTinyCore, which setup puts next to the Uno's compiler. The two share avr-gcc."""
+    data = avr_data()
+    return next((path.parent for path in sorted(data.glob("packages/ATTinyCore/hardware/avr/*/platform.txt"), reverse=True)),
+                None) if data else None
+
+
 def esp_arduino_data() -> Path | None:
     default = Path(os.environ["LOCALAPPDATA"]) / "Arduino15" if WINDOWS else Path.home() / ".arduino15"
     for folder in dict.fromkeys((ESP_RUNTIME / "data", *(base / "arduino-cli" / "data" for base in _TOOL_ROOTS), default)):

@@ -30,7 +30,9 @@ from main.core.sketch_project import duplicate_main_message
 from main.qt.combo_popup import GlassMenu
 from main.qt.icons import icon
 from sim import esp_link, host
+from sim.avr.attiny import AVR_BOARDS
 from sim.esp32 import ESP_BOARDS
+from sim.power import ATTINYS
 
 EMPTY_SKETCH = "void setup() {\n}\n\nvoid loop() {\n}\n"
 
@@ -38,7 +40,7 @@ EMPTY_SKETCH = "void setup() {\n}\n\nvoid loop() {\n}\n"
 def empty_sketch(board_key, taken=()) -> Sketch:
     """What a new board runs, named after the board: Arduino-UNO-R3.ino, or ESP32-S3-2.ino when ``taken`` has the first."""
     board, taken = ESP_BOARDS.get(board_key), {name.casefold() for name in taken}
-    name = board.label.replace(" ", "-") if board else "Arduino-UNO-R3"
+    name = board.label.replace(" ", "-") if board else "Arduino-UNO-R3" if board_key == "uno" else AVR_BOARDS[board_key].board_name
     names = chain((name,), (f"{name}-{number}" for number in count(2)))
     return Sketch(EMPTY_SKETCH, next(name for name in names if name.casefold() not in taken) + ".ino")
 
@@ -451,7 +453,8 @@ class ArduinoSketchPanel(QWidget):
     def __init__(self, parent=None, *, board_key="uno"):
         super().__init__(parent)
         self.board = ESP_BOARDS.get(board_key)
-        self.board_name = self.board.label if self.board else "Arduino Uno R3"
+        self.attiny = board_key if board_key in ATTINYS else None
+        self.board_name = self.board.label if self.board else AVR_BOARDS[board_key].board_name
         theme.no_background(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 10)
@@ -609,6 +612,11 @@ class ArduinoSketchPanel(QWidget):
                          "Install ESP32 compiler in the setup window.\n")
             self._release()
             return
+        tiny = host.attiny_core() if self.attiny else None
+        if self.attiny and tiny is None:
+            self._append(f"The ATtiny compiler is missing. {host.SETUP_HINT}\n")
+            self._release()
+            return
 
         try:
             values, self._key_digest = self._read_build_keys(source)
@@ -632,6 +640,9 @@ class ArduinoSketchPanel(QWidget):
                     fqbn += ":CDCOnBoot=default"
                 core_source = env.value("ARDUINO_DIRECTORIES_DATA")
                 platforms = Path(core_source).glob("packages/esp32/hardware/esp32/*")
+            elif tiny:
+                fqbn = f"ATTinyCore:avr:attinyx5:chip={self.attiny[-2:]},clock=16pll"
+                core, core_source, platforms = None, str(tiny), [tiny]
             else:
                 fqbn = "arduino:avr:uno"
                 core_source = str(core) if core is not None else "Arduino CLI's Arduino AVR Boards"
@@ -705,11 +716,12 @@ class ArduinoSketchPanel(QWidget):
                 arguments.extend(("--build-property", f"compiler.{language}.extra_flags={secret_flags}"))
         if self.board:
             arguments.extend(("--build-property", f"build.extra_libs={esp_link.linker_options()}"))
-        for folder in collections:
-            collection = str(folder)
-            if "," in collection:
-                collection = '"' + collection.replace('"', '""') + '"'
-            arguments.extend(("--libraries", collection))
+        # Arduino CLI prefers an installed Servo to the one that ATTinyCore has for its own timers.
+        own = [("--library", folder) for folder in sorted(tiny.glob("libraries/*"))
+               if any((collection / folder.name).is_dir() for collection in collections)] if tiny else []
+        for option, folder in (*own, *(("--libraries", folder) for folder in collections)):
+            path = str(folder)
+            arguments.extend((option, '"' + path.replace('"', '""') + '"' if "," in path else path))
         if not collections:
             self._append("Install the libraries a sketch needs with the Resources button.\n\n")
         arguments.append(str(sketch))

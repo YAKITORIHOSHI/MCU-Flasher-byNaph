@@ -28,6 +28,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | --- | --- | --- |
 | `selftest/test_skills.py` | These skills still match the app | Python only |
 | `selftest/test_cpu.py` | Uno processor, timers, serial, ADC, firmware files | Python only |
+| `selftest/test_attiny.py` | ATtiny25, 45 and 85 with compiled sketches: pins, timers, sleep, Serial, I2C, SPI, power | Python only |
 | `selftest/test_alu_flags.py` | Every arithmetic flag result | Python only, slow without the fast core |
 | `selftest/test_parts.py` | Nets, power, undervolt, damage, every part | Python only |
 | `selftest/test_components.py` | Every part, driven by a real Uno program | Python only, slow without the fast core |
@@ -50,7 +51,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | --- | --- |
 | Anything | `selftest/test_skills.py` |
 | `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/stress.py`, `sim/dc_load.py`, `sim/parts/` | `selftest/test_parts.py`, then `selftest/test_gui.py` and `selftest/test_wiring.py` |
-| `sim/avr/` | `selftest/test_cpu.py`, `selftest/test_alu_flags.py`, `selftest/test_parts.py`, once with the plain core and once with the fast one |
+| `sim/avr/` | `selftest/test_cpu.py`, `selftest/test_attiny.py`, `selftest/test_alu_flags.py`, `selftest/test_parts.py`, once with the plain core and once with the fast one |
 | `sim/engine.py`, `gui/main_window.py` | All of them |
 | `sim/esp32.py`, `gui/esp_session.py` | `selftest/test_esp32.py` with `--qemu` |
 | `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/bluetooth.py` | `selftest/test_radio.py`, and `selftest/test_esp32.py` with `--radio` |

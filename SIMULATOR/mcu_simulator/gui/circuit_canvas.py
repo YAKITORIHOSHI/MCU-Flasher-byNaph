@@ -24,6 +24,7 @@ from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, follow_joint, join
                              route_through, route_via, route_wire, segment_at, slide_along, snap, snap_along, split_route,
                              wire_paths)
 from main.qt.icons import ActionButton
+from sim.avr.attiny import AVR_BOARDS
 from sim.avr.machine import UNO_3V3, UNO_GROUND, UNO_VCC, UNO_VIN
 from sim.esp32 import ESP_BOARDS
 from sim.pinhub import AC_PHASES, JUNCTION, MCU, board_pin, native_pin, net_roots
@@ -201,7 +202,7 @@ class CircuitScene(QGraphicsScene):
         return next(iter(self.boards.values()), None)
 
     def can_add_board(self, key: str) -> bool:
-        return len(self.boards) < MAX_BOARDS and (key == "uno" or key in ESP_BOARDS)
+        return len(self.boards) < MAX_BOARDS and (key in AVR_BOARDS or key in ESP_BOARDS)
 
     def add_board(self, key, pos=None, uid=None):
         if not self.editable or not self.can_add_board(key) or uid in self.boards or uid in self.part_items:
@@ -1525,16 +1526,16 @@ class CircuitScene(QGraphicsScene):
         if item is None and board is not None and trace is None:
             menu = GlassMenu(parent)
             edit = menu.addAction("Edit sketch")
-            usb = menu.addAction(f"{board.usb_action()} (U)")
+            usb = menu.addAction(f"{board.usb_action()} (U)") if not board.chip else None
             remove = menu.addAction("Delete board")
             chosen = menu.exec(event.screenPos())
             menu.deleteLater()
             if chosen is edit:
                 self.board_edit.emit(board.uid)
-            elif chosen is usb:
-                self.board_usb_toggled.emit(board.uid)
             elif chosen is remove:
                 self.part_deleted.emit(board.uid)
+            elif usb is not None and chosen is usb:
+                self.board_usb_toggled.emit(board.uid)
             event.accept()
             return
         if item is not None and (trace is None or self._blocks_wire(item, scene_pos)):

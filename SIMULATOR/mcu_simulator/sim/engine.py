@@ -13,8 +13,8 @@ from dataclasses import replace
 from heapq import heappop
 from pathlib import Path
 
-from .avr.machine import (ATmega328P, BOARD_PINS, FLASH_BYTES, I2C_PINS, SPI_PINS,
-                          UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN)
+from .avr.attiny import AVR_BOARDS
+from .avr.machine import AVRMachine, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
 from .esp32 import ESP_BOARDS
 from .firmware import load_firmware, FirmwareError
 from .light import LightOutput
@@ -22,14 +22,16 @@ from .metering import Currents
 from .parts import Part
 from .parts.integrated import SUPPLIES, DCSupply, LogicIC
 from .pinhub import IDLE_SIEMENS, PinHub, I2CBus, MCU, board_pin, native_pin
-from .power import BOARD_AMPS, KEEPS_RUNNING, SERVO_KINDS, BoardPower, input_limits, resolve_power, supply_loads
+from .power import (ATTINYS, BOARD_AMPS, KEEPS_RUNNING, SERVO_KINDS, BoardPower, input_limits, resolve_power,
+                    supply_loads)
+from .soft_i2c import SoftI2C
 from .stress import stress_readings
 from .uart import LineReader, LineSender
 from .usb_rail import (ESP_RESTART_SECONDS, RESTART_SECONDS, STEP, USB_VOLTS, led_drive, logic_volts,
                        usb_rails)
 
 DRIFT_STEP = 16_000  # cycles between two looks at loose wires, 1 ms
-TIMER_OUTPUT_PINS = {(pin.port, pin.bit): (num,) for num, pin in BOARD_PINS.items()}
+TIMER_OUTPUT_PINS = {chip: {(pin.port, pin.bit): (num,) for num, pin in chip.PINS.items()} for chip in AVR_BOARDS.values()}
 
 
 class _PartClockEvent:
@@ -41,11 +43,14 @@ class _PartClockEvent:
 
 
 class UnoState:
-    """One Arduino Uno on the canvas: its processor once a sketch is loaded, and its own light and reset line."""
+    """One Arduino Uno or ATtiny on the canvas: its processor once a sketch is loaded, and its own light and reset line."""
 
-    def __init__(self, uid, freq):
+    def __init__(self, uid, chip, freq):
         self.uid = uid
-        self.machine: ATmega328P | None = None
+        self.chip = chip  # the class of its processor
+        self.machine: AVRMachine | None = None
+        self.i2c: list[SoftI2C] = []  # on the pins that the sketch moves itself
+        self.quiet = frozenset()  # their pins, where nothing but the I2C devices needs to see a transfer
         self.light = LightOutput(freq)
         self.firmware_path: str | None = None
         self.firmware_format: str | None = None
@@ -115,7 +120,7 @@ class SimulatorEngine:
         return next(iter(self.unos), None)
 
     @property
-    def machine(self) -> ATmega328P | None:
+    def machine(self) -> AVRMachine | None:
         return next((uno.machine for uno in self.unos.values()), None)
 
     @property
@@ -144,7 +149,8 @@ class SimulatorEngine:
                 self.stress_alerts.pop(uid, None)
                 self._stress_exposure.pop(uid, None)
         now = self.cpu_cycles()
-        self.unos = {uid: self.unos.get(uid) or UnoState(uid, self.freq) for uid, key in keys.items() if key == "uno"}
+        self.unos = {uid: self.unos[uid] if uid in self.unos and previous.get(uid) == key
+                     else UnoState(uid, AVR_BOARDS[key], self.freq) for uid, key in keys.items() if key in AVR_BOARDS}
         if not self._loaded():
             self._esp_cycles = now  # the time goes on when the board that kept it is gone
         self.board_keys = dict(keys)
@@ -152,15 +158,13 @@ class SimulatorEngine:
                             if uid in keys and previous.get(uid) == keys[uid]}
         self.esp_boards = {uid: ESP_BOARDS[key] for uid, key in keys.items() if key in ESP_BOARDS}
         self.esp_board = next(iter(self.esp_boards.values()), None)
-        self.hub.logic_volts = dict.fromkeys(self.esp_boards, 3.3)
+        self.hub.logic_volts = {**dict.fromkeys(self.esp_boards, 3.3), **{
+            uid: state.volts for uid, state in self.board_power.items() if keys[uid] in ATTINYS and state.source}}
         self.hub.board_inputs = {uid: tuple(input_limits(key)) for uid, key in keys.items()}
         modes, retained = {}, set()
         for uid, key in keys.items():
-            pins = BOARD_PINS if key == "uno" else self.esp_boards[uid].gpio_pins
-            headers = {UNO_GROUND: "out", UNO_VCC: "in", UNO_3V3: "in"}
-            if key == "uno":
-                headers.update({UNO_RESET: "pullup", UNO_VIN: "in"})
-            for pin, mode in (dict.fromkeys(pins, "in") | headers).items():
+            headers = AVR_BOARDS[key].HEADERS if key in AVR_BOARDS else {UNO_GROUND: "out", UNO_VCC: "in", UNO_3V3: "in"}
+            for pin, mode in (dict.fromkeys(self._io_pins(uid), "in") | headers).items():
                 terminal = board_pin(uid, pin)
                 modes[terminal] = mode
                 if previous.get(uid) == key:
@@ -170,6 +174,10 @@ class SimulatorEngine:
         self.hub.configure_pins(modes, retained)
         self._esp_clocks = {uid: clock for uid, clock in self._esp_clocks.items() if uid in self.esp_boards}
         self.esp_held &= self.esp_boards.keys()
+
+    def _io_pins(self, uid):
+        """The pins of a board that its sketch uses, by number."""
+        return self.unos[uid].chip.PINS if uid in self.unos else self.esp_boards[uid].gpio_pins
 
     def set_usb_power(self, boards):
         boards = frozenset(boards)
@@ -196,6 +204,7 @@ class SimulatorEngine:
     def planned_power(self, usb_boards):
         """What each board would run from once the circuit is on, going by the wiring and the set voltages."""
         supplies = {part.id: part for part in self.parts.values() if isinstance(part, DCSupply)}
+        usb_boards = [uid for uid in usb_boards if self.board_keys.get(uid) not in ATTINYS]
         return resolve_power(self.board_keys, usb_boards, self.hub, supplies, use_setpoints=True)[0]
 
     def powered(self, uid):
@@ -205,6 +214,7 @@ class SimulatorEngine:
     def refresh_power(self, *, regroup=True):
         """Work out what every board runs from. ``regroup`` also follows changed wiring behind the USB plugs."""
         usb = () if not self.live else self.board_keys if self._usb_boards is None else self._usb_boards
+        usb = [uid for uid in usb if self.board_keys.get(uid) not in ATTINYS]
         self.hub.share_usb_ground(usb)
         live_boards = {uid: key for uid, key in self.board_keys.items() if uid not in self.damaged_boards}
         parts = self.parts.values()
@@ -232,6 +242,10 @@ class SimulatorEngine:
                 continue
             key = self.board_keys[uid]
             outputs = state.outputs()
+            if key in ATTINYS and state.source and self.hub.logic_volts.get(uid) != state.volts:
+                self.hub.logic_volts[uid] = state.volts  # its pins drive as high as its supply
+                for pin in self._io_pins(uid):
+                    self.hub.recompute(self.hub.nets[self.hub.term_net[MCU, board_pin(uid, pin)]])
             for pin in (UNO_VCC, UNO_3V3):
                 voltage = outputs.get(pin)
                 if voltage is not None:
@@ -239,8 +253,7 @@ class SimulatorEngine:
                 self.hub.mcu_update(board_pin(uid, pin), mode="out" if voltage is not None else "in",
                                     level=int(voltage is not None), rail_voltage=voltage)
             if not state.ready:
-                pins = BOARD_PINS if key == "uno" else self.esp_boards[uid].gpio_pins
-                for pin in pins:
+                for pin in self._io_pins(uid):
                     self.hub.mcu_update(board_pin(uid, pin), mode="in", level=0, pull=False,
                                         duty=None, freq=None, pwm_value=None)
                 if uid in self.unos and uid in previous and previous[uid].ready:
@@ -285,13 +298,12 @@ class SimulatorEngine:
         """Show the present supply voltages on the headers and in what the pins can still drive."""
         changed = set()
         for uid, (five, three) in boards.items():
-            key = self.board_keys[uid]
-            uno = key == "uno"
             strengths = {UNO_VCC: led_drive(five, USB_VOLTS), UNO_3V3: led_drive(three, 3.3)}
-            pin_strength = strengths[UNO_VCC if uno else UNO_3V3]
-            for pin in (*(BOARD_PINS if uno else self.esp_boards[uid].gpio_pins), UNO_VCC, UNO_3V3):
+            pin_strength = strengths[UNO_3V3 if self.hub.logic_volts.get(uid, USB_VOLTS) < 4 else UNO_VCC]
+            for pin in (*self._io_pins(uid), UNO_VCC, UNO_3V3):
                 terminal = board_pin(uid, pin)
-                state = self.hub.mcu[terminal]
+                if (state := self.hub.mcu.get(terminal)) is None:
+                    continue
                 strength = strengths.get(pin, pin_strength)
                 volts = self._sag.get(terminal, state.get("rail_voltage")) if pin in strengths else None
                 sagged = volts is not None and state.get("rail_voltage") is not None and volts != state["rail_voltage"]
@@ -306,16 +318,13 @@ class SimulatorEngine:
         for nid in changed - {None}:
             self.hub.recompute(self.hub.nets[nid])
         for uno in self.unos.values() if changed else ():
-            if uno.uid in boards:
-                self._refresh_mcu_pin_states(uno, (13,))
+            if uno.uid in boards and uno.chip.LIGHT_PIN is not None:
+                self._refresh_mcu_pin_states(uno, (uno.chip.LIGHT_PIN,))
 
     def _uno_volts(self, uid):
-        return next((rail.volts for rail in self.usb_rails if uid in rail.boards), USB_VOLTS)
-
-    def _read_analog(self, uid, channel):
-        # The ADC compares against the Uno's own 5 V, so a divider on the same rail keeps its reading.
-        volts = max(self._uno_volts(uid), .1)
-        return max(0.0, min(5.0, self.hub.pin_voltage(board_pin(uid, 14 + channel)) * 5.0 / volts))
+        """The supply that the board's ADC compares with."""
+        volts = self.hub.logic_volts.get(uid, USB_VOLTS)
+        return next((min(volts, rail.volts) for rail in self.usb_rails if uid in rail.boards), volts)
 
     def _advance_power(self):
         """Move the servo motors on and let the USB voltage follow what the parts draw."""
@@ -515,9 +524,9 @@ class SimulatorEngine:
         """Put a program on an Uno. ``keep_clock`` leaves the rest of a running circuit undisturbed."""
         uno = self.unos.get(self.uno_id if board_id is None else board_id)
         if uno is None:
-            raise FirmwareError("Place an Arduino Uno before loading its sketch.")
+            raise FirmwareError("Place an Arduino Uno or an ATtiny before loading its sketch.")
         try:
-            image, fmt = load_firmware(path, FLASH_BYTES)
+            image, fmt = load_firmware(path, uno.chip.FLASH_BYTES)
         except FirmwareError as exc:
             raise FirmwareError(str(exc)) from exc
         self._build_machine(uno, image, keep_clock=keep_clock)
@@ -525,7 +534,7 @@ class SimulatorEngine:
         uno.firmware_format = fmt
         uno.started = start
         self.running = (start or self.running) and any(map(self._executes, self.unos.values()))
-        return {"format": fmt, "bytes": FLASH_BYTES}
+        return {"format": fmt, "bytes": uno.chip.FLASH_BYTES}
 
     def unload_firmware(self, board_id=None) -> None:
         uno = self.unos.get(self.uno_id if board_id is None else board_id)
@@ -539,7 +548,7 @@ class SimulatorEngine:
         self.running = self.running and any(map(self._executes, self.unos.values()))
 
     def _build_machine(self, uno, image: bytearray, *, keep_clock=False) -> None:
-        machine = ATmega328P(image)
+        machine = uno.chip(image)
         machine.on_watchdog_reset = lambda reason: self._on_watchdog_reset(uno.uid, reason)
         if not keep_clock:
             for part in self.parts.values():
@@ -555,9 +564,10 @@ class SimulatorEngine:
             self._hang_up(uno.uid)
         uno.machine = machine
         uno.light.clear()
-        machine.usart.on_byte_tx = lambda byte: self.emit("serial_tx", byte=byte, board_id=uno.uid)
-        machine.usart.on_config = lambda baud: baud and self.emit("baud", baud=baud, board_id=uno.uid)
-        machine.adc.read_analog = lambda channel: self._read_analog(uno.uid, channel)
+        if machine.usart is not None:
+            machine.usart.on_byte_tx = lambda byte: self.emit("serial_tx", byte=byte, board_id=uno.uid)
+            machine.usart.on_config = lambda baud: baud and self.emit("baud", baud=baud, board_id=uno.uid)
+        machine.attach_volts(lambda pin: self.hub.pin_voltage(board_pin(uno.uid, pin)), lambda: self._uno_volts(uno.uid))
         for timer in machine.timers:
             timer.on_output = lambda timer, channel: self._on_timer_output(uno, timer, channel)
         # GPIO port writes → pin hub
@@ -670,12 +680,39 @@ class SimulatorEngine:
         """Give each Uno the bus of the I2C parts that share its SDA and SCL nets, and a display its SPI bytes."""
         self._spi_lines = []
         for uno in self._loaded():
-            bus = self._i2c_bus(uno.uid, I2C_PINS["SDA"], I2C_PINS["SCL"])
-            uno.machine.bus_lookup = lambda bus=bus: bus if bus.devices else None
+            if uno.chip.I2C_PINS:
+                bus = self._i2c_bus(uno.uid, uno.chip.I2C_PINS["SDA"], uno.chip.I2C_PINS["SCL"])
+                uno.machine.bus_lookup = lambda bus=bus: bus if bus.devices else None
+            self._wire_soft_i2c(uno)
             uno.machine.spi.sink = None
             if (found := self._spi_display(uno)) is not None:
                 self._spi_lines.append((uno.machine.spi, *found))
         self._pass_spi()
+
+    def _wire_soft_i2c(self, uno) -> None:
+        """Find the I2C parts on any two pins of a board, for a sketch that moves the lines itself."""
+        nets, numbers, found = self.hub.term_net, {}, {}
+        for num in uno.chip.PINS:
+            numbers.setdefault(nets.get((MCU, board_pin(uno.uid, num))), num)
+        for part in self.parts.values():
+            if getattr(part, "i2c_address", None) is None:
+                continue
+            pins = tuple(numbers.get(nets.get((part.id, pin))) for pin in ("SDA", "SCL"))
+            if None not in pins and pins[0] != pins[1]:
+                found.setdefault(pins, self._i2c_bus(uno.uid, *pins))
+        uno.i2c = [SoftI2C(uno.machine, bus, *pins) for pins, bus in found.items()]
+        uno.quiet = frozenset(num for pins in found for num in pins if all(self._only_i2c(uno.uid, pin) for pin in pins))
+        for lines in uno.i2c:
+            for num in lines.pins:
+                if num in uno.quiet:
+                    uno.machine.set_external_input(num, True)  # held high by the pull-ups on the modules
+
+    def _only_i2c(self, uid, num) -> bool:
+        """Whether nothing but I2C parts and their pull-up resistors is on a pin's wire."""
+        here = MCU, board_pin(uid, num)
+        others = [self.parts.get(end[0]) for end in self.hub.nets[self.hub.term_net[here]].ends if end != here]
+        return all(part is not None and (part.KIND == "resistor" or getattr(part, "i2c_address", None) is not None)
+                   for part in others)
 
     def _i2c_bus(self, uid, sda, scl) -> I2CBus:
         """The I2C parts whose two wires lead to these pins of a board."""
@@ -753,7 +790,7 @@ class SimulatorEngine:
         shortcut: any other circuit there gets every bit through its nets, which takes about fifty times as long."""
         for part in self.parts.values():
             if hasattr(part, "spi_byte"):
-                lines = [self._line_to((MCU, board_pin(uno.uid, SPI_PINS[name])), (part.id, pin))
+                lines = [self._line_to((MCU, board_pin(uno.uid, uno.chip.SPI_PINS[name])), (part.id, pin))
                          for name, pin in (("SCK", "SCK"), ("MOSI", "SDA"))]
                 if None not in lines:
                     return part, lines[0] + lines[1]
@@ -783,30 +820,35 @@ class SimulatorEngine:
 
     # ── MCU ↔ hub plumbing ───────────────────────────────────────────────────
     def _make_port_listener(self, uno, cfg, port):
-        pins = [(num, 1 << pin.bit, board_pin(uno.uid, num)) for num, pin in BOARD_PINS.items() if pin.port is cfg]
+        pins = [(num, 1 << pin.bit, board_pin(uno.uid, num)) for num, pin in uno.chip.PINS.items() if pin.port is cfg]
+        spi, spi_pins = uno.machine.spi, uno.chip.SPI_PINS.values()
 
         def listener(value, old):
+            busy = [lines.follow() for lines in uno.i2c]
             diffs = value ^ old
             ddr = port.last_ddr
             for num, mask, key in pins:
+                if num in uno.quiet and any(busy) or spi.moving and spi.sink is not None and num in spi_pins:
+                    continue
                 if diffs & mask or bool(ddr & mask) != (self.hub.mcu[key]["mode"] == "out"):
                     self._refresh_mcu_pin_states(uno, (num,))
         return listener
 
-    def _refresh_mcu_pin_states(self, uno, pins=BOARD_PINS) -> None:
-        machine = uno.machine
+    def _refresh_mcu_pin_states(self, uno, pins=None) -> None:
+        machine, chip = uno.machine, uno.chip
         if machine is None or not self.powered(uno.uid):
             return
-        for num in pins:
+        for num in chip.PINS if pins is None else pins:
             info = machine.pin_info(num)
             duty, level = info["duty"], info["level"]
             if duty is not None and duty <= 0.0:
                 duty, level = None, 0
             key = board_pin(uno.uid, num)
             self.hub.mcu_update(key, mode=info["mode"], level=level,
-                                pull=info["mode"] == "pullup" or num in (0, 1),  # the USB chip holds RX and TX high
+                                # The Uno's USB chip holds RX and TX high.
+                                pull=info["mode"] == "pullup" or chip.UART_PINS is not None and num in chip.UART_PINS,
                                 duty=duty, freq=info["freq"], pwm_value=info["pwm_value"])
-            if num == 13:
+            if num == chip.LIGHT_PIN:
                 light = level * self.hub.mcu[key].get("strength", 1.0) if info["mode"] == "out" else 0
                 uno.light.record(machine.cpu.cycles, light)
 
@@ -820,7 +862,8 @@ class SimulatorEngine:
         if pin == UNO_RESET:
             uno.reset_pin_low = not level
             self._update_reset_hold(uno)
-        elif isinstance(pin, int) and (machine := uno.machine) is not None:
+        elif isinstance(pin, int) and (machine := uno.machine) is not None and pin not in uno.quiet:
+            level = level and all(lines.answer or pin != lines.pins[0] for lines in uno.i2c)
             if self._step != self.LINKED_STEP or machine.cpu is self._cpu:
                 machine.set_external_input(pin, bool(level))
             else:  # The clocks of two Unos are up to one turn apart. A fixed delay keeps the time between edges exact.
@@ -829,12 +872,12 @@ class SimulatorEngine:
 
     def _on_timer_output(self, uno, timer, channel: str) -> None:
         output = timer.pin_a if channel == "a" else timer.pin_b
-        if pins := TIMER_OUTPUT_PINS.get(output):
+        if pins := TIMER_OUTPUT_PINS[uno.chip].get(output):
             self._refresh_mcu_pin_states(uno, pins)
 
     def feed_serial(self, data: bytes, board_id=None) -> None:
         uno = self.unos.get(self.uno_id if board_id is None else board_id)
-        if uno is not None and uno.machine is not None:
+        if uno is not None and uno.machine is not None and uno.machine.usart is not None:
             for b in data:
                 uno.machine.usart.feed(b)
 
@@ -1026,9 +1069,10 @@ class SimulatorEngine:
             self.hub.recompute_all()
         for uno in loaded:
             self._refresh_mcu_pin_states(uno)
-            for pin in BOARD_PINS:
+            for pin in uno.chip.PINS:
                 key = board_pin(uno.uid, pin)
                 uno.machine.set_external_input(pin, bool(self.hub.mcu_input_level(key)))
+            self._wire_soft_i2c(uno)
 
     def run_slice(self, cycles: int, *, track_stress=True) -> int:
         """Advance the simulation by up to `cycles`. Returns cycles executed."""
@@ -1063,10 +1107,16 @@ class SimulatorEngine:
             for uno in unos:
                 spi, twi = uno.machine.spi, uno.machine.twi
                 if spi.sent is not None:
-                    self._note_sent(uno.uid, SPI_PINS["SCK"], SPI_PINS["MOSI"], spi.sent, lowest_first=spi.lowest_first)
-                if twi.sent is not None:
-                    self._note_sent(uno.uid, I2C_PINS["SCL"], I2C_PINS["SDA"], twi.sent)
-                spi.sent = twi.sent = None
+                    self._note_sent(uno.uid, uno.chip.SPI_PINS["SCK"], uno.chip.SPI_PINS["MOSI"], spi.sent,
+                                    lowest_first=spi.lowest_first)
+                    spi.sent = None
+                if twi is not None and twi.sent is not None:
+                    self._note_sent(uno.uid, uno.chip.I2C_PINS["SCL"], uno.chip.I2C_PINS["SDA"], twi.sent)
+                    twi.sent = None
+                for lines in uno.i2c:
+                    if lines.sent is not None:
+                        self._note_sent(uno.uid, *reversed(lines.pins), lines.sent)
+                        lines.sent = None
             if track_stress:
                 self.advance_stress(delta / self.freq)
         return executed
@@ -1081,7 +1131,7 @@ class SimulatorEngine:
                 except (IndexError, ValueError):  # the sketch left its memory, such as by calling itself without end
                     self._cpu = None
                     self.reset(preserve_circuit=True, board_id=uno.uid)
-                    self.emit("reset", reason="The sketch ran out of memory, so the Uno started again.", board_id=uno.uid)
+                    self.emit("reset", reason="The sketch ran out of memory, so the board started again.", board_id=uno.uid)
             if cpu.cycles < target:
                 self._pass_cycles(cpu, target - cpu.cycles)
         finally:
@@ -1130,7 +1180,8 @@ class SimulatorEngine:
         if self._wiring_dirty:
             self._wiring_dirty = False
             self._rewire_i2c()
-            signals = [{self.hub.term_net.get((MCU, board_pin(uid, pin))) for pin in BOARD_PINS} for uid in self.unos]
+            signals = [{self.hub.term_net.get((MCU, board_pin(uid, pin))) for pin in uno.chip.PINS}
+                       for uid, uno in self.unos.items()]
             self._step = self.LINKED_STEP if len(set().union(*signals)) < sum(map(len, signals)) else self.CHUNK
 
     def run_realtime(self, seconds: float, speed: float = 1.0) -> None:

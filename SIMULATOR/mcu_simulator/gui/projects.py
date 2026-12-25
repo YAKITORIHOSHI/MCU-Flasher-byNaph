@@ -1,5 +1,6 @@
 """Open, create and save simulator projects: MCU Flasher's own project window over its own sketch folders."""
 
+import re
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -169,6 +170,8 @@ def _remembered_board(root: Path) -> str:
     for key in sorted({board.machine for board in ESP_BOARDS.values()}, key=len, reverse=True):
         if name.startswith(key) and not name[len(key):len(key) + 1].isalnum():
             return key
+    if "attiny25/45/85" in name or re.search(r"attiny[248]5\b", name):  # the whole family alone: its largest chip
+        return next(iter(re.findall(r"attiny[248]5(?![/\w])", name)), "attiny85")
     return "uno"
 
 

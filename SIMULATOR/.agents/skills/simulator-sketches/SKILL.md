@@ -32,6 +32,7 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - `gui/sketch_project.py::Sketch` is one sketch with its companion files. It checks names, because they can come from someone else's project. `gui/sketch_project.py::Sketch.code` is the part that a compiler sees, so a changed note never makes a build out of date.
 - `sim/host.py::arduino_cli` finds the CLI in the Simulator's private folder, in MCU Flasher, or on PATH, in that order. `gui/uno_sketch.py::_shared_arduino_inputs` finds MCU Flasher's boards and libraries.
 - `bootstrap.py` installs board cores from the bundled indexes without waiting for a fresh signature. It installs Servo from a pinned zip.
+- An ATtiny is built with ATTinyCore, `sim/host.py::attiny_core`, on the Uno compiler's avr-gcc. Its own Wire, SPI, Servo and EEPROM are named one by one with `--library`, because Arduino CLI would take an installed library of the same name, which does not know the chip.
 - `windows_compile.py` starts the compiler on Windows.
 
 ## Secret Keys
@@ -40,9 +41,11 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - A build gets the keys that its sketch uses in a header, the way MCU Flasher does it. `../main/core/secret_keys.py` finds the values and writes the header into the build's own folder, never into the sketch.
 - `gui/uno_sketch.py::ArduinoSketchPanel.refresh_key_digest` puts a fingerprint of the used keys into the name of a stored build, so a changed key builds again. A key's value never goes into a name, a log or a project file.
 
-## The Uno
+## The Uno and the ATtiny
 
-- `sim/avr/core.py` is the processor and `sim/avr/peripherals.py` the timers, serial, ADC, I2C, SPI and watchdog. `sim/avr/machine.py::ATmega328P` joins them.
+- `sim/avr/core.py` is the processor and `sim/avr/peripherals.py` the timers, serial, ADC, I2C, SPI and watchdog. `sim/avr/machine.py::ATmega328P` joins them. `sim/avr/machine.py::AVRMachine` is what every AVR chip shares.
+- `sim/avr/attiny.py` is the ATtiny25, 45 and 85: the same processor with their own registers, Timer 1, USI, comparator and ADC. It has no serial port and no I2C unit, so a sketch moves those lines itself. `sim/soft_i2c.py::SoftI2C` reads the bits of any I2C bus made that way and answers for the parts on it. While nothing else is on those two pins, the nets are left out of a transfer, which keeps a display in real time. Its `Serial` receives with the comparator, by voltage.
+- Asleep, the processor stands on its SLEEP instruction until an interrupt, and its timers stop in every mode but idle. The watchdog runs on.
 - The processor has two builds from one source: plain Python, and a faster one made by `build_avr.py` and shipped in `prebuilt/`. `sim/avr/__init__.py::native_core_path` names the fast one after the source, so any edit to the core returns the app to the slow one until `build_avr.py` has run again. The fast build reaches registers without a bounds check, in `build_avr.py::_direct_registers`; an address that a sketch computes always keeps its check.
 - `sim/firmware.py::load_firmware` reads hex, elf and bin files.
 - Full speed is 16 MHz in real time. `sim/engine.py::EngineThread` keeps the pace and leaves room for the window. Behind real time it still rests after every `sim/engine.py::EngineThread.WORK`. Keep that rest: Python lets only one thread run at a time, and without it Windows draws less than half as often as soon as a sketch drives servos.

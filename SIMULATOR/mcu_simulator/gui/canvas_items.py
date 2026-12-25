@@ -25,10 +25,12 @@ from gui import component_art, theme
 from gui.damage_art import StressMarks
 from gui.wireless import value_text
 from gui.wire_routes import GRID, PITCH, project_on_segment, snap
+from sim.avr.attiny import AVR_BOARDS
 from sim.avr.machine import BOARD_PINS, I2C_PINS, SPI_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
 from sim.bluetooth import uuid_name
 from sim.esp32 import ESP_BOARDS
 from sim.pinhub import MCU
+from sim.power import ATTINYS
 from sim.parts import create_part
 from sim.parts.basic import BreadboardPart
 from sim.parts.diodes import DIODES
@@ -1426,6 +1428,7 @@ BOARD_LAMPS = {
     "esp32s3": {"on": (194.5, 473.2, 10.8, 19.7, RED), "tx": (223.2, 473.2, 10.8, 19.7, GREEN),
                 "rx": (251, 473.2, 10.8, 19.7, BLUE), "rgb": (92.3, 500, 16, 16, None)},
     "esp32c3": {"on": (190, 290, 9, 8, RED), "rgb": (189.5, 207.5, 20, 20, None)},
+    **dict.fromkeys(ATTINYS, {}),
 }
 # Each board's reset button, named RESET, RST or EN on it: its body in the drawing's own units.
 RESET_BUTTONS = {"uno": (96, 78, 238, 190), "esp32": (90, 782, 48, 64), "esp32-devkit-v4": (49.1, 537.4, 28.9, 52),
@@ -1446,6 +1449,8 @@ class BoardItem(StressMarks, QGraphicsObject):
                  ("SCK", SPI_PINS["SCK"]), ("MOSI", SPI_PINS["MOSI"]),
                  ("RESET", UNO_RESET), ("GND", UNO_GROUND))
     CHIP = (1130, 1264, 1440, 380)  # the ATmega328P package in the SVG
+    CHIP_SIZE = 75, 55
+    CHIP_PINS = (UNO_RESET, 3, 4, UNO_GROUND), (UNO_VCC, 2, 1, 0)  # an ATtiny's lower and upper row, from the notch
     # Left, top, width and height of the USB socket in pin pitches from the first pin of the left header.
     ESP_USB_SOCKETS = {"esp32": (3.536, 16.088, 2.919, 2.444), "esp32-devkit-v4": (3.432, 16.795, 3.118, 2.672),
                        "esp32s3": (5.36, 19.06, 2.87, 3.06), "esp32c3": (3.158, 12.984, 2.684, 2.249)}
@@ -1455,6 +1460,8 @@ class BoardItem(StressMarks, QGraphicsObject):
         self.uid = uid
         self.board_key = board_key
         self.esp = ESP_BOARDS.get(board_key)
+        self.avr = AVR_BOARDS.get(board_key)
+        self.chip = board_key in ATTINYS  # a chip without a board around it
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsMovable |
                       QGraphicsItem.GraphicsItemFlag.ItemIsSelectable |
                       QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
@@ -1463,13 +1470,16 @@ class BoardItem(StressMarks, QGraphicsObject):
         self.setAcceptHoverEvents(True)
         self.lamps = dict.fromkeys(BOARD_LAMPS[board_key], 0.0)  # how brightly each one is lit, 0 to 1. "rgb" holds 0xGGRRBB
         self.reset_pressed = False
-        self._usb_enabled = True
+        self._usb_enabled = not self.chip
         self._usb_hover = False
         self.usb_connected = False
         self.power_note = ""
         self.setZValue(4)
         if self.esp:
             self._load_esp_pads()
+            return
+        if self.chip:
+            self._load_chip_pads()
             return
         self._art = self._load_art()
         scale = self.ART_SCALE
@@ -1561,6 +1571,22 @@ class BoardItem(StressMarks, QGraphicsObject):
                 pos = QPointF(snap(pos.x()), snap(pos.y()))
                 self._pads[name] = Pad(name, pos, label, terminal=terminal)
 
+    def _load_chip_pads(self) -> None:
+        height, first, step, top, bottom = ICItem.DIP  # drawn in the same measures as the other ICs
+        rows, wide = (snap(self.CHIP_SIZE[1] - 5), 5), PITCH / step
+        tall = (rows[0] - rows[1]) / (bottom - top)
+        self._art = self._esp_art(f"ATtiny_25-45-85/{self.board_key}.svg")
+        self._art_rect = QRectF(PITCH - first * wide, rows[1] - top * tall, 480 * wide, height * tall)
+        self._board_bounds = self._art_rect.united(self.wire_body()).adjusted(-6, -6, 6, 6)
+        self._lenses, self._reset_rect = {}, QRectF()
+        self._usb_art, self._usb_socket, self._usb_rect, self._usb_shift = None, QRectF(), QRectF(), QPointF()
+        for y, pins in zip(rows, self.CHIP_PINS):
+            for column, pin in enumerate(pins, 1):
+                number = column if y > rows[1] else 9 - column
+                name = f"{self.avr.PINS[pin].name} · pin {pin}" if pin in self.avr.PINS else {
+                    UNO_VCC: "VCC", UNO_RESET: "PB5 · RESET"}.get(pin, pin)
+                self._pads[str(pin)] = Pad(str(pin), QPointF(column * PITCH, y), f"{number} · {name}", terminal=pin)
+
     @staticmethod
     @cache
     def _esp_art(artwork):
@@ -1597,11 +1623,15 @@ class BoardItem(StressMarks, QGraphicsObject):
         return renderer if renderer.isValid() else None
 
     def width(self) -> float:
+        if self.chip:
+            return self.CHIP_SIZE[0]
         if self.esp:
             return self._art_rect.right()
         return 2700 * self.ART_SCALE
 
     def height(self) -> float:
+        if self.chip:
+            return self.CHIP_SIZE[1]
         if self.esp:
             return self._art_rect.bottom()
         return 2100 * self.ART_SCALE if self._art else 190
@@ -1616,7 +1646,7 @@ class BoardItem(StressMarks, QGraphicsObject):
 
     @property
     def name(self) -> str:
-        return self.esp.label if self.esp else "Arduino Uno R3"
+        return self.esp.label if self.esp else self.avr.board_name
 
     @property
     def title(self) -> str:
@@ -1624,8 +1654,8 @@ class BoardItem(StressMarks, QGraphicsObject):
 
     @property
     def PLUGS(self) -> bool:  # noqa: N802
-        """An ESP32 board has pins that fit a breadboard. An Uno has sockets."""
-        return self.esp is not None
+        """An ESP32 board and an ATtiny have pins that fit a breadboard. An Uno has sockets."""
+        return self.board_key != "uno"
 
     def body(self) -> tuple[QPainterPath, QPainterPath]:
         """What the drawn board covers: the area that a click takes hold of, and its outline."""
@@ -1650,7 +1680,7 @@ class BoardItem(StressMarks, QGraphicsObject):
 
     def pad_at(self, local: QPointF) -> Pad | None:
         pad = min(self._pads.values(), key=lambda pad: (pad.pos - local).manhattanLength(), default=None)
-        radius = 7.5 if self.esp else 10
+        radius = 7.5 if self.PLUGS else 10
         return pad if pad is not None and (pad.pos - local).manhattanLength() < radius else None
 
     def pad_scene_pos(self, name: int | str) -> QPointF:
@@ -1687,7 +1717,7 @@ class BoardItem(StressMarks, QGraphicsObject):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             self.unsetCursor()
-        if pad and self.esp:
+        if pad and self.PLUGS:
             self.setToolTip(pad.label)
         else:
             self.setToolTip(f"ICSP pin {pad.name[4:]} · {pad.label}"
@@ -1722,7 +1752,7 @@ class BoardItem(StressMarks, QGraphicsObject):
 
     @usb_enabled.setter
     def usb_enabled(self, enabled: bool) -> None:
-        self._usb_enabled = enabled
+        self._usb_enabled = enabled and not self.chip
         self.update()
 
     def usb_action(self) -> str:
@@ -1787,6 +1817,8 @@ class BoardItem(StressMarks, QGraphicsObject):
                     painter.setPen(QColor("#eef5fb"))
                     painter.drawText(QPointF(x, pad.pos.y() + 3), pad.label)
                 continue
+            if self.chip:
+                continue
             if self._art:
                 if pad.name in I2C_PINS:
                     badge = QRectF(pad.pos.x() - 6.25, pad.pos.y() - 17, 12.5, 9)
@@ -1809,17 +1841,19 @@ class BoardItem(StressMarks, QGraphicsObject):
     def _paint_body(self, painter) -> None:
         if self._art:
             _draw_svg(painter, self._art, self._art_rect)
-        elif self.esp:
+        elif self.esp or self.chip:
             painter.setPen(QPen(QColor(theme.accent()), 1.2))
             painter.setBrush(QColor("#18242d"))
             painter.drawRoundedRect(self._art_rect, 7, 7)
             painter.drawText(self._art_rect.adjusted(4, 10, -4, 0),
-                             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter, self.esp.label)
+                             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter, self.name)
         else:
             self._paint_board(painter, self.width(), self.height())
 
     def stress_area(self) -> QRectF:
         """The microcontroller package, which is the part that burns."""
+        if self.chip:
+            return self.wire_body().adjusted(5, 12, -5, -12)
         if self.esp:
             side = min(self._art_rect.width(), self._art_rect.height()) * .6
             area = QRectF(0, 0, side, side)
@@ -1830,6 +1864,8 @@ class BoardItem(StressMarks, QGraphicsObject):
 
     def _paint_reset_button(self, painter: QPainter) -> None:
         rect = self.reset_button_rect()
+        if rect.isEmpty():
+            return
         side = min(rect.width(), rect.height()) * 0.66
         cap = QRectF(0, 0, side, side)
         cap.moveCenter(rect.center())

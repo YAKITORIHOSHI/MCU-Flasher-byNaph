@@ -42,7 +42,7 @@ from gui.wireless import open_board_page
 from main.core.constants import MONITOR_BAUD_RATES
 from main.core.simulator_link import listen_for_flasher
 from main.qt.sketch_tools.wiring_theme import drawing_theme
-from sim.avr.machine import BOARD_PINS, UNO_VCC
+from sim.avr.machine import ATmega328P, UNO_VCC
 from sim.engine import EngineThread, SimulatorEngine
 from sim.esp32 import ESP_BOARDS
 from sim.esp_link import Air
@@ -610,7 +610,7 @@ class MainWindow(QMainWindow):
         self._build_pages.setCurrentWidget(self.sketch_panel.build_page)
         self._serial_pages.setCurrentWidget(self.serial_panel)
         board = self.scene.boards.get(uid)
-        self.pins_panel.set_board(board.esp if board is not None else None, empty=board is None)
+        self.pins_panel.set_board(board and board.esp, board.avr if board else ATmega328P, empty=board is None)
         self._no_board.set_project_open(self._project_open)
         self._sync_inspector()
         with QSignalBlocker(self._board_tabs):
@@ -782,7 +782,7 @@ class MainWindow(QMainWindow):
         self._show_builds()
         for uid, program in self._programs.items():
             program.sketch.compile_button.setEnabled(not busy)
-            program.serial.set_send_enabled(self.engine.powered(uid) and
+            program.serial.set_send_enabled(self.engine.powered(uid) and not self.scene.boards[uid].chip and
                                             (program.esp.can_send if program.esp else self.engine.runs(uid)))
         if running:
             if not self._frame_timer.isActive():
@@ -1877,16 +1877,19 @@ class MainWindow(QMainWindow):
         net_of = lambda uid, pin: hub.term_net.get((MCU, board_pin(uid, pin)))
         for uid, board in self.scene.boards.items():
             session = self._programs[uid].esp if uid in self._programs else None
-            for uart, pins in ((session.uarts if session else None) or
-                               {0: board.esp.uart_pins if board.esp else (1, 0)}).items():
+            usual = board.esp.uart_pins if board.esp else board.avr.UART_PINS
+            for uart, pins in ((session.uarts if session else None) or ({0: usual} if usual else {})).items():
                 ports[uid, uart] = pins
+            if board.chip:
+                notes[uid].append("An ATtiny has no USB. Wire PB0, its TX, to the RX pin of another board, whose sketch passes the text on. "
+                                  "PB1 is its RX.")
         talkers = {port: net for port, (tx, _) in ports.items() if (net := net_of(port[0], tx)) is not None}
         self._tx_pins = {port: (MCU, board_pin(port[0], ports[port][0])) for port in talkers}
         listeners = {port: net_of(port[0], rx) for port, (_, rx) in ports.items() if rx is not None}
-        plain = {}  # wires that reach other pins of an Uno, where its sketch may use SoftwareSerial
-        for uid in self.engine.unos:
-            for pin in BOARD_PINS:
-                if pin not in (0, 1) and (net := net_of(uid, pin)) is not None:
+        plain = {}  # wires that reach other pins of an Uno or ATtiny, where its sketch may use SoftwareSerial
+        for uid, uno in self.engine.unos.items():
+            for pin in uno.chip.PINS:
+                if pin not in (uno.chip.UART_PINS or ()) and (net := net_of(uid, pin)) is not None:
                     plain.setdefault(net, (uid, []))[1].append(board_pin(uid, pin))
 
         def grounded(sender, reader):
@@ -2078,7 +2081,7 @@ class MainWindow(QMainWindow):
             self._perf.update(cycles=uno_cycles, t=now, mhz=mhz)
             if self.engine.running and self._firmware_name and self._status_chip.text() == "running":
                 self._status_chip.setToolTip(
-                    f"Effective CPU rate: {mhz:.1f} MHz (ATmega328P target 16 MHz)")
+                    f"Effective CPU rate: {mhz:.1f} MHz (target 16 MHz)")
 
     def _pin_infos(self, uid):
         """What tells the state of a running board's pin, or None with the reason."""
@@ -2102,7 +2105,7 @@ class MainWindow(QMainWindow):
             part.resistance for part in self.engine.parts.values() if part.KIND == "resistor")
         if key != self._pin_wiring_key:
             self._pin_wiring_key = key
-            self._pin_wiring = pin_connections(hub, uid, board.esp.gpio_pins if board.esp else BOARD_PINS,
+            self._pin_wiring = pin_connections(hub, uid, board.esp.gpio_pins if board.esp else board.avr.PINS,
                                                self._short_title)
         infos, hint = self._pin_infos(uid)
         self.pins_panel.refresh(self._pin_wiring, infos, hub, board_id=uid, hint=hint,

@@ -32,6 +32,8 @@ A new board gets a folder when you add it. The Simulator runs Arduino C++ only, 
   wrong with a line. An ESP32 can also use `Serial1` and `Serial2` with their pins given to `begin`.
 - The Uno's hardware serial is on pins 0 and 1. `SoftwareSerial` works on its other pins up to 57600 baud, with another Uno or an ESP32.
   On an ESP32 use `Serial1` or `Serial2` instead.
+- An ATtiny has no USB: wire its pin 0 (TX) to the RX pin of another board, and let that board's sketch print
+  what it receives. 9600 baud is a good rate for it.
 
 ## What to expect
 

@@ -2,13 +2,13 @@
 
 from dataclasses import dataclass
 
-from .avr.machine import BOARD_PINS
+from .avr.attiny import AVR_BOARDS
 from .parts.base import PoweredPart
 from .parts.capacitors import CAPACITORS
 from .parts.diodes import DiodePart
 from .parts.integrated import ACSupply, LogicIC
 from .pinhub import MCU, board_pin, native_pin
-from .power import input_label, input_limits, usb_amps
+from .power import ATTINYS, input_label, input_limits, usb_amps
 
 
 PIN_AMPS = .04  # the ATmega328P's and ESP32's absolute maximum for one pin
@@ -144,14 +144,15 @@ def stress_readings(engine):
             limit = {"VIN": 20.0, "5V": 6.0, "3V3": 3.6}[pin]
             check_voltage(uid, input_label(key, pin), rail(hub.term_net.get((MCU, board_pin(uid, pin))), ground),
                           high, limit)
-        pins = BOARD_PINS if key == "uno" else engine.esp_boards[uid].gpio_pins
-        for pin in pins:
-            name = f"D{pin}" if key == "uno" else f"GPIO{pin}"
+        avr = AVR_BOARDS.get(key)
+        top = hub.logic_volts.get(uid, 5.0) if key in ATTINYS else 5.0
+        for pin in avr.PINS if avr else engine.esp_boards[uid].gpio_pins:
+            name = avr.PINS[pin].name if key in ATTINYS else f"D{pin}" if avr else f"GPIO{pin}"
             terminal = board_pin(uid, pin)
             net = hub.nets[hub.term_net[(MCU, terminal)]]
             if net.shorted and hub.mcu[terminal]["mode"] == "out":
                 record(uid, "Overcurrent", name, PIN_SHORT_AMPS * 1000, PIN_AMPS * 1000, PIN_AMPS * 1000, "mA")
             if known_rails or alternating:
                 volts = rail(hub.term_net.get((MCU, board_pin(uid, pin))), ground)
-                check_voltage(uid, name, volts, 5.25 if key == "uno" else 3.6, 5.5 if key == "uno" else 3.6)
+                check_voltage(uid, name, volts, top + .25 if avr else 3.6, top + .5 if avr else 3.6)
     return readings

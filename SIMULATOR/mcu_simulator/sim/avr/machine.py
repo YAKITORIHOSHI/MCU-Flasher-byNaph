@@ -1,4 +1,4 @@
-"""ATmega328P machine: CPU + peripherals + Arduino Uno board pin map."""
+"""The AVR machines: what every chip shares, and the ATmega328P with the pin map of the Arduino Uno."""
 
 from __future__ import annotations
 
@@ -67,17 +67,159 @@ UNO_VIN = "VIN"
 SPI_PINS = {"SS": 10, "MOSI": 11, "MISO": 12, "SCK": 13}
 
 
-class ATmega328P:
+class AVRMachine:
+    """What every chip here has in common. ``cpu``, ``ports``, ``timers`` and ``units``, whatever else needs a reset,
+    come from the chip's own class, with the names below that the engine and the map ask for."""
+
+    freq_hz = 16_000_000  # every chip runs at the engine's own clock
+    PINS: dict[int, BoardPin] = {}
+    HEADERS: dict[str, str] = {}  # the other pins, with their mode while nothing drives them
+    ANALOG_PINS: dict = {}  # ADC channel: pin
+    I2C_PINS: dict[str, int] = {}  # with a unit that handles whole bytes
+    SPI_PINS: dict[str, int] = {}
+    UART_PINS: tuple[int, int] | None = None  # TX and RX
+    LIGHT_PIN: int | None = None  # the board's own LED
+    SLEEP = 0x53, 0x01, 0x0E  # the register that sets how the chip sleeps: its bits that allow it and that choose the mode
+    usart = twi = bus_lookup = None
+
+    def __init__(self):
+        self.on_watchdog_reset = None
+        self.watchdog.sleep, self.watchdog.wake = self._sleep, self._wake
+        for timer in self.timers:
+            timer.base_freq = self.freq_hz
+
+    def _sleep(self) -> bool:
+        register, allowed, mode = self.SLEEP
+        control = self.cpu.data[register]
+        if control & allowed and control & mode:  # every mode but idle stops the clock of the timers
+            for timer in self.timers:
+                timer.pause()
+        return bool(control & allowed)
+
+    def _wake(self) -> None:
+        for timer in self.timers:
+            if not timer.div:
+                timer.resume()
+
+    def _write_sense(self, value, old, addr, mask):
+        """The registers of the external interrupts: a level that is LOW already must fire as soon as it is armed."""
+        self.cpu.data[addr] = (self.cpu.data[addr] & ~mask) | (value & mask)
+        self._recheck_low_levels()
+        return True
+
+    def _write_flags(self, value, old, addr, mask):
+        """Writing a one clears an interrupt flag, and the interrupt that waits with it."""
+        cpu = self.cpu
+        cpu.data[addr] &= ~(value & mask) & 0xFF
+        for irq in tuple(cpu.pending.values()):
+            if irq[1] == addr and irq[2] & value & mask:
+                cpu.clear_interrupt(irq, clear_flag=False)
+        return True
+
+    def _recheck_low_levels(self) -> None:
+        """A pin already LOW when low-level sensing is armed must fire INT0/1."""
+        cpu = self.cpu
+        for port, index, ext in ((port, index, ext) for port in self.ports.values()
+                                 for index, ext in enumerate(port.external_ints) if ext is not None):
+            if not (cpu.data[ext["en_reg"]] & ext["en_mask"]):
+                continue
+            isc = (cpu.data[ext["isc_reg"]] >> ext["isc_offset"]) & 0x3
+            if isc != 0:  # only low-level mode needs level re-check
+                continue
+            ddr = cpu.data[port.cfg.DDR]
+            pin_level = (port.pin_input & ~ddr) | (port.last_output & ddr)
+            if not (pin_level & (1 << index)):
+                cpu.queue_interrupt(ext["irq"])
+
+    def _watchdog_reset(self, reason: str) -> None:
+        if self.on_watchdog_reset is not None:
+            self.on_watchdog_reset(reason)
+
+    # ── board pin helpers ────────────────────────────────────────────────────
+    def set_external_input(self, pin_num: int, level: bool) -> None:
+        pin = self.PINS[pin_num]
+        port = self.ports[pin.port]
+        port.set_pin(pin.bit, level)
+
+    def reset(self, *, preserve_clock: bool = False) -> None:
+        cycles = self.cpu.cycles if preserve_clock else 0
+        self.cpu.reset()
+        self.cpu.cycles = cycles
+        for port in self.ports.values():
+            port.pin_input = 0
+            port.override_mask = 0xFF
+            port.override_value = 0
+            port.last_output = 0
+            port.last_ddr = 0
+            port.last_pin = 0
+        for unit in (*self.timers, *self.units):
+            unit.reset()
+
+    def run_cycles(self, cycles: int) -> None:
+        """Headless convenience: run the CPU and tick peripherals in chunks."""
+        remaining = cycles
+        while remaining > 0:
+            chunk = min(4096, remaining)
+            before = self.cpu.cycles
+            self.cpu.run(chunk)
+            delta = self.cpu.cycles - before
+            remaining -= delta
+            for t in self.timers:
+                t.sync()
+
+    def pin_info(self, pin_num: int) -> dict:
+        """Live state for the GUI inspector."""
+        pin = self.PINS[pin_num]
+        cpu = self.cpu
+        ddr = cpu.data[pin.port.DDR] & ~self.ports[pin.port].released
+        port_val = cpu.data[pin.port.PORT]
+        bit = 1 << pin.bit
+        is_output = bool(ddr & bit)
+        info = {
+            "num": pin_num,
+            "name": pin.name,
+            "mode": "out" if is_output else ("pullup" if port_val & bit else "in"),
+            "level": 0,
+            "duty": None,
+            "freq": None,
+            "pwm_value": None,
+        }
+        if is_output:
+            info["level"] = 1 if self.ports[pin.port].last_output & bit else 0
+        else:
+            driven = (self.ports[pin.port].pin_input & ~ddr) | (self.ports[pin.port].last_output & ddr)
+            info["level"] = 1 if driven & bit else 0
+        if is_output and (found := self._timer_on(pin)) is not None:
+            info["duty"], info["freq"], compare, inverted, top = found
+            if info["duty"] is not None:
+                value = round(255 * min(compare, top) / top)
+                info["pwm_value"] = 255 - value if inverted else value
+        return info
+
+    def _timer_on(self, pin: BoardPin) -> tuple | None:
+        """What a timer puts out on a pin: its duty cycle, frequency, compare value, whether it is inverted, and its top."""
+        for t in self.timers:
+            for output, duty, freq, compare, mode in ((t.pin_a, t.duty_a, t.freq_a, t.ocr_a, t.com_a),
+                                                      (t.pin_b, t.duty_b, t.freq_b, t.ocr_b, t.com_b)):
+                if output == (pin.port, pin.bit) and (duty is not None or freq is not None):
+                    return duty, freq, compare, mode == 3, t.top
+        return None
+
+
+class ATmega328P(AVRMachine):
     """Assembled ATmega328P with Arduino Uno pin mapping."""
 
     chip_name = "ATmega328P"
     board_name = "Arduino Uno R3"
-    freq_hz = 16_000_000
+    FLASH_BYTES = FLASH_BYTES
+    PINS = BOARD_PINS
+    HEADERS = {UNO_GROUND: "out", UNO_VCC: "in", UNO_3V3: "in", UNO_RESET: "pullup", UNO_VIN: "in"}
+    ANALOG_PINS = {channel: 14 + channel for channel in range(6)}
+    I2C_PINS, SPI_PINS, UART_PINS, LIGHT_PIN = I2C_PINS, SPI_PINS, (1, 0), 13
 
     def __init__(self, flash_bytes: bytearray):
         self.cpu = AVRCPU(flash_bytes, sram_top=SRAM_TOP)
         cpu = self.cpu
-        cpu.base_freq = self.freq_hz
 
         def int0_irq():
             return (p.VEC["INT0"], p.EIFR, 0x01, p.EIMSK, 0x01, False)
@@ -95,8 +237,8 @@ class ATmega328P:
         self.ports = {p.PORT_B: self.port_b, p.PORT_C: self.port_c, p.PORT_D: self.port_d}
 
         # Config writes to EICRA/EIMSK must re-check low-level sources.
-        cpu.write_hooks[p.EICRA] = self._write_eicra
-        cpu.write_hooks[p.EIMSK] = self._write_eimsk
+        cpu.write_hooks[p.EICRA] = cpu.write_hooks[p.EIMSK] = self._write_sense
+        cpu.write_hooks[p.EIFR] = cpu.write_hooks[p.PCIFR] = self._write_flags
 
         self.timer0 = p.AVRTimer(
             cpu, number=0, bits=8, tccra=p.TCCR0A, tccrb=p.TCCR0B, tcnt=p.TCNT0,
@@ -120,8 +262,6 @@ class ATmega328P:
                  "ovf": p.VEC["TIMER2_OVF"]},
             pin_a=(p.PORT_B, 3), pin_b=(p.PORT_D, 3), ports=self.ports)
         self.timers = [self.timer0, self.timer1, self.timer2]
-        for t in self.timers:
-            t.base_freq = self.freq_hz
 
         self.usart = p.AVRUSART(cpu, self.freq_hz)
         self.adc = p.AVRADC(cpu, self.freq_hz)
@@ -130,118 +270,10 @@ class ATmega328P:
         self.bus_lookup = None  # set by the engine: () -> I2CBus | None
         self.twi = p.AVRTWI(cpu, lambda: self.bus_lookup() if self.bus_lookup else None)
         self.watchdog = p.AVRWatchdog(cpu, self.freq_hz, self._watchdog_reset)
-        self.on_watchdog_reset = None
+        self.units = [self.usart, self.adc, self.spi, self.twi]
+        super().__init__()
 
-    def _write_eicra(self, value, old, addr, mask):
-        self.cpu.data[p.EICRA] = (self.cpu.data[p.EICRA] & ~mask) | (value & mask)
-        self._recheck_low_levels()
-        return True
-
-    def _write_eimsk(self, value, old, addr, mask):
-        self.cpu.data[p.EIMSK] = value & mask
-        self._recheck_low_levels()
-        return True
-
-    def _recheck_low_levels(self) -> None:
-        """A pin already LOW when low-level sensing is armed must fire INT0/1."""
-        cpu = self.cpu
-        for port, index in ((self.port_d, 2), (self.port_d, 3)):
-            ext = port.external_ints[index]
-            if ext is None:
-                continue
-            if not (cpu.data[ext["en_reg"]] & ext["en_mask"]):
-                continue
-            isc = (cpu.data[ext["isc_reg"]] >> ext["isc_offset"]) & 0x3
-            if isc != 0:  # only low-level mode needs level re-check
-                continue
-            ddr = cpu.data[port.cfg.DDR]
-            pin_level = (port.pin_input & ~ddr) | (port.last_output & ddr)
-            if not (pin_level & (1 << index)):
-                cpu.queue_interrupt(ext["irq"])
-
-    def _watchdog_reset(self, reason: str) -> None:
-        if self.on_watchdog_reset is not None:
-            self.on_watchdog_reset(reason)
-
-    # ── board pin helpers ────────────────────────────────────────────────────
-    def set_external_input(self, pin_num: int, level: bool) -> None:
-        pin = BOARD_PINS[pin_num]
-        port = self.ports[pin.port]
-        port.set_pin(pin.bit, level)
-
-    def reset(self, *, preserve_clock: bool = False) -> None:
-        cycles = self.cpu.cycles if preserve_clock else 0
-        self.cpu.reset()
-        self.cpu.cycles = cycles
-        self.port_b.pin_input = 0
-        self.port_c.pin_input = 0
-        self.port_d.pin_input = 0
-        for port in self.ports.values():
-            port.override_mask = 0xFF
-            port.override_value = 0
-            port.last_output = 0
-            port.last_ddr = 0
-            port.last_pin = 0
-        for t in self.timers:
-            t.reset()
-        self.usart.reset()
-        self.adc.reset()
-        self.spi.reset()
-        self.twi.reset()
-        self.watchdog.reset()
-
-    def run_cycles(self, cycles: int) -> None:
-        """Headless convenience: run the CPU and tick peripherals in chunks."""
-        remaining = cycles
-        while remaining > 0:
-            chunk = min(4096, remaining)
-            before = self.cpu.cycles
-            self.cpu.run(chunk)
-            delta = self.cpu.cycles - before
-            remaining -= delta
-            for t in self.timers:
-                t.sync()
-
-    def pin_info(self, pin_num: int) -> dict:
-        """Live state for the GUI inspector."""
-        pin = BOARD_PINS[pin_num]
-        cpu = self.cpu
-        ddr = cpu.data[pin.port.DDR]
-        port_val = cpu.data[pin.port.PORT]
-        bit = 1 << pin.bit
-        is_output = bool(ddr & bit)
-        info = {
-            "num": pin_num,
-            "name": pin.name,
-            "mode": "out" if is_output else ("pullup" if port_val & bit else "in"),
-            "level": 0,
-            "duty": None,
-            "freq": None,
-            "pwm_value": None,
-        }
-        timer = self._timer_for_pin(pin_num)
-        if is_output:
-            info["level"] = 1 if self.ports[pin.port].last_output & bit else 0
-        else:
-            driven = (self.ports[pin.port].pin_input & ~ddr) | (self.ports[pin.port].last_output & ddr)
-            info["level"] = 1 if driven & bit else 0
-        if timer is not None and is_output:
-            channel_a = (pin.port, pin.bit) == timer.pin_a
-            duty = timer.duty_a if channel_a else timer.duty_b
-            info["duty"] = duty
-            info["freq"] = timer.freq_a if channel_a else timer.freq_b
-            if duty is not None:
-                compare = timer.ocr_a if channel_a else timer.ocr_b
-                inverted = (timer.com_a if channel_a else timer.com_b) == 3
-                value = round(255 * min(compare, timer.top) / timer.top)
-                info["pwm_value"] = 255 - value if inverted else value
-        return info
-
-    def _timer_for_pin(self, pin_num: int):
-        pin = BOARD_PINS[pin_num]
-        for t in self.timers:
-            if t.pin_a and (pin.port, pin.bit) == t.pin_a:
-                return t
-            if t.pin_b and (pin.port, pin.bit) == t.pin_b:
-                return t
-        return None
+    def attach_volts(self, volts, supply) -> None:
+        """Where the ADC reads the voltage of a pin, and the board's own 5 V that it compares with."""
+        # A divider on the same rail keeps its reading when the rail sags.
+        self.adc.read_analog = lambda channel: max(0.0, min(5.0, volts(14 + channel) * 5.0 / max(supply(), .1)))

@@ -6,13 +6,16 @@ from dataclasses import dataclass
 from .pinhub import MCU, RAIL_VOLTS, board_pin
 
 USB_VOLTS = 5.0
-USB_AMPS = {"uno": .5}  # what a board's USB plug can deliver for as long as it takes
 ESP_USB_AMPS = 2.0
 REGULATED_5V = (4.75, 5.25)
 ESP_MODULE_VDD = (3.0, 3.6)
 UNO_VIN = (7.0, 12.0)
 NOMINAL_INPUT = {"VIN": 9.0, "5V": USB_VOLTS, "3V3": 3.3}
-BOARD_AMPS = {"uno": .045, "esp32": .055, "esp32-devkit-v4": .055, "esp32s3": .055, "esp32c3": .035}
+ATTINYS = ("attiny25", "attiny45", "attiny85")  # bare chips: no USB plug and no regulator
+ATTINY_VCC = (2.7, 5.5)
+USB_AMPS = {"uno": .5, **dict.fromkeys(ATTINYS, 0.0)}  # what a board's USB plug can deliver for as long as it takes
+BOARD_AMPS = {"uno": .045, "esp32": .055, "esp32-devkit-v4": .055, "esp32s3": .055, "esp32c3": .035,
+              **dict.fromkeys(ATTINYS, .008)}
 SERVO_KINDS = ("servo", "servo-360")
 KEEPS_RUNNING = .9  # estimate
 
@@ -22,12 +25,14 @@ def usb_amps(key):
 
 
 def input_limits(key):
+    if key in ATTINYS:
+        return {"5V": ATTINY_VCC}
     return {"VIN": UNO_VIN, "5V": REGULATED_5V} if key == "uno" else {"5V": REGULATED_5V, "3V3": ESP_MODULE_VDD}
 
 
 def input_label(key, pin):
     if pin == "5V":
-        return "VIN" if key in ("esp32", "esp32s3") else "5V"
+        return "VCC" if key in ATTINYS else "VIN" if key in ("esp32", "esp32s3") else "5V"
     return pin
 
 
@@ -57,7 +62,7 @@ class BoardPower:
             return self.issue
         options = " or ".join(f"{low:g}–{high:g} V at {input_label(key, pin)}"
                               for pin, (low, high) in input_limits(key).items())
-        return f"Use USB or wire {options} and GND."
+        return f"{'Wire' if key in ATTINYS else 'Use USB or wire'} {options} and GND."
 
     def short_alert(self, key):
         label = input_label(key, self.shorted)

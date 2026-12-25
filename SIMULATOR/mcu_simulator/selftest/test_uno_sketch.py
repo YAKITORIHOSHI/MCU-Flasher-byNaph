@@ -34,6 +34,7 @@ from main.core import secret_keys
 from main.qt.secret_keys_window import SecretKeysWindow
 from sim import host
 from sim.avr import core, native_core_path
+from sim.avr.attiny import AVR_BOARDS
 from sim.pinhub import MCU, PinHub
 from sim.parts import create_part
 
@@ -151,7 +152,7 @@ def check_board_library(window) -> None:
 
     window.palette.show_category("Boards")
     heading, *cards = window.palette._rows()
-    assert heading.text() == "Boards" and len(cards) == 1 + len(ESP_BOARDS)
+    assert heading.text() == "Boards" and len(cards) == len(ESP_BOARDS) + len(AVR_BOARDS)
     assert all(not card.icon().isNull() and card.flags() & Qt.ItemFlag.ItemIsEnabled for card in cards), "A second Uno fits too"
 
 
@@ -510,6 +511,38 @@ def run_fade(window) -> None:
     print("Compiled LED Fade rose and fell progressively on hardware PWM, software PWM, and the Uno L LED")
 
 
+def check_attiny(window) -> None:
+    """A bare chip on a breadboard gets its own compiler, its own Servo library and its power from the Uno."""
+    scene, tiny, holder = window.scene, window.scene.add_board("attiny85"), window._add_part("breadboard")
+    window._sync_programs()
+    board, holes = scene.boards[tiny], {pad.name: pad for pad in scene.part_items[holder].pads()}
+    top_left = next(pad for pad in board.pads() if pad.name == "5V")
+    board.setPos(scene.part_items[holder].mapToScene(holes["E5"].pos) - top_left.pos)
+    legs = {pin: hole for (uid, pin), (_, hole) in scene._find_joints() if uid == tiny}
+    assert legs == {"5V": "E5", "2": "E6", "1": "E7", "0": "E8", "RES": "F5", "3": "F6", "4": "F7", "GND": "F8"}, legs
+    led = window._add_part("led")
+    for start, end in (((MCU, "5V"), (tiny, "5V")), ((MCU, "GND1"), (tiny, "GND")), ((tiny, "4"), (led, "A")),
+                       ((led, "K"), (MCU, "GND2")), ((tiny, "0"), (MCU, "0"))):
+        assert scene.wire(start, end), (start, end)
+    window._programs[MCU].sketch.set_sketch(Sketch(
+        "void setup() { Serial.begin(9600); }\nvoid loop() { if (Serial.available()) Serial.write(Serial.read()); }\n", "Uno.ino"))
+    window._programs[tiny].sketch.set_sketch(Sketch("""#include <Servo.h>
+Servo motor;
+void setup() { motor.attach(3); pinMode(4, OUTPUT); Serial.begin(9600); }
+void loop() { digitalWrite(4, !digitalRead(4)); Serial.println("tiny"); delay(200); }
+""", "ATtiny85.ino"))
+    window._play_btn.click()
+    panel = window._programs[tiny].sketch
+    until(window, lambda: "Compilation succeeded" in panel.console.toPlainText(), 40)
+    until(window, lambda: window.engine.powered(tiny), 5)
+    for level in (1, 0, 1):
+        until(window, lambda: window.engine.part(led).brightness == level, 6)
+    until(window, lambda: "tiny\n" in window._programs[MCU].serial.view.toPlainText(), 6)
+    assert not board.usb_enabled and "VCC" in board.power_note and not window._programs[tiny].serial.send_button.isEnabled()
+    window._stop_btn.click()
+    print("An ATtiny85 on a breadboard compiled with ATTinyCore, blinked an LED and sent its text to the Uno")
+
+
 def check_servo(window) -> None:
     example = Path(__file__).resolve().parents[2] / "examples" / "ServoSweep" / "ServoSweep.ino"
     with TemporaryDirectory() as folder:
@@ -666,7 +699,7 @@ if __name__ == "__main__":
             check_secret_keys(window, Path(settings.name))
             print("The Sketch button opens MCU Flasher's Secret Keys with its gate and sketch folder")
             for flag, check in (("--compile", check_blink), ("--pwm", check_pwm),
-                                ("--fade", check_fade), ("--servo", check_servo),
+                                ("--fade", check_fade), ("--servo", check_servo), ("--attiny", check_attiny),
                                 ("--servo-360", check_continuous_servo)):
                 if flag in sys.argv:
                     window._replace_project(new_project(board_key="uno"))

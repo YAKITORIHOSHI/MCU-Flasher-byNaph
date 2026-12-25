@@ -11,7 +11,8 @@ from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QToolTip, QVBoxL
 
 from gui import theme
 from gui.canvas_items import servo_readout
-from sim.avr.machine import BOARD_PINS, UNO_RESET
+from sim.avr.attiny import ATtiny
+from sim.avr.machine import ATmega328P, UNO_RESET, UNO_VIN
 from sim.parts.basic import BreadboardPart
 from sim.parts.sensors import _ServoMotor
 from sim.pinhub import JUNCTION, MCU, board_pin, native_pin
@@ -58,8 +59,10 @@ def pin_connections(hub, uid, pins, title) -> dict:
                 if kind == MCU:
                     other = key[0] if isinstance(key, tuple) else MCU
                     bare = native_pin(key)
-                    uno = board_pin(other, UNO_RESET) in hub.mcu
-                    label = BOARD_PINS[bare].label.lstrip("~") if uno and bare in BOARD_PINS else str(bare)
+                    # Only an AVR board has a reset pin here, and only the Uno a VIN.
+                    names_of = (ATmega328P if board_pin(other, UNO_VIN) in hub.mcu else ATtiny).PINS if (
+                        board_pin(other, UNO_RESET) in hub.mcu) else {}
+                    label = names_of[bare].label.lstrip("~") if bare in names_of else str(bare)
                     name = f"Pin {label}" if other == uid else f"{title(other)} pin {label}"
                 else:
                     part = hub._parts.get(kind)
@@ -280,7 +283,7 @@ class PinsPanel(QWidget):
         self.used, self.unused = (), ()
         self.connections, self.readings = {}, {}
         self.hint = ""
-        self._pins, self._board = (), None
+        self._pins, self._board, self._avr = (), None, ATmega328P
         self._run = None
         self._configured = set()
         self._pwm_seen = {}
@@ -298,10 +301,10 @@ class PinsPanel(QWidget):
         theme.no_background(self.list)
         layout.addWidget(self.scroll)
 
-    def set_board(self, board, *, empty=False) -> None:
+    def set_board(self, board, avr=ATmega328P, *, empty=False) -> None:
         """Show an ESP32 ``board``, or the Uno when it is None."""
-        self._board = board
-        self._pins = () if empty else tuple(board.gpio_pins) if board else tuple(sorted(BOARD_PINS))
+        self._board, self._avr = board, avr
+        self._pins = () if empty else tuple(board.gpio_pins) if board else tuple(sorted(avr.PINS))
         self._run = None
         self._configured.clear()
         self._pwm_seen.clear()
@@ -309,10 +312,10 @@ class PinsPanel(QWidget):
         self._arrange()
 
     def short_label(self, pin) -> str:
-        return str(pin) if self._board else BOARD_PINS[pin].label.lstrip("~")
+        return str(pin) if self._board else self._avr.PINS[pin].label.lstrip("~")
 
     def pin_label(self, pin) -> str:
-        return f"GPIO {pin}" if self._board else BOARD_PINS[pin].label.lstrip("~")
+        return f"GPIO {pin}" if self._board else self._avr.PINS[pin].label.lstrip("~")
 
     def pin_details(self, pin) -> str:
         """The tooltip, which also holds the chip's own names for the pin."""
@@ -322,7 +325,7 @@ class PinsPanel(QWidget):
             if pin in (tx, rx):
                 lines[0] += " · serial " + ("TX" if pin == tx else "RX")
         else:
-            info = BOARD_PINS[pin]
+            info = self._avr.PINS[pin]
             if info.label.startswith("~"):
                 lines[0] += " · can do PWM"
             if info.alts:
@@ -354,7 +357,7 @@ class PinsPanel(QWidget):
                 info = infos(pin)
                 if info["mode"] == "out" or (info["mode"] == "pullup" and not self._board):
                     self._configured.add(pin)
-            full_scale = 3.3 if self._board else 5.0
+            full_scale = hub.logic_volts.get(board_id, 5.0)
             for pin in self._pins:
                 if pin in connections or pin in self._configured:
                     info = infos(pin)
@@ -363,7 +366,7 @@ class PinsPanel(QWidget):
                     elif info["mode"] == "out" and now - self._pwm_seen.get(pin, -1) < PWM_HOLD:
                         info = info | {"duty": float(info["level"]), "pwm_value": 255 * info["level"]}
                     readings[pin] = pin_reading(info, hub, board_id, pin, full_scale=full_scale,
-                                                analog=self._board is None and pin >= 14)
+                                                analog=self._board is None and pin in self._avr.ANALOG_PINS.values())
         self.connections, self.readings, self.hint = connections, readings, hint
         self._arrange()
         drawn = (connections, readings, hint)

@@ -142,3 +142,10 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/assistant_commands.py::Commands.do_schematic`, `gui/assistant_commands.py::Commands.do_route`, `gui/assistant_commands.py::Commands.do_align` and the assistant's own skill in `assistant/skills/simulator-schematic`.
 - **Guard:** `selftest/test_assistant.py::check_session`.
 - **Ours:** it reads the drawing as text, with every overlap and crossing named, and looks at a picture. It cannot delete anything in the schematic either.
+
+### The ATtiny is a component of its own
+
+- **Asked:** 2026-12-25, "Rework the ATtiny too, they might have the wrong size to make it work aligned for wirings and such." Then: "it's time to include this on Components, please work on it and make it work as intended. Add it to required download on bootstrap because for sure this one also requires toolchains or resources to work."
+- **Where:** `sim/avr/attiny.py::ATtiny`, `gui/canvas_items.py::BoardItem._load_chip_pads`, `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` and `bootstrap.py::prepare_avr`.
+- **Guard:** `selftest/test_attiny.py`, `selftest/test_wiring.py::check_chip_artwork`, `selftest/test_uno_sketch.py::check_attiny` and `selftest/test_bootstrap.py::test_compilers_without_arduinos_clock`.
+- **Ours:** it is placed from Boards, has a sketch of its own and needs a supply at VCC. It runs at 16 MHz from its PLL, the setting to choose on a real chip too.

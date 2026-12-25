@@ -45,7 +45,7 @@ Three lines to keep:
 
 ## Which skill next
 
-- What the owner wants: `simulator-user-rules`, `simulator-window-rules`, `simulator-map-rules`, `simulator-circuit-rules`, `simulator-device-rules` and `simulator-app-rules`. Read the one for your area before any visible change.
+- What the owner wants: `simulator-user-rules`, `simulator-window-rules`, `simulator-map-rules`, `simulator-circuit-rules`, `simulator-part-rules`, `simulator-device-rules` and `simulator-app-rules`. Read the one for your area before any visible change.
 - One area: `simulator-electrical`, `simulator-boards`, `simulator-components`, `simulator-wiring`, `simulator-sketches`, `simulator-projects`, `simulator-interface`, `simulator-assistant`, `simulator-platforms`.
 - A job from start to end: `simulator-add-board`, `simulator-add-component`, `simulator-add-behavior`.
 
