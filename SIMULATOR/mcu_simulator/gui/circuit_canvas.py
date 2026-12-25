@@ -843,12 +843,6 @@ class CircuitScene(QGraphicsScene):
         items = self.items(rect, Qt.ItemSelectionMode.IntersectsItemBoundingRect, Qt.SortOrder.AscendingOrder)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor("#4b5560"), .8))
-        painter.setBrush(QColor("#e4e9ed"))
-        for pin, hole in self._joints:
-            point = self._terminal_point(hole)
-            if point == self._terminal_point(pin):  # it may be on its way out, in a drag
-                painter.drawEllipse(QPointF(*point), 2.6, 2.6)
         if x is not None or y is not None:
             guide_color = QColor(theme.accent())
             guide_color.setAlphaF(.42)
@@ -1823,6 +1817,8 @@ class CircuitView(QGraphicsView):
     """
 
     ZOOM = (0.1, 8.0)  # the smallest and largest scale; Fit goes below it for a circuit that needs more room
+    FIT_LIMIT = 4.0    # a single small part does not fill the whole view, and drawings stay sharp up to here
+    FIT_MARGIN = 14    # pixels between the circuit and the edge of the view after Fit
     GRID_GAP = 4       # grid dots closer than this many pixels are thinned out
 
     def __init__(self, scene: CircuitScene, parent=None):
@@ -1900,19 +1896,31 @@ class CircuitView(QGraphicsView):
             area = area.united(item.sceneBoundingRect())
         return area
 
+    def drawn_rect(self) -> QRectF:
+        """What can be seen of the circuit, without the room that the items keep around themselves for labels."""
+        scene, area = self.scene(), QRectF()
+        for board in scene.boards.values():
+            area |= board.mapRectToScene(board.wire_body() | board.usb_hit_rect())
+        for item in scene.part_items.values():
+            area |= item.mapRectToScene(item.body()[0].boundingRect() | item.wire_body())
+        for wire in scene.wire_items.values():
+            room = wire.MARKER_PADDING - 6  # its joints and moving charges are still seen
+            area |= wire.sceneBoundingRect().adjusted(room, room, -room, -room)
+        return area
+
     def frame_board(self) -> None:
-        """Show the whole circuit in the middle, at no more than its natural size."""
+        """Fill the view with the circuit."""
         self._zoom_timer.stop()
         self._zoom_delta = 0
         self.resetTransform()
-        circuit = self.circuit_rect()
+        circuit = self.drawn_rect()
         if circuit.isEmpty():
             self.centerOn(400, 280)
             return
-        area = circuit.adjusted(-24, -24, 24, 24)
-        scale = min(1.0, self.viewport().width() / area.width(), self.viewport().height() / area.height())
+        view = self.viewport().rect().adjusted(self.FIT_MARGIN, self.FIT_MARGIN, -self.FIT_MARGIN, -self.FIT_MARGIN)
+        scale = min(self.FIT_LIMIT, view.width() / circuit.width(), view.height() / circuit.height())
         self.scale(scale, scale)
-        self.centerOn(area.center())
+        self.centerOn(circuit.center())
 
     def _pan_by(self, delta: QPoint) -> None:
         for bar, step in ((self.horizontalScrollBar(), delta.x()), (self.verticalScrollBar(), delta.y())):

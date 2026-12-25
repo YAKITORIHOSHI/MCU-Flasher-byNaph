@@ -85,6 +85,8 @@ class Part:
         return self.hub is not None and self.hub.live
 
     # ── electrical interface ─────────────────────────────────────────────────
+    ONLY_JOINS = False  # it is nothing but wire, so none of its terminals drives a net or listens to one
+
     def terminals(self) -> dict[str, dict]:
         """{pin_name: {"kind": "digital"|"analog"|"i2c", "label": str, "hint": str}}"""
         return {}

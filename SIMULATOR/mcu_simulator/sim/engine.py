@@ -20,8 +20,7 @@ from .firmware import load_firmware, FirmwareError
 from .light import LightOutput
 from .metering import Currents
 from .parts import Part
-from .parts.basic import BreadboardPart
-from .parts.integrated import SUPPLIES, DCSupply
+from .parts.integrated import SUPPLIES, DCSupply, LogicIC
 from .pinhub import IDLE_SIEMENS, PinHub, I2CBus, MCU, board_pin, native_pin
 from .power import BOARD_AMPS, KEEPS_RUNNING, SERVO_KINDS, BoardPower, input_limits, resolve_power, supply_loads
 from .stress import stress_readings
@@ -104,6 +103,7 @@ class SimulatorEngine:
         self.part_order: list[str] = []
         self.wires: list[tuple] = []
         self._part_ticks = {}
+        self._spi_lines = []  # (SPI port, display, level shifters between them)
         self.inbox: deque = deque()
         self._line_ends, self._senders, self._readers = {}, {}, {}
         self._wiring_dirty = True
@@ -668,10 +668,14 @@ class SimulatorEngine:
     # ── I2C wiring ───────────────────────────────────────────────────────────
     def _rewire_i2c(self) -> None:
         """Give each Uno the bus of the I2C parts that share its SDA and SCL nets, and a display its SPI bytes."""
+        self._spi_lines = []
         for uno in self._loaded():
             bus = self._i2c_bus(uno.uid, I2C_PINS["SDA"], I2C_PINS["SCL"])
             uno.machine.bus_lookup = lambda bus=bus: bus if bus.devices else None
-            uno.machine.spi.sink = self._spi_display(uno)
+            uno.machine.spi.sink = None
+            if (found := self._spi_display(uno)) is not None:
+                self._spi_lines.append((uno.machine.spi, *found))
+        self._pass_spi()
 
     def _i2c_bus(self, uid, sda, scl) -> I2CBus:
         """The I2C parts whose two wires lead to these pins of a board."""
@@ -734,19 +738,38 @@ class SimulatorEngine:
         return found
 
     def _spi_display(self, uno):
-        """What takes whole bytes from an Uno's SPI port: a display that nothing else shares the two wires with.
+        """What takes whole bytes from an Uno's SPI port, with the level shifters on the way to it: a display that nothing
+        else shares the two wires with.
 
         shortcut: any other circuit there gets every bit through its nets, which takes about fifty times as long."""
-        pins = [self.hub.term_net.get((MCU, board_pin(uno.uid, SPI_PINS[name]))) for name in ("SCK", "MOSI")]
-        if None in pins:
-            return None
-        nets = [self.hub.nets[pin] for pin in pins]
-        reached = [{member for member in net.members if not isinstance(self.parts.get(member[0]), BreadboardPart)} for net in nets]
         for part in self.parts.values():
-            if hasattr(part, "spi_byte") and all(
-                    members == {(MCU, board_pin(uno.uid, SPI_PINS[name])), (part.id, pin)}
-                    for members, name, pin in zip(reached, ("SCK", "MOSI"), ("SCK", "SDA"))):
-                return part.spi_byte
+            if hasattr(part, "spi_byte"):
+                lines = [self._line_to((MCU, board_pin(uno.uid, SPI_PINS[name])), (part.id, pin))
+                         for name, pin in (("SCK", "SCK"), ("MOSI", "SDA"))]
+                if None not in lines:
+                    return part, lines[0] + lines[1]
+        return None
+
+    def _pass_spi(self) -> None:
+        """Hand each display the bytes that came since the last time. While a level shifter is off, bits go through the nets."""
+        for spi, display, chips in self._spi_lines:
+            display.flush()
+            spi.sink = display.waiting if all(chip.lets_through(output) for chip, output in chips) else None
+
+    def _line_to(self, start, end) -> list | None:
+        """The level shifters on the wire between two pins, as (chip, output), or None when it has anything else on it."""
+        chips, net = [], self.hub.nets.get(self.hub.term_net.get(start))
+        while net is not None:
+            others = [other for other in net.ends if other != start]
+            if others == [end]:
+                return chips
+            chip = self.parts.get(others[0][0]) if len(others) == 1 else None
+            output = chip.repeats(others[0][1]) if isinstance(chip, LogicIC) else None
+            if output is None:
+                return None
+            chips.append((chip, output))
+            start = chip.id, output
+            net = self.hub.nets.get(self.hub.term_net.get(start))
         return None
 
     # ── MCU ↔ hub plumbing ───────────────────────────────────────────────────
@@ -1027,6 +1050,7 @@ class SimulatorEngine:
             delta = max(uno.machine.cpu.cycles for uno in unos) - began
             executed += delta
             self._tick_parts(part_cycles)
+            self._pass_spi()
             if track_stress:
                 self.advance_stress(delta / self.freq)
         return executed

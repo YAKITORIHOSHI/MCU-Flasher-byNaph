@@ -11,6 +11,13 @@
   :root { --code-font: 'Sketch Mono', monospace; }
   html, body, #editor-container, #monaco-anchor { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
   *:focus { outline: none; }
+  /* The scrollbars of the app's own lists, see QScrollBar in gui/look.py. */
+  ::-webkit-scrollbar { width: 12px; height: 12px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb, .monaco-scrollable-element > .scrollbar > .slider {
+    box-sizing: border-box; border: 3px solid transparent; border-radius: 6px; background-clip: padding-box !important; }
+  ::-webkit-scrollbar-thumb { background-color: var(--handle); }
+  ::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active { background-color: var(--accent); }
   #editor-tab-row { display: none; }
   body.md-previewing #monaco-anchor { visibility: hidden; }
   /* A formatted note, laid out like MCU Flasher's own preview (src/editor/index.html). */
@@ -149,7 +156,7 @@
         renderLineHighlight: "line", wordBasedSuggestions: "off", hover: {enabled: false}, links: false,
         unicodeHighlight: {ambiguousCharacters: false, invisibleCharacters: false, nonBasicASCII: false},
         unusualLineTerminators: "off", mouseWheelZoom: true, fixedOverflowWidgets: true, overviewRulerLanes: 0,
-        scrollbar: {verticalScrollbarSize: 10, horizontalScrollbarSize: 10}});
+        scrollbar: {verticalScrollbarSize: 12, horizontalScrollbarSize: 12}});
       monaco.editor.remeasureFonts();
       new ResizeObserver(sim.layout).observe(document.getElementById("editor-container"));
       editor.onDidChangeModelContent(() => {
@@ -213,6 +220,7 @@
       page.setProperty("--text", inks.text);
       page.setProperty("--rim", inks.text + "33");
       page.setProperty("--accent", colors["textLink.foreground"]);
+      page.setProperty("--handle", colors["scrollbarSlider.background"]);
       editor.updateOptions({fontSize: size});
       sim.layout();
     }

@@ -15,9 +15,9 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 
 ### Many parts and several boards must not lag
 
-- **Asked:** 2026-12-24, "Please also improve the engine for this so it won't lag that much when using too much components or even multiple boards."
-- **Where:** `gui/circuit_canvas.py::CircuitView.paintEvent`, `gui/main_window.py::MainWindow._refresh_frame`, `sim/pinhub.py::PinHub._solve`, `sim/avr/peripherals.py::AVRTimer._share` and `gui/wire_routes.py::route_wire`.
-- **Guard:** `selftest/test_wiring.py::check_drawing_and_engine_take_turns`, `selftest/test_parts.py::test_solutions_are_kept` and `selftest/test_cpu.py::test_timer0_reads`.
+- **Asked:** 2026-12-24, "Please also improve the engine for this so it won't lag that much when using too much components or even multiple boards." On 2026-12-25, about an Uno with an ST7789 display behind a 74HC4050, "Simulator was LAGGING so so much!"
+- **Where:** `sim/engine.py::SimulatorEngine._spi_display` and `sim/parts/integrated.py::LogicIC.repeats` for a display behind level shifters, `gui/circuit_canvas.py::CircuitView.paintEvent`, `gui/main_window.py::MainWindow._refresh_frame`, `sim/pinhub.py::PinHub._solve`, `sim/avr/peripherals.py::AVRTimer._share` and `gui/wire_routes.py::route_wire`.
+- **Guard:** `selftest/test_components.py::test_shifted_display`, `selftest/test_wiring.py::check_drawing_and_engine_take_turns`, `selftest/test_parts.py::test_solutions_are_kept` and `selftest/test_cpu.py::test_timer0_reads`.
 - **Ours:** a circuit that is too large for real time runs in slow motion and gets four fifths of the time. Drawing gets the rest, so the map stays usable.
 
 ### The simulator works on Windows and Linux with AMD64, and refuses ARM

@@ -220,6 +220,31 @@ def test_display_pins():
     assert shared.parts["d"].state()["light"] == 0.0
 
 
+def test_shifted_display():
+    """An ST7789 behind the buffers of a 74HC4050, as on a real 3.3 V display. It must cost no more than a direct wire."""
+    lines = [(13, "3", "2", "SCK"), (11, "5", "4", "SDA"), (10, "7", "6", "DC"), (9, "9", "10", "RES")]
+    direct = {pin: end for pin, end in TFT_WIRES if isinstance(pin, int)}
+    assert direct == {pin: ("d", name) for pin, _, _, name in lines}, direct
+    wires = [wire for wire in TFT_WIRES if not isinstance(wire[0], int)] + [(("u", "GND"), G)]
+    for pin, enters, leaves, name in lines:
+        wires += (pin, ("u", enters)), (("u", leaves), ("d", name))
+    engine = bench({"d": ("tft-gmt130", None), "u": ("ic-74hc4050", None)}, [*wires, ((MCU, "3V3"), ("u", "VCC"))])
+    engine.load_firmware(HERE / "sketches" / "tft.hex")
+    run(engine, .1)
+    assert tft(engine) == (True, False, TFT_DOTS), tft(engine)
+    spi, slow = engine.unos[MCU].machine.spi, bench({"d": ("tft-gmt130", None)}, TFT_WIRES)
+    assert spi.sink is engine.parts["d"].waiting, "the display gets whole bytes"
+    slow._rewire_i2c = lambda: None  # every bit through the nets
+    slow.load_firmware(HERE / "sketches" / "tft.hex")
+    run(slow, .1)
+    assert slow.unos[MCU].machine.spi.sink is None and slow.parts["d"].ram == engine.parts["d"].ram
+    engine.set_wires([wire for wire in engine.wires if ("u", "VCC") not in wire])
+    engine.reset()
+    engine.start()
+    run(engine, .1)
+    assert spi.sink is None and not engine.parts["d"].display_on, "a buffer without its supply lets nothing through"
+
+
 def test_resistors():
     ohms = lambda value: ("resistor", {"ohms": value})
     volts = lambda engine, pin=14: engine.hub.pin_voltage(pin)
@@ -892,7 +917,7 @@ def main() -> int:
              "inputs": test_inputs, "shorts": test_shorts, "RGB mix": test_rgb_mix, "gates": test_gates, "AC": test_ac,
              "capacitors": test_capacitors, "supply behind parts": test_supply_behind_parts,
              "supply beside USB": test_supply_beside_usb, "multimeter": test_multimeter, "fast signals": test_fast_signals,
-             "display pins": test_display_pins, "ESP32 limit": test_esp_limit, "ESP32 buses": test_esp_buses, "display speed": test_display_speed, "two Unos": test_two_unos}
+             "display pins": test_display_pins, "shifted display": test_shifted_display, "ESP32 limit": test_esp_limit, "ESP32 buses": test_esp_buses, "display speed": test_display_speed, "two Unos": test_two_unos}
     for name in sys.argv[1:] or tests:
         try:
             tests[name]()

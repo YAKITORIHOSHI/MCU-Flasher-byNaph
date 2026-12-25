@@ -365,6 +365,7 @@ class BreadboardPart(Part):
     KIND = "breadboard"
     LABEL = "Breadboard"
     SIZE = (306, 300)
+    ONLY_JOINS = True
     COLUMNS = range(1, 16)
     RAILS = ("T+", "T-", "B+", "B-")
     RAIL_SECTIONS = (range(1, 16),)

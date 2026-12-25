@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui import schematic, theme
-from gui.canvas_items import BOARD_ART, BoardItem, POWER_WIRE_COLOR, WireItem, _flow_badge, supply_reading
+from gui.canvas_items import BOARD_ART, BoardItem, ICItem, POWER_WIRE_COLOR, WireItem, _flow_badge, supply_reading
 from gui.circuit_canvas import CircuitScene, TracePoint
 from gui.main_window import MainWindow
 from gui.projects import SaveProject, new_project
@@ -61,6 +61,8 @@ def ghost_window():
     assert QTest.qWaitForWindowExposed(window)
     window.activateWindow()
     QApplication.processEvents()
+    window.view.resetTransform()  # it opens with the board filling the view, and the checks count in map units
+    window.view.centerOn(window.view.drawn_rect().center())
     return window
 
 
@@ -1884,8 +1886,10 @@ def check_open_map(app) -> None:
         view.frame_board()
 
         def shows_everything():
-            seen = view.mapToScene(canvas.rect()).boundingRect()
-            return seen.contains(view.circuit_rect())
+            """The whole circuit is in view, and it fills the view from edge to edge one way."""
+            drawn = view.mapFromScene(view.drawn_rect()).boundingRect()
+            fills = max(drawn.width() / canvas.width(), drawn.height() / canvas.height())
+            return canvas.rect().contains(drawn) and (fills > .9 or view.transform().m11() == view.FIT_LIMIT)
 
         def body(item):
             return view.mapFromScene(item.mapToScene(item.wire_body().center()))
@@ -2606,6 +2610,21 @@ def check_breadboard_pitch() -> None:
         for pos in pads:
             steps = [(pos.x() - pads[0].x()) / PITCH, (pos.y() - pads[0].y()) / PITCH]
             assert all(abs(step - round(step)) < .01 for step in steps), f"{name}: a pin is {steps} holes away"
+    for item in scene.part_items.values():
+        if isinstance(item, ICItem):
+            check_legs(item)
+
+
+def check_legs(item) -> None:
+    """Every drawn leg of an IC ends in the middle of its hole, and nothing is drawn between two legs."""
+    image = QImage((item.wire_body().size() * 4).toSize(), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    with QPainter(image) as painter:
+        painter.scale(4, 4)
+        item.draw_body(painter, item.wire_body())
+    for pad in item.pads():
+        here = [image.pixelColor((pad.pos * 4).toPoint() + QPoint(across, 0)).alpha() for across in (-5, 0, 5, -30, 30)]
+        assert min(here[:3]) > 200 and max(here[3:]) < 30, f"{item.part.KIND} pin {pad.name}: {here}"
 
 
 def ic_circuit(window):
