@@ -53,12 +53,17 @@ LINK_NAME = ".mcu_cloud_link.json"
 # A Markdown note in the sketch folder itself travels the same way: README.md as "note~README.md.txt".
 # So does the MCU Simulator's circuit beside the main sketch: Robot.mcusim as "circuit~Robot.mcusim.txt". An app
 # from before the Simulator keeps that name as a plain text file, and sends it back unchanged.
+# A whole MCU Simulator project (its circuit and one sketch folder for each board, no sketch of its own) uses the
+# same names: sketches/Blink/Blink.ino as "sketches~Blink~Blink.ino.txt". Only the Simulator lists and opens those.
 SKETCH_FOLDERS = ("src", "data")
 FOLDER_SEPARATOR = "~"
 NOTE_SUFFIX = ".md"
 CIRCUIT_SUFFIX = ".mcusim"
+SIMULATOR_FOLDER = "sketches"
+SIMULATOR_PROJECT = "Simulator project"  # Its language in a list.
 _ROOT_TOKENS = {"note": NOTE_SUFFIX, "circuit": CIRCUIT_SUFFIX}
 _FOLDER_TOKENS = {"src": ("src", False), "data": ("data", False), "src.b64": ("src", True), "data.b64": ("data", True),
+                  SIMULATOR_FOLDER: (SIMULATOR_FOLDER, False), SIMULATOR_FOLDER + ".b64": (SIMULATOR_FOLDER, True),
                   "note": ("", False), "note.b64": ("", True), "circuit": ("", False), "circuit.b64": ("", True)}
 # Every file in data/ goes to the board; src/ carries what the Arduino IDE and PlatformIO compile there.
 SRC_FOLDER_SUFFIXES = frozenset({".ino", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".s", ".txt"})
@@ -250,9 +255,17 @@ def _app_instruction_entry(root: Path, name: str) -> bool:
     return bool(entry) and "/" not in entry[0] and _app_instruction_note(entry[0], root / entry[0])
 
 
+def _is_simulator_project(names) -> bool:
+    """Whether cloud names, or the names in a folder, are a Simulator project: a circuit without a root sketch."""
+    names = [str(name) for name in names]
+    return (any(name.startswith(("circuit~", "circuit.b64~")) or name.lower().endswith(CIRCUIT_SUFFIX) for name in names)
+            and not any(FOLDER_SEPARATOR not in name and (name == "main.py" or Path(name).suffix.lower() in
+                                                          {".ino", ".cpp", ".c", ".s"}) for name in names))
+
+
 def _folder_files(folder: Path) -> list[tuple[str, Path]]:
     """(path in the sketch, file) for each src/ and data/ file a cloud sketch carries, and each root .md
-    note and .mcusim circuit (its path is just its name).
+    note and .mcusim circuit (its path is just its name). For a Simulator project also its sketches.
 
     Hidden files and folders stay out, as in the sketch folder itself; a link is refused, never followed.
     """
@@ -266,7 +279,8 @@ def _folder_files(folder: Path) -> list[tuple[str, Path]]:
             raise CloudError(f"{item.name} is a symbolic link. Cloud sketches keep real files only.")
         if item.is_file():
             found.append((item.name, item))
-    for top_name in SKETCH_FOLDERS:
+    project = _is_simulator_project(item.name for item in folder.iterdir() if not item.name.startswith("."))
+    for top_name in (*SKETCH_FOLDERS, *([SIMULATOR_FOLDER] if project else [])):
         top = folder / top_name
         if not os.path.lexists(top):
             continue
@@ -282,7 +296,8 @@ def _folder_files(folder: Path) -> list[tuple[str, Path]]:
                 entries += 1
                 if entries > MAX_FOLDER_ENTRIES:
                     raise CloudError(f"The sketch's {top_name} folder holds too many entries for a cloud sketch.")
-                if item.name.startswith("."):
+                if item.name.startswith(".") or top_name == SIMULATOR_FOLDER and (
+                        len(parts) == 2 and item.name in ("bak", "build") or _app_instruction_note(item.name, item)):
                     continue
                 relative = "/".join((*parts, item.name))
                 if _redirected_directory(item):
@@ -471,8 +486,9 @@ def _root_snapshot(root: Path | str) -> dict[str, dict[str, str]]:
         raise CloudError("A sketch source file could not be read. Check folder access and try again.") from None
     if not result:
         raise CloudError("This project has no root sketch sources or text notes to upload.")
-    if not any((entry["name"] == "main.py" or Path(entry["name"]).suffix.lower() in {".ino", ".cpp", ".c"})
-               and entry["content"].strip() for entry in result.values()):
+    if not _is_simulator_project(entry["name"] for entry in result.values()) and not any(
+            (entry["name"] == "main.py" or Path(entry["name"]).suffix.lower() in {".ino", ".cpp", ".c"})
+            and entry["content"].strip() for entry in result.values()):
         raise CloudError("A cloud sketch needs a nonempty root sketch source.")
     return result
 
@@ -506,8 +522,9 @@ def _validate_snapshot(value: Any) -> dict[str, bytes]:
         if folder and "/" not in folder[0] and _app_instruction_note(path, raw=raw):
             continue  # An AGENTS.md saved by an older MCU Flasher: this computer writes its own.
         result[name] = raw
-    if not any((name == "main.py" or Path(name).suffix.lower() in {".ino", ".cpp", ".c"}) and raw.strip()
-               for name, raw in result.items()):
+    if not _is_simulator_project(result) and not any(
+            (name == "main.py" or Path(name).suffix.lower() in {".ino", ".cpp", ".c"}) and raw.strip()
+            for name, raw in result.items()):
         raise CloudError("The cloud snapshot has no primary sketch source. No local files were changed.")
     return result
 
@@ -1182,12 +1199,16 @@ class CloudSketchService:
         roots = [name[:-4] if name.endswith(".txt") and Path(name[:-4]).suffix else name
                  for name in names if FOLDER_SEPARATOR not in name]
         inos = any(name.lower().endswith(".ino") for name in roots)
-        language = ("MicroPython" if "main.py" in roots and not inos
+        language = (SIMULATOR_PROJECT if _is_simulator_project(
+                        [*roots, *(name for name in names if name.startswith("circuit"))])
+                    else "MicroPython" if "main.py" in roots and not inos
                     else "PLC" if not inos and any(name.endswith(".S") for name in roots)
                     else "Standard Arduino")
         return dict(meta, language=language)
 
-    def list_sketches(self, *, languages=True) -> list[dict]:
+    def list_sketches(self, *, languages=True, simulator=False) -> list[dict]:
+        """The account's cloud sketches, newest first. ``simulator`` adds the Simulator's projects, which MCU Flasher
+        cannot open; without ``languages`` every row comes, and none says what it is."""
         with self._lock:
             value, _ = self._database("GET", "cloud_sketches", query={"shallow": "true"})
             if value is None:
@@ -1198,7 +1219,8 @@ class CloudSketchService:
             # An owned, finite pool reads metadata and shallow file names only; it never
             # downloads sources or history just to show the project selector.
             with concurrent.futures.thread.ThreadPoolExecutor(max_workers=2, thread_name_prefix="cloud-list") as pool:
-                rows = [_shown(row) for row in pool.map(self._list_row if languages else self._meta, ids)]
+                rows = [_shown(row) for row in pool.map(self._list_row if languages else self._meta, ids)
+                        if simulator or row.get("language") != SIMULATOR_PROJECT]
             return sorted(rows, key=lambda row: row.get("updated_at", 0), reverse=True)
 
     def sketch(self, sketch_id: str) -> dict:
@@ -1606,6 +1628,10 @@ class CloudSketchService:
                     raise CloudConflict("This cloud sketch changed. Refresh before replacing it.")
                 snapshot = _root_snapshot(root)
                 latest = record["versions"].get("r" + str(expected_revision), {}).get("files")
+                project = _is_simulator_project(entry["name"] for entry in snapshot.values())
+                if latest and project != _is_simulator_project(entry.get("name") for entry in latest.values()):
+                    raise CloudError(f"“{display_name}” in your cloud is a {'sketch' if project else 'Simulator project'}. "
+                                     "Keep both, or choose another name.")
                 self._append_revision(record, snapshot, edited_at=_edited_at(root, snapshot, latest))
                 self._put_record(replace_id, record, etag)
                 return _shown(record["meta"])

@@ -126,6 +126,9 @@ def check_session(app, folder) -> None:
                      (f"{board}.2", f"{pull}.1"), (f"{pull}.2", f"{board}.GND2")):
             sim("wire", *ends)
         assert f"{resistor}.1" in sim("pins", board), "A pin is joined through the breadboard"
+        phone, router, meter = (sim("add", kind, str(x), "700").split()[0] for x, kind in
+                                ((0, "ble-phone"), (200, "wifi-router"), (500, "multimeter")))
+        sim("wire", f"{meter}.V", f"{board}.5V"), sim("wire", f"{meter}.COM", f"{board}.GND")
         wires = len(window.scene.wire_items)
         sim("delete", next(iter(window.scene.wire_items)))
         assert len(window.scene.wire_items) == wires - 1
@@ -145,6 +148,10 @@ def check_session(app, folder) -> None:
         assert "down" in sim("serial", board, "2") and window.engine.part(lamp).state()["brightness"] > 0
         reading = sim("inspect")
         assert "held down" in reading and "pin 13 to" in reading and "HIGH" in reading, reading
+        assert "5.00 V" in reading or "4.9" in reading, reading  # the multimeter
+        assert "mode=OFF" in sim("set", meter, "mode=off") and "short" in sim("set", router, "password=short") + sim("inspect", router)
+        assert "scanning" in sim("phone", phone, "scan") and "idle" in sim("phone", phone, "leave")
+        assert "sees no value" in sim("phone", phone, "read", "0x2A19", ok=False) and "not a phone" in sim("phone", lamp, ok=False)
         sim("release", button)
         sim("press", button, "0.3")
         assert "got hi" in sim("send", board, r"hi\n") + sim("serial", board)

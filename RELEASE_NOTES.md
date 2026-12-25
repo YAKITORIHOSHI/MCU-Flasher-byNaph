@@ -526,7 +526,8 @@ them, see the [README](README.md).
   moving on Windows and Linux instead of standing at one percentage.
   Bootstrap no longer installs Servo, ESP32Servo and ArduinoJson by default. A
   sketch that includes them can still add them from Resources; ArduinoOTA
-  comes with the ESP32 and ESP8266 cores.
+  comes with the ESP32 and ESP8266 cores. The libraries for ST7789 displays, such as
+  the GMT130-V1.0, are installed with the boards.
   The first launch of a fresh Windows copy clears the saved Cloud sign-in even
   if a private Python environment has already been prepared.
   Any other board's compiler and uploader
@@ -631,10 +632,14 @@ them, see the [README](README.md).
   devices, with aligned search and filter fields and evenly spaced count tiles.
 - **MCU Simulator (beta).** Runs Arduino sketches on a drawn circuit, without a
   board: an Arduino Uno with a built-in processor emulator, and ESP32, ESP32-S3 and
-  ESP32-C3 boards in Espressif's emulator. LEDs, diodes, buttons, servos, sensors, displays,
-  logic chips, breadboards and DC and AC supplies follow Ohm's law, so a part over its limits heats up and
-  breaks until **Reset**. Several boards, two of the same kind included, run together
-  and can talk over their TX and RX pins, at the baud rate that each sketch sets. A project
+  ESP32-C3 boards in Espressif's emulator. LEDs, diodes, capacitors, buttons, servos,
+  sensors, displays, logic chips, breadboards and DC and AC supplies follow Ohm's law, so a
+  part over its limits heats up and breaks until **Reset**. The Inspector and a multimeter
+  show volts, amperes and watts. ESP32 boards have WiFi, with a router that leads to the
+  internet (web servers, HTTPS, Firebase), and Bluetooth Low Energy. **Print** saves the
+  circuit, its schematic and the list of components as a PDF. Several boards, two of the same
+  kind included, run together and can talk over their TX and RX pins, at the baud rate that
+  each sketch sets. A project
   is a folder with the circuit and one sketch project for each board, opened with the main
   app's project window and code editor, and only what changed is compiled. **Simulate** in
   the main app copies your sketch into a project, and the copy follows what you save there.

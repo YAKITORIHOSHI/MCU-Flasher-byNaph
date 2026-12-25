@@ -44,8 +44,10 @@ class EspSession(QObject):
     circuit_reset = Signal()
     uarts_changed = Signal()  # a sketch gave a UART other pins or another baud rate
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, radio=None):
+        """``radio`` makes the radio of the board for each start of the emulator."""
         super().__init__(parent)
+        self._make_radio, self._radio = radio, None
         self.state = "empty"
         self.filename = ""
         self._prepared = None
@@ -236,8 +238,13 @@ class EspSession(QObject):
             self._fail(f"Could not open the emulator's control port: {self._monitor_server.errorString()}")
             return
         monitor = f"tcp:127.0.0.1:{self._monitor_server.serverPort()},server=off,nodelay=on"
+        try:
+            self._radio = self._make_radio() if self._make_radio is not None else None
+        except OSError as exc:
+            self._fail(f"Could not open the board's virtual radio: {exc}")
+            return
         args = ["-machine", self._board.machine, "-display", "none", "-monitor", "none",
-                "-nic", "none", "-qmp", monitor, "-S", "-drive", "file=flash.bin,if=mtd,format=raw"]
+                *(self._radio.options if self._radio is not None else ("-nic", "none")), "-qmp", monitor, "-S", "-drive", "file=flash.bin,if=mtd,format=raw"]
         for server in servers:
             args += ["-serial", f"tcp:127.0.0.1:{server.serverPort()},server=off"]
         if self._board.machine == "esp32c3":
@@ -365,6 +372,8 @@ class EspSession(QObject):
                         self._execute("system_reset")
                 elif command == "system_reset":
                     self.rgb = {}
+                    if self._radio is not None:
+                        self._radio.reset()
                     if self._stopping:
                         self._stopping = False
                         self.state = "stopped"
@@ -429,6 +438,9 @@ class EspSession(QObject):
                 if self._process.state() != QProcess.ProcessState.NotRunning:
                     self._process.kill()
                     self._process.waitForFinished(500)
+        if self._radio is not None:
+            self._radio.close()
+            self._radio = None
         self._monitor_server.close()
         if self._monitor is not None:
             self._monitor.readyRead.disconnect(self._read_qmp)

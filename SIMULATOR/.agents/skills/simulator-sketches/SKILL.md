@@ -58,9 +58,23 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 
 Not possible with this emulator today. Say so plainly instead of faking it:
 
-- Wi-Fi and Bluetooth radio.
 - `analogRead` on GPIO5 of an ESP32-C3, which Espressif's own library refuses.
-- GPIO interrupts from the circuit, continuous ADC, fades driven by interrupts, and I2C or SPI wiring on ESP32 boards.
+- GPIO interrupts from the circuit, continuous ADC, and fades driven by interrupts.
+- Classic Bluetooth, ESP-NOW, and pairing with a code.
+- Fast signals on single pins, such as a DHT22, an HC-SR04, a shift register or an LCD without I2C.
+- The radio, I2C and SPI in a finished image that this app did not compile.
+
+## WiFi, Bluetooth, I2C and SPI of the ESP32 boards
+
+The emulator has no radio, and its I2C and SPI end inside. It does have a network device, so everything goes through that:
+
+1. `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` adds `esp32_link/link.c` to each ESP32 sketch. `sim/esp_link.py::linker_options` reads the names in it and tells the linker to use its functions in place of the drivers, with `--wrap`. The Arduino core, the TCP/IP stack and the Bluetooth host stay the real ones. A new function in link.c needs nothing else.
+2. `gui/esp_session.py::EspSession` gives QEMU a socket for the device. `sim/esp_link.py::Radio` is the other end, one for each board, and `sim/esp_link.py::Air` joins them with the routers and phones on the map. The messages have the same numbers in link.c and in `sim/esp_link.py`, and `selftest/test_radio.py::test_numbers` compares them.
+3. `sim/network.py::Host` is the network of a router. It answers ARP, DHCP and DNS and carries each connection over an ordinary socket of this computer, so it needs no rights on any system. `sim/network.py::Host._outside` decides what a board may reach. This computer itself and its link-local network stay closed. Keep that, because a sketch can come from anyone.
+4. `sim/bluetooth.py::Controller` is the radio under the sketch's Bluetooth host and speaks HCI. `sim/bluetooth.py::Phone` is the other end for the person.
+5. A transfer on I2C or SPI arrives with its pins, for SPI also with the levels of all outputs, so a display hears its DC and CS as they were. `sim/engine.py::SimulatorEngine.esp_i2c` and `sim/engine.py::SimulatorEngine.esp_spi` look up the parts on those pins. I2C waits for the answer, so an address scan finds what is wired.
+
+A sketch with WiFi and Bluetooth is often larger than the usual partitions allow. The build then runs once more with Huge APP and says so in the Build Console, because a real board needs the same choice.
 
 ## Serial
 
@@ -82,3 +96,4 @@ Not possible with this emulator today. Say so plainly instead of faking it:
 - `selftest/test_cpu.py` and `selftest/test_alu_flags.py` for the processor.
 - `selftest/test_builds.py` for Play, uploads and stored builds, with a stand-in compiler.
 - `selftest/test_uno_sketch.py --compile` for the real compiler, and `selftest/test_esp32.py --qemu` for the real emulator.
+- `selftest/test_radio.py` for the radio without an emulator, and `selftest/test_esp32.py --radio` for a compiled sketch that uses all of it.

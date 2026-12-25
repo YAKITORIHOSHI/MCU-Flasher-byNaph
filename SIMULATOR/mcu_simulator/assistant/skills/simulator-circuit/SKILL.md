@@ -45,7 +45,20 @@ ground and what a board writes move out to the parts, and what it reads moves in
 - ESP32 pins take 3.3 V, never 5 V. Sensors and displays that need 5 V are named so on their VCC pin.
 - Motors and servos need more current than USB gives. Feed them from a DC supply with a common GND.
 - A chip needs its VCC and GND pins connected before it does anything.
+- A capacitor holds its charge through time, so a rectifier, a filter, a voltage doubler and a charge pump work. Mind its polarity
+  and its voltage rating. There are no coils, so a boost converter cannot be built.
 - An input needs a defined level: a pull-down resistor to GND and a button to the supply, or `INPUT_PULLUP` and a button to GND.
+
+## Measure
+
+- `{sim} inspect` gives the volts, amperes and watts that each part receives or delivers.
+- A `multimeter` measures between two points. V goes across a part. A and W go in line with it, so its wire is opened for them:
+  A as an ammeter, and W with COM on the other side of the load. `{sim} set ID mode=…` turns the switch.
+
+## Wireless
+
+- A `wifi-router` is the network that ESP32 boards join by its `ssid` and `password`. It has no wires, and passes them on to the
+  internet of this computer. A `ble-phone` finds boards by Bluetooth, see `{sim} help phone`.
 
 ## Check it
 

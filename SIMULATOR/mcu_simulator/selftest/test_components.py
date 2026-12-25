@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sys
 from itertools import product
+from math import exp
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -82,6 +83,13 @@ def lcd(engine):
     return ["".join(map(chr, row)) for row in part.render()], heart[1:3], letter[:4]
 
 
+def tft(engine):
+    """Every dot that the sketch lit, as {(column, row): color}."""
+    part = engine.parts["d"]
+    words = memoryview(part.picture()).cast("H")
+    return part.state()["on"], part.low_clock, {(at % 240, at // 240): word for at, word in enumerate(words) if word}
+
+
 def servos(engine):
     return [round(engine.parts[pid].angle) for pid in "ab"]
 
@@ -117,6 +125,10 @@ def shift(engine):
 
 R = ("resistor", None)
 OLED_WIRES = [(SDA, ("o", "SDA")), (SCL, ("o", "SCL")), *power("o")]
+TFT_WIRES = [((MCU, "3V3"), ("d", "VCC")), (G, ("d", "GND")), (13, ("d", "SCK")), (11, ("d", "SDA")),
+             (10, ("d", "DC")), (9, ("d", "RES"))]
+TFT_DOTS = {**{(x, y): 0xF800 for x in (10, 11, 12) for y in (20, 21)}, (239, 239): 0x07E0,
+            (239, 5): 0x001F, (239, 6): 0x001F, (0, 0): 0x001F, (100, 100): 0xFFE0}
 REGISTER = [*power("r"), (V, ("r", "10")), (G, ("r", "13"))]
 CASES = {
     "oled": ({"o": ("oled", None)}, OLED_WIRES, oled, .5, (True, 21)),
@@ -126,6 +138,10 @@ CASES = {
              *power("l")], lcd, .2,
             (["Hello, World!       ", "Row two 1234567\x01    ", "Third row           ", "                 end"],
              [".#.#.", "#####"], ["#...#", "#...#", "#...#", "#####"])),
+    "lcdi2c": ({"l": ("lcd-i2c", {"cols": "20", "rows": "4"})}, [(SDA, ("l", "SDA")), (SCL, ("l", "SCL")), *power("l")],
+               lcd, .2, (["Hello, World!       ", "Row two 1234567\x01    ", "Third row           ", "                 end"],
+                         [".#.#.", "#####"], ["#...#", "#...#", "#...#", "#####"])),
+    "tft": ({"d": ("tft-gmt130", None)}, TFT_WIRES, tft, .1, (True, False, TFT_DOTS)),
     "servo2": ({"a": ("servo", None), "b": ("servo", None), "s": R},
                [*through("s", 9, ("a", "SIG")), (10, ("b", "SIG")), *power("a"), *power("b")], servos, 1.0, [150, 30]),
     "dht": ({"d": ("dht22", {"temperature": -7.5, "humidity": 61.2})}, [(2, ("d", "DATA")), *power("d")],
@@ -175,6 +191,30 @@ def test_sketch(name):
     run(engine, seconds)
     seen = look(engine)
     assert seen == expected, f"{name} after Reset: {seen} instead of {expected}"
+
+
+def test_display_pins():
+    """The pins of a display besides its data, and an ST7789 that shares its wires with another part."""
+    names = [("l", f"D{bit}") for bit in range(4, 8)]
+    wires = [(12, ("l", "RS")), (11, ("l", "E")), *zip((5, 4, 3, 2), names), *power("l")]
+    for contrast, light, lit in ((G, V, True), (V, G, False)):
+        engine = bench({"l": ("lcd", {"cols": "20", "rows": "4"}), "r": ("resistor", {"ohms": 220})},
+                       [*wires, (contrast, ("l", "VO")), (G, ("l", "K")), *through("r", light, ("l", "A"))])
+        engine.load_firmware(HERE / "sketches" / "lcd.hex")
+        run(engine, .1)
+        state = engine.parts["l"].state()
+        assert (state["contrast"] == 1.0, state["light"] > .4) == (lit, lit) and state["contrast"] in (0, 1), state
+    unread = bench({"l": ("lcd", {"cols": "20", "rows": "4"})}, [*wires, (V, ("l", "RW"))])
+    unread.load_firmware(HERE / "sketches" / "lcd.hex")
+    run(unread, .1)
+    assert not unread.parts["l"].display_on, "R/W is HIGH, so the display does not listen"
+
+    shared = bench({"d": ("tft-gmt130", None), "r": ("resistor", None)},
+                   [*TFT_WIRES, (G, ("d", "BLK")), *through("r", 13, G)])
+    shared.load_firmware(HERE / "sketches" / "tft.hex")
+    run(shared, .1)
+    assert shared.unos[MCU].machine.spi.sink is None and tft(shared) == (True, False, TFT_DOTS), tft(shared)
+    assert shared.parts["d"].state()["light"] == 0.0
 
 
 def test_resistors():
@@ -345,6 +385,134 @@ def test_ac():
     assert engine.parts["s"].state()["volts"] == 0
 
 
+def settle(engine, seconds):
+    for _ in range(round(seconds / .002)):
+        engine.run_idle(.002)
+        engine.advance_stress(.002)
+    return engine.measure()
+
+
+def test_capacitors():
+    """A capacitor charges through its resistor, and with diodes it smooths, doubles and pumps a voltage up."""
+    supply = {"voltage": 5}
+    rc = bench({"s": ("dc-supply", supply), "r": ("resistor", {"ohms": 1000}), "c": ("capacitor-electrolytic", {"capacitance": 100})},
+               [*through("r", ("s", "V+"), ("c", "+")), (("c", "-"), ("s", "GND"))])
+    for seconds, part in ((.1, 1 - exp(-1)), (.1, 1 - exp(-2)), (.8, 1)):
+        settle(rc, seconds)
+        assert abs(rc.parts["c"].volts - 5 * part) < .03, (rc.parts["c"].volts, 5 * part)
+    rc.set_wires([wire for wire in rc.wires if ("s", "V+") not in wire])
+    settle(rc, .5)
+    assert rc.parts["c"].volts > 4.9, "without a way back it keeps its charge"
+    rc.set_live(False)
+    assert rc.parts["c"].volts == 0
+
+    ac = {"voltage": 12, "frequency": 50}
+    parts = {"s": ("ac-supply", ac), "a": ("diode", None), "b": ("diode", None), "l": ("resistor", {"ohms": 10_000}),
+             "c": ("capacitor-electrolytic", {"capacitance": 100}), "d": ("capacitor-electrolytic", {"capacitance": 100, "rating": 50})}
+    doubler = bench(parts, [(("s", "V~"), ("c", "-")), (("c", "+"), ("a", "K")), (("a", "A"), ("s", "GND")),
+                            (("c", "+"), ("b", "A")), (("b", "K"), ("d", "+")), (("d", "-"), ("s", "GND")),
+                            (("d", "+"), ("l", "1")), (("l", "2"), ("s", "GND"))])
+    load = settle(doubler, 2).part("l")
+    assert 30 < load.volts < 32.6, f"{load.volts} V behind a doubler at 12 V RMS, with its peak at 17 V"
+    assert abs(load.amps - load.volts / 10_000) < 1e-6 and not load.ac
+
+    pump = bench({"a": ("diode-schottky", None), "b": ("diode-schottky", None), "c": ("capacitor-ceramic", {"capacitance": 1000}),
+                  "d": ("capacitor-electrolytic", {"capacitance": 10}), "r": ("resistor", {"ohms": 100_000})},
+                 [(9, ("c", "1")), (V, ("a", "A")), (("a", "K"), ("c", "2")), (("c", "2"), ("b", "A")), (("b", "K"), ("d", "+")),
+                  (("d", "-"), G), (("d", "+"), ("r", "1")), (("r", "2"), G)])
+    pump.hub.mcu_update(9, mode="out", level=1, duty=.5, freq=1000)
+    settle(pump, 1)
+    assert 8.5 < pump.parts["d"].volts < 9.6, f"a charge pump lifts 5 V to {pump.parts['d'].volts} V"
+
+    wrong = bench({"s": ("dc-supply", {"voltage": 12}), "c": ("capacitor-electrolytic", None), "t": ("capacitor-tantalum", {"rating": 6})},
+                  [(("s", "V+"), ("c", "-")), (("c", "+"), ("s", "GND")), (("s", "V+"), ("t", "+")), (("t", "-"), ("s", "GND"))])
+    settle(wrong, 6)
+    assert wrong.parts["c"].broken and wrong.parts["t"].broken
+    assert "Reverse polarity" in wrong.alerts["c"][1] and "Overvoltage" in wrong.alerts["t"][1]
+
+
+def test_multimeter():
+    """The meter shows volts beside a part, and amperes and watts in line with it, on DC, AC and PWM."""
+    def meters(source, props, ohms, volts):
+        engine = bench({"s": (source, props), "r": ("resistor", {"ohms": ohms}), "v": ("multimeter", {"mode": "V"}),
+                        "a": ("multimeter", {"mode": "A"}), "w": ("multimeter", {"mode": "W"})},
+                       [(("s", volts), ("a", "A")), (("a", "COM"), ("w", "A")), (("w", "COM"), ("r", "1")), (("r", "2"), ("s", "GND")),
+                        (("v", "V"), ("r", "1")), (("v", "COM"), ("r", "2")), (("w", "V"), ("r", "2"))])
+        settle(engine, .3)
+        return engine
+
+    dc = meters("dc-supply", {"voltage": 9}, 1000, "V+")
+    shows = lambda engine: [" ".join(engine.parts[pid].display()) for pid in "vaw"]
+    assert shows(dc) == ["9.00 V DC", "9.00 mA DC", "81.0 mW"], shows(dc)
+    assert shows(meters("ac-supply", {"voltage": 12, "frequency": 60}, 1000, "V~")) == ["12.0 V AC", "12.0 mA AC", "144 mW"]
+    reading = dc.measure()
+    assert reading.part("r").texts() == ("9.00 V", "9.00 mA", "81.0 mW") and reading.part("s").texts() == reading.part("r").texts()
+    dc.parts["a"].set_prop("mode", "OFF")
+    settle(dc, .2)
+    assert shows(dc) == ["0.00 V DC", " ", "0.00 W"], "a meter that is off opens the circuit"
+    dc.parts["a"].set_prop("mode", "A")
+    dc.set_wires([(("s", "V+"), ("a", "COM")), (("a", "A"), ("r", "1")), (("r", "2"), ("s", "GND"))])
+    settle(dc, .2)
+    assert dc.parts["a"].display() == ("-9.00", "mA DC"), "swapped leads turn the sign around"
+
+    short = bench({"s": ("dc-supply", {"voltage": 5, "current_limit": 4}), "a": ("multimeter", {"mode": "A"})},
+                  [(("s", "V+"), ("a", "A")), (("a", "COM"), ("s", "GND"))])
+    settle(short, 3)
+    assert short.parts["a"].display() == ("4.00", "A DC") and not short.parts["a"].broken
+    short.parts["s"].set_prop("current_limit", 20)
+    settle(short, 5)
+    assert short.parts["a"].broken and short.parts["a"].display()[0] == "FUSE"
+
+    # Modules draw what their datasheets say, and a board takes in what it hands on plus its own share.
+    board = bench({"a": ("multimeter", {"mode": "A"}), "o": ("oled", None), "d": ("dht22", None), "r": ("resistor", {"ohms": 500})},
+                  [(V, ("a", "A")), (("a", "COM"), ("o", "VCC")), (("a", "COM"), ("d", "VCC")), (("o", "GND"), G), (("d", "GND"), G),
+                   (V, ("r", "1")), (("r", "2"), G)])
+    readings = settle(board, 2)
+    takes, gives = readings.board(MCU)
+    assert board.parts["a"].display() == ("21.5", "mA DC") and gives.amps == readings.part("o").amps + .0115
+    assert abs(takes.amps - gives.amps - .045) < 1e-3, (takes, gives)
+
+    pwm = bench({"r": ("resistor", {"ohms": 1000}), "a": ("multimeter", {"mode": "A"}), "v": ("multimeter", None)},
+                [(9, ("r", "1")), (("r", "2"), ("a", "A")), (("a", "COM"), G), (("v", "V"), 9), (("v", "COM"), G)])
+    pwm.hub.mcu_update(9, mode="out", level=1, duty=.25, freq=490)
+    settle(pwm, .2)
+    assert [pwm.parts[pid].display() for pid in "av"] == [("1.25", "mA DC"), ("1.25", "V DC")], "a meter shows the average of PWM"
+
+
+def test_fast_signals():
+    """Each part reads its own duty cycle, and a pin that the sketch switches fast reads as PWM of that duty does."""
+    pins = {9: .1, 10: .9, 11: .3}
+    parts = {f"r{pin}": ("resistor", {"ohms": 1000}) for pin in pins}
+    together = bench(parts, [wire for pin in pins for wire in through(f"r{pin}", pin, G)])
+    for pin, duty in pins.items():
+        together.hub.mcu_update(pin, mode="out", level=1, duty=duty, freq=490)
+    readings = settle(together, .2)
+    for pin, duty in pins.items():
+        reading = readings.part(f"r{pin}")
+        assert all(abs(got - 5 * duty) < 1e-6 for got in (reading.volts, reading.amps * 1e3)), (pin, reading)
+        assert abs(reading.watts - .025 * duty) < 1e-9, (pin, reading)
+
+    parts = {"r": ("resistor", {"ohms": 1000}), "c": ("capacitor-ceramic", {"capacitance": 100}), "l": ("resistor", {"ohms": 500})}
+    wires = [*through("l", 9, G), (9, ("r", "1")), (("r", "2"), ("c", "1")), (("c", "2"), G)]
+
+    def switched(on, off, seconds):
+        engine = bench(parts, wires)
+        for number in range(round(seconds / (on + off)) * 2):
+            engine.hub.mcu_update(9, mode="out", level=number % 2 ^ 1)
+            engine.run_idle(off if number % 2 else on)
+            engine.advance_stress(off if number % 2 else on)
+        return engine.measure()
+
+    timer = bench(parts, wires)
+    timer.hub.mcu_update(9, mode="out", level=1, duty=.25, freq=500)
+    timer, sketch = settle(timer, .6), switched(.0005, .0015, .6)
+    for uid in parts:
+        assert sketch.part(uid).texts() == timer.part(uid).texts(), (uid, sketch.part(uid), timer.part(uid))
+    assert sketch.board(MCU)[1].texts() == timer.board(MCU)[1].texts()
+    assert abs(sketch.part("c").volts - 1.25) < .01 and sketch.part("c").watts < 1e-6, sketch.part("c")
+    assert switched(.5, .5, 2).part("l").volts == 0, "a slow blink stays sharp"
+
+
 def test_two_unos():
     """Two Unos run in step: one times the other's pulse and reads its serial text, and each has its own reset."""
     peer = lambda pin: (MCU, board_pin("mcu-2", pin))
@@ -397,11 +565,43 @@ def test_esp_limit():
     assert [esp.parts[pid].beyond_esp for pid in parts] == [True, False, False, True]
 
 
+def test_esp_buses():
+    """An ESP32's I2C and SPI reach the displays on its wires, with the levels its other pins have at that moment."""
+    pin = lambda number: (MCU, board_pin("esp", number))
+    engine = bench({"l": ("lcd-i2c", None), "o": ("oled", None), "t": ("tft-gmt130", None)},
+                   [(pin("5V"), ("l", "VCC")), *((pin("3V3"), (part, "VCC")) for part in "ot"),
+                    *((pin("GND"), (part, "GND")) for part in "lot"),
+                    *((pin(21), (part, "SDA")) for part in "lo"), *((pin(22), (part, "SCL")) for part in "lo"),
+                    (pin(18), ("t", "SCK")), (pin(23), ("t", "SDA")), (pin(16), ("t", "DC")), (pin(17), ("t", "RES"))],
+                   {"esp": "esp32"})
+    engine.refresh_power()
+    lcd, oled, tft = (engine.parts[pid] for pid in "lot")
+    assert engine.powered("esp") and oled.beyond_esp and tft.beyond_esp
+    found = [address for address in range(1, 127) if engine.esp_i2c("esp", 21, 22, address, b"", 0) is not None]
+    assert found == [0x27, 0x3C] and engine.esp_i2c("esp", 22, 21, 0x3C, b"", 0) is None, found
+    assert not oled.beyond_esp
+    assert engine.esp_i2c("esp", 21, 22, 0x3C, b"\x00\xaf", 0) == b"" and oled.display_on
+    assert engine.esp_i2c("esp", 21, 22, 0x3C, b"", 2) == b"\x00\x00"
+    high = 1 << 17
+    engine.esp_spi("esp", 18, 23, 0, True, b"\x11")
+    assert tft.asleep, "RES is LOW, so it hears nothing"
+    engine.esp_spi("esp", 18, 23, high, True, b"\x11\x29\x3a")
+    engine.esp_spi("esp", 18, 23, high | 1 << 16, True, b"\x55")
+    engine.esp_spi("esp", 18, 23, high, True, b"\x2c")
+    engine.esp_spi("esp", 18, 23, high | 1 << 16, False, b"\xf8\x00\x07\xe0")
+    assert not tft.asleep and tft.display_on and list(tft.ram[:2]) == [0xF800, 0x07E0] and tft.low_clock
+    engine.set_live(False)
+    assert engine.esp_i2c("esp", 21, 22, 0x27, b"", 0) is None
+    engine.set_live(True)
+    assert oled.beyond_esp, "a new start waits for the board again"
+
+
 def main() -> int:
     failed = 0
     tests = {**{name: lambda name=name: test_sketch(name) for name in CASES}, "resistors": test_resistors,
              "inputs": test_inputs, "shorts": test_shorts, "RGB mix": test_rgb_mix, "gates": test_gates, "AC": test_ac,
-             "ESP32 limit": test_esp_limit, "two Unos": test_two_unos}
+             "capacitors": test_capacitors, "multimeter": test_multimeter, "fast signals": test_fast_signals,
+             "display pins": test_display_pins, "ESP32 limit": test_esp_limit, "ESP32 buses": test_esp_buses, "two Unos": test_two_unos}
     for name in sys.argv[1:] or tests:
         try:
             tests[name]()

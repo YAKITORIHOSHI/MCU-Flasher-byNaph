@@ -313,6 +313,7 @@ class Dht22Part(PoweredPart):
 
     KIND = "dht22"
     LABEL = "DHT22 sensor"
+    LOAD_AMPS = .0015
     READINGS = "DATA",
     FAST_SIGNALS = True
     temperature = PropDef("float", 24.0, "Temperature °C", minimum=-40.0, maximum=80.0, step=0.1)
@@ -411,6 +412,7 @@ class Hcsr04Part(PoweredPart):
 
     KIND = "hcsr04"
     LABEL = "Ultrasonic HC-SR04"
+    LOAD_AMPS = .015
     READINGS = "ECHO",
     FAST_SIGNALS = True
     SUPPLY_MIN = 4.5

@@ -20,8 +20,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QMessageBox
 
 from gui import schematic, theme
-from gui.canvas_items import (UNO_ART, WOKWI_ART, BreadboardItem, DiodeItem, LedItem, ServoItem,
-                              _breadboard_svg, _servo_art, _wokwi_svg)
+from gui.canvas_items import (UNO_ART, WOKWI_ART, BreadboardItem, CapacitorItem, DiodeItem, LcdItem, MultimeterItem, LedItem,
+                              ServoItem, TftItem,
+                              _breadboard_svg, _lcd_art, _servo_art, _wokwi_svg)
 from gui.circuit_canvas import CircuitScene
 from gui.main_window import MainWindow
 from gui.projects import SaveProject, new_project
@@ -98,67 +99,29 @@ def check_sketch_syntax(window) -> None:
         editor.setPlainText(original_source)
 
 
-def check_servo_readout() -> None:
+def check_servo_picture() -> None:
+    """The map draws a servo and its horn, and no words or numbers beside it."""
     servo = create_part("servo", "servo")
     servo.hub = PinHub({})
-    servo.hub.live = False
-    item = ServoItem(servo)
-    readouts = []
+    servo.hub.live = True
+    item, texts = ServoItem(servo), []
 
-    class ReadoutPainter(QPainter):
-        def drawText(self, rect, flags, text):
-            transform = self.worldTransform()
-            assert (transform.m11(), transform.m12(), transform.m21(), transform.m22()) == (1, 0, 0, 1), text
-            readouts.append((QRectF(rect), text))
-            return super().drawText(rect, flags, text)
+    class TextPainter(QPainter):
+        def drawText(self, *args):
+            texts.append(args)
+            return super().drawText(*args)
 
-    image = QImage(160, 160, QImage.Format.Format_ARGB32_Premultiplied)
-    painter = ReadoutPainter(image)
-    try:
+    pictures = []
+    for angle in (0, 90):
+        servo.angle = angle
+        image = QImage(160, 160, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(0)
+        painter = TextPainter(image)
         painter.translate(40, 40)
-        item.draw_body(painter, item.wire_body())
-        assert not readouts, "A servo shows nothing until the circuit is on"
-        servo.hub.live = True
-        for angle in (0, 20, 90, 180):
-            servo.angle = angle
-            item.draw_body(painter, item.wire_body())
-    finally:
+        item.paint(painter, None)
         painter.end()
-    assert [text for _, text in readouts] == ["0°", "20°", "90°", "180°"]
-    first = readouts[0][0]
-    assert all(rect == first for rect, _ in readouts)
-    assert item.keepout().contains(first) and first.bottom() < item.wire_body().top()
-
-    readouts.clear()
-    painter = ReadoutPainter(image)
-    try:
-        for angle in (0, 90, 180, 270):
-            item.setRotation(angle)
-            for mirrored in (False, True):
-                item.set_mirrored(mirrored)
-                painter.save()
-                painter.setTransform(item.sceneTransform(), combine=True)
-                item.paint(painter, None)
-                item.paint_caption(painter)
-                painter.restore()
-    finally:
-        painter.end()
-    assert [text for _, text in readouts] == ["180°", "Servo motor"] * 8
-    from gui.canvas_items import make_part_item
-    for kind in ("servo", "servo-360", "dht22", "hcsr04"):
-        item = make_part_item(create_part(kind, kind))
-        for rotation in (0, 90, 180, 270):
-            item.setRotation(rotation)
-            for mirrored in (False, True):
-                item.set_mirrored(mirrored)
-                rect, alignment = item._readout()
-                value = item._upright_transform(rect.center()).mapRect(rect)
-                body = item.wire_body()
-                gap = max(body.left() - value.right(), value.left() - body.right(),
-                          body.top() - value.bottom(), value.top() - body.bottom())
-                expected = 14 if kind.startswith("servo") else 6
-                assert abs(gap - expected) < 1e-6 and item.boundingRect().contains(value)
-                assert bool(alignment & Qt.AlignmentFlag.AlignHCenter) == (rotation % 180 == 0)
+        pictures.append(image)
+    assert not texts and pictures[0] != pictures[1]
 
 
 def check_property_menus(app) -> None:
@@ -186,11 +149,10 @@ def check_property_menus(app) -> None:
 def check_board_library(window) -> None:
     from sim.esp32 import ESP_BOARDS
 
-    window.palette._filter("Boards")
-    cards = window.palette.cards
-    assert cards.count() == 1 + len(ESP_BOARDS)
-    assert all(not cards.item(index).icon().isNull() for index in range(cards.count()))
-    assert all(cards.item(index).flags() & Qt.ItemFlag.ItemIsEnabled for index in range(cards.count())), "A second Uno fits too"
+    window.palette.show_category("Boards")
+    heading, *cards = window.palette._rows()
+    assert heading.text() == "Boards" and len(cards) == 1 + len(ESP_BOARDS)
+    assert all(not card.icon().isNull() and card.flags() & Qt.ItemFlag.ItemIsEnabled for card in cards), "A second Uno fits too"
 
 
 def check_board_art(window) -> None:
@@ -371,7 +333,7 @@ def check_low_duty_glow() -> None:
 
 
 def check_wokwi_components() -> None:
-    from gui.canvas_items import DCSupplyItem, ICItem, _component_svg
+    from gui.canvas_items import DCSupplyItem, ICItem, WirelessItem, _component_svg
     from sim.parts import CATALOG
 
     assert "uno" not in WOKWI_ART
@@ -389,6 +351,17 @@ def check_wokwi_components() -> None:
             assert _component_svg(f"INTEGRATED-CIRCUITS/{part.MODEL.asset}.svg").isValid(), kind
         elif isinstance(item, DCSupplyItem):
             assert _component_svg("DC-POWER-SUPPLY/dc-power-supply.svg").isValid()
+        elif isinstance(item, CapacitorItem):
+            assert _component_svg(f"CAPACITORS/{item.CASES[kind][0]}.svg").isValid(), kind
+        elif isinstance(item, MultimeterItem):
+            assert _component_svg("MULTIMETER/multimeter.svg").isValid()
+        elif isinstance(item, TftItem):
+            assert _component_svg("TFT/gmt130-v1.0.svg").isValid()
+        elif isinstance(item, LcdItem):
+            for size in ((16, 2), (20, 4)):
+                assert _lcd_art(item.LOOK[kind][0], *size).isValid(), kind
+        elif isinstance(item, WirelessItem):
+            assert _component_svg(f"WIRELESS/{'router' if kind == 'wifi-router' else 'phone'}.svg").isValid(), kind
         elif not isinstance(item, (ServoItem, DiodeItem)):
             assert _wokwi_svg(item.art_key()).isValid(), kind
     assert _wokwi_svg("socket").isValid()
@@ -396,9 +369,8 @@ def check_wokwi_components() -> None:
 
 
 def check_servo_horns(window) -> None:
-    window.palette._filter("Motors")
-    assert any(window.palette.cards.item(index).data(Qt.ItemDataRole.UserRole) == "servo-360"
-               for index in range(window.palette.cards.count()))
+    window.palette.show_category("Motors")
+    assert "servo-360" in window.palette.kinds()
     scene = CircuitScene()
     for kind, choices in (("servo", ["1 arm", "2 arms", "4 arms"]),
                           ("servo-360", ["2 arms", "4 arms", "6 arms", "Disc"])):
@@ -460,7 +432,7 @@ void loop() {
         return tuple(scene._power_flows.get(uid) for uid in (fast, phase))
 
     def readout():
-        card = next(card for card in window.parts_panel.findChildren(QGroupBox)
+        card = next(card for card in window._inspector_page.findChildren(QGroupBox)
                     if card.title().endswith(led_id))
         return card.findChild(QLabel).text()
 
@@ -684,7 +656,7 @@ if __name__ == "__main__":
             check_board_library(window)
             print("The Uno artwork renders at 2× and the board library shows uniform previews")
             check_wokwi_components()
-            check_servo_readout()
+            check_servo_picture()
             check_property_menus(app)
             check_servo_horns(window)
             check_sketch_syntax(window)

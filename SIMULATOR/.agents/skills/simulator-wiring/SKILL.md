@@ -31,16 +31,15 @@ What a person can count on:
 - A crossing is not a connection. It is drawn as a bridge, also between two wires of one net. A junction is a connection and has a dot.
 - Supply nets are red and ground nets are black unless the person picks a color. Signals and buttons never change a wire's color. Only the charge markers show what flows.
 - Charge markers follow the wire and show the PWM value. The person can hide them.
-- A click takes a part by its drawing, and an empty corner beside it is free. No box marks a chosen part.
-- The person can hide the names of parts on the canvas. The schematic keeps them.
-- A name stays where it was dropped, even on top of another part, and can be picked up from there.
+- A click takes a part by its drawing, and an empty corner beside it is free. A chosen part has its outline drawn.
+- The canvas has no names and no readings. The Inspector, the schematic and the Components table have them. This is an owner's rule.
 - The pin with a box around it is the one that a click wires, also while a wire is being drawn.
 
 One place decides what the pointer is on, so that the picture and the click agree:
 
-- `gui/circuit_canvas.py::CircuitScene.pin_at` finds the pin. Right on a pin, the pin wins. Beside it, a name or a wire does. Never let an item find its own pin under the pointer: Qt tells only the topmost item, and none while a wire is drawn.
-- `gui/circuit_canvas.py::CircuitScene.drawForeground` draws names, the pin box, bridges and charge markers above everything else, through `gui/canvas_items.py::PartItem.paint_caption` and `gui/canvas_items.py::PartItem.paint_pin_focus`.
-- `gui/canvas_items.py::PartItem._caption_slot` gives a name its place, on the side without wires. A project keeps only how far a person moved it from there.
+- `gui/circuit_canvas.py::CircuitScene.pin_at` finds the pin. Right on a pin, the pin wins. Beside it, a wire does. Never let an item find its own pin under the pointer: Qt tells only the topmost item, and none while a wire is drawn.
+- `gui/circuit_canvas.py::CircuitScene.drawForeground` draws the pin box, bridges and charge markers above everything else, through `gui/canvas_items.py::PartItem.paint_pin_focus`. A PWM wire has a square wave, and the two sides of an AC supply trade + and −.
+- Projects from before can hold the place of a name. `gui/schematic.py` reads it and drops it.
 - Wires lie over the boards and under the parts. A wire draws all of itself from pin to pin, so nothing else may draw a piece of one.
 
 Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the path and the cost constants above it decide between short, straight and uncrossed. A piece on top of a wire from another pin counts more than any length or bend, and then `gui/wire_routes.py::_clear_detour` looks for a way around. It runs for every wire after each drop, so keep it fast. `gui/wire_routes.py::SEARCH_STEPS` limits that search for the whole map: circuits with 10 to 24 wires take 3 to 100 ms, and 230 random wires about two seconds.
@@ -53,10 +52,11 @@ Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the p
 - **Nothing in the schematic deletes a part or a wire.** This is an owner's rule, so add no delete key or menu entry there.
 - Symbols come from the electronic symbol set in `../src/assets/simulator_models`. `gui/schematic_view.py::_device_symbol` picks the shape, and a part without one gets a box with its pins.
 - References such as R1 or D2 come from `gui/schematic_view.py::_REFERENCES`.
-- `gui/schematic_view.py::save_pdf` exports the page as vectors.
+- Print draws the page as vectors, through `gui/printout.py::save_pdf`.
+- Wireless parts have no wires, so the schematic leaves them out.
 - The Schematic tab moves and zooms like the canvas, also when everything is in view. `gui/schematic_editor.py::SchematicViewport.zoom` does that.
 - The base class of the drawing area is in MCU Flasher, in `../main/qt/sketch_tools/wiring_canvas.py`. Change our subclass, not that file.
 
 ## Checks
 
-`selftest/test_wiring.py` holds nearly all of it. For moving around see `selftest/test_wiring.py::check_open_map`. For names see `selftest/test_wiring.py::check_part_names`, and for pins `selftest/test_wiring.py::check_terminal_hover`. `selftest/test_wiring.py::check_whole_wires` edits random circuits and looks for loose ends. For breadboards see `selftest/test_wiring.py::check_plugged_parts` and `selftest/test_wiring.py::check_breadboard_pitch`, and for charge `selftest/test_wiring.py::check_button_flow`. For routing see `selftest/test_wiring.py::check_no_wire_on_another`, `selftest/test_wiring.py::check_short_routes` and `selftest/test_wiring.py::check_manual_routing`, for connections `selftest/test_wiring.py::check_connections`, for colors `selftest/test_wiring.py::check_rail_colors`, and for the schematic `selftest/test_wiring.py::check_schematic_view`, `selftest/test_wiring.py::check_schematic_editing` and `selftest/test_wiring.py::check_schematic_file`.
+`selftest/test_wiring.py` holds nearly all of it. For moving around see `selftest/test_wiring.py::check_open_map`. For the bare map see `selftest/test_wiring.py::check_bare_map`, and for pins `selftest/test_wiring.py::check_terminal_hover`. `selftest/test_wiring.py::check_whole_wires` edits random circuits and looks for loose ends. For breadboards see `selftest/test_wiring.py::check_plugged_parts` and `selftest/test_wiring.py::check_breadboard_pitch`, and for charge `selftest/test_wiring.py::check_button_flow`. For routing see `selftest/test_wiring.py::check_no_wire_on_another`, `selftest/test_wiring.py::check_short_routes` and `selftest/test_wiring.py::check_manual_routing`, for connections `selftest/test_wiring.py::check_connections`, for colors `selftest/test_wiring.py::check_rail_colors`, and for the schematic `selftest/test_wiring.py::check_schematic_view`, `selftest/test_wiring.py::check_schematic_editing` and `selftest/test_wiring.py::check_schematic_file`.

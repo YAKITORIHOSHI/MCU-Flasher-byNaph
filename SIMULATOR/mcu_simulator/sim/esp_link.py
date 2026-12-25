@@ -1,0 +1,420 @@
+"""The radio of the emulated ESP32 boards: the WiFi networks and Bluetooth devices that they find around them.
+
+The emulator has no radio. esp32_link/link.c takes its place in each sketch that this app compiles, and its messages
+arrive here as frames of the emulator's network device. Every number of the messages is the same there. What a sketch
+sends on I2C and SPI comes the same way and goes on to the parts."""
+
+from __future__ import annotations
+
+import re
+import socket
+import struct
+import zlib
+from collections import deque
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+
+from sim.bluetooth import Ether, Phone
+from sim.network import Host, Loop
+
+ACK, HELLO, FRAME, SCAN, JOIN, LEAVE, AP, STATION, SIGNAL, HCI, BLUETOOTH, I2C, SPI = range(13)
+HEADER = b"\2SIM\0\2\2SIM\0\1\x88\xb5"
+SOURCE = Path(__file__).resolve().parents[1] / "esp32_link" / "link.c"
+NOT_FOUND, REFUSED, LOST, LEFT = 201, 202, 200, 8  # the reasons of ESP-IDF for a WiFi network that is gone
+
+
+@cache
+def linker_options() -> str:
+    """The linker options that send each radio function to its __wrap_ version in link.c."""
+    text = SOURCE.read_text(encoding="utf-8")
+    names = set(re.findall(r"\b__wrap_([a-z]\w*)\s*\(", text)) - {"esp_wifi_get_", "esp_wifi_set_", "esp_wifi_"}
+    names |= {f"esp_wifi_{name}" for name in re.findall(r"^ACCEPT\((\w+)", text, re.M)}
+    names |= {name for pair in re.findall(r"^SPI_NUMBER\((\w+), (\w+)", text, re.M) for name in pair}
+    names |= {f"esp_wifi_{verb}_{name}" for name in re.findall(r"^KEEP\((\w+)", text, re.M) for verb in ("get", "set")}
+    return "-Wl," + ",".join(f"--wrap={name}" for name in sorted(names))
+
+
+def board_mac(uid: str) -> bytes:
+    """The address of a board, always the same one. Its access point, Bluetooth and Ethernet have the next three."""
+    return b"\x24\x0a\xc4" + (zlib.crc32(uid.encode()) & 0xFFFFFC).to_bytes(3, "big")
+
+
+def mac_text(mac: bytes) -> str:
+    return mac.hex(":").upper()
+
+
+@dataclass(frozen=True)
+class Router:
+    """A WiFi router as its part on the map describes it."""
+    uid: str
+    ssid: str
+    password: str = ""
+    channel: int = 6
+    signal: int = -50
+    internet: bool = True
+    address: str = "10.10.0.1"
+    hidden: bool = False
+
+
+@dataclass(frozen=True)
+class Status:
+    """What a board does with its radio."""
+    network: str = ""  # the one that it joined
+    router: str = ""  # the part on the map that makes it, or the board
+    address: str = ""  # where this computer reaches it
+    access_point: str = ""  # its own network
+    bluetooth: bool = False
+
+
+class Network:
+    """One WiFi network: a router's, or the access point of a board (its ``owner``)."""
+
+    def __init__(self, air: "Air", router: Router, owner: "Radio | None" = None, limit: int = 32):
+        self.air, self.router, self.owner, self.limit = air, router, owner, limit
+        self.bssid = owner.ap_mac if owner else b"\x02\x57\x46" + (zlib.crc32(router.uid.encode()) & 0xFFFFFF).to_bytes(3, "big")
+        self.stations = []  # Radio
+        self.host = None if owner else Host(air.loop, router.address, self.bssid, self.from_host, router=True,
+                                            internet=router.internet, busy=self.busy,
+                                            learned=air.publish)
+
+    def record(self) -> bytes:
+        name = self.router.ssid.encode()[:32]
+        return self.bssid + struct.pack("bBBB", self.router.signal, self.router.channel, 3 if self.router.password else 0,
+                                        len(name)) + name.ljust(32, b"\0")
+
+    def forward(self, frame: bytes, sender=None) -> None:
+        """Bring a frame to its place: a station, the board that is the access point, or this computer."""
+        target = frame[:6]
+        everyone = target[0] & 1
+        for station in self.stations:
+            if station is not sender and (everyone or target == station.mac):
+                station.send(FRAME, 0, frame)
+        if self.owner not in (None, sender) and (everyone or target == self.bssid):
+            self.owner.send(FRAME, 1, frame)
+        if sender is self.owner is not None and self.host is None and frame[12:14] == b"\x08\x06":
+            self._meet_owner(frame[28:32])
+        if self.host is not None and sender is not None and (everyone or target == self.host.mac):
+            self.host.frame(frame)
+
+    def _meet_owner(self, address: bytes) -> None:
+        """This computer joins the access point of a board as one more station, so that it can open its web pages."""
+        if address != b"\0" * 4:
+            mine = socket.inet_ntoa(address[:3] + bytes([250 if address[3] != 250 else 249]))
+            self.host = Host(self.air.loop, mine, b"\2SIM\0\3", self.from_host, busy=self.busy, learned=self.air.publish)
+            self.host.learn(address, self.bssid)
+
+    def from_host(self, frame: bytes) -> None:
+        self.forward(frame)
+
+    def busy(self, address: bytes) -> bool:
+        """Whether a board still has frames to take, as while it is paused."""
+        mac = self.host.known.get(address)
+        return any(radio.queue or radio.flying for radio in (*self.stations, *([self.owner] if self.owner else []))
+                   if mac in (radio.mac, radio.ap_mac))
+
+    def join(self, radio: "Radio") -> None:
+        self.stations.append(radio)
+        radio.network = self
+        number = len(self.stations)
+        radio.send(JOIN, number, self.record())
+        if self.owner:
+            self.owner.send(STATION, number, radio.mac + struct.pack("b", self.router.signal))
+
+    def leave(self, radio: "Radio", reason: int = 0) -> None:
+        """A station goes. With a reason, it did not ask to."""
+        if radio in self.stations:
+            self.stations.remove(radio)
+            radio.network = None
+            if self.host:
+                self.host.forget(radio.mac)
+            if reason:
+                radio.send(LEAVE, reason)
+            if self.owner:
+                self.owner.send(STATION, 0, radio.mac)
+
+    def close(self) -> None:
+        for station in list(self.stations):
+            self.leave(station, LOST)
+        if self.host:
+            self.host.close()
+
+
+class Radio:
+    """The radio of one board: its connection to the emulator, and what it takes part in."""
+
+    def __init__(self, air: "Air", uid: str):
+        self.air, self.uid = air, uid
+        self.mac = board_mac(uid)
+        self.ap_mac, self.bluetooth_mac = (self.mac[:5] + bytes([self.mac[5] + more]) for more in (1, 2))
+        self.network = self.access_point = self.device = None
+        self.queue, self.flying, self.buffers, self.sent, self._start = deque(), 0, 0, 0, 0
+        self._arrived, self._leaving, self._sock = bytearray(), bytearray(), None
+        self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._server.bind(("127.0.0.1", 0))
+        self._server.listen(1)
+        self._server.setblocking(False)
+        self._joining = 0
+        port = self._server.getsockname()[1]
+        self.options = ["-nic", f"socket,connect=127.0.0.1:{port},model=open_eth,mac={self.mac.hex(':')}"]
+        air.loop.call(air.loop.watch, self._server, self._accept)
+
+    def _accept(self) -> None:
+        self._sock, _ = self._server.accept()
+        self._sock.setblocking(False)
+        self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.air.loop.drop(self._server)
+        self.air.loop.watch(self._sock, self._read)
+
+    def close(self) -> None:
+        """The emulator ends. Callable from any thread."""
+        self.air.loop.call(self._close)
+
+    def _close(self) -> None:
+        self.forget()
+        if self.air.radios.get(self.uid) is self:
+            del self.air.radios[self.uid]
+        for sock in (self._server, self._sock):
+            if sock is not None:
+                self.air.loop.drop(sock)
+        self.air.publish()
+
+    def reset(self) -> None:
+        self.air.loop.call(self.forget)
+
+    def forget(self) -> None:
+        """The board starts from the beginning, so everything it took part in ends."""
+        self.queue.clear()
+        self.flying = self.buffers = self.sent = 0
+        self._joining += 1
+        if self.network:
+            self.network.leave(self)
+        self._stop_access_point()
+        if self.device:
+            self.device.close()
+            self.device = None
+        self.air.publish()
+
+    def _stop_access_point(self) -> None:
+        if network := self.access_point:
+            self.access_point = None
+            self.air.networks.remove(network)
+            network.close()
+
+    def _read(self) -> None:
+        try:
+            data = self._sock.recv(65536)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b""
+        if not data:
+            self._close()
+            return
+        self._arrived += data
+        while len(self._arrived) >= 4 and len(self._arrived) >= 4 + (size := int.from_bytes(self._arrived[:4], "big")):
+            frame = bytes(self._arrived[4:4 + size])
+            del self._arrived[:4 + size]
+            if frame[12:14] == HEADER[12:] and size >= 22:
+                kind, argument, length, taken, start = struct.unpack("<BBHBH", frame[14:21])
+                if kind == HELLO:
+                    self.forget()
+                    self.buffers, self._start = frame[22], start
+                    self.air.publish()
+                self.flying = (self.sent - taken) & 0xFF
+                self._message(kind, argument, frame[22:22 + length])
+                self._pump()
+
+    def send(self, kind: int, argument: int = 0, data: bytes = b"") -> None:
+        if self.buffers and (kind != FRAME or len(self.queue) < 200):  # a full radio loses frames, as a real one does
+            self.queue.append(HEADER + struct.pack("<BBHBH", kind, argument, len(data), 0, self._start) + data)
+            self._pump()
+
+    def _pump(self) -> None:
+        while self.queue and self.flying < self.buffers:
+            frame = self.queue.popleft()
+            self.sent += 1
+            self.flying += 1
+            self._leaving += (len(frame) + 1).to_bytes(4, "big") + frame[:21] + bytes([self.sent & 0xFF]) + frame[21:]
+        if self._leaving and self._sock is not None:
+            try:
+                del self._leaving[:self._sock.send(self._leaving)]
+            except BlockingIOError:
+                pass
+            except OSError:
+                self._leaving.clear()
+            self.air.loop.watch(self._sock, self._read, self._pump if self._leaving else None)
+
+    def _message(self, kind: int, argument: int, data: bytes) -> None:
+        if kind == FRAME:
+            if network := self.access_point if argument else self.network:
+                network.forward(data, self)
+        elif kind == HCI:
+            if self.device:
+                self.device.command(data)
+        elif kind == I2C:
+            sda, scl, address, wanted = struct.unpack("<bbHH", data[:6])
+            answer = self.air.i2c(self.uid, sda, scl, address, data[6:], wanted)
+            self.send(I2C, answer is None, answer or b"")
+        elif kind == SPI:
+            sck, mosi, levels = struct.unpack("<bbQ", data[:10])
+            self.air.spi(self.uid, sck, mosi, levels, argument > 1, data[10:])
+        elif kind == SCAN:
+            name = data[3:3 + data[2]].decode("utf-8", "replace")
+            self.air.loop.later(.12 if data[0] else 1.2, self._scanned, data[0], data[1], name, self._joining)
+        elif kind == JOIN:
+            self._joining += 1
+            if self.network:
+                self.network.leave(self)
+            name_end = 14 + data[13]
+            self.mac = data[:6]
+            self.air.loop.later(.25, self._join, data[7:13] if data[6] else None, data[14:name_end].decode("utf-8", "replace"),
+                                data[name_end + 1:name_end + 1 + data[name_end]].decode("utf-8", "replace"), self._joining)
+        elif kind == LEAVE:
+            self._joining += 1
+            if self.network:
+                self.network.leave(self)
+                self.air.publish()
+        elif kind == AP:
+            self._stop_access_point()
+            if argument:
+                self.ap_mac, (channel, hidden, limit, size) = data[:6], data[6:10]
+                name, word = data[10:10 + size], data[11 + size:11 + size + data[10 + size]]
+                self.access_point = Network(self.air, Router(self.uid, name.decode("utf-8", "replace"),
+                                                             word.decode("utf-8", "replace"), channel, hidden=bool(hidden)),
+                                            self, limit or 4)
+                self.air.networks.append(self.access_point)
+            self.air.publish()
+        elif kind == STATION and self.access_point:
+            for station in [one for one in self.access_point.stations if not data or one.mac == data]:
+                self.access_point.leave(station, LEFT)
+        elif kind == BLUETOOTH:
+            if self.device:
+                self.device.close()
+                self.device = None
+            if argument:
+                self.device = self.air.ether.controller(data, lambda packet: self.send(HCI, 0, packet), self.uid)
+            self.air.publish()
+
+    def _around(self) -> list[Network]:
+        return [network for network in self.air.networks if network.owner is not self and network.router.signal > -95]
+
+    def _scanned(self, channel, hidden, name, joining) -> None:
+        found = [network for network in self._around() if channel in (0, network.router.channel)
+                 and name in ("", network.router.ssid) and (hidden or name or not network.router.hidden)]
+        found.sort(key=lambda network: -network.router.signal)
+        self.send(SCAN, min(len(found), 24), b"".join(network.record() for network in found[:24]))
+
+    def _join(self, bssid, name, password, joining) -> None:
+        if joining != self._joining:
+            return
+        found = [network for network in self._around() if network.router.ssid == name and bssid in (None, network.bssid)
+                 and not (password and not network.router.password)]  # with a password, a chip takes no open network
+        if not found:
+            self.send(LEAVE, NOT_FOUND)
+        elif (best := max(found, key=lambda network: network.router.signal)).router.password != password:
+            self.send(LEAVE, REFUSED)
+        elif len(best.stations) >= best.limit:
+            self.send(LEAVE, 5)  # too many stations
+        else:
+            best.join(self)
+        self.air.publish()
+
+
+class Air:
+    """Everything that the boards of one circuit reach by radio. ``status`` is for any thread to read."""
+
+    def __init__(self, i2c=lambda *transfer: None, spi=lambda *transfer: None):
+        self.i2c, self.spi = i2c, spi  # the buses of the boards, which the engine carries to the parts
+        self.loop = Loop()
+        self.radios, self.networks = {}, []
+        self.ether = Ether(self.loop)
+        self.phones = {}  # part: Phone
+        self.status = {}  # board: Status, for each one whose sketch uses the radio
+        self._routers = ()
+        self._doors = {}  # (board, port): a socket of this computer that leads to it
+
+    def radio(self, uid: str) -> Radio:
+        """A radio for a board whose emulator is about to start."""
+        radio = Radio(self, uid)
+        self.loop.call(self.radios.__setitem__, uid, radio)
+        return radio
+
+    def sync(self, parts) -> None:
+        """Take the routers and phones from the parts of the circuit. It costs nothing when none of them changed."""
+        self.set_routers(router for part in parts if part.KIND == "wifi-router" and (router := part.router()))
+        self.set_phones([part.id for part in parts if part.KIND == "ble-phone"])
+
+    def set_routers(self, routers) -> None:
+        if (routers := tuple(routers)) != self._routers:
+            self._routers = routers
+            self.loop.call(self._place, routers)
+
+    def set_phones(self, uids) -> None:
+        for uid in [uid for uid in self.phones if uid not in uids]:
+            self.loop.call(self.phones.pop(uid).close)
+        for uid in uids:
+            if uid not in self.phones:
+                self.phones[uid] = phone = Phone(self.ether, uid)
+                self.loop.call(self.ether.devices.append, phone)
+
+    def _place(self, routers) -> None:
+        wanted = {router.uid: router for router in routers}
+        for network in [network for network in self.networks if network.owner is None]:
+            new = wanted.get(network.router.uid)
+            if new is not None:
+                same = Router(**{**vars(new), "signal": network.router.signal, "internet": network.router.internet})
+                if same == network.router and new.signal > -95:
+                    network.router, network.host.internet = new, new.internet
+                    for station in network.stations:
+                        station.send(SIGNAL, new.signal & 0xFF)
+                    del wanted[new.uid]
+                    continue
+            self.networks.remove(network)
+            network.close()
+        for router in wanted.values():
+            self.networks.append(Network(self, router))
+        self.publish()
+
+    def publish(self) -> None:
+        self.status = {uid: Status(*((radio.network.router.ssid, radio.network.router.uid) if radio.network else ("", "")),
+                                   self._address(radio) or "",
+                                   radio.access_point.router.ssid if radio.access_point else "",
+                                   radio.device is not None)
+                       for uid, radio in self.radios.items() if radio.buffers}
+
+    @staticmethod
+    def _address(radio) -> str | None:
+        """The address at which this computer reaches a board."""
+        for network, mac in ((radio.network, radio.mac), (radio.access_point, radio.ap_mac)):
+            if network and network.host:
+                for address, owner in network.host.known.items():
+                    if owner == mac:
+                        return socket.inet_ntoa(address)
+        return None
+
+    def door(self, uid: str, port: int = 80) -> int:
+        """A port of 127.0.0.1 that leads to a port of a board, for a browser on this computer."""
+        if (uid, port) not in self._doors:
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.bind(("127.0.0.1", 0))
+            server.listen(16)
+            server.setblocking(False)
+            self._doors[uid, port] = server
+            self.loop.call(self.loop.watch, server, lambda: self._enter(server, uid, port))
+        return self._doors[uid, port].getsockname()[1]
+
+    def _enter(self, server, uid, port) -> None:
+        sock, _ = server.accept()
+        sock.setblocking(False)
+        radio = self.radios.get(uid)
+        for network, mac in ((radio.network, radio.mac), (radio.access_point, radio.ap_mac)) if radio else ():
+            if network and network.host and (address := next((a for a, o in network.host.known.items() if o == mac), None)):
+                network.host.connect(sock, address, port)
+                return
+        sock.close()
+
+    def close(self) -> None:
+        self.loop.close()
+        for server in self._doors.values():
+            server.close()

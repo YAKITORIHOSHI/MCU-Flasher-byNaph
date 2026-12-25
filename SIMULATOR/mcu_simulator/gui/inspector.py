@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFormLayout, QGroupBox, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from gui import theme
-from gui.panels import PartsPanel, SteadyLabel
+from gui.panels import SteadyLabel
 from sim.parts.basic import BreadboardPart
 from sim.parts.integrated import SUPPLIES
 from sim.pinhub import MCU, native_pin
@@ -69,7 +69,7 @@ def boards_by_part(hub, parts, wired) -> dict:
 class BoardPanel(QWidget):
     """What the selected board is doing right now."""
 
-    ROWS = ("Status", "Power", "Sketch", "Speed", "Wired to")
+    ROWS = ("Status", "Power", "Receives", "Delivers", "Sketch", "Speed", "Wired to", "WiFi", "Bluetooth")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -89,6 +89,10 @@ class BoardPanel(QWidget):
             label.setProperty("simRole", "muted")
             form.addRow(label, value)
         self._form = form
+        self.page = QPushButton("Open the board's web page", self._box)
+        self.page.setToolTip("Open what its web server shows on port 80 in your browser")
+        form.addRow(self.page)
+        form.setRowVisible(self.page, False)
         layout.addWidget(self._box)
 
     def refresh(self, title, values) -> None:
@@ -102,17 +106,19 @@ class BoardPanel(QWidget):
                 self._form.setRowVisible(label, bool(text))
             if fresh:
                 label.settle()
+        if self._form.isRowVisible(self.page) != bool(values.get("page")):
+            self._form.setRowVisible(self.page, bool(values.get("page")))
 
 
 class NoBoard(QWidget):
-    """Shown in the MCU tab until the circuit has a board, above the parts that are already placed."""
+    """Shown in the MCU tab until the circuit has a board."""
 
     add_board = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         theme.no_background(self)
-        self._layout = layout = QVBoxLayout(self)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 24, 0, 0)
         layout.setSpacing(12)
         layout.addStretch(2)
@@ -125,17 +131,6 @@ class NoBoard(QWidget):
         self.button.clicked.connect(self.add_board)
         layout.addWidget(self.button, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(3)
-        self.parts = PartsPanel()
-        self.parts.hide()
-        layout.addWidget(self.parts)
-
-    def show_parts(self, groups) -> None:
-        """Give the placed parts the room, or center the message when there are none."""
-        self.parts.sync(groups)
-        self.parts.setVisible(bool(groups))
-        for index, stretch in ((0, 2), (3, 3)):
-            self._layout.setStretch(index, 0 if groups else stretch)
-        self._layout.setStretch(4, 1 if groups else 0)
 
     def set_project_open(self, opened) -> None:
         self.message.setText("This circuit has no board yet. Its sketch and serial monitor will appear here."

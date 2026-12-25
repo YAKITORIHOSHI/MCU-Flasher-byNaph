@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 210">
+<rect data-grow="x y" x="1" y="1" width="478" height="208" rx="8" fill="#1f7a43" stroke="#12512b" stroke-width="2"/>
+<g data-move=""><circle cx="14" cy="14" r="8" fill="#d9c27a"/><circle cx="14" cy="14" r="4.5" fill="#0d2416"/></g>
+<g data-move="y"><circle cx="14" cy="196" r="8" fill="#d9c27a"/><circle cx="14" cy="196" r="4.5" fill="#0d2416"/></g>
+<g data-move="x"><circle cx="466" cy="14" r="8" fill="#d9c27a"/><circle cx="466" cy="14" r="4.5" fill="#0d2416"/></g>
+<g data-move="x y"><circle cx="466" cy="196" r="8" fill="#d9c27a"/><circle cx="466" cy="196" r="4.5" fill="#0d2416"/></g>
+<rect data-grow="x y" x="20" y="62" width="440" height="126" rx="5" fill="#20242a"/>
+<rect data-grow="x y" x="26" y="68" width="428" height="114" rx="3" fill="#111419"/>
+<rect id="glass" data-grow="x y" x="32" y="76" width="416" height="98" rx="4" fill="#0f2442"/>
+<circle cx="40" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="40" cy="15" r="2.3" fill="#f4f5f7"/><text x="40" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 40 25)" dy="3">GND</text>
+<circle cx="55" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="55" cy="15" r="2.3" fill="#f4f5f7"/><text x="55" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 55 25)" dy="3">VCC</text>
+<circle cx="70" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="70" cy="15" r="2.3" fill="#f4f5f7"/><text x="70" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 70 25)" dy="3">VO</text>
+<circle cx="85" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="85" cy="15" r="2.3" fill="#f4f5f7"/><text x="85" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 85 25)" dy="3">RS</text>
+<circle cx="100" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="100" cy="15" r="2.3" fill="#f4f5f7"/><text x="100" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 100 25)" dy="3">RW</text>
+<circle cx="115" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="115" cy="15" r="2.3" fill="#f4f5f7"/><text x="115" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 115 25)" dy="3">E</text>
+<circle cx="130" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="130" cy="15" r="2.3" fill="#f4f5f7"/><text x="130" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 130 25)" dy="3">DB0</text>
+<circle cx="145" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="145" cy="15" r="2.3" fill="#f4f5f7"/><text x="145" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 145 25)" dy="3">DB1</text>
+<circle cx="160" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="160" cy="15" r="2.3" fill="#f4f5f7"/><text x="160" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 160 25)" dy="3">DB2</text>
+<circle cx="175" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="175" cy="15" r="2.3" fill="#f4f5f7"/><text x="175" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 175 25)" dy="3">DB3</text>
+<circle cx="190" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="190" cy="15" r="2.3" fill="#f4f5f7"/><text x="190" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 190 25)" dy="3">DB4</text>
+<circle cx="205" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="205" cy="15" r="2.3" fill="#f4f5f7"/><text x="205" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 205 25)" dy="3">DB5</text>
+<circle cx="220" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="220" cy="15" r="2.3" fill="#f4f5f7"/><text x="220" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 220 25)" dy="3">DB6</text>
+<circle cx="235" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="235" cy="15" r="2.3" fill="#f4f5f7"/><text x="235" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 235 25)" dy="3">DB7</text>
+<circle cx="250" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="250" cy="15" r="2.3" fill="#f4f5f7"/><text x="250" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 250 25)" dy="3">LED+</text>
+<circle cx="265" cy="15" r="6" fill="#d9c27a" stroke="#7a6630"/><circle cx="265" cy="15" r="2.3" fill="#f4f5f7"/><text x="265" y="25" font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="9" fill="#fff" transform="rotate(90 265 25)" dy="3">LED−</text>
+</svg>

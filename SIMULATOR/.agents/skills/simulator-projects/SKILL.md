@@ -26,7 +26,7 @@ A new board starts with an empty sketch that has the board's name, from `gui/uno
 
 - `gui/schematic.py::snapshot` writes and `gui/schematic.py::load` reads. `gui/schematic.py::circuit_snapshot` and `gui/schematic.py::restore_circuit` do the same for the circuit alone, and undo uses them too.
 - `gui/schematic.py::save` replaces the file only after everything was written, so a crash cannot leave half a project.
-- `gui/projects.py::ProjectPicker` opens at launch and from the Project button. It is MCU Flasher's own project window with all of its tabs, and takes only Standard Arduino C++. When a project is open it asks for this window or a new one, which is another window of the same program.
+- `gui/projects.py::ProjectPicker` opens at launch and from the Project button. It is MCU Flasher's own project window with all of its tabs, and takes only Standard Arduino C++. Recent and Cloud list simulator projects first and sketches after them; a sketch opens as a copy in a new project. When a project is open it asks for this window or a new one, which is another window of the same program.
 - `gui/projects.py::cloud_service` is the one Cloud sign-in of the program. The project window and Secret Keys share it.
 - `gui/projects.py::open_project` opens a project folder, a .mcusim file, or an Arduino sketch. A sketch is copied into a new project, which is unsaved until the person saves it. When a saved project has a copy of that sketch already, that project opens instead.
 - `gui/projects.py::new_project` is an empty map. This is an owner's rule.

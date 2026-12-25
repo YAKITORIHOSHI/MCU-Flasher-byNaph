@@ -14,10 +14,16 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
 
 from gui import theme
 from gui.canvas_items import servo_readout, supply_reading
+from gui.wireless import PhoneCard, RouterCard
 from main.core.constants import MONITOR_BAUD_RATES
 from main.qt.combo_popup import install_combo_popup
+from sim.parts.base import TEXT_LIMIT
 from sim.parts.basic import BreadboardPart
+from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DiodePart
+from sim.parts.integrated import SUPPLIES
+from sim.parts.meter import MultimeterPart
+from sim.parts.wireless import WIRELESS, WifiRouterPart
 from sim.uart import rate_name
 
 
@@ -186,7 +192,15 @@ class SteadyLabel(QLabel):
 
 
 IDLE = "Off. Press Play to see live values."
+METER_LEADS = {"V": "V and COM go to both sides of what you measure.",
+               "A": "The current runs from 10A to COM, so put the meter in line with the part.",
+               "W": "10A and COM go in line with the part, and V to its other side."}
+CAPACITOR_CARE = "Check its voltage rating and which way round it is, then press Reset."
 BEYOND_ESP = "Needs an Uno. The ESP32 emulator reads its pins every few milliseconds, too slowly for this part."
+# A library that drives the bus by itself does not go through the ESP32 core, so nothing of it arrives.
+ESP_BUS = {"I2C": "Nothing has arrived from the ESP32. Check its SDA and SCL pins, and that the sketch uses Wire.",
+           "SPI": "Nothing has arrived from the ESP32. Check its SCK and MOSI pins, and that the library uses the SPI "
+                  "class. Software SPI and TFT_eSPI do not reach this part."}
 
 
 # ── Component controls ───────────────────────────────────────────────────────
@@ -226,6 +240,7 @@ class PartsPanel(QWidget):
         self.cards: dict = {}
         self._marked: tuple = ()
         self._editable = True
+        self.board_title = str  # the window's name for a board
         self.scroll.setWidget(self._holder)
         # QScrollArea::setWidget turns autoFillBackground on; keep the glass visible.
         theme.no_background(self._holder)
@@ -260,6 +275,8 @@ class PartsPanel(QWidget):
             self._lay.addWidget(label)
             for part in parts:
                 self.cards[part.id] = card = self._make_card(part)
+                if not isinstance(part, (BreadboardPart, MultimeterPart, *WIRELESS)):
+                    self._add_reading(card, part)
                 self._lay.addWidget(card)
         marked, self._marked = self._marked, ()
         self.mark(marked)
@@ -284,6 +301,27 @@ class PartsPanel(QWidget):
         bar, top = self.scroll.verticalScrollBar(), max(0, card.y() - 8)
         if not bar.value() <= top <= bar.value() + self.scroll.viewport().height() - card.height() - 16:
             bar.setValue(top)
+
+    def _add_reading(self, card, part) -> None:
+        """The volts, amperes and watts of a part, in the same columns on every card."""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 4, 0, 0)
+        role = QLabel("Delivers" if isinstance(part, SUPPLIES) else "Receives")
+        role.setProperty("simRole", "muted")
+        row.addWidget(role, 5)
+        values = [QLabel("–") for _ in range(3)]
+        for label, name in zip(values, ("Voltage", "Current", "Power")):
+            label.setToolTip(name)
+            label.setMinimumWidth(1)  # a longer reading never widens the panel
+            row.addWidget(label, 6)
+        card.layout().addLayout(row)
+
+        def update():
+            reading = part.hub.measure().part(part.id) if part.live else None
+            for label, text in zip(values, reading.texts() if reading is not None else "–––"):
+                label.setText(text)
+        self._updaters.append(update)
+        update()
 
     def _make_card(self, part) -> QWidget:
         box = QGroupBox(f"{part.LABEL}  ·  {part.id}")
@@ -488,6 +526,34 @@ class PartsPanel(QWidget):
                 s.setText("Burned out" if p.broken else IDLE if not p.live else
                           f"{forward:.1f} mA forward" if forward > .01 else
                           f"{backward:.1f} mA backward" if backward > .01 else "Blocks")
+        elif isinstance(part, CAPACITORS):
+            def update(p=part, s=status):
+                s.setText(f"Broken. {CAPACITOR_CARE}" if p.broken else p.spec() if not p.live else
+                          f"{p.spec()}\nCharged to {supply_reading(p.volts, 'V')}")
+        elif isinstance(part, MultimeterPart):
+            switch = QHBoxLayout()
+            buttons = {}
+            for mode in part.MODES:
+                button = buttons[mode] = QPushButton(mode)
+                button.setCheckable(True)
+                button.setAccessibleName(f"Turn the switch to {mode}")
+                button.clicked.connect(lambda _on, pid=part.id, to=mode: self.prop_changed.emit(pid, "mode", to))
+                switch.addWidget(button)
+            lay.insertLayout(0, switch)
+
+            def update(p=part, s=status):
+                mode = p.props["mode"]
+                for name, button in buttons.items():
+                    button.setChecked(name == mode)
+                s.setText("Off" if mode == "OFF" else "Its fuse has blown. It stands 10 A. Correct the circuit, then press Reset."
+                          if p.broken else f"{' '.join(p.display())}\n{METER_LEADS[mode]}")
+            update()
+        elif isinstance(part, WIRELESS):
+            status.hide()
+            card = (RouterCard(part, lambda: self.property_requested.emit(part.id), self.board_title)
+                    if isinstance(part, WifiRouterPart) else PhoneCard(part))
+            lay.addWidget(card)
+            update = card.refresh
         elif isinstance(part, BreadboardPart):
             def update(p=part, s=status):
                 s.setText(p.wiring_hint())
@@ -497,10 +563,17 @@ class PartsPanel(QWidget):
         elif kind == "oled":
             def update(p=part, s=status):
                 s.setText(IDLE if not p.live else "SSD1306 · I²C" if p.powered else "Connect 3.3 V or 5 V and GND")
-        elif kind == "lcd":
+        elif kind == "tft-gmt130":
             def update(p=part, s=status):
-                s.setText(IDLE if not p.live else f"HD44780 · {p.cols_n}×{p.rows_n}" if p.powered
-                          else "Connect 5 V and GND")
+                s.setText(IDLE if not p.live else "Connect 3.3 V and GND" if not p.powered else "ST7789 · 240×240 · SPI" + (
+                    "\nThe backlight is off. BLK is LOW." if p.backlight < .02 else
+                    "\nIt has no CS pin, so a real one needs SPI_MODE3." if p.low_clock else ""))
+        elif kind in ("lcd", "lcd-i2c"):
+            def update(p=part, s=status):
+                bus = f" · I²C {p.props['address']}" if p.KIND == "lcd-i2c" else ""
+                s.setText(IDLE if not p.live else "Connect 5 V and GND" if not p.powered else
+                          f"HD44780 · {p.cols_n}×{p.rows_n}{bus}"
+                          + ("" if p.contrast > .3 else "\nNo contrast. Bring VO closer to GND."))
         else:
             def update(p=part, s=status):
                 s.setText("")
@@ -509,7 +582,7 @@ class PartsPanel(QWidget):
 
             def limited(p=part, s=status, usual=update):
                 if p.beyond_esp:
-                    s.setText(BEYOND_ESP)
+                    s.setText(ESP_BUS.get(p.ESP_BUS, BEYOND_ESP) if p.live or not p.ESP_BUS else IDLE)
                 else:
                     usual()
             update = limited
@@ -567,6 +640,7 @@ class PropertyDialog(QDialog):
                 editor.setValue(int(current))
             elif pd.ptype == "str":
                 editor = QLineEdit(str(current))
+                editor.setMaxLength(TEXT_LIMIT)
             else:
                 editor = QDoubleSpinBox()
                 editor.setRange(float(pd.minimum if pd.minimum is not None else -1e6),

@@ -22,11 +22,14 @@ from gui.pins_panel import pin_connections, pin_reading
 from gui.schematic_view import CircuitSchematic
 from gui.sketch_project import BoardSketch, Sketch
 from gui.uno_sketch import EMPTY_SKETCH
+from gui.wireless import typed_value, value_text
 from main.core.constants import MONITOR_BAUD_RATES
 from main.core.ghost_sketch import sketch_name_problem
 from main.qt.sketch_tools.wiring_theme import drawing_theme
 from sim.avr.machine import BOARD_PINS
+from sim.bluetooth import uuid_name
 from sim.parts import create_part
+from sim.parts.base import TEXT_LIMIT
 from sim.parts.basic import BreadboardPart
 from sim.parts.integrated import SUPPLIES
 from sim.pinhub import JUNCTION
@@ -269,6 +272,8 @@ class Commands:
                 board = self.scene.boards[uid]
                 lines.append(f"{uid} {self._title(board)}")
                 lines += [f"  {name}: {value}" for name, value in window._board_reading(uid).items() if value]
+                if (radio := window.engine.air.status.get(uid)) and (radio.address or radio.access_point):
+                    lines.append(f"  web page from this computer: http://127.0.0.1:{window.engine.air.door(uid)}/")
                 pins = board.esp.gpio_pins if board.esp else BOARD_PINS
                 infos, hint = window._pin_infos(uid)
                 for pin, names in pin_connections(window.engine.hub, uid, pins, window._short_title).items():
@@ -421,7 +426,7 @@ class Commands:
                 value = _number(text, low, high)
                 value = int(value) if prop.ptype == "int" else value
             else:
-                value = text[:200]
+                value = text[:TEXT_LIMIT]
             parsed[name] = value
         return parsed
 
@@ -433,7 +438,8 @@ class Commands:
                 window._prop_changed(uid, name, value)
             return
         if not window._can_edit_properties(part):
-            raise Refused("While the circuit runs, only sliders, resistors and supplies change. Use `sim stop` first.")
+            raise Refused("While the circuit runs, only sliders, resistors, supplies, meters and wireless parts change. "
+                          "Use `sim stop` first.")
         with window.engine_thread.lock:
             for name, value in values.items():
                 part.set_prop(name, value)
@@ -445,7 +451,8 @@ class Commands:
 
     def do_set(self, item, *values):
         """set ID NAME=VALUE...
-        Change a part's properties. Sensors, potentiometers, resistors and supplies also change while it runs."""
+        Change a part's properties. Sensors, potentiometers, resistors, supplies, multimeters and wireless parts also
+        change while it runs."""
         if not values or any("=" not in value for value in values):
             raise Refused("Use: sim set ID NAME=VALUE. `sim parts KIND` lists the names.")
         self._set(item, dict(value.split("=", 1) for value in values))
@@ -637,6 +644,39 @@ class Commands:
         self._button(button)
         self.window.engine.hold(button, False)
         return f"{button} is released."
+
+    def do_phone(self, phone, action="", *words):
+        """phone ID scan | open ADDRESS | read UUID | write UUID TEXT | listen UUID | leave
+        Use a Bluetooth phone: find the boards around it, connect to one, and use the values that it offers."""
+        if (part := self._part(phone)).KIND != "ble-phone":
+            raise Refused(f"{phone} is a {part.LABEL}, not a phone.")
+        values = {one.uuid.casefold(): one for one in part.view.characteristics}
+        value = values.get(words[0].casefold()) if words else None
+        if action == "scan":
+            part.ask("scan")
+        elif action == "open" and words:
+            part.ask("open", words[0].upper())
+        elif action == "leave":
+            part.ask(*(("scan", False) if part.view.state == "scanning" else ("hang_up",)))
+        elif action in ("read", "write", "listen") and words:
+            if value is None:
+                raise Refused(f"The phone sees no value {words[0]}. It sees {', '.join(values) or 'none'}.")
+            if action == "write":
+                part.ask("write", value.handle, typed_value(" ".join(words[1:])))
+            else:
+                part.ask(*(("read", value.handle) if action == "read" else ("listen_to", value.handle, True)))
+        elif action:
+            raise Refused("Use: sim phone ID scan | open ADDRESS | read UUID | write UUID TEXT | listen UUID | leave")
+        busy = "connecting" if action == "open" else ""
+        yield from self._until(lambda: True, 1.5)
+        yield from self._until(lambda: part.view.state != busy, 8)
+        view = part.view
+        lines = [f"{phone} {view.state} {view.device}".strip(), *filter(None, (view.message,))]
+        if view.state == "connected":
+            lines += [f"  {one.uuid} {uuid_name(one.uuid)}: {value_text(one.value) or 'not read yet'}" for one in view.characteristics]
+        else:
+            lines += [f"  {address} {name or 'without a name'} {signal} dBm" for address, name, signal in view.found]
+        return "\n".join(lines)
 
     # ── serial ───────────────────────────────────────────────────────────────
     def do_serial(self, board=None, lines="40"):

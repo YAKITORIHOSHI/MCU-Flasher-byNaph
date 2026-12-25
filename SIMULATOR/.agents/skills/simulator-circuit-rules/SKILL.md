@@ -1,108 +1,11 @@
 ---
 name: simulator-circuit-rules
-description: The owner's own decisions about the map, the schematic, boards, parts, current, power and damage in MCU Simulator, each with their words, the code and the test that holds it. Read before any change to how a circuit behaves, and add new decisions about it here.
+description: The owner's own decisions about parts, current, power, damage and the radio in MCU Simulator, each with their words, the code and the test that holds it. Read before any change to how a circuit behaves, and add new decisions about it here.
 ---
 
 # What the owner decided about the circuit
 
-This is the second half of `simulator-user-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
-
-## The map, boards and schematic
-
-### The circuit area is an open map without scrollbars
-
-- **Asked:** 2026-12-22, "Remove the scrollbar on the simulator container, make it like an open MAP or Free Map or whatever you call it."
-- **Where:** `gui/circuit_canvas.py::CircuitView`, with `gui/circuit_canvas.py::CircuitView.frame_board` behind Fit, and `gui/schematic_editor.py::SchematicViewport` for the same moves in the Schematic tab.
-- **Guard:** `selftest/test_wiring.py::check_open_map`.
-- **Ours:** zoom goes toward the pointer. Fit and the zoom buttons sit in the corner, and a project opens with its whole circuit in view.
-
-### The left button selects, and the middle or right button moves the map
-
-- **Asked:** 2026-12-23, "Mouse was on 'Hand' mode always, it should only do that if user moves/drags the sketch map via click only holding middle mouse button or holding right click on an empty area since hold left click was use for multiple selector."
-- **Where:** `gui/circuit_canvas.py::CircuitView.mousePressEvent`.
-- **Guard:** `selftest/test_wiring.py::check_open_map`.
-- **Ours:** a right click without a drag still opens the menu.
-
-### The map has a solid background
-
-- **Asked:** 2026-12-23, "Increase opacity of the simulator background/map into more less transparent and more on solid background."
-- **Where:** `gui/circuit_canvas.py::CircuitView.drawBackground`.
-- **Guard:** No test yet, because it is about looks. Compare a picture from `selftest/screenshot.py`.
-
-### A new project is empty
-
-- **Asked:** 2026-12-24, "Always start with empty sketch, nothing on the simulator map."
-- **Where:** `gui/projects.py::new_project`.
-- **Guard:** `selftest/test_projects.py::check_board_folders`.
-- **Ours:** a sketch that comes from MCU Flasher still brings its board, because its code needs one.
-
-### A part is taken by its body, and no box marks it
-
-- **Asked:** 2026-12-24, with a picture of a dashed box around a supply, "Remove this select box indicator and just make it move by clicking EXACTLY on the actual body of the components, this applies to all."
-- **Where:** `gui/canvas_items.py::PartItem.shape`, `gui/canvas_items.py::BoardItem.shape` and `gui/canvas_items.py::PartItem.body`.
-- **Guard:** `selftest/test_wiring.py::check_body_only`.
-- **Ours:** a drag from an empty spot still selects several parts. Then each of them gets a thin line along its own outline, so that it is clear what will move or be deleted.
-
-### The names of parts can be hidden
-
-- **Asked:** 2026-12-24, "Add a a toggle where user can hide the components labels, they might have experience won't be needing it but preserve the one on schematic as it is."
-- **Where:** `gui/circuit_canvas.py::CircuitScene.set_captions` and `gui/main_window.py::MainWindow._set_captions`.
-- **Guard:** `selftest/test_wiring.py::check_labels`.
-- **Ours:** the choice is remembered for all projects.
-
-### A circuit can hold several boards of the same kind
-
-- **Asked:** 2026-12-23, "Multiple MCU with the same board should be doable, like for example two UNO R3's."
-- **Where:** `gui/circuit_canvas.py::CircuitScene.can_add_board` and `sim/engine.py::SimulatorEngine`.
-- **Guard:** `selftest/test_components.py::test_two_unos`.
-- **Ours:** eight boards at most.
-
-### USB is plugged in and out on the board itself
-
-- **Asked:** 2026-12-23, "Remove the 'USB Power' on sketch and just make the USB on each MCU interactable."
-- **Where:** `gui/canvas_items.py::BoardItem.usb_hit_rect` and `gui/main_window.py::MainWindow._toggle_usb`.
-- **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
-
-### A part's name goes where a person puts it
-
-- **Asked:** 2026-12-23, "The Label for each components were not free and was holding/locking on a wrong place so please optimize and apply appropriate fix."
-- **Where:** `gui/canvas_items.py::PartItem._caption_slot` and `gui/circuit_canvas.py::CircuitScene.caption_at`.
-- **Guard:** `selftest/test_wiring.py::check_part_names`.
-- **Ours:** a name starts on the side without wires, can lie on top of anything, and moves and turns with its part.
-
-### The box around a pin always shows
-
-- **Asked:** 2026-12-23, "when hovering to the pin the box indicator for connection when missing".
-- **Where:** `gui/circuit_canvas.py::CircuitScene.pin_at` answers both the hover and the click.
-- **Guard:** `selftest/test_wiring.py::check_terminal_hover`.
-
-### No loose piece of wire
-
-- **Asked:** 2026-12-23, with a picture of a short line beside pin 13 that led nowhere: "There was this floating wire."
-- **Where:** `gui/canvas_items.py::WireItem` draws the whole wire. A board draws none of it.
-- **Guard:** `selftest/test_wiring.py::check_whole_wires`.
-
-### Wires end on the pin holes of every board
-
-- **Asked:** 2026-12-22, "CRITICAL: Please work on the BOARDS svg's, UNO were perfectly fine but other boards were not".
-- **Where:** `gui/canvas_items.py::BoardItem._load_esp_pads` puts terminals on the holes that the drawing marks. The Uno's drawing stays as it is.
-- **Guard:** `selftest/test_wiring.py::check_board_artwork` and `selftest/test_uno_sketch.py::check_board_art`.
-
-### Wires do not lie on each other, and a crossing has a hop
-
-- **Asked:** 2026-12-24, with a picture of a circuit that the AI wired, "Optimize AI wirings! don't make them overlap each other and where is the hop when wires looks like intersect?"
-- **Where:** `gui/wire_routes.py::route_wire` finds a way beside other wires, and `gui/wire_routes.py::_crossing_jumps` draws the hop where two wires cross without a connection, also when both belong to one net. `gui/circuit_canvas.py::CircuitScene._lay_wires` tells it which wires share a pin.
-- **Guard:** `selftest/test_wiring.py::check_no_wire_on_another` and `selftest/test_wiring.py::check_flat_crossings`.
-- **Ours:** wires that start at the same pin may share its way out. The search has a limit, so on a very crowded map some wires can still share a piece.
-
-### The schematic can be rearranged and rewired, and nothing in it can be deleted
-
-- **Asked:** 2026-12-22, drag wires and components and rotate them, "Without them deleting the component or wire, only movable and rewiring".
-- **Where:** `gui/schematic_editor.py::SchematicViewport`, `gui/schematic_view.py::CircuitSchematic` and `gui/main_window.py::MainWindow._rewire_schematic`.
-- **Guard:** `selftest/test_wiring.py::check_schematic_editing`.
-- **Ours:** rewiring needs a stopped simulation, moving does not. Undo works, and the arrangement is saved with the project.
-
-## Parts, power and damage
+This is a part of `simulator-user-rules`. The map, the boards on it and the schematic are in `simulator-map-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
 
 ### Too much voltage breaks the part and the simulation goes on
 
@@ -244,12 +147,12 @@ This is the second half of `simulator-user-rules`. The same goes here: only the 
 - **Where:** `sim/parts/integrated.py::MODELS` and `sim/parts/integrated.py::LogicIC`.
 - **Guard:** `selftest/test_components.py::test_gates`.
 
-### There is an AC supply
+### There is an AC supply, and its charges change sides
 
-- **Asked:** 2026-12-23, "Add AC PSU component."
-- **Where:** `sim/parts/integrated.py::ACSupply` and `gui/canvas_items.py::ACSupplyItem`.
-- **Guard:** `selftest/test_components.py::test_ac`.
-- **Ours:** 0 to 250 V RMS and 1 to 400 Hz, set by the same knobs as the DC supply.
+- **Asked:** 2026-12-23, "Add AC PSU component." On 2026-12-25: "it should be alternating + and - charge with repect to frequency and all."
+- **Where:** `sim/parts/integrated.py::ACSupply`, `gui/canvas_items.py::ACSupplyItem` and `gui/circuit_canvas.py::CircuitScene._refresh_power_flows`.
+- **Guard:** `selftest/test_components.py::test_ac` and `selftest/test_wiring.py::check_alternating_charges`.
+- **Ours:** 0 to 250 V RMS and 1 to 400 Hz, set by the same knobs as the DC supply. The markers on L and N show opposite signs, trade them with each half wave and move back and forth. Above a few hertz the eye cannot follow, so the picture runs slower there.
 
 ### Every GPIO pin of the ESP32-C3 takes a wire
 
@@ -262,3 +165,51 @@ This is the second half of `simulator-user-rules`. The same goes here: only the 
 - **Asked:** 2026-12-23, "Add remember state for Charge Flow checkbox even if restart."
 - **Where:** `gui/main_window.py::MainWindow._set_charge_flow`, kept in `gui/theme.py::saved_settings`.
 - **Guard:** `selftest/test_gui.py::main`.
+
+### A PWM wire shows a square wave
+
+- **Asked:** 2026-12-25, with a picture of a pulse train, "Rework the PWM Sysmbol".
+- **Where:** `gui/circuit_canvas.py::CircuitScene.drawForeground`.
+- **Guard:** `selftest/test_wiring.py::check_charge_sign_layer`.
+
+### Capacitors hold a charge, and step up a voltage together with diodes
+
+- **Asked:** 2026-12-25, "The circuit simulator should have knowledge on step-up when diode and capacitor comes together - with that said add the well known type of capacitors on the components."
+- **Where:** `sim/transient.py::Charging`, `sim/pinhub.py::PinHub` and `sim/parts/capacitors.py::CAPACITORS`.
+- **Guard:** `selftest/test_components.py::test_capacitors`.
+- **Ours:** ceramic, film, electrolytic, tantalum and supercapacitor, with a rating that breaks them and a polarity where the real one has it. There are no coils.
+
+### The Inspector shows volts, amperes and watts for every part
+
+- **Asked:** 2026-12-25, "Add on inspector how much voltage, amp, and watts does components receive or even the components output."
+- **Where:** `sim/metering.py::Currents` and `gui/panels.py::PartsPanel`.
+- **Guard:** `selftest/test_components.py::test_multimeter` and `selftest/test_wiring.py::check_multimeter`.
+- **Ours:** Receives and Delivers, for boards as well. AC is shown as RMS. PWM and pins that a sketch switches fast are shown as their average, and `selftest/test_components.py::test_fast_signals` holds that.
+
+### There is a multimeter with a rotary switch
+
+- **Asked:** 2026-12-25, "add a multimeter that can calculat voltage, amphere, watts with rotary switch on which should use. Reading should be real-time and accurate."
+- **Where:** `sim/parts/meter.py::MultimeterPart`, `sim/metering.py::Currents.meter` and `gui/canvas_items.py::MultimeterItem`.
+- **Guard:** `selftest/test_components.py::test_multimeter` and `selftest/test_wiring.py::check_multimeter`.
+- **Ours:** a click or a scroll on the knob turns it, also while the circuit runs. V has 10 MΩ. A and W go in line with the load, as on a bench.
+
+### The LCD works with and without the I2C board
+
+- **Asked:** 2026-12-25, "Make the LCD work for both with or without I2C, see '.../src/assets/simulator_models/COMPONENTS/LCD' for the svg reference and rework it so it can be usable on the simulator."
+- **Where:** `sim/parts/displays.py::Hd44780Part` and `sim/parts/displays.py::I2cLcdPart`, drawn by `gui/canvas_items.py::LcdItem`.
+- **Guard:** `selftest/test_components.py::test_sketch` and `selftest/test_components.py::test_display_pins`.
+- **Ours:** the I2C board is a PCF8574 with the addresses 0x20 to 0x27 and 0x38 to 0x3F, with a backlight.
+
+### The GMT130-V1.0 display works, and its libraries come with setup
+
+- **Asked:** 2026-12-25, "add the 'GMT130-V1.0' with 'Driver IC: ST7789', and it only means that on this will now included on bootstrap download just like how ArduinoOTA includes on bootstrap for both main and lite flashers."
+- **Where:** `sim/parts/displays.py::TftPart`, `sim/engine.py::SimulatorEngine._spi_display`, and `../src/modules/default_board_folders.py::ensure_default_libraries` for the download.
+- **Guard:** `selftest/test_components.py::test_sketch` and `../direct/verify_default_board_folders.py`.
+- **Ours:** ST7789 AVR and Adafruit's ST7789 library with the two it needs, one release each. Resources can update them.
+
+### An ESP32 has WiFi and Bluetooth
+
+- **Asked:** 2026-12-25, "I want to work on the ESP32 using the simulator to control a firebase database. Please think this through and decide what is the best route - this only means that we need a wifi component on our simulator and it should be configurable, along with that please add BLE too".
+- **Where:** `sim/parts/wireless.py::WifiRouterPart`, `sim/parts/wireless.py::BlePhonePart`, `sim/esp_link.py::Air`, `sim/network.py::Host`, `sim/bluetooth.py::Controller` and `esp32_link/link.c`. See `simulator-sketches`.
+- **Guard:** `selftest/test_radio.py::main` and `selftest/test_esp32.py::check_radio`.
+- **Ours:** the router's name, password, channel, signal, address and internet are properties, and change while it runs. A board without a router in range finds no network, as on a bench. The router passes the boards on to the internet of this computer, and never to this computer itself. I2C and SPI displays work on the ESP32 boards through the same link.

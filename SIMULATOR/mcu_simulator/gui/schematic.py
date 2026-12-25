@@ -13,6 +13,7 @@ from gui.circuit_canvas import CircuitScene, MAP_REACH, MAX_BOARDS
 from gui.sketch_project import Sketch
 from gui.wire_routes import PITCH, route_through, route_via, snap
 from sim.parts import create_part
+from sim.parts.base import TEXT_LIMIT
 from sim.pinhub import JUNCTION, MCU
 
 FILE_LIMIT = 2 * 1024 * 1024
@@ -84,7 +85,6 @@ def circuit_snapshot(scene: CircuitScene) -> dict:
         **({"schematic": scene.schematic_layout} if scene.schematic_layout is not None else {}),
         "parts": [{"id": pid, "position": list(item.pos().toTuple()), "rotation": int(item.rotation()),
                    "mirrored": item.mirrored,
-                   "label_offset": list(item.caption_offset.toTuple()),
                    **item.part.serialize()}
                   for pid, item in scene.part_items.items()],
         "junctions": {key: list(point) for (_, key), point in scene._junctions.items()},
@@ -151,7 +151,6 @@ def _read_parts(scene: CircuitScene, rows) -> None:
         if type(mirrored) is not bool:
             raise ValueError("Invalid component mirror setting.")
         scene.add_part(create_part(kind, pid, props), QPointF(*_point(row.get("position"))), angle, mirrored)
-        scene.part_items[pid].set_caption_offset(QPointF(*_point(row.get("label_offset", [0, 0]))))
 
 
 def _valid_property(prop, value) -> bool:
@@ -159,6 +158,8 @@ def _valid_property(prop, value) -> bool:
         return value in prop.choices
     if prop.ptype == "bool":
         return type(value) is bool
+    if prop.ptype == "str":
+        return type(value) is str and len(value) <= TEXT_LIMIT
     numeric_types = (int,) if prop.ptype == "int" else (int, float)
     return type(value) in numeric_types and prop.minimum <= value <= prop.maximum
 

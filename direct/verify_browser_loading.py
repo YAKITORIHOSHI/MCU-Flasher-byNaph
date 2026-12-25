@@ -414,7 +414,6 @@ class InstalledUpdateChecks(QtBrowserFixture):
     def setUp(self):
         super().setUp()
         self.app._package_metadata = Mock(return_value={'name': 'Fixture'})
-        self.app._prompt_download_option = Mock(side_effect=AssertionError('Installed updates must not prompt for a format'))
         self.app._begin_package_job = Mock(side_effect=lambda _name: setattr(self.app, '_active_package_job', 'installed-fixture'))
         self.set_download_dir(self.folder)
 
@@ -446,7 +445,7 @@ class InstalledUpdateChecks(QtBrowserFixture):
                 app._cancel_event.clear()
                 app.installed_tab.update_btn.click()
                 self.assertTrue(app._cancel_event.is_set(), 'The Installed page must be able to cancel its update')
-        app._prompt_download_option.assert_not_called()
+        self.assertEqual(self.dialogs, [])
 
     def test_busy_or_invalid_metadata_does_not_dispatch_an_installed_update(self):
         app = self.app
@@ -462,7 +461,6 @@ class InstalledUpdateChecks(QtBrowserFixture):
             start.assert_not_called()
         self.assertEqual(app.status_label.text(), 'Custom platform settings are invalid: Invalid fixture platform')
         self.assertFalse(app._busy)
-        app._prompt_download_option.assert_not_called()
 
 
     def test_core_libraries_are_listed_kept_and_can_be_turned_off(self):
@@ -1119,8 +1117,7 @@ class BrowserLoadingChecks(QtBrowserFixture):
                         return_value=SimpleNamespace(start=Mock(side_effect=failure)))
                     response = Mock(status_code=200, raw=None, headers={'content-length': str(len(data))}, raise_for_status=Mock(),
                                     iter_content=Mock(return_value=iter([data])), close=Mock())
-                    with patch.object(app, '_prompt_download_option', return_value='zip'), \
-                            patch.object(browser.requests, 'get', return_value=response) as get, \
+                    with patch.object(browser.requests, 'get', return_value=response) as get, \
                             patch('src.modules.board_preparation.start_preparation') as prepare, \
                             patch('urllib.request.urlopen', side_effect=AssertionError('Live transfer attempted')):
                         with patch.object(loading.threading, 'Thread', factory):
@@ -1153,12 +1150,9 @@ class BrowserLoadingChecks(QtBrowserFixture):
                         self.until(lambda: not app._busy and tasks_idle(app._tasks))
                         get.assert_called_once()
                         response.close.assert_called_once()
-                        if updating:
-                            self.assertFalse((destination / 'fixture.zip').exists())
-                            self.assertTrue((destination / 'fixture' / ('boards.txt' if is_board else 'library.properties')).exists())
-                        else:
-                            self.assertEqual((destination / 'fixture.zip').read_bytes(), data)
-                        if updating and is_board:
+                        self.assertFalse((destination / 'fixture.zip').exists())
+                        self.assertTrue((destination / 'fixture' / ('boards.txt' if is_board else 'library.properties')).exists())
+                        if is_board:
                             prepare.assert_called_once()
                             self.assertEqual(prepare.call_args.kwargs['package_metadata']['version'], '2.0.0')
                             self.assertEqual(app.status_label.text(), 'Board preparation is running in the background')

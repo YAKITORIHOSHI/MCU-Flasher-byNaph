@@ -103,6 +103,9 @@ class LedPart(_LightPart):
     def conductors(self):
         return (("A", "K", self._ohms(), LED_DROP),)
 
+    def spec(self):
+        return self.props["color"]
+
     @property
     def brightness(self) -> float:
         return self.glow["A"].now
@@ -132,6 +135,9 @@ class RgbLedPart(_LightPart):
     def conductors(self):
         anode = self.props["common"] == "anode"
         return tuple((("COM", pin) if anode else (pin, "COM")) + (self._ohms(), LED_DROP) for pin in self.LIGHTS)
+
+    def spec(self):
+        return f"common {self.props['common']}"
 
     def state(self):
         return {"channels": {pin: glow.now for pin, glow in self.glow.items()},
@@ -345,6 +351,9 @@ class ResistorPart(Part):
     def conductors(self):
         return (("1", "2", self.resistance, 0.0),)
 
+    def spec(self):
+        return self.resistance_label()
+
     def state(self):
         return {"ohms": self.resistance}
 
@@ -443,6 +452,9 @@ class BuzzerPart(Part):
         return {"S": {"kind": "digital", "label": "Signal (+)"},
                 "GND": {"kind": "power", "label": "GND (−)"}}
 
+    def spec(self):
+        return self.props["kind"]
+
     def on_net(self, pin_name, net, cycles):
         ground = self.hub.nets[self.hub.term_net[(self.id, "GND")]]
         signal = self.hub.nets[self.hub.term_net[(self.id, "S")]]
@@ -461,12 +473,13 @@ class BuzzerPart(Part):
         if self.broken:
             return 0.0
         if self.props["kind"] == "active":
-            return 2300.0 if self._level or self._pwm and self._pwm[0] > 0 or self._pulsed() else 0.0
+            return 2300.0 if self._level or self._pwm and self._pwm[0] > 0 or self.pulsed else 0.0
         if self._pwm is not None:
             return self._pwm[1] if 0 < self._pwm[0] < 1 else 0.0
-        return self._pulsed()
+        return self.pulsed
 
-    def _pulsed(self) -> float:
+    @property
+    def pulsed(self) -> float:
         """The frequency of the pulses, or 0 once they have stopped."""
         if len(self._rises) < 2 or self.hub is None:
             return 0.0
@@ -506,6 +519,9 @@ class LdrPart(_AnalogSupplyPart):
         lux = float(self.props.get("lux", 50.0))
         # Bright → low resistance → higher voltage on the divider sense node.
         return 0.08 + 0.92 * (lux / 100.0) ** 1.4
+
+    def load_amps(self, volts):
+        return volts * self.fraction() / 10_000  # through the sensor and the 10 kΩ resistor of its module
 
     def set_lux(self, lux: float) -> None:
         self.props["lux"] = max(0.0, min(100.0, lux))

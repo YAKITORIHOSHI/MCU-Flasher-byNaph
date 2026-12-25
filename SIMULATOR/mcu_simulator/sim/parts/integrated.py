@@ -6,6 +6,7 @@ from math import copysign, inf, prod, sin, sqrt, tau
 
 from ..dc_load import DCLoad
 from ..pinhub import AC_PHASES
+from ..transient import CLOCK_HZ
 from .base import CATALOG, Part, PropDef
 
 
@@ -28,6 +29,9 @@ class DCSupply(Part):
     def terminals(self):
         return {"V+": {"label": "Positive output", "rail": True},
                 "GND": {"label": "Negative output (ground)", "ground": True}}
+
+    def spec(self):
+        return f"{self.props['voltage']:g} V"
 
     def pin_drive(self, pin):
         if pin == "GND":
@@ -62,6 +66,9 @@ class DCSupply(Part):
                 "settings": (self.props["voltage"], self.props["current_limit"], self.props["power_limit"])}
 
 
+MOST_STEPS = 8  # of a wave, in one tick
+
+
 class ACSupply(Part):
     """A bench supply for alternating current. Its output swings through zero, so half of the time it is negative."""
     KIND = "ac-supply"
@@ -77,6 +84,7 @@ class ACSupply(Part):
         super().__init__(pid, props)
         self._loads = DCLoad(pid, (), {}), DCLoad(pid, (), {})
         self._angle = 0.0  # cycles since the output was switched on
+        self._swept = 0
         self.phase = 0
         self.waves = ()  # (volts, amps) in each step of a cycle
         self.on_prop(None, None)
@@ -84,6 +92,9 @@ class ACSupply(Part):
     def terminals(self):
         return {"V~": {"label": "L (alternating output)", "rail": True, "ac": True},
                 "GND": {"label": "N (return)", "ground": True}}
+
+    def spec(self):
+        return f"{self.props['voltage']:g} V, {self.props['frequency']:g} Hz"
 
     def pin_drive(self, pin):
         if pin == "GND":
@@ -127,11 +138,23 @@ class ACSupply(Part):
     def tick(self, dt, cycles):
         if not self.waves:
             return
-        self._angle = (self._angle + dt * self.props["frequency"]) % 1.0
-        phase = int(self._angle * AC_PHASES) % AC_PHASES
-        if phase != self.phase:
-            self.phase = phase
-            self.hub.outputs_changed(self.id, ("V~",))
+        angle = self._angle + dt * self.props["frequency"]
+        first, last = int(self._angle * AC_PHASES) + 1, int(angle * AC_PHASES)
+        steps = range(max(first, last + 1 - 10 * AC_PHASES), last + 1)
+        behind = CLOCK_HZ / (AC_PHASES * self.props["frequency"])
+        if len(steps) > MOST_STEPS and not self.hub.charges:
+            # Only a capacitor needs a fast wave in order. For the rest a few steps at a time keep all of them known.
+            steps = *range(self._swept, self._swept + MOST_STEPS - 1), last
+            self._swept = (self._swept + MOST_STEPS - 1) % AC_PHASES
+            behind = 0
+        try:
+            for step in steps:
+                self.hub.moment = round(cycles - (angle * AC_PHASES - step) * behind)
+                self.phase = step % AC_PHASES
+                self.hub.outputs_changed(self.id, ("V~",))
+        finally:
+            self.hub.moment = None
+        self._angle = angle % 1.0
 
     def state(self):
         volts, amps = (sqrt(sum(wave[index] ** 2 for wave in self.waves) / AC_PHASES) for index in (0, 1))

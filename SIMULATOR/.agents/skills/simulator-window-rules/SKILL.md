@@ -1,0 +1,140 @@
+---
+name: simulator-window-rules
+description: The owner's own decisions about the window of MCU Simulator, such as its tabs, the Inspector, the serial monitor, the editor, the AI tab, Print and the look, each with their words, the code and the test that holds it. Read before any change to the window, and add new decisions about it here.
+---
+
+# What the owner decided about the window
+
+This is a part of `simulator-user-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
+
+### Four tabs hold everything: MCU, Inspector, Components and AI
+
+- **Asked:** 2026-12-22, a top tab MCU with a row of board tabs, where each board has its own sketch, serial and so on, and a tab Components: "This will hold and contain all components". On 2026-12-24: "Copy the AI on MCU Flasher MAIN and add it on together with Components and MCU TABS." On 2026-12-25: "Move the Inspector TAB together with MCU, AI, and Components."
+- **Where:** `gui/main_window.py::MainWindow._build_ui`, `gui/board_tabs.py::BoardTabs`, `gui/component_library.py::ComponentLibrary` and `gui/assistant.py::AssistantPage`.
+- **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
+- **Ours:** clicking a part or a board on the canvas switches tabs, and dragging one does not.
+
+### The Inspector follows the chosen board and shows its parts
+
+- **Asked:** 2026-12-22, about the part Inspector under the library: "Why does the inspector on Components TAB?" Since 2026-12-25 it is a tab of its own.
+- **Where:** `gui/main_window.py::MainWindow._sync_inspector` fills it, `gui/inspector.py::boards_by_part` decides which parts belong to a board, and `gui/main_window.py::MainWindow._inspect` opens it after a click.
+- **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
+- **Ours:** a part wired to several boards is listed under each. Wireless parts and parts without a board have headings of their own, and without any board it lists all parts.
+
+### Circuit, Schematic and Components are three views, and Print makes a PDF of them
+
+- **Asked:** 2026-12-25, with a picture of a row of round tabs, "Make the tabs for the Simulator and Schematic like this and add the Components with a decent table design. On the same row of this, at the very end of the tab containes [...] please do add a "Print" button - this let you present a window that shows a checkboxes where user can choose what is included on the PDF file", with "header and footer with page number, save as pdf always - generate a new folder on '_MCUFlasherByNaph_src' named 'Exports' and save it there."
+- **Where:** `gui/parts_table.py::PartsTable`, `gui/printout.py::PrintDialog`, `gui/printout.py::save_pdf` and `gui/printout.py::exports_folder`.
+- **Guard:** `selftest/test_wiring.py::check_views`.
+- **Ours:** the table counts equal parts in one row. A PDF never replaces an older one, and the schematic in it is drawn as lines, so it stays sharp.
+
+### The workspace on the right slides away
+
+- **Asked:** 2026-12-25, with a picture of a slim handle, "Add this, so if the user wants to hide the workbench aside for a while with sliding animation/transition."
+- **Where:** `gui/drawer.py::Drawer`.
+- **Guard:** `selftest/test_wiring.py::check_views`.
+- **Ours:** where the system turns animations off, it moves at once.
+
+### The chosen page has a filled shape, and no line under it
+
+- **Asked:** 2026-12-25, about the pages of a board, "Redesign the selected/focus underscore, please use other indicator."
+- **Where:** `gui/theme.py::extra_stylesheet`.
+- **Guard:** No test yet, because it is about looks. Compare a picture from `selftest/screenshot.py`.
+
+### A wire has ten colors to choose from, and each person can change the list
+
+- **Asked:** 2026-12-25, "rework the wire selector, make a 10 list colors of your choice base on the most use a simulators [...] add an edit button below where user can add more on the list or edit the existing one or maybe delete some."
+- **Where:** `gui/wire_colors.py::DEFAULTS`, `gui/wire_colors.py::add_menu` and `gui/wire_colors.py::WireColorsDialog`.
+- **Guard:** `selftest/test_wiring.py::check_wire_colors`.
+- **Ours:** the colors of jumper wires and resistor bands. The list belongs to the person, for all projects. Wires keep the color they have.
+
+### Components are grouped by category, and one filter chooses a category
+
+- **Asked:** 2026-12-25, "Rework components section per category and the filter."
+- **Where:** `gui/component_library.py::CATEGORIES` and `gui/component_library.py::FILTERS`.
+- **Guard:** `selftest/test_wiring.py::check_component_library`.
+
+### The AI controls the whole simulator
+
+- **Asked:** 2026-12-24, "This AI must be able to edit codes just like on the MAIN and can do wiring and even place components - more on to that, it should have full access on compile and upload on simulator to monitor if the provided code by them were working as intended, it can read the inspector and serial monitor and even screenshot the whole simulator map and schematic as well. Lastly, add the skills needed so that AI will be aware on what are their permission and control across the project."
+- **Where:** `gui/assistant.py::AssistantPage` shows MCU Flasher's own assistant panel, `gui/assistant_commands.py::Commands` does what it asks for, and `assistant/AGENTS.md` with the skills beside it says what it may do. See `simulator-assistant`.
+- **Guard:** `selftest/test_assistant.py::check_session` and `selftest/test_assistant.py::check_instructions`.
+- **Ours:** it asks through a program named `sim` and works in a saved project only. It cannot open, rename or delete a project.
+
+### The assistant's terminal belongs to the window
+
+- **Asked:** 2026-12-24, "I need you to rework the CLI AI", with a picture from Windows of a white, square terminal in the dark Solarized window.
+- **Where:** `gui/windows_assistant.py::WindowsAssistant` and `gui/assistant_terminal.py::install`.
+- **Guard:** `selftest/test_assistant.py::check_windows_terminal`.
+- **Ours:** we read this as the look: this window's theme and glass, round edges, and a change of theme while it runs. On Linux it already was like this.
+
+### The Serial Monitor has a baud rate
+
+- **Asked:** 2026-12-24, "Add Baud Rate for Serial Monitor, I just test RX/TX(UART Communication) just now and it did not work propery", with a picture of an Uno and an ESP32-DevKitC V4 wired TX to RX.
+- **Where:** `gui/panels.py::SerialPanel`, `sim/uart.py::received` and `gui/main_window.py::MainWindow._update_uart_links`.
+- **Guard:** `selftest/test_wiring.py::check_serial_lines`, `selftest/test_parts.py::test_serial_rates` and `selftest/test_esp32.py::check_linked_sketches`.
+- **Ours:** the rates are MCU Flasher's. The monitor follows `Serial.begin()` until the person picks a rate. A wrong rate gives unreadable text, as on a bench, and a line above the text says why two boards do not understand each other.
+
+### Every RX and TX works on every board
+
+- **Asked:** 2026-12-24, "ALL RX/TX(E.g. RX0/TX0 & RX1/TX1) of all MCU must work as intended so have it checked."
+- **Where:** `gui/main_window.py::MainWindow._update_uart_links`, `sim/uart.py::EspUarts.ports`, `sim/uart.py::LineSender`, `sim/uart.py::LineReader` and `esp32-gpio.patch`.
+- **Guard:** `selftest/test_parts.py::test_uart_pins`, `selftest/test_parts.py::test_software_serial`, `selftest/test_wiring.py::check_serial_lines` and `selftest/test_esp32.py::check_linked_sketches`.
+- **Ours:** each hardware port works on its usual pins and on the pins that a sketch chooses, towards another board, another port or its own RX. On the Uno, SoftwareSerial counts as a port up to 57600 baud, because the Uno has only one of its own.
+
+### The sketch editor is Monaco, with the habits of a real code editor
+
+- **Asked:** 2026-12-22, "could you please make the editor monaco too? This code editor was not actually an code editor textfield so better use one so it will be comfortable to use." With "common feature like the auto tab enter when enter hit for new line or auto close parenthesis or brackets". On 2026-12-23, with a picture of a line highlight that stopped halfway and a typewriter font: "Another issue have been found."
+- **Where:** `gui/code_editor.py::MonacoHost` shows it over `gui/code_editor.py::CodeEditor` and keeps it as wide as the page, and `gui/code_editor.html` sets it up and names the font.
+- **Guard:** `selftest/test_editor.py::check_monaco` and `selftest/test_editor.py::check_text_field`.
+- **Ours:** it uses the offline Monaco that comes with MCU Flasher. All boards share one, and each keeps its own undo steps, cursor and scroll position. It suggests Arduino functions while typing. Where Qt WebEngine is missing, the plain text field stays and has the same automatic indents and closing brackets.
+
+### The Sketch page opens all files of the project, like MCU Flasher
+
+- **Asked:** 2026-12-23, "Rework the Sketch TAB, do it just like how does MAIN have it - support the variety of files of the ff.: .c, .cpp, .h, .hpp, .ino, .md(with preview mode too), .txt, .html, .js, and .css". And "Just like the MCU Flasher MAIN, add a divider for WEB Bundles."
+- **Where:** `gui/sketch_project.py::belongs` lists them, and `gui/uno_sketch.py::SketchFiles` shows the tabs, with the Web Bundle after a divider.
+- **Guard:** `selftest/test_projects.py::check_tabs`.
+- **Ours:** new files go into the same folders as in MCU Flasher, and a deleted file is kept in the project's bak folder.
+
+### The sketch list looks like MCU Flasher's menus and is as wide as its box
+
+- **Asked:** 2026-12-24, "Rework the dropdown box and make it just like on the MAIN liquid-glass menu and please make the combobox and menubox on the same width."
+- **Where:** `gui/uno_sketch.py::SketchChoice` with MCU Flasher's GlassMenu.
+- **Guard:** `selftest/test_projects.py::check_board_names`.
+
+### Resources shows installed libraries and the library index, and no boards
+
+- **Asked:** 2026-12-23, "Add the 'RESOURCES' button on simulator so that users can download libraries from there - REMAKE IT AND IT SHOULD ONLY SHOW INSTALLED LIBRARIES AND LIBRARIES INDEX ONLY AND NOT THE BOARD". On 2026-12-25: "Remove the choices for downloading board/library if they want it zipped or extracted - always proceed on the default which is extracted (ALL APPS - MAIN, LITE, & SIMULATOR)."
+- **Where:** `gui/resources.py::Resources`, with the download in `../main/qt/package_browser.py`.
+- **Guard:** `selftest/test_projects.py::check_resources` and `../direct/verify_package_browser.py`.
+
+### The simulator has its own icon and a BETA tag
+
+- **Asked:** 2026-12-23, "Add a BETA TAG, since this will now be included for public use", and with a picture of three icons, "This is the dedicated MCU Flasher Simulator ICON please use it for windows amd linux".
+- **Where:** `gui/theme.py::sim_icon` and `gui/theme.py::application`. `bootstrap.py::add_menu_entries` and the executables use the same icon.
+- **Guard:** `selftest/test_projects.py::check_picker` for the tag. Look at the taskbar for the icon.
+
+### The board tabs scroll and have room
+
+- **Asked:** 2026-12-22, "Redo this TABS for Boards, make it scrollable and add a little space".
+- **Where:** `gui/board_tabs.py::BoardTabs`.
+- **Guard:** `selftest/test_wiring.py::check_board_tabs_and_cards`.
+
+### A selected card shows the real picture
+
+- **Asked:** 2026-12-22, "Remove this selected highlight and just keep showing the real image".
+- **Where:** `gui/component_library.py::_thumbnail` gives Qt the same picture for a selected card, so it adds no tint.
+- **Guard:** `selftest/test_wiring.py::check_board_tabs_and_cards`.
+
+### The cards fill the Components panel
+
+- **Asked:** 2026-12-22, "How do we handle this certain graphics issue for components section?" We read this as the empty strip beside the cards.
+- **Where:** `gui/component_library.py::ComponentLibrary._fit_cards`.
+- **Guard:** `selftest/test_wiring.py::check_board_tabs_and_cards`.
+
+### The Pins page is steady and easy to read
+
+- **Asked:** 2026-12-22, "the Pins tab" was "consistently resizing due to consistent changing value of pwm", and "Even that table was hard to understand".
+- **Where:** `gui/pins_panel.py::PinsPanel` keeps fixed rows and columns, and `gui/pins_panel.py::pin_reading` puts a pin into words.
+- **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
+- **Ours:** used pins come first with the part they are wired to, PWM shows a bar, and unused pins are dimmed. Every changing readout in the app follows the same rule and must not move the things around it.

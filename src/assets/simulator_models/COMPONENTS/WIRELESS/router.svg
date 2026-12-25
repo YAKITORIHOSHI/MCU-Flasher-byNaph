@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 240">
+<defs>
+<linearGradient id="shell" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#fdfefe"/><stop offset="1" stop-color="#cfd7de"/></linearGradient>
+<linearGradient id="mast" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#e9eef2"/><stop offset=".5" stop-color="#ffffff"/><stop offset="1" stop-color="#b9c3cb"/></linearGradient>
+<linearGradient id="front" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#3a444d"/><stop offset="1" stop-color="#232a30"/></linearGradient>
+</defs>
+<g stroke="#8d99a3" stroke-width="3">
+<rect x="42" y="12" width="16" height="116" rx="8" fill="url(#mast)" transform="rotate(-7 50 128)"/>
+<rect x="142" y="6" width="16" height="122" rx="8" fill="url(#mast)"/>
+<rect x="242" y="12" width="16" height="116" rx="8" fill="url(#mast)" transform="rotate(7 250 128)"/>
+<path d="M34 118H266Q284 118 289 136L297 196Q299 220 276 220H24Q1 220 3 196L11 136Q16 118 34 118Z" fill="url(#shell)"/>
+</g>
+<path d="M22 166H278Q286 166 287 176L289 194Q290 206 278 206H22Q10 206 11 194L13 176Q14 166 22 166Z" fill="url(#front)"/>
+<path d="M50 220H94V228Q94 232 90 232H54Q50 232 50 228ZM206 220H250V228Q250 232 246 232H210Q206 232 206 228Z" fill="#59646d"/>
+</svg>

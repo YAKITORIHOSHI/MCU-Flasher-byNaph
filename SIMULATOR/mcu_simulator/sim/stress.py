@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from .avr.machine import BOARD_PINS
 from .parts.base import PoweredPart
+from .parts.capacitors import CAPACITORS
 from .parts.diodes import DiodePart
 from .parts.integrated import ACSupply, LogicIC
 from .pinhub import MCU, board_pin, native_pin
@@ -101,11 +102,16 @@ def stress_readings(engine):
                            .9 * part.REVERSE_VOLTS, part.REVERSE_VOLTS, "V")
             if watts:
                 record(uid, "Overheating", "Diode", watts, .8 * part.RATED_WATTS, part.RATED_WATTS, "W")
+        elif isinstance(part, CAPACITORS):
+            rating = float(part.props["rating"])
+            record(uid, "Overvoltage", "Capacitor", part.volts if part.POLARIZED else abs(part.volts), rating, 1.15 * rating, "V")
+            if part.POLARIZED:
+                record(uid, "Reverse polarity", "Capacitor", -part.volts, .5, 1.5, "V reverse")
         elif isinstance(part, (PoweredPart, LogicIC)):
             ground = nets.get((uid, "GND"))
             max_vcc = part.SUPPLY_MAX if isinstance(part, PoweredPart) else part.MODEL.supply_range[1]
             label = part.MODEL.supply if isinstance(part, LogicIC) else "VCC"
-            check_voltage(uid, label, rail(nets.get((uid, "VCC")), ground), max_vcc, max_vcc)
+            check_voltage(uid, label, rail(nets.get((uid, "VCC")), ground), getattr(part, "SUPPLY_WARNS", max_vcc), max_vcc)
             if (vccb := nets.get((uid, "VCCB"))) is not None:
                 check_voltage(uid, "VCCB", rail(vccb, ground), 5.5, 5.5)
             if known_rails or alternating:
@@ -118,6 +124,10 @@ def stress_readings(engine):
             warning, limit = part.RATED_VOLTS[part.props["kind"]]
             volts = rail(nets.get((uid, "S")), nets.get((uid, "GND")))
             record(uid, "Overvoltage", "S", max(map(abs, volts)), warning, limit, "V")
+        elif part.KIND == "multimeter" and part.in_series:
+            engine.measure()
+            if part.reading is not None:
+                record(uid, "Overcurrent", "10A input", abs(part.reading.amps), part.MOST_AMPS, 1.2 * part.MOST_AMPS, "A")
         elif part.KIND == "button" and part.is_down and part.grounded:
             # With one contact wired, the pressed button ties its rail to ground, so it carries whatever the source can deliver.
             amps = max((short_amps(positive, sources) for (positive, _), values in engine.power_rails.items()

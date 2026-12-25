@@ -1,0 +1,94 @@
+---
+name: simulator-map-rules
+description: The owner's own decisions about the map, the boards on it, wires and the schematic in MCU Simulator, each with their words, the code and the test that holds it. Read before any change to what is drawn or dragged, and add new decisions about it here.
+---
+
+# What the owner decided about the map
+
+This is a part of `simulator-user-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
+
+### The circuit area is an open map without scrollbars
+
+- **Asked:** 2026-12-22, "Remove the scrollbar on the simulator container, make it like an open MAP or Free Map or whatever you call it."
+- **Where:** `gui/circuit_canvas.py::CircuitView`, with `gui/circuit_canvas.py::CircuitView.frame_board` behind Fit, and `gui/schematic_editor.py::SchematicViewport` for the same moves in the Schematic tab.
+- **Guard:** `selftest/test_wiring.py::check_open_map`.
+- **Ours:** zoom goes toward the pointer. Fit and the zoom buttons sit in the corner, and a project opens with its whole circuit in view.
+
+### The left button selects, and the middle or right button moves the map
+
+- **Asked:** 2026-12-23, "Mouse was on 'Hand' mode always, it should only do that if user moves/drags the sketch map via click only holding middle mouse button or holding right click on an empty area since hold left click was use for multiple selector."
+- **Where:** `gui/circuit_canvas.py::CircuitView.mousePressEvent`.
+- **Guard:** `selftest/test_wiring.py::check_open_map`.
+- **Ours:** a right click without a drag still opens the menu.
+
+### The map has a solid background
+
+- **Asked:** 2026-12-23, "Increase opacity of the simulator background/map into more less transparent and more on solid background."
+- **Where:** `gui/circuit_canvas.py::CircuitView.drawBackground`.
+- **Guard:** No test yet, because it is about looks. Compare a picture from `selftest/screenshot.py`.
+
+### A new project is empty
+
+- **Asked:** 2026-12-24, "Always start with empty sketch, nothing on the simulator map."
+- **Where:** `gui/projects.py::new_project`.
+- **Guard:** `selftest/test_projects.py::check_board_folders`.
+- **Ours:** a sketch that comes from MCU Flasher still brings its board, because its code needs one.
+
+### A part is taken by its body, and a chosen one has its outline drawn
+
+- **Asked:** 2026-12-24, with a picture of a dashed box around a supply, "Remove this select box indicator and just make it move by clicking EXACTLY on the actual body of the components, this applies to all." On 2026-12-25: "When also selected, just make the component outlined/highlighted".
+- **Where:** `gui/canvas_items.py::PartItem.shape`, `gui/canvas_items.py::BoardItem.shape` and `gui/canvas_items.py::PartItem.body`.
+- **Guard:** `selftest/test_wiring.py::check_body_only` and `selftest/test_wiring.py::check_bare_map`.
+- **Ours:** the line follows the drawing of the part and not a box around it.
+
+### The map shows parts without names, values or readings
+
+- **Asked:** 2026-12-25, "For every component, remove the name label and component indicator - let the user monitor it via inspector", "therefore just remove the show and hide label checkbox." This replaces the rules of 2026-12-23 and 2026-12-24 about where a name goes and how to hide it.
+- **Where:** `gui/canvas_items.py::PartItem.paint` draws the part alone. The Inspector, the Schematic and the Components table have the names and values.
+- **Guard:** `selftest/test_wiring.py::check_bare_map`.
+- **Ours:** what a real part shows stays: a display, the scale of a supply or a meter, the ring of a held button, the heat of an overload. Hovering a part gives its name.
+
+### A circuit can hold several boards of the same kind
+
+- **Asked:** 2026-12-23, "Multiple MCU with the same board should be doable, like for example two UNO R3's."
+- **Where:** `gui/circuit_canvas.py::CircuitScene.can_add_board` and `sim/engine.py::SimulatorEngine`.
+- **Guard:** `selftest/test_components.py::test_two_unos`.
+- **Ours:** eight boards at most.
+
+### USB is plugged in and out on the board itself
+
+- **Asked:** 2026-12-23, "Remove the 'USB Power' on sketch and just make the USB on each MCU interactable."
+- **Where:** `gui/canvas_items.py::BoardItem.usb_hit_rect` and `gui/main_window.py::MainWindow._toggle_usb`.
+- **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
+
+### The box around a pin always shows
+
+- **Asked:** 2026-12-23, "when hovering to the pin the box indicator for connection when missing".
+- **Where:** `gui/circuit_canvas.py::CircuitScene.pin_at` answers both the hover and the click.
+- **Guard:** `selftest/test_wiring.py::check_terminal_hover`.
+
+### No loose piece of wire
+
+- **Asked:** 2026-12-23, with a picture of a short line beside pin 13 that led nowhere: "There was this floating wire."
+- **Where:** `gui/canvas_items.py::WireItem` draws the whole wire. A board draws none of it.
+- **Guard:** `selftest/test_wiring.py::check_whole_wires`.
+
+### Wires end on the pin holes of every board
+
+- **Asked:** 2026-12-22, "CRITICAL: Please work on the BOARDS svg's, UNO were perfectly fine but other boards were not".
+- **Where:** `gui/canvas_items.py::BoardItem._load_esp_pads` puts terminals on the holes that the drawing marks. The Uno's drawing stays as it is.
+- **Guard:** `selftest/test_wiring.py::check_board_artwork` and `selftest/test_uno_sketch.py::check_board_art`.
+
+### Wires do not lie on each other, and a crossing has a hop
+
+- **Asked:** 2026-12-24, with a picture of a circuit that the AI wired, "Optimize AI wirings! don't make them overlap each other and where is the hop when wires looks like intersect?"
+- **Where:** `gui/wire_routes.py::route_wire` finds a way beside other wires, and `gui/wire_routes.py::_crossing_jumps` draws the hop where two wires cross without a connection, also when both belong to one net. `gui/circuit_canvas.py::CircuitScene._lay_wires` tells it which wires share a pin.
+- **Guard:** `selftest/test_wiring.py::check_no_wire_on_another` and `selftest/test_wiring.py::check_flat_crossings`.
+- **Ours:** wires that start at the same pin may share its way out. The search has a limit, so on a very crowded map some wires can still share a piece.
+
+### The schematic can be rearranged and rewired, and nothing in it can be deleted
+
+- **Asked:** 2026-12-22, drag wires and components and rotate them, "Without them deleting the component or wire, only movable and rewiring".
+- **Where:** `gui/schematic_editor.py::SchematicViewport`, `gui/schematic_view.py::CircuitSchematic` and `gui/main_window.py::MainWindow._rewire_schematic`.
+- **Guard:** `selftest/test_wiring.py::check_schematic_editing`.
+- **Ours:** rewiring needs a stopped simulation, moving does not. Undo works, and the arrangement is saved with the project.

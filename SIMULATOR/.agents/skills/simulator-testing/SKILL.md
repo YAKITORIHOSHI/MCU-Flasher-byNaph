@@ -31,16 +31,17 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_alu_flags.py` | Every arithmetic flag result | Python only, slow without the fast core |
 | `selftest/test_parts.py` | Nets, power, undervolt, damage, every part | Python only |
 | `selftest/test_components.py` | Every part, driven by a real Uno program | Python only, slow without the fast core |
+| `selftest/test_radio.py` | The ESP32's WiFi, Bluetooth, I2C and SPI link: the router's network, two boards and the phone | Python only. It uses sockets of this computer and no internet |
 | `selftest/test_bootstrap.py` | Setup: updates, checksums, repair, refused systems, shipped files | Python only |
 | `selftest/test_assistant.py` | The AI tab: the commands of an assistant, its instructions, and what it may not do | PySide6 and Arduino CLI |
 | `selftest/test_projects.py` | Project and sketch folders, the project window with a stand-in Cloud, file tabs, Resources | PySide6 |
 | `selftest/test_gui.py` | The whole window: Play, damage, reset, themes, saving | PySide6 |
 | `selftest/test_lamps.py` | The boards' power, TX, RX and L lights | PySide6 |
-| `selftest/test_wiring.py` | Canvas, routing, names, pin boxes, random circuits, schematic, projects, tabs, Pins page | PySide6 |
+| `selftest/test_wiring.py` | Canvas, routing, pin boxes, random circuits, schematic, table, Print, wire colors, projects, tabs, Pins page | PySide6 |
 | `selftest/test_builds.py` | Play, uploads, stored builds, Secret Keys, with a stand-in compiler | PySide6 |
 | `selftest/test_uno_sketch.py` | Board and part pictures, editor, Properties | PySide6. `--compile`, `--pwm`, `--fade`, `--servo` and `--servo-360` also need Arduino CLI |
 | `selftest/test_editor.py` | Sketch editor: typing, brackets, indents, suggestions, undo, saving, several boards, font and width | PySide6. Monaco is skipped where Qt WebEngine is missing, and `--monaco` makes that a failure |
-| `selftest/test_esp32.py` | Flash images | `--qemu` needs the emulator, `--sketches` also the ESP32 compiler |
+| `selftest/test_esp32.py` | Flash images | `--qemu` needs the emulator, `--sketches` and `--radio` also the ESP32 compiler. `--radio=esp32` runs one chip |
 | `selftest/screenshot.py` | Makes pictures of the window to look at | PySide6 |
 
 ## What to run
@@ -52,6 +53,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `sim/avr/` | `selftest/test_cpu.py`, `selftest/test_alu_flags.py`, `selftest/test_parts.py`, once with the plain core and once with the fast one |
 | `sim/engine.py`, `gui/main_window.py` | All of them |
 | `sim/esp32.py`, `gui/esp_session.py` | `selftest/test_esp32.py` with `--qemu` |
+| `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/bluetooth.py` | `selftest/test_radio.py`, and `selftest/test_esp32.py` with `--radio` |
 | Compiling or stored builds | `selftest/test_builds.py`, and `selftest/test_uno_sketch.py` with `--compile` |
 | `gui/code_editor.py`, `gui/code_editor.html`, `gui/arduino_syntax.py` | `selftest/test_editor.py --monaco`, `selftest/test_uno_sketch.py` |
 | Drawings and canvas | `selftest/test_wiring.py`, `selftest/test_uno_sketch.py`, `selftest/test_lamps.py`, and look at a screenshot |

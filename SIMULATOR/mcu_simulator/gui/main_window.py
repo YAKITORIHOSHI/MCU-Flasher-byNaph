@@ -13,8 +13,8 @@ from types import SimpleNamespace
 from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, QSignalBlocker, QThreadPool, QTimer,
                             Signal)
 from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
-                               QMainWindow, QMessageBox, QPushButton, QSizePolicy,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+                               QPushButton, QSizePolicy,
                                QSplitter, QStackedWidget, QTabWidget, QToolBar, QVBoxLayout, QWidget)
 
 from gui import board_sketches, schematic, theme
@@ -24,28 +24,34 @@ from gui.build_status import BuildCard, BuildNotice
 from gui.canvas_items import DATA_RGB, BoardItem, PartItem
 from gui.circuit_canvas import CircuitScene, CircuitView
 from gui.component_library import ComponentLibrary
+from gui.drawer import Drawer
 from gui.esp_session import EspSession
 from gui.inspector import BoardPanel, NoBoard, boards_by_part
 from gui.panels import PartsPanel, PropertyDialog, SerialPanel
+from gui.parts_table import PartsTable
 from gui.pins_panel import PinsPanel, pin_connections
-from gui.projects import (GHOST, Project, ProjectPicker, SaveProject, cloud_service, file_dialog, new_project, open_file_dialog,
-                          open_project)
+from gui.printout import PrintDialog, exports_folder, free_name, save_pdf
+from gui.projects import GHOST, Project, ProjectPicker, SaveProject, cloud_service, new_project, open_project
 from gui.schematic_editor import HINT as SCHEMATIC_HINT, SchematicCanvas
-from gui.schematic_view import CircuitSchematic, save_pdf
+from gui.schematic_view import CircuitSchematic
 from gui.sketch_project import BoardSketch, ProjectFolder, Sketch
 from gui.uno_sketch import ArduinoSketchPanel, BuiltSketch, empty_sketch
 from gui.wire_routes import PITCH
+from gui.wireless import open_board_page
 from main.core.constants import MONITOR_BAUD_RATES
 from main.core.simulator_link import listen_for_flasher
 from main.qt.sketch_tools.wiring_theme import drawing_theme
 from sim.avr.machine import BOARD_PINS, UNO_VCC
 from sim.engine import EngineThread, SimulatorEngine
 from sim.esp32 import ESP_BOARDS
+from sim.esp_link import Air
 from sim.firmware import FirmwareError
 from sim.light import DataLight
 from sim.parts import create_part
 from sim.parts.basic import ResistorPart
 from sim.parts.integrated import SUPPLIES
+from sim.parts.meter import MultimeterPart
+from sim.parts.wireless import WIRELESS
 from sim.pinhub import MCU, board_pin
 from sim.power import BoardPower
 from sim.uart import rate_name, received
@@ -125,6 +131,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1120, 660)
 
         self.engine = SimulatorEngine(usb_power=False)
+        self.engine.air = Air(self._locked(self.engine.esp_i2c), self._locked(self.engine.esp_spi))
         self.engine.set_live(False)  # nothing has power until Play
         self.bridge = EngineBridge(self.engine, self)
         self.engine_thread = EngineThread(self.engine,
@@ -280,11 +287,6 @@ class MainWindow(QMainWindow):
         self._charge_flow_check.setChecked(theme.saved_settings().value("charge_flow", True, bool))
         self._charge_flow_check.toggled.connect(self._set_charge_flow)
         bar.addWidget(self._charge_flow_check)
-        self._captions_check = QCheckBox("Labels", bar)
-        self._captions_check.setToolTip("Show the names of components on the circuit")
-        self._captions_check.setChecked(theme.saved_settings().value("component_labels", True, bool))
-        self._captions_check.toggled.connect(self._set_captions)
-        bar.addWidget(self._captions_check)
 
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -321,6 +323,14 @@ class MainWindow(QMainWindow):
         self.view.engine_lock = self.engine_thread.lock
         self._canvas_tabs = QTabWidget(split)
         self._canvas_tabs.setObjectName("workspace-tabs")
+        self._canvas_tabs.tabBar().setObjectName("sim-view-tabs")
+        self._canvas_tabs.setUsesScrollButtons(False)
+        self._print_btn = QPushButton("Print", self._canvas_tabs)
+        self._print_btn.setObjectName("sim-print")
+        self._print_btn.setToolTip("Save the circuit, the schematic and the components table as a PDF (Ctrl+P)")
+        self._print_btn.setEnabled(False)
+        self._print_btn.clicked.connect(self._print)
+        self._canvas_tabs.setCornerWidget(self._print_btn, Qt.Corner.TopRightCorner)
         self._canvas_tabs.addTab(self.view, "Circuit")
         self._schematic_tab = QWidget()
         self._schematic_tab.setObjectName("sim-schematic")
@@ -342,9 +352,6 @@ class MainWindow(QMainWindow):
         self._auto_arrange_btn.setEnabled(False)
         self._auto_arrange_btn.clicked.connect(self._auto_arrange)
         schematic_actions.addWidget(self._auto_arrange_btn)
-        export = QPushButton("Export PDF…", self._schematic_tab)
-        export.clicked.connect(self._export_schematic_pdf)
-        schematic_actions.addWidget(export)
         schematic_layout.addLayout(schematic_actions)
         self._schematic_canvas = SchematicCanvas(self._schematic_tab)
         editor = self._schematic_canvas.viewport
@@ -355,16 +362,16 @@ class MainWindow(QMainWindow):
         self._rotate_symbol_btn.clicked.connect(lambda: editor.turn(rotation=90))
         schematic_layout.addWidget(self._schematic_canvas, 1)
         self._canvas_tabs.addTab(self._schematic_tab, "Schematic")
+        self._parts_table = PartsTable(self._canvas_tabs)
+        self._canvas_tabs.addTab(self._parts_table, "Components")
         self._canvas_tabs.currentChanged.connect(self._canvas_tab_changed)
         split.addWidget(self._canvas_tabs)
         split.setStretchFactor(0, 1)
         self._build_card = BuildCard(self._canvas_tabs, self.view)
         self._build_notice = BuildNotice(self)
-        for place in (self._build_card, self._build_notice):
-            place.opened.connect(self._open_build_console)
+        self._build_notice.opened.connect(self._open_build_console)
 
         self.right = QWidget()
-        self.right.setMinimumWidth(450)
         theme.no_background(self.right)
         right_lay = self._right_layout = QVBoxLayout(self.right)
         right_lay.setContentsMargins(0, 0, 0, 0)
@@ -406,8 +413,10 @@ class MainWindow(QMainWindow):
         self.pins_panel = PinsPanel()
         self._board_panel = BoardPanel()
         self._inspector_page = PartsPanel(top=self._board_panel)
+        self._inspector_page.board_title = lambda uid: self.scene.boards[uid].title if uid in self.scene.boards else uid
+        self._board_panel.page.clicked.connect(lambda: open_board_page(self.engine.air, self._active_board))
         for page, name in ((self._sketch_pages, "Sketch"), (self._build_pages, "Build"), (self._serial_pages, "Serial"),
-                           (self.pins_panel, "Pins"), (self._inspector_page, "Inspector")):
+                           (self.pins_panel, "Pins")):
             self._board_pages.addTab(page, name)
         self._board_pages.setTabToolTip(self._board_pages.indexOf(self._build_pages), "Build Console of this board")
         self._board_pages.currentChanged.connect(lambda _index: self._refresh_live())
@@ -415,12 +424,13 @@ class MainWindow(QMainWindow):
         self.palette = ComponentLibrary()
         self.palette.picked.connect(self._pick_part)
         self.tabs.addTab(self._mcu_page, "MCU")
+        self.tabs.addTab(self._inspector_page, "Inspector")
         self.assistant = AssistantPage(self)
         self.tabs.addTab(self.palette, "Components")
         self.tabs.addTab(self.assistant, "AI")
         self.tabs.currentChanged.connect(lambda _index: self._refresh_live())
         right_lay.addWidget(self.tabs)
-        split.addWidget(self.right)
+        self._drawer = Drawer(split, self.right, 450)
         split.setStretchFactor(1, 0)
         split.setSizes([980, 480])
 
@@ -431,14 +441,14 @@ class MainWindow(QMainWindow):
 
         # ── scene + panel signals ────────────────────────────────────────────
         self._connect_scene()
-        for cards in (self._inspector_page, self._no_board.parts):
-            cards.interact.connect(self._interact)
-            cards.hold.connect(self._hold_button)
-            cards.prop_changed.connect(self._prop_changed)
-            cards.property_requested.connect(self._edit_properties)
+        self._inspector_page.interact.connect(self._interact)
+        self._inspector_page.hold.connect(self._hold_button)
+        self._inspector_page.prop_changed.connect(self._prop_changed)
+        self._inspector_page.property_requested.connect(self._edit_properties)
 
         QShortcut(QKeySequence("F5"), self, self._toggle_run)
         QShortcut(QKeySequence("Ctrl+R"), self, self._reset)
+        QShortcut(QKeySequence.StandardKey.Print, self, self._print)
         QShortcut(QKeySequence.StandardKey.Open, self, self.show_project_picker)
         QShortcut(QKeySequence("Ctrl+Shift+O"), self, self.show_project_picker)
         self._save_schematic_action = QAction("Save Project", self)
@@ -479,20 +489,23 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(theme.sim_icon())
         self._brand_icon.setPixmap(theme.sim_icon().pixmap(24, 24))
         for button, glyph in ((self._reset_btn, "reload"), (self._project_btn, "file"), (self._resources_btn, "package"),
-                              (self._play_btn, "resume"), (self._pause_btn, "pause"), (self._stop_btn, "stop")):
+                              (self._play_btn, "resume"), (self._pause_btn, "pause"), (self._stop_btn, "stop"),
+                              (self._print_btn, "print")):
             button.setIcon(icon(glyph, accent, size=16))
         # Room for the longest usual status, so the toolbar stays still when the text changes.
         self._status_chip.setMinimumWidth(
             self._status_chip.fontMetrics().horizontalAdvance("running · 1 burned out") + 28)
         from main.qt.theme import glass_tokens
         chip_ink = glass_tokens(theme.Theme.active_theme)["chip_ink"]
-        for tabs, page, glyph in ((self.tabs, self._mcu_page, "pin"), (self.tabs, self.palette, "package"),
-                                  (self.tabs, self.assistant, "ai"),
+        for tabs, page, glyph in ((self.tabs, self._mcu_page, "pin"), (self.tabs, self._inspector_page, "inspect"),
+                                  (self.tabs, self.palette, "package"), (self.tabs, self.assistant, "ai"),
+                                  (self._canvas_tabs, self.view, "circuit"),
+                                  (self._canvas_tabs, self._schematic_tab, "schematic"),
+                                  (self._canvas_tabs, self._parts_table, "table"),
                                   (self._board_pages, self._sketch_pages, "file"),
                                   (self._board_pages, self._build_pages, "compile"),
                                   (self._board_pages, self._serial_pages, "serial"),
-                                  (self._board_pages, self.pins_panel, "pin"),
-                                  (self._board_pages, self._inspector_page, "settings")):
+                                  (self._board_pages, self.pins_panel, "pin")):
             picture = QIcon(icon(glyph, accent, size=15))
             if tabs is self.tabs:  # the open top tab is filled with the accent colour
                 for ratio in (1, 2):
@@ -559,7 +572,7 @@ class MainWindow(QMainWindow):
             serial.send_requested.connect(lambda data, uid=uid, monitor=serial: self._send_serial(
                 uid, data, sent=monitor.rate))
             self._serial_pages.addWidget(serial)
-            esp = EspSession(self) if board.esp else None
+            esp = EspSession(self, radio=lambda uid=uid: self.engine.air.radio(uid)) if board.esp else None
             self._programs[uid] = _BoardProgram(board.board_key, sketch, serial, esp,
                                                 build=build if key == board.board_key else None)
             self._programs[uid].compiled = "done" if self._programs[uid].build is not None else ""
@@ -632,32 +645,27 @@ class MainWindow(QMainWindow):
         return board.title if names[board.name] > 1 else board.name
 
     def _browse_boards(self) -> None:
-        self.palette.search.clear()
-        self.palette._filter("Boards")
+        self.palette.show_category("Boards")
         self._open_page(self.palette)
 
     def _selection_changed(self) -> None:
         """Outline the selected parts in the Inspector. Only a click on the canvas opens it."""
-        self.parts_panel.mark([item.part.id for item in self.scene.selectedItems() if isinstance(item, PartItem)])
-
-    @property
-    def parts_panel(self) -> PartsPanel:
-        """The part Inspector of the selected board, or of the whole circuit while it has no board."""
-        return self._inspector_page if self._programs else self._no_board.parts
+        self._inspector_page.mark([item.part.id for item in self.scene.selectedItems() if isinstance(item, PartItem)])
 
     def _inspect(self, uid) -> None:
-        """Open what was clicked on the canvas: a board's own tab, or a part in the Inspector of its board."""
+        """Open what was clicked on the canvas: a board's own tab, or a part in the Inspector."""
         if uid in self._programs:
             self._select_board(uid)
-            self._open_page(self._mcu_page)
+            if self.tabs.currentWidget() is not self._inspector_page:  # it follows the selected board as well
+                self._open_page(self._mcu_page)
         elif uid in self.scene.part_items:
             boards = self._part_boards.get(uid, ())
             if boards and self._active_board not in boards:
                 self._select_board(boards[0])
-            self._open_page(self._inspector_page if self._programs else self._mcu_page)
+            self._open_page(self._inspector_page)
             if not self.scene.part_items[uid].isSelected():
-                self.parts_panel.mark((uid,))
-            self.parts_panel.reveal(uid)
+                self._inspector_page.mark((uid,))
+            self._inspector_page.reveal(uid)
             self._refresh_live()
         self.view.setFocus()  # Copy, rotate and delete still belong to the canvas.
 
@@ -1135,15 +1143,20 @@ class MainWindow(QMainWindow):
             self._refresh_schematic()
 
     def _canvas_tab_changed(self, _index: int) -> None:
-        drawn = self._canvas_tabs.currentWidget() is self._schematic_tab
-        self._build_card.lie_on(self._schematic_canvas.viewport if drawn else self.view)
-        if drawn:
+        page = self._canvas_tabs.currentWidget()
+        self._build_card.lie_on(self._schematic_canvas.viewport if page is self._schematic_tab else
+                                self._parts_table.table if page is self._parts_table else self.view)
+        if page is not self.view:
             self.scene.cancel_placement()
             self.scene._cancel_wire()
             self._refresh_schematic()
 
     def _refresh_schematic(self) -> None:
-        if self._canvas_tabs.currentWidget() is self._schematic_tab:
+        """Draw the circuit again on the tab that shows it another way: the schematic, or the components table."""
+        self._print_btn.setEnabled(self._project_open and bool(self.scene.boards or self.scene.part_items))
+        if self._canvas_tabs.currentWidget() is self._parts_table:
+            self._parts_table.show_circuit(self.scene)
+        elif self._canvas_tabs.currentWidget() is self._schematic_tab:
             diagram = CircuitSchematic(self.scene, self.scene.nets(), self.scene.schematic_layout)
             self._schematic_canvas.viewport.can_rewire = self.scene.editable
             self._schematic_canvas.set_scene(diagram, theme.Theme.active_theme)
@@ -1177,22 +1190,21 @@ class MainWindow(QMainWindow):
         else:
             editor.message.emit("Those two pins are already joined by this wire.")
 
-    def _export_schematic_pdf(self) -> None:
-        diagram = self._schematic_canvas.viewport.scene
-        if diagram is None:
+    def _print(self) -> None:
+        """Choose what goes into a PDF of this circuit. It is saved in the Exports folder."""
+        if not self._print_btn.isEnabled():
             return
-        dialog = file_dialog(self, "Export schematic", ["PDF documents (*.pdf)"])
-        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
-        dialog.setDefaultSuffix("pdf")
-        dialog.selectFile(("MyCircuit" if self._project_label == GHOST else self._project_label) + ".pdf")
+        project = "MyCircuit" if self._project_label == GHOST else self._project_label
 
-        def export(path):
-            try:
-                save_pdf(path, diagram, self._schematic_canvas.viewport.font())
-            except OSError as exc:
-                QMessageBox.warning(self, "Export schematic", str(exc))
+        def write(chosen) -> Path:
+            path = free_name(exports_folder(), project)
+            with self.engine_thread.lock:
+                save_pdf(path, project, self.scene, self.view.circuit_rect(), chosen)
+            return path
 
-        open_file_dialog(dialog, self, export)
+        dialog = PrintDialog(self, write)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _restore_edit(self, state) -> bool:
         try:
@@ -1239,8 +1251,7 @@ class MainWindow(QMainWindow):
         selected = [item for item in self.scene.selectedItems() if isinstance(item, PartItem)]
         if selected:
             with self.engine_thread.lock:
-                self._clipboard = [(item.part.serialize(), item.pos(), int(item.rotation()), item.mirrored,
-                                    QPointF(item.caption_offset))
+                self._clipboard = [(item.part.serialize(), item.pos(), int(item.rotation()), item.mirrored)
                                    for item in selected]
             self._paste_offset = 0
 
@@ -1253,7 +1264,7 @@ class MainWindow(QMainWindow):
         self._paste_offset += 3 * PITCH
         offset = QPointF(self._paste_offset, self._paste_offset)
         bounds = QRect()
-        for data, position, rotation, mirrored, caption_offset in self._clipboard:
+        for data, position, rotation, mirrored in self._clipboard:
             kind = data["kind"]
             pid = self._new_part_id(kind)
             part = create_part(kind, pid, data["props"])
@@ -1261,7 +1272,6 @@ class MainWindow(QMainWindow):
                 self.engine.add_part(part)
             self.scene.add_part(part, position + offset, rotation, mirrored)
             item = self.scene.part_items[pid]
-            item.set_caption_offset(caption_offset)
             item.setSelected(True)
             bounds = bounds.united(item.sceneBoundingRect().toAlignedRect())
         self.view.ensureVisible(bounds.toRectF(), 24, 24)
@@ -1328,14 +1338,12 @@ class MainWindow(QMainWindow):
     def _install_scene(self, scene: CircuitScene) -> None:
         old_scene = self.scene
         old_scene.release_board_reset()
-        old_scene.finish_caption_drag()
         old_scene.finish_supply_drag()
         old_scene.cancel_placement()
         old_scene._cancel_wire()
         self.scene = scene
         scene.setParent(self)
         scene.set_charge_flow(self._charge_flow_check.isChecked())
-        scene.set_captions(self._captions_check.isChecked())
         self.view.setScene(scene)
         old_scene.deleteLater()
         self._connect_scene()
@@ -1627,10 +1635,6 @@ class MainWindow(QMainWindow):
         if enabled:
             self._refresh_live()
 
-    def _set_captions(self, shown: bool) -> None:
-        theme.saved_settings().setValue("component_labels", shown)
-        self.scene.set_captions(shown)
-
     def _theme_selected(self, index: int) -> None:
         mode = self._theme_combo.itemData(index)
         if not mode:
@@ -1643,6 +1647,7 @@ class MainWindow(QMainWindow):
             program.sketch.refresh_theme()
         self.palette.refresh()
         self._schematic_canvas.viewport.set_colors(drawing_theme(mode))
+        self._refresh_schematic()
         from main.qt.glass import invalidate_scene
         invalidate_scene(self)
         if self._resources is not None:
@@ -1747,7 +1752,7 @@ class MainWindow(QMainWindow):
         self._refresh_live()
 
     def _can_edit_properties(self, part) -> bool:
-        return self.scene.editable or (isinstance(part, (ResistorPart, *SUPPLIES)) and self._controls_live())
+        return self.scene.editable or (isinstance(part, (ResistorPart, MultimeterPart, *SUPPLIES, *WIRELESS)) and self._controls_live())
 
     def _controls_live(self) -> bool:
         """Knobs and values stay usable while a running circuit waits for an upload."""
@@ -1756,8 +1761,7 @@ class MainWindow(QMainWindow):
     def _update_circuit_editing(self, editable) -> None:
         self.scene.set_editable(editable)
         self._schematic_canvas.viewport.can_rewire = editable
-        for cards in (self._inspector_page, self._no_board.parts):
-            cards.set_editable(self._controls_live())
+        self._inspector_page.set_editable(self._controls_live())
         self.palette.update_availability(self._can_place_component)
         self._update_palette_hint()
 
@@ -1789,10 +1793,11 @@ class MainWindow(QMainWindow):
     def _set_supply_control(self, part_id, prop, value):
         with self.engine_thread.lock:
             part = self.engine.part(part_id)
-            if not isinstance(part, SUPPLIES) or not self._can_edit_properties(part):
+            if not isinstance(part, (*SUPPLIES, MultimeterPart)) or not self._can_edit_properties(part):
                 return
             part.set_prop(prop, value)
             self.engine.refresh_power()
+            self.engine.measure()
             self.scene.part_items[part_id].refresh()
         self._history_timer.start(160)
 
@@ -1896,11 +1901,13 @@ class MainWindow(QMainWindow):
                                                {uid: self.scene.wired_to(uid) for uid in self.scene.boards})
         if self._programs:
             wired = [part for uid, part in parts.items() if self._active_board in self._part_boards[uid]]
-            loose = [part for uid, part in parts.items() if not self._part_boards[uid]]
-            groups = (("Wired to this board", wired), ("Not wired to a board", loose))
-            self._inspector_page.sync([group for group in groups if group[1]])
+            radio = [part for part in parts.values() if isinstance(part, WIRELESS)]
+            loose = [part for uid, part in parts.items() if not self._part_boards[uid] and part not in radio]
+            groups = (("Wired to this board", wired), ("Reached by radio", radio), ("Not wired to a board", loose))
         else:
-            self._no_board.show_parts([("Inspector", list(parts.values()))] if parts else [])
+            groups = (("Components", list(parts.values())),)
+        self._board_panel.setVisible(bool(self._programs))
+        self._inspector_page.sync([group for group in groups if group[1]])
         self._selection_changed()
 
     def _set_status(self, text: str, tooltip: str = "") -> None:
@@ -1993,6 +2000,8 @@ class MainWindow(QMainWindow):
             return
         try:
             cycles = self.engine.cpu_cycles()
+            self.engine.measure()
+            self.engine.air.sync(self.engine.parts.values())
             uno_cycles = max((uno.machine.cpu.cycles for uno in self.engine.unos.values() if uno.machine), default=0)
             self.scene.refresh_stress(self.engine.alerts, self.engine.stress_exposure)
             self._refresh_damage_status()
@@ -2001,9 +2010,9 @@ class MainWindow(QMainWindow):
             self.scene.refresh_parts()
             if self.pins_panel.isVisibleTo(self):
                 self._refresh_pins(self._programs.get(self._active_board))
-            elif self.parts_panel.isVisibleTo(self):
+            elif self._inspector_page.isVisibleTo(self):
                 self._refresh_board_panel()
-                self.parts_panel.refresh()
+                self._inspector_page.refresh()
         finally:
             lock.release()
 
@@ -2080,17 +2089,35 @@ class MainWindow(QMainWindow):
         return {
             "Status": status,
             "Power": self.engine.usb_reading(uid) or board.power_note,
+            **(dict(zip(("Receives", "Delivers"), (reading.text() for reading in self.engine.measure().board(uid)))) if program.active else {}),
             "Sketch": sketch,
             "Speed": (f"{self._perf['mhz']:.1f} MHz of 16 MHz" if session is None and status == "Running" else ""),
             "Wired to": ", ".join(links),
+            **self._radio_reading(uid),
         }
+
+    def _locked(self, function):
+        """The same function for another thread than the engine's."""
+        def call(*arguments):
+            with self.engine_thread.lock:
+                return function(*arguments)
+        return call
+
+    def _radio_reading(self, uid) -> dict:
+        """What the board does by radio, once its sketch uses it."""
+        if (status := self.engine.air.status.get(uid)) is None:
+            return {}
+        joined = f"{status.network} · {status.address or 'waiting for an address'}" if status.network else ""
+        own = f"Own network {status.access_point}" if status.access_point else ""
+        return {"WiFi": "\n".join(filter(None, (joined, own))), "Bluetooth": "On" if status.bluetooth else "",
+                "page": bool(status.address)}
 
     # ── glass painting ───────────────────────────────────────────────────────
     def _glass_panes(self) -> list:
         from main.qt.glass import pane_radius
         radius = pane_radius(self.height())
         panes = []
-        widgets = (self._toolbar, self._canvas_tabs, self.right)
+        widgets = (self._toolbar, self._canvas_tabs, self._drawer)
         for widget in widgets:
             if widget is None or not widget.isVisible():
                 continue
@@ -2129,5 +2156,6 @@ class MainWindow(QMainWindow):
         for uid in tuple(self._programs):
             self._close_program(uid)
         self.engine_thread.stop()
+        self.engine.air.close()
         self._power_timer.stop()
         super().closeEvent(event)

@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-25 0 350 450">
+<defs><linearGradient id="lead" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#8d9499"/><stop offset="1" stop-color="#c3c9ce"/></linearGradient><radialGradient id="body" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#f3b56a"/><stop offset="0.55" stop-color="#dd8b34"/><stop offset="1" stop-color="#a75f18"/></radialGradient></defs>
+<g stroke="url(#lead)" stroke-width="16" stroke-linecap="round" fill="none"><path d="M105 240C100 300 75 320 75 360V445"/><path d="M195 240C200 300 225 320 225 360V445"/></g><path d="M150 14C232 14 290 74 290 148C290 206 254 246 214 268C206 292 190 292 184 276H116C110 292 94 292 86 268C46 246 10 206 10 148C10 74 68 14 150 14Z" fill="url(#body)" stroke="#8a4c10" stroke-width="6"/><text x="150" y="176" font-family="Montserrat, Arial, sans-serif" font-size="82" font-weight="600" text-anchor="middle" fill="#5b2f08">104</text>
+</svg>

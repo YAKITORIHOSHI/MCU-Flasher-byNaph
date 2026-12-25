@@ -18,10 +18,11 @@ Paths are written from `mcu_simulator`.
 | Setup | `bootstrap.py`, `bootstrap_window.py` | Checks and installs every dependency, then starts `main.py` |
 | Entry | `main.py` | Reads the options, opens the project picker, then the window |
 | Engine | `sim/engine.py` | Owns the circuit and its clock. `sim/engine.py::SimulatorEngine` is the state, `sim/engine.py::EngineThread` runs it in real time |
-| Circuit | `sim/circuit.py`, `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/dc_load.py`, `sim/stress.py`, `sim/light.py`, `sim/uart.py` | Nets, supplies, undervolt, current, damage, brightness, serial lines |
+| Circuit | `sim/circuit.py`, `sim/pinhub.py`, `sim/transient.py`, `sim/metering.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/dc_load.py`, `sim/stress.py`, `sim/light.py`, `sim/uart.py` | Nets, charge, readings, supplies, undervolt, current, damage, brightness, serial lines |
 | Parts | `sim/parts/` | One class for each component |
 | Uno | `sim/avr/` | Processor, timers, serial, ADC, pin map |
 | ESP32 | `sim/esp32.py`, `gui/esp_session.py` | Board data and flash images, and the emulator process |
+| Radio | `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/bluetooth.py` | WiFi, Bluetooth, I2C and SPI of the ESP32 boards |
 | Window | `gui/main_window.py` | Joins the engine, canvas, panels, builds and projects |
 | Canvas | `gui/circuit_canvas.py`, `gui/canvas_items.py`, `gui/wire_routes.py` | The drawn circuit |
 | Schematic | `gui/schematic_view.py`, `gui/schematic_editor.py`, `gui/schematic_routes.py` | The Schematic tab |
@@ -44,7 +45,7 @@ Three lines to keep:
 
 ## Which skill next
 
-- What the owner wants: `simulator-user-rules`, `simulator-circuit-rules` and `simulator-app-rules`. Read it for any visible change.
+- What the owner wants: `simulator-user-rules`, `simulator-window-rules`, `simulator-map-rules`, `simulator-circuit-rules` and `simulator-app-rules`. Read the one for your area before any visible change.
 - One area: `simulator-electrical`, `simulator-boards`, `simulator-components`, `simulator-wiring`, `simulator-sketches`, `simulator-projects`, `simulator-interface`, `simulator-assistant`, `simulator-platforms`.
 - A job from start to end: `simulator-add-board`, `simulator-add-component`, `simulator-add-behavior`.
 

@@ -178,7 +178,7 @@ def supply_loads(boards, usb_boards, hub, dc_supplies, parts):
         if nets.get((MCU, board_pin(uid, state.source))) == nets.get((state.supply_id, "V+")):
             reference[state.supply_id] = NOMINAL_INPUT[state.source]
     for part in parts:
-        if part.KIND not in SERVO_KINDS or part.broken:
+        if part.broken:
             continue
         pair = nets.get((part.id, "VCC")), nets.get((part.id, "GND"))
         sources = rails.get(pair, {})
@@ -191,5 +191,5 @@ def supply_loads(boards, usb_boards, hub, dc_supplies, parts):
                     if pair[0] == nets.get((owner, "V+")):
                         reference.setdefault(owner, volts)
 
-    # shortcut: board and servo currents as equivalent loads at the set voltage, use device models for exact curves.
+    # shortcut: board, servo and module currents as equivalent loads at the set voltage, use device models for exact curves.
     return {uid: current / reference.get(uid, USB_VOLTS) for uid, current in amps.items()}

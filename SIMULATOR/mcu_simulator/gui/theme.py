@@ -166,19 +166,26 @@ QListWidget#sim-library::item {{ background: {tokens['well']}; border: 1px solid
     border-radius: 10px; margin: 2px; padding: 5px; color: {ink_col}; }}
 QListWidget#sim-library::item:hover, QListWidget#sim-library::item:selected {{ border-color: {Theme.CYAN}; }}
 QListWidget#sim-library::item:disabled {{ color: {Theme.TEXT_DIM}; }}
-QToolButton#sim-component-filter {{ padding: 3px 6px; border-radius: 7px;
-    border: 1px solid {tokens['rim']}; background: {tokens['well']}; color: {ink_col}; }}
-QToolButton#sim-component-filter:checked {{ border-color: {Theme.CYAN}; }}
 QTabWidget#sim-board-pages {{ background: transparent; }}
-QPushButton#sim-build-row {{ background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 0; }}
-QPushButton#sim-build-row:hover {{ background: {tokens['button_hover']}; border-color: {tokens['rim']}; }}
-QTabWidget#workspace-tabs QTabWidget#sim-board-pages QTabBar::tab {{ background: transparent; border: none;
-    border-bottom: 2px solid transparent; border-radius: 0; padding: 4px 6px 5px 6px; margin: 2px 12px 4px 0;
+QToolButton#sim-build-close {{ background: transparent; border: none; border-radius: 6px; padding: 0; }}
+QToolButton#sim-build-close:hover {{ background: {tokens['button_hover']}; }}
+QTabWidget#workspace-tabs QTabWidget#sim-board-pages QTabBar::tab {{ background: transparent;
+    border: 1px solid transparent; border-radius: 8px; padding: 4px 10px; margin: 2px 4px 4px 0;
     color: {Theme.TEXT_DIM}; }}
 QTabWidget#workspace-tabs QTabWidget#sim-board-pages QTabBar::tab:hover:!selected {{ color: {ink_col};
-    border-bottom: 2px solid {tokens['rim']}; }}
-QTabWidget#workspace-tabs QTabWidget#sim-board-pages QTabBar::tab:selected {{ background: transparent;
-    color: {ink_col}; border-bottom: 2px solid {Theme.CYAN}; }}
+    background: {tokens['hover']}; }}
+QTabWidget#workspace-tabs QTabWidget#sim-board-pages QTabBar::tab:selected {{ background: {tokens['selected']};
+    color: {ink_col}; }}
+QTabWidget#workspace-tabs QTabBar#sim-view-tabs {{ background: {tokens['well']}; border: 1px solid {tokens['rim']};
+    border-radius: 12px; }}
+QTabWidget#workspace-tabs QTabBar#sim-view-tabs::tab {{ background: transparent; border: 2px solid transparent;
+    border-radius: 12px; padding: 2px 12px; margin: 0; color: {Theme.TEXT_DIM}; }}
+QTabWidget#workspace-tabs QPushButton#sim-print {{ margin: 0 4px 0 0; padding: 1px 12px; min-height: 0; border-radius: 10px; }}
+QTabWidget#workspace-tabs QTabBar#sim-view-tabs::tab:hover:!selected {{ color: {ink_col}; }}
+QTabWidget#workspace-tabs QTabBar#sim-view-tabs::tab:selected {{ background: {tokens['selected']};
+    border-color: {Theme.CYAN}; color: {ink_col}; }}
+QTableWidget#sim-parts-table::item {{ padding: 4px 10px; border: none; }}
+QTableWidget#sim-parts-table QHeaderView::section {{ padding: 8px 10px; font-weight: 600; }}
 QTabWidget#sim-board-pages::tab-bar {{ left: 10px; }}
 QTabBar#sim-board-tabs {{ background: transparent; }}
 QScrollArea#sim-board-scroll {{ background: transparent; border: none; }}
