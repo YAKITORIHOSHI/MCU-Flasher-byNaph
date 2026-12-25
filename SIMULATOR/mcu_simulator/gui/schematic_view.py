@@ -7,19 +7,20 @@ from functools import lru_cache
 from math import hypot
 from statistics import median
 
-from PySide6.QtCore import QIODevice, QPointF, QRectF, QSaveFile, Qt
-from PySide6.QtGui import QColor, QFontMetricsF, QPageLayout, QPainter, QPainterPath, QPdfWriter, QPen, QTransform
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFontMetricsF, QPainterPath, QPen, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
 from gui.canvas_items import MODEL_ART
 from gui.schematic_routes import CHOICES, LEAD, Link, Tree, attach, blocked, dots, follow, join, on_tree, overlaps, shift
 from gui.wire_routes import project_on_segment, route_wire
 from main.qt.sketch_tools.wiring_scene import Segment, _label, _trace_paths
-from main.qt.sketch_tools.wiring_theme import drawing_theme
 from sim.avr.machine import BOARD_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
 from sim.parts.basic import BreadboardPart, ResistorPart
+from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DIODES
 from sim.parts.integrated import SUPPLIES, ACSupply, DCSupply, LogicIC
+from sim.parts.wireless import WIRELESS
 from sim.pinhub import MCU, board_pin
 
 PITCH = 14
@@ -40,6 +41,7 @@ _LEAD_ART = {
     "diode-schottky": "Diode-COM-Shottky",
     "diode-zener": "Diode-COM-Zener",
     "diode-tvs": "Diode-COM-Zener",
+    **{part.KIND: f"Capacitor-IEEE-{'P' if part.POLARIZED else 'NonP'}olarized" for part in CAPACITORS},
     "button": "Switch-COM-Pushbutton-NO",
     "pot": "Resistor-IEEE-Potentiometer",
     "buzzer": "Audio-COM-Buzzer",
@@ -54,7 +56,7 @@ _PIN_LABELS = {
 }
 _UNO_PINS = (UNO_VIN, UNO_VCC, UNO_3V3, UNO_RESET, UNO_GROUND, *BOARD_PINS)
 _REFERENCES = {"resistor": "R", "ldr": "R", "pot": "R", "led": "D", "rgbled": "D",
-               **{diode.KIND: "D" for diode in DIODES},
+               **{diode.KIND: "D" for diode in DIODES}, **{capacitor.KIND: "C" for capacitor in CAPACITORS},
                "button": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ",
                **{supply.KIND: "V" for supply in SUPPLIES}}
 
@@ -215,7 +217,7 @@ def _device_symbol(part, reference):
         half = len(pads) // 2
         model = part.MODEL.asset.rsplit("_", 1)[-1]
         return _boxed_symbol(f"{reference} · {model}", kind, pads[:half], pads[half:][::-1], 116)
-    name = part.resistance_label() if isinstance(part, ResistorPart) else part.LABEL
+    name = part.spec().partition(",")[0] if isinstance(part, (ResistorPart, *CAPACITORS)) else part.LABEL
     title = f"{reference} · {name}"
     if kind in SERVO_KINDS:
         pins = []
@@ -229,8 +231,8 @@ def _device_symbol(part, reference):
         keys = part.terminals()
         if kind == "pot":
             keys = ("VCC", "GND", "W")
-        elif isinstance(part, SUPPLIES):
-            keys = reversed(keys)
+        elif isinstance(part, SUPPLIES) or getattr(part, "POLARIZED", False):
+            keys = reversed(keys)  # the symbol has its plus on the right
         elif kind == "button":
             # Both legs of a side are one contact, so the symbol shows the one that has a wire.
             wired = part.hub.wired if part.hub is not None else ()
@@ -348,18 +350,28 @@ def _layout_devices(boards, devices, pin_nets, supply_nets, direct):
         symbol.rotation, symbol.mirror = min(orientations, key=score)
 
 
+def references(circuit) -> dict[str, str]:
+    """What the schematic calls each board and part, such as U1, R2 and D1. A breadboard has no symbol and no number."""
+    names = {uid: board.reference for uid, board in circuit.boards.items()}
+    counts = Counter({"U": max((int(name[1:]) for name in names.values()), default=0)})
+    for uid, item in circuit.part_items.items():
+        if not isinstance(item.part, BreadboardPart):
+            prefix = _REFERENCES.get(item.part.KIND, "U")
+            counts[prefix] += 1
+            names[uid] = f"{prefix}{counts[prefix]}"
+    return names
+
+
 class CircuitSchematic:
     def __init__(self, circuit, terminal_nets, layout=None):
         boards = [_board_symbol(board) for board in circuit.boards.values()]
         for uid, symbol in zip(circuit.boards, boards):
             symbol.uid = uid
-        parts = [item.part for item in circuit.part_items.values() if not isinstance(item.part, BreadboardPart)]
-        devices = []
-        counts = Counter({"U": max((int(board.reference[1:]) for board in circuit.boards.values()), default=0)})
+        parts = [item.part for item in circuit.part_items.values()  # nothing joins a wireless part to the drawing
+                 if not isinstance(item.part, (BreadboardPart, *WIRELESS))]
+        devices, names = [], references(circuit)
         for part in parts:
-            prefix = _REFERENCES.get(part.KIND, "U")
-            counts[prefix] += 1
-            devices.append(_device_symbol(part, f"{prefix}{counts[prefix]}"))
+            devices.append(_device_symbol(part, names[part.id]))
             devices[-1].uid = part.id
         self.symbols = boards + devices
         visible_pins = {pin.key for symbol in self.symbols for pin in symbol.pins}
@@ -859,29 +871,3 @@ class CircuitSchematic:
                         if symbol.ic:
                             _label(painter, _beside(-ahead, 0, PIN_LENGTH, -12, 11), pin.number, colors["muted"],
                                    size=9, align=Qt.AlignmentFlag.AlignHCenter)
-
-
-def save_pdf(path, diagram, font):
-    output = QSaveFile(str(path))
-    if not output.open(QIODevice.OpenModeFlag.WriteOnly):
-        raise OSError(output.errorString())
-    writer = QPdfWriter(output)
-    writer.setTitle("MCU Simulator Schematic")
-    if diagram.bounds.width() > diagram.bounds.height():
-        writer.setPageOrientation(QPageLayout.Orientation.Landscape)
-    with QPainter(writer) as painter:
-        if not painter.isActive():
-            raise OSError("Could not draw the PDF.")
-        paper = QRectF(painter.viewport())
-        colors = drawing_theme("light")
-        painter.fillRect(paper, QColor(colors["paper"]))
-        painter.setFont(font)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        scale = min(paper.width() / diagram.bounds.width(), paper.height() / diagram.bounds.height())
-        painter.translate(paper.center())
-        painter.scale(scale, scale)
-        painter.translate(-diagram.bounds.center())
-        diagram.paint(painter, colors, diagram.bounds)
-    del writer
-    if not output.commit():
-        raise OSError(output.errorString())

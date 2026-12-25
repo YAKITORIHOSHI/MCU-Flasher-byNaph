@@ -1,0 +1,306 @@
+"""How many volts, amperes and watts each part of a running circuit receives or delivers.
+
+What a resistor, LED, diode or capacitor carries comes from the solver, and what a module draws from its datasheet. The
+current through everything that joins two nets without resistance, such as an ammeter, a pressed button, a supply or a
+board's pin, follows from Kirchhoff's current law: what flows into a net also flows out of it.
+"""
+
+from collections import defaultdict
+from dataclasses import dataclass
+from itertools import accumulate, chain
+from math import copysign, sqrt
+
+from .circuit import LEAK_SIEMENS, invert
+from .parts.base import PoweredPart
+from .parts.basic import BreadboardPart
+from .parts.integrated import SUPPLIES, ACSupply, LogicIC
+from .parts.meter import amount
+from .pinhub import AC_PHASES, MCU, board_pin, native_pin, net_roots
+from .power import BOARD_AMPS, usb_amps
+
+BUZZER_AMPS = {"passive": .004, "active": .025}  # while it sounds
+
+
+@dataclass(frozen=True)
+class Reading:
+    volts: float
+    amps: float
+    watts: float
+    ac: bool = False  # volts and amps are effective values (RMS)
+    gives: bool = False  # it feeds others
+
+    def texts(self) -> tuple[str, str, str]:
+        kind = " AC" if self.ac else ""
+        return amount(self.volts, "V") + kind, amount(self.amps, "A") + kind, amount(self.watts, "W")
+
+    def text(self) -> str:
+        return " · ".join(self.texts())
+
+
+class Wave:
+    """A value through time, as one number for each piece of the measured span."""
+
+    def __init__(self, shares, values):
+        self.shares, self.values = shares, values
+
+    def mean(self, other=None) -> float:
+        values = self.values if other is None else [a * b for a, b in zip(self.values, other.values)]
+        return sum(share * value for share, value in zip(self.shares, values))
+
+    def halves(self) -> list[float]:
+        """The averages of the first and the second half of the span."""
+        found, passed = [0.0, 0.0], 0.0
+        for share, value in zip(self.shares, self.values):
+            found[passed + share / 2 > .5] += 2 * share * value
+            passed += share
+        return found
+
+    def shown(self) -> tuple[float, bool]:
+        """What a meter displays: the average, or the effective value once the current keeps turning around."""
+        mean, effective = self.mean(), sqrt(self.mean(self))
+        alternating = min(self.values) < 0 < max(self.values) and abs(mean) < .5 * effective
+        return (effective, True) if alternating else (mean, False)
+
+
+class Currents:
+    """The currents of one moment, or of one cycle where the circuit repeats itself."""
+
+    def __init__(self, engine):
+        self.engine, self.hub = engine, engine.hub
+        parts = engine.parts.values()
+        open_links = {(part.id, link) for part in parts if part.KIND in ("multimeter", "button")
+                      for link in part.internal_connections()}
+        # The nets again, with every ammeter and button taken out.
+        links = (((part.id, a), (part.id, b)) for part in parts for a, b in (
+            part.fixed_connections() if part.KIND in ("multimeter", "button") else part.internal_connections()))
+        self._roots = net_roots(chain(engine.wires, links))
+        now = self.hub._now()
+        self._lately = {branch: branch.lately(now) for branches in self.hub.part_branches.values() for branch in branches}
+        self._cuts = self._time_grid()
+        self._shares = [end - start for start, end in zip([0.0, *self._cuts], self._cuts)]
+        self._rows, self._edges, self._flows = {}, {}, defaultdict(lambda: [0.0] * len(self._shares))
+        for uid, (a, b) in open_links:
+            fixed = {pair for pair in engine.parts[uid].fixed_connections()}
+            if (a, b) not in fixed:
+                self._edges[uid] = self._row((uid, a)), self._row((uid, b))
+        self._add_parts()
+        self._add_boards()
+        self._solve()
+
+    def _root(self, end):
+        return self._roots.get(end, end)
+
+    def _row(self, end) -> int:
+        """The place of a net, or of a board or supply as a whole, in the equations."""
+        return self._rows.setdefault(self._root(end), len(self._rows))
+
+    def _time_grid(self) -> list:
+        """Where the pieces of time end that every branch is constant in."""
+        ac = any(isinstance(part, ACSupply) and part.waves for part in self.engine.parts.values())
+        cuts = {round(phase / AC_PHASES, 9) for phase in range(1, AC_PHASES)} if ac else set()
+        for pieces in self._lately.values():
+            cuts.update(round(end, 9) for end in accumulate(share for share, _, _ in pieces))
+        return [*sorted(cut for cut in cuts if 0 < cut < 1 - 1e-8), 1.0]
+
+    def _wave(self, pieces) -> Wave:
+        """Pieces of (share of the time, value), laid over the time that all branches agree on."""
+        values, pieces = [], iter(pieces)
+        end, value = next(pieces, (1.0, 0.0))
+        for cut in self._cuts:
+            while round(end, 9) < cut and (piece := next(pieces, None)) is not None:
+                end, value = end + piece[0], piece[1]
+            values.append(value)
+        return Wave(self._shares, values)
+
+    def _waves(self, branch) -> tuple[Wave, Wave]:
+        return tuple(self._wave((piece[0], piece[index]) for piece in self._lately[branch]) for index in (1, 2))
+
+    def _push(self, start, end, amps) -> None:
+        """Known current from one net to another, through a part."""
+        amps = amps if isinstance(amps, list) else [amps] * len(self._shares)
+        for row, sign in ((self._row(start), -1), (self._row(end), 1)):
+            self._flows[row] = [flow + sign * value for flow, value in zip(self._flows[row], amps)]
+
+    def _add_parts(self) -> None:
+        engine = self.engine
+        self._waves_of = {}
+        for uid, part in engine.parts.items():
+            if part.broken or not self.hub.live:
+                continue
+            self._waves_of[uid] = waves = [(branch, *self._waves(branch)) for branch in self.hub.part_branches.get(uid, ())]
+            for branch, _, amps in waves:
+                self._push((uid, branch.pins[0]), (uid, branch.pins[1]), amps.values)
+            if isinstance(part, SUPPLIES):
+                line, ground = part.terminals()
+                if self.hub.term_net[uid, line] != self.hub.term_net[uid, ground]:
+                    self._edges[uid] = self._row((uid, ground)), self._row((uid, line))
+                elif isinstance(part, ACSupply):
+                    self._push((uid, ground), (uid, line), self._wave((1 / AC_PHASES, copysign(amps, volts)) for volts, amps in part.waves).values)
+                else:  # a short circuit takes whatever the supply lets through
+                    self._push((uid, ground), (uid, line), part.amps)
+            elif isinstance(part, PoweredPart) and (amps := self._module(part)[1]):
+                self._push((uid, "VCC"), (uid, "GND"), amps)
+            elif part.KIND == "buzzer" and part.active:
+                self._push((uid, "S"), (uid, "GND"), BUZZER_AMPS[part.props["kind"]])
+            if isinstance(part, LogicIC):
+                for pin, role in part.terminals().items():
+                    level, _ = part.pin_drive(pin)
+                    if level is not None:
+                        self._edges[uid, pin] = self._row((uid, "VCC" if level else "GND")), self._row((uid, pin))
+
+    def _module(self, part) -> tuple[float, float]:
+        volts = self.hub.supply_voltage(part.id, implicit=False)
+        return volts, part.load_amps(volts) if volts else 0.0
+
+    def _add_boards(self) -> None:
+        """A board is one place that all its pins lead to. USB brings its power, so what leaves it also comes back."""
+        engine, self._pins = self.engine, defaultdict(list)
+        for key, state in self.hub.mcu.items():
+            end, pin = (MCU, key), native_pin(key)
+            if end not in self._roots:
+                continue
+            uid = engine.board_of(key)
+            power = engine.board_power.get(uid)
+            if power is not None and power.shorted == pin:
+                self._push((MCU, board_pin(uid, "GND")), end, usb_amps(engine.board_keys[uid]))
+            if power is None or not power.ready or pin != "GND" and state["mode"] != "out" and not state["pull"]:
+                continue
+            board = ("board", "usb" if uid in self.hub.usb_boards else uid)
+            self._edges[end] = self._row(board), self._row(end)
+            self._pins[uid].append(end)
+
+    def _solve(self) -> None:
+        for _ in range(3):  # a board that another board feeds adds to what that one delivers
+            self._answer = self._settle()
+            drawn = {}
+            for uid, power in self.engine.board_power.items():
+                if power.ready and power.source != "USB" and uid in self._pins:
+                    given = sum(max(0.0, self.edge((MCU, key[1])).mean()) for key in self._pins[uid] if native_pin(key[1]) != "GND")
+                    drawn[uid] = BOARD_AMPS[self.engine.board_keys[uid]], given
+            if drawn == getattr(self, "_drawn", {}):
+                break
+            before, self._drawn = getattr(self, "_drawn", {}), drawn
+            for uid, (own, given) in drawn.items():
+                old_own, old_given = before.get(uid, (0.0, 0.0))
+                source = MCU, board_pin(uid, self.engine.board_power[uid].source)
+                self._push(source, (MCU, board_pin(uid, "GND")), own - old_own)
+                self._push(source, ("board", "usb" if uid in self.hub.usb_boards else uid), given - old_given)
+
+    def _settle(self) -> dict:
+        """The current through every edge. A net that one edge leads to sends all of its current that way."""
+        flows = {row: list(amps) for row, amps in self._flows.items()}
+        still = [0.0] * len(self._shares)
+        edges, around, found = dict(self._edges), defaultdict(set), {}
+        for key, (a, b) in self._edges.items():
+            if a == b:
+                del edges[key]
+                continue
+            around[a].add(key)
+            around[b].add(key)
+        ends = [row for row, keys in around.items() if len(keys) == 1]
+        for row in ends:
+            if not around[row]:
+                continue
+            key, = around[row]
+            a, b = edges.pop(key)
+            other = b if row == a else a
+            carried = flows.get(row, still)
+            found[key] = carried if row == a else [-amps for amps in carried]
+            flows[other] = [mine + more for mine, more in zip(flows.get(other, still), carried)]
+            around[row].clear()
+            around[other].discard(key)
+            if len(around[other]) == 1:
+                ends.append(other)
+        # What is left lies in loops, such as two GND wires to the same net. Those share the current evenly.
+        rows = {row: index for index, row in enumerate(dict.fromkeys(row for pair in edges.values() for row in pair))}
+        matrix = [[LEAK_SIEMENS * 1e3 if row == col else 0.0 for col in range(len(rows))] for row in range(len(rows))]
+        for a, b in (tuple(rows[row] for row in pair) for pair in edges.values()):
+            matrix[a][a] += 1
+            matrix[b][b] += 1
+            matrix[a][b] -= 1
+            matrix[b][a] -= 1
+        pushed = [flows.get(row, still) for row in rows]
+        volts = [[sum(share * flow[step] for share, flow in zip(line, pushed)) for step in range(len(still))]
+                 for line in invert(matrix)]
+        for key, (a, b) in edges.items():
+            found[key] = [first - second for first, second in zip(volts[rows[a]], volts[rows[b]])]
+        return found
+
+    def edge(self, key) -> Wave:
+        """The current through an ammeter or button, out of a supply's first terminal, or out of a board's pin."""
+        return Wave(self._shares, self._answer.get(key) or [0.0] * len(self._shares))
+
+    # ── readings ─────────────────────────────────────────────────────────────
+    def part(self, uid) -> Reading | None:
+        """What a part receives, or what a supply gives. None for one that only connects."""
+        part = self.engine.parts[uid]
+        if part.broken or not self.hub.live:
+            return Reading(0.0, 0.0, 0.0, gives=isinstance(part, SUPPLIES))
+        if isinstance(part, SUPPLIES):
+            return self._supply(part)
+        if part.KIND == "button":
+            amps, ac = self.edge(uid).shown()
+            return Reading(0.0, abs(amps), 0.0, ac)
+        if isinstance(part, BreadboardPart) or part.KIND == "multimeter":
+            return None
+        if waves := self._waves_of.get(uid):
+            shown = [(volts.shown(), amps.shown(), volts.mean(amps)) for _, volts, amps in waves]
+            (volts, ac), _, _ = max(shown, key=lambda row: abs(row[0][0]))
+            if part.STORES:  # it gives back what it took, so a whole cycle only costs what its own resistance loses
+                (_, _, amps), = waves
+                return Reading(volts, amps.shown()[0], abs(volts * amps.mean()) + part.OHMS * amps.mean(amps), ac)
+            if part.KIND in ("rgbled", "pot"):
+                total = sum if part.KIND == "rgbled" else max
+                return Reading(volts if part.KIND == "rgbled" else sum(row[0][0] for row in shown),
+                               total(abs(row[1][0]) for row in shown), sum(row[2] for row in shown), ac)
+            return Reading(volts, sum(abs(row[1][0]) if row[1][1] else row[1][0] * (1 if branch.pins[0] == waves[0][0].pins[0] else -1)
+                                      for (branch, *_), row in zip(waves, shown)), abs(sum(row[2] for row in shown)), ac)
+        if part.KIND == "buzzer":
+            volts, amps = self.hub.volts((uid, "S")), BUZZER_AMPS[part.props["kind"]] if part.active else 0.0
+            if part.pulsed:  # the sketch switches it on and off
+                volts = self.hub.nets[self.hub.term_net[uid, "S"]].nominal / 2
+        elif isinstance(part, LogicIC):
+            volts = self.hub.supply_voltage(uid, implicit=False)
+            amps = sum(max(0.0, self.edge((uid, pin)).mean()) for pin in part.terminals() if (uid, pin) in self._edges)
+        elif isinstance(part, PoweredPart):
+            volts, amps = self._module(part)
+        else:
+            return None
+        return Reading(volts, amps, volts * amps)
+
+    def _supply(self, part) -> Reading:
+        state = part.state()
+        amps, ac = self.edge(part.id).shown()
+        if state["mode"] in ("CC", "CP") or not amps:  # at its limit, or into a short circuit
+            return Reading(state["volts"], state["amps"] or 0.0, state["watts"] or 0.0, "hertz" in state, True)
+        if "hertz" not in state:
+            return Reading(state["volts"], amps, state["volts"] * amps, gives=True)
+        volts = self._wave((1 / AC_PHASES, volts) for volts, _ in part.waves)
+        return Reading(state["volts"], sqrt((wave := self.edge(part.id)).mean(wave)), abs(volts.mean(wave)), True, True)
+
+    def board(self, uid) -> tuple[Reading, Reading]:
+        """What a board takes in, and what its pins and supply outputs hand on."""
+        power = self.engine.board_power.get(uid)
+        if power is None or not power.ready:
+            return Reading(0.0, 0.0, 0.0), Reading(0.0, 0.0, 0.0, gives=True)
+        volts, given, watts = power.volts, 0.0, 0.0
+        for end in self._pins.get(uid, ()):
+            if native_pin(end[1]) != "GND" and (amps := self.edge(end).mean()) > 1e-9:
+                net = self.hub.nets[self.hub.term_net[end]]
+                given += amps
+                watts += amps * (net.high if net.pwm else net.source or self.hub._board_volts(end[1]))  # it gives while it is on
+        rail = next((rail for rail in self.engine.usb_rails if uid in rail.uids), None)
+        amps = BOARD_AMPS[self.engine.board_keys[uid]] + given
+        if rail is not None and len(rail.boards) == 1:
+            volts, amps = rail.reading.volts, rail.reading.amps
+        return Reading(volts, amps, volts * amps), Reading(watts / given if given else 0.0, given, watts, gives=True)
+
+    def meter(self, part) -> tuple[Reading | None, bool]:
+        """What a multimeter reads between its leads, and whether that is more than it can show."""
+        volts = next((wave for _, wave, _ in self._waves_of.get(part.id, ())), Wave(self._shares, [0.0] * len(self._shares)))
+        if not part.in_series:
+            shown, ac = volts.shown()
+            return Reading(shown, 0.0, 0.0, ac), False
+        amps, ac = (wave := self.edge(part.id)).shown()
+        shown, volts_ac = volts.shown()
+        return Reading(shown, amps, abs(volts.mean(wave)), ac or volts_ac), abs(amps) > part.MOST_AMPS

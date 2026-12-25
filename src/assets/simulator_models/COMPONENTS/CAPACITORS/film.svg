@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-25 0 500 450">
+<defs><linearGradient id="lead" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#8d9499"/><stop offset="1" stop-color="#c3c9ce"/></linearGradient><linearGradient id="body" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#a51d23"/><stop offset="0.18" stop-color="#d8393d"/><stop offset="0.8" stop-color="#bb272c"/><stop offset="1" stop-color="#7d1216"/></linearGradient></defs>
+<g stroke="url(#lead)" stroke-width="16" stroke-linecap="round" fill="none"><path d="M75 290V445"/><path d="M375 290V445"/></g><rect x="18" y="30" width="414" height="274" rx="34" fill="url(#body)" stroke="#6a0d11" stroke-width="6"/><rect x="40" y="48" width="370" height="34" rx="17" fill="#fff" opacity=".22"/><text x="225" y="200" font-family="Montserrat, Arial, sans-serif" font-size="88" font-weight="600" text-anchor="middle" fill="#ffe9e3">MKP</text>
+</svg>

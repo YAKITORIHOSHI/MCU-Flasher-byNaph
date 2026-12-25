@@ -4,22 +4,23 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QFileDialog, QFormLayout, QLabel, QListWidgetItem
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtWidgets import QApplication, QFileDialog, QFormLayout, QLabel, QListWidgetItem, QTabBar
 
 from gui import schematic, theme
-from gui.board_sketches import copied, copy_of, recent_projects, set_recent_projects
+from gui.board_sketches import add_copy, copied, copy_of, recent_projects, set_recent_projects
 from gui.circuit_canvas import CircuitScene
 from gui.sketch_project import CIRCUIT, ENTRY_EXTENSIONS, SKETCHES, BoardSketch, ProjectFolder, Sketch, SketchFolder
 from gui.uno_sketch import empty_sketch
 from main.core import config
-from main.core.cloud_sketch_service import CloudSketchService, read_project_link
+from main.core.cloud_sketch_service import SIMULATOR_PROJECT, CloudSketchService, read_project_link
 from main.core.ghost_sketch import sketch_name_problem
 from main.core.simulator_link import find_simulator
 from main.core.sketch_project import ARDUINO, inspect_sketch_root
 from main.core.project_scaffold import sanitized_project_name
 from main.qt import project_dialog
 from main.qt.cloud_sketch_panel import CloudSketchPanel
+from main.qt.combo_popup import GlassMenu
 from main.qt.ghost_sketch import GhostSaveDialog
 from main.qt.signals import signals
 from sim.esp32 import ESP_BOARDS
@@ -171,17 +172,28 @@ def _remembered_board(root: Path) -> str:
     return "uno"
 
 
-def file_dialog(parent, title, filters):
-    dialog = QFileDialog(parent, title, str(Path.home()))
-    dialog.setOption(QFileDialog.Option.DontUseNativeDialog)
-    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    dialog.setNameFilters(filters)
-    return dialog
+def recent_sketches() -> list[str]:
+    """Arduino sketches opened lately, here or in MCU Flasher. Simulator projects have a list of their own."""
+    return [path for path in dict.fromkeys((*recent_projects(), *config.load_recent_projects()))
+            if (Path(path) / f"{Path(path).name}.ino").is_file() and not project_circuit(Path(path))]
 
 
-def open_file_dialog(dialog, owner, selected):
-    dialog.fileSelected.connect(lambda path: QTimer.singleShot(0, owner, lambda: selected(Path(path))))
-    dialog.open()
+PROJECTS, SKETCHES_ONLY = 0, 1
+
+
+def _sections(parent, changed) -> QTabBar:
+    """The two kinds of saved work: a whole project, or a sketch that a board can take."""
+    bar = QTabBar(parent)
+    bar.setDrawBase(False)
+    bar.setExpanding(False)
+    bar.setMinimumHeight(bar.fontMetrics().height() + 20)  # its own hint is from before the window's style reaches it
+    bar.setAccessibleName("Simulator projects or sketches")
+    bar.addTab("Simulator projects")
+    bar.setTabToolTip(PROJECTS, "The circuit, with the sketch of each board")
+    bar.addTab("Sketches")
+    bar.setTabToolTip(SKETCHES_ONLY, "Arduino sketches, for a board on the map or a new project")
+    bar.currentChanged.connect(changed)
+    return bar
 
 
 def default_parent(*, sketch=False) -> str:
@@ -223,10 +235,13 @@ class SaveProject(GhostSaveDialog):
 class _Sketches:
     """What the project window asks of MCU Flasher's workspace, answered for the simulator."""
 
-    get_recent_projects = staticmethod(recent_projects)
-
     def __init__(self, picker, window):
         self.picker, self.window = picker, window
+
+    def get_recent_projects(self) -> list[str]:
+        if self.picker.recent_section() == SKETCHES_ONLY:
+            return recent_sketches()
+        return [path for path in recent_projects() if project_circuit(Path(path))]
 
     @property
     def sketch_dir_path(self) -> Path | None:
@@ -334,25 +349,135 @@ def cloud_service():
     return CloudSketchService()
 
 
-class _BoardSketchBackend(_Sketches):
-    """The cloud keeps sketches, so its tab works on the sketch of the selected board."""
+class _CloudBackend(_Sketches):
+    """The Cloud tab works on the open project, or on the sketch of the selected board."""
+
+    section = PROJECTS
 
     @property
     def sketch_dir_path(self) -> Path | None:
-        return self.window.sketch_panel.files.sketch_dir_path if self.window is not None else None
+        if self.section == PROJECTS or self.window is None:
+            return super().sketch_dir_path
+        return self.window.sketch_panel.files.sketch_dir_path
 
 
 class _ProjectCloudPanel(CloudSketchPanel):
-    def _with_saved_project(self, root, callback):
+    """MCU Flasher's cloud with two lists: whole simulator projects, and the sketches that both apps share."""
+
+    _noun, _main_file = "project", CIRCUIT
+    _upload_note = "The circuit and the sketch of each board are included."
+    _board = ""  # the board that takes the sketch which is being opened
+    _linking = ""  # the name of what was uploaded and now gets its link
+
+    def _setup_ui(self):
+        super()._setup_ui()
+        self._sections = _sections(self._sketch_header, self._section_changed)
+        self._sketch_header.layout().replaceWidget(self._sketch_title, self._sections)
+        self._sketch_header.layout().setStretch(0, 1)
+        self._sketch_title.hide()
+        self._account_title.setText("Cloud")
+        self._name_actions()
+
+    def _update_controls(self):
+        super()._update_controls()
+        self._sections.setEnabled(not (self._busy or self._waiting_for_save))
+
+    def _name_actions(self):
+        self._rename_sketch_action.setText(f"Rename {self._noun}…")
+        self._delete_sketch_action.setText(f"Delete {self._noun}…")
+        self._open_btn.setText(f"Open {self._noun}")
+        self._open_btn.setAccessibleName(f"Open cloud {self._noun}")
+        self._upload_btn.setToolTip(f"Choose a local {self._noun} to upload to your account")
+        self._sketches.setAccessibleName(f"Cloud {self._noun} list")
+
+    def _section_changed(self, section):
+        kind = CloudSketchPanel if section == SKETCHES_ONLY else _ProjectCloudPanel
+        self._noun, self._main_file = kind._noun, kind._main_file
+        self._upload_note = ("Sketch source files, notes and the circuit are included." if section == SKETCHES_ONLY
+                             else kind._upload_note)
+        self._backend.section = section
+        self._name_actions()
+        self._history_box.hide()
+        self._status.setText(f"Select a {self._noun} to open.")
+        root = self._active_root()
+        self._local_path.setText(root)
+        self._apply_state({"root": root, "link": read_project_link(root) if root else None,
+                           **({"sketches": self._state["sketches"]} if "sketches" in self._state else {})})
+
+    def _cloud_rows(self):
+        return self._service.list_sketches(simulator=True)
+
+    def _shown_rows(self, rows):
+        return [row for row in rows if (row.get("language") == SIMULATOR_PROJECT) == (self._noun == "project")]
+
+    def _is_open(self, root) -> bool:
+        here = self._backend.sketch_dir_path
+        return bool(root and here and Path(root).resolve() == here.resolve())
+
+    def _save_open(self) -> bool:
         window = self._backend.window
-        if window is not None and Path(root).resolve() == self._backend.sketch_dir_path:
-            if not self._can_change_project() or self._busy or self._waiting_for_save:
+        window.sketch_panel.editor.sync()
+        return not window._unsaved() or window._choose_save_project()
+
+    def _show_upload(self):
+        window = self._backend.window
+        if (self._noun == "project" and window is not None and window._project_open and window._folder is None
+                and self._state.get("authenticated") and not self._busy and not window._choose_save_project()):
+            return  # an unsaved project has no folder to upload yet
+        super()._show_upload()
+
+    def _upload_local(self, *, root=None, name=None, options=None):
+        root = root if root is not None else self._local_path.text().strip()
+        if self._is_open(root):
+            if not self._can_change_project() or self._busy or self._waiting_for_save or not self._save_open():
                 return
-            window.sketch_panel.editor.sync()
-            if window._unsaved() and not window._choose_save_project():
+            root = str(self._backend.sketch_dir_path)  # saving gave a sketch from elsewhere its own folder
+        if root:
+            circuit = project_circuit(Path(root))
+            self._sections.setCurrentIndex(PROJECTS if circuit and circuit.parent == Path(root) else SKETCHES_ONLY)
+            self._local_path.setText(root)
+        super()._upload_local(root=root, name=name, options=options)
+
+    def _with_saved_project(self, root, callback):
+        if self._is_open(root):
+            if not self._can_change_project() or self._busy or self._waiting_for_save or not self._save_open():
                 return
-            window.put_circuit_beside_sketch()
+            if self._noun == "sketch":
+                self._backend.window.put_circuit_beside_sketch()
         super()._with_saved_project(root, callback)
+
+    def _offer_cloud_copy(self, row):
+        """What is open here stays open: it only learns which cloud copy it pushes to and pulls from."""
+        root = self._local_path.text()
+        if not self._is_open(root):
+            super()._offer_cloud_copy(row)
+        elif row.get("id") and read_project_link(root) is None:
+            self._linking = row.get("name", self._noun)
+            self._request("pull", "Linking it to its cloud copy…",
+                          lambda: self._service.pull_project(row["id"], destination=root), project_io=True)
+
+    def _reload_current(self, result):
+        super()._reload_current(result)
+        if (name := self._linking) and not result.get("error"):
+            self._status.setText(f"Uploaded {name}. Push and Pull work from here now.")
+        self._linking = ""
+
+    def _open_cloud(self, row=None):
+        self._board = ""
+        chosen = row or self._selected_sketch()
+        if self._noun == "sketch" and chosen and self._state.get("authenticated") and not self._backend_busy():
+            board = self._backend.picker.board_for(chosen.get("name", "this sketch"), self._open_btn)
+            if board is None:
+                return
+            self._board = board
+        super()._open_cloud(row)
+
+    def _open_sketch(self, path):
+        checked = self._backend.validate_existing_project_folder(path) if self._board else {}
+        if not checked.get("success"):
+            return checked if self._board else super()._open_sketch(path)
+        problem = add_copy(self._backend.window, self._board, Path(path))
+        return {"success": not problem, "error": problem}
 
 
 class ProjectPicker(project_dialog.ProjectDialog):
@@ -386,7 +511,39 @@ class ProjectPicker(project_dialog.ProjectDialog):
     def _setup_existing_tab(self):
         super()._setup_existing_tab()
         self._existing_content_layout.itemAt(0).widget().setText(
-            "Choose a simulator project, or an Arduino sketch to copy into a new one.")
+            "Choose a simulator project, or an Arduino sketch for a board or a new project.")
+
+    def _setup_recents_tab(self):
+        super()._setup_recents_tab()
+        self._recent_hint_lbl.setText("Return to a project, or give a board a sketch you worked on.")
+        self._recent_sections = _sections(self._recent_hint_lbl.parentWidget(), lambda _index: self._load_recents())
+        self._recent_hint_lbl.parentWidget().layout().insertWidget(1, self._recent_sections)
+
+    def recent_section(self) -> int:
+        return self._recent_sections.currentIndex()
+
+    def _load_recents(self):
+        super()._load_recents()
+        projects = self.recent_section() == PROJECTS
+        self._btn_clear_recents.setVisible(projects)  # the sketches are MCU Flasher's own list too
+        self._btn_rename_recent.setVisible(projects)
+        if not self._recent_list.count():
+            self._recent_preview_lbl.setText("No recent projects found." if projects else "No recent sketches found.")
+
+    def board_for(self, name, anchor) -> str | None:
+        """Where a sketch goes: a board on the map, "" for a new project, or None after a change of mind."""
+        window = self._backend.window
+        if window is None or not window._project_open or not window._programs:
+            return ""
+        menu = GlassMenu(self)
+        menu.addAction(f"Use {name} on").setEnabled(False)
+        for uid, program in window._programs.items():
+            menu.addAction(f"{window.scene.boards[uid].title}   (has {Path(program.sketch.files.sketch().name).stem})").setData(uid)
+        menu.addSeparator()
+        menu.addAction("A new project").setData("")
+        chosen = menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height())))
+        menu.deleteLater()
+        return chosen.data() if chosen is not None else None
 
     def _setup_new_tab(self):
         super()._setup_new_tab()
@@ -401,7 +558,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
         return ARDUINO
 
     def _setup_cloud_tab(self):
-        self._cloud_panel = _ProjectCloudPanel(_BoardSketchBackend(self, self._backend.window), self._tabs)
+        self._cloud_panel = _ProjectCloudPanel(_CloudBackend(self, self._backend.window), self._tabs)
         self._tabs.addTab(self._cloud_panel, "Cloud")
         self._cloud_panel.cloud_opened.connect(self._cloud_opened)
         if self._backend.window is not None:
@@ -473,6 +630,17 @@ class ProjectPicker(project_dialog.ProjectDialog):
                                               lambda: self._accept_selected_project(path), status)
                 return
             folder = _source_folder(path)
+        if not project_circuit(folder) and self._validate_existing_project_folder(folder).get("success"):
+            anchor = self._btn_open_recent if status is self._recent_preview_lbl else self._btn_open_existing
+            if (board := self.board_for(folder.name, anchor)) is None:
+                return
+            if board:
+                if problem := add_copy(self._backend.window, board, folder):
+                    self._set_label_tone(status, "error")
+                    status.setText(problem)
+                else:
+                    self.reject()
+                return
         super()._open_validated_project(folder, status, active_file)
 
     def _setup_open_projects_tab(self):
@@ -489,7 +657,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
         for window in _local_project_windows():
             roots.add(root := _project_path(window))
             rows.append((window is not self._backend.window, str(root or ""), window._project_label, window))
-        for path in self._backend.get_recent_projects():
+        for path in recent_projects():
             if Path(path) not in roots and find_simulator(Path(path)):
                 rows.append((True, path, Path(path).name, None))
         self._open_projects_list.clear()

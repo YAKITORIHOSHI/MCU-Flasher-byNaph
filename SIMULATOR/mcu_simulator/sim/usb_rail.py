@@ -120,6 +120,8 @@ class UsbRail:
         parts = engine.parts.values()
         self.servos = [part for part in parts if part.KIND in SERVO_KINDS and ground != positive
                        and nets.get((part.id, "GND")) == ground and nets.get((part.id, "VCC")) in rails]
+        self.modules = [part for part in parts if part.KIND not in SERVO_KINDS and ground != positive
+                        and nets.get((part.id, "GND")) == ground and nets.get((part.id, "VCC")) in rails]
         self._hub, self._positive = hub, positive
         self._feeds = rails | {nets[MCU, key] for key in hub.mcu if (key[0] if isinstance(key, tuple) else MCU) in self.boards}
         self._feeds.discard(ground)
@@ -137,7 +139,8 @@ class UsbRail:
     def demand(self, volts):
         boards = sum(BOARD_AMPS[key] for uid, key in self.boards.items() if uid not in self.engine.browned_out)
         return ((boards + self._load_amps) * volts / USB_VOLTS
-                + sum(servo.load_amps(volts) for servo in self.servos))
+                + sum(servo.load_amps(volts) for servo in self.servos)
+                + sum(part.load_amps(volts) for part in self.modules if not part.broken))
 
     def _fuse_amps(self, volts):
         """What one Uno's plug delivers while the rail is at this voltage."""

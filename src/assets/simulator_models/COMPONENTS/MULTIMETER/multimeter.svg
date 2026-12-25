@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 0 440 720">
+<defs>
+<linearGradient id="shell" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#d99a0b"/><stop offset=".1" stop-color="#f7c02c"/><stop offset=".9" stop-color="#f1b41d"/><stop offset="1" stop-color="#b97e05"/></linearGradient>
+<linearGradient id="face" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#363c41"/><stop offset="1" stop-color="#22272b"/></linearGradient>
+<linearGradient id="glass" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#b9c7b4"/><stop offset="1" stop-color="#cfdcc8"/></linearGradient>
+<radialGradient id="knob" cx=".4" cy=".34" r=".8"><stop offset="0" stop-color="#5a6268"/><stop offset="1" stop-color="#1b1f22"/></radialGradient>
+</defs>
+<rect x="6" y="6" width="408" height="708" rx="58" fill="url(#shell)" stroke="#8a5e04" stroke-width="6"/>
+<rect x="34" y="34" width="352" height="652" rx="38" fill="url(#face)" stroke="#14171a" stroke-width="5"/>
+<rect x="58" y="62" width="304" height="160" rx="16" fill="#101315"/>
+<rect x="68" y="72" width="284" height="140" rx="10" fill="url(#glass)"/>
+<g font-family="Montserrat, Arial, sans-serif" font-weight="600" text-anchor="middle">
+<path d="M122.5 387.6L111.1 383.9" stroke="#d7dce0" stroke-width="6" stroke-linecap="round"/><text x="84.5" y="387.2" font-size="30" fill="#d7dce0">OFF</text><path d="M172.6 332.0L167.7 321.0" stroke="#ffcf3f" stroke-width="6" stroke-linecap="round"/><text x="156.3" y="307.4" font-size="38" fill="#ffcf3f">V</text><path d="M247.4 332.0L252.3 321.0" stroke="#ffcf3f" stroke-width="6" stroke-linecap="round"/><text x="263.7" y="307.4" font-size="38" fill="#ffcf3f">A</text><path d="M297.5 387.6L308.9 383.9" stroke="#ffcf3f" stroke-width="6" stroke-linecap="round"/><text x="335.5" y="387.2" font-size="38" fill="#ffcf3f">W</text>
+<circle cx="90" cy="660" r="33" fill="#c62a2f" stroke="#0b0d0e" stroke-width="4"/><circle cx="90" cy="660" r="19" fill="#2a2f33"/><circle cx="90" cy="660" r="11" fill="#c9a24a"/><text x="90" y="612" font-size="28" fill="#eef1f3">10A</text><circle cx="210" cy="660" r="33" fill="#15181a" stroke="#0b0d0e" stroke-width="4"/><circle cx="210" cy="660" r="19" fill="#2a2f33"/><circle cx="210" cy="660" r="11" fill="#c9a24a"/><text x="210" y="612" font-size="28" fill="#eef1f3">COM</text><circle cx="330" cy="660" r="33" fill="#c62a2f" stroke="#0b0d0e" stroke-width="4"/><circle cx="330" cy="660" r="19" fill="#2a2f33"/><circle cx="330" cy="660" r="11" fill="#c9a24a"/><text x="330" y="612" font-size="28" fill="#eef1f3">V</text>
+</g>
+<circle cx="210" cy="416" r="82" fill="url(#knob)" stroke="#0e1113" stroke-width="5"/>
+<circle cx="210" cy="416" r="58" fill="none" stroke="#6b747b" stroke-width="3" opacity=".6"/>
+</svg>

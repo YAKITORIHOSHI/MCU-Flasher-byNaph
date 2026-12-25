@@ -22,6 +22,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageB
 from gui import board_sketches, schematic, theme
 from gui.main_window import MainWindow
 from gui.projects import ProjectPicker, SaveProject, new_project, open_project
+from main.core.cloud_sketch_service import LINK_NAME
+from main.qt.combo_popup import GlassMenu
 from gui.sketch_project import Sketch, SketchFolder, belongs
 from gui.uno_sketch import EMPTY_SKETCH
 from main.core import config
@@ -413,13 +415,21 @@ def check_picker(app, root: Path) -> None:
         window.show_project_picker()
         picker = window._project_picker
         picker._open_path_edit.setText(str(other_project))
-        with patch.object(ProjectDialog, "_choose_project_window", return_value=False), \
+        # A sketch goes onto a board of the map, or into a new project.
+        asked = []
+        with patch.object(GlassMenu, "exec", lambda menu, _at: asked.extend(menu.actions())):
+            picker._btn_open_existing.click()
+        assert [action.text().split("   ")[0] for action in asked if not action.isSeparator()] == [
+            "Use Other on", window.scene.boards[MCU].title, "A new project"] and picker.isVisible() and picker.project is None
+        with patch.object(ProjectPicker, "board_for", return_value=""), \
+                patch.object(ProjectDialog, "_choose_project_window", return_value=False), \
                 patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as prompt:
             picker._btn_open_existing.click()
         assert prompt.called and picker.project is None and window._folder.root == project and window._unsaved()
         assert not window._drop_links() and not window._sync_links()
 
-        with patch.object(ProjectDialog, "_choose_project_window", return_value=True), \
+        with patch.object(ProjectPicker, "board_for", return_value=""), \
+                patch.object(ProjectDialog, "_choose_project_window", return_value=True), \
                 patch.object(QMessageBox, "question", side_effect=AssertionError("The current circuit stays open")):
             picker._btn_open_existing.click()
         app.processEvents()
@@ -450,7 +460,17 @@ def check_picker(app, root: Path) -> None:
         assert (renamed / "Renamed.mcusim").is_file() and not project.exists()
         assert window.scene.part_items and not window._unsaved()
         assert board_sketches.recent_projects()[0] == str(renamed)
-        picker.reject()
+        with patch("main.core.config.load_recent_projects", return_value=[str(other_project), str(renamed)]):
+            picker._recent_sections.setCurrentIndex(1)
+        listing = picker._recent_list
+        assert [listing.item(i).data(Qt.ItemDataRole.UserRole) for i in range(listing.count())] == [str(other_project)]
+        with patch.object(ProjectPicker, "board_for", return_value=MCU):
+            picker._btn_open_recent.click()
+        files = window.sketch_panel.files
+        assert not picker.isVisible() and files.origin.root == other_project and window._folder.root == renamed
+        (other_project / LINK_NAME).write_text('{"schema": 1}', encoding="utf-8")
+        assert window._choose_save_project()
+        assert (renamed / "sketches" / "Other" / LINK_NAME).is_file(), "The board's copy pushes to the same cloud sketch"
     finally:
         close(window)
 
@@ -477,7 +497,10 @@ def check_cloud_picker(app, root: Path) -> None:
     project = make(root, "CloudSketch")
     service = SimpleNamespace(configured=True, is_authenticated=True, account_info={"uid": "owner"},
                               secure_storage_status=(False, "Unavailable"), check_connection=lambda: True,
-                              list_sketches=lambda: [{"id": "sketch", "name": "CloudSketch"}], saved_login=lambda: None,
+                              list_sketches=lambda **_kwargs: [
+                                  {"id": "sketch", "name": "CloudSketch", "language": "Standard Arduino"},
+                                  {"id": "robot", "name": "Robot", "language": "Simulator project"}],
+                              saved_login=lambda: None,
                               working_directory=lambda *_args, **_kwargs: project, pull_project=lambda _sketch: project)
     with patch("gui.projects.cloud_service", return_value=service):
         picker = ProjectPicker()
@@ -489,6 +512,10 @@ def check_cloud_picker(app, root: Path) -> None:
             break
         QTest.qWait(20)
     assert cloud._open_btn.isEnabled(), cloud._status.text()
+    listed = lambda: [cloud._sketches.item(row).text().splitlines()[0] for row in range(cloud._sketches.count())]
+    assert (listed(), cloud._open_btn.text()) == (["Robot"], "Open project")
+    cloud._sections.setCurrentIndex(1)
+    assert (listed(), cloud._open_btn.text()) == (["CloudSketch"], "Open sketch")
     cloud._open_btn.click()
     for _ in range(200):
         if not picker.isVisible():

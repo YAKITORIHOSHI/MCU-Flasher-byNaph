@@ -1,11 +1,11 @@
 ---
 name: simulator-electrical
-description: How MCU Simulator models electricity. Covers nets, the circuit solver, pull-ups and loose inputs, shorts, supplies, AC, the USB limit and undervolt, the DC supply, current draw, overload, burning, damage and reset. Read before touching sim/circuit.py, sim/pinhub.py, sim/power.py, sim/usb_rail.py, sim/dc_load.py, sim/stress.py or sim/light.py.
+description: How MCU Simulator models electricity. Covers nets, the circuit solver, capacitors, the readings of volts, amperes and watts, pull-ups and loose inputs, shorts, supplies, AC, the USB limit and undervolt, the DC supply, current draw, overload, burning, damage and reset. Read before touching sim/circuit.py, sim/pinhub.py, sim/power.py, sim/usb_rail.py, sim/dc_load.py, sim/stress.py or sim/light.py.
 ---
 
 # The electrical model
 
-The model aims for results a person would recognise from a bench. Kirchhoff's current law gives the voltages and currents, and there are no capacitors or coils. Simplifications are marked in the code with a comment that starts with "shortcut:" and says what a better model would need. Keep that habit, so nobody mistakes an estimate for a fact.
+The model aims for results a person would recognise from a bench. Kirchhoff's current law gives the voltages and currents, capacitors keep a charge through time, and there are no coils. Simplifications are marked in the code with a comment that starts with "shortcut:" and says what a better model would need. Keep that habit, so nobody mistakes an estimate for a fact.
 
 ## Nets
 
@@ -18,6 +18,17 @@ The model aims for results a person would recognise from a bench. Kirchhoff's cu
 - Feedback between ICs is settled a limited number of times by `sim/pinhub.py::PinHub.outputs_changed`, so an oscillating circuit cannot freeze the app.
 
 The hub keeps what it solved, because a sketch repeats the same states all the time. `sim/pinhub.py::PinHub._work_out` keeps the result for each set of drivers, and `sim/pinhub.py::PinHub._solve` keeps the voltages and currents for each on and off state, so a fade solves its circuit once and only weighs the two again. New wiring or a new resistance clears both. Whatever else a result depends on must be part of the key, or the circuit shows an old value. A pin that reports the state it already has is skipped in `sim/pinhub.py::PinHub.mcu_update`.
+
+## Capacitors and time
+
+- Everything without a capacitor settles at once and is solved once per change. Joined nets that hold one belong to a `sim/transient.py::Charging`, which solves them again and again in small steps. During a step a capacitor is a source of its present voltage, so diodes, resistors and supplies need nothing new, and a rectifier, a doubler or a charge pump comes out right.
+- Steps are short right after something switched and grow from there. It rests when nothing charges any more, and a PWM cycle that repeats itself is not solved again. Keep both, or a circuit with one capacitor costs a whole processor.
+- PWM above `sim/transient.py::SHORTEST_PERIOD` charges as if it were that slow.
+- A module that gets its power from a capacitor or through a diode stays off, because only a rail counts as a supply.
+
+## Volts, amperes and watts
+
+`sim/metering.py::Currents` measures the running circuit for the Inspector and the multimeter. What a resistor, LED, diode or capacitor carries comes from the solver, and what a module draws from its class. The current through anything without resistance follows from what flows in and out of its nets. A circuit that swings is measured over whole periods, as a mean or, for AC, as RMS. A pin that a sketch switches at least twice in 0.1 s is averaged over its last whole cycles by `sim/pinhub.py::Branch.lately`, and slower changes stay sharp. Parts on different duty cycles share one time grid, `sim/metering.py::Currents._time_grid`.
 
 ## Loose inputs
 
@@ -69,7 +80,7 @@ The owner set the limits: 0.5 A for the Uno, as its real fuse allows, and 2 A fo
 
 A part with its power pins on a DC supply takes nothing from USB. That is the fix the person is led to, with GND joined.
 
-Not counted today, because they draw little: OLED, LCD, buzzer and sensors. Servos carry no mechanical load. Some timings are estimates and are marked so in the code.
+Shown in the Inspector and not taken from USB today, because they draw little: displays, buzzer and sensors. Servos carry no mechanical load. Some timings are estimates and are marked so in the code.
 
 ## Overload and damage
 
@@ -86,4 +97,4 @@ LED brightness is an average over a short window, so PWM looks steady and slow b
 
 ## Checks
 
-`selftest/test_parts.py` covers all of this without a window. `selftest/test_components.py::test_inputs`, `selftest/test_components.py::test_shorts`, `selftest/test_components.py::test_rgb_mix` and `selftest/test_components.py::test_ac` hold the circuit rules above. For the rest start with `selftest/test_parts.py::test_board_power`, `selftest/test_parts.py::test_dc_supply_meter`, `selftest/test_parts.py::test_board_load_meter`, `selftest/test_parts.py::test_usb_undervolt`, `selftest/test_parts.py::test_passive_stress`, `selftest/test_parts.py::test_supply_stress` and `selftest/test_parts.py::test_damage_isolation`. Then run `selftest/test_gui.py` and `selftest/test_wiring.py::check_undervolt` for what the person sees.
+`selftest/test_parts.py` covers all of this without a window. `selftest/test_components.py::test_inputs`, `selftest/test_components.py::test_shorts`, `selftest/test_components.py::test_rgb_mix` `selftest/test_components.py::test_ac`, `selftest/test_components.py::test_capacitors` and `selftest/test_components.py::test_multimeter` hold the circuit rules above. For the rest start with `selftest/test_parts.py::test_board_power`, `selftest/test_parts.py::test_dc_supply_meter`, `selftest/test_parts.py::test_board_load_meter`, `selftest/test_parts.py::test_usb_undervolt`, `selftest/test_parts.py::test_passive_stress`, `selftest/test_parts.py::test_supply_stress` and `selftest/test_parts.py::test_damage_isolation`. Then run `selftest/test_gui.py` and `selftest/test_wiring.py::check_undervolt` for what the person sees.

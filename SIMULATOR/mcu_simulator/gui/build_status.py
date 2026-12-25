@@ -1,13 +1,14 @@
 """What the last build of each board came to: the card on the map, and the notice when a build failed."""
 
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtWidgets import QDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QGridLayout, QLabel, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 from gui import theme
 from main.core.ansi_sgr import readable_on
 from main.qt.circular_spinner import CircularSpinner
 from main.qt.combo_popup import PopupBackdrop, prepare_popup
 from main.qt.frameless import move_window
+from main.qt.icons import icon
 
 # What the card says for each state of a build, and the colour that says it.
 STATES = {
@@ -18,6 +19,7 @@ STATES = {
     "failed": ("Compilation Error", theme.danger_color),
     "stopped": ("Compilation stopped", theme.muted_color),
 }
+BUSY = ("queued", "building")
 
 
 def _ink(color: str) -> str:
@@ -40,56 +42,35 @@ class _Glass:
         self._refresh_glass()
 
 
-class _Row(QPushButton):
-    """One board: its name, and how its last build went. A click opens its Build Console."""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setObjectName("sim-build-row")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the canvas keeps its keys
-        self.setToolTip("Open this board's Build Console")
-        line = QHBoxLayout(self)
-        line.setContentsMargins(8, 2, 8, 2)
-        line.setSpacing(6)
-        self.name, bar, self.state = QLabel(), QLabel("|"), QLabel()
-        self.spinner = CircularSpinner(self, size=13, color=theme.busy_color(), line_width=2)
-        self.spinner.hide()
-        for label in (self.name, bar, self.state):
-            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            line.addWidget(label)
-        line.addWidget(self.spinner)
-        line.addStretch(1)
-        self.bar = bar
-
-    def show_state(self, name: str, state: str) -> None:
-        text, color = STATES[state]
-        self.name.setText(name)
-        self.state.setText(text)
-        self.setAccessibleName(f"{name}: {text}")
-        for label, ink in ((self.name, theme.ink()), (self.bar, theme.muted_color()), (self.state, color())):
-            label.setStyleSheet(f"background: transparent; color: {_ink(ink)};"
-                                + (" font-weight: 600;" if label is self.state else ""))
-        self.spinner.set_color(_ink(theme.busy_color()))
-        if self.spinner.is_busy() != (state == "building"):
-            self.spinner.set_busy(state == "building")
-        self.setMinimumSize(self.layout().sizeHint())
-
-
 class BuildCard(_Glass, QWidget):
-    """Floats in the lower left corner of the map, or of the schematic, and lists every board of the circuit."""
+    """Floats in the lower left corner of the map, or of the schematic, and lists every board of the circuit.
 
-    opened = Signal(str)
+    It only shows. A person closes it with its x, and the next build brings it back."""
 
     def __init__(self, parent, area):
         super().__init__(parent)
         self.setObjectName("sim-build-card")
         self.setAccessibleName("Builds of all boards")
         self._lay_glass()
-        self._rows, self._shown = {}, None
-        self._list = QVBoxLayout(self)
-        self._list.setContentsMargins(6, 6, 6, 6)
-        self._list.setSpacing(1)
+        self._rows, self._shown, self._closed = {}, None, False
+        page = QVBoxLayout(self)
+        page.setContentsMargins(12, 4, 4, 10)
+        page.setSpacing(0)
+        self.close_button = QToolButton(self)
+        self.close_button.setObjectName("sim-build-close")
+        self.close_button.setFixedSize(20, 20)
+        self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the canvas keeps its keys
+        self.close_button.setToolTip("Close until the next build")
+        self.close_button.setAccessibleName("Close the list of builds")
+        self.close_button.clicked.connect(self._close)
+        page.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignRight)
+        # A table without lines: one column for the boards and one for how their last builds went.
+        self._table = QGridLayout()
+        self._table.setContentsMargins(0, 0, 8, 0)
+        self._table.setHorizontalSpacing(22)
+        self._table.setVerticalSpacing(7)
+        page.addLayout(self._table)
         self._area = None
         self.hide()
         self.lie_on(area)
@@ -106,22 +87,48 @@ class BuildCard(_Glass, QWidget):
         """``builds`` holds the id, the name and the state of each board."""
         if (shown := (builds, theme.Theme.active_theme)) == self._shown:
             return
+        before = {uid: state for uid, _, state in self._shown[0]} if self._shown else {}
+        if any(state in BUSY and before.get(uid) not in BUSY for uid, _, state in builds):
+            self._closed = False
         self._shown = shown
         for uid in self._rows.keys() - {uid for uid, _, _ in builds}:
-            self._rows.pop(uid).deleteLater()
+            for widget in self._rows.pop(uid):
+                widget.hide()
+                widget.deleteLater()
         for index, (uid, name, state) in enumerate(builds):
             if (row := self._rows.get(uid)) is None:
-                row = self._rows[uid] = _Row(self)
-                row.clicked.connect(lambda _on=False, uid=uid: self.opened.emit(uid))
-            self._list.insertWidget(index, row)
-            row.show_state(name, state)
-            row.show()
-        self.setVisible(bool(builds))
+                spinner = CircularSpinner(self, size=13, color=theme.busy_color(), line_width=2)
+                room = spinner.sizePolicy()
+                room.setRetainSizeWhenHidden(True)  # the columns stay where they are when a build starts or ends
+                spinner.setSizePolicy(room)
+                row = self._rows[uid] = QLabel(self), QLabel(self), spinner
+            text, color = STATES[state]
+            for column, widget in enumerate(row):
+                self._table.addWidget(widget, index, column, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            label, result, spinner = row
+            label.setText(name)
+            result.setText(text)
+            result.setAccessibleName(f"{name}: {text}")
+            label.setStyleSheet(f"background: transparent; color: {_ink(theme.ink())};")
+            result.setStyleSheet(f"background: transparent; color: {_ink(color())}; font-weight: 600;")
+            label.show()
+            result.show()
+            spinner.set_color(_ink(theme.busy_color()))
+            if spinner.is_busy() != (state == "building"):
+                spinner.set_busy(state == "building")
+            spinner.setVisible(state == "building")
+        ink = _ink(theme.muted_color())
+        self.close_button.setIcon(icon("close", ink, size=12))
+        self.setVisible(bool(builds) and not self._closed)
         self._place()
 
+    def _close(self) -> None:
+        self._closed = True
+        self.hide()
+
     def _place(self) -> None:
-        self._list.activate()
-        self.resize(self._list.sizeHint())
+        self.layout().activate()
+        self.resize(self.layout().sizeHint())
         corner = self._area.mapTo(self.parentWidget(), self._area.rect().bottomLeft())
         self.move(corner.x() + 6, corner.y() - self.height() - 6)
         self._refresh_glass()

@@ -6,6 +6,7 @@ from sim.pinhub import MCU
 
 # Filled in by basic/sensors/displays imports at the bottom of this file.
 CATALOG: dict[str, type] = {}
+TEXT_LIMIT = 200  # characters of a property that is a text
 
 
 class PropDef:
@@ -27,7 +28,11 @@ class Part:
     LABEL = "Part"
     SIZE = (80, 60)  # default canvas footprint in px
     FAST_SIGNALS = False  # talks in microseconds, which the ESP32 emulator does not pass on
+    ESP_BUS = ""  # the bus over which an ESP32 reaches it nevertheless: "I2C" or "SPI"
+    on_esp_bus = False  # an ESP32 did
     READINGS = ()  # the pins that a board reads this part from
+    LOAD_AMPS, SUPPLY_MIN = 0.0, 0.0  # a typical supply current, from the datasheet
+    STORES = False  # a capacitor: what lies between its terminals holds a charge
 
     def __init__(self, pid: str, props: dict | None = None):
         self.id = pid
@@ -82,7 +87,7 @@ class Part:
     @property
     def beyond_esp(self) -> bool:
         """Whether an ESP32 is wired to a signal of this part that its emulator samples too slowly."""
-        if not self.FAST_SIGNALS or self.hub is None:
+        if not self.FAST_SIGNALS or self.on_esp_bus or self.hub is None:
             return False
         nets = (self.hub.nets.get(self.hub.term_net.get((self.id, pin))) for pin in self.terminals()
                 if pin not in ("VCC", "GND"))
@@ -100,6 +105,10 @@ class Part:
     def conductors(self):
         """What conducts between two of its terminals: (from, to, ohms, volts lost on the way, as in a diode)."""
         return ()
+
+    def load_amps(self, volts: float) -> float:
+        """What it draws from ``volts`` at its supply pins, on top of what conducts through it."""
+        return self.LOAD_AMPS if volts >= self.SUPPLY_MIN else 0.0
 
     def on_current(self, pins, flow, strength: float, nominal: float, cycles: int) -> None:  # noqa: B027
         """What a diode of this part carries now, as [(share of the time, volts, amps), ...], on a supply of
@@ -124,6 +133,10 @@ class Part:
 
     def tick(self, dt: float, cycles: int) -> None:  # noqa: B027
         pass
+
+    def spec(self) -> str:
+        """The value one would buy it by, such as 220 Ω, for its name and the list of components."""
+        return ""
 
     def state(self) -> dict:
         """GUI-facing snapshot for drawing."""

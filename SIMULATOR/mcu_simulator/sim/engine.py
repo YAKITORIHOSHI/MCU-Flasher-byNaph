@@ -13,12 +13,14 @@ from dataclasses import replace
 from heapq import heappop
 from pathlib import Path
 
-from .avr.machine import (ATmega328P, BOARD_PINS, FLASH_BYTES, I2C_PINS,
+from .avr.machine import (ATmega328P, BOARD_PINS, FLASH_BYTES, I2C_PINS, SPI_PINS,
                           UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN)
 from .esp32 import ESP_BOARDS
 from .firmware import load_firmware, FirmwareError
 from .light import LightOutput
+from .metering import Currents
 from .parts import Part
+from .parts.basic import BreadboardPart
 from .parts.integrated import SUPPLIES, DCSupply
 from .pinhub import PinHub, I2CBus, MCU, board_pin, native_pin
 from .power import SERVO_KINDS, BoardPower, resolve_power, supply_loads
@@ -64,6 +66,7 @@ class SimulatorEngine:
         self._usb_boards = None if usb_power else frozenset()
         self.listeners: dict[str, list] = {}
         self.live = True
+        self.air = None  # the radio of the boards (sim/esp_link.py), which the window sets
         self._empty_circuit()
 
     def _empty_circuit(self) -> None:
@@ -82,6 +85,7 @@ class SimulatorEngine:
         self._servo_amps = 0.0
         self.damaged_boards = set()
         self.stress_alerts = {}
+        self._measured = None  # what measure() found last, and when
         self._stress_exposure = {}
         self._stress_elapsed = 0.0
         self.circuit_seconds = 0.0
@@ -90,9 +94,10 @@ class SimulatorEngine:
         self._step = self.CHUNK
         self.running = False
         self.configure_boards(self.board_keys)
-        self.hub._now = lambda: self.cpu_cycles()
+        self.hub._now = lambda: self.cpu_cycles() if self.hub.moment is None else self.hub.moment
         self.hub.on_mcu_input = self._on_hub_input
         self.hub.on_load_changed = self._refresh_supply_loads
+        self.hub.measure = self.measure
         self.parts: dict[str, object] = {}
         self.part_order: list[str] = []
         self.wires: list[tuple] = []
@@ -371,6 +376,15 @@ class SimulatorEngine:
         """How close each overloaded part is to breaking, from 0 to 1."""
         return self._stress_exposure
 
+    def measure(self) -> Currents:
+        """The volts, amperes and watts of every part, worked out at most ten times in a second of the circuit."""
+        if self._measured is None or not 0 <= self.circuit_seconds - self._measured[1] < .1:
+            self._measured = Currents(self), self.circuit_seconds
+            for part in self.parts.values():
+                if part.KIND == "multimeter":
+                    part.reading, part.over = self._measured[0].meter(part)
+        return self._measured[0]
+
     def advance_stress(self, seconds):
         self.circuit_seconds += seconds
         self._stress_elapsed += seconds
@@ -414,6 +428,7 @@ class SimulatorEngine:
             if hasattr(part, "on_rewire"):
                 part.on_rewire()
         self.hub.conductors_changed()
+        self._measured = None
 
     def _reset_parts(self):
         repaired = [part for part in self.parts.values() if part.broken]
@@ -424,7 +439,7 @@ class SimulatorEngine:
         self._stress_elapsed = 0.0
         self.circuit_seconds = 0.0
         for part in self.parts.values():
-            part.broken = False
+            part.broken = part.on_esp_bus = False
             part.on_clock_reset()
         for rail in self.usb_rails:
             rail.clear()
@@ -588,6 +603,7 @@ class SimulatorEngine:
         self._refresh_supply_loads()
 
     def _refresh_supply_loads(self):
+        self._measured = None
         for part in self.parts.values():
             if isinstance(part, SUPPLIES):
                 part.refresh_load(self.parts.values())
@@ -606,17 +622,75 @@ class SimulatorEngine:
 
     # ── I2C wiring ───────────────────────────────────────────────────────────
     def _rewire_i2c(self) -> None:
-        """Give each Uno the bus of the I2C parts that share its SDA and SCL nets."""
-        term_net = self.hub.term_net
+        """Give each Uno the bus of the I2C parts that share its SDA and SCL nets, and a display its SPI bytes."""
         for uno in self._loaded():
-            bus = I2CBus()
-            sda, scl = (term_net.get((MCU, board_pin(uno.uid, I2C_PINS[name]))) for name in ("SDA", "SCL"))
-            for part in self.parts.values():
-                address = getattr(part, "i2c_address", None)
-                if (address is not None and None not in (sda, scl) and sda != scl
-                        and term_net.get((part.id, "SDA")) == sda and term_net.get((part.id, "SCL")) == scl):
-                    bus.attach(address, part)
+            bus = self._i2c_bus(uno.uid, I2C_PINS["SDA"], I2C_PINS["SCL"])
             uno.machine.bus_lookup = lambda bus=bus: bus if bus.devices else None
+            uno.machine.spi.sink = self._spi_display(uno)
+
+    def _i2c_bus(self, uid, sda, scl) -> I2CBus:
+        """The I2C parts whose two wires lead to these pins of a board."""
+        bus, term_net = I2CBus(), self.hub.term_net
+        sda, scl = (term_net.get((MCU, board_pin(uid, pin))) for pin in (sda, scl))
+        for part in self.parts.values():
+            address = getattr(part, "i2c_address", None)
+            if (address is not None and None not in (sda, scl) and sda != scl
+                    and term_net.get((part.id, "SDA")) == sda and term_net.get((part.id, "SCL")) == scl):
+                bus.attach(address, part)
+        return bus
+
+    def esp_i2c(self, uid, sda, scl, address, data, wanted) -> bytes | None:
+        """One transfer of an ESP32: the bytes that it read, or None when nothing answered."""
+        if not self.powered(uid):
+            return None
+        bus, answer = self._i2c_bus(uid, sda, scl), bytearray()
+        if data or not wanted:
+            if not bus.write_address(address << 1):
+                return None
+            bus.current.on_esp_bus = True
+            if not all(map(bus.write_byte, data)):
+                bus.stop()
+                return None
+        if wanted:
+            if not bus.write_address(address << 1 | 1):
+                return None
+            bus.current.on_esp_bus = True
+            answer.extend(bus.read_byte(number < wanted - 1)[0] for number in range(wanted))
+        bus.stop()
+        return bytes(answer)
+
+    def esp_spi(self, uid, sck, mosi, levels, clock_rests_high, data) -> None:
+        """Bytes that an ESP32 sent on its SPI, while its output pins had these ``levels``."""
+        term_net = self.hub.term_net
+        clock, line = (term_net.get((MCU, board_pin(uid, pin))) for pin in (sck, mosi))
+        if None in (clock, line) or not self.powered(uid):
+            return
+        for part in self.parts.values():
+            if hasattr(part, "spi_byte") and term_net.get((part.id, "SCK")) == clock and term_net.get((part.id, "SDA")) == line:
+                part.on_esp_bus = True
+                for name in part.SPI_LINES:  # the emulator reports its pins later than this
+                    for kind, key in tuple(self.hub.nets[term_net[part.id, name]].members) if (part.id, name) in term_net else ():
+                        if kind == MCU and self.board_of(key) == uid and isinstance(pin := native_pin(key), int):
+                            self.hub.mcu_update(key, mode="out", level=levels >> pin & 1, pull=False,
+                                                duty=None, freq=None, pwm_value=None)
+                for value in data:
+                    part.spi_byte(value, clock_rests_high)
+
+    def _spi_display(self, uno):
+        """What takes whole bytes from an Uno's SPI port: a display that nothing else shares the two wires with.
+
+        shortcut: any other circuit there gets every bit through its nets, which takes about fifty times as long."""
+        pins = [self.hub.term_net.get((MCU, board_pin(uno.uid, SPI_PINS[name]))) for name in ("SCK", "MOSI")]
+        if None in pins:
+            return None
+        nets = [self.hub.nets[pin] for pin in pins]
+        reached = [{member for member in net.members if not isinstance(self.parts.get(member[0]), BreadboardPart)} for net in nets]
+        for part in self.parts.values():
+            if hasattr(part, "spi_byte") and all(
+                    members == {(MCU, board_pin(uno.uid, SPI_PINS[name])), (part.id, pin)}
+                    for members, name, pin in zip(reached, ("SCK", "MOSI"), ("SCK", "SDA"))):
+                return part.spi_byte
+        return None
 
     # ── MCU ↔ hub plumbing ───────────────────────────────────────────────────
     def _make_port_listener(self, uno, cfg, port):
@@ -947,14 +1021,13 @@ class SimulatorEngine:
         if not 0 <= cycles - self._drifted < DRIFT_STEP:
             self._drifted = cycles
             self.hub.drift()
-        if not self._part_ticks or cycles <= previous:
-            return
         dt = (cycles - previous) / self.freq
-        for tick in self._part_ticks.values():
+        for tick in self._part_ticks.values() if dt > 0 else ():
             try:
                 tick(dt, cycles)
             except Exception:
                 pass
+        self.hub.charge()
 
     def _rewire_if_dirty(self) -> None:
         if self._wiring_dirty:
@@ -1082,7 +1155,7 @@ class EngineThread:
                         except Exception:
                             pass
                     delay = 0.005
-                    if self.circuit_active and engine.board_keys:
+                    if self.circuit_active:
                         engine.run_idle(dt * self.speed)
                 if self.circuit_active:
                     engine.advance_stress(dt * (self.speed if engine.uno_id is not None else 1.0))

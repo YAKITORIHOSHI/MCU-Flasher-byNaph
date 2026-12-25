@@ -157,7 +157,7 @@ def main() -> int:
 
     # part controls panel built
     window._refresh_live()
-    check("parts panel synced", len(window.parts_panel.parts) == 4)
+    check("parts panel synced", len(window._inspector_page.parts) == 4)
     window._prop_changed(pot_pid, "percent", 75.0)
     window._interact(but_pid, True)
     app.processEvents()
@@ -226,7 +226,7 @@ def main() -> int:
 
     resistor = window.scene.part_items[window._add_part("resistor")]
     window._open_page(window._inspector_page)
-    edit = next(button for button in window.parts_panel.findChildren(QPushButton)
+    edit = next(button for button in window._inspector_page.findChildren(QPushButton)
                 if button.text() == "Set resistance…")
 
     def change_resistance(action):
@@ -333,9 +333,8 @@ def main() -> int:
     check("theme switches", window._theme_combo.currentData() == "default")
 
     window._replace_project(new_project(board_key="uno"))
-    cards = window.palette.cards
     check("hovering a part repeats nothing that is on the screen",
-          cards.count() > 10 and not any(cards.item(row).toolTip() for row in range(cards.count())) and not window.scene.part_items[window._add_part("servo")].toolTip())
+          len(window.palette.kinds()) > 10 and not any(row.toolTip() for row in window.palette._rows()) and not window.scene.part_items[window._add_part("servo")].toolTip())
 
     window._replace_project(new_project(board_key=None))
     supply = window._add_part("dc-supply")

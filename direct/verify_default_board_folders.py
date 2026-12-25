@@ -29,9 +29,11 @@ class DefaultBoardFolderChecks(unittest.TestCase):
         from src.modules import bootstrap
         with patch.object(bootstrap, "ensure_arduino_avr_board", side_effect=RuntimeError("offline")), \
                 patch.object(bootstrap, "ensure_esp32_board_folder", return_value=True) as esp32, \
+                patch.object(folders, "ensure_default_libraries", return_value=True) as libraries, \
                 patch("sys.stderr"):
             self.assertEqual(folders.main(), 1)
         esp32.assert_called_once()
+        libraries.assert_called_once()
 
     def test_bootstrap_restores_after_the_board_packs_under_its_own_lease(self):
         source = (ROOT / "src/modules/bootstrap.py").read_text(encoding="utf-8")
@@ -103,6 +105,9 @@ class StartCheckChecks(unittest.TestCase):
             stamp.parent.mkdir(parents=True, exist_ok=True)
             stamp.write_text(json.dumps({"target": [platform, board, "arduino", "esptool"],
                                          "files": [f"packages/tool-{board}/package.json"]}), encoding="utf-8")
+        for name in folders.DEFAULT_LIBRARIES:
+            (self.download / "Libs" / name).mkdir(parents=True)
+            (self.download / "Libs" / name / "library.properties").write_text(f"name={name}\nversion=1.0\n", encoding="utf-8")
         self.ota = self.core / "packages/framework-arduinoespressif32/libraries/ArduinoOTA"
         self.ota.mkdir(parents=True)
         patcher = patch("src.modules.bootstrap_board_coverage.board_download_dir", return_value=self.download)
@@ -121,6 +126,19 @@ class StartCheckChecks(unittest.TestCase):
         self.assertEqual(folders.missing_defaults(self.core), [
             "The ESP32 board folder is missing from Resources.", "Board tools for uno are missing.",
             "ArduinoOTA is missing from the framework-arduinoespressif32 core."])
+
+    def test_a_missing_default_library_is_downloaded_once(self):
+        import shutil
+        from main.core import library_install
+        shutil.rmtree(self.download / "Libs" / "ST7789 AVR")
+        self.assertEqual(folders.missing_defaults(self.core), ["The ST7789 AVR library is missing from Resources."])
+        with patch.object(library_install, "install_library", return_value={"success": True, "message": "ok"}) as install, \
+                patch("builtins.print"):
+            self.assertTrue(folders.ensure_default_libraries())
+        install.assert_called_once_with("ST7789 AVR", download_dir=str(self.download), catalog=folders.DEFAULT_LIBRARIES)
+        with patch.object(library_install, "install_library", return_value={"success": False, "message": "offline"}), \
+                patch("builtins.print"):
+            self.assertFalse(folders.ensure_default_libraries())
 
     def test_each_start_restores_missing_defaults_and_still_opens(self):
         from direct.ubuntu import launch

@@ -16,7 +16,10 @@ Each part has one class for how it behaves and one for how it looks. They meet o
 | LED, RGB LED, button, potentiometer, resistor, breadboards, buzzer, photoresistor | `sim/parts/basic.py` |
 | Diodes: rectifier, signal, Schottky, Zener, TVS | `sim/parts/diodes.py` |
 | Servo, 360° servo, DHT22, HC-SR04 | `sim/parts/sensors.py` |
-| OLED, LCD | `sim/parts/displays.py` |
+| Capacitors: ceramic, film, electrolytic, tantalum, super | `sim/parts/capacitors.py` |
+| OLED, LCD with and without I2C, TFT GMT130 | `sim/parts/displays.py` |
+| Multimeter | `sim/parts/meter.py` |
+| WiFi router, Bluetooth phone | `sim/parts/wireless.py` |
 | DC supply, AC supply, logic ICs | `sim/parts/integrated.py` |
 
 What a part can use:
@@ -41,7 +44,7 @@ Three rules for a part:
 - The library card is painted from the same item, so card and canvas always match. The categories are in `gui/component_library.py::CATEGORIES`.
 - All parts have one scale: two breadboard holes are `gui/wire_routes.py::PITCH` apart, and so are the pins of every part that fits a breadboard. `gui/canvas_items.py::PartItem.PLUGS` says whether a part does.
 - `gui/canvas_items.py::PartItem.body` is the outline of the drawing. A click takes a part by it, and not by the box around it.
-- Values, captions and pin names stay upright when a part is rotated or mirrored.
+- Pin names stay upright when a part is rotated or mirrored. A part has no name or value on the map.
 - `gui/canvas_items.py::PartItem.stress_area` says where heat and scorch marks go.
 - Parts that move or glow between refreshes must be in the animated list that `gui/circuit_canvas.py::CircuitScene.add_part` fills.
 
@@ -61,7 +64,11 @@ Three rules for a part:
 - **Resistor:** any value inside the limits of the class, with colour bands to three digits. Older names such as 2k2 still open.
 - **DC and AC supply:** `gui/canvas_items.py::DCSupplyItem` draws the knobs, and `gui/canvas_items.py::ACSupplyItem` changes only what differs. Dragging, scrolling and Properties all set the same property.
 - **Logic ICs:** each one is a row in `sim/parts/integrated.py::MODELS`. A new gate chip often needs a row and a picture only. Take its pins from the datasheet: chips with the same number of gates can still have different pins, as the 74HC11 and 74HC4075 do.
-- **OLED and LCD:** they speak the real protocols, SSD1306 over I2C and HD44780 in 4 or 8 bit mode. I2C needs both lines on the Uno's SDA and SCL.
+- **Displays:** they speak the real protocols: SSD1306 over I2C, HD44780 in 4 or 8 bit mode, the PCF8574 of an I2C LCD in front of it, and ST7789 over SPI for the TFT. On an Uno, I2C needs its SDA and SCL. The TFT reads its bits from the wires, and `sim/engine.py::SimulatorEngine._spi_display` hands it whole bytes from the hardware SPI, because pixels are many.
+- **ESP32 boards:** single pins arrive too seldom for a fast signal. `sim/parts/base.py::Part.ESP_BUS` names the bus that reaches a part anyway, see `simulator-sketches`. A part that has none says in its card that it needs an Uno, through `sim/parts/base.py::Part.beyond_esp`.
+- **Capacitors:** `sim/transient.py::Charging` moves their charge. A type is a subclass with its own unit, resistance and rating.
+- **Multimeter:** `sim/parts/meter.py::MultimeterPart` has the sockets V, COM and 10A. On A and W, 10A and COM are one piece of wire, so `sim/metering.py` works the current out.
+- **Router and phone:** they have no pins. Their state lives in `sim/esp_link.py::Air`, and a new view of it replaces the old one.
 - **Breadboards:** each layout is a subclass of `sim/parts/basic.py::BreadboardPart` that changes columns and rails.
 
 ## Checks

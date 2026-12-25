@@ -24,8 +24,9 @@ FILE_TYPES = {
     ".hpp": "C++ header", ".S": "Assembly", ".md": "Markdown note", ".txt": "Text note", ".py": "Python module",
     ".html": "Web page", ".css": "Page style", ".js": "Page script",
 }
-# The tiles' order: sources first, then headers, then notes.
-_TILE_ORDER = (".ino", ".c", ".cpp", ".S", ".h", ".hpp", ".html", ".css", ".js", ".md", ".txt", ".py")
+# One row of tiles for each kind of file.
+_TILE_ROWS = (("Code", (".ino", ".c", ".cpp", ".S", ".py")), ("Headers", (".h", ".hpp")),
+              ("Web page", (".html", ".css", ".js")), ("Notes", (".md", ".txt")))
 _INVALID_NAME_CHARACTERS = set('<>:"/\\|?*')
 
 
@@ -90,21 +91,23 @@ class NewFileDialog(GlassDialog):
         self.type_group = QButtonGroup(self)
         self.type_group.setExclusive(True)
         self.extension_buttons: dict[str, QToolButton] = {}
-        ordered = [extension for extension in _TILE_ORDER if extension in self._extensions]
-        columns = 4 if len(ordered) > 3 else len(ordered)
-        for index, extension in enumerate(ordered):
-            tile = QToolButton(tiles)
-            tile.setObjectName("file-type-tile")
-            tile.setCheckable(True)
-            tile.setText(f"{extension}\n{FILE_TYPES[extension]}")
-            tile.setAccessibleName(f"{FILE_TYPES[extension]} ({extension})")
-            tile.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-            tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            tile.setMinimumSize(92, 50)
-            tile.toggled.connect(self._update_destination)
-            self.type_group.addButton(tile)
-            self.extension_buttons[extension] = tile
-            grid.addWidget(tile, index // columns, index % columns)
+        rows = [(kind, [extension for extension in row if extension in self._extensions]) for kind, row in _TILE_ROWS]
+        for index, (kind, row) in enumerate((kind, row) for kind, row in rows if row):
+            grid.addWidget(QLabel(kind, tiles), index, 0)
+            for column, extension in enumerate(row, 1):
+                tile = QToolButton(tiles)
+                tile.setObjectName("file-type-tile")
+                tile.setCheckable(True)
+                tile.setText(f"{extension}\n{FILE_TYPES[extension]}")
+                tile.setAccessibleName(f"{FILE_TYPES[extension]} ({extension})")
+                tile.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+                tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                tile.setMinimumSize(100, 50)
+                tile.toggled.connect(self._update_destination)
+                self.type_group.addButton(tile)
+                self.extension_buttons[extension] = tile
+                grid.addWidget(tile, index, column)
+                grid.setColumnStretch(column, 1)
         layout.addWidget(tiles)
 
         row = QWidget(self)
@@ -136,9 +139,12 @@ class NewFileDialog(GlassDialog):
         buttons.accepted.connect(self._create)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        start = default_extension if default_extension in self.extension_buttons else ordered[0]
+        start = default_extension if default_extension in self.extension_buttons else next(iter(self.extension_buttons))
         self.extension_buttons[start].setChecked(True)
-        fit_dialog(self, (480, 330), (320, 260))
+        layout.activate()  # as tall as its rows of tiles, whatever the font, so that none of them is ever squeezed
+        room = self.minimumSizeHint()
+        width = max(560, room.width())
+        fit_dialog(self, (width, max(room.height(), layout.totalHeightForWidth(width))), room.toTuple())
         self.name_edit.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def selected_extension(self) -> str:

@@ -59,6 +59,9 @@ class _ClampPart(DiodePart):
     def conductors(self):
         return *super().conductors(), ("K", "A", self.BACKWARD_OHMS, self.hold_volts)
 
+    def spec(self):
+        return f"{self.hold_volts:g} V"
+
     def on_prop(self, name, value):
         if name == "voltage" and self.hub is not None:
             self.hub.conductors_changed()

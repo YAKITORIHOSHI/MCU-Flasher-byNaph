@@ -888,47 +888,6 @@ class InstalledTab(QWidget):
         self.update_btn.setEnabled(bool(item and item.get("update_available")))
 
 
-class DownloadOptionsDialog(GlassDialog):
-    """Choose what to keep from a download; the result is its chosen option."""
-
-    def __init__(self, parent, archive_name, already_available=False):
-        super().__init__(parent)
-        self.setWindowTitle("Download Options")
-        self.result_option = ""
-        layout = QVBoxLayout(self)
-        layout.setSpacing(12)
-        text = f"Choose format for:\n{archive_name}"
-        if already_available:
-            text += "\n\nExtracted files already exist locally, so only the archive can be downloaded."
-        label = _reading(text, tone="warn" if already_available else "bright")
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(label)
-        row = QHBoxLayout()
-        if already_available:
-            for caption in ("Extracted (Already Available)", "Both (Already Available)"):
-                button = _action(caption)
-                button.setEnabled(False)
-                row.addWidget(button)
-            row.addWidget(self._choice("Archive Only (ZIP)", "zip", primary=True))
-        else:
-            row.addWidget(self._choice("Folder / Extracted (Default)", "folder", primary=True))
-            row.addWidget(self._choice("Both (ZIP & Folder)", "both"))
-            row.addWidget(self._choice("Archive Only", "zip"))
-        layout.addLayout(row)
-        cancel = _action("Cancel", self.reject)
-        cancel.setAutoDefault(False)
-        layout.addWidget(cancel, 0, Qt.AlignmentFlag.AlignHCenter)
-
-    def _choice(self, text, option, *, primary=False):
-        button = _action(text, lambda: self._choose(option), role="primary" if primary else "")
-        button.setDefault(primary)
-        return button
-
-    def _choose(self, option):
-        self.result_option = option
-        self.accept()
-
-
 class BoardPlatformDialog(GlassDialog):
     """Associate a board package with a vendor's PlatformIO platform."""
 
@@ -1720,7 +1679,7 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
             if chosen in info["installed_versions"]:
                 badge = f"Downloaded files (v{chosen})" if tab.is_board else f"Already Available (v{chosen})"
                 if info["installed_versions"][chosen]["has_folder"]:
-                    action = ("Download (ZIP)", lambda: self._download(tab, already_available=True), False)
+                    action = ("Download again", lambda: self._download(tab), False)
             elif engine._version_key(chosen) > engine._version_key(installed):
                 best = info["best_info"]
                 cleanup = (best.get("folder_path") or best.get("archive_path"),
@@ -1769,10 +1728,6 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         archive = engine._archive_filename(metadata.get("url", ""), metadata.get("archiveFileName", ""))
         folder = os.path.join(self._download_dir, "Boards", engine._get_folder_name(archive))
         ArduinoCliBoardDialog(self, tab, metadata, folder).exec()
-
-    def _prompt_download_option(self, archive, already_available=False):
-        dialog = DownloadOptionsDialog(self, archive, already_available)
-        return dialog.result_option if dialog.exec() == QDialog.DialogCode.Accepted else ""
 
     # ── Code viewer ──────────────────────────────────────────────────────
     @staticmethod
@@ -1860,7 +1815,7 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
             self._set_status("MCU Flasher is compiling or uploading. Try again when it finishes.")
         return running
 
-    def _download(self, tab, cleanup_old=None, already_available=False):
+    def _download(self, tab, cleanup_old=None):
         name = tab.selected_name()
         if not name or self._busy or self._build_running():
             return
@@ -1876,11 +1831,8 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
             return
         archive = engine._archive_filename(version["url"], version.get("archiveFileName", ""))
         destination = os.path.join(self._download_dir, "Boards" if tab.is_board else "Libs")
-        option = self._prompt_download_option(archive, already_available)
-        if not option:
-            return
         self._begin_transfer(tab, name, f"{'Updating' if cleanup_old else 'Downloading'} {archive}…")
-        self._tasks.start(self._download_worker, tab, version["url"], archive, destination, option, cleanup_old,
+        self._tasks.start(self._download_worker, tab, version["url"], archive, destination, "folder", cleanup_old,
                           metadata, self._active_package_job,
                           failed=lambda error: self._download_start_error(tab, f"Unable to start download:\n{error}"))
 

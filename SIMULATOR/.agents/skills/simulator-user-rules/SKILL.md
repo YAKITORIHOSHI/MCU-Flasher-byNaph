@@ -16,7 +16,12 @@ Each rule has the same lines:
 
 To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Where and Guard lines.
 
-The rules about the map, the schematic, parts, power and damage have their own skill, `simulator-circuit-rules`. Those about systems, setup, speed and how to work on the app are in `simulator-app-rules`.
+Here are the rules about building, running and projects. The others have their own skills:
+
+- `simulator-window-rules`: the tabs, the Inspector, the serial monitor, the editor, the AI tab and the look
+- `simulator-map-rules`: the map, boards, wires and the schematic
+- `simulator-circuit-rules`: parts, current, power, damage and the radio
+- `simulator-app-rules`: systems, setup, speed and how to work on the app
 
 ## Play, compile and upload
 
@@ -29,10 +34,10 @@ The rules about the map, the schematic, parts, power and damage have their own s
 
 ### Each board has its own Build Console, and a card on the map lists how every build went
 
-- **Asked:** 2026-12-24, "Move the build console on its dedicated tab per board", and "Add a floating card/window on the lower most left and the whole list of build consoles across the boards that exist on the simulation", with Compiling and a spinner in orange, Compilation Successful in green, and for Compilation Error in red a "PopUP window without decoration notifying user that this certain board has compilation issues and let them check the Build Console of this certain board."
+- **Asked:** 2026-12-24, "Move the build console on its dedicated tab per board", and "Add a floating card/window on the lower most left and the whole list of build consoles across the boards that exist on the simulation", with Compiling and a spinner in orange, Compilation Successful in green, and for Compilation Error in red a "PopUP window without decoration notifying user that this certain board has compilation issues and let them check the Build Console of this certain board." On 2026-12-25, about the card: "Don't make this clickable instead make the alignment and order aligned just like in table but invisible, and on top of that there should be an close button 'x'."
 - **Where:** `gui/build_status.py::BuildCard`, `gui/build_status.py::BuildNotice`, and `gui/uno_sketch.py::ArduinoSketchPanel` has the page. `gui/main_window.py::MainWindow._open_build_console` opens it.
 - **Guard:** `selftest/test_builds.py::check_play_and_upload` and `selftest/test_wiring.py::check_panel_tabs`.
-- **Ours:** a click on a line of the card opens that console. A board whose sketch was not built says Not compiled, and boards of one kind show their number. The window does not come up while the assistant builds, because it reads the console itself.
+- **Ours:** the closed card comes back with the next build. A board whose sketch was not built says Not compiled, and boards of one kind show their number. The window does not come up while the assistant builds, because it reads the console itself.
 
 ### Reset clears the Build Console and the Serial Monitor of every board
 
@@ -46,107 +51,6 @@ The rules about the map, the schematic, parts, power and damage have their own s
 - **Asked:** 2026-12-23, "Oh I almost forgot, the secret keys should be accessible to SIMULATOR too." Later that day, about its button: "THE SECRET KEY BUTTON WAS HUGE! FIX IT."
 - **Where:** `gui/main_window.py::MainWindow._open_secret_keys` opens MCU Flasher's own window, and `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` gives the keys to a build. `gui/uno_sketch.py::SketchFiles` has the button, a key no larger than the file tab.
 - **Guard:** `selftest/test_builds.py::check_secret_key_builds` and `selftest/test_uno_sketch.py::check_secret_keys`.
-
-## The window
-
-### Three tabs hold everything: MCU, Components and AI
-
-- **Asked:** 2026-12-22, a top tab MCU with a row of board tabs, where each board has its own sketch, serial and so on, and a tab Components: "This will hold and contain all components". On 2026-12-24: "Copy the AI on MCU Flasher MAIN and add it on together with Components and MCU TABS."
-- **Where:** `gui/main_window.py::MainWindow._build_ui`, `gui/board_tabs.py::BoardTabs`, `gui/component_library.py::ComponentLibrary` and `gui/assistant.py::AssistantPage`.
-- **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
-- **Ours:** clicking a part or a board on the canvas switches tabs, and dragging one does not.
-
-### The Inspector lives in the MCU tab, not in Components
-
-- **Asked:** 2026-12-22, about the part Inspector under the library: "Why does the inspector on Components TAB? Please move it on the MCU tab."
-- **Where:** `gui/main_window.py::MainWindow._sync_inspector` fills each board's Inspector, `gui/inspector.py::boards_by_part` decides which parts belong to a board, and `gui/main_window.py::MainWindow._inspect` opens the right one after a click.
-- **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
-- **Ours:** a part wired to several boards is listed under each. Parts without a board have their own heading in every Inspector, and without any board the MCU tab lists all parts below Add a board.
-
-### The AI controls the whole simulator
-
-- **Asked:** 2026-12-24, "This AI must be able to edit codes just like on the MAIN and can do wiring and even place components - more on to that, it should have full access on compile and upload on simulator to monitor if the provided code by them were working as intended, it can read the inspector and serial monitor and even screenshot the whole simulator map and schematic as well. Lastly, add the skills needed so that AI will be aware on what are their permission and control across the project."
-- **Where:** `gui/assistant.py::AssistantPage` shows MCU Flasher's own assistant panel, `gui/assistant_commands.py::Commands` does what it asks for, and `assistant/AGENTS.md` with the skills beside it says what it may do. See `simulator-assistant`.
-- **Guard:** `selftest/test_assistant.py::check_session` and `selftest/test_assistant.py::check_instructions`.
-- **Ours:** it asks through a program named `sim` and works in a saved project only. It cannot open, rename or delete a project.
-
-### The assistant's terminal belongs to the window
-
-- **Asked:** 2026-12-24, "I need you to rework the CLI AI", with a picture from Windows of a white, square terminal in the dark Solarized window.
-- **Where:** `gui/windows_assistant.py::WindowsAssistant` and `gui/assistant_terminal.py::install`.
-- **Guard:** `selftest/test_assistant.py::check_windows_terminal`.
-- **Ours:** we read this as the look: this window's theme and glass, round edges, and a change of theme while it runs. On Linux it already was like this.
-
-### The Serial Monitor has a baud rate
-
-- **Asked:** 2026-12-24, "Add Baud Rate for Serial Monitor, I just test RX/TX(UART Communication) just now and it did not work propery", with a picture of an Uno and an ESP32-DevKitC V4 wired TX to RX.
-- **Where:** `gui/panels.py::SerialPanel`, `sim/uart.py::received` and `gui/main_window.py::MainWindow._update_uart_links`.
-- **Guard:** `selftest/test_wiring.py::check_serial_lines`, `selftest/test_parts.py::test_serial_rates` and `selftest/test_esp32.py::check_linked_sketches`.
-- **Ours:** the rates are MCU Flasher's. The monitor follows `Serial.begin()` until the person picks a rate. A wrong rate gives unreadable text, as on a bench, and a line above the text says why two boards do not understand each other.
-
-### Every RX and TX works on every board
-
-- **Asked:** 2026-12-24, "ALL RX/TX(E.g. RX0/TX0 & RX1/TX1) of all MCU must work as intended so have it checked."
-- **Where:** `gui/main_window.py::MainWindow._update_uart_links`, `sim/uart.py::EspUarts.ports`, `sim/uart.py::LineSender`, `sim/uart.py::LineReader` and `esp32-gpio.patch`.
-- **Guard:** `selftest/test_parts.py::test_uart_pins`, `selftest/test_parts.py::test_software_serial`, `selftest/test_wiring.py::check_serial_lines` and `selftest/test_esp32.py::check_linked_sketches`.
-- **Ours:** each hardware port works on its usual pins and on the pins that a sketch chooses, towards another board, another port or its own RX. On the Uno, SoftwareSerial counts as a port up to 57600 baud, because the Uno has only one of its own.
-
-### The sketch editor is Monaco, with the habits of a real code editor
-
-- **Asked:** 2026-12-22, "could you please make the editor monaco too? This code editor was not actually an code editor textfield so better use one so it will be comfortable to use." With "common feature like the auto tab enter when enter hit for new line or auto close parenthesis or brackets". On 2026-12-23, with a picture of a line highlight that stopped halfway and a typewriter font: "Another issue have been found."
-- **Where:** `gui/code_editor.py::MonacoHost` shows it over `gui/code_editor.py::CodeEditor` and keeps it as wide as the page, and `gui/code_editor.html` sets it up and names the font.
-- **Guard:** `selftest/test_editor.py::check_monaco` and `selftest/test_editor.py::check_text_field`.
-- **Ours:** it uses the offline Monaco that comes with MCU Flasher. All boards share one, and each keeps its own undo steps, cursor and scroll position. It suggests Arduino functions while typing. Where Qt WebEngine is missing, the plain text field stays and has the same automatic indents and closing brackets.
-
-### The Sketch page opens all files of the project, like MCU Flasher
-
-- **Asked:** 2026-12-23, "Rework the Sketch TAB, do it just like how does MAIN have it - support the variety of files of the ff.: .c, .cpp, .h, .hpp, .ino, .md(with preview mode too), .txt, .html, .js, and .css". And "Just like the MCU Flasher MAIN, add a divider for WEB Bundles."
-- **Where:** `gui/sketch_project.py::belongs` lists them, and `gui/uno_sketch.py::SketchFiles` shows the tabs, with the Web Bundle after a divider.
-- **Guard:** `selftest/test_projects.py::check_tabs`.
-- **Ours:** new files go into the same folders as in MCU Flasher, and a deleted file is kept in the project's bak folder.
-
-### The sketch list looks like MCU Flasher's menus and is as wide as its box
-
-- **Asked:** 2026-12-24, "Rework the dropdown box and make it just like on the MAIN liquid-glass menu and please make the combobox and menubox on the same width."
-- **Where:** `gui/uno_sketch.py::SketchChoice` with MCU Flasher's GlassMenu.
-- **Guard:** `selftest/test_projects.py::check_board_names`.
-
-### Resources shows installed libraries and the library index, and no boards
-
-- **Asked:** 2026-12-23, "Add the 'RESOURCES' button on simulator so that users can download libraries from there - REMAKE IT AND IT SHOULD ONLY SHOW INSTALLED LIBRARIES AND LIBRARIES INDEX ONLY AND NOT THE BOARD".
-- **Where:** `gui/resources.py::Resources`.
-- **Guard:** `selftest/test_projects.py::check_resources`.
-
-### The simulator has its own icon and a BETA tag
-
-- **Asked:** 2026-12-23, "Add a BETA TAG, since this will now be included for public use", and with a picture of three icons, "This is the dedicated MCU Flasher Simulator ICON please use it for windows amd linux".
-- **Where:** `gui/theme.py::sim_icon` and `gui/theme.py::application`. `bootstrap.py::add_menu_entries` and the executables use the same icon.
-- **Guard:** `selftest/test_projects.py::check_picker` for the tag. Look at the taskbar for the icon.
-
-### The board tabs scroll and have room
-
-- **Asked:** 2026-12-22, "Redo this TABS for Boards, make it scrollable and add a little space".
-- **Where:** `gui/board_tabs.py::BoardTabs`.
-- **Guard:** `selftest/test_wiring.py::check_board_tabs_and_cards`.
-
-### A selected card shows the real picture
-
-- **Asked:** 2026-12-22, "Remove this selected highlight and just keep showing the real image".
-- **Where:** `gui/component_library.py::_thumbnail` gives Qt the same picture for a selected card, so it adds no tint.
-- **Guard:** `selftest/test_wiring.py::check_board_tabs_and_cards`.
-
-### The cards fill the Components panel
-
-- **Asked:** 2026-12-22, "How do we handle this certain graphics issue for components section?" We read this as the empty strip beside the cards.
-- **Where:** `gui/component_library.py::ComponentLibrary._fit_cards`.
-- **Guard:** `selftest/test_wiring.py::check_board_tabs_and_cards`.
-
-### The Pins page is steady and easy to read
-
-- **Asked:** 2026-12-22, "the Pins tab" was "consistently resizing due to consistent changing value of pwm", and "Even that table was hard to understand".
-- **Where:** `gui/pins_panel.py::PinsPanel` keeps fixed rows and columns, and `gui/pins_panel.py::pin_reading` puts a pin into words.
-- **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
-- **Ours:** used pins come first with the part they are wired to, PWM shows a bar, and unused pins are dimmed. Every changing readout in the app follows the same rule and must not move the things around it.
 
 ## Projects
 
@@ -175,6 +79,13 @@ The rules about the map, the schematic, parts, power and damage have their own s
 - **Asked:** 2026-12-23, "Just like on MCU Flasher MAIN, copy how does Open Project window work and do that too", "Accept it just like how the MCU Flasher MAIN accepts it", and "Rework the 'Open Project' of Simulator and make it exactly how the MAIN Open Projects work."
 - **Where:** `gui/projects.py::ProjectPicker`.
 - **Guard:** `selftest/test_projects.py::check_picker` and `selftest/test_projects.py::check_cloud_picker`.
+
+### Cloud and Recent have a section for simulator projects and one for sketches
+
+- **Asked:** 2026-12-25, "there should be two sections for cloud, one is the core for simulators which stores the simulators project folder, and the other one is the sketch project cloud which the user can use directly to the simulator - this should work also even on local since on this simulator we should have per sketch on each board used."
+- **Where:** `gui/projects.py::ProjectPicker` and `../main/core/cloud_sketch_service.py`.
+- **Guard:** `selftest/test_projects.py::check_picker`, `selftest/test_projects.py::check_cloud_picker` and `../direct/verify_cloud_sketch_service.py`.
+- **Ours:** a simulator project goes to the Cloud as a whole folder, with the sketch of every board. A sketch from either place opens as a copy in a new simulator project.
 
 ### The simulator and MCU Flasher work together
 

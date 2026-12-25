@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from array import array
+
 from .base import CATALOG, PoweredPart, PropDef
 
 
@@ -20,7 +22,9 @@ class Ssd1306Part(PoweredPart):
 
     KIND = "oled"
     LABEL = "OLED SSD1306"
+    LOAD_AMPS = .020
     FAST_SIGNALS = True
+    ESP_BUS = "I2C"
     address = PropDef("choice", "0x3C", "I2C address", choices=["0x3C", "0x3D"])
     driver = PropDef("choice", "ssd1306", "Driver", choices=["ssd1306", "sh1106"])
     height = PropDef("choice", "64", "Height", choices=["64", "32"])
@@ -208,6 +212,9 @@ class Ssd1306Part(PoweredPart):
                 page[x] |= (column >> line & 1) << bit
         return b"".join(out)
 
+    def spec(self):
+        return f"128×{self.height_px}, {self.props['address']}"
+
     def state(self):
         shown = self.display_on and self.powered
         return {"fb": self.fb if shown else b"", "width": 128,
@@ -242,10 +249,16 @@ _FONT_EXTRA = {0xDF: bytes((7, 5, 7, 0, 0)), 0xFF: bytes((0xFF,) * 5)}  # degree
 
 
 class Hd44780Part(PoweredPart):
-    """HD44780-compatible character LCD, 4-bit or 8-bit parallel."""
+    """HD44780-compatible character LCD, 4-bit or 8-bit parallel.
+
+    VO, RW and the backlight's own pins only count once they have a wire, as older projects do without them.
+    """
 
     KIND = "lcd"
     LABEL = "LCD 16x2"
+    LOAD_AMPS = .0015
+    LIGHT_AMPS = .020  # its backlight, at full brightness
+    HEIGHT = 210
     FAST_SIGNALS = True
     SUPPLY_MIN = 4.5
     cols = PropDef("choice", "16", "Columns", choices=["16", "20"])
@@ -259,7 +272,7 @@ class Hd44780Part(PoweredPart):
 
     @property
     def SIZE(self) -> tuple[int, int]:  # noqa: N802  Every other part has one size for all of its variants.
-        return (555 if self.cols_n == 20 else 472), (280 if self.rows_n == 4 else 213)
+        return 480 + 25 * (self.cols_n - 16), self.HEIGHT + 75 * (self.rows_n - 2) // 2
 
     def on_clock_reset(self) -> None:
         """Start blank with the display off, as after a power cycle."""
@@ -284,7 +297,38 @@ class Hd44780Part(PoweredPart):
                  "E": {"kind": "digital", "label": "E"}, **super().terminals()}
         for i in range(8):
             terms[f"D{i}"] = {"kind": "digital", "label": f"D{i}"}
-        return terms
+        return terms | {"VO": {"kind": "analog", "label": "VO (contrast)"}, "RW": {"kind": "digital", "label": "R/W"},
+                        "A": {"kind": "power", "label": "LED+ (backlight)"}, "K": {"kind": "power", "label": "LED−"}}
+
+    def _wired(self, pin) -> bool:
+        return self.hub is not None and (self.id, pin) in self.hub.wired
+
+    def conductors(self):
+        return (("A", "K", 100.0, 3.0),)  # the backlight's white LEDs and the resistor on the module
+
+    def load_amps(self, volts):
+        return super().load_amps(volts) + (self.LIGHT_AMPS if volts >= self.SUPPLY_MIN and self._light_from_supply else 0.0)
+
+    @property
+    def _light_from_supply(self) -> bool:
+        return not self._wired("A") and not self._wired("K")
+
+    @property
+    def backlight(self) -> float:
+        """How bright the backlight is, from 0 to 1."""
+        if self.broken or self.hub is None or self._light_from_supply:
+            return float(self.powered)
+        branch = next(iter(self.hub.part_branches.get(self.id, ())), None)
+        if branch is None or not self.hub.live:
+            return 0.0
+        return min(1.0, max(0.0, branch.mean(lambda volts, amps: amps)) / self.LIGHT_AMPS) ** .5  # as the eye sees it
+
+    @property
+    def contrast(self) -> float:
+        """How well the characters show, from 0 to 1. VO near ground gives the most, and near VCC nothing."""
+        if not self._wired("VO"):
+            return 1.0
+        return max(0.0, min(1.0, (self.supply_voltage - self.hub.volts((self.id, "VO")) - 2.5) / 1.5))
 
     def on_net(self, pin_name, net, cycles):
         if pin_name not in ("E", "VCC", "GND"):
@@ -303,6 +347,8 @@ class Hd44780Part(PoweredPart):
     def _latch(self) -> None:
         if self.hub is None:
             return
+        if self._net_level("RW"):
+            return  # the sketch reads
         rs = self._net_level("RS")
         data = sum(self._net_level(f"D{bit}") << bit for bit in range(8))
         if self.mode_4bit:
@@ -400,11 +446,15 @@ class Hd44780Part(PoweredPart):
                    _FONT_EXTRA.get(code, bytes(5)))
         return [[column >> r & 1 for column in columns] for r in range(8)]
 
+    def spec(self):
+        return f"{self.cols_n}×{self.rows_n}"
+
     def state(self):
         shown = self.display_on and self.powered
         marked = shown and (self.cursor_on or self.blink_on) and self._cgram_addr is None
         now = self.hub._now() if self.hub is not None else 0
         return {"grid": self.render(), "on": shown, "powered": self.powered,
+                "light": round(self.backlight, 2), "contrast": round(self.contrast, 2),
                 "cursor": self.cursor_place() if marked else None, "cursor_on": self.cursor_on,
                 "blink": shown and self.blink_on and not (now // 6_553_600) & 1,  # 409.6 ms each way
                 "cols": self.cols_n, "rows": self.rows_n, "cgram": bytes(self.cgram)}
@@ -415,7 +465,283 @@ class Hd44780Part(PoweredPart):
             self.rows_n = int(self.props.get("rows", "2"))
 
 
+class I2cLcdPart(Hd44780Part):
+    """The same display behind a PCF8574 backpack, which turns the bytes on the I2C bus into its eight pins."""
+
+    KIND = "lcd-i2c"
+    LABEL = "LCD 16x2 with I2C"
+    ESP_BUS = "I2C"
+    HEIGHT = 262
+    # The PCF8574 has the first eight addresses and the PCF8574A the others. The three jumpers choose among them.
+    address = PropDef("choice", "0x27", "I2C address", choices=[f"0x{base + jumpers:02X}" for base in (0x20, 0x38) for jumpers in range(8)])
+
+    def on_clock_reset(self) -> None:
+        super().on_clock_reset()
+        self._port = 0xFF  # every pin is HIGH after power-up, so the backlight is on
+
+    @property
+    def i2c_address(self) -> int:
+        return int(str(self.props.get("address", "0x27")), 16)
+
+    def terminals(self):
+        return {"GND": {"kind": "power", "label": "GND"}, "VCC": {"kind": "power", "label": "VCC (5 V)"},
+                "SDA": {"kind": "i2c", "label": "SDA"}, "SCL": {"kind": "i2c", "label": "SCL"}}
+
+    def conductors(self):
+        return ()
+
+    @property
+    def _light_from_supply(self) -> bool:
+        return bool(self._port & 0x08)
+
+    @property
+    def backlight(self) -> float:
+        return float(self.powered and self._light_from_supply)
+
+    def on_net(self, pin_name, net, cycles):
+        if pin_name in ("VCC", "GND") and not self.powered:
+            self._nibble_phase = 0
+
+    # The bits of the port: RS, R/W, E, backlight, and D4 to D7.
+    def _net_level(self, pin_name: str) -> int:
+        bit = {"RS": 0, "RW": 1}.get(pin_name)
+        if bit is None:
+            bit = int(pin_name[1:])
+            if bit < 4:
+                return 0
+        return self._port >> bit & 1
+
+    def i2c_start(self, read: bool = False) -> None:
+        pass
+
+    def i2c_write(self, byte: int) -> bool:
+        if not self.powered:
+            return False
+        before, self._port = self._port, byte
+        if before & 0x04 and not byte & 0x04:
+            self._latch()
+        return True
+
+    def i2c_read(self, ack: bool = True):
+        busy = self._port & 0x07 == 0x06  # the display answers that it is ready
+        return self._port & (0x0F if busy else 0xFF), True
+
+    def i2c_stop(self) -> None:
+        pass
+
+
+# ── ST7789 ───────────────────────────────────────────────────────────────────
+
+# The bytes that a command waits for before it acts. The others that a library sends have no effect on the picture.
+TFT_ARGUMENTS = {0x2A: 4, 0x2B: 4, 0x33: 6, 0x36: 1, 0x37: 2, 0x3A: 1}
+
+
+class TftPart(PoweredPart):
+    """GMT130-V1.0: a 1.3" IPS glass of 240x240 dots with an ST7789, whose memory is 240x320. It has no CS pin."""
+
+    KIND = "tft-gmt130"
+    LABEL = "TFT GMT130-V1.0"
+    SIZE = (160, 230)
+    SUPPLY_MIN, SUPPLY_WARNS = 2.4, 3.6
+    LOAD_AMPS, LIGHT_AMPS = .005, .020
+    FAST_SIGNALS = True
+    ESP_BUS = "SPI"
+    SPI_LINES = "RES", "DC"  # what the bytes on the bus depend on
+    COLUMNS, LINES, GLASS = 240, 320, 240
+
+    def __init__(self, pid: str, props=None):
+        super().__init__(pid, props)
+        self.ram = array("H", bytes(2 * self.COLUMNS * self.LINES))
+        self.version = 0  # counts every change of the picture
+        self.on_clock_reset()
+
+    def on_clock_reset(self) -> None:
+        self._levels = {"SCK": 1, "SDA": 1, "DC": 1, "RES": 1}
+        self._shift = 1
+        self.low_clock = False  # the sketch keeps SCK low between two bytes
+        self.ram = array("H", bytes(2 * self.COLUMNS * self.LINES))
+        self._restart()
+
+    def _restart(self) -> None:
+        self.asleep, self.display_on, self.inverted = True, False, False
+        self._command = 0
+        self._args = bytearray()
+        self._drawing = False
+        self._pixel = None
+        self._pixel_bytes = 3
+        self._access = 0  # how addresses run over the glass: MY 0x80, MX 0x40, MV 0x20, and BGR 0x08
+        self._x, self._y = (0, 239), (0, 319)
+        self._scroll, self._scroll_from = (0, 320, 0), 0
+        self.version += 1
+
+    def terminals(self):
+        return {"GND": {"kind": "power", "label": "GND"}, "VCC": {"kind": "power", "label": "VCC (3.3 V)"},
+                "SCK": {"kind": "digital", "label": "SCK"}, "SDA": {"kind": "digital", "label": "SDA (MOSI)"},
+                "RES": {"kind": "digital", "label": "RES"}, "DC": {"kind": "digital", "label": "DC"},
+                "BLK": {"kind": "digital", "label": "BLK (backlight)"}}
+
+    @property
+    def backlight(self) -> float:
+        """How bright it is, from 0 to 1. The module holds BLK high, so without a wire it is on."""
+        if not self.powered:
+            return 0.0
+        net = self.hub.nets.get(self.hub.term_net.get((self.id, "BLK"))) if self.hub is not None else None
+        if net is None or net.level is None and net.pwm is None:
+            return 1.0
+        return net.pwm[0] if net.pwm is not None else float(net.level)
+
+    def load_amps(self, volts):
+        return super().load_amps(volts) + (self.LIGHT_AMPS * self.backlight if volts >= self.SUPPLY_MIN else 0.0)
+
+    def on_net(self, pin_name, net, cycles):
+        if pin_name in ("VCC", "GND"):
+            if not self.powered and (self.display_on or self._command):
+                self._restart()
+            return
+        level = 1 if net.level is None else net.level
+        before, self._levels[pin_name] = self._levels.get(pin_name), level
+        if pin_name == "RES":
+            if before and not level:
+                self._restart()
+                self._shift = 1
+        elif pin_name == "DC":
+            if before != level:  # never within a byte, so the edge that woke the bus up does not count as a bit
+                self._shift = 1
+        elif pin_name == "SCK" and level and not before and self._levels["RES"]:
+            self._shift = self._shift << 1 | self._levels["SDA"]
+            if self._shift & 0x100:
+                value, self._shift = self._shift & 0xFF, 1
+                self.spi_byte(value)
+
+    def spi_byte(self, value: int, clock_rests_high=True) -> None:
+        """One byte from the bus. DC tells whether it is a command."""
+        self.low_clock = not clock_rests_high
+        levels = self._levels
+        if not levels["RES"] or not self.powered:
+            return
+        if not levels["DC"]:
+            self._run(value)
+        elif self._drawing:
+            if self._pixel_bytes != 2:
+                self._args.append(value)
+                self._unpack()
+            elif self._pixel is None:
+                self._pixel = value
+            else:
+                color, self._pixel = self._pixel << 8 | value, None
+                self._put(color)
+        elif self._command in TFT_ARGUMENTS and len(self._args) < TFT_ARGUMENTS[self._command]:
+            self._args.append(value)
+            if len(self._args) == TFT_ARGUMENTS[self._command]:
+                self._apply()
+
+    def _unpack(self) -> None:
+        """Pixels of 18 bits, one in three bytes, or of 12 bits, two in three bytes."""
+        args = self._args
+        if len(args) == 3:
+            red, green, blue = args
+            args.clear()
+            if self._pixel_bytes == 3:
+                self._put((red & 0xF8) << 8 | (green & 0xFC) << 3 | blue >> 3)
+            else:
+                for word in (red << 4 | green >> 4, (green & 15) << 8 | blue):
+                    r, g, b = word >> 8, word >> 4 & 15, word & 15
+                    self._put((r << 1 | r >> 3) << 11 | (g << 2 | g >> 2) << 5 | b << 1 | b >> 3)
+
+    def _run(self, command: int) -> None:
+        self._command = command
+        self._args = bytearray()
+        self._pixel = None
+        self._drawing = command in (0x2C, 0x3C)
+        self.version += 1
+        if command == 0x2C:
+            self._begin()
+        elif command == 0x01:
+            self._restart()
+        elif command in (0x10, 0x11):
+            self.asleep = command == 0x10
+        elif command in (0x20, 0x21):
+            self.inverted = command == 0x21
+        elif command in (0x28, 0x29):
+            self.display_on = command == 0x29
+        elif command in (0x12, 0x13):  # shortcut: partial mode shows the whole picture, add its area when a sketch needs it
+            self._scroll, self._scroll_from = (0, 320, 0), 0
+
+    def _apply(self) -> None:
+        args = self._args
+        words = [args[at] << 8 | args[at + 1] for at in range(0, len(args) - 1, 2)]
+        if self._command == 0x2A:
+            self._x = tuple(words)
+        elif self._command == 0x2B:
+            self._y = tuple(words)
+        elif self._command == 0x33:
+            if sum(words) == self.LINES and words[1]:
+                self._scroll = tuple(words)
+        elif self._command == 0x36:
+            self._access = args[0]
+        elif self._command == 0x37:
+            self._scroll_from = words[0]
+        elif self._command == 0x3A:
+            self._pixel_bytes = {5: 2, 3: 1}.get(args[0] & 7, 3)
+        self._args = bytearray()
+        if self._command not in (0x2A, 0x2B):
+            self._command = 0
+
+    def _begin(self) -> None:
+        """Put the pen on the first dot of the window, and work out its way over the memory."""
+        wide, high = self.COLUMNS, self.LINES
+        turned = self._access & 0x20
+        most_x, most_y = (high, wide) if turned else (wide, high)
+        (left, right), (top, bottom) = self._x, self._y
+        right, bottom = min(right, most_x - 1), min(bottom, most_y - 1)
+        self._width, self._height = right - left + 1, bottom - top + 1
+        if self._width <= 0 or self._height <= 0:
+            self._drawing = False
+            return
+        across, down = (-1 if self._access & 0x40 else 1), (-wide if self._access & 0x80 else wide)
+        first = (wide - 1 if across < 0 else 0) + (wide * (high - 1) if down < 0 else 0)
+        self._step_x, self._step_y = (down, across) if turned else (across, down)
+        self._line = self._window = first + left * self._step_x + top * self._step_y
+        self._at, self._left, self._lines_left = self._line, self._width, self._height
+
+    def _put(self, color: int) -> None:
+        if self._access & 0x08:
+            color = color >> 11 | color & 0x07E0 | (color & 31) << 11
+        self.ram[self._at] = color
+        self._left -= 1
+        if self._left:
+            self._at += self._step_x
+            return
+        self.version += 1
+        self._left = self._width
+        self._lines_left -= 1
+        if self._lines_left:
+            self._line += self._step_y
+        else:
+            self._line, self._lines_left = self._window, self._height
+        self._at = self._line
+
+    def picture(self) -> bytes:
+        """What the glass shows, in rows of RGB565 words."""
+        wide = self.COLUMNS
+        fixed, moving, _ = self._scroll
+        if not self._scroll_from or self._scroll_from == fixed:
+            return self.ram[:wide * self.GLASS].tobytes()
+        rows = (fixed + (line - fixed + self._scroll_from - fixed) % moving if fixed <= line < fixed + moving else line
+                for line in range(self.GLASS))
+        return b"".join(self.ram[row * wide:(row + 1) * wide].tobytes() for row in rows)
+
+    def spec(self):
+        return "240×240 ST7789"
+
+    def state(self):
+        return {"on": self.powered and self.display_on and not self.asleep, "light": round(self.backlight, 2),
+                "inverted": self.inverted, "version": self.version}
+
+
 CATALOG.update({
+    TftPart.KIND: TftPart,
     Ssd1306Part.KIND: Ssd1306Part,
     Hd44780Part.KIND: Hd44780Part,
+    I2cLcdPart.KIND: I2cLcdPart,
 })

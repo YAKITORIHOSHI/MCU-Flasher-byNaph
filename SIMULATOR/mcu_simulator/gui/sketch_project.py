@@ -9,6 +9,7 @@ import shutil
 
 from main.core.file_utils import WEB_EXTENSIONS, WEB_FOLDER, is_app_instruction_note, write_source_text
 from main.core import secret_keys
+from main.core.cloud_sketch_service import LINK_NAME
 from main.core.constants import PROJECT_BUILD_CACHE_DIR, is_application_codebase_dir
 from main.core.ghost_sketch import sketch_name_problem
 from main.core.simulator_link import note_saves
@@ -352,6 +353,8 @@ class ProjectFolder:
             if keys.is_file():  # still sealed for this computer
                 secret_keys.local_path(folder.root).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(keys, secret_keys.local_path(folder.root))
+            if folder.entry == origin.entry and (origin.root / LINK_NAME).is_file():
+                shutil.copy2(origin.root / LINK_NAME, folder.root / LINK_NAME)  # it pushes and pulls from here too
         return folder
 
     def rename(self, name: str, folders) -> None:

@@ -98,7 +98,7 @@ def check_analog_pwm(window, board, until) -> None:
     ):
         assert window.scene.wire(first, second)
     window._open_page(window._inspector_page)
-    slider = window.parts_panel.findChild(QSlider)
+    slider = window._inspector_page.findChild(QSlider)
     slider.setValue(25)
 
     example = Path(__file__).resolve().parents[2] / "examples" / "Esp32AnalogPwm"
@@ -402,6 +402,142 @@ void loop() {
         window.close()
 
 
+def check_radio(key) -> None:
+    """A sketch with WiFi, a web server, Bluetooth, I2C and SPI at once, which needs the larger partitions. It joins the
+    router, a second board joins its own network, a phone reads its value, and both displays show what it sends."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("MCU_SIM_EDITOR", "plain")
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+
+    from PySide6.QtCore import QPointF
+    from PySide6.QtWidgets import QApplication
+
+    from gui import theme
+    from gui.main_window import MainWindow
+    from gui.projects import new_project
+    from sim.pinhub import MCU
+
+    app = QApplication.instance() or QApplication([])
+    theme.apply_application_theme(app, "light")
+    window = MainWindow(project=new_project(board_key=key))
+    window.show()
+    sda, scl, sck, mosi, dc, reset = (21, 22, 18, 23, 16, 17) if key == "esp32" else (4, 5, 6, 7, 10, 3)
+    router, phone, oled, tft = (window._add_part(kind, QPointF(300, 170 * row)) for row, kind in
+                                enumerate(("wifi-router", "ble-phone", "oled", "tft-gmt130")))
+    guest = window._add_part("board:esp32c3", QPointF(-400, 0))
+    for pin, part, name in (("GND", oled, "GND"), ("3V3", oled, "VCC"), (sda, oled, "SDA"), (scl, oled, "SCL"),
+                            ("GND", tft, "GND"), ("3V3", tft, "VCC"), (sck, tft, "SCK"), (mosi, tft, "SDA"),
+                            (dc, tft, "DC"), (reset, tft, "RES")):
+        assert window.scene.wire((MCU, str(pin)), (part, name)), (pin, name)
+    window._programs[MCU].sketch.editor.setPlainText(f"const int SDA_ = {sda}, SCL_ = {scl}, SCK_ = {sck}, MOSI_ = {mosi}, "
+                                                     f"DC_ = {dc}, RES_ = {reset};\n"
+                                                     f"const uint8_t ballast[{90_000 if key == 'esp32' else 1}] = {{1}};" + r'''
+#include <WiFi.h>
+#include <WebServer.h>
+#include <BLEDevice.h>
+#include <BLE2902.h>
+#include <Wire.h>
+#include <SPI.h>
+WebServer server(80);
+void tft(uint8_t command, std::initializer_list<uint8_t> data) {
+  digitalWrite(DC_, LOW); SPI.transfer(command); digitalWrite(DC_, HIGH);
+  for (uint8_t one : data) SPI.write(one);
+}
+void setup() {
+  Serial.begin(115200);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP("BoardNet", "boardpass");
+  Serial.printf("networks %d, %d\n", WiFi.scanNetworks(), ballast[millis() % sizeof ballast]);
+  WiFi.begin("Simulator", "12345678");
+  while (WiFi.status() != WL_CONNECTED) delay(20);
+  server.on("/", [] { server.send(200, "text/plain", "Hello from the board"); });
+  server.begin();
+  BLEDevice::init("Radio test");
+  BLEService *service = BLEDevice::createServer()->createService("180F");
+  BLECharacteristic *level = service->createCharacteristic("2A19", BLECharacteristic::PROPERTY_READ);
+  level->setValue("57"); service->start();
+  BLEDevice::getAdvertising()->addServiceUUID("180F"); BLEDevice::startAdvertising();
+  Wire.begin(SDA_, SCL_);
+  for (int address = 1; address < 127; address++) {
+    Wire.beginTransmission(address);
+    if (Wire.endTransmission() == 0) Serial.printf("I2C 0x%02X\n", address);
+  }
+  Wire.beginTransmission(0x3C); Wire.write(0); Wire.write(0xAF); Wire.endTransmission();
+  pinMode(DC_, OUTPUT); pinMode(RES_, OUTPUT); digitalWrite(RES_, HIGH);
+  SPI.begin(SCK_, -1, MOSI_, -1); SPI.beginTransaction(SPISettings(40000000, MSBFIRST, SPI_MODE3));
+  tft(0x11, {}); tft(0x29, {}); tft(0x3A, {0x55}); tft(0x2C, {0xF8, 0x00, 0x07, 0xE0});
+  uint16_t line[240]; for (auto &dot : line) dot = 0x001F;
+  SPI.writePixels(line, sizeof line);
+  SPI.endTransaction();
+  Serial.println("ready");
+}
+void loop() {
+  server.handleClient();
+  delay(2);
+}
+''')
+    window._programs[guest].sketch.editor.setPlainText(r'''#include <WiFi.h>
+#include <HTTPClient.h>
+void setup() {
+  Serial.begin(115200);
+  WiFi.begin("BoardNet", "boardpass");
+}
+void loop() {
+  delay(200);
+  if (WiFi.status() != WL_CONNECTED) return;
+  HTTPClient http; http.begin("http://192.168.4.1/");
+  if (http.GET() == 200) Serial.println("Guest read: " + http.getString());
+}
+''')
+    air, host, visitor = window.engine.air, window._programs[MCU], window._programs[guest]
+    shown = lambda program: program.serial.view.toPlainText()
+
+    def until(condition, seconds=15):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if condition():
+                return
+            time.sleep(.01)
+        raise AssertionError((air.status, shown(host), shown(visitor), host.sketch.console.toPlainText()[-3000:],
+                              visitor.sketch.console.toPlainText()[-3000:]))
+
+    try:
+        window._play_btn.click()
+        until(lambda: "ready" in shown(host) and "Guest read: Hello from the board" in shown(visitor), 600)
+        assert "networks 1" in shown(host) and "I2C 0x3C" in shown(host), shown(host)
+        assert ("Huge APP" in host.sketch.console.toPlainText()) == (key == "esp32"), host.sketch.console.toPlainText()
+        assert air.status[MCU].network == "Simulator" and air.status[MCU].access_point == "BoardNet"
+        assert air.status[guest].network == "BoardNet" and window.engine.parts[router].boards().keys() == {MCU}
+        with ThreadPoolExecutor(1) as browser:
+            page = browser.submit(lambda: urllib.request.urlopen(f"http://127.0.0.1:{air.door(MCU)}/", timeout=8).read())
+            until(page.done)
+            assert page.result() == b"Hello from the board"
+        parts = window.engine.parts
+        until(lambda: list(parts[tft].ram[:3]) == [0xF800, 0x07E0, 0x001F] and parts[tft].display_on and parts[oled].display_on)
+        parts[phone].ask("scan")
+        until(lambda: parts[phone].view.found)
+        parts[phone].ask("open", parts[phone].view.found[0][0])
+        until(lambda: parts[phone].view.state == "connected" and not parts[phone].view.message)
+        level = next(one for one in parts[phone].view.characteristics if one.uuid == "0x2A19")
+        parts[phone].ask("read", level.handle)
+        until(lambda: any(one.value == b"57" for one in parts[phone].view.characteristics))
+        window._pause_btn.click()
+        until(lambda: host.esp.state == "paused")
+        window._play_btn.click()
+        until(lambda: host.esp.can_send)
+        host.serial.clear()
+        host.esp.reset()
+        until(lambda: "ready" in shown(host), 30)
+        window._stop_btn.click()
+        until(lambda: host.esp.state == "stopped" and not air.status)
+        print(f"{ESP_BOARDS[key].label}: WiFi, its own network, a web page, Bluetooth, I2C and SPI work in one sketch")
+    finally:
+        window._saved_schematic = window._circuit_snapshot()
+        window.close()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         check_flash_images(Path(folder))
@@ -415,3 +551,5 @@ if __name__ == "__main__":
         check_linked_sketches("uno")
         check_every_pin("esp32c3")
         check_every_pin("esp32s3")
+    for key in (name for name in ("esp32", "esp32s3") if "--radio" in sys.argv or f"--radio={name}" in sys.argv):
+        check_radio(key)

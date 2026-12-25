@@ -2,31 +2,67 @@
 
 from functools import lru_cache
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QGridLayout, QLabel, QLineEdit, QListView,
-                               QListWidget, QListWidgetItem, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QPointF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFontMetricsF, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QComboBox, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QStyledItemDelegate,
+                               QVBoxLayout, QWidget)
 
 from gui import theme
 from gui.canvas_items import BoardItem, make_part_item
 from sim.esp32 import ESP_BOARDS
 from sim.parts import create_part
 from sim.parts.basic import BREADBOARD_VARIANTS, BreadboardPart
+from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DIODES
+from sim.parts.meter import MultimeterPart
 from sim.parts.integrated import MODELS, SUPPLIES
+from sim.parts.wireless import WIRELESS
 
 
 CATEGORIES = {
     "Boards": ("board:uno", *(f"board:{key}" for key in ESP_BOARDS)),
     "Basic": ("led", "rgbled", "resistor", "button", "pot", "buzzer"),
+    "Capacitors": tuple(capacitor.KIND for capacitor in CAPACITORS),
     "Diodes": tuple(diode.KIND for diode in DIODES),
     "IC": tuple(model.kind for model in MODELS),
     "Sensors": ("ldr", "dht22", "hcsr04"),
-    "Displays": ("oled", "lcd"),
+    "Displays": ("oled", "lcd", "lcd-i2c", "tft-gmt130"),
     "Motors": ("servo", "servo-360"),
+    "Wireless": tuple(part.KIND for part in WIRELESS),
     "Power": tuple(supply.KIND for supply in SUPPLIES),
+    "Instruments": (MultimeterPart.KIND,),
     "Breadboards": (*(cls.KIND for cls in BREADBOARD_VARIANTS), BreadboardPart.KIND),
 }
+
+
+# The filter lists the categories under these headings.
+FILTERS = {
+    "Components": ("Basic", "Capacitors", "Diodes", "IC", "Sensors", "Displays", "Motors",
+                   "Wireless"),
+    "Boards and power": ("Boards", "Breadboards", "Power", "Instruments"),
+}
+ALL = "All components"
+HEADING_HEIGHT = 30
+
+
+class _Rows(QStyledItemDelegate):
+    """Draws a category's heading across the whole list: its name in the accent color, then a thin line."""
+
+    def paint(self, painter, option, index):
+        if index.data(Qt.ItemDataRole.UserRole) is not None:
+            return super().paint(painter, option, index)
+        painter.save()
+        font = option.font
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.accent()))
+        box, name = option.rect.adjusted(4, 4, -6, 0), index.data()
+        painter.drawText(box, Qt.AlignmentFlag.AlignVCenter, name)
+        painter.setPen(QPen(QColor(theme.Theme.BORDER), 1))
+        middle = box.center().y() + .5
+        painter.drawLine(QPointF(box.left() + QFontMetricsF(font).horizontalAdvance(name) + 10, middle),
+                         QPointF(box.right(), middle))
+        painter.restore()
 
 
 def _entry(kind):
@@ -92,7 +128,6 @@ class ComponentLibrary(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         theme.no_background(self)
-        self._category = "All"
         self._can_place = lambda kind: True
         self._editable = lambda: self._can_place("resistor")
         layout = QVBoxLayout(self)
@@ -105,20 +140,22 @@ class ComponentLibrary(QWidget):
         self.search.textChanged.connect(self.refresh)
         layout.addWidget(self.search)
 
-        filters = QGridLayout()
-        filters.setSpacing(4)
-        self.categories = QButtonGroup(self)
-        for index, name in enumerate(("All", *CATEGORIES)):
-            button = QToolButton(self)
-            button.setText(name)
-            button.setCheckable(True)
-            button.setChecked(name == self._category)
-            button.setObjectName("sim-component-filter")
-            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            button.clicked.connect(lambda _checked, category=name: self._filter(category))
-            self.categories.addButton(button)
-            filters.addWidget(button, index // 3, index % 3)
-        layout.addLayout(filters)
+        self.filter = QComboBox(self)
+        self.filter.setObjectName("sim-component-filter")
+        self.filter.setAccessibleName("Category of components")
+        self.filter.addItem(ALL)
+        for heading, names in FILTERS.items():
+            self.filter.addItem(heading)
+            row = self.filter.model().item(self.filter.count() - 1)
+            row.setEnabled(False)
+            font = row.font()
+            font.setBold(True)
+            row.setFont(font)
+            for name in names:
+                self.filter.addItem(f"   {name}", name)
+        self.filter.setMaxVisibleItems(self.filter.count())
+        self.filter.currentIndexChanged.connect(self.refresh)
+        layout.addWidget(self.filter)
 
         self.cards = QListWidget(self)
         self.cards.setObjectName("sim-library")
@@ -128,8 +165,8 @@ class ComponentLibrary(QWidget):
         self.cards.setResizeMode(QListView.ResizeMode.Adjust)
         self.cards.setWrapping(True)
         self.cards.setWordWrap(True)
-        self.cards.setUniformItemSizes(True)
-        self._card_width = CARD_WIDTH
+        self.cards.setItemDelegate(_Rows(self.cards))
+        self._card_width = self._room = CARD_WIDTH
         self.cards.installEventFilter(self)
         self.cards.itemClicked.connect(self._pick)
         self.cards.itemActivated.connect(self._pick)
@@ -141,53 +178,64 @@ class ComponentLibrary(QWidget):
         layout.addWidget(self.hint)
         self.refresh()
 
-    def _filter(self, category):
-        self._category = category
-        for button in self.categories.buttons():
-            button.setChecked(button.text() == category)
-        self.refresh()
+    def show_category(self, category: str | None) -> None:
+        """Show one category, or everything for None."""
+        self.search.clear()
+        self.filter.setCurrentIndex(0 if category is None else self.filter.findData(category))
 
     def eventFilter(self, watched, event):
         if watched is self.cards and event.type() == QEvent.Type.Resize:
             self._fit_cards()
         return super().eventFilter(watched, event)
 
+    def kinds(self) -> list[str]:
+        """The parts on the page, in order."""
+        return [kind for row in self._rows() if (kind := row.data(Qt.ItemDataRole.UserRole)) is not None]
+
+    def _rows(self):
+        return [self.cards.item(index) for index in range(self.cards.count())]
+
     def _fit_cards(self):
         """Fill the row edge to edge, with as many columns as the panel has room for."""
         room = self.cards.contentsRect().width() - self.cards.verticalScrollBar().sizeHint().width() - 1
         width = max(CARD_WIDTH, room // max(1, room // CARD_WIDTH))
-        if width == self._card_width and self.cards.gridSize().width() == width:
+        if (width, room) == (self._card_width, self._room):
             return
-        self._card_width = width
-        self.cards.setIconSize(QSize(width - 14, PICTURE_HEIGHT))
-        self.cards.setGridSize(QSize(width, 108))
-        for index in range(self.cards.count()):
-            row = self.cards.item(index)
-            row.setIcon(_thumbnail(row.data(Qt.ItemDataRole.UserRole), theme.Theme.active_theme, width - 14)[1])
-            row.setSizeHint(QSize(width - 4, 104))
+        self._card_width, self._room = width, room
+        self._size_rows()
 
-    def refresh(self):
+    def _size_rows(self):
+        self.cards.setIconSize(QSize(self._card_width - 14, PICTURE_HEIGHT))
+        for row in self._rows():
+            if (kind := row.data(Qt.ItemDataRole.UserRole)) is None:
+                row.setSizeHint(QSize(max(CARD_WIDTH, self._room), HEADING_HEIGHT))
+            else:
+                row.setIcon(_thumbnail(kind, theme.Theme.active_theme, self._card_width - 14)[1])
+                row.setSizeHint(QSize(self._card_width, 108))
+
+    def refresh(self, *_):
         self.cards.clear()
         fields = self.search.text().casefold().split()
+        chosen = self.filter.currentData()
         for category, kinds in CATEGORIES.items():
-            if self._category not in ("All", category):
+            if chosen not in (None, category):
                 continue
-            for kind in kinds:
-                name, icon = _thumbnail(kind, theme.Theme.active_theme, self._card_width - 14)
-                if not all(field in f"{name} {category}".casefold() for field in fields):
-                    continue
-                row = QListWidgetItem(icon, name, self.cards)
-                row.setSizeHint(QSize(self._card_width - 4, 104))
-                row.setData(Qt.ItemDataRole.UserRole, kind)
+            names = {kind: _artwork(kind, theme.Theme.active_theme)[0] for kind in kinds}
+            found = [kind for kind, name in names.items()
+                     if all(field in f"{name} {category}".casefold() for field in fields)]
+            if found:
+                QListWidgetItem(category, self.cards).setFlags(Qt.ItemFlag.NoItemFlags)
+            for kind in found:
+                QListWidgetItem(names[kind], self.cards).setData(Qt.ItemDataRole.UserRole, kind)
+        self._size_rows()
         self.update_availability(self._can_place)
 
     def update_availability(self, can_place):
         self._can_place = can_place
-        for index in range(self.cards.count()):
-            row = self.cards.item(index)
-            flag = Qt.ItemFlag.ItemIsEnabled
-            flags = row.flags()
-            kind = row.data(Qt.ItemDataRole.UserRole)
+        for row in self._rows():
+            if (kind := row.data(Qt.ItemDataRole.UserRole)) is None:
+                continue
+            flag, flags = Qt.ItemFlag.ItemIsEnabled, row.flags()
             available = can_place(kind)
             row.setFlags((flags | flag) if available else (flags & ~flag))
             row.setToolTip("" if available else self._unavailable(kind))
@@ -199,5 +247,5 @@ class ComponentLibrary(QWidget):
 
     def _pick(self, row):
         kind = row.data(Qt.ItemDataRole.UserRole)
-        if self._can_place(kind):
+        if kind is not None and self._can_place(kind):
             self.picked.emit(kind)

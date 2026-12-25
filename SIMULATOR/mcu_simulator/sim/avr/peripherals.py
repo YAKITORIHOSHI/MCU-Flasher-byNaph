@@ -1033,8 +1033,9 @@ class AVRSPI:
         self.freq = freq_hz
         self.port = port
         self._irq = (VEC["SPI_STC"], SPSR, SPSR_SPIF, SPCR, SPCR_SPIE, False)
-        self._done = self._transfer
-        self._byte = None
+        self._done = self._finish
+        self._ends = self._answer = 0  # when the byte on its way is through, and what came back
+        self.sink = None  # set by the engine: takes whole bytes for a display that is alone on MOSI and SCK
         hooks = cpu.write_hooks
         hooks[SPDR] = self._write_spdr
         hooks[SPCR] = self._write_spcr
@@ -1061,17 +1062,27 @@ class AVRSPI:
 
     def _write_spdr(self, value, old, addr, mask):
         cpu = self.cpu
-        if not (cpu.data[SPCR] & SPCR_SPE) or self._byte is not None:
+        if not (cpu.data[SPCR] & SPCR_SPE):
             return True
+        if self._ends:
+            if cpu.cycles < self._ends:
+                return True  # the last byte is still on its way, and the chip drops this one
+            cpu.clear_clock_event(self._done)  # due already: the processor looks at its events every 16 instructions
+            self._finish()
         cpu.clear_interrupt(self._irq)
-        self._byte = value
-        cpu.add_clock_event(self._done, self.byte_cycles())
+        cycles = self.byte_cycles()
+        self._ends = cpu.cycles + cycles
+        if self.sink is not None:
+            self.sink(value, cpu.data[SPCR] & SPCR_CPOL)
+            self._answer = 0xFF if self.port.pin_input >> SPI_MISO & 1 else 0
+        else:
+            self._answer = self._shift(value)
+        cpu.add_clock_event(self._done, cycles)
         return True
 
-    def _transfer(self) -> None:
-        # shortcut: the eight clock edges land at the end of the byte, spread them out for parts that time them.
-        cpu, value, self._byte = self.cpu, self._byte, None
-        control = cpu.data[SPCR]
+    def _shift(self, value) -> int:
+        # shortcut: the eight clock edges come at once as the byte starts, spread them out for parts that time them.
+        control = self.cpu.data[SPCR]
         idle, late = control & SPCR_CPOL, control & SPCR_CPHA
         response = 0
         for step in range(8):
@@ -1083,8 +1094,12 @@ class AVRSPI:
             if not late:
                 self._set(SPI_SCK, not idle)
             self._set(SPI_SCK, idle)
-        cpu.data[SPDR] = response
-        cpu.set_interrupt_flag(self._irq)
+        return response
+
+    def _finish(self) -> None:
+        self._ends = 0
+        self.cpu.data[SPDR] = self._answer
+        self.cpu.set_interrupt_flag(self._irq)
 
     def byte_cycles(self) -> int:
         data = self.cpu.data
@@ -1095,7 +1110,7 @@ class AVRSPI:
         return max(1, (8 * div))
 
     def reset(self) -> None:
-        self._byte = None
+        self._ends = 0
         self.cpu.data[SPCR] = 0
         self.cpu.data[SPSR] = 0
 

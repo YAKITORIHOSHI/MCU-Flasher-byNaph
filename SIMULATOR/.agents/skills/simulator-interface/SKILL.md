@@ -7,13 +7,13 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 
 ## Layout
 
-- Left: the Circuit and Schematic tabs, both open maps with −, + and Fit. See `simulator-wiring`.
-- Right: **MCU**, **Components** and **AI**, and nothing else at the top level. This is an owner's rule.
-  - MCU has one tab for each board, and each board has the pages Sketch, Build, Serial, Pins and Inspector. Build is its Build Console.
-  - Inspector shows the board first, then a card for each part wired to it. The owner wants part Inspectors here and not in Components.
+- Left: the views **Circuit**, **Schematic** and **Components**, and **Print** at the end of their row. The first two are open maps with −, + and Fit. See `simulator-wiring`.
+- Right: **MCU**, **Inspector**, **Components** and **AI**, and nothing else at the top level. This is an owner's rule. The handle between the two sides slides the right one away.
+  - MCU has one tab for each board, and each board has the pages Sketch, Build, Serial and Pins. Build is its Build Console.
+  - Inspector follows the chosen board. It shows the board first, then a card for each part wired to it, then the wireless parts.
   - Components has the library and nothing else, at full height.
   - AI has MCU Flasher's assistant. See `simulator-assistant`.
-- Toolbar: project, Resources, Play, Pause, Stop, Reset, speed, theme, charge flow, labels, the BETA tag and the status.
+- Toolbar: project, Resources, Play, Pause, Stop, Reset, speed, theme, charge flow, the BETA tag and the status.
 
 | Piece | Code |
 | --- | --- |
@@ -22,6 +22,11 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 | Board Inspector, and the MCU tab without a board | `gui/inspector.py::BoardPanel`, `gui/inspector.py::NoBoard` |
 | Which parts belong to which board | `gui/inspector.py::boards_by_part` |
 | Library cards | `gui/component_library.py::ComponentLibrary` |
+| The view Components, what the circuit is made of | `gui/parts_table.py::PartsTable` |
+| Print, one PDF in the Exports folder | `gui/printout.py::PrintDialog`, `gui/printout.py::save_pdf` |
+| The right side as a drawer, and its handle | `gui/drawer.py::Drawer` |
+| The colors for wires | `gui/wire_colors.py::add_menu`, `gui/wire_colors.py::WireColorsDialog` |
+| The cards of the router and the phone | `gui/wireless.py::RouterCard`, `gui/wireless.py::PhoneCard` |
 | Serial, Properties | `gui/panels.py` |
 | Part cards in the Inspector | `gui/panels.py::PartsPanel` |
 | Pins page | `gui/pins_panel.py::PinsPanel` |
@@ -30,9 +35,9 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 | Sketch editor | `gui/code_editor.py::CodeEditor`, with Monaco on top from `gui/code_editor.py::MonacoHost` |
 | Sketch words and colors, for both editors | `gui/arduino_syntax.py::WORDS`, `gui/arduino_syntax.py::INKS` |
 
-Clicking a board opens its tab. Clicking a part opens the Inspector of a board it is wired to, scrolls to its card and outlines it. See `gui/main_window.py::MainWindow._inspect`. Dragging or placing something never switches tabs, and neither does pressing a pushbutton while the simulation runs.
+Clicking a board opens its tab under MCU, or shows it in the Inspector when that is open. Clicking a part opens the Inspector with a board it is wired to, scrolls to its card and outlines it. See `gui/main_window.py::MainWindow._inspect`. Dragging or placing something never switches tabs, and neither does pressing a pushbutton while the simulation runs.
 
-A part belongs to every board it reaches through wires, breadboards, resistors or other parts. A shared supply or ground alone only counts when nothing else connects the part. Parts without a board go under their own heading in every Inspector, so no part is ever without a card.
+A part belongs to every board it reaches through wires, breadboards, resistors or other parts. A shared supply or ground alone only counts when nothing else connects the part. Wireless parts and parts without a board go under headings of their own, so no part is ever without a card.
 
 A new feature for one board goes on that board's pages. A new feature for a part goes in its Inspector or Properties. Ask the owner before you add another top tab.
 
@@ -51,7 +56,7 @@ The engine runs on its own thread.
 - `gui/main_window.py::MainWindow._refresh_frame` draws motion, only while something runs.
 - `gui/circuit_canvas.py::CircuitView.paintEvent` draws while it holds the engine lock. Every part and wire that is drawn needs Python's own lock, and with a running engine each of them waits for it: 150 parts took 420 ms a frame that way and take 30 ms now. Keep the drawing inside the lock.
 - A circuit that cannot reach real time shares the time out: `gui/main_window.py::MainWindow._refresh_frame` skips frames until drawing took no more than a fifth of it, as `sim/engine.py::EngineThread.behind` and `gui/circuit_canvas.py::CircuitView.frame_seconds` say. A circuit that keeps up draws 60 times a second.
-- Qt asks an item for its bounding box many times in every frame. Keep that method cheap, as `gui/canvas_items.py::PartItem._caption_place` does for the names.
+- Qt asks an item for its bounding box many times in every frame. Keep that method cheap.
 - `gui/main_window.py::MainWindow._refresh_live` updates values, and only for the page that is showing.
 - Add to these two instead of adding a new timer.
 
@@ -62,6 +67,10 @@ A value that changes must not move or resize anything around it. The owner repor
 - Use `gui/panels.py::SteadyLabel` for changing text, and fixed columns in tables.
 - Change a widget only when its text really changed.
 - While the circuit is off, show `gui/panels.py::IDLE` or nothing, not an old value.
+
+## Other threads
+
+Compilers, emulators and the radio have their own processes or threads. `sim/network.py::Loop` is the one thread of the radio. What it needs from the engine goes through `gui/main_window.py::MainWindow._locked`, and what the window shows of it is a finished value that another one replaces, such as `sim/bluetooth.py::PhoneView`.
 
 ## State and status
 

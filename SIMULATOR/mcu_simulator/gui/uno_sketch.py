@@ -29,7 +29,7 @@ from main.core.file_utils import ORGANIZED_FOLDERS, WEB_FOLDER, get_sketch_files
 from main.core.sketch_project import duplicate_main_message
 from main.qt.combo_popup import GlassMenu
 from main.qt.icons import icon
-from sim import host
+from sim import esp_link, host
 from sim.esp32 import ESP_BOARDS
 
 EMPTY_SKETCH = "void setup() {\n}\n\nvoid loop() {\n}\n"
@@ -41,6 +41,10 @@ def empty_sketch(board_key, taken=()) -> Sketch:
     name = board.label.replace(" ", "-") if board else "Arduino-UNO-R3"
     names = chain((name,), (f"{name}-{number}" for number in count(2)))
     return Sketch(EMPTY_SKETCH, next(name for name in names if name.casefold() not in taken) + ".ino")
+
+
+RADIO_FILE = "src/mcu_simulator/link.c"
+ROOMY = "PartitionScheme=huge_app"
 
 
 @dataclass(frozen=True)
@@ -491,6 +495,7 @@ class ArduinoSketchPanel(QWidget):
 
         self._scratch = None
         self._key_digest = ""
+        self._roomy = ""  # the sketch that needs more room than the usual partitions give a program
         self._workspace = None
         self._stored = None
         self._report = ""
@@ -577,6 +582,8 @@ class ArduinoSketchPanel(QWidget):
         self._decoder.reset()
         self._report = ""
         source = self.current_code()
+        if self._roomy != source.name:
+            self._roomy = ""
         mains = source.mains()
         if not source.text.strip() or len(mains) > 1:
             self.console.setPlainText(duplicate_main_message(mains) if len(mains) > 1
@@ -619,9 +626,9 @@ class ArduinoSketchPanel(QWidget):
             collections = [folder for folder in collections if folder.is_dir()]
             if self.board:
                 fqbn = "esp32:esp32:" + self.board.machine
-                core_source = env.value("ARDUINO_DIRECTORIES_DATA")
                 if self.board.machine != "esp32":
                     fqbn += ":CDCOnBoot=default"
+                core_source = env.value("ARDUINO_DIRECTORIES_DATA")
                 platforms = Path(core_source).glob("packages/esp32/hardware/esp32/*")
             else:
                 fqbn = "arduino:avr:uno"
@@ -633,6 +640,8 @@ class ArduinoSketchPanel(QWidget):
                          f"Libraries: {library_sources}\n\n")
             # Recoloring can advance the document revision, so compare the actual build input.
             self._compile_source = source
+            if self.board:  # the simulated radio is a part of the program
+                source = replace(source, files={**source.files, RADIO_FILE: esp_link.SOURCE.read_text(encoding="utf-8")})
             # Windows keeps a file while a stopped compiler still ends, so a leftover must not be an error.
             self._scratch = tempfile.TemporaryDirectory(prefix="mcu-sim-sketch-", ignore_cleanup_errors=True)
             root = Path(self._scratch.name)
@@ -687,9 +696,13 @@ class ArduinoSketchPanel(QWidget):
         self._deadline.start()
         arguments = ["compile", "--config-file", str(config), "--fqbn", fqbn,
                      "--jobs", str(jobs), "--no-color", "--build-path", str(root / "build")]
+        if self._roomy:
+            arguments.extend(("--board-options", ROOMY))
         if secret_flags:
             for language in ("cpp", "c"):
                 arguments.extend(("--build-property", f"compiler.{language}.extra_flags={secret_flags}"))
+        if self.board:
+            arguments.extend(("--build-property", f"build.extra_libs={esp_link.linker_options()}"))
         for folder in collections:
             collection = str(folder)
             if "," in collection:
@@ -726,6 +739,13 @@ class ArduinoSketchPanel(QWidget):
         self._append(self._decoder.decode(b"", final=True))
         # Failed code leaves whole files behind. A crash or a stop can leave half of one.
         finished = status == QProcess.ExitStatus.NormalExit
+        if finished and code != 0 and self.board and not self._roomy and "exceeds available space" in self._report:
+            self._roomy, self._report = self._compile_source.name, ""
+            self._append("\nThe sketch needs more room than the usual 1.25 MB, as WiFi and Bluetooth together do. It is compiled "
+                         "again with the partitions Huge APP (3 MB, no OTA). Choose them for the real board as well.\n\n")
+            self._deadline.start()
+            self._process.start(self._process.program(), [*self._process.arguments(), "--board-options", ROOMY])
+            return
         if finished and code == 0:
             self.refresh_key_digest()
         try:

@@ -10850,7 +10850,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 except Exception:
                     restore = []
                 if restore:
-                    gui.root.after(0, lambda: gui.log_section("Restoring default board tools"))
+                    gui.root.after(0, lambda: gui.log_section("Restoring default board tools and libraries"))
                     for problem in restore:  # Not a fault: the child prepares these now (after a first start's packs, stamps only).
                         gui.root.after(0, lambda problem=problem: gui.log_dim(problem))
                     restore_env = clean_bootstrap_environment()
@@ -10868,7 +10868,7 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                         restored = False
                     if not restored:
                         gui.root.after(0, lambda: gui.log_warn(
-                            "Some default board tools could not be restored; the next start tries again."))
+                            "Some default board tools or libraries could not be restored; the next start tries again."))
                     if getattr(gui, "_closed", False):
                         return
                 finish_bootstrap(offline_core)

@@ -50,7 +50,7 @@ Two Boards/
 ```
 
 - **New** creates a project with an empty circuit. **Ghost Sketch** is a temporary one, and saving it asks for a folder.
-- **Existing** opens a project, or an Arduino sketch, which is copied into a new project. **Recent** and **Open windows** go back to a project, and **Cloud** opens the sketches in your MCU Flasher account.
+- **Existing** opens a project, or an Arduino sketch, which is copied into a new project. **Recent** and **Open windows** go back to a project. **Cloud** has two sections: your simulator projects, with every board's sketch, and the sketches of your MCU Flasher account.
 - The menu above the code chooses the sketch of the board: one from this project, a new one, or **Add a sketch project…** for a copy of any other sketch. The original stays as it is.
 - Projects from before still open. Saving one puts its sketches into folders.
 
@@ -74,16 +74,20 @@ Parts and ESP32 boards also stand in a breadboard: drop one on the holes and its
 | Keep a pushbutton down while it runs | Right-click it. Right-click again to let it go |
 | Plug USB in or out | Click the board's USB plug |
 | Undo, redo, copy, paste, delete | `Ctrl+Z`, `Ctrl+Y`, `Ctrl+C`, `Ctrl+V`, `Delete` |
-| Move a part's name, or hide all names | Drag the name, or turn off **Labels** |
+| Choose a wire's color | Right-click the wire. **Edit colors…** changes the list |
+| Hide the panel on the right | Click the slim handle beside it |
+| Print | `Ctrl+P` |
 | Play or pause, reset, save, open | `F5`, `Ctrl+R`, `Ctrl+S`, `Ctrl+O` |
 
 - **Play** first compiles only the sketches that changed. **Compile & Upload** loads one board and leaves the others running.
 - **Stop** ends the simulation, so that you can change the circuit. **Reset** repairs broken parts and boards, restarts them with the code they have, and clears the Build Console and Serial Monitor of every board.
 - **Sketch** opens every file of the project: `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.md` with a preview, `.txt`, `.html`, `.css` and `.js`. The web files come after a divider.
 - The small red key beside those tabs opens MCU Flasher's Secret Keys. A sketch uses a key by its name, as it does there.
-- **Build** has the board's Build Console. The card at the lower left of the map lists how the build of every board went, and a click on a line opens its console.
+- **Build** has the board's Build Console. The card at the lower left of the map lists how the build of every board went.
+- **Inspector** shows the chosen board and every part wired to it, with the volts, amperes and watts that each one receives or delivers.
 - **Serial** shows and sends text at the baud rate you choose. It follows `Serial.begin()` until then. At another rate the text is unreadable, as on a real board.
-- **Schematic** draws the same circuit as a diagram. You can rearrange and rewire it, and export it as a PDF.
+- **Schematic** draws the same circuit as a diagram, which you can rearrange and rewire. **Components** beside it lists what the circuit is made of.
+- **Print** saves the circuit, the schematic and the table as one PDF, in the folder `Exports` beside your Arduino libraries (`_MCUFlasherByNaph_src`).
 - **Resources** shows the installed Arduino libraries and the library index, and installs more.
 
 ## AI
@@ -92,7 +96,7 @@ The **AI** tab has the assistants of MCU Flasher: Antigravity, Codex, Claude, He
 
 - place, move and wire parts, and change their settings
 - edit the sketches, compile and upload them, and run the circuit
-- press buttons, read the Inspector, the pins and the Serial Monitor, and take pictures of the circuit and the schematic
+- press buttons, use the Bluetooth phone, read the Inspector, the pins and the Serial Monitor, and take pictures of the circuit and the schematic
 
 You see each step on the circuit, and **Undo** takes back what it changed there. On Windows, open MCU Flasher once first, because the assistants come with it.
 
@@ -113,10 +117,18 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **Servo 360°** | `SIG`, `VCC`, `GND` | `SIG` → D9 (or another GPIO), `VCC` → 5V, `GND` → GND | Uses pulse width to set continuous speed and direction. Slows down below 5 V. Stops near 1,500 µs or when the signal or power drops. |
 | **DHT22** | `DATA`, `VCC`, `GND` | `DATA` → a digital pin with pull-up, `VCC` → 3.3 V or 5 V, `GND` → GND | Temperature and humidity controls drive the single-wire protocol. |
 | **HC-SR04** | `TRIG`, `ECHO`, `VCC`, `GND` | `TRIG` and `ECHO` → two digital pins, `VCC` → 5 V, `GND` → GND | Set distance from 2–400 cm. ECHO pulse width follows the distance. |
+| **Capacitors**: ceramic, film, electrolytic, tantalum, super | `1`, `2`, or `+`, `-` where the polarity matters | Across a supply to smooth it, in series to couple, or with diodes to step a voltage up. | They charge and discharge through time. Set the capacitance and the voltage rating in **Properties**. Too much voltage or the wrong polarity breaks one. |
 | **OLED SSD1306** | `SDA`, `SCL`, `VCC`, `GND` | `SDA` → A4, `SCL` → A5, `VCC` → 3.3 V or 5 V, `GND` → GND | I²C breakout with default address `0x3C` and optional `0x3D`. The canvas shows its framebuffer. |
-| **LCD 16×2 (HD44780)** | `RS`, `E`, `D0`–`D7`, `VCC`, `GND` | `VCC` → 5 V, `GND` → GND. In 4-bit mode use `RS`, `E`, and `D4`–`D7`. | The canvas displays character glyphs. Set the row and column count in Properties. |
+| **LCD** 16×2 to 20×4 | `GND`, `VCC`, `VO`, `RS`, `RW`, `E`, `D0`–`D7`, `A`, `K` | `VCC` → 5 V, `GND` and `RW` → GND. `VO` is the contrast, `A` and `K` the backlight. In 4-bit mode use `RS`, `E` and `D4`–`D7`. | Works with the LiquidCrystal library. Set the rows and columns in **Properties**. |
+| **LCD with I²C** | `GND`, `VCC`, `SDA`, `SCL` | `VCC` → 5 V, `SDA` → A4, `SCL` → A5 | Works with LiquidCrystal I2C. Address `0x27`, or another one in **Properties**. |
+| **TFT GMT130-V1.0** (ST7789, 240×240) | `GND`, `VCC`, `SCK`, `SDA`, `RES`, `DC`, `BLK` | `VCC` → 3.3 V, `SCK` → D13, `SDA` → D11, `RES` and `DC` → two digital pins | Works with ST7789 AVR and Adafruit's ST7789 library, which setup installs. The display has no CS pin, so use SPI mode 3. |
+| **Multimeter** | `V`, `COM`, `10A` | V: `V` and `COM` across a part. A: `10A` and `COM` in line with it. W: `10A` and `COM` in line, and `V` on the other side of the load. | Turn the rotary switch with a click or a scroll, also while the circuit runs. |
+| **WiFi router** | None | ESP32 boards join it by its name and password | Set name, password, channel, signal and internet under **Network settings…** in Inspector. |
+| **Bluetooth phone** | None | Finds the ESP32 boards that advertise | **Find devices**, connect, then read, write and listen to the values in Inspector. |
 
 The library also has digital ICs such as gates, shift registers and level shifters.
+
+On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 
 ## Power
 
@@ -130,13 +142,25 @@ The library also has digital ICs such as gates, shift registers and level shifte
 - A part over its limits shows a warning, heats up and then breaks. It stays broken until **Reset** or **Stop**.
 - A supply wired straight to ground takes the board down until that wire is gone.
 - An input pin that nothing drives reads HIGH and LOW at random, as on a real board. A pull-up or pull-down resistor, or `INPUT_PULLUP`, holds it.
-- The **AC supply** gives 0 to 250 V RMS at 1 to 400 Hz.
+- The **AC supply** gives 0 to 250 V RMS at 1 to 400 Hz. The + and − on its wires change sides with it.
 - Scroll over a knob of the DC supply to change it by 0.1.
 - A board with power lights its red LED. **TX** and **RX** flicker while it sends and receives serial data: green and blue on the ESP32-S3, one blue LED for both on the DevKit boards. The ESP32-C3 uses its RGB LED for that until your sketch lights it.
 
+## WiFi, Firebase and Bluetooth
+
+1. Place an ESP32 board and a **WiFi router** from **Components → Wireless**.
+2. Join it in the sketch as you would at home: `WiFi.begin("Simulator", "12345678");`
+3. Press **Play**. Inspector shows the board's address. **Open the board's web page** shows a web server of the sketch in your browser.
+
+The router passes the board on to the internet of your computer, so HTTPS, MQTT, time servers and a **Firebase** database work with the libraries and the address you would use on a real board. A sketch can also open its own network with `WiFi.softAP()`, and other boards can join it. Keep passwords and keys in Secret Keys and not in the sketch.
+
+For Bluetooth Low Energy use the BLE library of the ESP32 core, or NimBLE. A **Bluetooth phone** on the map finds the board, and two boards can talk to each other.
+
+A sketch with WiFi and Bluetooth together is often larger than the usual 1.25 MB. The simulator then compiles it with the partitions **Huge APP** and says so. Choose the same for the real board.
+
 ## ESP32 limits
 
-The ESP32 boards run in Espressif's QEMU emulator. DevKit V1, DevKitC V4 and ESP32-S3 have digital pins, PWM and single ADC readings. So does the ESP32-C3, on every pin of its header; its analog pins are GPIO 0 to 4. On the ESP32-S3 and ESP32-C3 a sketch also lights the RGB LED on the board. The emulator has no Wi-Fi or Bluetooth, no pin interrupts, and no I²C or SPI on the pins.
+The ESP32 boards run in Espressif's QEMU emulator. DevKit V1, DevKitC V4 and ESP32-S3 have digital pins, PWM and single ADC readings. So does the ESP32-C3, on every pin of its header; its analog pins are GPIO 0 to 4. On the ESP32-S3 and ESP32-C3 a sketch also lights the RGB LED on the board. WiFi, Bluetooth, I²C and SPI work in sketches that the simulator compiles, and not in a finished image. There are no pin interrupts, no classic Bluetooth and no ESP-NOW. Parts with fast signals on single pins, such as the DHT22, the HC-SR04, shift registers and the LCD without I²C, need an Uno; Inspector says so.
 
 To let two boards talk, join their GND pins and connect each TX to the other's RX: D1 and D0 on the Uno, GPIO 1 and 3 on the ESP32, GPIO 43 and 44 on the ESP32-S3, GPIO 21 and 20 on the ESP32-C3. `Serial1` and `Serial2` work on the pins that the sketch gives them. Both sketches need the same baud rate; the **Serial** page says when they differ, when GND is missing, or when TX meets TX. On the Uno, `SoftwareSerial` works on other pins up to 57600 baud, with another Uno or an ESP32. A board can also hear itself, with its TX wired to its RX. On an ESP32-S3 or ESP32-C3, compile with **USB CDC On Boot** disabled.
 

@@ -504,7 +504,8 @@ packages report the bootstrap command. Edit `direct/offline-packages.json` to
 add a custom platform or a registry library specification, then run setup while
 online. The default plan includes AVR, ESP32 and ESP8266 with Arduino, their
 upload/debug package variants. It installs no libraries: a sketch's libraries
-come from Resources (ArduinoOTA ships inside the ESP32 and ESP8266 cores).
+come from Resources, where Bootstrap puts the ones for ST7789 displays
+(ArduinoOTA ships inside the ESP32 and ESP8266 cores).
 An arbitrary sketch may need additional libraries in that plan. Initial setup
 can take substantial time and storage; subsequent launches need no network
 probe. To use a separate plan, run `python3 direct/ubuntu/setup.py --plan "/path/to/plan.json"`.

@@ -14,7 +14,7 @@ class DCLoad:
         branches = []
         neighbors = defaultdict(set)
         for part in parts:
-            for first, second, ohms, drop in () if part.broken else part.conductors():
+            for first, second, ohms, drop in () if part.broken or part.STORES else part.conductors():
                 a, b = nets.get((part.id, first)), nets.get((part.id, second))
                 if a is None or b is None or a == b:
                     continue

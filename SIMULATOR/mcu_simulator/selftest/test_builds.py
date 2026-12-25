@@ -14,6 +14,7 @@ os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QPointF, QSettings, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 from gui import theme
@@ -41,6 +42,9 @@ build, sketch = Path(args[args.index("--build-path") + 1]), Path(args[-1])
 source = next(sketch.glob("*.ino"))
 text = source.read_text(encoding="utf-8")
 flags = [args[index + 1] for index, arg in enumerate(args) if arg == "--build-property"]
+if ":esp32:" in args[args.index("--fqbn") + 1]:
+    assert flags.pop().startswith("build.extra_libs=-Wl,--wrap="), "The simulated radio replaces the drivers"
+    assert (sketch / "src" / "mcu_simulator" / "link.c").is_file()
 injected, dependency = "", ""
 if flags:
     assert [flag.split("=")[0] for flag in flags] == ["compiler.cpp.extra_flags", "compiler.c.extra_flags"]
@@ -166,12 +170,18 @@ def check_play_and_upload(log: Path) -> None:
     assert window.engine.cpu_cycles() > clock, "The circuit's own time must carry on through an upload"
     until(lambda: light() == 0)
 
-    card, notice = window._build_card._rows, window._build_notice
-    said = lambda uid=MCU: (card[uid].name.text(), card[uid].state.text(), card[uid].spinner.is_busy())
+    card, notice = window._build_card, window._build_notice
+    said = lambda uid=MCU: (*(label.text() for label in card._rows[uid][:2]), card._rows[uid][2].is_busy())
     assert said() == ("Arduino Uno R3", "Compilation Successful", False)
     panel.editor.setPlainText("BROKEN")
     page = window._board_pages.currentWidget()
+    QTest.mouseClick(card, Qt.MouseButton.LeftButton, pos=card._rows[MCU][0].geometry().center())
+    assert window._board_pages.currentWidget() is page and card.isVisible(), "The list of builds only shows"
+    card.close_button.click()
+    window._show_builds()
+    assert not card.isVisible(), "Closed with its x, it stays away"
     panel.compile_button.click()
+    assert card.isVisible(), "The next build brings it back"
     assert said() == ("Arduino Uno R3", "Compiling", True) and not notice.isVisible()
     until(panel.compile_button.isEnabled)
     assert "could not compile" in console.toPlainText()
@@ -217,7 +227,7 @@ def check_play_and_upload(log: Path) -> None:
         assert first_run[3] < second_run[4] and second_run[3] < first_run[4], "Boards must compile side by side"
         assert first_run[1] != second_run[1], "Boards must not share a build folder"
         assert {text.split("// ")[1] for text in loaded} == {second, third} and window.engine.running
-        assert list(card) == [MCU, second, third] and {said(uid)[1] for uid in card} == {"Compilation Successful"}
+        assert list(card._rows) == [MCU, second, third] and {said(uid)[1] for uid in card._rows} == {"Compilation Successful"}
         for uid in (second, third):  # the emulators do not run here
             window._programs[uid].serial.append_bytes(b"old")
             assert window._programs[uid].sketch.console.toPlainText()

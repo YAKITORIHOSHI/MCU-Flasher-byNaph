@@ -119,7 +119,8 @@ class _CloudUploadDialog(GlassDialog):
 
     def __init__(self, root="", parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Upload local sketch")
+        noun = getattr(parent, "_noun", "sketch")
+        self.setWindowTitle(f"Upload local {noun}")
         self.setModal(True)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
@@ -131,17 +132,17 @@ class _CloudUploadDialog(GlassDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
         self._body_scroll, body, content = _prompt_body(self._glass, layout)
-        heading = QLabel("Upload a local sketch", body)
+        heading = QLabel(f"Upload a local {noun}", body)
         heading.setObjectName("cloud-heading")
         content.addWidget(heading)
-        description = QLabel("Choose a sketch folder and its cloud name.", body)
+        description = QLabel(f"Choose a {noun} folder and its cloud name.", body)
         description.setWordWrap(True)
         content.addWidget(description)
         row = QHBoxLayout()
         self.folder = QLineEdit(root, body)
         self.folder.setReadOnly(True)
         self.folder.setMinimumWidth(0)
-        self.folder.setPlaceholderText("Choose a sketch folder")
+        self.folder.setPlaceholderText(f"Choose a {noun} folder")
         self.folder.setAccessibleName("Local sketch folder to upload")
         row.addWidget(self.folder, 1)
         self.browse_button = QPushButton("Browse", body)
@@ -151,10 +152,10 @@ class _CloudUploadDialog(GlassDialog):
         self.name = QLineEdit(Path(root).name if root else "", body)
         self.name.setMaxLength(100)
         self.name.setMinimumWidth(0)
-        self.name.setPlaceholderText("Sketch name")
+        self.name.setPlaceholderText(f"{noun.capitalize()} name")
         self.name.setAccessibleName("Cloud sketch name")
         content.addWidget(self.name)
-        note = QLabel("Sketch source files and notes are included.", body)
+        note = QLabel(getattr(parent, "_upload_note", "Sketch source files and notes are included."), body)
         note.setObjectName("cloud-secondary")
         note.setWordWrap(True)
         content.addWidget(note)
@@ -178,7 +179,7 @@ class _CloudUploadDialog(GlassDialog):
             _fit_prompt_fields((self.folder, self.name)))
 
     def _browse(self):
-        path = QFileDialog.getExistingDirectory(self, "Choose a local sketch folder", self.folder.text())
+        path = QFileDialog.getExistingDirectory(self, self.folder.placeholderText(), self.folder.text())
         if path:
             self.folder.setText(path)
             self.name.setText(Path(path).name)
@@ -190,7 +191,8 @@ class _CloudSketchActionDialog(GlassDialog):
     def __init__(self, name, parent, *, matches=None):
         super().__init__(parent)
         self.choice = ""
-        self.setWindowTitle("Sketch already exists" if matches else "Rename cloud sketch")
+        noun = parent._noun
+        self.setWindowTitle(f"{noun.capitalize()} already exists" if matches else f"Rename cloud {noun}")
         card = GlassCard(self, radius=10)
         card.set_palette(parent._palette)
         outer = QVBoxLayout(self)
@@ -213,7 +215,7 @@ class _CloudSketchActionDialog(GlassDialog):
         self.target.setMinimumWidth(0)
         self.target.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         if matches:
-            note.setText(f'A sketch named “{name}” already exists. Replace its cloud sources and keep version history, or save a numbered copy.')
+            note.setText(f'A {noun} named “{name}” already exists. Replace its cloud sources and keep version history, or save a numbered copy.')
             self.name.hide()
             for row in matches:
                 self.target.addItem(f"{row['name']} · Updated {CloudSketchPanel._display_time(row.get('updated_at'))}",
@@ -223,7 +225,7 @@ class _CloudSketchActionDialog(GlassDialog):
             self.target.setVisible(len(matches) > 1)
             content.addWidget(self.target)
         else:
-            note.setText("Enter a new name. The sketch's folder and main .ino on this computer are renamed with it.")
+            note.setText(f"Enter a new name. The {noun}'s folder and main {parent._main_file} on this computer are renamed with it.")
             self.target.hide()
             content.addWidget(self.name)
         content.addStretch(1)
@@ -408,6 +410,7 @@ class CloudSketchPanel(QWidget):
             "Account created. Loading your sketches…")),
     }
     LOADING_ELAPSED_AFTER_SECONDS = 5
+    _noun, _main_file = "sketch", ".ino"  # What the list holds: MCU Simulator also keeps whole projects.
 
     def __init__(self, backend=None, parent=None, *, service=None, this_sketch=False, sign_in_only=False):
         super().__init__(parent)
@@ -811,6 +814,10 @@ class CloudSketchPanel(QWidget):
             self._scroll.ensureWidgetVisible(watched, 8, 12)
         return super().eventFilter(watched, event)
 
+    @property
+    def _plural(self):
+        return self._noun + ("es" if self._noun.endswith("sketch") else "s")
+
     def _active_root(self):
         return str(getattr(self._backend, "sketch_dir_path", None) or "")
 
@@ -861,12 +868,19 @@ class CloudSketchPanel(QWidget):
         if load_sketches and state["authenticated"] and progress:
             progress(2)
         if load_sketches or not state["authenticated"]:
-            state["sketches"] = (service.list_sketches() if not self._this_sketch else
+            state["sketches"] = (self._cloud_rows() if not self._this_sketch else
                                  [service.sketch(state["link"]["sketch_id"])] if self._own_link(state) else []
                                  ) if state["authenticated"] else []
         if include_saved:
             state["saved_login"] = service.saved_login()
         return state
+
+    def _cloud_rows(self):
+        return self._service.list_sketches()
+
+    def _shown_rows(self, rows):
+        """The rows of the account that the list shows."""
+        return rows
 
     @staticmethod
     def _own_link(state):
@@ -1000,7 +1014,7 @@ class CloudSketchPanel(QWidget):
                             value = self._backend.rename_arduino_sketch_folder(str(value), response["rename_to"])
                             response = self._open_sketch(value)
                     if response.get("success"):
-                        self._status.setText("Cloud sketch opened.")
+                        self._status.setText(f"Cloud {self._noun} opened.")
                         self._complete_job()
                         self.cloud_opened.emit(str(value))
                         return
@@ -1021,14 +1035,14 @@ class CloudSketchPanel(QWidget):
             self._scroll.ensureWidgetVisible(self._history_box, 8, 12)
             self._status.setText("Choose a version to restore.")
         elif kind == "upload":
-            self._status.setText(f"Uploaded {(value or {}).get('name', 'local sketch')}.")
+            self._status.setText(f"Uploaded {(value or {}).get('name', f'local {self._noun}')}.")
         elif kind == "rename_sketch":
-            self._status.setText(f"Cloud sketch renamed to {(value or {}).get('name', '')}.")
+            self._status.setText(f"Cloud {self._noun} renamed to {(value or {}).get('name', '')}.")
         elif kind == "delete_sketch":
-            self._status.setText("Cloud sketch deleted. Local sketch files are kept.")
+            self._status.setText(f"Cloud {self._noun} deleted. Local {self._noun} files are kept.")
         elif kind == "push":
             when = self._display_time((value or {}).get("updated_at"))
-            self._status.setText(f"Cloud sketch updated {when}." if when else "Cloud sketch updated.")
+            self._status.setText(f"Cloud {self._noun} updated {when}." if when else f"Cloud {self._noun} updated.")
             refresh_link = getattr(self._backend, "refresh_cloud_project_link", None)
             if callable(refresh_link):
                 refresh_link()
@@ -1055,12 +1069,12 @@ class CloudSketchPanel(QWidget):
             self._status.setText("Account and cloud sketches deleted." if kind == "delete" else
                                  "Signed out and saved login removed." if kind == "forget" else "Signed out.")
         elif kind == "initialize":
-            self._status.setText((("Connected to your cloud account." if self._this_sketch else "Select a sketch to open.")
+            self._status.setText((("Connected to your cloud account." if self._this_sketch else f"Select a {self._noun} to open.")
                                   if self._state.get("authenticated") else
                                   "Sign in to access your cloud sketches.") if result.get("state", {}).get("connectivity")
                                  else "Cloud service is unreachable. Please check your internet connection.")
         else:
-            self._status.setText("Cloud sketches are ready." if self._state.get("authenticated") else
+            self._status.setText(f"Cloud {self._plural} are ready." if self._state.get("authenticated") else
                                  "Sign in to open or upload cloud sketches." if self._state.get("configured") else
                                  "The built-in cloud connection is unavailable.")
         if result.get("refresh_error") and not result.get("error"):
@@ -1083,7 +1097,7 @@ class CloudSketchPanel(QWidget):
                              f"“{row.get('name', 'This sketch')}” is saved in your cloud.\n\n"
                              "Download that copy and work on it from now on? Only the downloaded copy can push and "
                              "pull its changes, or push them by itself with Cloud Auto-Save in Settings. "
-                             "Your local sketch stays as it is.",
+                             f"Your local {self._noun} stays as it is.",
                              QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
         prompt.setTextFormat(Qt.TextFormat.PlainText)
         prompt.setDefaultButton(QMessageBox.StandardButton.Yes)
@@ -1253,7 +1267,7 @@ class CloudSketchPanel(QWidget):
             selected = self._selected_sketch().get("id")
             self._sketches.clear()
             target = None
-            for row in state["sketches"][:100]:
+            for row in self._shown_rows(state["sketches"])[:100]:
                 name = row.get("name", "Cloud sketch")
                 updated = self._display_time(row.get("updated_at"))
                 detail = f"Updated {updated} · {row.get('file_count', 0)} files"
@@ -1274,7 +1288,7 @@ class CloudSketchPanel(QWidget):
                     target = item
             self._sketches.setCurrentItem(target or self._sketches.item(0))
             self._empty.setVisible(not self._sketches.count() and not self._this_sketch)
-            self._empty.setText("No cloud sketches yet. Upload a local sketch to begin." if authenticated else "Sign in to see your sketches.")
+            self._empty.setText(f"No cloud {self._plural} yet. Upload a local {self._noun} to begin." if authenticated else "Sign in to see your sketches.")
         link = self._state.get("link")
         if self._own_link(self._state):
             metadata = next((row for row in self._state.get("sketches", [])
@@ -1284,12 +1298,12 @@ class CloudSketchPanel(QWidget):
             updated = self._display_time(metadata.get("updated_at")) if metadata.get("revision") == link["revision"] else ""
             detail = (f"Updated {updated}" if updated else "A newer copy is in the cloud: Pull gets it"
                       if metadata.get("revision", 0) > link["revision"] else "")
-            self._linked.setText(f"Open sketch: {name}" + (f"\n{detail}" if detail else ""))
+            self._linked.setText(f"Open {self._noun}: {name}" + (f"\n{detail}" if detail else ""))
         elif link:
-            self._linked.setText("This sketch is linked to another cloud account.\n"
+            self._linked.setText(f"This {self._noun} is linked to another cloud account.\n"
                                  "Sign in with that account to push or pull it.")
         else:
-            self._linked.setText("This is a local sketch.\nUpload it to save it in your cloud.")
+            self._linked.setText(f"This is a local {self._noun}.\nUpload it to save it in your cloud.")
         self._update_controls()
         self._fit_centered_content()
 
@@ -1574,8 +1588,8 @@ class CloudSketchPanel(QWidget):
         row = dict(self._selected_sketch())
         if not row:
             return
-        prompt = QMessageBox(QMessageBox.Icon.Warning, "Delete cloud sketch",
-                             f'Permanently delete “{row.get("name", "Cloud sketch")}” and its cloud version history? Local sketch files are kept.',
+        prompt = QMessageBox(QMessageBox.Icon.Warning, f"Delete cloud {self._noun}",
+                             f'Permanently delete “{row.get("name", "Cloud sketch")}” and its cloud version history? Local {self._noun} files are kept.',
                              QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
         prompt.setTextFormat(Qt.TextFormat.PlainText)
         prompt.setDefaultButton(QMessageBox.StandardButton.No)
@@ -1593,7 +1607,7 @@ class CloudSketchPanel(QWidget):
         choice, row = dialog.choice, dialog.target.currentData()
         dialog.deleteLater()
         if not accepted:
-            self._status.setText("Upload cancelled. Cloud sketches are kept.")
+            self._status.setText(f"Upload cancelled. Cloud {self._plural} are kept.")
             return
         options = {"duplicate": True} if choice == "copy" else {"replace_id": row["id"], "expected_revision": row["revision"]}
         self._upload_local(root=conflict["root"], name=conflict["name"], options=options)
@@ -1605,14 +1619,14 @@ class CloudSketchPanel(QWidget):
         root = root if root is not None else self._local_path.text().strip()
         name = name if name is not None else self._name.text().strip() or None
         if not root:
-            self._status.setText("Choose a local sketch folder to upload.")
+            self._status.setText(f"Choose a local {self._noun} folder to upload.")
             return
         def upload():
             from main.core.constants import is_application_codebase_dir
             if is_application_codebase_dir(root):
                 raise ValueError("Choose a sketch folder; the MCU Flasher application cannot be uploaded as a sketch.")
             return self._service.upload_project(root, name=name, **(options or {}))
-        self._with_saved_project(root, lambda: self._request("upload", "Uploading local sketch…", upload, project_io=True))
+        self._with_saved_project(root, lambda: self._request("upload", f"Uploading local {self._noun}…", upload, project_io=True))
 
     def _open_cloud(self, row=None):
         if not self._state.get("authenticated"):
@@ -1635,7 +1649,7 @@ class CloudSketchPanel(QWidget):
                     raise CloudLocalCopy(working, sketch_id, row.get("name") or working.name, edited, moved)
                 return working
             return self._service.pull_project(sketch_id)
-        self._request("open", "Opening the cloud sketch…", download)
+        self._request("open", f"Opening the cloud {self._noun}…", download)
 
     def _resolve_local_conflict(self, conflict):
         if self._closed or self._busy or not self._state.get("authenticated") or not self._can_change_project():
@@ -1700,7 +1714,7 @@ class CloudSketchPanel(QWidget):
         link = self._current_link()
         if link:
             root = self._active_root()
-            self._with_saved_project(root, lambda: self._request("push", "Pushing saved sketch…",
+            self._with_saved_project(root, lambda: self._request("push", f"Pushing saved {self._noun}…",
                 lambda: self._service.push_project(root, link["sketch_id"], link["revision"]), project_io=True))
 
     def _pull_current(self):
@@ -1719,8 +1733,8 @@ class CloudSketchPanel(QWidget):
         if not link or not self._can_change_project():
             return
         root = self._active_root()
-        title = f"Restore the copy of {self._revisions.currentText()}" if revision else "Pull latest cloud sketch"
-        if QMessageBox.question(self, title, "Replace this sketch's linked source files with the cloud version? Unsaved editor changes will be discarded. A recovery copy of saved source files is kept.",
+        title = f"Restore the copy of {self._revisions.currentText()}" if revision else f"Pull latest cloud {self._noun}"
+        if QMessageBox.question(self, title, f"Replace this {self._noun}'s linked source files with the cloud version? Unsaved editor changes will be discarded. A recovery copy of saved source files is kept.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         if root != self._active_root() or not self._can_change_project():
@@ -1762,7 +1776,7 @@ class CloudSketchPanel(QWidget):
             for form in self._forms:
                 form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows if compact else QFormLayout.RowWrapPolicy.DontWrapRows)
         if hasattr(self, "_open_btn"):
-            self._open_btn.setText("Open" if compact else "Open sketch")
+            self._open_btn.setText("Open" if compact else f"Open {self._noun}")
             self._upload_btn.setText("Upload" if compact else "Upload local")
             self._push_btn.setText("Push" if compact else "Push changes")
             self._pull_btn.setText("Pull" if compact else "Pull latest")

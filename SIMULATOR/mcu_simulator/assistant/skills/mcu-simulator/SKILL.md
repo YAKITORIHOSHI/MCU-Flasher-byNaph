@@ -20,7 +20,7 @@ Run `{sim} COMMAND` from the project folder. It prints the answer, and ends with
 | Build a circuit | `add`, `move`, `plug`, `turn`, `mirror`, `wire`, `set`, `delete`, `usb`, `undo`, `redo` |
 | Give a board code | edit its file in `sketches/`, `sketch` |
 | Compile and run | `upload [BOARD]`, `play`, `pause`, `stop`, `reset`, `wait`, `log` |
-| Act as the person's hand | `press`, `hold`, `release`, `set` on a sensor or knob while it runs |
+| Act as the person's hand | `press`, `hold`, `release`, `phone`, `set` on a sensor, knob or meter while it runs |
 | Read what happens | `inspect`, `serial`, `send`, `baud` |
 | Keep the work | `save` |
 

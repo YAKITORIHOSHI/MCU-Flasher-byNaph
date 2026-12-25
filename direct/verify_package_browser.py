@@ -173,14 +173,14 @@ class BrowserWindowChecks(QtBrowserFixture):
         self.select(tab)
         target = self.folder / "typed"
         window.folder_entry.setText(str(target))
-        with patch.object(window, "_prompt_download_option", return_value=""):
+        with patch.object(window._tasks, "start"):
             tab.download_btn.click()
         expected = str(target / "_MCUFlasherByNaph_src")
         self.assertEqual(window._download_dir, expected)
         self.assertEqual(window.folder_entry.text(), expected)
         self.assertTrue(os.path.isdir(expected))
 
-    def test_download_starts_the_worker_with_the_chosen_format_and_cancels(self):
+    def test_download_extracts_without_asking_and_cancels(self):
         window, tab = self.app, self.app.lib_tab
         tab.populate({"Sensor": library("Sensor")})
         self.select(tab)
@@ -193,8 +193,7 @@ class BrowserWindowChecks(QtBrowserFixture):
             entered.set()
             release.wait(2)
             window._post_ui(window._download_cancelled, tab)
-        with patch.object(window, "_prompt_download_option", return_value="both"), \
-                patch.object(window, "_download_worker", side_effect=worker):
+        with patch.object(window, "_download_worker", side_effect=worker):
             tab.download_btn.click()
             self.until(entered.is_set)
             self.assertEqual(tab.download_btn.text(), "Cancel")
@@ -207,7 +206,8 @@ class BrowserWindowChecks(QtBrowserFixture):
             self.until(lambda: not window._busy)
         self.settle()
         self.assertEqual(calls[0][1], "https://example.invalid/Sensor-1.0.0.zip")
-        self.assertEqual(calls[0][4], "both")
+        self.assertEqual(calls[0][4], "folder")
+        self.assertEqual(self.dialogs, [], "A download asks for no format")
         self.assertEqual(window.status_label.text(), "Download cancelled")
         self.assertEqual(window.progress.maximum(), 1)
 
@@ -350,22 +350,6 @@ class BrowserWindowChecks(QtBrowserFixture):
         self.assertEqual(self.dialogs[0][0], "critical")
         self.assertIn("Fixture in use", self.dialogs[0][1][2])
         self.assertTrue(package.exists())
-
-    def test_download_options_dialog_offers_exactly_the_available_formats(self):
-        dialog = pb.DownloadOptionsDialog(self.app, "core.zip")
-        self.addCleanup(dialog.deleteLater)
-        buttons = {button.text(): button for button in dialog.findChildren(QPushButton)}
-        self.assertEqual(set(buttons), {"Folder / Extracted (Default)", "Both (ZIP & Folder)", "Archive Only", "Cancel"})
-        self.assertTrue(buttons["Folder / Extracted (Default)"].isDefault())
-        buttons["Both (ZIP & Folder)"].click()
-        self.assertEqual(dialog.result_option, "both")
-        available = pb.DownloadOptionsDialog(self.app, "core.zip", already_available=True)
-        self.addCleanup(available.deleteLater)
-        buttons = {button.text(): button for button in available.findChildren(QPushButton)}
-        self.assertFalse(buttons["Extracted (Already Available)"].isEnabled())
-        self.assertFalse(buttons["Both (Already Available)"].isEnabled())
-        buttons["Archive Only (ZIP)"].click()
-        self.assertEqual(available.result_option, "zip")
 
     @unittest.skipIf(sys.platform == "win32", "Windows retires through its trigger files, tested separately")
     def test_sleeping_window_retains_its_process_and_force_exit_retires_everything(self):

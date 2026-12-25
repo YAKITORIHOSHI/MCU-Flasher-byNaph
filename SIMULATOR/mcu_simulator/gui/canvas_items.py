@@ -30,6 +30,8 @@ from sim.parts import create_part
 from sim.parts.basic import BreadboardPart
 from sim.parts.diodes import DiodePart
 from sim.parts.integrated import ACSupply, DCSupply, LogicIC
+from sim.parts.meter import MultimeterPart
+from sim.parts.wireless import WIRELESS, WifiRouterPart
 
 POWER_WIRE_COLOR = "#d92626"
 BOARD_BLUE = "#0f5f8f"
@@ -46,7 +48,6 @@ PIN_NAMES = {
     "ldr": {"S": "AO"}, "buzzer": {"S": "2", "GND": "1"},
     "servo": {"SIG": "PWM", "VCC": "V+", "GND": "GND"},
     "dht22": {"DATA": "SDA"}, "oled": {"SDA": "DATA", "SCL": "CLK", "VCC": "VIN"},
-    "lcd": {"VCC": "VDD", "GND": "VSS"},
 }
 
 
@@ -137,6 +138,7 @@ def _trace_color(style, color=None) -> QColor:
     return QColor(theme.ok_color())
 
 
+PULSES = ((5, 8.5), (5, 3.5), (8, 3.5), (8, 8.5), (11, 8.5), (11, 3.5), (14, 3.5), (14, 8.5))  # the square wave of a PWM marker
 PWM_HOLD_SECONDS = 0.5  # keep showing 0/255 when analogWrite() hits either end
 
 
@@ -152,11 +154,10 @@ def is_pwm_label(label) -> bool:
 @lru_cache(maxsize=96)
 def _flow_badge(label: str, resolution: int) -> QPixmap:
     pwm = is_pwm_label(label)
-    text = f"~ {label}" if pwm else ""
     font = QFont()
     font.setPixelSize(8)
     font.setBold(True)
-    width = math.ceil(QFontMetricsF(font).horizontalAdvance(text)) + 9 if pwm else 12
+    width = math.ceil(QFontMetricsF(font).horizontalAdvance(label)) + 23 if pwm else 12
     image = QPixmap(width * resolution, 12 * resolution)
     image.fill(Qt.GlobalColor.transparent)
     with QPainter(image) as painter:
@@ -175,13 +176,12 @@ def _flow_badge(label: str, resolution: int) -> QPixmap:
         painter.setPen(ink)
         if pwm:
             painter.setFont(font)
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
-        elif label == "~":
-            wave = QPainterPath(center - QPointF(3, 0))
-            wave.quadTo(center + QPointF(-1.5, -4), center)
-            wave.quadTo(center + QPointF(1.5, 4), center + QPointF(3, 0))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(wave)
+            painter.drawText(rect.adjusted(14, 0, -3, 0), Qt.AlignmentFlag.AlignCenter, label)
+            ink.setWidthF(1.2)
+            ink.setCapStyle(Qt.PenCapStyle.SquareCap)
+            ink.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(ink)
+            painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in PULSES]))
         else:
             painter.drawLine(center - QPointF(2.4, 0), center + QPointF(2.4, 0))
             if label == "+":
@@ -232,10 +232,12 @@ def _part_silhouette(kind: str, props: tuple) -> tuple[QPainterPath, QPainterPat
     return _silhouette(lambda painter: item.draw_body(painter, item.wire_body()), item.body_bounds())
 
 
-def _outline_group(item, painter: QPainter, outline: QPainterPath) -> None:
-    """Show which parts are chosen while there are several. One chosen part carries no mark."""
-    if item.isSelected() and item.scene() is not None and len(item.scene().selectedItems()) > 1:
-        painter.setPen(QPen(QColor(theme.accent()), 1.6))
+def _outline_chosen(item, painter: QPainter, outline: QPainterPath) -> None:
+    """Outline a chosen part or board along its own drawing. Its readings are in the Inspector."""
+    if item.isSelected():
+        pen = QPen(QColor(theme.accent()), 2.2)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(outline)
 
@@ -243,7 +245,6 @@ def _outline_group(item, painter: QPainter, outline: QPainterPath) -> None:
 class PartItem(StressMarks, QGraphicsObject):
     """Base class: owns the engine part, draws body + pads, handles wiring."""
 
-    CAPTION_GAP = 6
     PLUGS = True  # its pins fit the holes of a breadboard
     LOOKS = ("cols", "rows", "horn")  # the properties that change its outline
 
@@ -258,11 +259,8 @@ class PartItem(StressMarks, QGraphicsObject):
         self._last_state = None
         self._last_live = False
         self.mirrored = False
-        self.caption_offset = QPointF()  # how far the name was moved from its place, in the part's own directions
         self._hit = None  # its look, and the area it covers with it
-        self._named = None  # what the name's place depends on, its box there, and the area it takes
         self._layout_pads()
-        self._measure_caption()
         center = self.wire_body().center()
         self.setTransformOriginPoint(snap(center.x()), snap(center.y()))
         self.setZValue(5)
@@ -282,17 +280,13 @@ class PartItem(StressMarks, QGraphicsObject):
         return self._pads
 
     def refresh(self) -> None:
-        if self.caption() != self._caption:
-            self.prepareGeometryChange()
-            self._measure_caption()
-            self.update()
         state, live = self.part.state(), self.part.live
         if state != self._last_state or live != self._last_live:
             self._last_state, self._last_live = state, live
             self.update()
 
     def boundingRect(self) -> QRectF:
-        return self.body_bounds().united(self.caption_bounds())
+        return self.body_bounds()
 
     def body_bounds(self) -> QRectF:
         # Include contact hover labels around the component.
@@ -300,7 +294,7 @@ class PartItem(StressMarks, QGraphicsObject):
         return QRectF(-40, -25, w + 80, h + 63)
 
     def footprint(self) -> QRectF:
-        """Body + caption box used for auto-placement and hit tests."""
+        """The room it takes when parts are placed one after the other."""
         w, h = self.part.SIZE
         return QRectF(-10, -10, w + 20, h + 36)
 
@@ -310,12 +304,6 @@ class PartItem(StressMarks, QGraphicsObject):
     def routing_body(self) -> QRectF:
         w, h = self.part.SIZE
         return QRectF(0, 0, snap(w), snap(h))
-
-    def keepout(self) -> QRectF:
-        """Area traces keep clear of: the body plus the caption under it, so a
-        wire never runs through a part's name."""
-        w, h = self.part.SIZE
-        return QRectF(0, 0, w, h + 28)
 
     def body(self) -> tuple[QPainterPath, QPainterPath]:
         """What the drawing covers: the area that a click takes hold of, and its outline."""
@@ -340,16 +328,7 @@ class PartItem(StressMarks, QGraphicsObject):
             area = QPainterPath(self.body()[0])
             area.addPath(self._pin_reach())
             self._hit = look, area
-        if not self.captioned:
-            return self._hit[1]
-        path = QPainterPath(self._hit[1])
-        path.addRect(self.caption_bounds())
-        return path
-
-    @property
-    def captioned(self) -> bool:
-        """Whether its name shows on the canvas."""
-        return getattr(self.scene(), "captions", True)
+        return self._hit[1]
 
     def _layout_pads(self) -> None:
         key = self.art_key()
@@ -365,57 +344,8 @@ class PartItem(StressMarks, QGraphicsObject):
 
     # ── painting ─────────────────────────────────────────────────────────────
     def caption(self) -> str:
+        """What messages, the schematic and the parts list call it. The map itself shows no names."""
         return self.part.LABEL
-
-    @staticmethod
-    @lru_cache(maxsize=1)
-    def _caption_font() -> QFont:
-        font = QFont()
-        font.setPointSizeF(8.2)
-        font.setWeight(QFont.Weight.DemiBold)
-        return font
-
-    def _measure_caption(self) -> None:
-        self._caption = self.caption()
-        self._caption_width = math.ceil(QFontMetricsF(self._caption_font()).horizontalAdvance(self._caption)) + 4
-
-    def caption_bounds(self) -> QRectF:
-        return QRectF(self._caption_place()[1])
-
-    def _caption_slot(self) -> QRectF:
-        return QRectF(self._caption_place()[0])
-
-    def _caption_place(self) -> tuple[QRectF, QRectF]:
-        """The name's box, and the area it takes. Qt asks for it several times in every frame."""
-        place = (self._caption_width, self.caption_offset.toTuple(), self.rotation(), self.mirrored, self.part.SIZE,
-                 self._look(), len(self._pads))
-        if self._named is None or self._named[0] != place:
-            slot = self._measure_slot()
-            self._named = place, slot, self._upright_transform(slot.center()).mapRect(slot)
-        return self._named[1:]
-
-    def set_caption_offset(self, offset: QPointF) -> None:
-        if offset != self.caption_offset:
-            self.prepareGeometryChange()
-            self.caption_offset = offset
-            self.update()
-
-    def caption_frame(self) -> QRectF:
-        """The drawing that the name stands beside."""
-        key = self.art_key()
-        return _art_box(key, self.wire_body()) if key in WOKWI_ART else self.wire_body()
-
-    def _measure_slot(self) -> QRectF:
-        """The name's box: under the drawing, or above it when pins leave its lower edge, plus what a person moved."""
-        frame = self.caption_frame()
-        pins_below = any(frame.left() + GRID < pad.pos.x() < frame.right() - GRID
-                         and pad.pos.y() > frame.bottom() - frame.height() / 3 for pad in self._pads)
-        direction, edge = (-1, frame.top()) if pins_below else (1, frame.bottom())
-        slot = QRectF(0, 0, self._caption_width, 14)
-        reach = slot.width() if self.rotation() % 180 else slot.height()  # the text stays upright when the part turns
-        slot.moveCenter(QPointF(frame.center().x(), edge + direction * (self.CAPTION_GAP + reach / 2))
-                        + self.caption_offset)
-        return slot
 
     def _upright_transform(self, anchor: QPointF) -> QTransform:
         # The orthogonal part transform can be inverted by transposing its axes.
@@ -431,21 +361,6 @@ class PartItem(StressMarks, QGraphicsObject):
         painter.setTransform(self._upright_transform(area.center()), combine=True)
         painter.drawText(area, alignment, text)
         painter.restore()
-
-    def _edge_readout(self, edge: QPointF, direction: int, width: float):
-        height = 14
-        outward = self.sceneTransform().m21() * direction
-        extent = width if abs(outward) > .5 else height
-        center = edge + QPointF(0, direction * (6 + extent / 2))
-        rect = QRectF(0, 0, width, height)
-        rect.moveCenter(center)
-        if outward < -.5:
-            horizontal = Qt.AlignmentFlag.AlignRight
-        elif outward > .5:
-            horizontal = Qt.AlignmentFlag.AlignLeft
-        else:
-            horizontal = Qt.AlignmentFlag.AlignHCenter
-        return rect, horizontal | Qt.AlignmentFlag.AlignVCenter
 
     def _upright_display(self, painter: QPainter, area: QRectF) -> QRectF:
         center = area.center()
@@ -473,13 +388,7 @@ class PartItem(StressMarks, QGraphicsObject):
         w, h = self.part.SIZE
         self.draw_body(painter, QRectF(0, 0, w, h))
         self.paint_stress(painter, self.stress_area())
-        _outline_group(self, painter, self.body()[1])
-
-    def paint_caption(self, painter: QPainter) -> None:
-        """Draw the name. The scene does this after every part, so a name on top of another part stays in view."""
-        painter.setPen(QColor(theme.Theme.TEXT_BRIGHT))
-        painter.setFont(self._caption_font())
-        self._draw_label(painter, self._caption_slot(), self._caption)
+        _outline_chosen(self, painter, self.body()[1])
 
     def paint_pin_focus(self, painter: QPainter, pad: Pad) -> None:
         _terminal_focus(painter, pad.pos)
@@ -502,17 +411,6 @@ class PartItem(StressMarks, QGraphicsObject):
         _paint_art(painter, key, _art_box(key, rect))
 
     # ── events ───────────────────────────────────────────────────────────────
-    def hoverMoveEvent(self, event):
-        if getattr(self.scene(), "editable", False) and self.captioned and self.caption_bounds().contains(event.pos()):
-            self.setCursor(Qt.CursorShape.SizeAllCursor)
-        else:
-            self.unsetCursor()
-        super().hoverMoveEvent(event)
-
-    def hoverLeaveEvent(self, event):
-        self.unsetCursor()
-        super().hoverLeaveEvent(event)
-
     def itemChange(self, change, value):
         if change in (QGraphicsItem.GraphicsItemChange.ItemRotationChange,
                       QGraphicsItem.GraphicsItemChange.ItemTransformChange):
@@ -611,9 +509,6 @@ class RgbLedItem(PartItem):
     def _layout_pads(self) -> None:
         self._pads = [Pad(name, QPointF(self.PIN_X[name], 75), info["label"])
                       for name, info in self.part.terminals().items()]
-
-    def caption_frame(self) -> QRectF:
-        return self.wire_body()
 
     def routing_body(self) -> QRectF:
         return super().routing_body().adjusted(0, 0, 0, -20)
@@ -836,21 +731,28 @@ class DiodeItem(PartItem):
             painter.drawRect(QRectF(case.right() - length * .26, case.top() + .5, length * .13, thickness - 1))
 
 
-class BuzzerItem(PartItem):
-    def body_bounds(self) -> QRectF:
-        return super().body_bounds().adjusted(0, 0, 24, 0)
+class CapacitorItem(PartItem):
+    # The drawing, and where its leads end.
+    CASES = {"capacitor-ceramic": ("ceramic", (10, 25)), "capacitor-film": ("film", (10, 40)),
+             "capacitor-electrolytic": ("electrolytic", (10, 25)), "capacitor-tantalum": ("tantalum", (10, 25)),
+             "capacitor-super": ("super", (10, 40))}
+
+    def _layout_pads(self) -> None:
+        self._pads = [Pad(name, QPointF(x, self.part.SIZE[1]), info["label"])
+                      for x, (name, info) in zip(self.CASES[self.part.KIND][1], self.part.terminals().items())]
+
+    def caption(self) -> str:
+        return f"{self.part.spec().partition(',')[0]} {self.part.LABEL.lower()}"
 
     def draw_body(self, painter, rect):
+        _draw_svg(painter, _component_svg(f"CAPACITORS/{self.CASES[self.part.KIND][0]}.svg"), rect)
+
+
+class BuzzerItem(PartItem):
+    def draw_body(self, painter, rect):
         super().draw_body(painter, rect)
-        state = self.part.state()
-        if state["active"]:
+        if self.part.state()["active"]:
             _light_glow(painter, rect.center(), QColor(theme.accent()), rect.width() * 0.5, 0.20)
-            painter.setPen(QColor(theme.Theme.TEXT_BRIGHT))
-            painter.setFont(self._caption_font())
-            reading = QRectF(0, 0, 56, 14)  # beside the buzzer: its name is above and its wires leave below
-            reach = reading.height() if self.rotation() % 180 else reading.width()
-            reading.moveCenter(QPointF(rect.right() + 4 + reach / 2, rect.center().y()))
-            self._draw_label(painter, reading, f"{state['frequency']:.0f} Hz")
 
 
 def servo_readout(state: dict) -> str:
@@ -906,24 +808,6 @@ class ServoItem(PartItem):
         self._pads = [Pad(name, _art_point(key, self._connector_box, pins[PIN_NAMES["servo"][name]]),
                           data["label"]) for name, data in self.part.terminals().items()]
 
-    def caption_frame(self) -> QRectF:
-        return QRectF(self.MOTOR_X - 39, 0, 78, self.part.SIZE[1])
-
-    def _readout(self):
-        width = 88 if self.part.KIND == "servo-360" else 68
-        # The longest horn reaches nearly fourteen units past the housing edge.
-        return self._edge_readout(QPointF(self.MOTOR_X, -8), -1, width)
-
-    def boundingRect(self) -> QRectF:
-        return super().boundingRect().united(self._readout_bounds().adjusted(-1, -1, 1, 1))
-
-    def _readout_bounds(self) -> QRectF:
-        rect, _ = self._readout()
-        return self._upright_transform(rect.center()).mapRect(rect)
-
-    def keepout(self) -> QRectF:
-        return super().keepout().united(self._readout_bounds())
-
     def pad_at(self, local: QPointF, radius: float = 9) -> Pad | None:
         return super().pad_at(local, radius) or next((pad for pad in self._pads
             if 0 <= local.x() - pad.pos.x() <= 24 and abs(local.y() - pad.pos.y()) <= 4), None)
@@ -952,41 +836,6 @@ class ServoItem(PartItem):
             painter.translate(-pivot)
             _draw_svg(painter, arm, box)
             painter.restore()
-        if not self.part.live:
-            return
-        font = QFont()
-        font.setPixelSize(11)
-        font.setBold(True)
-        painter.setFont(font)
-        painter.setPen(QColor(theme.Theme.YELLOW if state.get("weak") else theme.Theme.TEXT_BRIGHT))
-        area, alignment = self._readout()
-        self._draw_label(painter, area, servo_readout(state), alignment)
-
-
-class SensorItem(PartItem):
-    def _readout(self):
-        body = self.wire_body()
-        return self._edge_readout(QPointF(body.center().x(), body.bottom()), 1, body.width() + 20)
-
-    def boundingRect(self) -> QRectF:
-        rect, _ = self._readout()
-        bounds = self._upright_transform(rect.center()).mapRect(rect).adjusted(-1, -1, 1, 1)
-        return super().boundingRect().united(bounds)
-
-    def draw_body(self, painter, rect):
-        super().draw_body(painter, rect)
-        if not self.part.live:
-            return
-        state = self.part.state()
-        if not state["powered"]:
-            text = "No power"
-        elif self.part.KIND == "dht22":
-            text = f"{state['temperature']:.1f}°C  {state['humidity']:.0f}%"
-        else:
-            text = f"{state['distance']:.0f} cm"
-        painter.setPen(QColor(theme.Theme.TEXT_BRIGHT))
-        area, alignment = self._readout()
-        self._draw_label(painter, area, text, alignment)
 
 
 class OledItem(PartItem):
@@ -1021,16 +870,42 @@ class OledItem(PartItem):
         painter.restore()
 
 
+@cache
+def _lcd_art(name: str, cols: int, rows: int) -> QSvgRenderer:
+    """The drawing of a display with 16 columns and 2 rows, stretched for one with more."""
+    root = ElementTree.parse(MODEL_ART / "COMPONENTS" / "LCD" / f"{name}.svg").getroot()
+    more = {"x": LCD_CELL[0] * (cols - 16), "y": LCD_CELL[1] * (rows - 2)}
+    left, top, width, height = map(float, root.get("viewBox").split())
+    root.set("viewBox", f"{left} {top} {width + more['x']} {height + more['y']}")
+    for shape in root.iter():
+        for axis in shape.get("data-grow", "").split():
+            size = "width" if axis == "x" else "height"
+            shape.set(size, str(float(shape.get(size)) + more[axis]))
+        if moves := shape.get("data-move", "").split():
+            shape.set("transform", "translate({} {})".format(*(more[axis] if axis in moves else 0 for axis in "xy")))
+    return QSvgRenderer(ElementTree.tostring(root))
+
+
+LCD_CELL = 25, 37.5  # the room of one character, and of one dot within it
+LCD_DOT = 4.2
+
+
 class LcdItem(PartItem):
-    def art_key(self) -> str:
-        return f"lcd-{self.part.cols_n}x{self.part.rows_n}"
+    # The drawing, where its first character begins, and its pins.
+    LOOK = {"lcd": ("without-I2C", (40, 87.5), {name: (40 + 15 * index, 15) for index, name in enumerate(
+                ("GND", "VCC", "VO", "RS", "RW", "E", *(f"D{bit}" for bit in range(8)), "A", "K"))}),
+            "lcd-i2c": ("with-I2C", (40, 47.5), {name: (440, 205 + 15 * index)
+                                                 for index, name in enumerate(("GND", "VCC", "SDA", "SCL"))})}
 
     def _layout_pads(self) -> None:
-        super()._layout_pads()
-        self._pin_layout = self.art_key()
+        self._pin_layout = self.part.SIZE
+        lower = LCD_CELL[1] * (self.part.rows_n - 2) if self.part.KIND == "lcd-i2c" else 0
+        spots = self.LOOK[self.part.KIND][2]
+        self._pads = [Pad(name, QPointF(spots[name][0], spots[name][1] + lower), info["label"])
+                      for name, info in self.part.terminals().items()]
 
     def refresh(self) -> None:
-        if self._pin_layout != self.art_key():
+        if self._pin_layout != self.part.SIZE:
             self.prepareGeometryChange()
             self._layout_pads()
             if self.scene() is not None:
@@ -1040,53 +915,101 @@ class LcdItem(PartItem):
     def draw_body(self, painter, rect):
         state = self.part.state()
         cols, rows = state["cols"], state["rows"]
-        key = self.art_key()
-        box = _art_box(key, rect)
-        _paint_art(painter, key, box)
-        screen = _art_region(key, box, "screen")
-        if not state["on"]:
-            painter.fillRect(screen, QColor("#132436"))
-            return
+        name, start, _ = self.LOOK[self.part.KIND]
+        _draw_svg(painter, _lcd_art(name, cols, rows), rect)
+        if self.part.KIND == "lcd-i2c" and state["powered"]:
+            _light_glow(painter, QPointF(174, 236 + LCD_CELL[1] * (rows - 2)), QColor(RED), 5, 1.0)
+        light = state["light"]
+        screen = QRectF(*start, LCD_CELL[0] * cols, LCD_CELL[1] * rows)
+        shade = lambda dark, bright: QColor.fromRgbF(*(a + (b - a) * light for a, b in zip(
+            QColor(dark).getRgbF()[:3], QColor(bright).getRgbF()[:3])))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(shade("#0f2442", "#1267d8"))
+        painter.drawRoundedRect(screen.adjusted(-8, -11.5, 8, 11.5), 4, 4)
         painter.save()
         area = self._upright_display(painter, screen)
-        cell_w, cell_h = area.width() / cols, area.height() / rows
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#dcefff"))
-        for r, row in enumerate(state["grid"]):
-            for c, code in enumerate(row):
-                if code == 32:
-                    continue
-                x0, y0 = area.x() + c * cell_w, area.y() + r * cell_h
-                for gy, dots in enumerate(self.part.glyph(code)):
-                    for gx, dot in enumerate(dots):
-                        if dot:
-                            painter.drawRect(QRectF(x0 + gx * cell_w / 6.2, y0 + gy * cell_h / 8.6,
-                                                    cell_w / 6.2, cell_h / 8.6))
-        if state["cursor"] is not None:
-            r, c = state["cursor"]
-            x0, y0 = area.x() + c * cell_w, area.y() + r * cell_h
-            if state["blink"]:
-                painter.drawRect(QRectF(x0, y0, cell_w * 5 / 6.2, cell_h * 8 / 8.6))
-            elif state["cursor_on"]:
-                painter.drawRect(QRectF(x0, y0 + cell_h * 7 / 8.6, cell_w * 5 / 6.2, cell_h / 8.6))
+        scale = area.width() / screen.width()
+        painter.translate(area.topLeft())
+        painter.scale(scale, scale)
+        dot = LCD_DOT - .6
+        cell = QRectF(2.3, 2, 5 * LCD_DOT - .6, 8 * LCD_DOT - .6)
+        painter.setBrush(QColor(0, 0, 0, 26))
+        for row in range(rows):
+            for column in range(cols):
+                painter.drawRect(cell.translated(column * LCD_CELL[0], row * LCD_CELL[1]))
+        if state["on"]:
+            ink = shade("#2d5488", "#f2f8ff")
+            ink.setAlphaF(state["contrast"])
+            painter.setBrush(ink)
+            for row, codes in enumerate(state["grid"]):
+                for column, code in enumerate(codes):
+                    if code == 32:
+                        continue
+                    x, y = column * LCD_CELL[0] + cell.x(), row * LCD_CELL[1] + cell.y()
+                    painter.drawRects([QRectF(x + across * LCD_DOT, y + down * LCD_DOT, dot, dot)
+                                       for down, dots in enumerate(self.part.glyph(code))
+                                       for across, lit in enumerate(dots) if lit])
+            if state["cursor"] is not None:
+                row, column = state["cursor"]
+                here = cell.translated(column * LCD_CELL[0], row * LCD_CELL[1])
+                if state["blink"]:
+                    painter.drawRect(here)
+                elif state["cursor_on"]:
+                    painter.drawRect(here.adjusted(0, 7 * LCD_DOT, 0, 0))
+        painter.restore()
+
+
+class TftItem(PartItem):
+    GLASS = QRectF(10, 34, 140, 140)
+
+    def __init__(self, part, parent=None):
+        super().__init__(part, parent)
+        self._shown = None
+        self._image = None
+
+    def _layout_pads(self) -> None:
+        self._pads = [Pad(name, QPointF(35 + 15 * index, 10), info["label"])
+                      for index, (name, info) in enumerate(self.part.terminals().items())]
+
+    def draw_body(self, painter, rect):
+        state = self.part.state()
+        _draw_svg(painter, _component_svg("TFT/gmt130-v1.0.svg"), rect)
+        if not state["light"]:
+            return
+        if not state["on"]:
+            painter.fillRect(self.GLASS, QColor.fromRgbF(.13, .14, .17, state["light"]))
+            return
+        if self._shown != (state["version"], state["inverted"]):
+            self._shown = state["version"], state["inverted"]
+            size = self.part.GLASS
+            self._image = QImage(self.part.picture(), size, size, 2 * size, QImage.Format.Format_RGB16).copy()
+            if not state["inverted"]:  # an IPS glass shows the opposite of its memory until the sketch inverts it
+                self._image.invertPixels()
+        painter.save()
+        painter.setOpacity(painter.opacity() * (.25 + .75 * state["light"]))
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawImage(self._upright_display(painter, self.GLASS), self._image)
         painter.restore()
 
 
 PART_ITEM_CLASSES = {
+    "tft-gmt130": TftItem,
     "led": LedItem,
     "rgbled": RgbLedItem,
     "button": ButtonItem,
     "pot": PotItem,
     "resistor": ResistorItem,
     **dict.fromkeys(DiodeItem.CASES, DiodeItem),
+    **dict.fromkeys(CapacitorItem.CASES, CapacitorItem),
     "buzzer": BuzzerItem,
     "ldr": PartItem,
     "servo": ServoItem,
     "servo-360": ServoItem,
-    "dht22": SensorItem,
-    "hcsr04": SensorItem,
+    "dht22": PartItem,
+    "hcsr04": PartItem,
     "oled": OledItem,
     "lcd": LcdItem,
+    "lcd-i2c": LcdItem,
 }
 
 
@@ -1270,6 +1193,109 @@ class DCSupplyItem(PartItem):
                              f"{label} {supply_reading(setting, unit)}")
 
 
+class MultimeterItem(PartItem):
+    PLUGS = False
+    DIAL = QPointF(220, 416)  # in the units of the drawing, four to a point
+    ANGLES = {"OFF": 198, "V": 246, "A": 294, "W": 342}
+
+    def _layout_pads(self):
+        self._pads = [Pad(name, QPointF(x, 165), info["label"])
+                      for x, (name, info) in zip((25, 55, 85), self.part.terminals().items())]
+
+    def mode_at(self, local) -> str | None:
+        """The position of the rotary switch that a click takes, or None beside it."""
+        x, y = (local * 4 - self.DIAL).toTuple()
+        if math.hypot(x, y) > 160 or y > 95:
+            return None
+        if math.hypot(x, y) < 40:
+            return self.next_mode(1, around=True)
+        angle = math.degrees(math.atan2(y, x)) % 360
+        return min(self.ANGLES, key=lambda mode: abs((self.ANGLES[mode] - angle + 180) % 360 - 180))
+
+    def next_mode(self, step, *, around=False) -> str:
+        modes = tuple(self.ANGLES)
+        place = modes.index(self.part.props["mode"]) + step
+        return modes[place % len(modes) if around else max(0, min(len(modes) - 1, place))]
+
+    def hoverMoveEvent(self, event):
+        super().hoverMoveEvent(event)
+        over = self.mode_at(event.pos()) is not None
+        self.setCursor(Qt.CursorShape.PointingHandCursor if over else Qt.CursorShape.ArrowCursor)
+        self.setToolTip("Click a position or scroll to turn the switch" if over else "")
+
+    def draw_body(self, painter, rect):
+        _draw_svg(painter, _component_svg("MULTIMETER/multimeter.svg"), rect)
+        painter.save()
+        painter.scale(.25, .25)
+        angle = math.radians(self.ANGLES[self.part.props["mode"]])
+        pointer = QPointF(math.cos(angle), math.sin(angle))
+        painter.setPen(QPen(QColor("#f4f6f7"), 11, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(self.DIAL + pointer * 22, self.DIAL + pointer * 70)
+        number, unit = self.part.display()
+        area = self._upright_display(painter, QRectF(84, 78, 272, 128))
+        font = QFont(painter.font())
+        font.setBold(True)
+        font.setPixelSize(round(area.height() * .56))
+        painter.setFont(font)
+        painter.setPen(QColor("#15221a"))
+        painter.drawText(area.adjusted(0, 0, -4, -area.height() * .3), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                         number.replace("-", "−"))
+        font.setPixelSize(round(area.height() * .25))
+        painter.setFont(font)
+        painter.drawText(area.adjusted(0, 0, -4, -2), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, unit)
+        painter.restore()
+
+
+class WirelessItem(PartItem):
+    """A part without pins. It shows what it is doing."""
+    PLUGS = False
+
+    def _layout_pads(self):
+        self._pads = []
+
+
+class RouterItem(WirelessItem):
+    def draw_body(self, painter, rect):
+        _draw_svg(painter, _component_svg("WIRELESS/router.svg"), rect)
+        state = self.part.state()
+        painter.setPen(Qt.PenStyle.NoPen)
+        # Power, Internet, and one light for each board, as far as there is room.
+        lights = [state["on"], state["on"] and state["internet"], *(number < state["boards"] for number in range(4))]
+        for number, on in enumerate(lights):
+            painter.setBrush(QColor(("#ffb340" if number == 1 else "#43e08a") if on else "#56616a"))
+            painter.drawEllipse(QPointF(22 + number * 9, 93), 2.4, 2.4)
+        painter.setPen(QColor("#dfe7ed" if state["on"] else "#8d99a3"))
+        font = QFont(painter.font())
+        font.setPixelSize(9)
+        painter.setFont(font)
+        name = state["ssid"] if state["on"] else "Off"
+        painter.drawText(QRectF(76, 84, 64, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                         QFontMetricsF(font).elidedText(name, Qt.TextElideMode.ElideRight, 64))
+
+
+class PhoneItem(WirelessItem):
+    WORDS = {"idle": "Bluetooth", "scanning": "Looking…", "connecting": "Connecting…", "connected": "Connected"}
+
+    def draw_body(self, painter, rect):
+        _draw_svg(painter, _component_svg("WIRELESS/phone.svg"), rect)
+        state = self.part.state()
+        connected = state["state"] == "connected"
+        center = QPointF(45, 58)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#2f8cff" if state["state"] != "idle" else "#3f5a7a"))
+        painter.drawEllipse(center, 17, 17)
+        painter.setPen(QPen(QColor("#ffffff"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPolyline([center + QPointF(x, y) for x, y in ((-5, -5), (5, 5), (0, 10), (0, -10), (5, -5), (-5, 5))])
+        painter.setPen(QColor("#ffffff"))
+        font = QFont(painter.font())
+        for text, top, size in ((self.WORDS[state["state"]], 82, 9),
+                                (state["device"] if connected else f"{state['found']} found" if state["found"] else "", 97, 8)):
+            font.setPixelSize(size)
+            painter.setFont(font)
+            painter.drawText(QRectF(10, top, 70, 14), Qt.AlignmentFlag.AlignCenter,
+                             QFontMetricsF(font).elidedText(text, Qt.TextElideMode.ElideRight, 70))
+
+
 class ACSupplyItem(DCSupplyItem):
     KNOBS = (("voltage", "volts", "V", "AC", 116),
              ("frequency", "hertz", "Hz", "AC", 274),
@@ -1288,6 +1314,10 @@ def make_part_item(part) -> PartItem:
         return DCSupplyItem(part)
     if isinstance(part, ACSupply):
         return ACSupplyItem(part)
+    if isinstance(part, MultimeterPart):
+        return MultimeterItem(part)
+    if isinstance(part, WIRELESS):
+        return (RouterItem if isinstance(part, WifiRouterPart) else PhoneItem)(part)
     cls = PART_ITEM_CLASSES.get(part.KIND, PartItem)
     return cls(part)
 
@@ -1536,9 +1566,6 @@ class BoardItem(StressMarks, QGraphicsObject):
     def wire_body(self) -> QRectF:
         return QRectF(0, 0, self.width(), self.height())
 
-    def keepout(self) -> QRectF:
-        return self.wire_body()
-
     def pads(self) -> list[Pad]:
         return list(self._pads.values())
 
@@ -1666,20 +1693,11 @@ class BoardItem(StressMarks, QGraphicsObject):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRoundedRect(self.usb_hit_rect(), 4, 4)
         self._paint_body(painter)
-        _outline_group(self, painter, self.body()[1])
+        _outline_chosen(self, painter, self.body()[1])
         self.paint_stress(painter, self.stress_area())
         self._paint_lamps(painter)
         if self.esp is None:
             self._paint_reset_button(painter)
-        if len(getattr(self.scene(), "boards", ())) > 1 and self.scene().captions:
-            font = QFont(painter.font())
-            font.setPixelSize(13)
-            font.setBold(True)
-            painter.setFont(font)
-            painter.setPen(QColor(theme.ink()))
-            y = self._board_bounds.top() - 18 if self.esp else self._board_bounds.bottom()
-            painter.drawText(QRectF(0, y, w, 18),
-                             Qt.AlignmentFlag.AlignCenter, self.reference)
         f = QFont()
         f.setPixelSize(6 if self._art else 8)
         painter.setFont(f)
@@ -1941,8 +1959,7 @@ class WireItem(QGraphicsItem):
         flow = None
         if marker is not None and not self.style.get("short"):
             label, direction = marker
-            distance = 9 * math.sin(elapsed * 6) if label == "~" else elapsed * 45  # alternating charges only swing
-            flow = label, distance * direction
+            flow = label, elapsed * 45 * direction
         if flow != self._flow:
             self._flow = flow
             self.update()
@@ -1972,6 +1989,9 @@ class WireItem(QGraphicsItem):
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self.color_override is not None and abs(color.lightnessF() - theme.map_color().lightnessF()) < .1:
+            painter.setPen(QPen(QColor(theme.muted_color()), 4.2, Qt.PenStyle.SolidLine, pen.capStyle(), pen.joinStyle()))
+            painter.drawPath(path)  # white on a light map would not be seen without an edge
         painter.setPen(pen)
         painter.drawPath(path)
 

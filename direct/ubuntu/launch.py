@@ -497,7 +497,7 @@ def bootstrap_terminal(arguments: list[str], env: dict[str, str]) -> bool:
 
 
 def restore_default_boards(arguments, env, window, python=None):
-    """Every start: a deleted default board, its tools or its ArduinoOTA download again."""
+    """Every start: a deleted default board or library, its tools or its ArduinoOTA download again."""
     from src.modules.setup_purpose import wants_arduino
     if not wants_arduino():
         if window is not None:
@@ -512,22 +512,22 @@ def restore_default_boards(arguments, env, window, python=None):
         return window
     if not missing:
         if window is not None:
-            window.log("The default boards are ready.", "ok")
+            window.log("The default boards and libraries are ready.", "ok")
         return window
     if window is None and (sys.stdin is None or not sys.stdin.isatty()):
-        window = BootstrapWindow.open(ROOT, env=env, subtitle="Restoring default boards", lite="--lite" in arguments)
+        window = BootstrapWindow.open(ROOT, env=env, subtitle="Restoring default boards and libraries", lite="--lite" in arguments)
     command = restore_command(python or ROOT / ".venv-linux/bin/python", core)
     if window is None:
-        print("Restoring default boards: " + " ".join(missing), flush=True)
+        print("Restoring default boards and libraries: " + " ".join(missing), flush=True)
         result = subprocess.call(command, cwd=ROOT, env=env)
     else:
-        window.section("Restoring default boards")
+        window.section("Restoring default boards and libraries")
         for problem in missing:
             window.log(problem, "dim")
         log_path = ROOT / "logs" / f"ubuntu-boards-{time.strftime('%Y%m%d-%H%M%S')}.log"
         result = run_logged(command, cwd=ROOT, env=env, window=window, log_path=log_path)
-        window.log("Default boards are ready." if result == 0 else
-                   "Some default boards could not be restored; the next start tries again.",
+        window.log("Default boards and libraries are ready." if result == 0 else
+                   "Some default boards or libraries could not be restored; the next start tries again.",
                    "ok" if result == 0 else "warn")
     return window
 

@@ -6,9 +6,10 @@ drives directly, such as a pull-up, a divider or the lead between a resistor and
 
 LED_DROP = 2.0
 LED_OHMS = 10.0
+LEAK_SIEMENS = 1e-12  # keeps a node that nothing holds solvable
 
 
-def solve(size, branches, loads=(), *, leak=1e-12):
+def solve(size, branches, loads=(), *, leak=LEAK_SIEMENS):
     """Solve ``size`` unknown nodes. Returns their voltages, and the voltage and current of every branch.
 
     A branch is (row, volts, other row, other volts, siemens, drop). Each end lies ``volts`` above the unknown node
@@ -53,6 +54,13 @@ def solve(size, branches, loads=(), *, leak=1e-12):
     amps = [siemens * (volts - drop) if on else 0.0
             for (*_, siemens, drop), volts, on in zip(branches, across, conducting)]
     return nodes, across, amps
+
+
+def invert(matrix):
+    """The inverse of such a matrix, for a circuit that is solved many times with other voltages."""
+    size = len(matrix)
+    columns = [_eliminate([[*row, float(index == col)] for index, row in enumerate(matrix)], size) for col in range(size)]
+    return [list(row) for row in zip(*columns)]
 
 
 def _eliminate(matrix, size):

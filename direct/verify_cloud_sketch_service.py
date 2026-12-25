@@ -62,7 +62,7 @@ class CloudStatusChecks(unittest.TestCase):
         scope = {}
         exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"), scope)
         panel = SimpleNamespace(_closed=False, _generation=1, _status=Mock(), _complete_job=Mock(), signed_in=Mock(),
-                                _this_sketch=False)
+                                _this_sketch=False, _noun="sketch")
         panel._apply_state = lambda value: setattr(panel, "_state", value)
         scope["_finish_job"](panel, 1, dict(kind="initialize", state=state,
                                           refresh_error=refresh_error, error=error))
@@ -1754,6 +1754,39 @@ class SketchFolderChecks(unittest.TestCase):
         for unsafe in ("circuit~README.md.txt", "note~Robot.mcusim.txt", "circuit~..~Robot.mcusim.txt"):
             with self.assertRaises(cloud.CloudError):
                 cloud.folder_entry(unsafe)
+
+    def test_a_whole_simulator_project_travels_with_the_sketch_of_each_board(self):
+        project = self.folder / "Robot"
+        blink = project / "sketches" / "Blink"
+        for path, text in {project / "Robot.mcusim": '{"version": 5}\n', blink / "Blink.ino": "void setup() {}\nvoid loop() {}\n",
+                           blink / "src" / "h" / "Pins~1.h": "#pragma once\n", blink / "README.md": "wiring\n",
+                           blink / "AGENTS.md": "written by the app\n", blink / ".cache" / "a.txt": "x",
+                           blink / "build" / "out.txt": "x"}.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        self.login()
+        meta = self.service.upload_project(project)
+        record = self.http.data["users"]["fixture-user"]["cloud_sketches"][meta["id"]]["versions"]["r1"]["files"]
+        self.assertEqual({entry["name"] for entry in record.values()}, {
+            "circuit~Robot.mcusim.txt", "sketches~Blink~Blink.ino.txt", "sketches~Blink~src~h~Pins%7E1.h.txt",
+            "sketches~Blink~README.md.txt"})
+        for entry in record.values():  # What the published database rules ask of a name.
+            self.assertRegex(entry["name"], r"^[^./\\\\:][^/\\\\:]*\.(ino|cpp|c|h|hpp|py|txt)$")
+        # Only the Simulator lists it, and a sketch never replaces it.
+        self.assertEqual(self.service.list_sketches(), [])
+        self.assertEqual([row["language"] for row in self.service.list_sketches(simulator=True)], [cloud.SIMULATOR_PROJECT])
+        with self.assertRaisesRegex(cloud.CloudError, "is a Simulator project"):
+            self.service.upload_project(self.local, "Robot", replace_id=meta["id"], expected_revision=1)
+        fresh = self.service.pull_project(meta["id"], self.folder / "Robot copy")
+        self.assertEqual((fresh / "sketches" / "Blink" / "src" / "h" / "Pins~1.h").read_text(encoding="utf-8"), "#pragma once\n")
+        self.assertFalse((fresh / "sketches" / "Blink" / "AGENTS.md").exists())
+        # The folder it came from links to it in place, then pushes; the other copy pulls.
+        self.service.pull_project(meta["id"], project)
+        (blink / "Blink.ino").write_text("void setup() {}\nvoid loop() { }\n", encoding="utf-8")
+        self.assertEqual(self.service.push_project(project, meta["id"], 1)["revision"], 2)
+        self.service.pull_project(meta["id"], fresh)
+        self.assertIn("{ }", (fresh / "sketches" / "Blink" / "Blink.ino").read_text(encoding="utf-8"))
+        self.assertEqual(self.service.rename_sketch(meta["id"], "Rover", 2)["name"], "Rover")
 
     def test_a_sketch_linked_before_folders_pulls_over_matching_hand_copies(self):
         self.add_folders(self.local)
