@@ -210,7 +210,9 @@ def preparation_plan(records, *, package_metadata=None, catalog=None, base_plan=
         # platform name before comparing any unrelated installed candidates.
         if explicit_spec and not platform:
             candidates = []
-        mapped_id = mappings.get(str(record.get("arduino_id") or ""), "")
+        arduino_id = str(record.get("arduino_id") or "")
+        # A mapping of a family's own ID holds for whichever of its chips the PlatformIO board has.
+        mapped_id = mappings.get(arduino_id) or mappings.get(arduino_id.partition(":")[0], "")
         match = (explicit_board_match(record, mapped_id, candidates) if mapped_id else
                  exact_arduino_match(record, candidates, features))
         if not match and platform and not explicit_spec:
@@ -233,7 +235,7 @@ def preparation_plan(records, *, package_metadata=None, catalog=None, base_plan=
                "board": str((match or {}).get("id") or ""),
                "platform_spec": source or platform or "", "explicit_board_id": mapped_id,
                "source_file": str(record.get("source_file") or ""),
-               "source_sha256": str(record.get("source_sha256") or ""),
+               "source_sha256": str(record.get("source_sha256") or ""), "mcu": str(record.get("mcu") or ""),
                "arduino_fqbn": ":".join((metadata["package"], metadata["architecture"], str(record.get("arduino_id") or ""))),
                "platformio_support": "supported" if match else "unknown",
                "backend": "platformio",
@@ -257,12 +259,12 @@ def preparation_plan(records, *, package_metadata=None, catalog=None, base_plan=
                 and not hardware_identity_present(record, catalog, features)):
             row.update(status="unsupported", platformio_support="unsupported", backend="",
                        platformio_support_proof=dict(registry_proof),
-                       reason="The complete PlatformIO catalog has no exact definition for this Arduino board. Enable it with Choose Arduino CLI boards in Libraries & boards, then prepare board support.")
+                       reason="The complete PlatformIO catalog has no exact definition for this Arduino board.")
         rows.append(row)
-    # Index names are useful even when a malformed archive has no boards.txt.
-    # Their names alone never grant a target identity or readiness.
-    seen_names = {row["name"].casefold() for row in rows}
-    for name in metadata["boards"]:
+    # The index's names are for people: "ATtiny25" there is a chip of "ATtiny25/45/85" here. They are only
+    # useful when a malformed archive declares no board at all, and never grant a target or readiness.
+    seen_names = set()
+    for name in metadata["boards"] if not rows else ():
         if name.casefold() not in seen_names:
             rows.append({"name": name, "arduino_id": "", "platform": platform or "", "board": "",
                          "platformio_support": "unknown", "backend": "",
@@ -332,8 +334,7 @@ def run_preparation(core, board_directory, *, package_metadata=None, emit, jobs=
     from src.modules.offline_bootstrap import load_plan, prepare, ready
     from src.modules.board_index_targets import (fetch_preparation_catalog, platform_source_bindings,
                                                 installed_platform_specifications, registered_catalog_proof)
-    from src.modules.arduino_cli_support import prepare_unsupported_boards, publish_prepared_targets
-    from src.modules.arduino_board_selection import board_selected, load_preferences
+    from src.modules.arduino_cli_support import prepare_source_boards, publish_prepared_targets
     directory = Path(board_directory)
     if not directory.is_dir():
         raise ValueError("Downloaded board directory is unavailable")
@@ -428,27 +429,17 @@ def run_preparation(core, board_directory, *, package_metadata=None, emit, jobs=
             if result.get("registry_error") and row["platformio_support"] == "unknown":
                 reason += "; online catalog discovery was unavailable. Retry preparation or provide the exact platform association."
             row.update(status="unavailable", reason=reason)
-    if any(row.get("platformio_support") == "unsupported" for row in result["boards"]):
-        result["boards"] = prepare_unsupported_boards(core, directory, _small_metadata(package_metadata),
-                                                    result["boards"], emit=emit, jobs=jobs)
     metadata = _small_metadata(package_metadata)
-    cli_preferences = load_preferences(force_read=True)
     if (not metadata.get("platformio") and
             ("frameworks" not in result["plan"] or "arduino" in result["plan"]["frameworks"])):
-        from src.modules.arduino_cli_support import source_declaration_proof, prepare_source_boards
-        # This is explicit online source preparation, independent of a failed
-        # runtime build or an absence claim about PlatformIO. The exact installed
-        # Arduino declaration bytes must match this archive before certification.
-        requested_sources = []
-        for row in result["boards"]:
-            if row["status"] == "ready" or row.get("platformio_support") != "unknown":
-                continue
-            if not board_selected(metadata, row.get("arduino_id"), cli_preferences):
-                continue
-            proof = source_declaration_proof(row, metadata)
-            if proof:
-                requested_sources.append(dict(row, arduino_backend_role="primary", arduino_source_proof=proof))
+        # PlatformIO has no exact definition of these. Their own core builds them. Its installed
+        # declaration bytes must match this archive before anything is certified.
+        requested_sources = [row for row in result["boards"]
+                             if row["status"] != "ready" and row.get("platformio_support") != "supported"
+                             and row.get("arduino_id")]
         if requested_sources:
+            # The boards that are ready stay so if the larger download below is interrupted.
+            publish_prepared_targets(core, directory, result["boards"])
             prepared_sources = prepare_source_boards(core, directory, metadata, requested_sources, emit=emit, jobs=jobs)
             replacements = {(row.get("source_file"), row.get("arduino_id")): row for row in prepared_sources}
             result["boards"] = [replacements.get((row.get("source_file"), row.get("arduino_id")), row)

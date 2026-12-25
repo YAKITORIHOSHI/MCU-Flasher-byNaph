@@ -201,14 +201,56 @@ esp32c3.build.flash_size=4MB
         self.assertIsNone(catalog._resolve_arduino_board_record(
             record, catalog._load_platformio_board_catalog(self.core, force_read=True)))
 
+    def test_each_chip_of_a_family_is_its_own_board(self):
+        records = self.declarations("""
+ATtinyX5.name=ATtiny25/45/85
+ATtinyX5.vid.0=0x2341
+ATtinyX5.pid.0=0x0c9f
+ATtinyX5.menu.cpu.attiny25=ATtiny25
+ATtinyX5.menu.cpu.attiny25.build.mcu=attiny25
+ATtinyX5.menu.cpu.attiny85=ATtiny85
+ATtinyX5.menu.cpu.attiny85.build.mcu=attiny85
+ATtinyX5.menu.clock.internal1=Internal 1 MHz
+ATtinyX5.menu.clock.internal1.build.f_cpu=1000000L
+nano.name=Arduino Nano
+nano.build.board=AVR_NANO
+nano.build.variant=eightanaloginputs
+nano.menu.cpu.atmega328=ATmega328P
+nano.menu.cpu.atmega328.build.mcu=atmega328p
+nano.menu.cpu.atmega328.upload.speed=115200
+nano.menu.cpu.atmega328old=ATmega328P (Old Bootloader)
+nano.menu.cpu.atmega328old.build.mcu=atmega328p
+nano.menu.cpu.atmega328old.upload.speed=57600
+bluepill.name=Generic F1
+bluepill.build.mcu=cortex-m3
+bluepill.menu.opt.fast=Fast
+bluepill.menu.opt.fast.build.mcu=cortex-m3
+""")
+        self.assertEqual([row["arduino_id"] for row in records], [
+            "ATtinyX5:cpu=attiny25", "ATtinyX5:cpu=attiny85", "nano:cpu=atmega328", "nano:cpu=atmega328old", "bluepill"])
+        self.assertEqual([row["name"] for row in records][:2], ["ATtiny25/45/85: ATtiny25", "ATtiny25/45/85: ATtiny85"])
+        self.assertEqual([row["family"] for row in records], ["ATtiny25/45/85", "", "Arduino Nano", "", ""])
+        self.assertEqual([len(row["hwids"]) for row in records][:2], [1, 0], "The USB ID means the default chip")
+
+        def pio(identifier, name, mcu, speed, variant="", define=""):
+            return {"platform": "atmelavr", "id": identifier, "name": name, "vendor": "", "frameworks": {"arduino"},
+                    "mcu": mcu, "variant": variant, "hwids": set(), "upload_speed": speed,
+                    "arduino_defines": {catalog._normalize_arduino_define(define)} - {""}}
+        nano = "eightanaloginputs", "AVR_NANO"
+        installed = [pio("attiny25", "Generic ATtiny25", "attiny25", 19200), pio("attiny85", "Generic ATtiny85", "attiny85", 19200),
+                     pio("nanoatmega328", "Arduino Nano ATmega328", "atmega328p", 57600, *nano),
+                     pio("nanoatmega328new", "Arduino Nano ATmega328 (New Bootloader)", "atmega328p", 115200, *nano)]
+        found = [(catalog.diagnose_arduino_board_record(row, installed)["match"] or {}).get("id") for row in records]
+        self.assertEqual(found, ["attiny25", "attiny85", "nanoatmega328new", "nanoatmega328", None])
+
     def test_previous_catalog_schema_requires_fresh_declaration_discovery(self):
-        self.cache.write_text(json.dumps({"version": 5, "prepared_catalog": [],
+        self.cache.write_text(json.dumps({"version": 6, "prepared_catalog": [],
                                           "boards": {"ESP32 Family Device": {"board": ""}}}), encoding="utf-8")
-        self.assertEqual(catalog._BOARD_CATALOG_CACHE_VERSION, 6)
+        self.assertEqual(catalog._BOARD_CATALOG_CACHE_VERSION, 7)
         self.assertIsNone(catalog._load_board_catalog_cache())
         catalog._save_board_catalog_cache({"Verified fixture": {"board": "verified", "hwids": set()}})
         self.assertEqual(catalog._load_board_catalog_cache()["Verified fixture"]["board"], "verified")
-        self.assertEqual(json.loads(self.cache.read_text(encoding="utf-8"))["version"], 6)
+        self.assertEqual(json.loads(self.cache.read_text(encoding="utf-8"))["version"], 7)
 
 
 if __name__ == "__main__":

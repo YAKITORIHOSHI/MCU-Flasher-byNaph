@@ -119,7 +119,7 @@ def report_coverage(core, sources, *, plan, platform_sources, board_manifests, l
     from src.modules.arduino_cli_support import (load_prepared_targets,
         prepared_target_index, prepared_target_for_record, planned_source_target_for_record, planned_source_target_index,
         source_namespace_target_for_record, source_namespace_proof)
-    from src.modules.arduino_board_selection import load_preferences, selection_for_row
+    from src.modules.arduino_board_selection import row_allowed
 
     # Keep the verified short Windows package-store spelling.
     core = Path(os.path.abspath(core))
@@ -131,7 +131,6 @@ def report_coverage(core, sources, *, plan, platform_sources, board_manifests, l
     associations = prepared_target_index(prepared_rows)
     primary_associations = planned_source_target_index(prepared_rows)
     validation_cache = {}
-    cli_preferences = load_preferences(force_read=True)
     digest_cache = {}
     covered_platforms = set(platform_sources.values())
     arduino_selected = "frameworks" not in plan or "arduino" in plan["frameworks"]
@@ -192,12 +191,11 @@ def report_coverage(core, sources, *, plan, platform_sources, board_manifests, l
                     primary_intent = source_namespace_target_for_record(record, core=core, rows=primary_associations,
                                                                         validation_cache=validation_cache)
                 if (not primary_intent and failure and source_namespace_proof(failure)
-                        and selection_for_row(failure, cli_preferences)):
+                        and row_allowed(failure)):
                     primary_intent = failure
                 match = (prepared if prepared and prepared.get("backend") != "arduino-cli"
                          else diagnosis.get("match"))
-                if diagnosis.get("status") == "ambiguous" and not (
-                        prepared and prepared.get("backend") != "arduino-cli"):
+                if diagnosis.get("status") == "ambiguous" and not prepared:
                     row.update(status="ambiguous", backend="platformio",
                                reason="Several installed definitions match this declaration; select an exact board or provide an explicit association.")
                     continue
@@ -266,11 +264,13 @@ def required_native_files(core, coverage):
     core = Path(os.path.abspath(core))
     files = set()
     guards = set()
+    receipts = {}
     for row in coverage.get("boards", []):
-        if row.get("status") != "ready" or row.get("backend") != "arduino-cli":
-            continue
-        receipt = row.get("arduino_cli") or {}
-        certificate_path = core / str(receipt.get("certificate") or "")
+        if row.get("status") == "ready" and row.get("backend") == "arduino-cli":
+            receipt = row.get("arduino_cli") or {}
+            receipts.setdefault(str(receipt.get("certificate") or ""), receipt)  # One covers all boards of its core.
+    for name, receipt in receipts.items():
+        certificate_path = core / name
         certificate_path.resolve().relative_to((core / "arduino-cli/certificates").resolve())
         if certificate_path.stat().st_size > 16 * 1024 * 1024:
             raise ValueError("Arduino CLI certificate exceeds supported bounds")
@@ -279,7 +279,7 @@ def required_native_files(core, coverage):
         store.resolve().relative_to((core / "arduino-cli").resolve())
         configuration = store / "arduino-cli.yaml"
         files.update({TARGETS_FILE, str(configuration.relative_to(core)), str(certificate_path.relative_to(core))})
-        required = set(certificate.get("proof_files") or {})
+        required = list(certificate.get("proof_files") or {})
         for relative, entry in (certificate.get("tool_files") or {}).items():
             path = Path(relative)
             package_parts = Path(relative).relative_to(Path(str(store.relative_to(core))) / "data/packages").parts
@@ -290,10 +290,9 @@ def required_native_files(core, coverage):
                         or path.suffix.casefold() == ".py" and
                            ("bin" in package_parts or len(package_parts) == 5))
             metadata = path.name.casefold() in {"package.json", "installed.json"} and len(package_parts) == 5
-            if runnable or metadata:
-                required.add(relative)
-        if len(required) > 512:
-            raise ValueError("Prepared Arduino CLI entry points exceed the bounded startup path limit")
+            # A sample of the largest cores' tools. Every one is checked when their board is selected.
+            if (runnable or metadata) and len(required) < 512:
+                required.append(relative)
         for relative in required:
             path = core / relative
             path.resolve().relative_to((core / "arduino-cli").resolve())
@@ -306,6 +305,6 @@ def required_native_files(core, coverage):
         # The actual executable was selected and byte-verified by the worker.
         # Keep its absolute spelling if it lives outside the package store.
         guards.add(str(cli))
-        if len(files) > 1024 or len(guards) > 128:
-            raise ValueError("Prepared Arduino CLI startup paths exceed the bounded launch gate")
+        if len(files) > 1024:
+            break
     return sorted(files), sorted(guards)

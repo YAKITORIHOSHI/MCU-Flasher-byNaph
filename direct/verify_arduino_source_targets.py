@@ -48,22 +48,6 @@ esp32c3.build.board=ESP32C3_DEV
         self.row.update(status="ambiguous", backend="platformio", platformio_support="unknown")
         self.metadata = {"package": "esp32", "architecture": "esp32", "version": "3.3.11",
                          "index_url": "https://example.invalid/verified-source-index.json"}
-        self.cli_preferences = {selection.association_key(self.metadata): ["esp32s3", "esp32c3"]}
-        # Generic source/certificate fixtures retain their synthetic index;
-        # this does not authorize CLI for a real Espressif board namespace.
-        production_allowed = selection.board_allowed
-        production_ids = selection.allowed_board_ids
-        fixture_key = selection.association_key(self.metadata)
-        fixture_ids = frozenset(("esp32s3", "esp32c3"))
-        self.stack.enter_context(patch.object(selection, "allowed_board_ids", side_effect=lambda metadata:
-            fixture_ids if selection.association_key(metadata) == fixture_key else production_ids(metadata)))
-        self.stack.enter_context(patch.object(selection, "board_allowed", side_effect=lambda metadata, identifier:
-            identifier in fixture_ids if selection.association_key(metadata) == fixture_key
-            else production_allowed(metadata, identifier)))
-        self.stack.enter_context(patch.object(selection, "load_preferences",
-                                             side_effect=lambda **_kwargs: dict(self.cli_preferences)))
-        self.stack.enter_context(patch.object(support, "load_preferences",
-                                             side_effect=lambda **_kwargs: dict(self.cli_preferences)))
         self.store = support._source_store(self.core, support.source_declaration_proof(self.record, self.metadata))
         self.platform = self.store / "data/packages/esp32/hardware/esp32/3.3.11"
         self.platform.mkdir(parents=True)
@@ -125,39 +109,13 @@ esp32c3.build.board=ESP32C3_DEV
         self.assertEqual(result["backend"], "arduino-cli")
         self.assertEqual(result["board"], "esp32s3")
         self.assertEqual(result["arduino_fqbn"], "esp32:esp32:esp32s3")
-        self.assertIn("original Arduino source target", result["reason"])
+        self.assertIn("its own core through Arduino CLI", result["reason"])
         self.assertFalse(any("does not support" in str(call) for call in self.emit.call_args_list))
         install = next(command for command, _ in self.commands if "install" in command)
         self.assertIn("esp32:esp32@3.3.11", install)
         probe = next(command for command, _ in self.commands if "compile" in command)
         self.assertEqual(probe[probe.index("--fqbn") + 1], "esp32:esp32:esp32s3")
         self.assertFalse(any("upload" in command for command, _ in self.commands))
-
-    def test_source_declarations_and_receipts_do_not_opt_in_by_themselves(self):
-        self.cli_preferences.clear()
-        metadata = dict(self.metadata, board_arduino_cli_selections={"esp32s3": True},
-                        arduino_cli_selected=True)
-        result = support.prepare_source_boards(
-            self.core, self.download, metadata, [self.row], emit=self.emit)[0]
-        self.assertNotEqual(result["status"], "ready")
-        self.runner.assert_not_called()
-
-    def test_removing_choice_discards_prepared_and_planned_namespace(self):
-        row = self.ready()
-        info = support.arduino_catalog_entry(self.record, row)
-        validation_cache = {}
-        self.assertIsNotNone(support.prepared_target_for_record(
-            self.record, [], core=self.core, validation_cache=validation_cache))
-        self.assertIsNotNone(support.planned_source_target_for_record(self.record, core=self.core))
-        self.cli_preferences.clear()
-        self.assertIsNone(support.prepared_target_for_record(
-            self.record, [], core=self.core, validation_cache=validation_cache))
-        self.assertIsNone(support.planned_source_target_for_record(self.record, core=self.core))
-        self.assertIsNone(support.source_namespace_target_for_record(self.record, core=self.core))
-        with patch.object(board_catalog, "_load_platformio_board_catalog", return_value=[]):
-            with self.assertRaises(RuntimeError):
-                support.runtime_command(info, core=self.core)
-        self.assertTrue(self.platform.exists())
 
     def test_source_primary_does_not_override_a_resolved_platformio_definition(self):
         result = self.ready()
@@ -221,7 +179,8 @@ esp32c3.build.board=ESP32C3_DEV
     def test_primary_source_identity_is_bound_into_the_compile_certificate(self):
         row = self.ready()
         certificate = json.loads((self.core / row["arduino_cli"]["certificate"]).read_text(encoding="utf-8"))
-        self.assertEqual(certificate["arduino_source_proof"], row["arduino_source_proof"])
+        self.assertEqual({**certificate["arduino_source_proof"], "fqbn": row["arduino_fqbn"]}, row["arduino_source_proof"])
+        self.assertEqual(certificate["fqbns"], [row["arduino_fqbn"]])
         self.assertEqual(certificate["arduino_backend_role"], "primary")
         self.assertEqual(certificate["cli_path"], str(self.cli.resolve()))
         changed = copy.deepcopy(row)

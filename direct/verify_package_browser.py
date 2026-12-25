@@ -579,7 +579,7 @@ class AppearanceChecks(QtBrowserFixture):
                 window.resize(480, 400)
                 self.pump(.05)
                 self.assertLessEqual(window.width(), 640, "The window must compact on a small monitor")
-                for button in (tab.download_btn, tab.prepare_btn, tab.mapping_btn, tab.arduino_cli_btn):
+                for button in (tab.download_btn, tab.prepare_btn, tab.mapping_btn):
                     tab.detail_scroll.ensureWidgetVisible(button)
                     self.pump()
                     self.assertTrue(button.isVisible())
@@ -658,9 +658,9 @@ class AppearanceChecks(QtBrowserFixture):
             self.pump(.1)
         # On a short 200% screen the viewport can be shorter than
         # ensureWidgetVisible's default 50 px margins; ask for the action itself.
-        tab.detail_scroll.ensureWidgetVisible(tab.arduino_cli_btn, 0, 0)
+        tab.detail_scroll.ensureWidgetVisible(tab.mapping_btn, 0, 0)
         self.pump()
-        self.assertTrue(tab.arduino_cli_btn.visibleRegion().boundingRect().height() > 0, "Its action must scroll into view")
+        self.assertTrue(tab.mapping_btn.visibleRegion().boundingRect().height() > 0, "Its action must scroll into view")
 
     def test_capture_every_page_in_every_theme(self):
         window = self.app

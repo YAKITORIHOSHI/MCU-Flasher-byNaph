@@ -18,6 +18,7 @@ from main.core import arduino_backend, arduino_inputs
 
 class LibraryInputChecks(unittest.TestCase):
     setUp = fixtures.FallbackChecks.setUp
+    answer = fixtures.FallbackChecks.answer
     ready = fixtures.FallbackChecks.ready
     record = fixtures.FallbackChecks.record
     info = fixtures.FallbackChecks.info

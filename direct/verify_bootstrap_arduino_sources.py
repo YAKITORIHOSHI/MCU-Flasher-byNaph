@@ -67,24 +67,9 @@ class SourceChecks(unittest.TestCase):
         self.prepared = None
         self.events = []
         self.preferences = {}
-        self.cli_preferences = {selection.association_key(self.receipt): ["absent", "ambig", "native"]}
         self.archives = {self.archive}
         stack = ExitStack()
         self.addCleanup(stack.close)
-        # Restrict this test override to the fabricated source-receipt namespace.
-        production_allowed = selection.board_allowed
-        production_ids = selection.allowed_board_ids
-        fixture_key = selection.association_key(self.receipt)
-        fixture_ids = frozenset(("absent", "ambig", "native"))
-        stack.enter_context(patch.object(selection, "allowed_board_ids", side_effect=lambda metadata:
-            fixture_ids if selection.association_key(metadata) == fixture_key else production_ids(metadata)))
-        stack.enter_context(patch.object(selection, "board_allowed", side_effect=lambda metadata, identifier:
-            identifier in fixture_ids if selection.association_key(metadata) == fixture_key
-            else production_allowed(metadata, identifier)))
-        stack.enter_context(patch.object(selection, "load_preferences",
-                                         side_effect=lambda **_kwargs: dict(self.cli_preferences)))
-        stack.enter_context(patch.object(arduino_cli_support, "load_preferences",
-                                         side_effect=lambda **_kwargs: dict(self.cli_preferences)))
         stack.enter_context(patch.dict(os.environ, {"MCU_PACKAGE_EVENTS_ROOT": str(self.root / "events")}))
         self.loader = stack.enter_context(patch.object(board_catalog, "_load_platformio_board_catalog",
                                                        side_effect=lambda *_a, **_k: copy.deepcopy(self.catalog)))
@@ -93,7 +78,10 @@ class SourceChecks(unittest.TestCase):
         stack.enter_context(patch.object(board_catalog, "_get_arduino_board_search_roots",
                                          side_effect=AssertionError("No live source discovery")))
         stack.enter_context(patch.object(worker, "_platformio_preferences", side_effect=lambda: self.preferences))
-        self.previous = stack.enter_context(patch.object(arduino_cli_support, "load_prepared_targets", return_value=[]))
+        # Only a board that was prepared with its own core before is prepared again here.
+        self.prior = {"status": "unavailable", "backend": "arduino-cli", "arduino_id": "absent", "source_file": str(self.boards)}
+        self.previous = stack.enter_context(patch.object(arduino_cli_support, "load_prepared_targets",
+                                                         return_value=[self.prior]))
         self.prepared_lookup = stack.enter_context(patch.object(
             arduino_cli_support, "prepared_target_for_record", side_effect=self.lookup_prepared))
         self.installer = stack.enter_context(patch.object(arduino_cli_support, "prepare_source_boards",
@@ -152,22 +140,14 @@ class SourceChecks(unittest.TestCase):
         self.loader.assert_called_once_with(self.core, force_read=True)
         self.parser.assert_called_once_with(self.archive, force_read=True)
 
-    def test_default_policy_does_not_prepare_unrepresented_source_targets(self):
-        self.cli_preferences.clear()
-        self.receipt[selection.FIELD] = {selection.association_key(self.receipt): ["absent"]}
-        self.write_receipt()
+    def test_a_core_that_was_never_prepared_is_not_downloaded_at_start(self):
+        self.previous.return_value = []
         report = self.run_worker()
         self.assertEqual(report["ready_count"], 0)
-        self.assertNotEqual(self.row(report, "absent")["status"], "ready")
+        self.assertEqual(self.row(report, "absent")["status"], "unavailable")
+        self.assertIn("Prepare board support", self.row(report, "absent")["reason"])
         self.installer.assert_not_called()
-
-    def test_selection_for_another_index_cannot_enable_this_core(self):
-        self.cli_preferences.clear()
-        self.cli_preferences[selection.association_key(dict(
-            self.receipt, index_url="https://another.invalid/package_index.json"))] = ["absent"]
-        report = self.run_worker()
-        self.assertEqual(report["ready_count"], 0)
-        self.installer.assert_not_called()
+        self.publisher.assert_not_called()
 
     def test_missing_receipt_exposes_each_unavailable_board_without_installing(self):
         (self.archive / worker.RECEIPT).unlink()
@@ -278,6 +258,7 @@ class SourceChecks(unittest.TestCase):
         (other_source / "platform.txt").write_bytes(self.platform.read_bytes())
         (other_archive / worker.RECEIPT).write_text(json.dumps(self.receipt), encoding="utf-8")
         self.archives.add(other_archive)
+        self.previous.return_value = [self.prior, dict(self.prior, source_file=str(other_source / "boards.txt"))]
         report = self.run_worker([self.archive, other_archive])
         self.assertEqual(report["total"], 6)
         self.assertEqual(report["ready_count"], 2)
@@ -288,7 +269,7 @@ class SourceChecks(unittest.TestCase):
     def test_untouched_source_associations_survive_publication(self):
         old = {"status": "ready", "backend": "arduino-cli", "arduino_id": "other",
                "source_file": str(self.source / "other-source/boards.txt"), "source_sha256": "c" * 64}
-        self.previous.return_value = [old]
+        self.previous.return_value = [old, self.prior]
         self.run_worker()
         self.assertIn(old, self.publisher.call_args.args[2])
 
@@ -384,6 +365,8 @@ class SourceChecks(unittest.TestCase):
                 patch.object(arduino_cli_support, "_run_json", side_effect=run), \
                 patch.object(toolchain, "find_arduino_cli_executable", return_value=str(cli)), \
                 patch("main.core.build_resources.get_optimal_compiler_jobs", return_value=2):
+            (self.core / arduino_cli_support.TARGETS_FILE).write_text(json.dumps(
+                {"schema": 1, "host": sys.platform, "rows": [self.prior]}), encoding="utf-8")
             first = self.run_worker()
             self.assertEqual(first["ready_count"], 1, first)
             self.assertEqual(first["ambiguous_count"], 1, first)

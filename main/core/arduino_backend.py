@@ -146,6 +146,13 @@ def _workspace(api, board, info, fqbn):
     return api._board_workspace_dir(board) / "arduino-cli" / key
 
 
+def _target(api, info):
+    """The prepared command, its environment and the board's FQBN with the sketch's Flavour options."""
+    command, environment, fqbn = runtime_command(info)
+    options = api._flavour_settings(info).get("fqbn_options")
+    return command, environment, f"{fqbn}{',' if fqbn.count(':') > 2 else ':'}{options}" if options else fqbn
+
+
 def cached_build_status(api, board=None):
     """Read-only worker check of the selected board's certified CLI build."""
     target = board or api.current_board
@@ -157,7 +164,7 @@ def cached_build_status(api, board=None):
         return True, "unsaved modifications in editor"
     try:
         info = api._resolve_board_info(target)
-        command, _environment, fqbn = runtime_command(info)
+        command, _environment, fqbn = _target(api, info)
         source_hash = api._hash_sources(target)
         workspace = _workspace(api, target, info, fqbn)
         collections, _flags = arduino_inputs.library_collections(command, info)
@@ -182,9 +189,9 @@ def run_arduino_operation(api, *, upload=False):
     succeeded = False
     try:
         info = api._resolve_board_info(board)
-        command, environment, fqbn = runtime_command(info)
+        command, environment, fqbn = _target(api, info)
         if info.get("arduino_backend_role") == "primary":
-            _log(api, f"Using the prepared original Arduino target {fqbn} with its declared defaults.", "info")
+            _log(api, f"Using the board's own Arduino core: {fqbn}.", "info")
             api.emit("notification", {"title": "Arduino source target", "message": f"Using the prepared original Arduino definition for {board}.", "type": "info"})
         else:
             _log(api, "PlatformIO does not support this exact board yet. Using the verified Arduino CLI fallback.", "warning")

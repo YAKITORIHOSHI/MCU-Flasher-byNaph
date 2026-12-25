@@ -114,6 +114,12 @@ class BoardLabelChecks(unittest.TestCase):
                 ("HelvePic32", ""), ("Removed board", ""), ("", "")):
             self.assertEqual(resolve_label(saved, boards), expected, saved)
 
+    def test_a_familys_saved_name_means_its_default_chip(self):
+        rows = {"Arduino Nano: ATmega328P": dict(arduino("nanoatmega328new", identifier="nano:cpu=atmega328"), arduino_family="Arduino Nano"),
+                "Arduino Nano: ATmega168": dict(arduino("nanoatmega168", identifier="nano:cpu=atmega168"), arduino_family="")}
+        for saved in ("Arduino Nano", "Arduino Nano [nano, 1.8.6]"):
+            self.assertEqual(resolve_label(saved, rows), "Arduino Nano: ATmega328P", saved)
+
     def test_a_suffix_that_names_another_board_is_never_guessed(self):
         boards = merge_board_rows({
             "Arduino UNO": arduino(), "Arduino Uno [atmelavr:uno]": native(),

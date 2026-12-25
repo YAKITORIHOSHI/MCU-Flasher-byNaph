@@ -178,6 +178,29 @@ def _board_name_tokens(value: object) -> set[str]:
     }
 
 
+# Arm and RISC-V cores name the CPU in build.mcu, not the chip.
+_CPU_CORE = re.compile(r"^(?:cortex|rv32|riscv|qingke)", re.IGNORECASE)
+
+
+def _declared_models(board_id: str, props: dict, menus: dict) -> list[tuple[str, dict, str]]:
+    """(id, properties, family) for each chip or model one boards.txt entry covers.
+
+    Many cores declare a family once and name its chips in a Tools menu: ATtiny25/45/85,
+    Arduino Nano, STM32 part numbers. Each option is its own board, with Arduino's own
+    ``board:menu=option`` id. Clock, pinout and CPU-core menus keep the vendor's default.
+    Only the first option, the vendor's default, carries the family name.
+    """
+    name = props.get("name") or ""
+    for key in ("build.mcu", "build.board"):
+        for menu, options in menus.items():
+            if any(own.get(key) and not _CPU_CORE.match(own[key]) for own in options.values()):
+                return [(f"{board_id}:{menu}={option}",
+                         {**props, **own, "name": f"{name}: {own.get('') or option}",
+                          "model.speed": own.get("upload.speed", "")}, "" if position else name)
+                        for position, (option, own) in enumerate(options.items())]
+    return [(board_id, props, "")]
+
+
 def _parse_downloaded_arduino_board_files(boards_path: Path, *, force_read: bool = False) -> list[dict]:
     """Parse every downloaded Arduino ``boards.txt`` into neutral board records.
 
@@ -213,6 +236,7 @@ def _parse_downloaded_arduino_board_files(boards_path: Path, *, force_read: bool
                 continue
 
         props_by_id: dict[str, dict[str, str]] = {}
+        menus_by_id: dict[str, dict] = {}
         try:
             source_bytes = boards_file.read_bytes()
             source_sha256 = hashlib.sha256(source_bytes).hexdigest()
@@ -230,15 +254,24 @@ def _parse_downloaded_arduino_board_files(boards_path: Path, *, force_read: bool
             board_id, key = left.split(".", 1)
             board_id = board_id.strip()
             key = key.strip()
+            menu = key.split(".", 3)
+            if board_id and menu[0] == "menu" and len(menu) >= 3:
+                option = menus_by_id.setdefault(board_id, {}).setdefault(menu[1], {}).setdefault(menu[2], {})
+                option[menu[3] if len(menu) > 3 else ""] = value.strip()  # "" is the option's own label.
+                continue
             if not board_id or not key or key.startswith("menu.") or ".menu." in key:
                 continue
             props_by_id.setdefault(board_id, {})[key] = value.strip()
 
         file_records: list[dict] = []
-        for board_id, props in props_by_id.items():
-            name = str(props.get("name") or "").strip()
-            if not name or str(props.get("hide") or "").strip().casefold() == "true":
-                continue
+        models = [model for board_id, props in props_by_id.items()
+                  if props.get("name") and str(props.get("hide") or "").strip().casefold() != "true"
+                  for model in _declared_models(board_id, props, menus_by_id.get(board_id, {}))]
+        for board_id, props, family in models:
+            name = props["name"]
+            if any("{" in props.get(key, "") for key in ("build.mcu", "build.board", "build.variant")):
+                from main.core.board_flavour import _expand
+                props = _expand(props)
 
             hwids: set[tuple[int, int]] = set()
             usb_parts: dict[tuple[str, str], dict[str, int]] = {}
@@ -256,13 +289,16 @@ def _parse_downloaded_arduino_board_files(boards_path: Path, *, force_read: bool
                     usb_parts.setdefault((namespace, index), {})[field.lower()] = int(str(value), 0)
                 except ValueError:
                     continue
-            for pair in usb_parts.values():
+            # The family's USB IDs mean its default option, as in Arduino IDE.
+            for pair in usb_parts.values() if family or ":" not in board_id else ():
                 if "vid" in pair and "pid" in pair:
                     hwids.add((pair["vid"], pair["pid"]))
 
             file_records.append({
                 "arduino_id": board_id,
                 "name": name,
+                "family": family,
+                "upload_speed": str(props.get("model.speed") or ""),
                 "mcu": str(props.get("build.mcu") or "").strip().lower(),
                 "variant": str(props.get("build.variant") or "").strip(),
                 "build_board": str(props.get("build.board") or "").strip(),
@@ -300,7 +336,7 @@ def _parse_downloaded_arduino_board_files(boards_path: Path, *, force_read: bool
     return records
 
 
-_BOARD_CATALOG_CACHE_VERSION = 6
+_BOARD_CATALOG_CACHE_VERSION = 7
 _CATALOG_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _REVIEWED_UNAVAILABLE_PROVIDERS = {
     "ebyte_e77_dev": ("zephyr", "framework-zephyr", "3.40402.0"),
@@ -326,8 +362,6 @@ def _prepared_catalog_fingerprint(core_dir: str | Path | None = None) -> tuple:
                 fingerprint.extend((str(metadata), *_manifest_stat_identity(stat)))
             except OSError:
                 fingerprint.extend((str(metadata), 0, 0, 0, 0, 0))
-        from src.modules.arduino_board_selection import preferences_fingerprint
-        fingerprint.extend(("arduino_cli_selections", preferences_fingerprint()))
         return tuple(fingerprint)
     except (OSError, TypeError, ValueError):
         return ()
@@ -821,7 +855,21 @@ def _arduino_match_features(record: dict, *, candidate: bool = False) -> dict:
             "similarity": difflib.SequenceMatcher(None, "", name.lower(), autojunk=False),
         })
     else:
+        ids, names = {features["id"]}, {features["name"]}
+        base, _, option = str(identifier or "").partition(":")
+        if option:
+            option, label = option.partition("=")[2], name.partition(": ")[2]
+            ids = {_normalize_board_identity(base + option), _normalize_board_identity(option)}
+            names.add(_normalize_board_identity(label))
+            chip = features["normalized_mcu"]
+            # "ATtiny25/45/85: ATtiny85" is the bare chip. "Arduino Nano: ATmega168" is a Nano, not any ATmega168.
+            if chip and features["name"].startswith(re.match("[a-z]*", chip)[0]):
+                ids.add(chip)
+            else:
+                ids.discard(chip)
+                names.discard(chip)
         features.update({
+            "ids": ids - {""}, "names": names - {""}, "speed": str(record.get("upload_speed") or ""),
             "build": _normalize_board_identity(record.get("build_board")),
             "build_define": _normalize_arduino_define(record.get("build_board")),
             "words": _board_name_tokens(f"{record.get('name','')} {record.get('arduino_id','')}"),
@@ -842,22 +890,24 @@ def _score_arduino_to_pio_board(record: dict, candidate: dict, *,
     rec_mcu, pio_mcu = rec["mcu"], pio["mcu"]
     if rec_mcu and pio_mcu and rec["normalized_mcu"] != pio["normalized_mcu"]:
         return -1.0, []
+    if rec["speed"] and candidate.get("upload_speed") and rec["speed"] != str(candidate["upload_speed"]):
+        return -1.0, []  # Another bootloader: Nano "Old Bootloader" is 57600, the new one 115200.
 
     score = 0.0
     reasons: list[str] = []
-    rid, rname, rvariant, rbuild = rec["id"], rec["name"], rec["variant"], rec["build"]
+    rvariant, rbuild = rec["variant"], rec["build"]
     cid, cname, cname_without_vendor, cvariant = pio["id"], pio["name"], pio["name_without_vendor"], pio["variant"]
 
     if rec_mcu and pio_mcu:
         score += 45
         reasons.append("mcu")
-    if rid and cid and rid == cid:
+    if cid in rec["ids"]:
         score += 170
         reasons.append("id")
     if rvariant and cvariant and rvariant == cvariant:
         score += 190
         reasons.append("variant")
-    if rname and (rname == cname or rname == cname_without_vendor):
+    if rec["names"] & {cname, cname_without_vendor}:
         score += 165
         reasons.append("name")
     if record.get("hwids") and candidate.get("hwids") and (record["hwids"] & candidate["hwids"]):
@@ -867,7 +917,7 @@ def _score_arduino_to_pio_board(record: dict, candidate: dict, *,
     if rbuild and rec["build_define"] in defines:
         score += 135
         reasons.append("arduino-define")
-    elif rid and rid in defines:
+    elif rec["ids"] & defines:
         score += 120
         reasons.append("arduino-define")
 
@@ -877,6 +927,8 @@ def _score_arduino_to_pio_board(record: dict, candidate: dict, *,
     if rec_words and pio_words:
         overlap = len(rec_words & pio_words) / max(1, len(rec_words | pio_words))
         score += overlap * 70.0
+    if score < 42.0:
+        return score, reasons  # Even a perfect name (+45) stays out of reach of any accepted match's margin.
     matcher = pio["similarity"]
     matcher.set_seq1(rec["name_lower"])
     similarity = matcher.ratio()
@@ -961,27 +1013,27 @@ def resolve_board_definition(display_name: str, info: dict, catalog: list[dict],
             "name": display_name, "arduino_id": info.get("arduino_board_id"),
             "mcu": info.get("mcu"), "variant": info.get("arduino_variant"),
             "build_board": info.get("arduino_build_board"), "hwids": info.get("hwids") or set(),
+            "upload_speed": info.get("arduino_upload_speed"),
         }
         candidates = [row for row in catalog if not platform or str(row.get("platform") or "").lower() == platform]
         diagnosis = diagnose_arduino_board_record(record, candidates, match_features=match_features)
         match = diagnosis["match"]
     from src.modules.arduino_cli_support import (prepared_target_for_record, arduino_catalog_entry,
         source_namespace_target_for_record, source_target_proof)
-    from src.modules.arduino_board_selection import selection_for_row
+    from src.modules.arduino_board_selection import row_allowed
     record = {"name": display_name, "arduino_id": info.get("arduino_board_id"),
               "source_file": info.get("arduino_source_file"), "mcu": info.get("mcu"),
               "source_sha256": info.get("arduino_source_sha256"),
               "variant": info.get("arduino_variant"), "build_board": info.get("arduino_build_board"),
+              "family": info.get("arduino_family"), "upload_speed": info.get("arduino_upload_speed"),
               "source_core": info.get("source_core")}
     prepared = prepared_target_for_record(record, catalog, rows=prepared_targets, validation_cache=prepared_validation)
     planned = source_namespace_target_for_record(record, rows=planned_targets, validation_cache=prepared_validation)
     if prepared and prepared.get("backend") != "arduino-cli":
         match = prepared
-    elif match is None and diagnosis.get("status") == "ambiguous":
-        # A verified Arduino CLI fallback cannot silently select a compiler
-        # while PlatformIO recognizes multiple concrete hardware models.
-        # Preserve the PIO ambiguity so the user can select the exact native
-        # board or add an explicit mapping.
+    elif match is None and diagnosis.get("status") == "ambiguous" and not prepared:
+        # Nothing builds exactly this board yet. Preserve the PIO ambiguity so the
+        # user can select the exact native board or add an explicit mapping.
         for key in ("arduino_cli", "arduino_fqbn", "arduino_backend_role", "arduino_source_proof", "arduino_cli_selection",
                     "platformio_support", "platformio_support_proof", "fallback_notice"):
             resolved.pop(key, None)
@@ -991,7 +1043,7 @@ def resolve_board_definition(display_name: str, info: dict, catalog: list[dict],
         return resolved
     elif match is None and prepared and prepared.get("arduino_backend_role") == "primary":
         return arduino_catalog_entry(record, prepared)
-    elif match is None and (planned or source_target_proof(info) and selection_for_row(info)):
+    elif match is None and (planned or source_target_proof(info) and row_allowed(info)):
         # Losing a compiler certificate cannot turn an original Arduino
         # declaration into a fuzzy concrete PlatformIO model. A current
         # unambiguous compatible definition above takes precedence.
@@ -1370,10 +1422,8 @@ def load_dynamic_boards(default_boards: dict, *, prefer_cache: bool = False, reg
         intended = source_namespace_target_for_record(record, rows=planned_targets, validation_cache=prepared_validation) if planned_targets else None
         if prepared and prepared.get("backend") != "arduino-cli":
             match = prepared
-        elif diagnosis.get("status") == "ambiguous":
-            # PlatformIO recognized multiple concrete boards. Do not route
-            # this through Arduino CLI: the user must choose an exact model.
-            match = None
+        elif diagnosis.get("status") == "ambiguous" and not prepared:
+            match = None  # Several concrete boards fit: the user must choose an exact model.
         elif prepared and not match:
             fallback_rows[id(record)] = prepared
             match = None
@@ -1457,6 +1507,8 @@ def load_dynamic_boards(default_boards: dict, *, prefer_cache: bool = False, reg
             **({"pio_resolution_status": diagnostic_results[id(record)].get("status", "unavailable"),
                 "pio_resolution_candidates": diagnostic_results[id(record)].get("candidates", [])} if not match else {}),
             "arduino_board_id": arduino_id,
+            "arduino_family": str(record.get("family") or ""),
+            "arduino_upload_speed": str(record.get("upload_speed") or ""),
             "arduino_source_file": str(record.get("source_file") or ""),
             "arduino_source_sha256": str(record.get("source_sha256") or ""),
             "arduino_variant": str(record.get("variant") or ""),

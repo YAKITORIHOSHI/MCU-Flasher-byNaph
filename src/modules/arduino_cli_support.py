@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,23 +21,12 @@ from concurrent.futures.thread import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from src.modules.arduino_board_selection import (board_selected, disabled_reason, load_preferences,
-    row_allowed, selection_for_row, selection_identity)
+from src.modules.arduino_board_selection import BOARD_ID, row_allowed, selection_identity
 
 TARGETS_FILE = ".mcu-index-targets.json"
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$")
 _VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,159}$")
 _HEX = re.compile(r"^[a-f0-9]{64}$")
-
-
-def _selection_preferences(validation_cache=None):
-    key = ("arduino-cli-selection-preferences",)
-    if validation_cache is not None and key in validation_cache:
-        return validation_cache[key]
-    preferences = load_preferences()
-    if validation_cache is not None:
-        validation_cache[key] = preferences
-    return preferences
 
 
 def _core_directory(core=None):
@@ -94,7 +84,7 @@ def source_declaration_proof(record, metadata):
     identifier = str(record.get("arduino_id") or record.get("arduino_board_id") or "")
     digest = record.get("source_sha256") or record.get("arduino_source_sha256")
     if (not _IDENTIFIER.fullmatch(package) or not _IDENTIFIER.fullmatch(architecture)
-            or not _VERSION.fullmatch(version) or not _IDENTIFIER.fullmatch(identifier)
+            or not _VERSION.fullmatch(version) or not BOARD_ID.fullmatch(identifier)
             or not isinstance(digest, str) or not _HEX.fullmatch(digest)):
         return {}
     index_url = metadata.get("index_url") or ""
@@ -141,15 +131,9 @@ def prepare_source_boards(core, directory, metadata, rows, *, emit, jobs=None):
     runtime matching failure invokes this online preparation operation.
     """
     planned = [dict(row) for row in rows]
-    preferences = load_preferences(force_read=True)
     for row in planned:
         if (row.get("platformio_support") == "supported" or row.get("explicit_board_id")
                 or row.get("status") == "ready" and row.get("backend") == "platformio"):
-            continue
-        if not board_selected(metadata, row.get("arduino_id"), preferences):
-            row.update(status="unavailable", backend="", reason=disabled_reason(metadata, row.get("arduino_id")))
-            for key in ("arduino_cli", "arduino_backend_role", "arduino_source_proof", "arduino_cli_selection"):
-                row.pop(key, None)
             continue
         proof = source_declaration_proof(row, metadata)
         if not proof or row.get("arduino_source_proof") not in (None, proof):
@@ -323,8 +307,8 @@ def _atomic_bytes(path, payload):
         temporary.unlink(missing_ok=True)
 
 
-def _tool_inventory(core, details, *, store=None, hardware=None):
-    """Check installed tools and the selected hardware core's build inputs."""
+def _tool_inventory(core, details, *, store=None, hardware=()):
+    """Check installed tools and the build inputs of the hardware cores."""
     core = Path(core)
     package_root = (Path(store) if store is not None else core / "arduino-cli") / "data/packages"
     dependencies = details.get("tools_dependencies") or []
@@ -345,8 +329,8 @@ def _tool_inventory(core, details, *, store=None, hardware=None):
     roots.extend(path for path in (package_root / "builtin/tools").glob("*/*") if path.is_dir())
     if not roots:
         raise RuntimeError("No installed Arduino CLI compiler/uploader tools were found")
-    if hardware is not None:
-        roots.append(Path(hardware))
+    hardware = [Path(folder) for folder in hardware]
+    roots.extend(hardware)
     inventory = {}
     seen_roots = set()
     core_bytes = 0
@@ -360,6 +344,7 @@ def _tool_inventory(core, details, *, store=None, hardware=None):
         if identity in seen_roots:
             continue
         seen_roots.add(identity)
+        in_core = folder in hardware
         for path in folder.rglob("*"):
             if not path.is_file():
                 continue
@@ -367,21 +352,65 @@ def _tool_inventory(core, details, *, store=None, hardware=None):
                 raise ValueError("Arduino tool path escapes its prepared store")
             stat = path.stat()
             entry = {"size": stat.st_size}
-            core_input = hardware is not None and _within(path, hardware) and path.suffix.casefold() in core_suffixes
+            core_input = in_core and path.suffix.casefold() in core_suffixes
             if core_input:
                 core_bytes += stat.st_size
-                if core_bytes > 256 * 1024 * 1024:
+                if core_bytes > 1024 * 1024 * 1024:
                     raise ValueError("Arduino hardware core source inventory exceeds supported byte bounds")
             # Core source, variant and recipe bytes influence the firmware.
             # Unused SDK archives retain bounded size/existence checks.
             if core_input or path.suffix.casefold() in (".exe", ".dll", ".so", ".dylib", ".py", ".sh", ".bat", ".cmd", ".json") or (sys.platform != "win32" and stat.st_mode & 0o111):
                 entry["sha256"] = sha256_file(path)
+            if len(inventory) >= 50000:
+                if "sha256" in entry:
+                    raise ValueError("Arduino CLI tool inventory exceeds the supported limit")
+                continue  # The ESP32's prebuilt SDK alone is larger. What runs or is compiled is still hashed.
             inventory[str(path.relative_to(core))] = entry
-            if len(inventory) > 50000:
-                raise ValueError("Arduino CLI tool inventory exceeds the supported limit")
     if not inventory:
         raise RuntimeError("No installed Arduino CLI compiler/uploader tools were found")
     return inventory
+
+
+def _download_size(store, package, architecture, version):
+    """Bytes of the archives that a core and its tools come in, or 0 when the indexes do not say."""
+    packages = []
+    for path in (Path(store) / "data").glob("*.json"):
+        try:
+            values = json.loads(path.read_text(encoding="utf-8")).get("packages")
+            packages += [item for item in values if isinstance(item, dict)]
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    try:
+        platform = next(row for item in packages if item.get("name") == package for row in item.get("platforms") or ()
+                        if row.get("architecture") == architecture and row.get("version") == version)
+        wanted = {(tool.get("packager"), tool.get("name"), tool.get("version")) for tool in platform.get("toolsDependencies") or ()}
+        return int(platform.get("size") or 0) + sum(
+            max((int(system.get("size") or 0) for system in tool.get("systems") or ()), default=0)
+            for item in packages for tool in item.get("tools") or ()
+            if (item.get("name"), tool.get("name"), tool.get("version")) in wanted)
+    except (StopIteration, ValueError, TypeError, AttributeError):
+        return 0
+
+
+def _require_room(store, size, label):
+    """Compiler archives unpack to about four times their size. A full disk would break more than this package."""
+    needed, free = 4 * size + 10 ** 9, shutil.disk_usage(store).free
+    if size and free < needed:
+        raise RuntimeError(f"{label} and its compiler need about {needed / 1e9:.0f} GB of free space, and this drive has "
+                           f"{free / 1e9:.1f} GB. Free some space, then choose Prepare board support again")
+
+
+def _borrowed_vendors(boards_txt, package):
+    """The vendors whose core or tools these boards build on: "arduino" for build.core=arduino:arduino."""
+    from main.core.board_flavour import parse_boards_txt
+    vendors = set()
+    for board in parse_boards_txt(boards_txt)["boards"].values():
+        for props in (board["props"], *(option["props"] for menu in board["menus"].values() for option in menu.values())):
+            for key in ("build.core", "build.variant", "upload.tool", "upload.tool.default", "upload.tool.serial"):
+                vendor, colon, _name = props.get(key, "").partition(":")
+                if colon and _IDENTIFIER.fullmatch(vendor) and vendor.casefold() != package.casefold():
+                    vendors.add(vendor)
+    return sorted(vendors)
 
 
 def prepare_unsupported_boards(core, directory, metadata, rows, *, emit, jobs=None):
@@ -391,18 +420,12 @@ def prepare_unsupported_boards(core, directory, metadata, rows, *, emit, jobs=No
     the fallback preparation reason. The caller holds the package-store lease.
     """
     prepared = [dict(row) for row in rows]
-    preferences = load_preferences(force_read=True)
     targets = []
     for row in prepared:
         if not (source_target_proof(row) or unsupported_proof(row)):
             continue
         if (row.get("platformio_support") == "supported" or row.get("explicit_board_id")
                 or row.get("status") == "ready" and row.get("backend") == "platformio"):
-            continue
-        if not board_selected(metadata, row.get("arduino_id"), preferences):
-            row.update(status="unavailable", backend="", reason=disabled_reason(metadata, row.get("arduino_id")))
-            for key in ("arduino_cli", "arduino_backend_role", "arduino_source_proof", "arduino_cli_selection"):
-                row.pop(key, None)
             continue
         if source_target_proof(row) and row["arduino_source_proof"] != source_declaration_proof(row, metadata):
             row.update(status="unavailable", reason="The original Arduino source namespace changed before preparation.")
@@ -413,9 +436,7 @@ def prepare_unsupported_boards(core, directory, metadata, rows, *, emit, jobs=No
         return prepared
     if os.environ.get("MCU_FLASHER_OFFLINE_RUNTIME") or os.environ.get("MCU_FLASHER_WORKSPACE_RUNTIME"):
         raise RuntimeError("Arduino core preparation belongs to the separate online worker")
-    notice = ("Preparing original Arduino source targets with Arduino CLI. Board identities and vendor defaults are preserved."
-              if any(source_target_proof(row) for row in targets) else
-              "PlatformIO does not support these exact boards yet; preparing Arduino CLI fallback.")
+    notice = f"PlatformIO has no exact definition of {len(targets)} boards, so their own core prepares them."
     emit("preparing", message=notice, progress=None, fallback_boards=[row.get("name") for row in targets])
     try:
         if jobs is not None and (not isinstance(jobs, int) or isinstance(jobs, bool) or jobs <= 0):
@@ -441,119 +462,150 @@ def prepare_unsupported_boards(core, directory, metadata, rows, *, emit, jobs=No
             raise ValueError("Arduino primary preparation requires one exact source core version and index")
         config = _configuration(core, index_url, store=store)
         command = [str(cli), "--config-file", str(config), "--json"]
-        emit("downloading", message=f"Preparing Arduino CLI core {package}:{architecture}@{version}…", progress=None)
-        _run_json(command + ["core", "update-index"], timeout=300, online=True, parse=False)
-        _run_json(command + ["core", "install", f"{package}:{architecture}@{version}"], timeout=1800, online=True, parse=False)
-        _verify_core_version(command, f"{package}:{architecture}", version, online=True)
         platform_dir = store / "data/packages" / package / "hardware" / architecture / version
+        _run_json(command + ["core", "update-index"], timeout=300, online=True, parse=False)
+        size = _download_size(store, package, architecture, version)
+        if not platform_dir.is_dir():
+            _require_room(store, size, f"{package}:{architecture}@{version}")
+        emit("downloading", message=(f"Downloading {package}:{architecture}@{version} and its compiler"
+                                     + (f" ({size / 1e6:,.0f} MB)" if size > 10 ** 6 else "") + f" for {len(targets)} boards…"),
+             progress=None)
+        _run_json(command + ["core", "install", f"{package}:{architecture}@{version}"], timeout=3600, online=True, parse=False)
+        _verify_core_version(command, f"{package}:{architecture}", version, online=True)
         proof_paths = [platform_dir / name for name in ("boards.txt", "platform.txt")]
         if not all(path.is_file() for path in proof_paths):
             raise RuntimeError("Arduino CLI did not install the exact declared core")
+        borrowed = []
+        for vendor in _borrowed_vendors(platform_dir / "boards.txt", package):
+            try:
+                _run_json(command + ["core", "install", f"{vendor}:{architecture}"], timeout=1800, online=True, parse=False)
+            except RuntimeError:
+                continue  # The compile below names the core that is missing.
+            borrowed += (store / "data/packages" / vendor / "hardware" / architecture).glob("*")
+        try:
+            _run_json(command + ["cache", "clean"], timeout=300, online=True, parse=False)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass  # Only the downloaded archives, which are unpacked now.
         proof_files = {str(path.relative_to(Path(core))): sha256_file(path) for path in proof_paths}
         installed_source_digest = proof_files[str(proof_paths[0].relative_to(Path(core)))]
         source_digests = {}
-        for row in targets:
-            if not source_target_proof(row):
-                continue
-            source = str(row.get("source_file") or "")
-            if source and source not in source_digests:
-                try:
-                    source_digests[source] = sha256_file(source)
-                except Exception as exc:
-                    source_digests[source] = exc
+        for source in {str(row.get("source_file") or "") for row in targets if source_target_proof(row)} - {""}:
+            try:
+                source_digests[source] = sha256_file(source)
+            except OSError as exc:
+                source_digests[source] = exc
 
-        worker_count = max(1, min(total_jobs, len(targets)))
+        def check_declaration(row):
+            """The downloaded and the installed core must declare this board with the same bytes."""
+            arduino_id = str(row.get("arduino_id") or "")
+            if not BOARD_ID.fullmatch(arduino_id):
+                raise RuntimeError("The Arduino declaration has no valid exact board ID")
+            if not source_target_proof(row):
+                return
+            proof = row["arduino_source_proof"]
+            if (proof != source_declaration_proof(row, metadata)
+                    or proof["fqbn"] != f"{package}:{architecture}:{arduino_id}"):
+                raise RuntimeError("The original Arduino source metadata changed before preparation")
+            source = str(row.get("source_file") or "")
+            if not source or not _within(source, directory):
+                raise RuntimeError("The original Arduino declaration escapes its verified source folder")
+            observed_digest = source_digests.get(source)
+            if isinstance(observed_digest, Exception):
+                raise RuntimeError(f"The original Arduino declaration could not be read: {observed_digest}")
+            if observed_digest != proof["source_sha256"]:
+                raise RuntimeError("The original Arduino board declarations changed before preparation")
+            if installed_source_digest != proof["source_sha256"]:
+                raise RuntimeError("The exact installed Arduino core does not match the original source declaration bytes")
+
+        def failed(row, exc):
+            prefix = "Original Arduino source target preparation failed" if source_target_proof(row) else "PlatformIO does not support this exact board yet. Arduino CLI preparation failed"
+            row.update(status="unavailable", reason=f"{prefix}: {exc}")
+
+        # Boards with one chip share a compiler, so one of them proves it for the others.
+        chips = {}
+        for row in targets:
+            try:
+                check_declaration(row)
+            except RuntimeError as exc:
+                failed(row, exc)
+            else:
+                chips.setdefault(str(row.get("mcu") or row["arduino_id"]).casefold(), []).append(row)
+        worker_count = max(1, min(total_jobs, len(chips)))
         compiler_jobs = max(1, total_jobs // worker_count)
-        emit("verifying", message=(f"Checking {len(targets)} Arduino fallback targets in parallel "
-                                   f"({worker_count} workers; up to {compiler_jobs} compiler jobs each)…"),
-             progress=0)
+        emit("verifying", message=(f"Compiling a test sketch for {len(chips)} chip{'' if len(chips) == 1 else 's'} "
+                                   f"of {len(targets)} boards ({worker_count} at a time)…"), progress=0)
         probes = Path(core) / "arduino-cli/probes"
         probes.mkdir(parents=True, exist_ok=True)
         cli_digest = sha256_file(cli)
         cli_path = str(Path(cli).resolve())
-        tool_inventory_cache = {}
-        tool_inventory_lock = threading.Lock()
 
-        def prepare_target(row):
-            row = dict(row)
-            arduino_id = str(row.get("arduino_id") or "")
-            if not _IDENTIFIER.fullmatch(arduino_id):
-                row.update(status="unavailable", reason="The Arduino declaration has no valid exact board ID")
-                return row
-            fqbn = f"{package}:{architecture}:{arduino_id}"
-            try:
-                primary = source_target_proof(row)
-                if primary:
-                    proof = row["arduino_source_proof"]
-                    if proof != source_declaration_proof(row, metadata) or proof["fqbn"] != fqbn:
-                        raise RuntimeError("The original Arduino source metadata changed before preparation")
-                    source = str(row.get("source_file") or "")
-                    if not source or not _within(source, directory):
-                        raise RuntimeError("The original Arduino declaration escapes its verified source folder")
-                    observed_digest = source_digests.get(source)
-                    if isinstance(observed_digest, Exception):
-                        raise RuntimeError(f"The original Arduino declaration could not be read: {observed_digest}")
-                    if observed_digest != proof["source_sha256"]:
-                        raise RuntimeError("The original Arduino board declarations changed before preparation")
-                    if installed_source_digest != proof["source_sha256"]:
-                        raise RuntimeError("The exact installed Arduino core does not match the original source declaration bytes")
-                details = _run_json(command + ["board", "details", "--fqbn", fqbn], timeout=120, online=True)
-                if not isinstance(details, dict) or details.get("fqbn") != fqbn:
-                    raise RuntimeError("Arduino CLI did not confirm the exact requested board")
-                with tempfile.TemporaryDirectory(prefix="target-", dir=probes) as probe_directory:
-                    sketch = Path(probe_directory) / "Probe"
-                    sketch.mkdir()
-                    (sketch / "Probe.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
-                    _run_json(command + ["compile", "--fqbn", fqbn, "--build-path", str(Path(probe_directory) / "build"),
-                                         "--jobs", str(compiler_jobs), str(sketch)], timeout=900, online=True, parse=False)
-                dependency_key = json.dumps(details.get("tools_dependencies") or [], sort_keys=True,
-                                            separators=(",", ":"), ensure_ascii=False)
-                with tool_inventory_lock:
-                    tool_files = tool_inventory_cache.get(dependency_key)
-                    if tool_files is None:
-                        tool_files = _tool_inventory(core, details, store=store, hardware=platform_dir)
-                        tool_inventory_cache[dependency_key] = tool_files
-                certificate = {"schema": 1, "host": sys.platform, "core": f"{package}:{architecture}",
-                               "version": version, "proof_files": proof_files, "tool_files": tool_files,
-                               "cli_sha256": cli_digest, "cli_path": cli_path, "fqbn": fqbn,
-                               "store": str(store.relative_to(Path(core))),
-                               "arduino_cli_selection": selection_identity(metadata)}
-                if primary:
-                    certificate.update(arduino_backend_role="primary", arduino_source_proof=dict(row["arduino_source_proof"]))
-                certificate_bytes = json.dumps(certificate, sort_keys=True).encode("utf-8")
-                certificate_digest = hashlib.sha256(certificate_bytes).hexdigest()
-                certificate_path = Path(core) / "arduino-cli/certificates" / (certificate_digest + ".json")
-                _atomic_bytes(certificate_path, certificate_bytes)
+        def compile_probe(row):
+            fqbn = f"{package}:{architecture}:{row['arduino_id']}"
+            details = _run_json(command + ["board", "details", "--fqbn", fqbn], timeout=120, online=True)
+            # Arduino CLI answers with the family's own id. The compile below proves the chip.
+            if not isinstance(details, dict) or details.get("fqbn") not in (fqbn, ":".join(fqbn.split(":")[:3])):
+                raise RuntimeError("Arduino CLI did not confirm the exact requested board")
+            with tempfile.TemporaryDirectory(prefix="target-", dir=probes) as probe_directory:
+                sketch = Path(probe_directory) / "Probe"
+                sketch.mkdir()
+                (sketch / "Probe.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+                _run_json(command + ["compile", "--fqbn", fqbn, "--build-path", str(Path(probe_directory) / "build"),
+                                     "--jobs", str(compiler_jobs), str(sketch)], timeout=900, online=True, parse=False)
+            return details.get("tools_dependencies") or []
+
+        def prepare_chip(rows):
+            """(the tools its compiler needs, the boards that are ready). A board that fails says why on its own row."""
+            errors = []
+            for position, row in enumerate(rows[:3]):
+                try:
+                    tools = compile_probe(row)
+                except Exception as exc:
+                    failed(row, exc)
+                    errors.append(exc)
+                else:
+                    return tools, rows[position:]
+            for row in rows[3:]:
+                failed(row, errors[0])
+            return [], []
+
+        completed, tools, ready_rows = 0, [], []
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="arduino-target") as executor:
+            for future in as_completed([executor.submit(prepare_chip, rows) for rows in chips.values()]):
+                needed, usable = future.result()
+                tools += [tool for tool in needed if tool not in tools]
+                ready_rows += usable
+                completed += 1
+                emit("verifying", message=f"Compiled for {completed} of {len(chips)} chips.",
+                     progress=round(completed * 100 / len(chips), 1))
+        if ready_rows:
+            # One certificate for the core: its boards share every compiler file.
+            primary = source_target_proof(ready_rows[0])
+            certificate = {"schema": 1, "host": sys.platform, "core": f"{package}:{architecture}",
+                           "version": version, "proof_files": proof_files,
+                           "tool_files": _tool_inventory(core, {"tools_dependencies": [] if borrowed else tools}, store=store,
+                                                         hardware=[platform_dir, *borrowed]),
+                           "cli_sha256": cli_digest, "cli_path": cli_path,
+                           "fqbns": sorted(f"{package}:{architecture}:{row['arduino_id']}" for row in ready_rows),
+                           "store": str(store.relative_to(Path(core))),
+                           "arduino_cli_selection": selection_identity(metadata)}
+            if primary:
+                certificate.update(arduino_backend_role="primary", arduino_source_proof={
+                    key: value for key, value in ready_rows[0]["arduino_source_proof"].items() if key != "fqbn"})
+            certificate_bytes = json.dumps(certificate, sort_keys=True).encode("utf-8")
+            certificate_digest = hashlib.sha256(certificate_bytes).hexdigest()
+            certificate_path = Path(core) / "arduino-cli/certificates" / (certificate_digest + ".json")
+            _atomic_bytes(certificate_path, certificate_bytes)
+            for row in ready_rows:
+                fqbn = f"{package}:{architecture}:{row['arduino_id']}"
                 # Board menu choices are deliberately left at vendor defaults.
-                row.update(status="ready", backend="arduino-cli", platform=f"{package}:{architecture}", board=arduino_id, arduino_fqbn=fqbn,
+                row.update(status="ready", backend="arduino-cli", platform=f"{package}:{architecture}",
+                           board=row["arduino_id"], arduino_fqbn=fqbn,
                            arduino_cli={"fqbn": fqbn, "core": f"{package}:{architecture}", "version": version,
                                         "certificate": str(certificate_path.relative_to(Path(core))),
-                                        "certificate_sha256": certificate_digest, "cli_sha256": certificate["cli_sha256"],
-                                        "cli_path": certificate["cli_path"], "store": certificate["store"]},
+                                        "certificate_sha256": certificate_digest, "cli_sha256": cli_digest,
+                                        "cli_path": cli_path, "store": certificate["store"]},
                            require_upload_port=True,
-                           reason=("Ready through the original Arduino source target using Arduino CLI; vendor board defaults are preserved."
-                                   if primary else "PlatformIO does not support this exact board yet. Ready through Arduino CLI."))
-            except Exception as exc:
-                prefix = "Original Arduino source target preparation failed" if source_target_proof(row) else "PlatformIO does not support this exact board yet. Arduino CLI preparation failed"
-                row.update(status="unavailable", reason=f"{prefix}: {exc}")
-            return row
-
-        result_index = {id(row): index for index, row in enumerate(prepared)}
-        completed = 0
-        report_interval = max(1, len(targets) // 20)
-        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="arduino-target") as executor:
-            futures = {executor.submit(prepare_target, row): (result_index[id(row)], row) for row in targets}
-            for future in as_completed(futures):
-                index, original = futures[future]
-                try:
-                    prepared[index] = future.result()
-                except Exception as exc:
-                    prefix = "Original Arduino source target preparation failed" if source_target_proof(original) else "PlatformIO does not support this exact board yet. Arduino CLI preparation failed"
-                    prepared[index].update(status="unavailable", reason=f"{prefix}: {exc}")
-                completed += 1
-                if completed % report_interval == 0 or completed == len(targets):
-                    emit("verifying", message=f"Arduino CLI fallback checks completed: {completed}/{len(targets)}.",
-                         progress=round(completed * 100 / len(targets), 1))
+                           reason="Ready. PlatformIO has no exact definition, so it builds with its own core through Arduino CLI.")
     except Exception as exc:
         for row in targets:
             prefix = "Original Arduino source target preparation failed" if source_target_proof(row) else "PlatformIO does not support this exact board yet. Arduino CLI preparation failed"
@@ -566,27 +618,28 @@ def publish_prepared_targets(core, directory, rows):
     core = _core_directory(core)
     path = core / TARGETS_FILE
     values = load_prepared_targets(core)
-    preferences = load_preferences(force_read=True)
-    source_root = Path(directory).resolve()
+    source_root, digests = Path(directory).resolve(), {}
     # Changed/unavailable targets invalidate prior certificates for this source.
     values = [row for row in values if not _within(row.get("source_file", ""), source_root)]
     for item in rows:
         source_file = str(item.get("source_file") or "")
         arduino_id = str(item.get("arduino_id") or "")
         primary_intent = source_namespace_proof(item) and item.get("status") == "unavailable"
-        if (not source_file or not _within(source_file, source_root) or not _IDENTIFIER.fullmatch(arduino_id)
+        if (not source_file or not _within(source_file, source_root) or not BOARD_ID.fullmatch(arduino_id)
                 or item.get("status") != "ready" and not primary_intent):
             continue
         if item.get("backend") == "arduino-cli" and not (source_target_proof(item) or unsupported_proof(item) or primary_intent):
             continue
-        if (item.get("backend") == "arduino-cli" or primary_intent) and not selection_for_row(item, preferences):
+        if (item.get("backend") == "arduino-cli" or primary_intent) and not row_allowed(item):
             continue
         try:
             source_digest = item.get("source_sha256")
             if not isinstance(source_digest, str) or not _HEX.fullmatch(source_digest):
                 item.update(status="unavailable", reason="The exact parsed board declaration receipt is missing. Prepare board support again.")
                 continue
-            if sha256_file(source_file) != source_digest:
+            if source_file not in digests:
+                digests[source_file] = sha256_file(source_file)
+            if digests[source_file] != source_digest:
                 item.update(status="unavailable", reason="Board declarations changed during preparation. Prepare board support again.")
                 continue
             if item.get("backend") != "arduino-cli" and not primary_intent:
@@ -631,9 +684,8 @@ def load_prepared_targets(core=None):
 
 def prepared_target_index(rows):
     index = {}
-    preferences = load_preferences()
     for row in rows:
-        if row.get("status") == "ready" and (row.get("backend") != "arduino-cli" or selection_for_row(row, preferences)):
+        if row.get("status") == "ready" and (row.get("backend") != "arduino-cli" or row_allowed(row)):
             key = (os.path.normcase(os.path.abspath(str(row.get("source_file") or ""))), str(row.get("arduino_id") or ""))
             index.setdefault(key, []).append(row)
     return index
@@ -641,9 +693,8 @@ def prepared_target_index(rows):
 
 def planned_source_target_index(rows):
     index = {}
-    preferences = load_preferences()
     for row in rows:
-        if source_namespace_proof(row) and selection_for_row(row, preferences):
+        if source_namespace_proof(row) and row_allowed(row):
             key = (os.path.normcase(os.path.abspath(str(row.get("source_file") or ""))),
                    str(row.get("arduino_id") or ""))
             index.setdefault(key, []).append(row)
@@ -661,8 +712,7 @@ def planned_source_target_for_record(record, *, core=None, rows=None, validation
     values = planned_source_target_index(load_prepared_targets(core)) if rows is None else rows
     if isinstance(values, dict):
         values = values.get((source_key, identifier), [])
-    preferences = _selection_preferences(validation_cache)
-    choices = [row for row in values if source_target_proof(row) and selection_for_row(row, preferences)
+    choices = [row for row in values if source_target_proof(row) and row_allowed(row)
                and os.path.normcase(os.path.abspath(str(row.get("source_file") or ""))) == source_key
                and str(row.get("arduino_id") or "") == identifier
                and row.get("source_sha256") == parsed_digest]
@@ -691,8 +741,7 @@ def source_namespace_target_for_record(record, *, core=None, rows=None, validati
     values = planned_source_target_index(load_prepared_targets(core)) if rows is None else rows
     if isinstance(values, dict):
         values = values.get((source_key, identifier), [])
-    preferences = _selection_preferences(validation_cache)
-    choices = [row for row in values if source_namespace_proof(row) and selection_for_row(row, preferences)
+    choices = [row for row in values if source_namespace_proof(row) and row_allowed(row)
                and os.path.normcase(os.path.abspath(str(row.get("source_file") or ""))) == source_key
                and str(row.get("arduino_id") or "") == identifier]
     if len(choices) != 1:
@@ -762,20 +811,26 @@ def prepared_target_for_record(record, catalog, *, core=None, rows=None, validat
             primary = source_target_proof(row)
             if row.get("platformio_support") == "supported" or row.get("explicit_board_id"):
                 return None
-            if not selection_for_row(row, _selection_preferences(validation_cache)):
+            if not row_allowed(row):
                 return None
             if catalog:
-                from main.core.board_catalog import diagnose_arduino_board_record
-                diagnosis = diagnose_arduino_board_record(record, catalog)
-                if diagnosis.get("match") or diagnosis.get("status") == "ambiguous":
+                from main.core.board_catalog import _arduino_match_features, diagnose_arduino_board_record
+                key = ("match-features", id(catalog))
+                features = (validation_cache or {}).get(key) or {
+                    id(candidate): _arduino_match_features(candidate, candidate=True) for candidate in catalog}
+                if validation_cache is not None:
+                    validation_cache[key] = features
+                diagnosis = diagnose_arduino_board_record(record, catalog, match_features=features)
+                # PlatformIO builds a board it has exactly. Several look-alikes are not this board, its own core is.
+                if diagnosis.get("match") or diagnosis.get("status") == "ambiguous" and not primary:
                     return None
-            if not primary and catalog and hardware_identity_present(record, catalog):
-                return None
+                if not primary and hardware_identity_present(record, catalog, features):
+                    return None
             if not primary and not unsupported_proof(row):
                 return None
             arduino = row.get("arduino_cli")
             if (not isinstance(arduino, dict) or not valid_fqbn(arduino.get("fqbn"))
-                    or arduino["fqbn"].split(":")[-1] != arduino_id
+                    or arduino["fqbn"].split(":", 2)[2] != arduino_id
                     or ":".join(arduino["fqbn"].split(":")[:2]) != arduino.get("core")):
                 return None
             if primary:
@@ -794,32 +849,34 @@ def prepared_target_for_record(record, catalog, *, core=None, rows=None, validat
                         or digest_file(cli_path) != arduino["cli_sha256"]):
                     return None
             certificate_path = core / str(arduino.get("certificate") or "")
-            certificate_key = (str(certificate_path), arduino.get("certificate_sha256"), arduino.get("fqbn"),
+            shared_proof = {key: value for key, value in (row.get("arduino_source_proof") or {}).items() if key != "fqbn"}
+            certificate_key = (str(certificate_path), arduino.get("certificate_sha256"),
                                arduino.get("core"), arduino.get("version"), arduino.get("cli_sha256"),
                                arduino.get("store"),
                                arduino.get("cli_path") if primary else None,
                                json.dumps(row.get("arduino_cli_selection"), sort_keys=True),
-                               json.dumps(row.get("arduino_source_proof") if primary else None, sort_keys=True))
-            if validation_cache is not None and validation_cache.get(certificate_key):
-                return dict(row)
+                               json.dumps(shared_proof if primary else None, sort_keys=True))
+            if validation_cache is not None and certificate_key in validation_cache:
+                return dict(row) if arduino["fqbn"] in validation_cache[certificate_key] else None
             if (not _within(certificate_path, core / "arduino-cli/certificates")
                     or certificate_path.stat().st_size > 16 * 1024 * 1024
                     or digest_file(certificate_path) != arduino.get("certificate_sha256")):
                 return None
             certificate = json.loads(certificate_path.read_text(encoding="utf-8"))
+            # Certificates from before one covered its whole core name a single board.
+            fqbns = frozenset(certificate.get("fqbns") or [certificate.get("fqbn")])
             if (certificate.get("schema") != 1 or certificate.get("host") != sys.platform
                     or certificate.get("core") != arduino.get("core") or certificate.get("version") != arduino.get("version")
-                    or certificate.get("cli_sha256") != arduino.get("cli_sha256") or certificate.get("fqbn") != arduino.get("fqbn")):
+                    or certificate.get("cli_sha256") != arduino.get("cli_sha256") or arduino["fqbn"] not in fqbns):
                 return None
             if not primary and certificate.get("arduino_cli_selection") != row.get("arduino_cli_selection"):
                 return None
             if primary and (certificate.get("arduino_backend_role") != "primary"
                             or certificate.get("store") != arduino.get("store")
                             or certificate.get("cli_path") != arduino.get("cli_path")
-                            or certificate.get("arduino_source_proof") != row.get("arduino_source_proof")
+                            or {**(certificate.get("arduino_source_proof") or {}), "fqbn": arduino["fqbn"]} != row.get("arduino_source_proof")
                             or certificate.get("core") != row["arduino_source_proof"]["core"]
-                            or certificate.get("version") != row["arduino_source_proof"]["version"]
-                            or certificate.get("fqbn") != row["arduino_source_proof"]["fqbn"]):
+                            or certificate.get("version") != row["arduino_source_proof"]["version"]):
                 return None
             proof_files = certificate.get("proof_files")
             if not isinstance(proof_files, dict) or len(proof_files) < 2 or len(proof_files) > 128:
@@ -846,7 +903,7 @@ def prepared_target_for_record(record, catalog, *, core=None, rows=None, validat
                 if "sha256" in entry and (not _HEX.fullmatch(str(entry["sha256"])) or digest_file(path) != entry["sha256"]):
                     return None
             if validation_cache is not None:
-                validation_cache[certificate_key] = True
+                validation_cache[certificate_key] = fqbns
             return dict(row)
         candidates = [candidate for candidate in catalog if candidate.get("platform") == row.get("platform")
                       and candidate.get("id") == row.get("board")]
@@ -867,7 +924,9 @@ def prepared_target_for_record(record, catalog, *, core=None, rows=None, validat
 
 
 def valid_fqbn(value):
-    return isinstance(value, str) and len(value.split(":")) == 3 and all(_IDENTIFIER.fullmatch(part) for part in value.split(":"))
+    package, architecture, board = (str(value or "").split(":", 2) + ["", ""])[:3]
+    return isinstance(value, str) and all((_IDENTIFIER.fullmatch(package), _IDENTIFIER.fullmatch(architecture),
+                                           BOARD_ID.fullmatch(board)))
 
 
 def arduino_catalog_entry(record, prepared):
@@ -880,6 +939,8 @@ def arduino_catalog_entry(record, prepared):
             "arduino_source_sha256": str(record.get("source_sha256") or prepared.get("source_sha256") or ""),
             "arduino_variant": str(record.get("variant") or ""),
             "arduino_build_board": str(record.get("build_board") or ""),
+            "arduino_family": str(record.get("family") or ""),
+            "arduino_upload_speed": str(record.get("upload_speed") or ""),
             "source_core": str(record.get("source_core") or ""), "mcu": str(record.get("mcu") or ""),
             "arduino_fqbn": prepared.get("arduino_fqbn"), "arduino_cli": prepared.get("arduino_cli"),
             "platformio_support": prepared.get("platformio_support", "unknown"), "platformio_support_proof": prepared.get("platformio_support_proof"),
@@ -891,17 +952,14 @@ def arduino_catalog_entry(record, prepared):
 def runtime_command(info, *, core=None):
     """Validate an exact prepared Arduino target before invoking its offline CLI."""
     core = _core_directory(core)
-    preferences = load_preferences(force_read=True)
-    if not selection_for_row(info, preferences):
-        if not row_allowed(info):
-            raise RuntimeError(disabled_reason({}, ""))
-        raise RuntimeError("Arduino CLI is disabled for this board. Use Choose Arduino CLI boards in Libraries & boards, then prepare board support again")
+    if not row_allowed(info):
+        raise RuntimeError("Arduino CLI target is not verified for this exact board. Prepare board support again")
     from main.core.board_catalog import _load_platformio_board_catalog
     catalog = _load_platformio_board_catalog(core, force_read=True)
     record = {**info, "name": info.get("arduino_name") or "", "mcu": info.get("mcu"),
-              "variant": info.get("arduino_variant"), "build_board": info.get("arduino_build_board")}
-    prepared = prepared_target_for_record(record, catalog, core=core,
-        validation_cache={("arduino-cli-selection-preferences",): preferences})
+              "variant": info.get("arduino_variant"), "build_board": info.get("arduino_build_board"),
+              "upload_speed": info.get("arduino_upload_speed")}
+    prepared = prepared_target_for_record(record, catalog, core=core, validation_cache={})
     if (not prepared or prepared.get("backend") != "arduino-cli"
             or not (source_target_proof(info) or unsupported_proof(info))
             or not source_target_proof(info) and info.get("arduino_cli_selection") != prepared.get("arduino_cli_selection")

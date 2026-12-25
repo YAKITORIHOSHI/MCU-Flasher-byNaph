@@ -29,6 +29,7 @@ def normalize_platformio_configuration(value):
     configuration enables automatic exact matching against the registry.
     """
     from main.core.target_profile import valid_platformio_board_id
+    from src.modules.arduino_board_selection import BOARD_ID
 
     if value in (None, "", {}):
         return {}
@@ -51,7 +52,7 @@ def normalize_platformio_configuration(value):
         raise ValueError("PlatformIO board IDs must be an object of Arduino ID to PlatformIO ID")
     result = {}
     for arduino_id, board_id in mappings.items():
-        if not isinstance(arduino_id, str) or not _IDENTIFIER.fullmatch(arduino_id):
+        if not isinstance(arduino_id, str) or not BOARD_ID.fullmatch(arduino_id):
             raise ValueError("Invalid Arduino declaration ID in PlatformIO board mapping")
         if not valid_platformio_board_id(board_id):
             raise ValueError("Invalid PlatformIO board ID in board mapping")
@@ -234,9 +235,9 @@ def hardware_identity_present(record, candidates, candidate_features=None):
         other = candidate_features.get(id(candidate)) if candidate_features is not None else None
         if other is None:
             other = _arduino_match_features(candidate, candidate=True)
-        if features["id"] and features["id"] == other["id"]:
+        if other["id"] in features["ids"]:
             return True
-        if features["name"] and features["name"] in (other["name"], other["name_without_vendor"]):
+        if features["names"] & {other["name"], other["name_without_vendor"]}:
             return True
         if features["variant"] and features["variant"] == other["variant"]:
             return True
