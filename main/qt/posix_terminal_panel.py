@@ -88,6 +88,7 @@ class PtySession(TerminalInteractionBridge):
         super().__init__(parent)
         self.cwd, self.argv = cwd, argv
         self.process = None
+        self.finished_cleanly = False
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._performance = performance_profile()
         self._pending_chars = 0
@@ -350,6 +351,7 @@ class PtySession(TerminalInteractionBridge):
             self._sync_notifiers()
 
     def _finish(self, message):
+        self.finished_cleanly = bool(self.assistant_active and self.process and self.process.finished_cleanly())
         self.close()
         self.ended.emit(message)
         self.exited.emit()

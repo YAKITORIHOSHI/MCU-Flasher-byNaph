@@ -580,6 +580,9 @@ class AIPanel(QWidget):
 
     def _poll_tool_view(self, directory: Path) -> None:
         phase, error = self._read_tool_view(directory)
+        if phase == "left":
+            self._switch_agent()
+            return
         if error:
             self._assistant_start_failed(error)
             return
@@ -625,17 +628,8 @@ class AIPanel(QWidget):
 
         recovered = self._view_failures > 0
         self._view_failures = 0
-        if phase in ("page", "loading", "painted", "ready") and (phase != self._view_phase or recovered):
-            if phase == "loading" and phase != self._view_phase:
-                self._is_ready = False
-                self._show_page(self._loader_card)
-                self._loader_card.show_progress(f"Starting a fresh {self._agent.name} session…", 2)
-                self._loader_card.repaint()
-                try:
-                    (directory / "covered").touch()
-                except OSError:
-                    pass  # The helper has a bounded wait for the loading card.
-            elif phase in ("painted", "ready") and not self._is_ready:
+        if phase in ("page", "painted", "ready") and (phase != self._view_phase or recovered):
+            if phase in ("painted", "ready") and not self._is_ready:
                 self._reveal_embedded_view()
             self._view_phase = phase
             if phase == "ready":

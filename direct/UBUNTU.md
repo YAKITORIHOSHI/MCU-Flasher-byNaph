@@ -588,7 +588,8 @@ cleanup runs outside Qt and does not replay input.
 The native PTY close API preserves descriptor-close exceptions after the owned
 supervisor is reaped; it no longer suppresses them by returning from `finally`.
 
-`/exit` starts a fresh assistant PTY without replaying input. Unexpected exits
+`/exit`, or any other way to end an assistant, closes its session and shows the
+assistant list again. Unexpected exits
 allow at most two automatic restarts within one minute, then leave a visible
 retry control. `main/core/ai_agents.py` finds agents by their files alone, through
 the desktop account's PATH and standard user installation directories; for OpenCode
@@ -719,7 +720,7 @@ xvfb-run -a env QT_QPA_PLATFORM=xcb .venv-linux/bin/python -B \
 
 The workspace probe uses a local fixture CLI with the real Qt/PTY and Monaco
 workspace. It checks key delivery, hide/reveal, detach/reattach focus, fonts,
-palettes, fresh `/exit` and shutdown without AI requests or hardware access.
+palettes, `/exit` to the list and shutdown without AI requests or hardware access.
 Actual reset-tool verification uses local firmware-image bytes and `--help`,
 without opening a serial port. These checks do not prove physical flashing,
 an authenticated assistant conversation or a real Wayland compositor session.
