@@ -116,6 +116,28 @@ def check_monaco(app) -> None:
         window._open_page(window._sketch_pages)
         until(lambda: editor.in_monaco and script("editorInstance.getLayoutInfo().width") > narrow and script(fitted),
               what="the current line across the resized view")
+        # A formatted note, and the source again, follow the panel while they are on screen. No resize waits for a new page.
+        files = window.sketch_panel.files
+        assert files.add_project_file("NOTE.md")["success"]
+        note = files.editor
+        note.setPlainText("# Pins\n\n" + "One more line.\n\n" * 90)
+        until(lambda: note.in_monaco, what="the note")
+        pane = "(({clientWidth, scrollHeight, clientHeight}) => [innerWidth, clientWidth, scrollHeight > clientHeight])(document.getElementById('md-preview'))"
+        for formatted in (True, False):
+            files.preview_button.setChecked(formatted)
+            for sizes in ([1000, 500], [560, 940]):
+                before = note.width()
+                window._splitter.setSizes(sizes)
+                until(lambda: note.width() != before and script("innerWidth") == host().view.width() >= note.width() - 8,
+                      what=f"a page as wide as its panel at {sizes}")
+                if formatted:
+                    page, inside, scrolls = script(pane)
+                    assert scrolls and page - inside == 12, "The app's own thin scrollbar"
+                else:
+                    until(lambda: script(fitted), what="the current line across the panel")
+        files.show_file(window.sketch_panel.files._name)
+        editor = window.sketch_panel.editor
+        until(lambda: editor.in_monaco, what="the sketch after the note")
 
         editor.setPlainText("")
         until(lambda: script("editorInstance.getValue()") == "", what="an empty sketch")

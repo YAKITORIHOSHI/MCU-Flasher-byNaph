@@ -639,6 +639,7 @@ class BreadboardItem(PartItem):
     def __init__(self, part, parent=None):
         super().__init__(part, parent)
         self.setZValue(2)
+        self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
 
     def _layout_pads(self):
         if self.part.KIND == BreadboardPart.KIND:
@@ -1028,22 +1029,31 @@ def _component_svg(path):
 
 
 class ICItem(PartItem):
+    # In its drawing: the size, the first leg, the distance to the next one, and both rows a little before the tips.
+    DIP, MODULE = (390, 90, 100, 32, 358), (700, 72.5, 65, 32, 648)
+
     def _layout_pads(self):
         pins = self.part.MODEL.pins
         half = len(pins) // 2
-        chip_scale = self.part.SIZE[0] / (half * 100 + 80)
-        translator = self.part.MODEL.operation == "translator"
-        first = snap(72.5 * self.part.SIZE[0] / 730 if translator else 90 * chip_scale)
-        edge = 7 if translator else 4
+        rows = snap(self.part.SIZE[1] - 5), 5
         for pin, label in enumerate(pins, 1):
             if label == "NC":
                 continue
             column = pin - 1 if pin <= half else len(pins) - pin
-            y = self.part.SIZE[1] - edge if pin <= half else edge
-            self._pads.append(Pad(self.part.terminal_name(pin), QPointF(first + column * PITCH, y), f"{pin} · {label}"))
+            self._pads.append(Pad(self.part.terminal_name(pin), QPointF((column + 1) * PITCH, rows[pin > half]),
+                                  f"{pin} · {label}"))
+
+    def art_rect(self) -> QRectF:
+        """Where the drawing goes so that every leg ends in the middle of a breadboard's hole."""
+        module = self.part.MODEL.operation == "translator"
+        height, first, step, top, bottom = self.MODULE if module else self.DIP
+        wide = PITCH / step
+        tall = (snap(self.part.SIZE[1] - 5) - 5) / (bottom - top)
+        width = 730 if module else len(self.part.MODEL.pins) // 2 * step + 80
+        return QRectF(PITCH - first * wide, 5 - top * tall, width * wide, height * tall)
 
     def draw_body(self, painter, rect):
-        _draw_svg(painter, _component_svg(f"INTEGRATED-CIRCUITS/{self.part.MODEL.asset}.svg"), rect)
+        _draw_svg(painter, _component_svg(f"INTEGRATED-CIRCUITS/{self.part.MODEL.asset}.svg"), self.art_rect())
 
 
 def supply_reading(value, unit):

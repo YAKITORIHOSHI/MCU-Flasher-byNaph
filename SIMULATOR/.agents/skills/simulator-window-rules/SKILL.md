@@ -97,6 +97,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_assistant.py::check_ghost`.
 - **Ours:** the unsaved project gets a folder in the app's cache when the AI tab opens. Saving moves the work into the chosen folder, and closing without saving removes it.
 
+### Leaving an assistant shows the list of assistants
+
+- **Asked:** 2026-12-25, "Let's revise how '/exit' works on AI CLI, instead of restarting it just make it return to the AI CLI selection and then dispose that session."
+- **Where:** MCU Flasher's own panels, which this window uses: `../main/qt/posix_ai_panel.py`, `../main/qt/ai_panel.py` and `../src/modules/dedicated_AI.py`.
+- **Guard:** MCU Flasher's `../direct/verify_ubuntu_ai_panel.py` and `../direct/verify_assistant_startup.py`.
+- **Ours:** `/quit` and Ctrl+D count too. Only an assistant that crashed starts again by itself.
+
 ### The assistant's terminal belongs to the window
 
 - **Asked:** 2026-12-24, "I need you to rework the CLI AI", with a picture from Windows of a white, square terminal in the dark Solarized window.
@@ -131,6 +138,12 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/code_editor.py::MonacoHost` shows it over `gui/code_editor.py::CodeEditor` and keeps it as wide as the page, and `gui/code_editor.html` sets it up and names the font.
 - **Guard:** `selftest/test_editor.py::check_monaco` and `selftest/test_editor.py::check_text_field`.
 - **Ours:** it uses the offline Monaco that comes with MCU Flasher. All boards share one, and each keeps its own undo steps, cursor and scroll position. It suggests Arduino functions while typing. Where Qt WebEngine is missing, the plain text field stays and has the same automatic indents and closing brackets.
+
+### A page fills its panel, and every scrollbar looks like the app's own
+
+- **Asked:** 2026-12-25, with a picture of a formatted note beside an empty strip, "Look at that empty space floating - rework the scrollbards to align the APP GUI Design."
+- **Where:** `gui/code_editor.py::CodeEditor.event` keeps Monaco as large as the page, and `gui/code_editor.html` draws its scrollbars like `QScrollBar` in `gui/look.py`.
+- **Guard:** `selftest/test_editor.py::check_monaco`.
 
 ### The Sketch page opens all files of the project, like MCU Flasher
 

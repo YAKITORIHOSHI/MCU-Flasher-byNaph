@@ -21,8 +21,8 @@ The canvas is an open map. This is an owner's rule, so never bring back a scroll
 - The view has a huge fixed area, `gui/circuit_canvas.py::MAP_REACH`, and hides its scrollbars. The loader in `gui/schematic.py` accepts positions a little beyond it, so whatever can be placed can also be saved and opened. Change both together.
 - The middle button moves the map from anywhere, and the right button moves it from an empty spot. The left button on an empty spot selects. A right click without a drag opens the menu. See `gui/circuit_canvas.py::CircuitView.mousePressEvent`.
 - The hand shows only while the map moves. Everywhere else the pointer is an arrow, or what the thing under it needs.
-- `gui/circuit_canvas.py::CircuitView.drawBackground` draws the grid for the zoom of the moment. It runs for every small repaint, so keep it cheap.
-- `gui/circuit_canvas.py::CircuitView.frame_board` is Fit. It looks at boards, parts and wires, wherever they are.
+- `gui/circuit_canvas.py::CircuitView.drawBackground` draws the grid for the zoom of the moment. It runs for every small repaint, so keep it cheap. A breadboard has hundreds of holes, so `gui/canvas_items.py::BreadboardItem` lets Qt keep its finished picture.
+- `gui/circuit_canvas.py::CircuitView.frame_board` is Fit. It looks at boards, parts and wires, wherever they are, and fills the view with them.
 
 What a person can count on:
 

@@ -14,12 +14,12 @@ from itertools import count
 from pathlib import Path
 from weakref import WeakValueDictionary
 
-from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QEventLoop, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QFontInfo, QTextCursor
 from PySide6.QtWidgets import QPlainTextEdit, QTextBrowser
 from shiboken6 import isValid
 
-from gui import theme
+from gui import look, theme
 from gui.arduino_syntax import INKS, WORDS, ArduinoSyntax
 
 try:
@@ -166,7 +166,8 @@ class MonacoHost(QObject):
         light = theme.glass_is_light()
         inks, face = INKS[light], QFontInfo(theme.mono_font(10))
         plain, accent = inks["text"], theme.Theme.CYAN
-        sheet = theme.Theme.BG_DARKEST
+        sheet, bar = theme.Theme.BG_DARKEST, look._color(look.tokens()["handle"])
+        handle = f"{bar.name()}{bar.alpha():02x}"
         self.run("look", {
             "dark": not light, "inks": inks, "size": max(12, face.pixelSize()),
             "colors": {
@@ -185,8 +186,8 @@ class MonacoHost(QObject):
                 "editorSuggestWidget.focusHighlightForeground": accent, "input.background": plain + "18",
                 "input.foreground": plain, "menu.background": sheet, "menu.foreground": plain,
                 "quickInput.background": sheet, "quickInput.foreground": plain,
-                "textLink.foreground": accent, "scrollbar.shadow": "#00000000", "scrollbarSlider.background": plain + "44",
-                "scrollbarSlider.hoverBackground": plain + "66", "scrollbarSlider.activeBackground": accent}})
+                "textLink.foreground": accent, "scrollbar.shadow": "#00000000", "scrollbarSlider.background": handle,
+                "scrollbarSlider.hoverBackground": accent, "scrollbarSlider.activeBackground": accent}})
 
     def _typed(self, sketch: str, revision: int, text: str) -> None:
         editor = self.sketches.get(sketch)
@@ -333,11 +334,14 @@ class CodeEditor(QPlainTextEdit):
         if not event.spontaneous() and (host := self._host()) is not None:
             host.leave(self)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if (host := self._host()) is not None and host.ready and host.editor is self:
-            host.fit()
-        self._show_page()
+    def event(self, event):
+        """Follow every resize. resizeEvent() is the viewport's own, and Monaco hides the viewport."""
+        done = super().event(event)
+        if event.type() == QEvent.Type.Resize and isValid(self):
+            if (host := self._host()) is not None and host.ready and host.editor is self:
+                host.fit()
+            self._show_page()
+        return done
 
     # ── the text field on its own ────────────────────────────────────────────
     def keyPressEvent(self, event):

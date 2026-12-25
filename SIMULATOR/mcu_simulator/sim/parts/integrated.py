@@ -245,6 +245,7 @@ class LogicIC(Part):
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
         self._outputs = {}
+        self._values, self._vcc = {}, 0.0  # what the gates gave last, and their supply then
         self._shift = self._latch = 0
         self._clock = self._latch_clock = False
 
@@ -260,6 +261,26 @@ class LogicIC(Part):
 
     def pin_drive(self, pin):
         return self._outputs.get(pin, (None, None))
+
+    def repeats(self, name) -> str | None:
+        """The output that has the level of this input at all times while the chip lets it through, as in a level shifter."""
+        if not name.isdecimal():
+            return None
+        pin, model = int(name), self.MODEL
+        if model.operation == "transceiver":
+            out = 20 - pin if 2 <= pin <= 18 and pin != 10 else None
+        elif model.operation == "translator":
+            pairs = dict(zip((1, *range(3, 10)), (20, *range(18, 11, -1))))
+            out = (pairs | {b: a for a, b in pairs.items()}).get(pin)
+        elif model.operation in ("and", "or", "xor", "buffer"):
+            out = next((out for out, inputs in model.channels if inputs == (pin,)), None)
+        else:
+            out = None
+        return None if out is None else self.terminal_name(out)
+
+    def lets_through(self, name) -> bool:
+        """Whether this output drives its wire now: the chip has power and is enabled."""
+        return name in self._outputs
 
     def _net(self, pin):
         return self.hub.nets[self.hub.term_net[(self.id, self.terminal_name(pin))]]
@@ -282,9 +303,11 @@ class LogicIC(Part):
             self._evaluate()
 
     def on_net(self, name, net, cycles):
-        self._evaluate()
+        if name not in self._outputs or self.MODEL.operation == "translator":  # its own output tells it nothing new
+            self._evaluate(int(name) if name.isdecimal() else None)
 
-    def _evaluate(self):
+    def _evaluate(self, changed=None):
+        """Work out the outputs. ``changed`` names the only input that is another one than before."""
         vcc = self.hub.supply_voltage(self.id, implicit=False)
         operation = self.MODEL.operation
         values = {}
@@ -292,7 +315,7 @@ class LogicIC(Part):
         low, high = self.MODEL.supply_range
         if not self.broken and vcc >= low:
             # Above its rating a chip keeps switching until the stress model breaks it.
-            values = self._levels(operation, min(vcc, high))
+            values = self._levels(operation, min(vcc, high), changed)
         elif self._outputs:
             self._shift = self._latch = 0
             self._clock = self._latch_clock = False
@@ -303,7 +326,8 @@ class LogicIC(Part):
                 level, pulses[name] = 1, level
             outputs[name] = int(level), volts
         if outputs != self._outputs or pulses != self.pulses:
-            changed = outputs.keys() | self._outputs.keys()
+            changed = [name for name in outputs.keys() | self._outputs.keys()
+                       if outputs.get(name) != self._outputs.get(name) or pulses.get(name) != self.pulses.get(name)]
             self._outputs, self.pulses = outputs, pulses
             self.hub.outputs_changed(self.id, changed)
 
@@ -312,16 +336,23 @@ class LogicIC(Part):
         nets = [self._net(pin) for pin in inputs]
         pulsing = {net.nid: net.pwm for net in nets if net.pwm is not None}
         levels = {net.nid: self.hub.input_level(net) for net in nets if net.pwm is None}
+        if not pulsing:
+            return int(bool(gate([levels[net.nid] for net in nets])))
         # shortcut: two PWM inputs count as independent, use waveforms for outputs of one timer that stay in step.
         duty = sum(prod(on if state else 1 - on for state, (on, _) in zip(states, pulsing.values()))
                    for states in product((1, 0), repeat=len(pulsing))
                    if gate([(levels | dict(zip(pulsing, states)))[net.nid] for net in nets]))
         return (duty, next(iter(pulsing.values()))[1]) if 0 < duty < 1 else int(duty > 0)
 
-    def _levels(self, operation, vcc):
+    def _levels(self, operation, vcc, changed=None):
         read = self._level
         if operation in _GATES:
-            return {out: (self._gate(_GATES[operation], inputs), vcc) for out, inputs in self.MODEL.channels}
+            if vcc != self._vcc or not self._outputs:
+                changed, self._vcc = None, vcc
+            before = {} if changed is None else self._values
+            self._values = before | {out: (self._gate(_GATES[operation], inputs), vcc) for out, inputs in self.MODEL.channels
+                                     if changed is None or changed in inputs}
+            return self._values
         if operation == "buffer":
             return {out: (self._gate(any, inputs), vcc) for (out, inputs), enable in
                     zip(self.MODEL.channels, (1, 4, 10, 13)) if read(enable) == 0}

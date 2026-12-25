@@ -536,6 +536,9 @@ class I2cLcdPart(Hd44780Part):
 
 # The bytes that a command waits for before it acts. The others that a library sends have no effect on the picture.
 TFT_ARGUMENTS = {0x2A: 4, 0x2B: 4, 0x33: 6, 0x36: 1, 0x37: 2, 0x3A: 1, 0xC6: 1}
+# The 16-bit color of each 12-bit one, whose bits repeat to fill the wider fields.
+COLORS_12 = array("H", [(r << 1 | r >> 3) << 11 | (g << 2 | g >> 2) << 5 | b << 1 | b >> 3
+                        for r in range(16) for g in range(16) for b in range(16)])
 
 
 class TftPart(PoweredPart):
@@ -557,21 +560,27 @@ class TftPart(PoweredPart):
         self.version = 0  # counts every change of the picture
         self._drawn = self._sampled = 0  # windows that the sketch filled
         self._pictures = deque()  # when each new picture came on the glass
+        self.waiting = bytearray()  # what an Uno sent since a line beside the bus changed
         self.on_clock_reset()
 
     def on_clock_reset(self) -> None:
-        self._levels = {"SCK": 1, "SDA": 1, "DC": 1, "RES": 1}
+        self._levels = {name: self._line_now(name) for name in ("SCK", "SDA", "DC", "RES")}
         self._shift = 1
+        self.waiting.clear()
         self.low_clock = False  # the sketch keeps SCK low between two bytes
         self.ram = array("H", bytes(2 * self.COLUMNS * self.LINES))
         self._restart()
+
+    def _line_now(self, pin) -> int:
+        """The level on a wire. A line that was LOW before the start tells about no change, so it has to be read."""
+        net = self.hub.nets.get(self.hub.term_net.get((self.id, pin))) if self.hub is not None else None
+        return 1 if net is None or net.level is None else net.level
 
     def _restart(self) -> None:
         self.asleep, self.display_on, self.inverted = True, False, False
         self._command = 0
         self._args = bytearray()
         self._drawing = False
-        self._pixel = None
         self._pixel_bytes = 3
         self._access = 0  # how addresses run over the glass: MY 0x80, MX 0x40, MV 0x20, and BGR 0x08
         self._x, self._y = (0, 239), (0, 319)
@@ -598,6 +607,13 @@ class TftPart(PoweredPart):
     def load_amps(self, volts):
         return super().load_amps(volts) + (self.LIGHT_AMPS * self.backlight if volts >= self.SUPPLY_MIN else 0.0)
 
+    def flush(self) -> None:
+        """Take in the bytes that came at the present levels."""
+        if self.waiting:
+            data = bytes(self.waiting)
+            self.waiting.clear()
+            self.spi_bytes(data, self._levels["SCK"])
+
     def on_net(self, pin_name, net, cycles):
         if pin_name in ("VCC", "GND"):
             if not self.powered and (self.display_on or self._command):
@@ -607,6 +623,7 @@ class TftPart(PoweredPart):
 
     def line(self, pin_name, level) -> None:
         """A level on one of the wires."""
+        self.flush()
         before, self._levels[pin_name] = self._levels.get(pin_name), level
         if pin_name == "RES":
             if before and not level:
@@ -623,69 +640,47 @@ class TftPart(PoweredPart):
 
     def spi_byte(self, value: int, clock_rests_high=True) -> None:
         """One byte from the bus. DC tells whether it is a command."""
+        self.spi_bytes(bytes((value,)), clock_rests_high)
+
+    def spi_bytes(self, data: bytes, clock_rests_high=True) -> None:
+        """Bytes that came at the same levels. The dots of a picture go into the memory a line at a time."""
         self.low_clock = not clock_rests_high
         levels = self._levels
         if not levels["RES"] or not self.powered:
             return
         if not levels["DC"]:
-            self._run(value)
-        elif self._drawing:
-            if self._pixel_bytes != 2:
-                self._args.append(value)
-                self._unpack()
-            elif self._pixel is None:
-                self._pixel = value
-            else:
-                color, self._pixel = self._pixel << 8 | value, None
-                self._put(color)
-        elif self._command in TFT_ARGUMENTS and len(self._args) < TFT_ARGUMENTS[self._command]:
-            self._args.append(value)
-            if len(self._args) == TFT_ARGUMENTS[self._command]:
-                self._apply()
-
-    def spi_bytes(self, data: bytes, clock_rests_high=True) -> None:
-        """Bytes that came at the same levels. The dots of a picture go into the memory a line at a time."""
-        if not (self._drawing and self._pixel_bytes == 2 and self._levels["DC"] and self._levels["RES"] and self.powered):
             for value in data:
-                self.spi_byte(value, clock_rests_high)
-            return
-        self.low_clock = not clock_rests_high
-        if self._pixel is not None:
-            data = bytes((self._pixel,)) + data
-        self._pixel = data[-1] if len(data) % 2 else None
-        colors = array("H", data[:len(data) & ~1])
-        if sys.byteorder == "little":
-            colors.byteswap()
-        if self._access & 0x08:
-            colors = array("H", [color >> 11 | color & 0x07E0 | (color & 31) << 11 for color in colors])
-        at, count = 0, len(colors)
-        while at < count:
-            here = colors[at:at + self._left]
-            end = self._at + len(here) * self._step_x
-            self.ram[self._at:end if end >= 0 else None:self._step_x] = here
-            at += len(here)
-            self._left -= len(here)
-            self._at = end
-            if not self._left:
-                self._next_line()
+                self._run(value)
+        elif self._drawing:
+            data = bytes(self._args) + data
+            whole = len(data) - len(data) % (2 if self._pixel_bytes == 2 else 3)
+            self._args = bytearray(data[whole:])
+            if whole:
+                self._put(self._colors(data[:whole]))
+        else:
+            for value in data:
+                if self._command not in TFT_ARGUMENTS or len(self._args) >= TFT_ARGUMENTS[self._command]:
+                    break
+                self._args.append(value)
+                if len(self._args) == TFT_ARGUMENTS[self._command]:
+                    self._apply()
 
-    def _unpack(self) -> None:
-        """Pixels of 18 bits, one in three bytes, or of 12 bits, two in three bytes."""
-        args = self._args
-        if len(args) == 3:
-            red, green, blue = args
-            args.clear()
-            if self._pixel_bytes == 3:
-                self._put((red & 0xF8) << 8 | (green & 0xFC) << 3 | blue >> 3)
-            else:
-                for word in (red << 4 | green >> 4, (green & 15) << 8 | blue):
-                    r, g, b = word >> 8, word >> 4 & 15, word & 15
-                    self._put((r << 1 | r >> 3) << 11 | (g << 2 | g >> 2) << 5 | b << 1 | b >> 3)
+    def _colors(self, data: bytes) -> array:
+        """The 16-bit colors in bytes of 16-bit dots, of 18-bit ones, one in three bytes, or of 12-bit ones, two in three."""
+        if self._pixel_bytes == 2:
+            colors = array("H", data)
+            if sys.byteorder == "little":
+                colors.byteswap()
+            return colors
+        dots = zip(data[::3], data[1::3], data[2::3])
+        if self._pixel_bytes == 3:
+            return array("H", [(red & 0xF8) << 8 | (green & 0xFC) << 3 | blue >> 3 for red, green, blue in dots])
+        return array("H", [color for one, two, three in dots
+                           for color in (COLORS_12[one << 4 | two >> 4], COLORS_12[(two & 15) << 8 | three])])
 
     def _run(self, command: int) -> None:
         self._command = command
         self._args = bytearray()
-        self._pixel = None
         self._drawing = command in (0x2C, 0x3C)
         self.version += 1
         if command == 0x2C:
@@ -740,14 +735,19 @@ class TftPart(PoweredPart):
         self._line = self._window = first + left * self._step_x + top * self._step_y
         self._at, self._left, self._lines_left = self._line, self._width, self._height
 
-    def _put(self, color: int) -> None:
+    def _put(self, colors: array) -> None:
         if self._access & 0x08:
-            color = color >> 11 | color & 0x07E0 | (color & 31) << 11
-        self.ram[self._at] = color
-        self._left -= 1
-        self._at += self._step_x
-        if not self._left:
-            self._next_line()
+            colors = array("H", [color >> 11 | color & 0x07E0 | (color & 31) << 11 for color in colors])
+        at, count = 0, len(colors)
+        while at < count:
+            here = colors[at:at + self._left]
+            end = self._at + len(here) * self._step_x
+            self.ram[self._at:end if end >= 0 else None:self._step_x] = here
+            at += len(here)
+            self._left -= len(here)
+            self._at = end
+            if not self._left:
+                self._next_line()
 
     def _next_line(self) -> None:
         self.version += 1

@@ -14,6 +14,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_wiring.py::check_open_map`.
 - **Ours:** zoom goes toward the pointer. Fit and the zoom buttons sit in the corner, and a project opens with its whole circuit in view.
 
+### Fit fills the view with the circuit
+
+- **Asked:** 2026-12-25, with a picture of a circuit with much empty space around it, "please make it even closer there was so much space around - live the word of it, make FIT view."
+- **Where:** `gui/circuit_canvas.py::CircuitView.frame_board` and `gui/circuit_canvas.py::CircuitView.drawn_rect`, which leaves out the room that items keep for labels.
+- **Guard:** `selftest/test_wiring.py::check_open_map`.
+- **Ours:** it stops at four times the natural size, so that a single LED does not fill the window.
+
 ### The left button selects, and the middle or right button moves the map
 
 - **Asked:** 2026-12-23, "Mouse was on 'Hand' mode always, it should only do that if user moves/drags the sketch map via click only holding middle mouse button or holding right click on an empty area since hold left click was use for multiple selector."

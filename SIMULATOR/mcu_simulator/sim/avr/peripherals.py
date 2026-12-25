@@ -1035,7 +1035,7 @@ class AVRSPI:
         self._irq = (VEC["SPI_STC"], SPSR, SPSR_SPIF, SPCR, SPCR_SPIE, False)
         self._done = self._finish
         self._ends = self._answer = 0  # when the byte on its way is through, and what came back
-        self.sink = None  # set by the engine: takes whole bytes for a display that is alone on MOSI and SCK
+        self.sink = None  # set by the engine: collects whole bytes for a display that is alone on MOSI and SCK
         hooks = cpu.write_hooks
         hooks[SPDR] = self._write_spdr
         hooks[SPCR] = self._write_spcr
@@ -1073,7 +1073,7 @@ class AVRSPI:
         cycles = self.byte_cycles()
         self._ends = cpu.cycles + cycles
         if self.sink is not None:
-            self.sink(value, cpu.data[SPCR] & SPCR_CPOL)
+            self.sink.append(value)
             self._answer = 0xFF if self.port.pin_input >> SPI_MISO & 1 else 0
         else:
             self._answer = self._shift(value)

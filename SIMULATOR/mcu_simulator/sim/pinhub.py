@@ -74,11 +74,14 @@ def net_roots(connections):
 
 class Net:
     __slots__ = ("nid", "members", "level", "pull_up", "pull_down", "shorted", "pwm", "analog", "rail_voltage",
-                 "strength", "nominal", "floating", "subs", "source", "high", "ref", "phase", "passive", "loose")
+                 "strength", "nominal", "floating", "subs", "source", "high", "ref", "phase", "passive", "loose", "ends",
+                 "grounded")
 
     def __init__(self, nid: int):
         self.nid = nid
         self.members: set[tuple] = set()
+        self.ends: tuple = ()  # the members that can drive it or listen to it, so not the holes of a breadboard
+        self.grounded = False  # whether the ground of a board or a supply is on it
         self.level: int | None = None
         self.pull_up = False
         self.pull_down = False
@@ -165,7 +168,7 @@ class Branch:
         return max((reading(volts, amps) for flow in self.flows for share, volts, amps in flow if share > 0), default=0.0)
 
 
-_NET_STATE = tuple(name for name in Net.__slots__ if name not in ("nid", "members", "subs"))
+_NET_STATE = tuple(name for name in Net.__slots__ if name not in ("nid", "members", "subs", "ends", "grounded"))
 
 
 class PinHub:
@@ -261,8 +264,13 @@ class PinHub:
                 for name in _NET_STATE:
                     setattr(net, name, getattr(carried, name))
                 joined += (end for end in net.members if before.get(end) not in (carried, None))
+        joins = {pid for pid, part in self._parts.items() if part.ONLY_JOINS}
+        for net in self.nets.values():
+            net.ends = tuple(end for end in net.members if end[0] not in joins)
+            net.grounded = any(native_pin(key) == "GND" if kind == MCU else
+                               self._part_terminals.get(kind, {}).get(key, {}).get("ground", False) for kind, key in net.ends)
         # register subscriptions
-        for pid, part in self._parts.items():
+        for pid in self._parts.keys() - joins:
             terms = self._part_terminals.get(pid, {})
             for name in terms:
                 net = self.nets[self.term_net[(pid, name)]]
@@ -434,7 +442,7 @@ class PinHub:
             return None
         net = self.nets.get(self.term_net.get((part_id, pin)))
         levels = set()
-        for kind, key in net.members if net else ():
+        for kind, key in net.ends if net else ():
             if kind == MCU:
                 state = self.mcu[key]
                 if state["mode"] == "out" and state["duty"] is None:
@@ -464,7 +472,7 @@ class PinHub:
         strength, high, ref, nominal = 1.0, 0.0, None, RAIL_VOLTS["5V"]
         stiff = {}  # the voltages that supplies and ground hold here, with their reference
         weak = {}  # HIGH and LOW outputs: their voltage and reference
-        for kind, key in net.members if self.live else ():
+        for kind, key in net.ends if self.live else ():
             if kind == MCU:
                 st = self.mcu.get(key)
                 if st is None:
@@ -577,7 +585,7 @@ class PinHub:
         return self.logic_volts.get(key[0] if isinstance(key, tuple) else MCU, RAIL_VOLTS["5V"])
 
     def _pull_volts(self, net: Net) -> float:
-        return max((self._board_volts(key) for kind, key in net.members if kind == MCU), default=RAIL_VOLTS["5V"])
+        return max((self._board_volts(key) for kind, key in net.ends if kind == MCU), default=RAIL_VOLTS["5V"])
 
     def _settle(self, net: Net, done: set) -> None:
         """Work out the undriven nets around a net, and the parts that lie between two driven ones."""
@@ -836,7 +844,7 @@ class PinHub:
 
     def _propagate(self, net: Net) -> None:
         cycles = self._now()
-        for end in net.members:
+        for end in net.ends:
             if end[0] == MCU:
                 self._tell(end, net, cycles)
         for end in net.subs:
@@ -909,10 +917,7 @@ class PinHub:
         # Legacy signal-only projects use the virtual Uno supply.
         if vcc is None or ground is None or len(vcc.members) == len(ground.members) == 1:
             return RAIL_VOLTS["5V"] if implicit else 0.0
-        if (ground.level == 0 and ground.pwm is None and (vcc.source is None or vcc.ref == ground.ref)
-                and any(native_pin(key) == "GND" if kind == MCU else
-                        self._part_terminals.get(kind, {}).get(key, {}).get("ground", False)
-                        for kind, key in ground.members)):
+        if ground.level == 0 and ground.pwm is None and (vcc.source is None or vcc.ref == ground.ref) and ground.grounded:
             return self.fed.get(((part_id, pin), (part_id, "GND")), 0.0) if vcc.source is None else vcc.rail_voltage or 0.0
         return 0.0
 
