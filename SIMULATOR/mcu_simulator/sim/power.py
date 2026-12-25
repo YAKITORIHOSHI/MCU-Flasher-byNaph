@@ -14,6 +14,7 @@ UNO_VIN = (7.0, 12.0)
 NOMINAL_INPUT = {"VIN": 9.0, "5V": USB_VOLTS, "3V3": 3.3}
 BOARD_AMPS = {"uno": .045, "esp32": .055, "esp32-devkit-v4": .055, "esp32s3": .055, "esp32c3": .035}
 SERVO_KINDS = ("servo", "servo-360")
+KEEPS_RUNNING = .9  # estimate
 
 
 def usb_amps(key):
@@ -72,8 +73,12 @@ class BoardPower:
         return {"3V3": 3.3} if self.source == "5V" else {}
 
 
-def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False):
-    """Start from USB and enabled supplies, so an unpowered rail cannot sustain itself."""
+def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False, running=()):
+    """Start from USB and enabled supplies, so an unpowered rail cannot sustain itself.
+
+    ``running`` are the boards that have power now. A supply behind other parts gives a little less once a board draws
+    from it, so such a board only stops well below the voltage that it needs to start.
+    """
     supplies = defaultdict(lambda: defaultdict(set))
     wired_supplies = defaultdict(list)
     for part in dc_supplies.values():
@@ -88,6 +93,13 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False):
 
     def net(uid, pin):
         return hub.term_net.get((MCU, board_pin(uid, pin)))
+
+    behind = {}  # the nets that get their voltage through other parts, such as a rectifier or a regulator
+    for ends, volts in hub.fed.items():
+        pair = tuple(hub.term_net[end] for end in ends)
+        if pair not in supplies and volts > 0:
+            behind[pair] = volts
+            supplies[pair][volts].add(None)
 
     def inspect(uid, key, *, usb=False):
         ground = net(uid, "GND")
@@ -107,6 +119,8 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False):
             if not values:
                 if len(wired) == 1 and positive != ground and not wired[0].props["enabled"]:
                     disabled_supply = BoardPower(issue=f"The DC supply wired to {label} is off.")
+                elif not hub.live and hub.behind_supply(board_pin(uid, pin), board_pin(uid, "GND")):
+                    disabled_supply = BoardPower(issue=f"{label} gets its power through other parts. Press Play to see the voltage.")
                 continue
             if positive == ground or len(values) > 1:
                 return BoardPower(issue=f"Conflicting supplies at {label}.")
@@ -117,10 +131,11 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False):
                 if excess is None or volts / high > excess.volts / excess.excess:
                     excess = BoardPower(pin, volts, supply_id=supply_id, excess=high)
                 continue
-            if volts < low:
+            fed = (positive, ground) in behind
+            if volts < (KEEPS_RUNNING * low if fed and uid in running else low):
                 if usb and pin == "VIN" and volts < low:
                     continue
-                issue = f"{label} reads {volts:g} V and needs {low:g}–{high:g} V."
+                issue = f"{label} {'gets only' if fed else 'reads'} {volts:g} V and needs {low:g}–{high:g} V."
                 if len(wired) == 1 and wired[0].output_voltage == volts:
                     supply = wired[0]
                     if volts < low and low <= supply.props["voltage"] <= high and supply.mode in ("CC", "CP"):

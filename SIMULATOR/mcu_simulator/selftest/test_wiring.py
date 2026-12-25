@@ -3,6 +3,9 @@
 import json
 import os
 import random
+import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -1920,7 +1923,7 @@ def check_panel_tabs(app) -> None:
         assert groups() == {"Wired to this board": ids}
 
         edit = next(widget for widget in window._inspector_page.cards[resistor.part.id].findChildren(QPushButton)
-                    if widget.text() == "Set resistance…")
+                    if widget.text() == "Set resistance and power…")
 
         def set_resistance():
             dialog = app.activeModalWidget()
@@ -2334,8 +2337,8 @@ def check_views(app) -> None:
         tabs.setCurrentIndex(2)
         app.processEvents()
         rows = [(row.names, row.component, row.value, row.quantity) for row in parts_rows(window.scene)]
-        assert rows == [(("U1",), "Arduino Uno R3", "", 1), (("R1", "R2"), "Resistor", "330 Ω", 2),
-                        (("R3",), "Resistor", "220 Ω", 1), (("D1",), "LED", "red", 1),
+        assert rows == [(("U1",), "Arduino Uno R3", "", 1), (("R1", "R2"), "Resistor", "330 Ω, 0.25 W", 2),
+                        (("R3",), "Resistor", "220 Ω, 0.25 W", 1), (("D1",), "LED", "red", 1),
                         ((), rows[-1][1], "", 1)], rows
         table = window._parts_table.table
         assert table.rowCount() == 5 and table.item(1, 1).text() == "R1, R2" and table.item(1, 2).text() == "2"
@@ -2359,6 +2362,11 @@ def check_views(app) -> None:
             files = sorted((Path(folder) / "Exports").iterdir())
             assert {path.name for path in files} == {"MyCircuit.pdf", "MyCircuit (1).pdf"} and all(path.read_bytes().startswith(b"%PDF-") for path in files), files
             assert files[0].read_bytes().count(b"/Type /Page\n") == 3
+            pages = [tuple(map(float, size)) for size in re.findall(rb"/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]", files[0].read_bytes())]
+            assert len(pages) == 3 and pages[2][0] < pages[2][1], f"The table is laid out for an upright page: {pages}"
+            if (reader := shutil.which("pdftotext")) is not None:
+                text = subprocess.run((reader, "-f", "3", str(files[0]), "-"), capture_output=True, timeout=30).stdout.decode()
+                assert all(word in text for word in ("Quantity", "Value", "220 Ω, 0.25 W", "Page 3 of 3")), text
             assert not free_name(files[0].parent, files[0].stem).exists()
 
         tabs.setCurrentIndex(0)
@@ -2594,8 +2602,10 @@ def check_flow_direction() -> None:
 
 def check_alternating_charges() -> None:
     """The two sides of an AC supply trade + and − with the wave, and a bridge makes a fixed + and − of them."""
-    def rectifier(*, bridge):
-        scene, engine = CircuitScene(board_key=None), SimulatorEngine()
+    def rectifier(*, bridge, board=False):
+        scene, engine = CircuitScene(board_key="esp32s3" if board else None), SimulatorEngine(usb_power=False)
+        if board:
+            engine.configure_boards({MCU: "esp32s3"})
         kinds = {"ac": "ac-supply", "load": "resistor", "store": "capacitor-electrolytic", "a": "diode",
                  **({"b": "diode", "c": "diode", "d": "diode"} if bridge else {})}
         for number, (uid, kind) in enumerate(kinds.items()):
@@ -2608,6 +2618,8 @@ def check_alternating_charges() -> None:
             ends |= {"neutral": (neutral, ("b", "A")), "join": (("b", "K"), ("a", "K")), "back": (line, ("c", "K")),
                      "fourth": (neutral, ("d", "K")), "return": (("c", "A"), ("load", "2")), "base": (("d", "A"), ("load", "2")),
                      "minus": (("store", "-"), ("load", "2"))}
+            if board:  # the bridge's minus is a board's ground now, which the AC supply does not share
+                ends |= {"feed": (("load", "1"), (MCU, "VIN")), "ground": (("load", "2"), (MCU, "GND"))}
         else:
             ends |= {"return": (neutral, ("load", "2")), "minus": (neutral, ("store", "-"))}
         ids = {name: scene.wire(*pair) for name, pair in ends.items()}
@@ -2632,9 +2644,34 @@ def check_alternating_charges() -> None:
     assert 3 <= turns <= 8, f"{turns} changes in two seconds: slow enough to see"
     assert set(seen["plus"]) == set(seen["out"]) == {"+"}, (seen["plus"], seen["out"])
     assert set(seen["return"]) == set(seen["minus"]) == {"−"}
+    seen = rectifier(bridge=True, board=True)
+    assert set(seen["line"]) == set(seen["neutral"]) == {"+", "−"}
+    assert all(set(seen[name]) == {"+"} for name in ("plus", "join", "out", "feed")), seen
+    assert all(set(seen[name]) == {"−"} for name in ("return", "minus", "ground")), seen
     seen = rectifier(bridge=False)
     assert set(seen["line"]) == {"+", " "}, "One diode only lets half of the wave through"
     assert set(seen["out"]) == {"+"} and set(seen["return"]) == {"−"}, (seen["out"], seen["return"])
+
+
+def check_printed_parts() -> None:
+    """Resistors, diodes and capacitors carry the marks of the real ones, and a new value draws them again."""
+    from gui.component_art import capacitor_code
+    assert [capacitor_code(farads) for farads in (100e-9, 22e-12, 4.7e-12, 10e-12, 1e-6)] == ["104", "220", "4R7", "100", "105"]
+    scene = CircuitScene(board_key=None)
+    for kind, changes in (("resistor", ({"watts": 4.0}, {"watts": 10.0}, {"ohms": 4700})), ("diode-zener", ({"voltage": 12},)),
+                          ("capacitor-ceramic", ({"capacitance": 220},)), ("capacitor-electrolytic", ({"rating": 50.0},))):
+        scene.add_part(create_part(kind, "p"), QPointF(0, 0))
+        item = scene.part_items["p"]
+        seen = [item.art()]
+        for change in changes:
+            for name, value in change.items():
+                item.part.set_prop(name, value)
+            seen.append(item.art())
+        assert len(set(seen)) == len(seen), f"{kind} looks the same with another value"
+        for text in seen:
+            ElementTree.fromstring(text)
+        scene.remove_part("p")
+    print("Resistors, diodes and capacitors show their own value and size")
 
 
 def check_multimeter(app) -> None:
@@ -2660,6 +2697,13 @@ def check_multimeter(app) -> None:
         window._refresh_live()
         labels = [label.text() for label in window._inspector_page.cards[ids["resistor"]].findChildren(QLabel)]
         assert {"5.00 V", "22.7 mA", "114 mW"} <= set(labels), labels
+        # Clicking an empty place lets go of the chosen part, also while the circuit runs.
+        chosen = scene.part_items[ids["resistor"]]
+        view.centerOn(chosen)
+        center = chosen.mapToScene(chosen.wire_body().center())
+        for spot, kept in ((center, True), (center + QPointF(0, 90), False)):
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=view.mapFromScene(spot))
+            assert not scene.editable and chosen.isSelected() == window._part_card.isVisible() == kept, (spot, kept)
         view.centerOn(item)
         for mode, angle in item.ANGLES.items():
             spot = (item.DIAL + 110 * QPointF(cos(radians(angle)), sin(radians(angle)))) / 4
@@ -2838,6 +2882,7 @@ CHECKS = (
     check_flow_direction,
     check_alternating_charges,
     check_multimeter,
+    check_printed_parts,
     check_drawing_and_engine_take_turns,
     check_serial_lines,
     check_older_sizes,

@@ -10,6 +10,7 @@ from __future__ import annotations
 import sys
 import time
 from itertools import product
+from itertools import count
 from math import exp
 from pathlib import Path
 
@@ -432,6 +433,68 @@ def test_capacitors():
     assert "Reverse polarity" in wrong.alerts["c"][1] and "Overvoltage" in wrong.alerts["t"][1]
 
 
+def test_supply_behind_parts():
+    """Boards and modules run from a rectifier, a Zener diode or a plain diode, and load it."""
+    def rectified(ohms):
+        parts = {"s": ("ac-supply", {"voltage": 6, "frequency": 60}), **{f"d{at}": ("diode-schottky", None) for at in range(4)},
+                 "c": ("capacitor-electrolytic", {"capacitance": 3300}), "r": ("resistor", {"ohms": ohms, "watts": 2.0}),
+                 "z": ("diode-zener", {"voltage": 4.8}), "o": ("capacitor-electrolytic", {"capacitance": 470}), "t": ("tft-gmt130", None)}
+        line, neutral, plus, vin, three = ("s", "V~"), ("s", "GND"), ("c", "+"), (MCU, "5V"), (MCU, "3V3")
+        # The bridge's minus is the board's ground, and the AC supply has a ground of its own.
+        engine = bench(parts, [(line, ("d0", "K")), (line, ("d1", "A")), (neutral, ("d2", "K")), (neutral, ("d3", "A")),
+                               (("d0", "A"), G), (("d2", "A"), G), (("d1", "K"), plus), (("d3", "K"), plus), (("c", "-"), G),
+                               *through("r", plus, vin), (("z", "K"), vin), (("z", "A"), G), (("o", "+"), vin), (("o", "-"), G),
+                               (three, ("t", "VCC")), (G, ("t", "GND"))], {MCU: "esp32s3"})
+        engine.set_usb_power(())
+        return engine
+
+    bare = SimulatorEngine(usb_power=False)
+    bare.set_live(False)
+    assert "Use USB" in bare.planned_power(())[MCU].describe("uno")
+    good = rectified(33)
+    assert not good.powered(MCU)
+    good.set_live(False)
+    assert "through other parts" in good.planned_power(())[MCU].describe("esp32s3")
+    good.set_wires([wire for wire in good.wires if ("r", "1") not in wire])
+    assert "Use USB" in good.planned_power(())[MCU].describe("esp32s3")
+    good = rectified(33)
+    settle(good, .5)
+
+    clock = count(0, 2_000_000)
+
+    def pump(engine, seconds):  # an ESP32 that runs moves the time on with its samples
+        for _ in range(round(seconds / .002)):
+            engine.apply_esp_gpio(next(clock), 0, 0, 0, 0, {})
+            engine.run_idle(.002)
+
+    pump(good, .5)
+    power, load = good.board_power[MCU], good.measure().part("r")
+    assert power.ready and power.source == "5V" and 4.75 <= power.volts <= 5.1, power
+    assert 6.5 < good.parts["c"].volts < 8.1 and good.parts["t"].powered, good.parts["c"].volts
+    assert load.amps > .055, f"the board and its display are a load: {load}"
+    each = [good.measure().part(f"d{at}") for at in range(4)]
+    assert max(one.amps for one in each) - min(one.amps for one in each) < 2e-3 and not any(one.ac for one in each), each
+    good.parts["s"].set_prop("enabled", False)
+    pump(good, 1)
+    assert not good.powered(MCU) and not good.parts["t"].powered, good.board_power[MCU]
+
+    weak = rectified(330)
+    settle(weak, 1)
+    assert not weak.powered(MCU) and "gets only" in weak.board_power[MCU].describe("esp32s3"), weak.board_power[MCU]
+
+    for ohms, works in ((10, True), (10_000, False)):
+        module = bench({"d": ("diode-schottky", None), "r": ("resistor", {"ohms": ohms}), "o": ("oled", None)},
+                       [(V, ("d", "A")), *through("r", ("d", "K"), ("o", "VCC")), (("o", "GND"), G)])
+        settle(module, .5)
+        assert module.parts["o"].powered == works, (ohms, module.hub.fed)
+
+    # What leaves the AC supply through an LED comes back through a resistor, over the ground of the board.
+    loop = bench({"s": ("ac-supply", {"voltage": 6}), "l": ("led", None), "a": ("resistor", {"ohms": 220}), "b": ("resistor", {"ohms": 220})},
+                 [*through("a", ("s", "V~"), ("l", "A")), (("l", "K"), G), *through("b", G, ("s", "GND"))])
+    settle(loop, .2)
+    assert max(branch.peak(lambda volts, amps: amps) for branch in loop.hub.part_branches["l"]) > .01
+
+
 def test_multimeter():
     """The meter shows volts beside a part, and amperes and watts in line with it, on DC, AC and PWM."""
     def meters(source, props, ohms, volts):
@@ -641,7 +704,7 @@ def main() -> int:
     failed = 0
     tests = {**{name: lambda name=name: test_sketch(name) for name in CASES}, "resistors": test_resistors,
              "inputs": test_inputs, "shorts": test_shorts, "RGB mix": test_rgb_mix, "gates": test_gates, "AC": test_ac,
-             "capacitors": test_capacitors, "multimeter": test_multimeter, "fast signals": test_fast_signals,
+             "capacitors": test_capacitors, "supply behind parts": test_supply_behind_parts, "multimeter": test_multimeter, "fast signals": test_fast_signals,
              "display pins": test_display_pins, "ESP32 limit": test_esp_limit, "ESP32 buses": test_esp_buses, "display speed": test_display_speed, "two Unos": test_two_unos}
     for name in sys.argv[1:] or tests:
         try:

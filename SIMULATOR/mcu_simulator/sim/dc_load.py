@@ -7,7 +7,7 @@ from .circuit import solve
 
 
 class DCLoad:
-    def __init__(self, supply, parts, nets, *, rail=None):
+    def __init__(self, supply, parts, nets, *, rail=None, behind=()):
         positive, ground = rail or (nets.get((supply, "V+")), nets.get((supply, "GND")))
         self.positive, self.ground = positive, ground
         self.short = positive is not None and positive == ground
@@ -21,6 +21,11 @@ class DCLoad:
                 branches.append((a, b, 1 / ohms, drop))
                 neighbors[a].add(b)
                 neighbors[b].add(a)
+
+        for a, b, siemens in behind:  # boards and modules that this supply feeds through other parts
+            branches.append((a, b, siemens, 0.0))
+            neighbors[a].add(b)
+            neighbors[b].add(a)
 
         reachable = {positive}
         pending = [positive]

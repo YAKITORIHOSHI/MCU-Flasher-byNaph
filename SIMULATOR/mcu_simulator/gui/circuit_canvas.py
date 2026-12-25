@@ -676,8 +676,9 @@ class CircuitScene(QGraphicsScene):
             elif terminal == "V~":
                 label = None
             elif terminal in (UNO_VCC, UNO_3V3):
-                powered = hub is None or (hub.mcu[pin]["mode"] == "out" and hub.mcu[pin]["level"])
-                label = "+" if powered else None
+                if hub is not None and not (hub.mcu[pin]["mode"] == "out" and hub.mcu[pin]["level"]):
+                    continue  # nothing comes out of it, so it shows what other parts bring here
+                label = "+"
             elif terminal == UNO_GROUND:
                 label = "−"
             elif hub is not None and hub.mcu[pin]["mode"] == "out":
@@ -1240,6 +1241,8 @@ class CircuitScene(QGraphicsScene):
                 super().mousePressEvent(event)
             else:  # nothing moves now, but a drag from empty space still moves the map
                 event.setAccepted(part_item is not None or board is not None)
+                if not event.isAccepted():
+                    self.clearSelection()
             if part_item is not None or board is not None:
                 self._clicked = part_item.part.id if part_item is not None else board.uid, event.screenPos()
             return

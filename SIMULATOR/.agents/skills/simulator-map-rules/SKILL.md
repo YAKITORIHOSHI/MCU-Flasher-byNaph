@@ -21,6 +21,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_wiring.py::check_open_map`.
 - **Ours:** a right click without a drag still opens the menu.
 
+### A click on an empty place lets go of the chosen part
+
+- **Asked:** 2026-12-25, "when a component has been selected the users cannot unselect them by clicking on an empty space/area."
+- **Where:** `gui/circuit_canvas.py::CircuitView.mousePressEvent`.
+- **Guard:** `selftest/test_wiring.py::check_multimeter`.
+- **Ours:** it holds while the circuit runs too, where nothing can be moved.
+
 ### The map has a solid background
 
 - **Asked:** 2026-12-23, "Increase opacity of the simulator background/map into more less transparent and more on solid background."

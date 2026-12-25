@@ -41,7 +41,7 @@ class DCSupply(Part):
         return None, None
 
     def refresh_load(self, parts):
-        self._load = DCLoad(self.id, parts, self.hub.term_net)
+        self._load = DCLoad(self.id, parts, self.hub.term_net, behind=self.hub.loads_behind())
         self.on_prop(None, None)
 
     def set_load_conductance(self, conductance):
@@ -107,7 +107,7 @@ class ACSupply(Part):
     def refresh_load(self, parts):
         line, neutral = (self.hub.term_net.get((self.id, pin)) for pin in ("V~", "GND"))
         parts = tuple(parts)
-        self._loads = tuple(DCLoad(self.id, parts, self.hub.term_net, rail=rail)
+        self._loads = tuple(DCLoad(self.id, parts, self.hub.term_net, rail=rail, behind=self.hub.loads_behind())
                             for rail in ((line, neutral), (neutral, line)))
         self.on_prop(None, None)
 

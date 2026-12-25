@@ -82,7 +82,7 @@ def stress_readings(engine):
         if part.KIND == "resistor":
             for branch in hub.part_branches.get(uid, ()):
                 record(uid, "Overheating", "Resistor", branch.mean(lambda volts, amps: volts * amps),
-                       .8 * part.RATED_WATTS, part.RATED_WATTS, "W")
+                       .8 * part.props["watts"], part.props["watts"], "W")
         elif part.KIND in ("led", "rgbled"):
             for branch in hub.part_branches.get(uid, ()):
                 pin = next(pin for pin in branch.pins if pin in part.LIGHTS)

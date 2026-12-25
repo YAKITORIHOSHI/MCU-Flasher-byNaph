@@ -157,6 +157,7 @@ def check_session(app, folder) -> None:
         button = sim("add", "button", "900", "420").split()[0]
         lamp = sim("add", "led", "1200", "60", "color=green").split()[0]
         resistor, pull = (sim("add", "resistor", x, "420", "ohms=" + ohms).split()[0] for x, ohms in (("1000", "220"), ("1100", "10000")))
+        assert "watts=4" in sim("set", pull, "watts=4") and "off limits" in sim("help")
         assert window.engine.part(lamp).props["color"] == "green"
         before = sim("circuit")
         assert "no property" in sim("add", "led", "0", "0", "size=3", ok=False) and sim("circuit") == before
@@ -295,6 +296,8 @@ def check_instructions(folder) -> None:
     notes = root / "AGENTS.md"
     text = notes.read_text(encoding="utf-8")
     assert "MCU Simulator project" in text and SIM in text
+    for rule in (text, (SOURCE / "skills/mcu-simulator/SKILL.md").read_text(encoding="utf-8")):
+        assert "off limits" in rule and "ask for permission" in rule, "An assistant never works on the Simulator itself"
     # MCU Flasher's own panel leaves these instructions alone.
     assert prepare_context(None, str(root))
     file_utils.ensure_hidden_read_first_md(root)
