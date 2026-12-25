@@ -14,8 +14,8 @@ installed-library declarations before a first compile. Native Windows 11
 keyboard-routing verification remains pending until tested there.
 Auto-Save delay must retain a full-width native text editor without spin-button
 hit areas; styled `NoButtons` alone can hide its text. Verify mouse editing and
-saved values in every theme. Keep app work on `main`; CI runs the hardware-free
-verifiers on Ubuntu and Windows (`.github/workflows/verifiers.yml`).
+saved values in every theme. Keep app work on `main`; the repository has no CI
+(its workflows were removed for good on 2026-11-27), so never add one back.
 
 Use this skill when developing, debugging, or extending the **MCU Flash GUI** desktop application (`mcu_flash_gui.py`, `main/mcu_flash_gui.py`, `main/qt/`, `main/web_bridge.py`) and its supporting execution ecosystem on Windows 10/11.
 
@@ -91,7 +91,7 @@ cmd_directory and combo_popups verifiers for the exact contracts.
 ## Platform Scope
 
 For native UI layout verification, use `direct/verify_ui_layout.py`
-(the CI workflow runs it offscreen only). Include shown/hidden validation and long
+(there is no CI workflow any more). Include shown/hidden validation and long
 feedback in Developer Access create/edit, login and connection forms. Field
 contents remain top-aligned; category feedback spans the group below them.
 Follow the canonical skill's queued measurement and bounded reading rules.
