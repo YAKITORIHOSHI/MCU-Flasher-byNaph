@@ -129,7 +129,7 @@ class PhoneCard(QWidget):
         self.button.setVisible(view.state != "scanning")
         self.status.setText(view.message or {
             "scanning": "Choose a device to connect to it." if view.found else
-            "A board shows up for connecting once its sketch starts Bluetooth and advertises." if nearby else
+            "You can choose a board here while its sketch waits for a connection." if nearby else
             "No Bluetooth around. Add an ESP32 board.",
             "connecting": f"Connecting to {view.device}…"}.get(view.state, f"Connected to {view.device}"))
         layout = tuple(one.handle for one in view.characteristics) if view.state == "connected" else nearby
@@ -152,7 +152,7 @@ class PhoneCard(QWidget):
         for name, detail, address in nearby:
             button = QPushButton("\n".join(filter(None, (name, detail, address))))
             button.setEnabled(bool(address))
-            button.setToolTip("Connect to this device" if address else "The sketch of this board does not advertise now")
+            button.setToolTip("Connect to this device" if address else "This board does not wait for a connection now")
             button.clicked.connect(lambda _on=False, address=address: self._part.ask("open", address))
             self._rows.addWidget(button)
 

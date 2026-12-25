@@ -66,6 +66,8 @@ class Status:
     access_point: str = ""  # its own network
     bluetooth: bool = False
     page: bool = False  # whether a web server answers there
+    peers: tuple = ()  # the boards and phones that it is connected to by Bluetooth
+    searching: bool = False  # for a Bluetooth device
 
 
 class Network:
@@ -301,6 +303,12 @@ class Radio:
                 self.device = self.air.ether.controller(data, lambda packet: self.send(HCI, 0, packet), self.uid)
             self.air.publish()
 
+    def around(self) -> tuple:
+        """What its Bluetooth does with others: whom it is connected to, and whether it looks for somebody."""
+        if (device := self.device) is None:
+            return (), False
+        return tuple(link.other(device)[0].uid for link in device.links.values()), bool(device.scanning or device.wanted)
+
     def _around(self) -> list[Network]:
         return [network for network in self.air.networks if network.owner is not self and network.router.signal > -95]
 
@@ -335,7 +343,7 @@ class Air:
         self.i2c, self.spi = i2c, spi  # the buses of the boards, which the engine carries to the parts
         self.loop = Loop()
         self.radios, self.networks = {}, []
-        self.ether = Ether(self.loop)
+        self.ether = Ether(self.loop, self.publish)
         self.phones = {}  # part: Phone
         self.boards = {}  # board: its name, for each board with Bluetooth on the map
         self.status = {}  # board: Status, for each one whose sketch uses the radio
@@ -391,7 +399,8 @@ class Air:
         self.status = {uid: Status(*((radio.network.router.ssid, radio.network.router.uid) if radio.network else ("", "")),
                                    self._address(radio) or "",
                                    radio.access_point.router.ssid if radio.access_point else "",
-                                   radio.device is not None, uid in self._pages and self._place_of(radio) is not None)
+                                   radio.device is not None, uid in self._pages and self._place_of(radio) is not None,
+                                   *radio.around())
                        for uid, radio in self.radios.items() if radio.buffers}
 
     @staticmethod

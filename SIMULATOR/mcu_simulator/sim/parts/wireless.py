@@ -89,7 +89,7 @@ class BlePhonePart(_WirelessPart):
 
     def nearby(self) -> tuple:
         """Every Bluetooth device of the circuit as (name, detail, address). The address is empty for a board that
-        nobody can connect to now, with the reason in the detail."""
+        nobody can connect to now, and the detail says what it does instead."""
         if self.air is None:
             return ()
         boards, status = self.air.boards, self.air.status
@@ -97,10 +97,16 @@ class BlePhonePart(_WirelessPart):
         for address, name, signal, uid in self.view.found:
             silent.pop(uid, None)
             title = boards.get(uid, "")
-            devices.append((name or title or "Unnamed device", " · ".join(filter(None, (title if name else "", f"{signal} dBm"))),
-                            address))
-        return (*devices, *((title, "On, but not advertising" if uid in status and status[uid].bluetooth else "Bluetooth is off", "")
-                            for uid, title in silent.items()))
+            linked = self._connection(status.get(uid)) or f"{signal} dBm"
+            devices.append((name or title or "Unnamed device", " · ".join(filter(None, (title if name else "", linked))), address))
+        return (*devices, *((title, self._connection(one := status.get(uid)) or (
+            "Bluetooth is off" if one is None or not one.bluetooth else
+            "Searching for a device" if one.searching else "On, not connected"), "") for uid, title in silent.items()))
+
+    def _connection(self, status) -> str:
+        """Which boards and phones a board is connected to, or nothing."""
+        names = [self.air.boards.get(uid, "this phone" if uid == self.id else "a phone") for uid in status.peers] if status else ()
+        return f"Connected to {', '.join(names)}" if names else ""
 
     def state(self):
         return {"view": self.view, "nearby": self.nearby()}

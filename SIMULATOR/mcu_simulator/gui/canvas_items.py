@@ -8,6 +8,7 @@ part models via state().
 from __future__ import annotations
 
 from functools import cache, lru_cache
+from itertools import accumulate
 import json
 import math
 import time
@@ -1422,7 +1423,7 @@ class RouterItem(WirelessItem):
 
 class PhoneItem(WirelessItem):
     """Its screen lists every Bluetooth device around, or the values of the one that it is connected to."""
-    ROWS, ROW, TOP = 6, 36, 88
+    ROWS, ROW, TOP, LINE = 6, 36, 88, 11
 
     def draw_body(self, painter, rect):
         _draw_svg(painter, _component_svg("WIRELESS/phone.svg"), rect)
@@ -1437,6 +1438,19 @@ class PhoneItem(WirelessItem):
                     for one in view.characteristics]
             status = "Connecting…" if view.state == "connecting" else "Connected"
         font = QFont(painter.font())
+        font.setPixelSize(9)
+        measure = QFontMetricsF(font)
+
+        def fits(text) -> bool:
+            return measure.horizontalAdvance(text) <= 132
+
+        def lines(detail) -> list[str]:
+            """What a board is connected to goes on a line of its own where the row is too narrow."""
+            if fits(detail) or "Connected to " not in detail:
+                return [detail]
+            head, name = detail.split("Connected to ")
+            whole = f"Connected to {name}"
+            return [*filter(None, [head.rstrip(" ·")]), *([whole] if fits(whole) else ["Connected to", name])]
 
         def write(text, x, y, size, ink, bold=False):
             font.setPixelSize(size)
@@ -1454,16 +1468,19 @@ class PhoneItem(WirelessItem):
         painter.drawPolyline([center + QPointF(x, y) for x, y in ((-4, -4), (4, 4), (0, 8), (0, -8), (4, -4), (-4, 4))])
         write(title, 60, 41, 13, "#ffffff", True)
         write(status, 60, 59, 10, "#a9c4e4")
-        shown = rows if len(rows) <= self.ROWS else rows[:self.ROWS - 1]
-        for number, (name, detail, on) in enumerate(shown):
-            y = self.TOP + number * self.ROW
+        rows = [(name, lines(detail), on) for name, detail, on in rows]
+        ends = list(accumulate((self.ROW + self.LINE * (len(details) - 1) for _, details, _ in rows), initial=self.TOP))
+        most = self.TOP + self.ROW * self.ROWS
+        shown = rows if ends[-1] <= most else rows[:sum(end <= most - self.ROW for end in ends) - 1]
+        for (name, details, on), y, end in zip(shown, ends, ends[1:]):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(255, 255, 255, 34 if on else 14))
-            painter.drawRoundedRect(QRectF(20, y, 139, self.ROW - 4), 7, 7)
+            painter.drawRoundedRect(QRectF(20, y, 139, end - y - 4), 7, 7)
             write(name, 28, y + 1, 11, "#ffffff" if on else "#9fb0c3", True)
-            write(detail, 28, y + 15, 9, "#a9c4e4" if on else "#8296ad")
+            for number, detail in enumerate(details):
+                write(detail, 28, y + 15 + self.LINE * number, 9, "#a9c4e4" if on else "#8296ad")
         if len(shown) < len(rows):
-            write(f"and {len(rows) - len(shown)} more in Inspector", 28, self.TOP + len(shown) * self.ROW + 6, 10, "#a9c4e4")
+            write(f"and {len(rows) - len(shown)} more in Inspector", 28, ends[len(shown)] + 6, 10, "#a9c4e4")
 
 
 class ACSupplyItem(DCSupplyItem):
