@@ -618,15 +618,17 @@ class QtResponsiveChecks(ControlChecks):
         self.assertFalse(mark.blinking())
         self.assertEqual(mark.ink().name(), colors["success"])
 
-    def test_a_fractional_scale_window_repaints_whole_on_linux(self):
+    def test_a_window_below_full_scale_repaints_whole_on_linux(self):
         # Mint at Interface size 87.5% with the editor's web view: only part of a changed tab
-        # reached the screen, so the old monitor tab kept its blue fill.
+        # reached the screen, so the old monitor tab kept its blue fill. At 112.5% every changed
+        # pixel arrives, and a spinner repainted the whole window 50 times a second.
         from PySide6.QtCore import QCoreApplication
         from main.qt import glass
         window = self.own(QWidget())
         calls = []
         window.update = lambda *args: calls.append(args)
-        for platform, ratio, expected in (("linux", 0.875, [()]), ("linux", 1.0, []), ("win32", 0.875, [])):
+        for platform, ratio, expected in (("linux", 0.875, [()]), ("linux", 1.0, []), ("linux", 1.125, []),
+                                          ("win32", 0.875, [])):
             calls.clear()
             window.setProperty("wholeWindowUpdates", False)
             window.removeEventFilter(glass._WHOLE_WINDOW_UPDATES) if glass._WHOLE_WINDOW_UPDATES else None

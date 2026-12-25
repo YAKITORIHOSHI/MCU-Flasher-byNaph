@@ -604,10 +604,10 @@ them, see the [README](README.md).
   automatic interface size, and layouts that fit monitors from 800×600 to 8K,
   including half-screen tiling. At 1366×768 and 1024×768 the Controls keep
   their captions above their fields, and the title bar drops optional captions
-  before any action. On Linux at an Interface size between whole steps (87.5%,
-  for example) every change reaches the screen whole. The title shows a spinner
-  until the editor and board list finish loading, and one click on it shows the
-  credits, disclaimer and developer.
+  before any action. On Linux at any Interface size, lists, menus and tooltips
+  open at their field and every change reaches the screen whole. The title shows
+  a spinner until the editor and board list finish loading, and one click on it
+  shows the credits, disclaimer and developer.
 - **MCU Lite.** A separate lightweight workbench for Ubuntu and Windows
   that shares the prepared tools, boards and libraries with the main app. Its
   **Code editor** tab edits the sketch's files with syntax colors, undo and Find,

@@ -199,7 +199,8 @@ and `verify_monitor_matrix.py --only 1366x768@100 --only 1024x768@100 --render-d
 `_refresh_port_status` colors the mark (Wi-Fi glyph for an address, dot for USB); a click while connected
 calls `SerialPanel._on_status_clicked`. `SerialPanel.lbl_status` stays hidden, out of the header rows.
 `_PortStatus.repaint_area` repaints 2 px past the mark, and `glass.keep_whole_window_updates` turns a Linux
-window's partial updates into whole ones at a fractional ratio (Mint at 87.5% left old pixels).
+window's partial updates into whole ones below 100% (Mint at 87.5% left old pixels). Never from 100% up: Qt
+sends every changed pixel there, and at 112.5% each spinner frame repainted the whole window (half a core).
 `ota_network.discover(hosts=...)` also asks the selected and returning boards at their own address (unicast
 mDNS from a port other than 5353 is answered directly, RFC 6762 6.7); Lite starts the same monitor loop.
 
@@ -1377,6 +1378,15 @@ one cached frosted scene in its own clipped popup, with transparent view/viewpor
 readable native selection and bounded work-area geometry. Developer Access uses
 the explicit paper popup mode, preserving black borders and yellow selection. Do not install global
 Python event filters. Verify `verify_combo_popups` and native layout scales.
+
+**Popups on Wayland at an Interface size other than 100%.** Qt 6.11 and newer give the compositor a popup's
+field in unscaled units (`QWaylandWindow::setParentControlGeometry`), so at 112.5% lists, button menus, submenus
+and tooltips opened at 89% of the way (user's recording, 2026-12-25). `combo_popup.place_by_geometry` gives such
+a popup a new native window at its Show event, which Qt places by the scaled geometry; combos, `GlassMenu` and
+`theme_tooltip` call it, and a list Qt resizes while open calls `place_again`. Such a window only slides at the
+screen's edge, so `_uncover_field` opens the list above when it slid over its field. Give every new popup kind
+that Qt anchors itself the same call. X11, Windows, 100% and older Qt keep Qt's own placement. Offscreen fixtures
+cannot see it: check on a Wayland desktop (GNOME Shell runs `--headless --unsafe-mode --virtual-monitor`).
 Compact Actions/Options share that material and transparent scroll surfaces.
 Use translucent/frameless flags before first native show, antialiased alpha
 corners and no native square shadow or binary mask. Dispatch compact actions

@@ -1,8 +1,10 @@
 """Window-owned, cached frosted material for every native combo popup."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
+from functools import lru_cache
+
+from PySide6.QtCore import QEvent, QLibraryInfo, QObject, QPoint, QRectF, Qt, QTimer, QVersionNumber
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QApplication, QFrame, QMenu, QStyledItemDelegate, QWidget
 
 from main.core.theme import get_palette
@@ -20,6 +22,71 @@ def prepare_popup(popup):
                          | Qt.WindowType.NoDropShadowWindowHint)
     popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     popup.setAutoFillBackground(False)
+
+
+@lru_cache(maxsize=1)
+def qt_misplaces_popups() -> bool:
+    """Wayland with an interface size other than 100%, on Qt 6.11 or newer.
+
+    There Qt gives the compositor the field, menu row or cursor a popup belongs to in unscaled
+    units, so at 112.5% every list, menu and tooltip opens at 89% of its distance from the
+    window's corner. Neither the platform nor the size changes while the app runs.
+    """
+    from main.qt.interface_size import started_scale
+    return (QGuiApplication.platformName().startswith("wayland") and started_scale() != 1.0
+            and QLibraryInfo.version() >= QVersionNumber(6, 11))
+
+
+_PLACERS: set = set()  # Keeps each one with its popup: Qt alone owns a tooltip.
+
+
+class _PopupPlacer(QObject):
+    """Opens one popup in a new native window, which Qt places by the popup's own geometry.
+
+    Qt sets the unscaled place on the native window just before it shows the popup, and offers no
+    way to correct it. A window made after that has none, and the popup's geometry is scaled
+    right. The popup itself sees one ordinary Show: the exchange's own events stop here.
+    """
+
+    def __init__(self, popup):
+        super().__init__(popup)
+        self.popup = popup
+        self._exchanging = False
+        _PLACERS.add(self)
+        self.destroyed.connect(lambda *_: _PLACERS.discard(self))
+        popup.installEventFilter(self)
+
+    def place(self):
+        window = self.popup.windowHandle()
+        if window is None or self._exchanging:
+            return
+        self._exchanging = True
+        try:
+            window.destroy()
+            self.popup.show()
+        finally:
+            self._exchanging = False
+
+    def eventFilter(self, watched, event):
+        if self._exchanging:
+            return event.type() in (QEvent.Type.Show, QEvent.Type.Hide)
+        if event.type() == QEvent.Type.Show:
+            self.place()
+        return False
+
+
+def place_by_geometry(popup) -> None:
+    """Keep a list, menu or tooltip at its field where Qt would misplace it; nothing elsewhere.
+
+    Call it again while Qt moves an open tooltip to the next control: that sets Qt's place anew.
+    """
+    if not qt_misplaces_popups():
+        return
+    placer = getattr(popup, "_mcu_placer", None)
+    if placer is None:
+        popup._mcu_placer = _PopupPlacer(popup)
+    elif popup.isVisible():
+        QTimer.singleShot(0, placer, placer.place)  # After Qt has moved it.
 
 
 def frosted_pixmap(width: int, height: int, ratio: float, mode: str, *, paper: bool = False,
@@ -90,6 +157,8 @@ class _PopupMaterial(QObject):
         from main.qt.motion import PopupMotion
         self.motion = PopupMotion(self.popup)
         self._opens_below = True
+        self._covered_field = False
+        place_by_geometry(self.popup)  # Its filter runs first, so it comes after this one's.
 
     def _style_rows(self):
         mode = _theme_name()
@@ -154,6 +223,11 @@ class _PopupMaterial(QObject):
             self._opens_below = use_below
             rect.moveLeft(max(area.left(), min(rect.left(), area.right() - rect.width() + 1)))
             rect.moveTop(max(area.top(), min(rect.top(), area.bottom() - rect.height() + 1)))
+            if self._covered_field:
+                # At its full height: the compositor knows the room above, this window does not.
+                rect.setHeight(self.popup.height())
+                rect.moveTop(field.y() - rect.height())
+                self._opens_below = False
             if rect != self.popup.geometry():
                 self.popup.setGeometry(rect)
             self.backdrop.setGeometry(self.popup.rect())
@@ -161,6 +235,19 @@ class _PopupMaterial(QObject):
             self.backdrop.update()
         finally:
             self._fitting = False
+
+    def _uncover_field(self):
+        """Open above when the compositor slid the list up over its field.
+
+        A Wayland window does not know where on the screen it is, so only the compositor's
+        answer shows that the list met the screen's bottom edge.
+        """
+        if self._covered_field or not self._opens_below or not self.popup.isVisible():
+            return
+        field = self.combo.mapToGlobal(QPoint(0, self.combo.height()))
+        if self.popup.y() < field.y() - 6:  # Qt's own window frame accounts for up to 4.
+            self._covered_field = True
+            QTimer.singleShot(0, self, self._refresh)
 
     def _settle_and_reveal(self):
         self._refresh()
@@ -170,7 +257,18 @@ class _PopupMaterial(QObject):
         else:
             self.motion.finish()
 
+    def place_again(self):
+        """After Qt itself resized the open list, which puts Qt's own place back."""
+        placer = getattr(self.popup, "_mcu_placer", None)
+        if placer is not None:
+            placer.place()
+            self._refresh()
+
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Show:
+            self._covered_field = False
+        elif event.type() == QEvent.Type.Move and qt_misplaces_popups():
+            self._uncover_field()
         if event.type() in (QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.DevicePixelRatioChange):
             self._refresh()
             if event.type() == QEvent.Type.Show:
@@ -202,6 +300,7 @@ class GlassMenu(QMenu):
     def __init__(self, *args):
         super().__init__(*args)
         prepare_popup(self)
+        place_by_geometry(self)
         # Qt's own menu scroll/fade effects grab an opaque copy of the window; with a
         # translucent menu they flash black corners on Windows. This menu fades itself.
         QApplication.setEffectEnabled(Qt.UIEffect.UI_AnimateMenu, False)
@@ -242,7 +341,6 @@ class GlassMenu(QMenu):
         self._style_rows()
         super().showEvent(event)
         from main.qt.motion import motion_enabled
-        from PySide6.QtGui import QGuiApplication
         # Window opacity exists on Windows and X11 compositors; elsewhere
         # (Wayland, offscreen) Qt warns on every frame, so the menu simply appears.
         if motion_enabled() and QGuiApplication.platformName() in ("windows", "xcb"):
